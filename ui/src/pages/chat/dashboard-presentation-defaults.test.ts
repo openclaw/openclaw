@@ -628,10 +628,11 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     );
     reply.reject(new Error("Dashboard default denied"));
     await operation;
-    expect(h.state.chatError).toContain("Dashboard default denied");
-    expect(showToast).toHaveBeenCalledWith({
+    expect(h.state.chatError).toBeNull();
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
       message: "OpenClaw couldn’t confirm the dashboard default was saved.",
+      description: "Dashboard default denied",
       anchor: h.pane.element,
     });
     const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);

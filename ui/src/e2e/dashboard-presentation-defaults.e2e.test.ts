@@ -101,12 +101,23 @@ suite.define(() => {
       await selectChatLayoutAction(page, "Use current view as default");
       await gateway.waitForRequest("sessions.patch", { after: patchCount });
       await gateway.resolveDeferred("sessions.patch", {
-        __mockError: { code: "UNAVAILABLE", message: "Synthetic dashboard save refusal" },
+        __mockError: {
+          code: "UNAVAILABLE",
+          message: "Synthetic dashboard save refusal",
+          details: { reference: "synthetic-default-diagnostic" },
+        },
       });
       const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
         hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
       });
       await toast.waitFor();
+      expect(
+        await page
+          .locator(".chat-topbar-notices")
+          .getByText("Synthetic dashboard save refusal")
+          .count(),
+      ).toBe(0);
+      expect(await toast.textContent()).toContain("Synthetic dashboard save refusal");
       const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
         animations: "disabled",
         elements: [toast],
@@ -116,8 +127,10 @@ suite.define(() => {
         path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
         frame.elements[0]!.png,
       );
-      expect(await toast.locator("details, summary").count()).toBe(0);
-      expect(await toast.textContent()).not.toContain("Synthetic dashboard save refusal");
+      const disclosure = toast.locator("details > summary");
+      await disclosure.press("Enter");
+      await toast.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
+      expect(await toast.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(1);
       await toast.getByRole("button", { name: "Dismiss" }).click();
       await saveDefault(page, gateway);
     });

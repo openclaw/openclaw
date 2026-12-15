@@ -40,6 +40,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
+import { showDashboardDefaultSaveError } from "./chat-dashboard-default-notice.tsx";
 import { ChatPaneHistory } from "./chat-pane-history.ts";
 import type { ChatBoardPanelSource } from "./chat-pane-panel-source.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
@@ -170,7 +171,8 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         return;
       }
       if (!result) {
-        throw new Error(t("chat.sidePanel.defaultSaveFailed"));
+        showDashboardDefaultSaveError(this.element);
+        return;
       }
       showToast({
         severity: "success",
@@ -179,12 +181,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       });
     } catch (error) {
       if (isCurrent()) {
-        this.publishHeaderError(error, scope.headerOutcomeOwner);
-        showToast({
-          severity: "error",
-          message: t("chat.sidePanel.defaultSaveError"),
-          anchor: this.element,
-        });
+        showDashboardDefaultSaveError(this.element, error);
       }
     } finally {
       if (this.dashboardPresentation.defaultWrite === operation) {
