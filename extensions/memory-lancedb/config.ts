@@ -83,13 +83,20 @@ export function resolveStorageOptions(
 ): Record<string, string> | undefined {
   const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
   const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
-  if (!rawOptions) {
-    return undefined;
-  }
+  return rawOptions
+    ? normalizeStorageOptions(rawOptions, env, "memory-lancedb storageOptions")
+    : undefined;
+}
+
+function normalizeStorageOptions(
+  rawOptions: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+  label: string,
+): Record<string, string> {
   return Object.fromEntries(
     Object.entries(rawOptions).map(([key, value]) => {
       if (typeof value !== "string") {
-        throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
+        throw new Error(`${label}.${key} must be a string`);
       }
       return [key, resolveEnvVars(value, env)];
     }),
@@ -209,13 +216,7 @@ export const memoryConfigSchema = {
       if (!isRecord(storageOpts)) {
         throw new Error("storageOptions must be an object");
       }
-      storageOptions = {};
-      for (const [key, valueLocal] of Object.entries(storageOpts)) {
-        if (typeof valueLocal !== "string") {
-          throw new Error(`storageOptions.${key} must be a string`);
-        }
-        storageOptions[key] = resolveEnvVars(valueLocal);
-      }
+      storageOptions = normalizeStorageOptions(storageOpts, process.env, "storageOptions");
     }
 
     return {
