@@ -236,7 +236,7 @@ function prepareSecretsBackup(
   prefix: readonly string[],
   targets: ResolvedPlanTargetEntry[],
   plan: SecretsApplyPlan,
-  current: OpenClawConfig,
+  authoredRoot?: OpenClawConfig,
 ): string {
   const backup = { value: parseJsonWithJson5Fallback(raw) };
   let changed = false;
@@ -253,16 +253,13 @@ function prepareSecretsBackup(
       continue;
     }
     changed = setPathExistingStrict(backup, field, target.ref) || changed;
-    const provider = plan.providerUpserts?.[target.ref.provider];
-    if (
-      provider &&
-      !prefix.length &&
-      !isDeepStrictEqual(provider, current.secrets?.providers?.[target.ref.provider])
-    ) {
+    const alias = target.ref.provider;
+    const provider = plan.providerUpserts?.[alias] && authoredRoot?.secrets?.providers?.[alias];
+    if (provider) {
       changed =
         applyProviderPlanMutations({
           config: coerceConfig(backup.value),
-          upserts: { [target.ref.provider]: provider },
+          upserts: { [alias]: provider },
           deletes: undefined,
         }) || changed;
     }
@@ -353,8 +350,8 @@ async function projectPlanState(params: {
 
   if (configChanged) {
     changedFiles.add(configPath);
-    writeOptions.prepareBackup = (raw, boundary) =>
-      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan, snapshot.config);
+    writeOptions.prepareBackup = (raw, boundary, authoredRoot) =>
+      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan, authoredRoot);
     if (!params.write) {
       const include = snapshot.includeProvenance?.length
         ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })

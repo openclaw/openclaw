@@ -146,7 +146,7 @@ function createPluginProviderPlan(): SecretsApplyPlan {
   });
 }
 
-async function writeOpenAiExecResolverConfig(fixture: ApplyFixture, execLogPath: string) {
+async function writeOpenAiExecResolver(fixture: ApplyFixture, execLogPath: string) {
   const execScriptPath = path.join(fixture.rootDir, "resolver.sh");
   await fs.writeFile(
     execScriptPath,
@@ -159,20 +159,13 @@ async function writeOpenAiExecResolverConfig(fixture: ApplyFixture, execLogPath:
     { encoding: "utf8", mode: 0o700 },
   );
 
-  await writeJsonFile(fixture.configPath, {
-    secrets: {
-      providers: {
-        execmain: {
-          source: "exec",
-          command: execScriptPath,
-          jsonOnly: true,
-          timeoutMs: 20_000,
-          noOutputTimeoutMs: 10_000,
-        },
-      },
-    },
-    models: { providers: { openai: createOpenAiProviderConfig() } },
-  });
+  return {
+    source: "exec" as const,
+    command: execScriptPath,
+    jsonOnly: true,
+    timeoutMs: 20_000,
+    noOutputTimeoutMs: 10_000,
+  };
 }
 
 const SCRUB_OPTIONS = {
@@ -417,6 +410,31 @@ describe("secrets apply", () => {
     expect(backup.secrets).toEqual(secrets);
     expect(backup).toHaveProperty("models.providers.openai.apiKey", ref);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps inherited arguments out of a changed provider override in the recovery copy",
+    async () => {
+      const provider = await writeOpenAiExecResolver(fixture, path.join(fixture.rootDir, "calls"));
+      const inherited = { ...provider, args: ["inherited"] };
+      await writeJsonFile(path.join(fixture.stateDir, "providers.json"), {
+        providers: { execmain: inherited },
+      });
+      await writeConfig({
+        secrets: { $include: "providers.json", providers: { execmain: { timeoutMs: 15_000 } } },
+        models: { providers: { openai: createOpenAiProviderConfig() } },
+      });
+      const plan = createOpenAiExecProviderPlan();
+      plan.providerUpserts = { execmain: { ...inherited, timeoutMs: 12_000 } };
+
+      await apply(plan, true, true);
+
+      const backup = await readJsonFile(`${fixture.configPath}.bak`);
+      expect(backup.secrets).toEqual({
+        $include: "providers.json",
+        providers: { execmain: { timeoutMs: 12_000 } },
+      });
+    },
+  );
 
   it("scrubs a selected header in the include recovery copy only", async () => {
     const file = path.join(fixture.stateDir, "models.json");
@@ -872,7 +890,11 @@ describe("secrets apply", () => {
       return;
     }
     const execLogPath = path.join(fixture.rootDir, "exec-calls.log");
-    await writeOpenAiExecResolverConfig(fixture, execLogPath);
+    const execmain = await writeOpenAiExecResolver(fixture, execLogPath);
+    await writeConfig({
+      secrets: { providers: { execmain } },
+      models: { providers: { openai: createOpenAiProviderConfig() } },
+    });
 
     const plan = createOpenAiExecProviderPlan();
     const dryRunSkipped = await apply(plan, false);

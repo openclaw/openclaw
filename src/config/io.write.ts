@@ -513,7 +513,9 @@ export async function writeConfigFileFromContext(
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
       content: json,
       previousRaw:
-        snapshot.raw === null ? null : (options.prepareBackup?.(snapshot.raw, []) ?? snapshot.raw),
+        snapshot.raw === null
+          ? null
+          : (options.prepareBackup?.(snapshot.raw, [], stampedOutputConfig) ?? snapshot.raw),
       warn: (message) => (options.skipOutputLogs ? undefined : deps.logger.warn(message)),
       fsModule: writeGuard.fileSystem,
       assertCurrent: writeGuard.assertCurrent,

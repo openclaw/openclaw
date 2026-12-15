@@ -67,7 +67,11 @@ export type ConfigWriteOptions = {
   lastTouchedVersionOverride?: string;
   preCommitRuntimePreflight?: (sourceConfig: OpenClawConfig) => Promise<unknown>;
   beforeCommit?: () => void | Promise<void>;
-  prepareBackup?: (raw: string, boundary: readonly string[]) => string;
+  prepareBackup?: (
+    raw: string,
+    boundary: readonly string[],
+    authoredRoot?: OpenClawConfig,
+  ) => string;
   includeFileHashesForWrite?: Record<string, string>;
   includeFileTargetsForWrite?: Record<string, string>;
 };
