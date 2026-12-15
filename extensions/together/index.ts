@@ -158,8 +158,10 @@ export default defineSingleProviderPluginEntry({
           normalizeBaseUrl(configuredBaseUrl) === normalizeBaseUrl(TOGETHER_BASE_URL)
             ? TOGETHER_VIDEO_BASE_URL
             : configuredBaseUrl;
+        const model = normalizeOptionalString(req.model) ?? DEFAULT_TOGETHER_VIDEO_MODEL;
         const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
           await resolveProviderApiKeyHttpRequestConfig({
+            modelId: model,
             req,
             missingApiKeyMessage: "Together API key missing",
             baseUrl: videoBaseUrl,
@@ -175,7 +177,6 @@ export default defineSingleProviderPluginEntry({
           timeoutMs: req.timeoutMs,
           label: "Together video generation",
         });
-        const model = normalizeOptionalString(req.model) ?? DEFAULT_TOGETHER_VIDEO_MODEL;
         const isWanModel = TOGETHER_WAN_MODELS.has(model);
         const body: Record<string, unknown> = {
           model,

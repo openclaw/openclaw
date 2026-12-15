@@ -37,12 +37,14 @@ function resolveMinimaxMediaBaseUrl(
 
 export async function resolveMinimaxMediaRequestConfig(params: {
   req: Parameters<typeof resolveProviderApiKeyHttpRequestConfig>[0]["req"];
+  modelId: string;
   providerId: string;
   capability: "image" | "audio" | "video";
   baseUrl?: string;
 }) {
   return resolveProviderApiKeyHttpRequestConfig({
     req: params.req,
+    modelId: params.modelId,
     missingApiKeyMessage: "MiniMax API key missing",
     jsonContentType: params.capability !== "audio",
     baseUrl: params.baseUrl ?? resolveMinimaxMediaBaseUrl(params.req.cfg, params.providerId),

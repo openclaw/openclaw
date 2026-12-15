@@ -144,6 +144,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       }
       const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
+          modelId: model,
           req,
           missingApiKeyMessage: "Z.AI API key missing",
           baseUrl: videoBaseUrl,

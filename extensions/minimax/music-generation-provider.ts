@@ -101,8 +101,10 @@ export function buildMinimaxMusicGenerationProvider(
       }
 
       const operationTimeoutMs = req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
+      const model = normalizeOptionalString(req.model) ?? DEFAULT_MINIMAX_MUSIC_MODEL;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveMinimaxMediaRequestConfig({
+          modelId: model,
           req,
           providerId,
           capability: "audio",
@@ -115,7 +117,6 @@ export function buildMinimaxMusicGenerationProvider(
       const jsonHeaders = new Headers(headers);
       jsonHeaders.set("Content-Type", "application/json");
 
-      const model = normalizeOptionalString(req.model) ?? DEFAULT_MINIMAX_MUSIC_MODEL;
       const body = {
         model,
         prompt: req.prompt.trim(),

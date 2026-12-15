@@ -237,13 +237,14 @@ export function buildOpenRouterMusicGenerationProvider(): MusicGenerationProvide
       if ((req.inputImages?.length ?? 0) > 1) {
         throw new Error("OpenRouter music generation supports at most one reference image.");
       }
+      const model = normalizeOptionalString(req.model) ?? DEFAULT_OPENROUTER_MUSIC_MODEL;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveOpenRouterGenerationRequestContext({
+          modelId: model,
           req,
           capability: "audio",
           jsonContentType: true,
         });
-      const model = normalizeOptionalString(req.model) ?? DEFAULT_OPENROUTER_MUSIC_MODEL;
       const format = req.format ?? "wav";
       const timeoutMs = resolvePositiveTimerTimeoutMs(req.timeoutMs, DEFAULT_TIMEOUT_MS);
       const parts = [req.prompt.trim()];

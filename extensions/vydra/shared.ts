@@ -221,6 +221,7 @@ export async function runVydraGeneration(params: {
   const fetchFn = fetch;
   const providerConfig = params.cfg.models?.providers?.vydra;
   const { baseUrl, ...http } = await resolveProviderApiKeyHttpRequestConfig({
+    modelId: params.model,
     req: params,
     missingApiKeyMessage: "Vydra API key missing",
     baseUrl: normalizeVydraBaseUrl(providerConfig?.baseUrl),

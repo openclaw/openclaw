@@ -160,6 +160,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveOpenRouterGenerationRequestContext({
+          modelId: model,
           req,
           capability: "video",
           jsonContentType: true,

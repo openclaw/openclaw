@@ -205,10 +205,10 @@ const RUNWAY_RATIO_SIZES = new Map([
 
 async function buildCreateBody(
   req: VideoGenerationRequest,
+  model: string,
   endpoint: "/v1/text_to_video" | "/v1/image_to_video" | "/v1/video_to_video",
   upload: RunwayUploadContext,
 ): Promise<Record<string, unknown>> {
-  const model = normalizeOptionalString(req.model) ?? DEFAULT_RUNWAY_MODEL;
   if (endpoint === "/v1/video_to_video") {
     if (model !== VIDEO_EDIT_MODEL) {
       throw new Error(`Runway video-to-video currently requires model ${VIDEO_EDIT_MODEL}.`);
@@ -339,7 +339,9 @@ export default definePluginEntry({
             : imageCount > 0
               ? "/v1/image_to_video"
               : "/v1/text_to_video";
+        const model = normalizeOptionalString(req.model) ?? DEFAULT_RUNWAY_MODEL;
         const http = await resolveProviderApiKeyHttpRequestConfig({
+          modelId: model,
           req,
           missingApiKeyMessage: "Runway API key missing",
           baseUrl: req.cfg?.models?.providers?.runway?.baseUrl,
@@ -361,7 +363,11 @@ export default definePluginEntry({
           deadline,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         });
-        const requestBody = await buildCreateBody(req, endpoint, { http, timeoutMs, fetchFn });
+        const requestBody = await buildCreateBody(req, model, endpoint, {
+          http,
+          timeoutMs,
+          fetchFn,
+        });
         const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } = http;
         const submitted = await postJsonResponse({
           url: `${baseUrl}${endpoint}`,
@@ -428,7 +434,7 @@ export default definePluginEntry({
         }
         return {
           videos,
-          model: normalizeOptionalString(req.model) ?? DEFAULT_RUNWAY_MODEL,
+          model,
           metadata: {
             taskId,
             status: normalizeOptionalString(completed.status),

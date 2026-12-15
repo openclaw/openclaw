@@ -4,7 +4,6 @@ import {
   createApiKeyCredential,
   createOAuthRefreshCredential,
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
-import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -52,33 +51,39 @@ describe.each(["audio", "video"] as const)("Google %s execution authentication",
       },
       async (state) => {
         const agentDir = state.agentDir();
-        await persistAuthProfileBatch({
-          agentDir,
-          profiles: [
-            {
-              profileId: planProfile,
-              credential: createOAuthRefreshCredential({
-                provider: "google",
-                access: "synthetic-plan-access",
-                refresh: "synthetic-plan-refresh",
-                expires: Date.now() + 3_600_000,
-              }),
-            },
-            ...(storedKey
-              ? [
-                  {
-                    profileId: keyProfile,
-                    credential: createApiKeyCredential("google", "synthetic-gemini-key"),
-                  },
-                ]
-              : []),
-          ],
+        const limited = "google:limited";
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [planProfile]: createOAuthRefreshCredential({
+              provider: "google",
+              access: "synthetic-plan-access",
+              refresh: "synthetic-plan-refresh",
+              expires: Date.now() + 3_600_000,
+            }),
+            ...(storedKey && {
+              [limited]: createApiKeyCredential("google", "limited-key"),
+              [keyProfile]: createApiKeyCredential("google", "synthetic-gemini-key"),
+            }),
+          },
+          usageStats: storedKey
+            ? {
+                [limited]: {
+                  cooldownModel: "gemini-3-flash-preview",
+                  cooldownReason: "rate_limit",
+                  cooldownUntil: Date.now() + 60_000,
+                },
+              }
+            : undefined,
         });
         const cfg: OpenClawConfig = {
           plugins: { entries: { google: { enabled: true } } },
           auth: {
             order: {
-              google: source === "stored key in order" ? [planProfile, keyProfile] : [planProfile],
+              google:
+                source === "stored key in order"
+                  ? [planProfile, limited, keyProfile]
+                  : [planProfile],
             },
           },
         };
@@ -114,7 +119,7 @@ describe.each(["audio", "video"] as const)("Google %s execution authentication",
               capability,
               cfg,
               agentDir,
-              entry: { provider: "google", model: "gemini-3-flash-preview" },
+              entry: { provider: "google", model: "gemini-3-flash" },
               providerId: "google",
               provider,
             };

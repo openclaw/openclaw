@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveProviderApiKeyHttpRequestConfig } from "./provider-http.js";
 
 const { resolveApiKeyForProvider } = vi.hoisted(() => ({
-  resolveApiKeyForProvider: vi.fn<() => Promise<{ apiKey?: string }>>(),
+  resolveApiKeyForProvider: vi.fn<(params: { modelId?: string }) => Promise<{ apiKey?: string }>>(),
 }));
 
 vi.mock("./provider-auth-runtime.js", async (importOriginal) => ({
@@ -16,9 +16,14 @@ describe("provider API-key HTTP request policy", () => {
     resolveApiKeyForProvider.mockResolvedValue({ apiKey: "synthetic-provider-key" });
   });
 
-  it.each([true, false])("assembles Bearer headers with JSON mode %s", async (jsonContentType) => {
+  it.each([
+    { jsonContentType: true, modelId: "resolved" },
+    { jsonContentType: false, modelId: undefined },
+  ])("assembles Bearer headers for model $modelId", async ({ jsonContentType, modelId }) => {
+    const req = { cfg: {}, model: "unresolved" };
     const policy = await resolveProviderApiKeyHttpRequestConfig({
-      req: {},
+      req,
+      modelId,
       provider: "together",
       missingApiKeyMessage: "Together API key missing",
       baseUrl: "https://provider.example.test/custom/",
@@ -28,6 +33,7 @@ describe("provider API-key HTTP request policy", () => {
       defaultHeaders: { "X-Vendor-Version": "2026-01-01" },
     });
 
+    expect(resolveApiKeyForProvider).toHaveBeenCalledWith(expect.objectContaining({ modelId }));
     expect(policy.baseUrl).toBe("https://provider.example.test/custom");
     expect(policy.headers.get("authorization")).toBe("Bearer synthetic-provider-key");
     expect(policy.headers.get("content-type")).toBe(jsonContentType ? "application/json" : null);

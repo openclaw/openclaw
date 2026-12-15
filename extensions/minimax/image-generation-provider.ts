@@ -304,6 +304,7 @@ export function buildMinimaxImageGenerationProvider(
         headers,
         dispatcherPolicy,
       } = await resolveMinimaxMediaRequestConfig({
+        modelId: model,
         req,
         providerId,
         baseUrl,

@@ -1,7 +1,6 @@
 import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 
 type ProviderApiKeyRequest = {
-  model?: string;
   cfg?: Parameters<typeof import("./provider-auth-runtime.js").resolveApiKeyForProvider>[0]["cfg"];
   agentDir?: string;
   authStore?: Parameters<
@@ -13,15 +12,16 @@ export async function resolveProviderApiKeyHttpRequestConfig(
   params: Omit<Parameters<typeof resolveProviderHttpRequestConfig>[0], "transport"> & {
     provider: string;
     req: ProviderApiKeyRequest;
+    modelId?: string;
     missingApiKeyMessage: string;
     jsonContentType?: boolean;
   },
 ) {
-  const { req, missingApiKeyMessage, jsonContentType = true, ...http } = params;
+  const { req, modelId, missingApiKeyMessage, jsonContentType = true, ...http } = params;
   const { resolveApiKeyForProvider } = await import("./provider-auth-runtime.js");
   const auth = await resolveApiKeyForProvider({
     provider: http.provider,
-    modelId: req.model,
+    modelId,
     cfg: req.cfg,
     agentDir: req.agentDir,
     store: req.authStore,

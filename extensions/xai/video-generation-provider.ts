@@ -98,7 +98,7 @@ function resolveResolution(
   return undefined;
 }
 
-function prepareCreateRequest(req: VideoGenerationRequest) {
+function prepareCreateRequest(req: VideoGenerationRequest, model: string) {
   if (isXaiVideo15Model(req.model)) {
     if ((req.inputVideos?.length ?? 0) > 0) {
       throw new Error("xAI grok-imagine-video-1.5 does not support video inputs.");
@@ -129,7 +129,7 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
   }
 
   const body: Record<string, unknown> = {
-    model: normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL,
+    model,
     prompt: req.prompt,
   };
 
@@ -192,9 +192,11 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
   return {
     ...createXaiVideoGenerationProviderMetadata({ isProviderApiKeyConfiguredAsync }),
     async generateVideo(req) {
-      const { body, endpoint, mode } = prepareCreateRequest(req);
+      const model = normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL;
+      const { body, endpoint, mode } = prepareCreateRequest(req, model);
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
+          modelId: model,
           req,
           missingApiKeyMessage: "xAI API key missing",
           baseUrl: req.cfg?.models?.providers?.xai?.baseUrl,
@@ -356,7 +358,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       });
       return {
         videos: [video],
-        model: normalizeOptionalString(req.model) ?? DEFAULT_XAI_VIDEO_MODEL,
+        model,
         metadata: {
           requestId,
           status: completed.status,

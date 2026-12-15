@@ -1,4 +1,5 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeBuiltInProviderModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
   collectProviderApiKeysForExecution,
@@ -265,7 +266,9 @@ export async function resolveProviderExecutionAuth(params: {
       provider: params.providerId,
       capability: params.capability,
       cfg: params.cfg,
-      modelId: params.modelId,
+      modelId: params.modelId
+        ? normalizeBuiltInProviderModelId(params.providerId, params.modelId)
+        : undefined,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
       agentDir: params.agentDir,

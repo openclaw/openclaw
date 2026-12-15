@@ -102,8 +102,10 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         throw new Error("BytePlus video generation does not support video reference inputs.");
       }
       const fetchFn = fetch;
+      const resolvedModel = normalizeOptionalString(req.model) || DEFAULT_BYTEPLUS_VIDEO_MODEL;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
+          modelId: resolvedModel,
           req,
           missingApiKeyMessage: "BytePlus API key missing",
           baseUrl: req.cfg?.models?.providers?.byteplus?.baseUrl,
@@ -119,7 +121,6 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         timeoutMs: req.timeoutMs,
         label: "BytePlus video generation",
       });
-      const resolvedModel = normalizeOptionalString(req.model) || DEFAULT_BYTEPLUS_VIDEO_MODEL;
 
       const content: Array<Record<string, unknown>> = [{ type: "text", text: req.prompt }];
       const imageUrl = resolveImageSourceUrl(
