@@ -14,6 +14,14 @@ import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.j
 const { spawn } = vi.hoisted(() => ({
   spawn: vi.fn<(input: SpawnInput) => Promise<ManagedRun>>(),
 }));
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/proc-safe/identity")>();
+  return {
+    ...actual,
+    isSupported: () => actual.isSupported(),
+    readProcessIdentity: (pid: number) => actual.readProcessIdentity(pid),
+  };
+});
 // mock-isolation: launchctl would load real jobs into the test host's launchd.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => ({ spawn }) }));
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
