@@ -69,9 +69,8 @@ it("attributes source and built extension modules while preserving unique file c
     url.search = query ?? "";
     return url.href;
   });
-  expect(
-    summarizeGatewayModuleLoads(urls.map((url) => JSON.stringify({ url })).join("\n"), root),
-  ).toEqual({
+  const ledger = urls.map((url) => JSON.stringify({ url })).join("\n");
+  expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
     files: 6,
     groups: {
       core: 1,
@@ -81,6 +80,10 @@ it("attributes source and built extension modules while preserving unique file c
       "@example/plugin": 1,
       constructor: 1,
     },
+  });
+  expect(summarizeGatewayModuleLoads(ledger)).toEqual({
+    files: 6,
+    groups: { core: 3, "extensions/anthropic": 1, "@example/plugin": 1, constructor: 1 },
   });
 });
 

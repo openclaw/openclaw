@@ -162,7 +162,7 @@ it.skipIf(process.platform === "win32")(
         } else if (kind === "main-module") {
           counts.mainModules++;
           counts.mainKiB += Number(bytes) / 1024;
-          const group = classifyLoadedModule(moduleRecord.join(" "));
+          const group = classifyLoadedModule(moduleRecord.join(" "), process.cwd());
           moduleGroups.set(group, (moduleGroups.get(group) ?? 0) + 1);
         }
       }
