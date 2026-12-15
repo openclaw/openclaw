@@ -477,7 +477,7 @@ export function buildBuiltinChatCommands(
       "standard",
       {
         modelIndependent: "always",
-        activeRunSafe: (args) => resolveUsageCostArgument(args) === "cost",
+        activeRunSafe: (args) => args.toLowerCase() === "cost",
         ...choiceMenu("mode", "off, tokens, full, or cost", ["off", "tokens", "full", "cost"]),
       },
     ),
