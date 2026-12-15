@@ -155,7 +155,7 @@ export function createMemoryWriteProvenanceObserver(params: {
     const targets: MemoryArtifactMutationTarget[] = host
       ? [{ ...host, resourceId: null, readContent: () => readHostContent(host.hostPath) }]
       : [];
-    if (host || !params.resolveMemoryResource) return targets;
+    if (!params.resolveMemoryResource) return targets;
     const identified = await params.resolveMemoryResource(absolutePath);
     if (!identified || identified.version !== 1) return targets;
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
