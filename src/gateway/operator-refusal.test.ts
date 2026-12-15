@@ -32,6 +32,10 @@ const SENTENCES = {
     "I did not start this request. This run is read-only. Present the proposed skill change in your reply for later authorized application.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "gateway-tool-policy-denies":
+    "I did not start this request. This Gateway's tool policy does not allow it. Ask a Gateway admin to change the Gateway-wide tool policy.",
+  "portal-session-required":
+    "I did not start this request. An environment ID does not grant access to its conversation. Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   "channel-access-ended":
     "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.",
   "owner-removed":
@@ -62,8 +66,6 @@ const SENTENCES = {
     "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
-  "automation-requester-source-required":
-    "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
   "automation-edit-chat-unrecorded":
     "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
@@ -94,16 +96,6 @@ async function runRefusedTool(failure: () => unknown) {
 }
 
 describe("operator refusals", () => {
-  it("names the automation and its authenticated recovery action", () => {
-    expect(
-      new OperatorRefusalError("automation-requester-source-required", {
-        action: "run this automation",
-      }).message,
-    ).toBe(
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
-    );
-  });
-
   it.each(Object.entries(SENTENCES) as [OperatorRefusalCause, string][])(
     "%s tells the person the next step and the model not to retry",
     async (cause, sentence) => {

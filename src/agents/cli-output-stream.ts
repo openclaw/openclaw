@@ -355,6 +355,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       terminalResultCount++;
     }
     let nativeSource: string | false = false;
+    let nativeId: string | undefined;
     observeSessionId(parsed);
     usage = usageObserver.observe(parsed, usage);
     const assistant =
@@ -373,7 +374,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         currentClaudeMessageId ??= messageId;
       }
-      const nativeId = pickCliResumeCheckpointId({ backend, providerId, parsed });
+      nativeId = pickCliResumeCheckpointId({ backend, providerId, parsed });
       resumeCheckpointId = nativeId ?? resumeCheckpointId;
       nativeSource = nativeReplies.record(
         parsed,
@@ -582,6 +583,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
 
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
+      const previousEnd = coveredThrough;
       if (nativeSource === currentClaudeMessageText) {
         coveredThrough = assistantText.length;
       } else {
@@ -589,6 +591,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (assistantText.startsWith(nativeSource, start)) {
           coveredThrough = start + nativeSource.length;
         }
+      }
+      // The native row can arrive before its stop reason, including before a tool call.
+      if (nativeId && sessionId && coveredThrough > previousEnd) {
+        params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough);
       }
     }
 

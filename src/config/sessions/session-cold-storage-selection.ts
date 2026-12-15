@@ -1,6 +1,7 @@
 import type { Expression, ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
@@ -13,18 +14,21 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type {
   SessionColdBatchInput,
   SessionColdCleanupCursor,
+  SessionColdCleanupMarkVerdict,
 } from "./session-accessor.sqlite-archive-types.js";
-import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
+import { readSessionStateDeleteSnapshots } from "./session-accessor.sqlite-delete-snapshot.js";
 import {
   collectSessionStateIdsForEntry,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -213,7 +217,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             database.db,
             db
               .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
+              .select(sessionColdArchiveMetadataColumns)
               .where("storage", "=", "sqlite")
               .$if(cooled.size + admissions.size > 0, (query) =>
                 query.where("session_id", "not in", sqliteStringSet([...cooled, ...admissions])),
@@ -221,10 +225,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
               .orderBy("archived_at")
               .orderBy("session_id")
               .limit(input.maxTranscripts),
-          ).rows.flatMap((row) => {
-            const archive = readSessionColdTranscript(database.db, row.session_id);
-            return archive ? [archive] : [];
-          });
+          ).rows;
           const candidates = selectColdWindows(
             database,
             input,
@@ -232,9 +233,13 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             [...cooled, ...admissions],
             assertCurrent,
           );
+          const candidateSnapshots = readSessionStateDeleteSnapshots(
+            database.db,
+            candidates.map(({ session_id }) => session_id),
+          );
           const plans = candidates.flatMap(({ session_id: sessionId }) => {
-            const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId);
-            return snapshot.generation && snapshot.lastSeq !== null
+            const snapshot = candidateSnapshots.get(sessionId);
+            return snapshot && snapshot.generation && snapshot.lastSeq !== null
               ? [
                   {
                     databaseOptions: input.databaseOptions,
@@ -255,13 +260,14 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             );
           }
           const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
-          const cleanup: {
-            cleanupSessionIds: string[];
-            cleanupCursor?: SessionColdCleanupCursor;
-            cleanupSkipped?: boolean;
-          } =
+          const cleanup: SessionColdCleanupSelection & { cleanupSkipped?: boolean } =
             input.cleanupIdleFingerprint === cleanupFingerprint
-              ? { cleanupSessionIds: [], cleanupSkipped: true }
+              ? {
+                  cleanupSessionIds: [],
+                  cleanupMarkVerdicts: [],
+                  installCleanupMarks: false,
+                  cleanupSkipped: true,
+                }
               : selectSessionColdCleanupSessions(
                   database,
                   input.maxTranscripts,
@@ -294,6 +300,15 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
 }
 
 const RETAINED_WITH_NAVIGATION = 1;
+export const SESSION_COLD_CLEANUP_RULE_VERSION = 1;
+const SESSION_COLD_CLEANUP_MARK_REVERIFY_MS = 7 * 24 * 60 * 60 * 1000;
+
+type SessionColdCleanupSelection = {
+  cleanupSessionIds: string[];
+  cleanupCursor?: SessionColdCleanupCursor;
+  cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[];
+  installCleanupMarks: boolean;
+};
 
 function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_events">) {
   return [
@@ -340,10 +355,12 @@ function selectSessionColdCleanupSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
   limit: number,
   cursor?: SessionColdCleanupCursor,
-): { cleanupSessionIds: string[]; cleanupCursor?: SessionColdCleanupCursor } {
+): SessionColdCleanupSelection {
   const db = getNodeSqliteKysely<DB>(database.db);
-  const filterCleanupPage =
-    !isPostgresSqlConnection(database.db) && supportsSqliteSubqueryOrderReuse();
+  const postgres = isPostgresSqlConnection(database.db);
+  const marks = !postgres && tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE);
+  const now = Date.now();
+  const filterCleanupPage = !postgres && supportsSqliteSubqueryOrderReuse();
   const eventPage = (
     sessionId: string | Expression<string>,
     afterSeq: number | Expression<number>,
@@ -405,6 +422,8 @@ function selectSessionColdCleanupSessions(
   let fullSpan: ReturnType<typeof prepareSpan> | undefined;
   let partialSpan: ReturnType<typeof prepareSpan> | undefined;
   const pending: string[] = [];
+  const cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[] = [];
+  let installCleanupMarks = false;
   let remainingRows = 65_536;
   let cleanupCursor: SessionColdCleanupCursor | undefined;
   let archives = 0;
@@ -412,7 +431,46 @@ function selectSessionColdCleanupSessions(
     database.db,
     db
       .selectFrom("session_transcript_cold_archives as cold")
-      .select("cold.session_id")
+      .$if(marks, (query) =>
+        query
+          .leftJoin(
+            "session_transcript_cold_cleanup_marks as mark",
+            "mark.session_id",
+            "cold.session_id",
+          )
+          .select(["mark.epoch as markEpoch"])
+          .select((eb) =>
+            eb
+              .case()
+              .when(
+                eb.and([
+                  eb("mark.verified_rule", "=", SESSION_COLD_CLEANUP_RULE_VERSION),
+                  eb("mark.archive_sha256", "=", eb.ref("cold.archive_sha256")),
+                  eb("mark.archived_at", "=", eb.ref("cold.archived_at")),
+                  eb("mark.verified_at", "is not", null),
+                  eb("mark.verified_at", "<=", now),
+                  eb("mark.verified_at", ">", now - SESSION_COLD_CLEANUP_MARK_REVERIFY_MS),
+                ]),
+              )
+              .then(
+                eb(
+                  eb.fn.coalesce(
+                    eb
+                      .selectFrom("transcript_events")
+                      .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
+                      .whereRef("transcript_events.session_id", "=", "cold.session_id"),
+                    eb.val(-1),
+                  ),
+                  "=",
+                  eb.ref("mark.verified_max_seq"),
+                ),
+              )
+              .else(false)
+              .end()
+              .as("verifiedClean"),
+          ),
+      )
+      .select(["cold.session_id", "cold.archive_sha256", "cold.archived_at"])
       .where("cold.storage", "=", "file")
       .$if(cursor !== undefined, (query) =>
         query.where(
@@ -449,6 +507,9 @@ function selectSessionColdCleanupSessions(
     if (!needsCleanup) {
       const sessionId = cold.session_id;
       const afterSeq = cursor?.sessionId === sessionId ? (cursor.afterSeq ?? -1) : -1;
+      if (afterSeq === -1 && Boolean(cold.verifiedClean)) {
+        continue;
+      }
       const rows = filterCleanupPage
         ? (readCandidates ??= prepareCandidates())({ sessionId, afterSeq, remainingRows })
         : iterateSqliteQuerySync(
@@ -496,19 +557,60 @@ function selectSessionColdCleanupSessions(
         }
       }
       remainingRows -= scannedRows;
+      const scannedMaxSeq = cleanupCursor.afterSeq ?? -1;
+      if (
+        !postgres &&
+        afterSeq === -1 &&
+        !needsCleanup &&
+        (remainingRows > 0 || scannedMaxSeq === readSessionColdMaxSeq(database, sessionId))
+      ) {
+        if (marks) {
+          cleanupMarkVerdicts.push({
+            sessionId,
+            archiveSha256: cold.archive_sha256,
+            archivedAt: cold.archived_at,
+            maxSeq: scannedMaxSeq,
+            observedEpoch: cold.markEpoch ?? null,
+          });
+        } else {
+          installCleanupMarks = true;
+        }
+      }
     }
     if (needsCleanup) {
       pending.push(cold.session_id);
     }
     if (remainingRows === 0) {
-      return { cleanupSessionIds: pending, cleanupCursor };
+      return {
+        cleanupSessionIds: pending,
+        cleanupCursor,
+        cleanupMarkVerdicts,
+        installCleanupMarks,
+      };
     }
     cleanupCursor = { sessionId: cold.session_id };
   }
   return {
     cleanupSessionIds: pending,
     cleanupCursor: archives === limit ? cleanupCursor : undefined,
+    cleanupMarkVerdicts,
+    installCleanupMarks,
   };
+}
+
+function readSessionColdMaxSeq(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): number {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      getNodeSqliteKysely<DB>(database.db)
+        .selectFrom("transcript_events")
+        .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
+        .where("session_id", "=", sessionId),
+    )?.maxSeq ?? -1
+  );
 }
 
 export function readSessionAdmissionProtectionKeys(

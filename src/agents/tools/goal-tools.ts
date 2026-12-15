@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
+import { hasQueuedGoalTurn, recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import {
   SessionGoalTransitionError,
   projectSessionGoal,
@@ -14,6 +14,10 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
@@ -25,6 +29,8 @@ import {
 } from "./common.js";
 
 type GoalToolOptions = {
+  sessionId?: string;
+  inputProvenance?: InputProvenance;
   agentSessionKey?: string;
   runSessionKey?: string;
   sessionAgentId?: string;
@@ -161,6 +167,21 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
             priorAgentGoalUpdate = undefined;
           }
           return jsonResult({ status: removed ? "cleared" : "missing" });
+        }
+        if (
+          status === "complete" &&
+          options.inputProvenance?.kind === "internal_system" &&
+          options.inputProvenance.sourceTool === GOAL_CONTINUATION_SOURCE_TOOL &&
+          hasQueuedGoalTurn(
+            "complete",
+            scope.storePath,
+            [scope.sessionKey, options.sessionId],
+            scope.agentId,
+          )
+        ) {
+          throw new SessionGoalTransitionError(
+            "New input is waiting. Leave the goal active for the next turn.",
+          );
         }
         const goal = await updateSessionGoalStatus({
           ...mutation,

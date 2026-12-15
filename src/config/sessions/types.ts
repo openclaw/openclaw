@@ -409,6 +409,7 @@ type SessionEntryCore = SessionEntryProvenance &
     modelSelectionLocked?: boolean;
     agentHarnessId?: string;
     fallbackNotice?: FallbackNoticeState;
+    ultrafastFallbackNotice?: { model: string; speed: "fast" | "standard" };
     contextTokens?: number;
     contextTokensSource?: "runtime" | "runtime-configured" | "resolved" | "resolved-v1";
     contextBudgetStatus?: SessionContextBudgetStatus;
@@ -466,6 +467,11 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  pendingFirstRunWelcome?: {
+    locale: import("../../shared/control-ui-locale.js").Locale;
+    agentName: string;
+    cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
+  };
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
