@@ -715,6 +715,8 @@ describe("configuration approval evidence", () => {
     "gateway.remote.password",
     "cron.webhookToken",
     "tools.media.models[0].request.auth.token",
+    "tools.media.models.0.request.auth.token",
+    "models.providers.0.apiKey",
     'models.providers["0"].apiKey',
   ])("requires a complete reference at %s", (path) => {
     for (const field of ["id", "source", "provider"]) {

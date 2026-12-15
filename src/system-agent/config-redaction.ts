@@ -47,11 +47,12 @@ import {
 import { resolveConfigSecretTargetByPath } from "../secrets/target-registry-query.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import {
-  parseConcreteConfigPathTokens,
+  parseConcreteConfigPathWithProvenance,
   type ConcreteConfigPathSegment,
 } from "../shared/dot-path.js";
 import { isValidHttpHeaderName } from "../shared/gateway-edge-auth-headers.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
+import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 
 type SystemAgentConfigRedactionSource = {
@@ -473,6 +474,21 @@ function describeConfigStringReferences(value: string, allowShorthand = false): 
 
 const CONFIG_SECRET_REF_FIELDS = ["source", "provider", "id"];
 
+function parseConfigReviewPath(
+  path: string,
+  metadata: SystemAgentConfigRedactionMetadata,
+): ConcreteConfigPathSegment[] {
+  const { tokens, quotedNumericSegments } = parseConcreteConfigPathWithProvenance(path);
+  const parts = tokens.map(String);
+  return tokens.map((token, index) =>
+    typeof token === "string" &&
+    !quotedNumericSegments.has(index) &&
+    classifyConfigSchemaPathSegment(metadata.schema, parts.slice(0, index), token) === "array-index"
+      ? (parseConfigPathArrayIndex(token) ?? token)
+      : token,
+  );
+}
+
 function isConfigSecretRefTarget(tokens: readonly ConcreteConfigPathSegment[]): boolean {
   return resolveConfigSecretTargetByPath(tokens.map(String), tokens) !== null;
 }
@@ -495,9 +511,9 @@ export function describeSystemAgentConfigApproval(
 ): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
   if (operation.kind === "config-unset") {
     try {
-      const tokens = parseConcreteConfigPathTokens(operation.path);
-      const parts = tokens.map(String);
       const metadata = resolveSystemAgentConfigRedactionMetadata();
+      const tokens = parseConfigReviewPath(operation.path, metadata);
+      const parts = tokens.map(String);
       if (isPartialConfigSecretRefPath(tokens)) {
         return { unavailable: true, retry: "reference" };
       }
@@ -615,7 +631,7 @@ export function describeSystemAgentConfigApproval(
   };
   let tokens: ConcreteConfigPathSegment[];
   try {
-    tokens = parseConcreteConfigPathTokens(operation.path);
+    tokens = parseConfigReviewPath(operation.path, metadata);
   } catch {
     return { unavailable: true };
   }
