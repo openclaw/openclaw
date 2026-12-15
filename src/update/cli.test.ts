@@ -220,19 +220,25 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
+async function selectNestedGitRelease() {
+  const prefix = resolvePrefix();
+  const layout = ["lib", "node_modules", "openclaw"];
+  const release = path.join(prefix, "releases", "serving", ...layout);
+  const slot = path.join(prefix, ...layout);
+  await fs.mkdir(path.join(release, ".git"), { recursive: true });
+  await fs.mkdir(path.dirname(slot), { recursive: true });
+  await fs.symlink(release, slot, "junction");
+  return release;
+}
+
 it.each(["canonical", "nested"])(
   "sends a pinned commit and the --timeout budget the %s Gateway accepts",
   async (layout) => {
     const sha = "a".repeat(40);
     if (layout === "nested") {
-      const prefix = resolvePrefix();
-      const selected = path.join(prefix, "releases", "active", "lib", "node_modules", "openclaw");
-      const slot = path.join(prefix, "lib", "node_modules", "openclaw");
-      await fs.mkdir(path.join(selected, ".git"), { recursive: true });
+      const selected = await selectNestedGitRelease();
       await fs.mkdir(path.join(selected, "src", "update"), { recursive: true });
       await fs.writeFile(path.join(selected, "src", "update", "check-release.ts"), "");
-      await fs.mkdir(path.dirname(slot), { recursive: true });
-      await fs.symlink(selected, slot, "junction");
     }
     const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
     await expect(
@@ -413,13 +419,7 @@ it.each(["tag", "sha"] as const)(
   "distinguishes completed plugin maintenance from an unconfirmed restart at expiry (%s)",
   async (pin) => {
     if (pin === "sha") {
-      const prefix = resolvePrefix();
-      const layout = ["lib", "node_modules", "openclaw"];
-      const release = path.join(prefix, "releases", "serving", ...layout);
-      const slot = path.join(prefix, ...layout);
-      await fs.mkdir(path.join(release, ".git"), { recursive: true });
-      await fs.mkdir(path.dirname(slot), { recursive: true });
-      await fs.symlink(release, slot, "junction");
+      await selectNestedGitRelease();
     }
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

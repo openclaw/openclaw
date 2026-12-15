@@ -259,7 +259,7 @@ export async function retireDeadUpdateLock(
   }
 }
 
-export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
+export async function switchLink(target: string, prefix = resolvePrefix(), expectedRoot?: string) {
   const slot = path.join(prefix, "openclaw");
   const current = await fs.lstat(slot).catch(ignoreMissingPath);
   if (!current) {
@@ -273,8 +273,8 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
     return;
   }
   const capture = await capturePackageReleaseSlot(slot);
-  if (capture.kind !== "link") {
-    throw new Error(`${slot} is not a release link.`);
+  if (capture.kind !== "link" || (expectedRoot && capture.release.path !== expectedRoot)) {
+    throw new Error(`${slot} is not the expected release link.`);
   }
   await switchPackageReleaseLink({
     slot,

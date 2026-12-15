@@ -622,8 +622,8 @@ export async function prepareUpdate(params: {
       }
       const fallback = rollbackRoot;
       if (fallback) {
-        await verifyServingRelease(serving);
-        await switchLink(fallback, prefix);
+        await verifyServingRelease(serving, env);
+        await switchLink(fallback, prefix, serving.root);
         rollbackRoot = undefined;
       }
       const warnings: string[] = [];

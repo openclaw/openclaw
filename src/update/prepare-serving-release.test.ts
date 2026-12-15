@@ -966,10 +966,8 @@ describe("preparing the selected Git release", () => {
         node,
       } as const;
       const prepare = async () => {
-        const { runId } = await createUpdateRunAsync({
-          trigger: "cli",
-          before: { version: update.runningVersion },
-        });
+        const before = { version: update.runningVersion };
+        const { runId } = await createUpdateRunAsync({ trigger: "cli", before });
         return prepareUpdate({ ...update, runId });
       };
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
@@ -1199,6 +1197,19 @@ describe("preparing the selected Git release", () => {
     },
   );
 
+  async function prepareFromUpdater(runningRoot: string, sha: string) {
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const result = await prepareUpdate({
+      runId,
+      runningRoot,
+      runningVersion: targetVersion,
+      channel: "dev",
+      sha,
+      node,
+    });
+    return { result, record: await getUpdateRunAsync(runId) };
+  }
+
   it.runIf(process.platform === "linux").each(["canonical", "nested"])(
     "refuses a %s release-pinned systemd ExecStart before preparing until the launcher is restored",
     async (layout) => {
@@ -1247,16 +1258,7 @@ describe("preparing the selected Git release", () => {
           kind: "command",
           command: { sourcePath, programArguments: [node, entry, "gateway"] },
         });
-        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-        const result = await prepareUpdate({
-          runId,
-          runningRoot: updater,
-          runningVersion: targetVersion,
-          channel: "dev",
-          sha: targetSha,
-          node,
-        });
-        return { result, record: await getUpdateRunAsync(runId) };
+        return prepareFromUpdater(updater, targetSha);
       };
       const blocked = await update(alias);
       expect(blocked.result).toMatchObject({ status: "failed", reason: "service-pins-release" });
@@ -1285,11 +1287,15 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.skipIf(process.platform !== "linux").each(["before staging", "at publication"] as const)(
+  it.skipIf(process.platform !== "linux").each(["before staging", "at publication", "nested"])(
     "refuses a live sibling Gateway on the release slot %s until it stops",
     async (observed) => {
-      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const nested = observed === "nested";
+      const { prefix, serving, updater, targetSha } = await selectedRelease({ nested });
       const slot = path.join(prefix, "openclaw");
+      if (nested) {
+        await switchLink(serving, prefix);
+      }
       await fs.writeFile(path.join(serving, "dist", "index.js"), "");
       const sibling = mockSiblingSystemdGateway({
         prefix,
@@ -1299,24 +1305,12 @@ describe("preparing the selected Git release", () => {
       const publish = updateStore.publishStaging;
       vi.spyOn(updateStore, "publishStaging").mockImplementation(async (staging) => {
         const published = await publish(staging);
-        sibling.live ||= observed === "at publication";
+        sibling.live = true;
         return published;
       });
       const releases = path.join(prefix, "releases");
       const previousReleases = await fs.readdir(releases);
-      const update = async () => {
-        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-        const result = await prepareUpdate({
-          runId,
-          runningRoot: updater,
-          runningVersion: targetVersion,
-          channel: "dev",
-          sha: targetSha,
-          node,
-        });
-        return { result, record: await getUpdateRunAsync(runId) };
-      };
-
+      const update = () => prepareFromUpdater(updater, targetSha);
       const blocked = await update();
       expect(blocked.result).toMatchObject({
         status: "failed",
@@ -1334,7 +1328,8 @@ describe("preparing the selected Git release", () => {
       vi.mocked(updateStore.publishStaging).mockImplementation(publish);
       expect((await update()).result).toMatchObject({ status: "pending" });
       expect(await readTrial()).toMatchObject({ phase: "pending", version: targetVersion });
-      expect(await fs.realpath(slot)).toBe(serving);
+      const original = nested ? path.join(prefix, "lib/node_modules/openclaw") : slot;
+      expect(await fs.realpath(original)).toBe(serving);
     },
   );
 
@@ -1439,8 +1434,8 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it("preserves an external selection change instead of publishing a stale rollback target", async () => {
-    const fixture = await selectedRelease();
+  it.each([false, true])("preserves an external selection change (nested %s)", async (nested) => {
+    const fixture = await selectedRelease({ nested });
     vi.stubEnv("GIT_COMMIT", fixture.targetSha);
     const rename = fs.rename.bind(fs);
     let switched = false;
