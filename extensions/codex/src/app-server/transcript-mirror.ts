@@ -5,7 +5,11 @@ import {
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
@@ -75,6 +79,8 @@ export async function importCodexThreadHistoryToTranscript(params: {
 
 async function mirrorBestEffort(params: {
   assertWriteCurrent?: () => void;
+  /** The switch view this turn seeded; the terminal reply records it. */
+  contextHandoff?: ContextHandoffRecord;
   settlementWarning?: AttemptSettlementWarning;
   params: CodexRunAttemptParams;
   agentId?: string;
@@ -100,6 +106,8 @@ async function mirrorBestEffort(params: {
       turnId: params.turnId,
     });
     const recorder = params.params.userTurnTranscriptRecorder;
+    const { contextHandoff } = params;
+    const prepare = params.params.prepareAssistantTranscriptMessage;
     const admittedPromptIdentity = recorder?.getAdmissionReceipt()
       ? `${params.turnId}:prompt`
       : undefined;
@@ -126,7 +134,10 @@ async function mirrorBestEffort(params: {
               runId: params.params.runId,
               settlementWarning: params.settlementWarning,
             },
-      prepareAssistantTranscriptMessage: params.params.prepareAssistantTranscriptMessage,
+      prepareAssistantTranscriptMessage: contextHandoff
+        ? (message, sourceText) =>
+            withContextHandoff(prepare ? prepare(message, sourceText) : message, contextHandoff)
+        : prepare,
       config: params.params.config,
     });
     for (const receipt of mirrorResult.userMessageReceipts) {

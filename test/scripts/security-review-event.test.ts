@@ -117,6 +117,7 @@ type Trace = {
   hadOutput: boolean;
 };
 type Options = {
+  now?: string;
   eventName?: string;
   event?: Record<string, unknown>;
   run?: Record<string, unknown>;
@@ -166,7 +167,7 @@ function evaluate(options: Options = {}) {
     preload,
     `import { appendFileSync, existsSync } from "node:fs";
 import { installGuardClock } from ${JSON.stringify(resolve("test/fixtures/github-guard-clock.mjs"))};
-installGuardClock(${JSON.stringify(traceFile)});
+installGuardClock(${JSON.stringify(traceFile)}, ${Date.parse(options.now ?? "2026-01-02T00:00:00Z")});
 const responses = ${JSON.stringify(responses)};
 globalThis.fetch = async (url, options = {}) => {
   const parsed = new URL(url);
@@ -650,6 +651,40 @@ describe("automatic security review event resolution", () => {
 });
 
 describe("scheduled reconciliation", () => {
+  it("reselects pending completion after failed passes retain the successful-pass anchor until settlement", () => {
+    let statuses = [gateStatus("pending", at("23:30"))];
+    for (const [time, settled] of [
+      ["00:00", false],
+      ["00:10", false],
+      ["00:20", true],
+    ] as const) {
+      const now = `2026-01-02T${time}:00Z`;
+      const listingPath = ciRunsPath
+        .replace("20%3A00", "20%3A40")
+        .replace("2026-01-02T00%3A00", `2026-01-02T${time.replace(":", "%3A")}`);
+      const result = evaluate({
+        eventName: "schedule",
+        now,
+        responses: {
+          [scheduledRunsPath]: reply({ workflow_runs: [{ created_at: at("23:45") }] }),
+          [listingPath]: runListing([completed({ updated_at: at("23:43") })]),
+          [statusesPath()]: reply(settled ? [settledGate("2026-01-02T00:15:00Z")] : statuses),
+        },
+        expected: { include: settled ? [] : [completionEntry()] },
+      });
+      expect(result.listingRequests).toEqual([get(listingPath)]);
+      expect(result.requests[0]).toEqual(get(scheduledRunsPath));
+      if (!settled) {
+        statuses = result.published.map(({ body }) => ({
+          ...gateStatus("pending", now),
+          ...body,
+        }));
+      } else {
+        expect(result.requests.some(({ path }) => path.includes("/pulls/"))).toBe(false);
+      }
+    }
+  });
+
   it.each<[string, NonNullable<Options["responses"]>, boolean?, Selection?]>([
     [
       "covers the previous pass's grace period",

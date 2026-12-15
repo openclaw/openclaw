@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -42,14 +43,10 @@ function agentEvent(
 }
 
 function captureAnimationFrames() {
-  let nextFrame = 0;
-  const frames = new Map<number, FrameRequestCallback>();
-  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => frames.delete(id));
-  return { frames };
+  const clock = createFrameClock();
+  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(clock.request);
+  vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(clock.cancel);
+  return { frames: clock.frames, paint: () => clock.flush(0) };
 }
 
 beforeEach(() => {
@@ -65,7 +62,7 @@ afterEach(() => {
 
 describe("chat run publication", () => {
   it("publishes the first answer without a frame wait and coalesces continuing text", () => {
-    const { frames } = captureAnimationFrames();
+    const { paint } = captureAnimationFrames();
     const { state } = createSessionEventState({ chatRunId: "run", chatStream: "" });
     const observed: (string | null)[] = [];
     onTestFinished(chatRunPresentation(state).subscribe(() => observed.push(state.chatStream)));
@@ -76,11 +73,7 @@ describe("chat run publication", () => {
     chatEvent(state, "run", "delta", "First answer continues");
     chatEvent(state, "run", "delta", "First answer continues further");
     expect(observed).toEqual(["First answer"]);
-    const callbacks = Array.from(frames.values());
-    frames.clear();
-    for (const callback of callbacks) {
-      callback(0);
-    }
+    paint();
     expect(observed).toEqual(["First answer", "First answer continues further"]);
   });
 
@@ -268,14 +261,7 @@ describe("chat run publication", () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const { frames } = captureAnimationFrames();
-    const paint = () => {
-      const callbacks = Array.from(frames.values());
-      frames.clear();
-      for (const callback of callbacks) {
-        callback(0);
-      }
-    };
+    const { frames, paint } = captureAnimationFrames();
     const { state } = createSessionEventState({
       chatRunId: "run",
       chatStream: "Existing answer",
@@ -392,7 +378,7 @@ describe("chat run publication", () => {
   });
 
   it("publishes first observed analysis activity even without a tool-message or startup change", () => {
-    const { frames } = captureAnimationFrames();
+    const { paint } = captureAnimationFrames();
     const { state } = createSessionEventState({
       chatRunId: "run",
       knownAgentRunIds: new Set(),
@@ -407,11 +393,7 @@ describe("chat run publication", () => {
         phase: "update",
         title: "Thinking",
       });
-      const callbacks = Array.from(frames.values());
-      frames.clear();
-      for (const callback of callbacks) {
-        callback(0);
-      }
+      paint();
     }
     expect(state.knownAgentRunIds.has("run")).toBe(true);
     expect(state.chatRunStartup).toBeNull();

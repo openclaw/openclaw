@@ -12,12 +12,14 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { modelConfig } from "./context-config.test-support.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
 const model = { provider: "openai", model: "gpt-test" };
@@ -146,18 +148,23 @@ describe("settled fork cache identity and fastMode propagation", () => {
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
+    readOnly?: boolean;
+    permissionMode?: "full" | "read-only";
     boundaryCount: number;
     routePeerId?: string;
+    execution?: { tools: string[]; unresolvedToolNames: string[] };
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
+    let admittedReadOnly: boolean | undefined;
     await withSessionState(params.label, async ({ scope, state: fixtureState }) => {
       sourceSessionId = scope.sessionId;
-      if (params.fastMode !== undefined) {
+      if (params.fastMode !== undefined || params.permissionMode !== undefined) {
         await upsertSessionEntryCore(scope, {
           sessionId: scope.sessionId,
           updatedAt: 1,
           fastMode: params.fastMode,
+          permissionMode: params.permissionMode,
         });
       }
       const manager = SessionManager.open(scope);
@@ -166,7 +173,10 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        tools: [],
+        unresolvedToolNames: params.execution?.unresolvedToolNames,
+        tools: [
+          { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
+        ],
       });
       await manager.appendMessageAsync({
         role: "user",
@@ -210,12 +220,16 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
-          tools: [],
+          readOnly: params.readOnly,
+          onSourceAdmitted: (entry) => {
+            admittedReadOnly = entry.readOnly;
+          },
+          tools: params.execution?.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
-          cachePrewarm: true,
+          ...(params.execution ? {} : { cachePrewarm: true }),
           timeoutMs: 30_000,
         },
         async (res) => res,
@@ -226,8 +240,49 @@ describe("settled fork cache identity and fastMode propagation", () => {
       expect(spy).toHaveBeenCalledOnce();
       capturedCall = spy.mock.calls[0]?.[0];
     });
-    return { capturedCall, sourceSessionId };
+    return { capturedCall, sourceSessionId, admittedReadOnly };
   }
+
+  it("reports the restriction of a queued fork that starts in a read-only session", async () => {
+    const { capturedCall, admittedReadOnly } = await runSettledPrewarmFixture({
+      label: "newly-read-only",
+      boundaryCount: 3,
+      readOnly: false,
+      permissionMode: "read-only",
+    });
+    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(admittedReadOnly).toBe(true);
+  });
+
+  it("does not broaden a read-only fork when its source session later permits writes", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "retained-read-only",
+      boundaryCount: 3,
+      readOnly: true,
+      permissionMode: "full",
+    });
+    expect(capturedCall?.permissionMode).toBe("read-only");
+  });
+
+  it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
+    const replacement = createMcpStubTool("weather", "weather-probe");
+    const ordinary = createStubTool("read");
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "unresolved-execution",
+      boundaryCount: 0,
+      execution: { tools: ["read"], unresolvedToolNames: [replacement.name, ordinary.name] },
+    });
+    const pin = capturedCall!.sessionForkRequest!.pin!;
+    const listed = listSessionForkTools(pin, [
+      replacement,
+      createStubTool(replacement.name.toUpperCase()),
+      ordinary,
+    ]);
+    expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
+    expect(listed[1]?.execute).toBe(ordinary.execute);
+    expect(pin.tools).toContainEqual(expect.objectContaining({ name: "history_tool" }));
+    expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
 
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({

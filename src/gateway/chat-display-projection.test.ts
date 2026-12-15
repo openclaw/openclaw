@@ -11,6 +11,7 @@ import {
   sanitizeSessionRunError,
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -138,6 +139,25 @@ it("preserves catalog text that resembles an OpenClaw reply-control token", () =
       },
     ]),
   ).toEqual([expect.objectContaining({ content: [text("NO_REPLY")] })]);
+});
+
+it("keeps the internal provenance of a visible plugin event in history", () => {
+  const event = (sourceTool: string, messageText: string) =>
+    buildPersistedUserTurnMessage({
+      text: messageText,
+      timestamp: 2,
+      provenance: { kind: "internal_system", sourceTool },
+    });
+  const synced = "The observatory plugin finished syncing its schedule.";
+  expect(
+    projectChatDisplayMessages([event("plugin", synced), event("tool_handoff", "Private handoff")]),
+  ).toMatchObject([
+    {
+      role: "user",
+      content: synced,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    },
+  ]);
 });
 
 const phasedText = (value: string, phase: string) => ({
@@ -820,6 +840,11 @@ describe("recoverable oversized workspace receipts", () => {
         "A workspace file exceeds the 64 MiB limit.\n" +
         "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
       summaryAsTitle: true,
+      presentation: {
+        title: "A workspace file exceeds the 64 MiB limit.",
+        description:
+          "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      },
     });
     expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
   });
