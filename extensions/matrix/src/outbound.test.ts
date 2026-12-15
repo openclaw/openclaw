@@ -1,3 +1,7 @@
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chunkTextForOutbound, type OpenClawConfig } from "../runtime-api.js";
 
@@ -312,6 +316,65 @@ describe("matrixOutbound cfg threading", () => {
     ]);
     expect(result.receipt?.parts[1]).not.toHaveProperty("replyToId");
     expect(result.receipt?.parts[2]).not.toHaveProperty("replyToId");
+  });
+
+  it("continues past a partial first attachment and reports every accepted event", async () => {
+    const fallback = senderResult(
+      "answer\n[File not found.]",
+      ["$answer", "text", "$reply"],
+      ["$notice", "text"],
+    );
+    mocks.sendMessageMatrix
+      .mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("attachment was not delivered"), {
+          visibleReplySent: true,
+          messageIds: ["$answer", "$notice"],
+          receipt: fallback.receipt,
+          content: fallback.content,
+          replyToId: "$reply",
+        }),
+      )
+      .mockResolvedValueOnce(senderResult("report.pdf", ["$report", "media"]));
+
+    const error: unknown = await sendPayload(
+      {
+        text: "answer",
+        mediaUrls: ["https://example.com/missing.pdf", "https://example.com/report.pdf"],
+      },
+      { deliveryQueueId: "queue-partial", replyToId: "$reply", threadId: "$thread" },
+    ).catch((caught: unknown) => caught);
+
+    expect(mocks.sendMessageMatrix).toHaveBeenCalledTimes(2);
+    expect(mockOptions(mocks.sendMessageMatrix, 0)).toMatchObject({
+      mediaUrl: "https://example.com/missing.pdf",
+      deliveryPartIndex: 0,
+      deliveryPartCount: 2,
+    });
+    expect(mockOptions(mocks.sendMessageMatrix, 1)).toMatchObject({
+      mediaUrl: "https://example.com/report.pdf",
+      deliveryPartIndex: 1,
+      deliveryPartCount: 2,
+    });
+    expect(isChannelPartialDeliveryError(error)).toBe(true);
+    if (!isChannelPartialDeliveryError(error)) {
+      throw new Error("expected typed partial-delivery error");
+    }
+    expect(error.deliveryResult).toMatchObject({
+      visibleReplySent: true,
+      messageIds: ["$answer", "$notice", "$report"],
+      content: "answer\n[File not found.]\nreport.pdf",
+      threadId: "$thread",
+      replyToId: "$reply",
+      receipt: {
+        primaryPlatformMessageId: "$answer",
+        platformMessageIds: ["$answer", "$notice", "$report"],
+        parts: [
+          { platformMessageId: "$answer", kind: "text", index: 0, replyToId: "$reply" },
+          { platformMessageId: "$notice", kind: "text", index: 1 },
+          { platformMessageId: "$report", kind: "media", index: 2 },
+        ],
+      },
+    });
   });
 
   it("applies caption and presentation metadata to the first non-empty media URL", async () => {
