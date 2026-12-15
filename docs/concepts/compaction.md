@@ -70,7 +70,7 @@ When the agent has the `sessions_search` and `sessions_history` tools, the check
 
 1. If a reply is missing a heading, cites a message that does not exist, or is far over budget, OpenClaw asks for the checkpoint **once more**, stating what was wrong.
 2. If the original request is too large or does not produce a usable checkpoint, OpenClaw makes a separate summary request with images replaced by text placeholders. To fit the request, it shortens the oldest tool results first, then omits older messages if needed. This request also gets one rewrite.
-3. If that also fails, **nothing is written**: the history stays as it was. Before a model request, the turn continues when it still fits in the context window. When it does not, the turn reports the compaction failure, including provider request errors such as insufficient balance. Resolve that error and retry in the same conversation; resetting the session does not fix a provider error. If nothing can be compacted, the turn reports the context limit instead. `/compact` reports the failure.
+3. If that also fails, **no checkpoint is written**: the history stays as it was. Each summary request that reported usage still adds a usage receipt to the transcript (never sent to the model), so session usage and cost totals include it. Before a model request, the turn continues when it still fits in the context window. When it does not, the turn reports the compaction failure, including provider request errors such as insufficient balance. Resolve that error and retry in the same conversation; resetting the session does not fix a provider error. If nothing can be compacted, the turn reports the context limit instead. `/compact` reports the failure.
 
 ## Degraded checkpoints
 
