@@ -94,6 +94,14 @@ describe("skills-clawhub", () => {
     resetClawHubSkillTestMocks(workspaceDir);
   });
 
+  async function githubFixture(slug: string) {
+    const repo = path.join(workspaceDir, "extracted-github-repo");
+    const source = path.join(repo, "skills", slug);
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, "SKILL.md"), "# Test skill");
+    return repo;
+  }
+
   registerRemoteClawHubTests(() => workspaceDir);
 
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
@@ -439,7 +447,9 @@ describe("skills-clawhub", () => {
     }
     expect(result.warning).toBeUndefined();
 
-    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe("/tmp/extracted-skill");
+    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
+      path.join(workspaceDir, "extracted-skill"),
+    );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
         registry: "https://clawhub.internal.example",
@@ -766,7 +776,12 @@ describe("skills-clawhub", () => {
     });
     mocks.extract.mockImplementationOnce(async (params) => {
       expect(params.rootMarkers).toBeUndefined();
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(await githubFixture("aiq-deploy"));
+    });
+
+    mocks.install.mockResolvedValueOnce({
+      ok: true,
+      targetDir: path.join(workspaceDir, "skills", "aiq-deploy"),
     });
 
     const result = await install("aiq-deploy", { forceInstall: true });
@@ -779,7 +794,7 @@ describe("skills-clawhub", () => {
     expect(mocks.verdict).not.toHaveBeenCalled();
     expect(mocks.github).toHaveBeenCalledWith({ repo: "NVIDIA/skills", commit });
     expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
-      "/tmp/extracted-github-repo/skills/aiq-deploy",
+      path.join(workspaceDir, "extracted-github-repo", "skills", "aiq-deploy"),
     );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
@@ -832,7 +847,7 @@ describe("skills-clawhub", () => {
       },
     });
     mocks.extract.mockImplementationOnce(async (params) => {
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(await githubFixture("weather"));
     });
     hub.mockInstalledSkillFile("# Weather\n");
 

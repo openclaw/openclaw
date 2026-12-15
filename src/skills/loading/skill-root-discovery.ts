@@ -8,10 +8,7 @@ import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
-import {
-  comparePluginSkillDirNames as compareNames,
-  type PluginSkillRoot,
-} from "./plugin-skill-root.js";
+import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
@@ -181,7 +178,7 @@ function containsDiscoverableSkill(
       followSymlinks: false,
       maxCandidateDirs: opts.maxCandidateDirs,
     }).dirs;
-    for (const childDir of childDirs.toSorted(compareNames).slice(0, opts.maxCandidateDirs)) {
+    for (const childDir of childDirs.toSorted().slice(0, opts.maxCandidateDirs)) {
       if (candidate.depth === 0 && childDir === opts.skipTopLevelDirName) {
         continue;
       }
@@ -507,7 +504,7 @@ export function discoverSkillCandidates(params: {
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
-  const childDirs = childDirScan.dirs.toSorted(compareNames);
+  const childDirs = childDirScan.dirs.toSorted();
   const limitedChildren =
     maxSkillsLoadedPerSource === 0 ? [] : childDirs.slice(0, maxCandidatesPerRoot);
   if (
@@ -528,11 +525,12 @@ export function discoverSkillCandidates(params: {
       if (params.stagedGroupName && params.stagedGroupName !== "skills") {
         return { skillDir, name, depth: 2 };
       }
-      return {
-        skillDir,
-        name,
-        depth: name === "skills" && !hasSkillFileCandidate(skillDir) ? 0 : 1,
-      };
+      const nestedRoot =
+        name === "skills" &&
+        !hasSkillFileCandidate(skillDir) &&
+        (!params.stagedGroupName ||
+          containsDiscoverableSkill(baseDir, { maxCandidateDirs: maxCandidatesPerRoot }));
+      return { skillDir, name, depth: nestedRoot ? 0 : 1 };
     },
   );
 
@@ -575,7 +573,7 @@ export function discoverSkillCandidates(params: {
     const nestedChildren = nestedChildScan.dirs;
     reportTruncatedScan(nestedChildScan, candidate.skillDir);
 
-    for (const nestedName of nestedChildren.toSorted(compareNames).slice(0, maxCandidatesPerRoot)) {
+    for (const nestedName of nestedChildren.toSorted().slice(0, maxCandidatesPerRoot)) {
       scanQueue.push({
         skillDir: path.join(candidate.skillDir, nestedName),
         name: `${candidate.name}/${nestedName}`,
@@ -639,7 +637,7 @@ export function* discoverPluginSkills(
   const childDirScan = listChildDirectories(rootDir, {
     maxCandidateDirs: maxCandidatesPerRoot,
   });
-  const childDirs = childDirScan.dirs.toSorted(compareNames).slice(0, maxCandidatesPerRoot);
+  const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
   const windowLength = childDirs.length;
   if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {
     const inWindow = new Set(childDirs);

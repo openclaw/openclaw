@@ -58,8 +58,7 @@ export function registerRemoteClawHubTests(getWorkspaceDir: () => string) {
       ),
     );
     withExtractedArchiveRootMock.mockImplementation(async (params) => params.onExtracted(source));
-    installPackageDirMock.mockImplementation(async ({ sourceDir, targetDir, afterCopy }) => {
-      await afterCopy?.(sourceDir);
+    installPackageDirMock.mockImplementation(async ({ sourceDir, targetDir }) => {
       await fs.cp(sourceDir, targetDir, { recursive: true });
       return { ok: true };
     });

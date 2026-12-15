@@ -305,6 +305,18 @@ describe("skill archive install", () => {
     expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
   });
 
+  it.each([false, true])("checks a second skills folder (marker=%s)", async (marker) => {
+    const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+    await writeSkill(path.join(extractedRoot, "skills/a/b/c/d/e/f"), skillFileContent("Child"));
+    if (marker) {
+      await writeSkill(path.join(extractedRoot, "notes"), "# Notes");
+    }
+    expect((await install("skills", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+    const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+    expect(skills.map((entry) => entry.skill.name)).toEqual([marker ? "Child" : "Parent"]);
+  });
+
   it("discovers an oversized child when the file limit is raised after install", async () => {
     const maxSkillFileBytes = resolveSkillDiscoveryLimits().maxSkillFileBytes + 1;
     const dir = await installClawHubZip({

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Dirent } from "node:fs";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
@@ -85,16 +85,16 @@ async function hasSkillArchiveRoot(
   return false;
 }
 
-async function normalizeClawHubInstructions(
-  stageDir: string,
-  targetDir: string,
+async function needsClawHubNormalization(
+  sourceDir: string,
+  slug: string,
   limits?: SkillsConfig["limits"],
 ) {
-  const entries = await fs.readdir(stageDir, { withFileTypes: true });
+  const entries = await fs.readdir(sourceDir, { withFileTypes: true });
   if (entries.some((entry) => entry.isFile() && entry.name === "SKILL.md")) {
     return false;
   }
-  const canonical = path.join(stageDir, "SKILL.md");
+  const canonical = path.join(sourceDir, "SKILL.md");
   if (entries.some((entry) => entry.isDirectory()) && !(await pathExists(canonical))) {
     const source = "openclaw-workspace";
     const discovery = resolveSkillDiscoveryLimits({ skills: { limits } });
@@ -103,9 +103,9 @@ async function normalizeClawHubInstructions(
     let maxCandidatesPerRoot = discovery.maxCandidatesPerRoot;
     for (;;) {
       const scan = discoverSkillCandidates({
-        dir: stageDir,
+        dir: sourceDir,
         source,
-        stagedGroupName: path.basename(targetDir),
+        stagedGroupName: slug,
         limits: { ...discovery, maxCandidatesPerRoot },
         allowedSymlinkTargetRealPaths: [],
       });
@@ -137,11 +137,11 @@ async function normalizeClawHubInstructions(
       maxCandidatesPerRoot = DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN;
     }
   }
-  await canonicalizeInstructions(stageDir, entries);
   return true;
 }
 
-async function canonicalizeInstructions(stageDir: string, entries: Dirent[]) {
+async function canonicalizeInstructions(stageDir: string) {
+  const entries = await fs.readdir(stageDir, { withFileTypes: true });
   const canonical = path.join(stageDir, "SKILL.md");
   const matches = entries.filter((entry) => entry.name.toLowerCase() === "skill.md");
   const conflict = matches.find((entry) => entry.isDirectory());
@@ -275,10 +275,7 @@ export async function installExtractedSkillRoot(
                   recursive: true,
                   verbatimSymlinks: true,
                 });
-                await canonicalizeInstructions(
-                  stage,
-                  await fs.readdir(stage, { withFileTypes: true }),
-                );
+                await canonicalizeInstructions(stage);
                 return review(mode, stage);
               },
             ),
@@ -405,7 +402,9 @@ export async function applyExtractedSkillRoot(
     const before =
       params.changes && effectiveMode === "update" ? await snapshot(params.changes) : undefined;
     const stageInstructions =
-      isClawHub && (!params.beforeInstall || params.beforeNormalizedInstall !== undefined);
+      isClawHub &&
+      (!params.beforeInstall || params.beforeNormalizedInstall !== undefined) &&
+      (await needsClawHubNormalization(params.extractedRoot, params.slug, params.discoveryLimits));
     if (!stageInstructions) {
       const failure = await params.beforeInstall?.(effectiveMode);
       if (failure) {
@@ -424,14 +423,8 @@ export async function applyExtractedSkillRoot(
       copyErrorPrefix: "failed to install skill",
       afterCopy: stageInstructions
         ? async (stageDir) => {
-            const normalized = await normalizeClawHubInstructions(
-              stageDir,
-              targetDir,
-              params.discoveryLimits,
-            );
-            policyFailure = normalized
-              ? await params.beforeNormalizedInstall?.(effectiveMode, stageDir)
-              : await params.beforeInstall?.(effectiveMode);
+            await canonicalizeInstructions(stageDir);
+            policyFailure = await params.beforeNormalizedInstall?.(effectiveMode, stageDir);
             if (policyFailure) {
               throw new Error(policyFailure.error);
             }

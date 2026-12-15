@@ -6,6 +6,10 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
+import {
+  CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+  installExtractedSkillRoot,
+} from "./archive-install.js";
 import { policyScriptCommand } from "./install-policy.test-support.js";
 import { installSkill } from "./install.js";
 import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
@@ -222,29 +226,47 @@ describe("installSkillFromSource", () => {
     },
   );
 
-  it("copies the reviewed skill after a warning on a symlinked directory", async () => {
-    await writeSkill(sourceDir, { description: "Draft description" });
-    const alias = path.join(root, "skill-alias");
-    await fs.symlink(sourceDir, alias, "junction");
-
-    const capture = path.join(root, "policy.json");
-    const { targetDir } = await install({
-      spec: alias,
-      config: await capturePolicyConfig(capture),
-      onInstallPolicyWarning: async () => {
-        await writeSkill(sourceDir, { description: "Reviewed description" });
-        return { status: "approved" };
-      },
-    });
-    const reviewed = await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8");
-    expect(reviewed).toContain("Reviewed description");
-    expect(JSON.parse(await fs.readFile(capture, "utf8"))).toMatchObject({
-      sourcePath: await fs.realpath(sourceDir),
-      content: reviewed,
-    });
-    expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
-    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(reviewed);
-  });
+  it.each(["a symlinked directory", "a canonical ClawHub skill"] as const)(
+    "copies the reviewed skill after a warning on %s",
+    async (source) => {
+      await writeSkill(sourceDir, { description: "Draft description" });
+      const capture = path.join(root, "policy.json");
+      const policy = {
+        config: await capturePolicyConfig(capture),
+        onInstallPolicyWarning: async () => {
+          await writeSkill(sourceDir, { description: "Reviewed description" });
+          return { status: "approved" as const };
+        },
+      };
+      let targetDir: string;
+      if (source === "a symlinked directory") {
+        const alias = path.join(root, "skill-alias");
+        await fs.symlink(sourceDir, alias, "junction");
+        targetDir = (await install({ spec: alias, ...policy })).targetDir;
+      } else {
+        const result = await installExtractedSkillRoot({
+          workspaceDir,
+          extractedRoot: sourceDir,
+          slug: "source",
+          mode: "install",
+          rootMarkers: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+          policy: { ...policy, origin: { type: "clawhub", slug: "source" } },
+        });
+        if (!result.ok) {
+          throw new Error(result.error);
+        }
+        targetDir = result.targetDir;
+      }
+      const reviewed = await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8");
+      expect(reviewed).toContain("Reviewed description");
+      expect(JSON.parse(await fs.readFile(capture, "utf8"))).toMatchObject({
+        sourcePath: await fs.realpath(sourceDir),
+        content: reviewed,
+      });
+      expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
+      expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(reviewed);
+    },
+  );
 
   it("installs a valid SKILL.md that is hardlinked to another file", async () => {
     await writeSkill(sourceDir, { name: "linked-skill" });
