@@ -588,19 +588,21 @@ function ChatThreadContent(
           <Show when={input.props.backgroundWorkflow}>
             {(workflow) => (
               <div class="chat-thread-inner" data-workflow-run={workflow().runId}>
-                <ActivityGroup
-                  presentation="standalone"
-                  groups={groupMessages(buildMessageItems(workflow().tools)).filter(
-                    (item) => item.kind === "group",
-                  )}
-                  options={{
-                    showReasoning: false,
-                    runActive: true,
-                    activityRunId: workflow().runId,
-                    ...current().projection.toolDisclosures,
-                    inlineCommands: input.props.inlineCommands,
-                  }}
-                />
+                <Show when={input.props.showToolCalls}>
+                  <ActivityGroup
+                    presentation="standalone"
+                    groups={groupMessages(buildMessageItems(workflow().tools)).filter(
+                      (item) => item.kind === "group",
+                    )}
+                    options={{
+                      showReasoning: false,
+                      runActive: true,
+                      activityRunId: workflow().runId,
+                      ...current().projection.toolDisclosures,
+                      inlineCommands: input.props.inlineCommands,
+                    }}
+                  />
+                </Show>
                 <div class="chat-group assistant chat-group--working">
                   <div class="chat-group-messages">
                     <div class="row">

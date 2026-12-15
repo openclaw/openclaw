@@ -12,6 +12,13 @@ import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { createTestTranscript } from "./chat-view.test-helpers.ts";
+import { mountChatThread } from "./components/chat-thread.test-support.ts";
+import {
+  installTranscriptDomMocks,
+  resetTranscriptTestDom,
+  threadProps,
+} from "./components/chat-transcript.test-support.ts";
 import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
@@ -156,6 +163,29 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
   usage("moved", 24);
   usage("another", 71);
   expect(state.backgroundWorkflow?.outputTokens).toBe(24);
+  installTranscriptDomMocks();
+  const transcript = createTestTranscript("workflow-copy");
+  const props = threadProps("workflow-copy", state.sessionKey, [], {
+    backgroundWorkflow: state.backgroundWorkflow,
+    showToolCalls: true,
+  });
+  const view = mountChatThread(props, transcript);
+  onTestFinished(() => {
+    view.unmount();
+    transcript.dispose();
+    resetTranscriptTestDom();
+  });
+  const activity = "[data-workflow-run] .chat-group--activity";
+  await vi.waitFor(() => expect(view.container.querySelector(activity)).not.toBeNull());
+  view.update({ ...props, showToolCalls: false });
+  expect(view.container.querySelector(activity), "hidden tool rows").toBeNull();
+  expect(
+    view.container.querySelector("[data-workflow-run] .chat-subagent-detail__stop"),
+  ).not.toBeNull();
+  expect(
+    view.container.querySelector("[data-workflow-run] .chat-working-indicator__tokens")
+      ?.textContent,
+  ).toContain("24");
   const snapshot = pane.context.gateway.snapshot;
   const access = vi.spyOn(pane.context.gateway, "snapshot", "get").mockReturnValue({
     ...snapshot,
