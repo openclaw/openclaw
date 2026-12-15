@@ -310,6 +310,9 @@ describe("sidebar attention source publication", () => {
       inventoryRequest(() => cronPage(), auth),
       true,
     );
+    const key = resolveSidebarAttentionKey(harness.gateway);
+    const legacy = { kind: "modelAuthExpired", signature: "agent:main\nopenai" } as const;
+    dismissSidebarAttention(key, legacy);
     store = activate(harness);
     await waitLabels("OpenAI", "OpenAI");
     await vi.dynamicImportSettled();
@@ -345,6 +348,21 @@ describe("sidebar attention source publication", () => {
     broken.push("work");
     refresh();
     await waitLabels("OpenAI", "OpenAI");
+
+    store.dispose();
+    broken = ["work"];
+    dismissSidebarAttention(key, legacy);
+    invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
+    store = activate(harness);
+    await waitForFast(() =>
+      expect(loadDismissals(key).modelAuthExpired).not.toEqual([legacy.signature]),
+    );
+    expectLabels();
+    broken.push("studio");
+    refresh();
+    await waitForFast(() =>
+      expect(store?.entries).toMatchObject([{ meta: { context: "studio@example.test" } }]),
+    );
   });
 
   it.each(["account", "reconnect", "tenant"] as const)(

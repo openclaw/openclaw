@@ -18,7 +18,11 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
-export type SidebarAttentionDismissal = { kind: SidebarAttentionKind; signature: string };
+export type SidebarAttentionDismissal = {
+  kind: SidebarAttentionKind;
+  signature: string;
+  previousSignature?: string;
+};
 
 const STORED_DISMISSAL_KINDS = [...SIDEBAR_ATTENTION_DISMISSAL_KINDS, "cronFailed"] as const;
 export type SidebarAttentionDismissals = Partial<
@@ -204,30 +208,29 @@ export function reconcileSidebarAttentionDismissals(params: {
     if (!stored) {
       continue;
     }
-    const current = stored.filter((signature) => {
+    const current = stored.flatMap((signature) => {
       if (
         kind === "openClawIdRecoveryUse" ||
         kind === "modelAuthDeadline" ||
         kind === "automationResult" ||
-        kind === "automationScriptOffer"
+        kind === "automationScriptOffer" ||
+        (scope &&
+          kind === "modelAuthExpired" &&
+          signature.startsWith("agent:") &&
+          !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`))
       ) {
-        return true;
+        return [signature];
       }
-      const authoritative =
-        !scope ||
-        kind !== "modelAuthExpired" ||
-        !signature.startsWith("agent:") ||
-        signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
-      return (
-        !authoritative ||
-        active.some((dismissal) => dismissal.kind === kind && dismissal.signature === signature)
+      const match = active.find(
+        (dismissal) =>
+          dismissal.kind === kind &&
+          (dismissal.signature === signature || dismissal.previousSignature === signature),
       );
+      changed ||= match?.signature !== signature;
+      return match ? [match.signature] : [];
     });
     if (current.length > 0) {
       next[kind] = current;
-    }
-    if (current.length !== stored.length) {
-      changed = true;
     }
   }
   const pruned = changed ? next : dismissals;

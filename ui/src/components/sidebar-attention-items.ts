@@ -40,6 +40,7 @@ export function buildSidebarAttentionEntries(params: {
     signature: string,
     type: ModelAuthStatusProfile["type"],
     shared?: ModelAuthStatusProfile,
+    previousSignature?: string,
   ) => {
     const key = shared?.type === "api_key" ? shared : undefined;
     const canConnect = !key || key.logoutSupported;
@@ -48,7 +49,7 @@ export function buildSidebarAttentionEntries(params: {
       type: "attention",
       category: "system",
       kind: "modelAuthExpired",
-      dismissal: { kind: "modelAuthExpired", signature },
+      dismissal: { kind: "modelAuthExpired", signature, previousSignature },
       signature,
       requiresAction: true,
       severity: "error",
@@ -109,6 +110,11 @@ export function buildSidebarAttentionEntries(params: {
           `${profile.shared ? provider.provider : signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
           profile.type,
           profile,
+          provider.profiles.length === 1 &&
+            provider.status === "expired" &&
+            profile.status === "expired"
+            ? signature
+            : undefined,
         );
         reconnectShown = true;
       } else {
