@@ -21,15 +21,16 @@ session hosting with the same node-local setting:
 }
 ```
 
+An OpenClaw session placed on the node runs its turn on the Gateway: the model
+loop, prompt, transcript, and tool policy stay there. Commands and file tools run
+on the node through the `node` sandbox backend. The node must advertise sandbox
+exec support; an older node shows that it needs an update (run `openclaw update`,
+then reconnect it). Windows nodes can't host OpenClaw sessions because sandbox
+exec is POSIX-only.
+
 <Warning>
 Only enable session hosting on a machine you trust as shared Gateway infrastructure. Hosting consent applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
 </Warning>
-
-The Gateway applies plugin `before_agent_run` policies to OpenClaw node turns
-before persisting input or launching the worker. Blocked turns retain only the
-redacted block message and leave the node available for the next turn. The hook
-sees the Gateway input and history; node-local system context is assembled later
-and is not included. See [hook boundaries](/plugins/hooks#choose-a-hook).
 
 Restart the app or node host after enabling this setting. The macOS app owns
 one paired node identity and uses the shared node runtime for session hosting;
@@ -354,11 +355,10 @@ starting a turn, and cleanup continues to hold its worker slot until the
 process tree is gone.
 
 The picker derives every device row from `environments.list`. Every selected
-runtime requires an available, connected paired session host. OpenClaw worker
-turns additionally require captured exec-policy support and valid exact worker
-slots with at least one free or reclaimable idle slot. Codex paired-device execution launches its
-exec-server directly, so it does not consume or require a worker slot. Its
-required command must appear in the node's effective `invocableCommands`,
+runtime requires an available, connected paired session host. OpenClaw
+additionally requires sandbox exec support and does not consume or require a
+worker slot. Codex paired-device execution launches its exec-server directly, so
+it does not consume or require a worker slot either. Its required command must appear in the node's effective `invocableCommands`,
 not merely its declared capabilities. A declared command is usable only when
 the approved pairing and Gateway command allowlist both authorize it.
 Connected non-hosts, ineligible or saturated hosts, update-required devices,
@@ -376,12 +376,12 @@ arrives. Local remains selectable; cached worker slots never authorize a new
 remote session.
 
 Choose **Auto** to let the Gateway select an eligible paired,
-connected session host. For OpenClaw worker turns, it first prefers hosts with
-less admitted work relative to their worker capacity. It then compares free
-and reclaimable idle worker slots after accounting for dispatches still starting, and breaks
-remaining ties by device ID. A session's placement alone does not reserve a
-worker slot. Runtimes that do not consume worker slots choose the eligible host
-with the lowest device ID instead.
+connected session host. OpenClaw and Codex do not consume worker slots, so Auto
+chooses the eligible host with the lowest device ID. For a runtime that consumes
+worker slots, Auto first prefers hosts with less admitted work relative to their
+worker capacity. It then compares free and reclaimable idle worker slots after
+accounting for dispatches still starting, and breaks remaining ties by device ID.
+A session's placement alone does not reserve a worker slot.
 
 If a selected host becomes ineligible before workspace preparation begins, the
 Gateway tries the next ranked host, up to three hosts total, after confirming
@@ -413,7 +413,7 @@ until that exact current-v6 node runner reconnects. Gateway restart therefore
 shows an active device placement as offline until reconnect; current inventory
 then changes the projection to `available` and emits a session refresh. Exact
 worker slots gate only new placements whose runtime consumes a worker slot;
-they do not affect Codex remote execution or an existing session's availability.
+they do not affect OpenClaw or Codex placements or an existing session's availability.
 
 Control UI shows **Device offline** and waits by default without giving up the
 placement, workspace, or authority. Retry the next turn after the device
@@ -512,8 +512,8 @@ For a specific paired device that advertises `workerHost.deviceFolders: true`,
 choose **Existing folder on** _device_ in the workspace picker. Operators with
 `operator.admin` then browse folders on that device through its `fs.listDir`
 command; other operators enter an absolute path on that device. This option is
-not available for **Auto**, cloud workers, runtimes without worker-turn
-execution, or devices that do not advertise the capability. The listing is not limited to `folders` roots; the device validates the chosen
+not available for **Auto**, cloud workers, runtimes other than OpenClaw, or
+devices that do not advertise the capability. The listing is not limited to `folders` roots; the device validates the chosen
 folder when the session is created. The Gateway never browses or resolves this
 path locally.
 

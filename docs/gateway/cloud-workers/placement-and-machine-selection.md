@@ -34,7 +34,7 @@ the node's updated pairing surface if needed. Before each exec-server launch,
 OpenClaw also requires the normal node invocation approval; denying that
 request does not start a process.
 
-Codex launches its exec-server directly, so paired-device and cloud-node placement do not consume an OpenClaw worker slot and remain eligible when those slots are full. OpenClaw `worker-turn` placement still requires an available worker slot.
+Codex launches its exec-server directly, so paired-device and cloud-node placement do not consume a worker slot and remain eligible when those slots are full. OpenClaw placement does not consume a worker slot either.
 
 Approval permits process execution and filesystem access anywhere the node's
 operating system account allows. The exact placement workspace controls the

@@ -1038,8 +1038,6 @@ with the Gateway host:
   `node.invoke`, for example `system.run`, directly on a paired node without a
   session. A sandbox requirement does not contain that path; node command policy
   and approvals still apply. The stock OpenClaw ID guest preset lacks those scopes.
-- `worker-turn` cloud workers receive the agent's shared GitHub identity
-  regardless of `allowInSandbox`. Keep restricted people off worker profiles.
 - `sessions.others: "view"` exposes complete shared transcripts, including tool
   output, from every agent. Keep sensitive work in draft sessions.
 - Gateway-brokered GitHub publication uses the shared account. See

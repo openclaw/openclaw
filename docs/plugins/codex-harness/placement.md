@@ -130,9 +130,8 @@ See [Cloud workers and paired-device placement](/gateway/cloud-workers) and
 
 ## Run Codex on a cloud worker
 
-The bundled Crabbox provider supports both OpenClaw `worker-turn` and Codex
-`remote-exec`, so one configured cloud-worker profile is selectable for either
-harness. Choose the same **Cloud · profile** destination in New Session or
+OpenClaw and Codex both run cloud sessions in `remote-exec` mode, so one
+configured Crabbox cloud-worker profile is selectable for either harness. Choose the same **Cloud · profile** destination in New Session or
 Move Session after selecting a Codex model. Profile placement requires
 `operator.admin`. Start from a GitHub repository URL and optional ref without a
 Gateway checkout, or place an existing Gateway managed-worktree session.
