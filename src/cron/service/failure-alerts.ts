@@ -499,6 +499,7 @@ function maybeEmitFailureAlert(
     errorReason?: FailoverReason;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
+    hadPotentialSideEffects?: boolean;
     consecutiveCount: number;
     streakCount?: number;
     delivery?: CronDeliveryTrace;
@@ -583,9 +584,10 @@ function maybeEmitFailureAlert(
     (terminal || isJobEnabled(params.job));
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  const noticeOnly = params.hadPotentialSideEffects || isSignInFailure(params.errorReason);
   const repair =
     ownerConversation &&
-    !isSignInFailure(params.errorReason) &&
+    !noticeOnly &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
@@ -608,7 +610,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(plainOnly || params.hadPotentialSideEffects ? { plainOnly: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -641,7 +643,7 @@ function maybeEmitFailureAlert(
     });
     return;
   }
-  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+  if (ownerConversation && noticeOnly && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
       skipRepairAfterPost: true,
@@ -672,6 +674,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -708,6 +711,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

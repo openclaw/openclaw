@@ -89,6 +89,25 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it("posts an owner notice without asking for a second write after overload", () => {
+    const { job, deferredNotifications } = applyError(
+      { schedule: oneShot(), state: {} },
+      {
+        error: "Request failed",
+        errorClassification: { kind: "reason", reason: "overloaded" },
+        hadPotentialSideEffects: true,
+      },
+    );
+    expectDisabled(job, 1);
+    expect(deferredNotifications).toMatchObject([
+      {
+        kind: "auto-disabled",
+        skipRepairAfterPost: true,
+        text: expect.stringContaining("Cause: overloaded"),
+      },
+    ]);
+  });
+
   it.each<[string, Partial<CronJob>]>([
     [
       "failureAlert",

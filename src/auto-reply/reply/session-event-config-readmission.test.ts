@@ -464,6 +464,7 @@ it.for([
                 payloads: overflow ? [] : [{ text: "The report is complete." }],
                 meta: {
                   durationMs: 1,
+                  hadPotentialSideEffects: true,
                   error: overflow
                     ? {
                         kind: "context_overflow",
@@ -644,6 +645,7 @@ it.for([
               expect(completedOutcome.error).not.toMatch(/\/(?:compact|new)/);
             } else {
               expect(completedOutcome.automationResult).toMatchObject({
+                hadPotentialSideEffects: true,
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 usage: {

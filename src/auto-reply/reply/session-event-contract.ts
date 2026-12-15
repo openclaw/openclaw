@@ -47,6 +47,7 @@ export type SessionEventOutcome = {
   automationResult?: CronRunTelemetry &
     Pick<
       CronRunOutcome,
+      | "hadPotentialSideEffects"
       | "replyDisposition"
       | "diagnostics"
       | "result"

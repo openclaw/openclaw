@@ -330,7 +330,7 @@ To block this execution path, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST
 
 <AccordionGroup>
   <Accordion title="Retry behavior">
-    If the agent reports a possible side effect, such as a file write, OpenClaw does not automatically retry that failed occurrence. Check what changed before you run it again. Recurring jobs keep their future runs. Read-only tool calls do not prevent retries.
+    If the agent reports a possible side effect, such as a file write, OpenClaw does not automatically retry that failed occurrence. If a failure alert is due, the owner gets a notice instead of an automatic repair request. Check what changed before you run it again. Recurring jobs keep their future runs. Read-only tool calls do not prevent retries.
 
     **One-shot retry**: transient errors (rate limit, overload, network, timeout, server error) retry up to three times after 30 seconds, 60 seconds, and 5 minutes. A later provider rate-limit reset delays the retry until that time, including across Gateway restarts, without holding the failure notice for the extended wait. Pausing a one-shot also pauses its pending retry. Resuming the same schedule restores the retry deadline, even if it passed while paused. Watchdog stalls and caller aborts use the same bounded policy; rate-limited model fallback exhaustion retains its provider classification. Explicit user cancellation, revoked authentication, invalid configuration, and missing targets do not retry. After a permanent failure or the last retry, the job ends and its owner is notified. Gateway restart/drain interruptions retain the [restart recovery policy](/automation/cron-jobs/how-it-works#task-reconciliation).
 
