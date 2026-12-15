@@ -318,8 +318,6 @@ const DOCS_SHORTLINK_PATHS = new Set([
   "/zai",
 ]);
 const APP_RESOURCE_ROOT_SEGMENTS = new Set([
-  "__openclaw",
-  "__openclaw__",
   "_next",
   "api",
   "assets",
@@ -332,23 +330,17 @@ const APP_RESOURCE_ROOT_SEGMENTS = new Set([
   "ws",
   ...CONTROL_UI_ROOT_PUBLIC_ASSETS,
 ]);
-const APP_RESOURCE_PATH_PREFIXES = [
-  ["plugins", "diffs"],
-  ["plugins", "diffs-language-pack"],
-];
 
 export function isControlUiRoutePath(pathname: string): boolean {
   if (routeIdFromPath(pathname) !== null) {
     return true;
   }
   const basePath = currentControlUiBasePath();
-  if (!basePath) {
-    return false;
-  }
-  if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
-    return false;
-  }
-  return routeIdFromPath(pathname, basePath) !== null;
+  return (
+    basePath !== "" &&
+    (pathname === basePath || pathname.startsWith(`${basePath}/`)) &&
+    routeIdFromPath(pathname, basePath) !== null
+  );
 }
 
 export function currentControlUiBasePath(): string {
@@ -366,8 +358,7 @@ function pathSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean);
 }
 
-function stripCurrentControlUiBasePath(pathname: string): string[] {
-  const segments = pathSegments(pathname);
+function stripCurrentControlUiBasePath(segments: string[]): string[] {
   const baseSegments = pathSegments(currentControlUiBasePath());
   if (
     baseSegments.length === 0 ||
@@ -382,21 +373,12 @@ function isControlUiResourcePath(segments: string[]): boolean {
   if (segments.includes("__openclaw__") || segments.includes("__openclaw")) {
     return true;
   }
-  const segment = segments[0];
-  if (!segment || APP_RESOURCE_ROOT_SEGMENTS.has(segment)) {
-    return true;
-  }
-  return APP_RESOURCE_PATH_PREFIXES.some((prefix) =>
-    prefix.every((prefixSegment, index) => segments[index] === prefixSegment),
+  const [root, subpath] = segments;
+  return (
+    !root ||
+    APP_RESOURCE_ROOT_SEGMENTS.has(root) ||
+    (root === "plugins" && (subpath === "diffs" || subpath === "diffs-language-pack"))
   );
-}
-
-function isDocsRootPath(normalizedPath: string, segments: string[]): boolean {
-  if (DOCS_SHORTLINK_PATHS.has(normalizedPath)) {
-    return true;
-  }
-  const segment = segments[0];
-  return segment ? DOCS_ROOT_SEGMENTS.has(segment) : false;
 }
 
 export function normalizeDocsRootHref(href: string): string {
@@ -404,27 +386,23 @@ export function normalizeDocsRootHref(href: string): string {
   if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
     return href;
   }
-  try {
-    const url = new URL(trimmed, DOCS_ORIGIN);
-    if (url.origin !== DOCS_ORIGIN) {
-      return href;
-    }
-    const normalizedPath = url.pathname.replace(/\/+$/, "") || "/";
-    const segments = pathSegments(normalizedPath);
-    if (segments[0] === "plugins" && DOCS_PLUGIN_SECTIONS.has(segments[1] ?? "")) {
-      return url.href;
-    }
-    if (isControlUiRoutePath(normalizedPath)) {
-      return href;
-    }
-    const resourceSegments = stripCurrentControlUiBasePath(normalizedPath);
-    if (isControlUiResourcePath(resourceSegments)) {
-      return href;
-    }
-    return isDocsRootPath(normalizedPath, segments) ? url.href : href;
-  } catch {
+  const url = URL.parse(trimmed, DOCS_ORIGIN);
+  if (url?.origin !== DOCS_ORIGIN) {
     return href;
   }
+  const pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const segments = pathSegments(pathname);
+  const [root, subpath] = segments;
+  if (root === "plugins" && DOCS_PLUGIN_SECTIONS.has(subpath ?? "")) {
+    return url.href;
+  }
+  if (!DOCS_SHORTLINK_PATHS.has(pathname) && !DOCS_ROOT_SEGMENTS.has(root ?? "")) {
+    return href;
+  }
+  return isControlUiRoutePath(pathname) ||
+    isControlUiResourcePath(stripCurrentControlUiBasePath(segments))
+    ? href
+    : url.href;
 }
 
 export function markdownSanitizer(
