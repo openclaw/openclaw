@@ -436,6 +436,9 @@ describe("MCP directory in the system prompt", () => {
       );
       const directory = prompt.slice(prompt.indexOf(MCP_HEADING));
       expect(directory).toContain("demo__op_0 {}");
+      expect(directory).toMatch(/demo__op_\d+$/mu);
+      expect(directory).toContain("For missing inputs, use tool_search.");
+      expect(directory).toContain("honor required server instructions");
       expect(directory).not.toContain("tool_describe");
       expect(Buffer.byteLength(directory)).toBeLessThanOrEqual(4_096);
     });

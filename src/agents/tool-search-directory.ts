@@ -442,7 +442,7 @@ function mcpDirectoryHeading(
   const describe = controls.has(TOOL_DESCRIBE_RAW_TOOL_NAME);
   return [
     withInput
-      ? search
+      ? search && describe
         ? MCP_TOOL_DIRECTORY_CALL_WITH_INPUT
         : "Deferred MCP tools. Call dispatch_action with a listed name as id and args matching its listed input."
       : describe
@@ -450,7 +450,14 @@ function mcpDirectoryHeading(
         : "Deferred MCP tool schemas.",
     withInput && withoutInput && describe ? MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT : "",
     guided && describe ? MCP_TOOL_DIRECTORY_GUIDED : "",
-    !describe && (guided || withoutInput) ? "Only call tools with a listed input." : "",
+    !describe && guided
+      ? "Do not call [instructions] tools without their server instructions."
+      : "",
+    !describe && withoutInput
+      ? search
+        ? "For missing inputs, use tool_search. Call dispatch_action only with an exact ID and complete input signature; honor required server instructions."
+        : "Only call tools with a listed input."
+      : "",
     MCP_TOOL_DIRECTORY_UNTRUSTED,
   ]
     .filter(Boolean)
