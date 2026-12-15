@@ -143,6 +143,7 @@ export type OperationScope = {
   stateContext?: SqliteWorkerStateContext;
 };
 export type EnqueueOptions = {
+  onOpenByteRefusal?: (reason: Error) => void;
   requestClass?: string;
   maintenanceScope?: OpenClawDatabaseMaintenanceScope;
   cleanupAccess?: Pick<StateDatabaseSchemaLease, "assertDatabaseAccess">;

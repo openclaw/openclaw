@@ -269,6 +269,7 @@ export class SqliteWorkerBroker {
       await waitForSqliteOpen(this.lifecycle.retireActor(actor), options.signal);
       return this.openAdmitted(options, client);
     }
+    let localByteRefusal: Error | undefined;
     let resumeScheduledMaintenance: (() => void) | undefined;
     if (actor?.retirementRequested || actor?.cleanupState === "pending") {
       const pending = actor.retirementRequested ? actor.retirement : actor.closing;
@@ -377,6 +378,11 @@ export class SqliteWorkerBroker {
         sqliteWorkerRequestBytes(input, options.stateContext, options.preparation),
         {
           dispatchState: opening.openDispatch,
+          onOpenByteRefusal: parent
+            ? (reason) => {
+                localByteRefusal = reason;
+              }
+            : undefined,
           signal: options.signal,
           assertCurrent: options.assertCurrent,
           maintenanceScope: options.maintenanceScope,
@@ -425,7 +431,36 @@ export class SqliteWorkerBroker {
       }
     } catch (error) {
       resumeScheduledMaintenance?.();
-      return this.lifecycle.rejectActorAdmission(actor, error, options.maintenanceScope);
+      const rejection = this.lifecycle.rejectActorAdmission(actor, error, options.maintenanceScope);
+      if (!parent || !localByteRefusal || error !== localByteRefusal) {
+        return rejection;
+      }
+      try {
+        return await rejection;
+      } catch (settled) {
+        if (
+          settled !== localByteRefusal ||
+          actor.openDispatch.custody.postAttempted ||
+          actor.initialized ||
+          !this.lifecycle.unpostedSlotSettled(actor.slot) ||
+          actor.cleanupState !== "complete" ||
+          !actor.backendClosed ||
+          actor.references !== 0 ||
+          actor.slot.actors.has(actor) ||
+          this.actors.get(mapKey) === actor
+        ) {
+          throw settled;
+        }
+        await actor.nativeStopped;
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
+        assertStateAccess();
+        assertParent();
+        throw OptionalSessionPeerCapacityError.afterJoinedUnpostedOpen(
+          localByteRefusal,
+          actor.nativeStopped,
+        );
+      }
     }
     return this.bindClient<Operations>(owned, client, {
       releasePaths: retainSqliteWorkerAdmissionPathReferences(owned, admittedPaths),
@@ -587,7 +622,11 @@ export class SqliteWorkerBroker {
         this.bytes + this.inputAdmission.retainedBytes + reservedBytes >
           SQLITE_WORKER_MAX_QUEUED_BYTES)
     ) {
-      return reject(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+      const error = new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+      if (body.type === "open") {
+        options.onOpenByteRefusal?.(error);
+      }
+      return reject(error);
     }
     if (
       body.type !== "close" &&

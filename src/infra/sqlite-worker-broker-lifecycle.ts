@@ -66,6 +66,14 @@ export function createSqliteWorkerLifecycle({
   ) => Promise<unknown>;
   fail: (slot: Slot, error: unknown) => void;
 }) {
+  const retiringEmpty = new WeakSet<Slot>();
+  const plannedEmptyExit = new WeakMap<Slot, Error>();
+  function unpostedSlotSettled(slot: Slot): boolean {
+    return (
+      !slot.failed ||
+      (slot.exited && slot.custody.retired && slot.failed === plannedEmptyExit.get(slot))
+    );
+  }
   function sealClients(
     waiters: Iterable<Iterable<(error?: unknown) => void>>,
     retainSharedState = false,
@@ -274,8 +282,17 @@ export function createSqliteWorkerLifecycle({
     events.on("error", (error) => fail(slot, error));
     events.on("messageerror", (error) => fail(slot, error));
     events.once("exit", (code) => {
+      const expected =
+        retiringEmpty.has(slot) &&
+        slot.custody.retired &&
+        !slot.failed &&
+        !slot.actors.size &&
+        !slot.pendingOpens;
       slot.exited = true;
       fail(slot, new Error(`SQLite worker exited with code ${code}`));
+      if (expected && slot.failed) {
+        plannedEmptyExit.set(slot, slot.failed);
+      }
       for (const actor of slot.actors) {
         actor.backendClosed = true;
         actor.markNativeStopped();
@@ -505,6 +522,9 @@ export function createSqliteWorkerLifecycle({
 
   async function retireEmpty(slot: Slot): Promise<void> {
     if (!slot.actors.size && !slot.pendingOpens) {
+      if (!slot.custody.retired && !slot.failed) {
+        retiringEmpty.add(slot);
+      }
       await retire(slot);
     }
   }
@@ -540,6 +560,7 @@ export function createSqliteWorkerLifecycle({
     releaseActorReference,
     bindClientRelease,
     rejectSlotAdmission,
+    unpostedSlotSettled,
     rejectActorAdmission,
     retireActor,
     closeActor,

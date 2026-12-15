@@ -98,6 +98,7 @@ function observeBlockingWriter(storePath: string, observed: ReservationTiming): 
   }
 }
 
+const targetReadBarriers = ["transcript", "board"] as const;
 const reservationDiagnostics = channel("openclaw.agent-database.reservation");
 type WorkerReservationCaller = "session-reclamation.close";
 type DirectReservationCaller =
@@ -321,6 +322,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           keys,
+          sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
           resource: lane
             ? {
                 alternatives: ["pg-session-lane:0", "pg-session-lane:1"],
@@ -576,8 +578,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
       !inherited.length &&
       paths[0] === appendTarget.path
         ? [
-            "transcript",
-            "board",
             ...(appendTarget.kind === "consume" ? [`pg-session-id:${appendTarget.sessionId}`] : []),
             `pg-session-key:${appendTarget.sessionKey.toLowerCase()}`,
           ]
@@ -641,6 +641,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   storePath: pathname,
                   label: "agent database ordered read admission",
                   keys: targetReadKeys,
+                  sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
                   reentrant: true,
                   fn: next,
                   timing,

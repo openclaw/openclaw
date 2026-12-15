@@ -358,3 +358,56 @@ it.each(["clear", "drain"] as const)(
     expect(queues.size).toBe(0);
   },
 );
+
+it.each(["board", "transcript", "whole-store"])(
+  "preserves the earlier %s barrier across shared readers",
+  async (mode) => {
+    const { write, held, order } = createQueue();
+    const barrierKeys = mode === "whole-store" ? undefined : [mode];
+    const read = (key: string) => {
+      const started = makeGate(),
+        done = makeGate();
+      const work = write(
+        key,
+        async () => {
+          order.push(key);
+          started.resolve();
+          await done.promise;
+        },
+        { keys: [key], sharedKeys: ["board", "transcript"] },
+      );
+      return { started: started.promise, done, work };
+    };
+    const a = read("A"),
+      b = read("B");
+    await Promise.all([a.started, b.started]);
+    const fence = held("fence", barrierKeys);
+    const c = read("C");
+    a.done.resolve();
+    await a.work;
+    await nextTurn();
+    expect(order).toEqual(["A", "B"]);
+    b.done.resolve();
+    await fence.entered;
+    expect(order).toEqual(["A", "B", "fence"]);
+    fence.release();
+    await c.started;
+    c.done.resolve();
+    await Promise.all([b.work, fence.pending, c.work]);
+  },
+);
+it("allows shared reentry but not promotion to an exclusive writer", async () => {
+  const { write } = createQueue();
+  await write(
+    "outer",
+    async () => {
+      await expect(
+        write("reader", async () => 42, { keys: ["A"], sharedKeys: ["board"], reentrant: true }),
+      ).resolves.toBe(42);
+      await expect(
+        write("writer", async () => 42, { keys: ["board"], reentrant: true }),
+      ).rejects.toThrow("expand");
+    },
+    { keys: ["A"], sharedKeys: ["board", "transcript"] },
+  );
+});

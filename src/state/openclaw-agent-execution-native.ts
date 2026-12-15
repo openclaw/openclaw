@@ -534,7 +534,7 @@ export function createAgentDatabaseNativeGeneration(
             !openedStore &&
             !nativeIdentity &&
             !lease &&
-            !nativeStopped
+            OptionalSessionPeerCapacityError.matchesStopped(error, nativeStopped)
           ) {
             peerParent.declined = error;
             throw error;

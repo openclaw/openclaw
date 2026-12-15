@@ -18,7 +18,28 @@ export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
     },
 );
 
-export class OptionalSessionPeerCapacityError extends Error {}
+export class OptionalSessionPeerCapacityError extends Error {
+  static readonly #joined = new WeakMap<OptionalSessionPeerCapacityError, Promise<void>>();
+
+  static afterJoinedUnpostedOpen(
+    cause: Error,
+    stopped: Promise<void>,
+  ): OptionalSessionPeerCapacityError {
+    const refusal = new OptionalSessionPeerCapacityError(
+      "Optional writer open was declined and retired without posting",
+      { cause },
+    );
+    OptionalSessionPeerCapacityError.#joined.set(refusal, stopped);
+    return refusal;
+  }
+
+  static matchesStopped(
+    refusal: OptionalSessionPeerCapacityError,
+    stopped: Promise<void> | undefined,
+  ): boolean {
+    return OptionalSessionPeerCapacityError.#joined.get(refusal) === stopped;
+  }
+}
 
 export class SqliteWorkerError extends Error {
   constructor(
