@@ -8,8 +8,8 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
-import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { writeJsonTarget } from "../infra/json-file.js";
 import {
   tryReadJson5ObjectSync,
@@ -386,131 +386,61 @@ function resolveDirectoryEntryPath(resolved: string): string {
   }
 }
 
-function splitPathSegments(filePath: string): string[] {
-  return filePath.split(process.platform === "win32" ? /[\\/]/ : "/").filter(Boolean);
-}
+type RecordLocationState = "exists" | "missing" | "unknown";
 
-function withoutWindowsNamespace(filePath: string): string {
-  return process.platform === "win32" ? normalizeWindowsNamespaceAlias(filePath) : filePath;
-}
-
-type RemovedEntries = { paths: readonly string[]; identities: ReadonlySet<string> };
-
-function readEntryIdentity(stat: fs.BigIntStats): string | undefined {
-  return stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
-}
-
-function readPathIdentity(entry: string): string | undefined {
+function probeRecordLocation(location: string): RecordLocationState {
   try {
-    return readEntryIdentity(fs.lstatSync(entry, { bigint: true }));
-  } catch {
-    return undefined;
+    fs.statSync(location);
+    return "exists";
+  } catch (error) {
+    return isMissingPathError(error) ? "missing" : "unknown";
   }
 }
 
-// Another spelling with the same identity is the same entry only when the entry has one
-// name: a directory, or a link count of 1. Other names of a hard-linked symlink survive
-// its removal, so only its exact path matches.
-function readRemovedEntryIdentity(entry: string): string | undefined {
-  try {
-    const stat = fs.lstatSync(entry, { bigint: true });
-    return stat.isDirectory() || stat.nlink === 1n ? readEntryIdentity(stat) : undefined;
-  } catch {
-    return undefined;
-  }
+function isAtOrInsideDirectory(location: string, dir: string): boolean {
+  return location === dir || location.startsWith(`${dir}${path.sep}`);
 }
 
-function liesWithinRemovedEntry(location: string, removed: RemovedEntries): boolean {
-  for (let entry = location; ; entry = path.dirname(entry)) {
-    const identity = readPathIdentity(entry);
-    if (identity && removed.identities.has(identity)) {
-      return true;
-    }
-    if (path.dirname(entry) === entry) {
-      return false;
-    }
-  }
-}
-
-function traversesRemovedEntry(location: string, removed: RemovedEntries): boolean {
-  let current = path.parse(location).root;
-  let pending = splitPathSegments(location.slice(current.length));
-  for (let links = 0; pending.length > 0;) {
-    const [segment = "", ...rest] = pending;
-    pending = rest;
-    if (segment === ".") {
-      continue;
-    }
-    if (segment === "..") {
-      current = path.dirname(current);
-      continue;
-    }
-    const entry = path.join(current, segment);
-    if (removed.paths.includes(entry)) {
-      return true;
-    }
-    let target: string | undefined;
-    try {
-      const stat = fs.lstatSync(entry, { bigint: true });
-      const identity = readEntryIdentity(stat);
-      if (identity && removed.identities.has(identity)) {
-        return true;
-      }
-      target = stat.isSymbolicLink() ? fs.readlinkSync(entry) : undefined;
-    } catch {
-      return false;
-    }
-    if (target === undefined) {
-      current = entry;
-      continue;
-    }
-    if (++links > 40) {
-      return false;
-    }
-    if (path.isAbsolute(target)) {
-      const absolute = withoutWindowsNamespace(target);
-      current = path.parse(absolute).root;
-      pending = [...splitPathSegments(absolute.slice(current.length)), ...pending];
-    } else {
-      pending = [...splitPathSegments(target), ...pending];
-    }
-  }
-  return false;
-}
-
+// The filesystem settles every record it can reach: one that resolves before the removal is
+// retired only if it stops resolving afterward. A record that is already missing is retired
+// when its path is spelled at or inside a removed package, or when it is stored under a
+// removed plugin id. A record whose path cannot be inspected (EACCES, ELOOP, ...) is kept.
 function planInstallRecordSettlement(
   records: Record<string, PluginInstallRecord>,
   stale: readonly StaleManagedNpmBundledPlugin[],
   env: NodeJS.ProcessEnv | undefined,
 ): () => Record<string, PluginInstallRecord> {
-  const removedEntries = stale.map((plugin) =>
-    path.resolve(withoutWindowsNamespace(plugin.packageDir)),
-  );
-  const removed: RemovedEntries = {
-    paths: removedEntries.map((entry) => resolveDirectoryEntryPath(entry)),
-    identities: new Set(removedEntries.flatMap((entry) => readRemovedEntryIdentity(entry) ?? [])),
-  };
+  const removedDirs = stale.flatMap((plugin) => {
+    const packageDir = path.resolve(plugin.packageDir);
+    return [packageDir, resolveDirectoryEntryPath(packageDir)];
+  });
   const removedPluginIds = new Set(stale.map((plugin) => plugin.pluginId));
   const retired: string[] = [];
-  const resolvingBeforeRemoval: Array<[pluginId: string, resolved: string]> = [];
+  const resolvingBeforeRemoval: Array<[pluginId: string, location: string]> = [];
   for (const [pluginId, record] of Object.entries(records)) {
-    const location =
+    const stored =
       normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
-    const resolved = location ? resolveUserPath(withoutWindowsNamespace(location), env) : undefined;
-    if (
-      resolved &&
-      (liesWithinRemovedEntry(resolved, removed) || traversesRemovedEntry(resolved, removed))
+    if (!stored) {
+      if (removedPluginIds.has(pluginId)) {
+        retired.push(pluginId);
+      }
+      continue;
+    }
+    const location = resolveUserPath(stored, env);
+    const state = probeRecordLocation(location);
+    if (state === "exists") {
+      resolvingBeforeRemoval.push([pluginId, location]);
+    } else if (
+      state === "missing" &&
+      (removedPluginIds.has(pluginId) ||
+        removedDirs.some((dir) => isAtOrInsideDirectory(location, dir)))
     ) {
-      retired.push(pluginId);
-    } else if (resolved && fs.existsSync(resolved)) {
-      resolvingBeforeRemoval.push([pluginId, resolved]);
-    } else if (removedPluginIds.has(pluginId)) {
       retired.push(pluginId);
     }
   }
   return () => {
-    for (const [pluginId, resolved] of resolvingBeforeRemoval) {
-      if (!fs.existsSync(resolved)) {
+    for (const [pluginId, location] of resolvingBeforeRemoval) {
+      if (probeRecordLocation(location) === "missing") {
         retired.push(pluginId);
       }
     }
