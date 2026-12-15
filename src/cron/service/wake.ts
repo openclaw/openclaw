@@ -34,7 +34,7 @@ import {
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import { isCronRunPreservingCadence } from "./run-queue-wake.js";
 import type { CronServiceState } from "./state.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 
 function isRunningOnceReceiver(job: CronJob): boolean {
   return (
@@ -54,7 +54,7 @@ function resolveDeferredReceiver(
   if (
     !isJobEnabled(job) ||
     job.state.autoDisabled ||
-    !isTimeScheduledJob(job) ||
+    !canReceiveDeferredSessionEvents(job) ||
     !hasScheduledNextRunAtMs(next)
   ) {
     return undefined;
@@ -369,13 +369,7 @@ export async function wake(
       continue;
     }
     const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
-    if (
-      !target?.agentId ||
-      !target.sessionKey ||
-      !preparesCronSessionEvents(candidate) ||
-      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
-      !occurrence
-    ) {
+    if (!target?.agentId || !target.sessionKey || !occurrence) {
       continue;
     }
     const jobTarget = state.deps.resolveSessionEventTarget?.({

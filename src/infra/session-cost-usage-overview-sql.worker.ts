@@ -196,14 +196,23 @@ type OverviewEntries = {
   sessionId: (key: string) => string;
 };
 
-function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
+function readOverviewEntries(db: EngineConnection, ids: ReadonlySet<string>) {
   const stored = new Map<string, string | OverviewEntry>();
   const history = new Set<string>();
-  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery("history"))) {
+  const sessionIds = new Map<string, string>();
+  const related = new Set<string>();
+  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...ids], true))) {
+    if (!row.history) {
+      stored.set(row.session_key, row.facts);
+      sessionIds.set(row.session_key, row.session_id);
+      continue;
+    }
     try {
       const entry = decodeOverviewEntry(row.facts);
       for (const id of entry.usageFamilySessionIds ?? []) {
-        ids.add(id);
+        if (!ids.has(id)) {
+          related.add(id);
+        }
       }
       history.add(row.session_key);
       stored.set(row.session_key, entry);
@@ -211,11 +220,12 @@ function readOverviewEntries(db: EngineConnection, ids: Set<string>) {
       continue;
     }
   }
-  const sessionIds = new Map<string, string>();
-  for (const row of iterateStatement(db, sessionNodeUsageFactsQuery([...ids]))) {
-    if (!stored.has(row.session_key)) {
-      stored.set(row.session_key, row.facts);
-      sessionIds.set(row.session_key, row.session_id!);
+  if (related.size) {
+    for (const row of iterateStatement(db, sessionNodeUsageFactsQuery(db, [...related]))) {
+      if (!stored.has(row.session_key)) {
+        stored.set(row.session_key, row.facts);
+        sessionIds.set(row.session_key, row.session_id);
+      }
     }
   }
   const entries: OverviewEntries = {
@@ -502,7 +512,7 @@ function readUsageOverviewSqlInDatabase(
       dropped.add(rowId);
       continue;
     }
-    if (!entry) {
+    if (!entry || params.page.creatorsOnly) {
       rowAttributes.push(`${rowId}:${updatedAt}::${creatorId}`);
       continue;
     }
@@ -652,7 +662,7 @@ function readUsageOverviewSqlInDatabase(
     sql`${parts.kind} AS kind, ${parts.k1 ?? sql`NULL`} AS k1, ${parts.k2 ?? sql`NULL`} AS k2, ${parts.k3 ?? sql`NULL`} AS k3, ${parts.k4 ?? sql`NULL`} AS k4, ${parts.num ?? sql`NULL`} AS num, ${parts.rest ?? sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`}, ${parts.totals ?? sql.join(TOTAL_COLUMNS.map((name) => sql`0 AS ${ref(name)}`))}`;
   const missingCount = sql`sum(miss.n) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`;
   const creator = sql`ps.creator_id`;
-  const counted = sql`(ps.state < 2 AND (ps.first_at IS NOT NULL OR ps.messages > 0))`;
+  const counted = sql`(ps.state < 2 AND (ps.active_days <> '' OR ps.messages > 0))`;
   const duration = sql`(ps.last_at - ps.first_at)`;
   const live = sql`ps.row_id < ${keptStart}`;
   const pageMetric = {
@@ -703,21 +713,40 @@ function readUsageOverviewSqlInDatabase(
       kinds.map((kind) => sql`SELECT ${kind} AS kind`),
       sql` UNION ALL `,
     )}) g`;
-  const attributionGroups = sql`
+  const creatorTotals = params.page.creatorsOnly
+    ? sql`
 UNION ALL SELECT ${columns({
-    kind: prefixed(sql`g.kind`),
-    k1: sql`CASE g.kind WHEN 'channel' THEN ps.channel ELSE ${creator} END`,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, CASE g.kind WHEN 'creator' THEN sum(${counted}) ELSE 0 END AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-    totals: totals("ps"),
-  })} FROM ps${prefixes}${grain(["channel", "creator"])}
+        kind: "creator",
+        k1: sql`c.creator_id`,
+        rest: sql`c.sessions, c.cached, c.counted, 0 AS pending, c.latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: totals("rdays"),
+      })} FROM (
+    SELECT ps.creator_id, count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, max(ps.updated_at) AS latest
+    FROM ps GROUP BY ps.creator_id
+  ) c LEFT JOIN rdays ON rdays.creator_id = c.creator_id GROUP BY c.creator_id
+UNION ALL SELECT ${columns({
+        kind: "creator-day",
+        k1: sql`rdays.creator_id`,
+        num: sql`rdays.day`,
+        rest: sql`0 AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: sql.join(TOTAL_COLUMNS.map((name) => ref(name, "rdays"))),
+      })} FROM rdays WHERE rdays.day IS NOT NULL`
+    : sql`
+UNION ALL SELECT ${columns({
+        kind: prefixed(sql`g.kind`),
+        k1: sql`CASE g.kind WHEN 'channel' THEN ps.channel ELSE ${creator} END`,
+        rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, CASE g.kind WHEN 'creator' THEN sum(${counted}) ELSE 0 END AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+        totals: totals("ps"),
+      })} FROM ps${prefixes}${grain(["channel", "creator"])}
   WHERE ${admitted} AND (g.kind = 'creator' OR ps.channel IS NOT NULL)
   GROUP BY ${byPrefix}g.kind, 2
 UNION ALL SELECT ${columns({
-    kind: prefixed("creator-day"),
-    k1: creator,
-    num: sql`rdays.day`,
-    totals: totals("rdays"),
-  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day
+        kind: prefixed("creator-day"),
+        k1: creator,
+        num: sql`rdays.day`,
+        totals: totals("rdays"),
+      })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day`;
+  const attributionGroups = sql`${creatorTotals}
 UNION ALL SELECT ${columns({
     kind: prefixed("creator-activity"),
     k1: creator,
@@ -731,6 +760,7 @@ UNION ALL SELECT ${columns({
     rest: missingCount,
   })} FROM miss JOIN ps ON ps.row_id = miss.row_id${prefixes}${grain(["channel-missing", "creator-missing", "creator-day-missing"])}
   WHERE ${admitted} AND (g.kind <> 'channel-missing' OR ps.channel IS NOT NULL)
+    ${params.page.creatorsOnly ? sql`AND EXISTS (SELECT 1 FROM rdays WHERE missing_cost_entries > 0)` : sql``}
   GROUP BY ${byPrefix}g.kind, 2, 6, miss.label`;
   const summaryRest = sql`sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
       sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
@@ -852,6 +882,26 @@ pop AS MATERIALIZED (
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
+${
+  params.page.creatorsOnly
+    ? sql`
+rdays AS MATERIALIZED (
+  SELECT a.creator_id, ${day} AS day, ${totals("q")}
+  FROM pop JOIN rowattr a ON a.row_id = pop.row_id
+  CROSS JOIN session_usage_quarters q ON q.source_id = pop.source_id
+  WHERE pop.state < 2 AND ${quarterRange}
+  GROUP BY a.creator_id, day
+),
+ps AS MATERIALIZED (
+  SELECT p.row_id, a.updated_at, a.channel, a.creator_id,
+    max(p.state) AS state, max(p.scanned_at) AS scanned_at,
+    ${params.includeUntimestamped ? sql`sum(q.messages_total)` : sql`0`} AS messages,
+    coalesce(group_concat(DISTINCT ${day} ORDER BY ${day}), '') AS active_days
+  FROM pop p JOIN rowattr a ON a.row_id = p.row_id
+  LEFT JOIN session_usage_quarters q ON p.state < 2 AND q.source_id = p.source_id AND ${quarterRange}
+  GROUP BY p.row_id
+),`
+    : sql`
 rdays AS MATERIALIZED (
   SELECT pop.row_id, ${day} AS day, ${totals("q")},
     sum(q.messages_total) AS messages, sum(q.errors) AS errors,
@@ -884,7 +934,8 @@ bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
   WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
   LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
-),
+),`
+}
 -- CROSS JOIN keeps the population outer: each source seeks its model rows by primary key,
 -- never a scan of every stored model row.
 models AS MATERIALIZED (
@@ -938,8 +989,8 @@ SELECT ${columns({
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
       (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
-      ${summaryRest}`,
-    totals: totals("ps"),
+      ${params.page.creatorsOnly ? sql`0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count` : summaryRest}`,
+    totals: params.page.creatorsOnly ? undefined : totals("ps"),
   })} FROM ps WHERE ${live}${attributionGroups}${matchedGroups}
 ${
   params.page.creatorsOnly

@@ -1,4 +1,5 @@
 import { merge } from "solid-js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
@@ -338,12 +339,21 @@ export function projectChatTranscript(
       toggleExpansionState(expandedUserMessages, messageId);
     },
   };
+  const saved = readModelFallbackNotice(transcriptChain.fallback?.source);
+  const fallbackModel = props.runWorking && props.runId ? props.fallbackModel : undefined;
+  const recorded = fallbackModel && transcriptChain.recordedBackups?.has(fallbackModel);
+  const attempting =
+    fallbackModel && !recorded && props.startupLabel
+      ? `${props.startupLabel}: ${fallbackModel}`
+      : undefined;
+  const startupLabel =
+    recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
     bubbleActivityActive: bubbleActivityGroupKey !== undefined,
     assistant: assistantIdentity,
-    startupLabel: props.startupLabel,
+    startupLabel,
     retryAt: props.retryAt,
     waitingApproval: props.waitingApproval,
     waitingSubagents: subagents.wait
@@ -464,7 +474,7 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
-    props.startupLabel,
+    startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
     props.questionPrompts,
@@ -726,7 +736,16 @@ export function projectChatTranscript(
       return transcript.render(
         transcriptRows,
         renderRow,
-        latestTranscriptAnnouncement(collapsedItems, liveItem),
+        {
+          reply: latestTranscriptAnnouncement(collapsedItems, liveItem),
+          fallback: transcriptChain.fallback,
+          attempt:
+            attempting && fallbackModel && props.runId
+              ? { runId: props.runId, model: fallbackModel, text: attempting }
+              : undefined,
+          saved,
+          messages: props.messages,
+        },
         props.announceTranscript !== false && !search.open && !props.loading && !props.restoring,
         header,
         props.transcriptVisible ?? true,
