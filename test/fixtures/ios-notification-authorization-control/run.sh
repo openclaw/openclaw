@@ -8,6 +8,11 @@ bundle="dev.openclaw.notification-authorization-control"
 runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 device="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 sim=""
+gui_pid=""
+gui_started=0
+gui_survived=0
+gui_active_at_result=0
+gui_exit_code=""
 interrupted=0
 export CONTROL_PROOF="$proof" CONTROL_WORK="$work" CONTROL_RUNTIME="$runtime" CONTROL_DEVICE="$device"
 python3 - <<'PY'
@@ -18,23 +23,63 @@ with open(os.environ['CONTROL_PROOF'], 'w') as f:
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
 
+gui_running() {
+  local candidate
+  [[ -n "$gui_pid" ]] || return 1
+  for candidate in $(jobs -pr); do
+    [[ "$candidate" != "$gui_pid" ]] || return 0
+  done
+  return 1
+}
+
+stop_gui() {
+  local attempt code=0
+  [[ -n "$gui_pid" ]] || return 0
+  if gui_running; then
+    kill -TERM "$gui_pid" 2>/dev/null || true
+    for ((attempt=0; attempt<50; attempt++)); do
+      gui_running || break
+      sleep 0.1
+    done
+  fi
+  if gui_running; then
+    kill -KILL "$gui_pid" 2>/dev/null || true
+    for ((attempt=0; attempt<20; attempt++)); do
+      gui_running || break
+      sleep 0.1
+    done
+  fi
+  gui_running && return 1
+  wait "$gui_pid" || code=$?
+  gui_exit_code="$code"
+  [[ "$code" != 127 ]]
+}
+
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   set +e
-  local cleaned=1
+  local cleaned=1 gui_cleaned=1
   if [[ -n "$sim" ]]; then
     xcrun simctl terminate "$sim" "$bundle" >/dev/null 2>&1
+  fi
+  stop_gui 2>/dev/null || { gui_cleaned=0; cleaned=0; }
+  if [[ -n "$sim" && "$gui_cleaned" == 1 ]]; then
     xcrun simctl delete "$sim" >/dev/null 2>&1 || cleaned=0
   fi
-  CONTROL_CLEANED="$cleaned" CONTROL_EXIT="$status" CONTROL_INTERRUPTED="$interrupted" python3 - <<'PY'
+  CONTROL_CLEANED="$cleaned" CONTROL_EXIT="$status" CONTROL_INTERRUPTED="$interrupted" CONTROL_GUI_STARTED="$gui_started" CONTROL_GUI_SURVIVED="$gui_survived" CONTROL_GUI_ACTIVE="$gui_active_at_result" CONTROL_GUI_CLEANED="$gui_cleaned" CONTROL_GUI_EXIT="$gui_exit_code" python3 - <<'PY'
 import json, os
 p=os.environ['CONTROL_PROOF']
 with open(p) as f: d=json.load(f)
 d['cleanupConfirmed']=os.environ['CONTROL_CLEANED']=='1'
 d['interrupted']=os.environ['CONTROL_INTERRUPTED']=='1'
 d['exitCode']=int(os.environ['CONTROL_EXIT'])
-if not d['cleanupConfirmed'] or d['interrupted']: d['status']='failed'
+d['simulatorUI']={'started':os.environ['CONTROL_GUI_STARTED']=='1',
+                  'survivedStartup':os.environ['CONTROL_GUI_SURVIVED']=='1',
+                  'activeAtResult':os.environ['CONTROL_GUI_ACTIVE']=='1',
+                  'cleanupConfirmed':os.environ['CONTROL_GUI_CLEANED']=='1'}
+if os.environ['CONTROL_GUI_EXIT']: d['simulatorUI']['exitCode']=int(os.environ['CONTROL_GUI_EXIT'])
+if not d['cleanupConfirmed'] or d['interrupted'] or d['exitCode']!=0: d['status']='failed'
 with open(p,'w') as f: json.dump(d,f,indent=2)
 PY
   if [[ "$cleaned" == 1 && "$interrupted" == 0 ]]; then rm -rf -- "$work"; fi
@@ -139,6 +184,22 @@ sim="$(xcrun simctl create "notification-control-$GITHUB_RUN_ID" "$device" "$run
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
+stage simulator-ui
+if pgrep -x Simulator >/dev/null; then
+  stage preexisting-simulator-ui
+  exit 1
+else
+  query_status=$?
+  [[ "$query_status" == 1 ]] || exit 1
+fi
+simulator_ui="$(xcode-select -p)/Applications/Simulator.app/Contents/MacOS/Simulator"
+[[ -x "$simulator_ui" ]] || exit 1
+"$simulator_ui" -CurrentDeviceUDID "$sim" > "$work/simulator-ui.log" 2>&1 &
+gui_pid=$!
+gui_started=1
+sleep 1
+gui_running || exit 1
+gui_survived=1
 capture_services before-launch || true
 stage launch
 xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
@@ -178,5 +239,6 @@ p.write_text(json.dumps(d,indent=2))
 raise SystemExit(0 if d['status']=='passed' else 1)
 PY
 
+if gui_running; then gui_active_at_result=1; else probe_status=1; fi
 capture_services after-result || true
 exit "$probe_status"
