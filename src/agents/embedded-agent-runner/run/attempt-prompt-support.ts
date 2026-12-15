@@ -5,7 +5,6 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
-import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookLlmInputEvent } from "../../../plugins/hook-types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
 import {
@@ -226,7 +225,7 @@ type AttemptPromptObservabilityParams = Pick<
 >;
 type TrajectoryTool = Parameters<typeof toTrajectoryToolDefinitions>[0][number];
 
-export async function observeEmbeddedAttemptPrompt(input: {
+export function observeEmbeddedAttemptPrompt(input: {
   attempt: AttemptPromptObservabilityParams;
   cacheTrace: Pick<NonNullable<ReturnType<typeof createCacheTrace>>, "recordStage"> | null;
   contextTokenBudget: number;
@@ -256,7 +255,7 @@ export async function observeEmbeddedAttemptPrompt(input: {
   transcriptLeafId: string | null;
   transport: AgentSession["agent"]["transport"];
   uncompactedEffectiveTools: readonly TrajectoryTool[];
-}): Promise<{ skipPromptSubmission: boolean }> {
+}): { skipPromptSubmission: boolean } {
   const { attempt } = input;
   let skipPromptSubmission = input.skipPromptSubmission;
 
@@ -364,7 +363,6 @@ export async function observeEmbeddedAttemptPrompt(input: {
     !input.isRawModelRun &&
     input.hookRunner?.hasHooks("llm_input")
   ) {
-    await scheduledNoticePrompt(attempt.runId)?.();
     void input.hookRunner
       .runLlmInput(
         {

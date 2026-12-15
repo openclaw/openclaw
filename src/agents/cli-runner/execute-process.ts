@@ -517,18 +517,20 @@ export async function executeCliProcess(params: {
         );
         const { prepareCredentialUse } = context.preparedBackend;
         const beforePrompt = scheduledNoticePrompt(runParams.runId);
-        const prepareSubmission = beforePrompt
-          ? async (stage?: "launcher") => {
-              await prepareCredentialUse?.();
-              if (stage !== "launcher") {
-                await beforePrompt("transport");
+        const prepareInput = beforePrompt
+          ? async () => {
+              if (params.stdin) {
+                await prepareCredentialUse?.();
               }
+              await beforePrompt("transport");
             }
-          : prepareCredentialUse;
+          : params.stdin
+            ? prepareCredentialUse
+            : undefined;
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
-            prepareTargetSpawn: params.stdin ? prepareCredentialUse : prepareSubmission,
-            prepareInput: params.stdin ? prepareSubmission : undefined,
+            prepareTargetSpawn: prepareCredentialUse,
+            prepareInput,
             onInputSubmitted: onLaunch,
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,

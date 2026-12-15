@@ -302,11 +302,9 @@ it("hands off argv only after the Job launcher is ready and before sending the c
   const run = await supervisor.spawn({
     mode: "child",
     ...fixture,
-    prepareTargetSpawn: (stage) => {
-      if (stage !== "launcher") {
-        handoff();
-      }
-    },
+    input: "",
+    prepareInput: handoff,
+    onInputSubmitted: vi.fn(),
   });
   observeJob();
   finishRoot();

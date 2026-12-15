@@ -21,6 +21,7 @@ import {
   withExecRequestOwners,
   type ExecRequestIdentity,
 } from "./exec-request-context.js";
+import { scheduledNoticeBatches, scheduledNoticeStores } from "./scheduled-notice.js";
 import { generateSecureUuid } from "./secure-random.js";
 import {
   getSystemEventStorePath,
@@ -96,14 +97,6 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   durableKey?: string;
   restored?: boolean;
-  handoff?: {
-    prepare: (
-      keys: readonly string[],
-      assertCurrent: () => void,
-      transportAtMs?: number,
-    ) => Promise<void>;
-    restore: (keys: readonly string[], assertCurrent: () => void) => Promise<void | false>;
-  };
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -647,12 +640,44 @@ export async function prepareAutomationSystemEvents(
   }
   const pending = selected.flatMap((event) => {
     const owner = turnOwners.get(event)?.automation;
-    return owner?.durableKey && owner.handoff
-      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, handoff: owner.handoff }]
+    const handoff = owner?.durableKey && scheduledNoticeStores.get(owner.assertCurrent);
+    return owner?.durableKey && handoff
+      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, handoff }]
       : [];
   });
   const first = pending[0];
-  let awaitingSubmission: string[] | undefined;
+  if (first && runAtMs !== undefined) {
+    let awaitingSubmission: string[] | undefined;
+    scheduledNoticeBatches.set(assertCurrent, {
+      async markExposure(assertOccurrenceCurrent, source) {
+        if (pending.some((notice) => notice.receiver !== first.receiver)) {
+          throw new Error("Scheduled notices belong to different inboxes");
+        }
+        const keys = pending.map((notice) => notice.key);
+        await first.handoff.prepare(
+          keys,
+          assertOccurrenceCurrent,
+          source === "transport" ? runAtMs : undefined,
+        );
+        if (source === "transport") {
+          awaitingSubmission = keys;
+          return;
+        }
+        const exposed = pending.map((notice) => notice.event);
+        consumeSelectedSystemEventEntries(sessionKey, exposed);
+        selected = selected.filter((event) => !exposed.includes(event));
+      },
+      async restoreUnsubmitted() {
+        if (
+          awaitingSubmission &&
+          (await first.handoff.restore(awaitingSubmission, assertCurrent)) === false
+        ) {
+          return runAtMs;
+        }
+        return undefined;
+      },
+    });
+  }
   const settleStarted = () => {
     for (const event of selected) {
       const owner = turnOwners.get(event);
@@ -667,37 +692,6 @@ export async function prepareAutomationSystemEvents(
   return {
     events: selected.map(cloneSystemEvent),
     overflowIds,
-    markExposure:
-      first && runAtMs !== undefined
-        ? async (assertOccurrenceCurrent: () => void, source?: "transport") => {
-            if (pending.some((notice) => notice.receiver !== first.receiver)) {
-              throw new Error("Scheduled notices belong to different inboxes");
-            }
-            const keys = pending.map((notice) => notice.key);
-            await first.handoff.prepare(
-              keys,
-              assertOccurrenceCurrent,
-              source === "transport" ? runAtMs : undefined,
-            );
-            if (source === "transport") {
-              awaitingSubmission = keys;
-              return;
-            }
-            const exposed = pending.map((notice) => notice.event);
-            consumeSelectedSystemEventEntries(sessionKey, exposed);
-            selected = selected.filter((event) => !exposed.includes(event));
-          }
-        : undefined,
-    async restoreUnsubmitted() {
-      if (
-        first &&
-        awaitingSubmission &&
-        (await first.handoff.restore(awaitingSubmission, assertCurrent)) === false
-      ) {
-        return runAtMs;
-      }
-      return undefined;
-    },
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

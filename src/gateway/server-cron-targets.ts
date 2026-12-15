@@ -47,6 +47,7 @@ import {
 } from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
+import { scheduledNoticeStores } from "../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
@@ -562,6 +563,25 @@ export function createGatewayCronTargetResolver(
           const receiver = incoming?.coalescing;
           const paced = job.pacing ? incoming?.runNoticeIds : undefined;
           const belongsToRun = paced && (id === incoming?.id || paced.has(id));
+          const assertNoticeCurrent = () => assertSessionEventTargetCurrent(target);
+          if (notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff) {
+            scheduledNoticeStores.set(assertNoticeCurrent, {
+              prepare: (keys, assertCurrent, transportAtMs) =>
+                transportAtMs === undefined
+                  ? turns.enqueue(key, () =>
+                      deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
+                    )
+                  : setTransportReservation(keys, assertCurrent, transportAtMs),
+              restore: (keys, assertCurrent) =>
+                setTransportReservation(keys, assertCurrent).catch(() => {
+                  log.warn(
+                    { jobId: job.id },
+                    "cron: could not clear the notice transport reservation",
+                  );
+                  return false as const;
+                }),
+            });
+          }
           return enqueueAutomationSystemEvent(
             notice.text,
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
@@ -572,27 +592,8 @@ export function createGatewayCronTargetResolver(
               receiverKey: key,
               durableKey: id,
               restored: id !== incoming?.id,
-              handoff:
-                notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
-                  ? {
-                      prepare: (keys, assertCurrent, transportAtMs) =>
-                        transportAtMs === undefined
-                          ? turns.enqueue(key, () =>
-                              deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
-                            )
-                          : setTransportReservation(keys, assertCurrent, transportAtMs),
-                      restore: (keys, assertCurrent) =>
-                        setTransportReservation(keys, assertCurrent).catch(() => {
-                          log.warn(
-                            { jobId: job.id },
-                            "cron: could not clear the notice transport reservation",
-                          );
-                          return false as const;
-                        }),
-                    }
-                  : undefined,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
-              assertCurrent: () => assertSessionEventTargetCurrent(target),
+              assertCurrent: assertNoticeCurrent,
               prepare: () => prepareSessionEventTargetForHost(target),
               coalescing:
                 notice.custody?.kind === "scheduled" &&

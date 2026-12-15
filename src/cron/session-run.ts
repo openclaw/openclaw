@@ -9,7 +9,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { scheduledNoticePreparations } from "../infra/scheduled-notice.js";
+import { scheduledNoticeBatches, scheduledNoticePreparations } from "../infra/scheduled-notice.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
@@ -83,7 +83,7 @@ export async function runCronSessionTurn(
   const notices =
     params.sessionPreparation?.notices ??
     (await prepareAutomationSystemEvents(queueKey, job, job.state.runningAtMs));
-  const { markExposure } = notices;
+  const batch = scheduledNoticeBatches.get(notices.assertCurrent);
   let noticesStarted = false;
   let exposure: Promise<void> | undefined;
   let noticePreflightFailure: CronRunErrorClassification | undefined;
@@ -239,11 +239,11 @@ export async function runCronSessionTurn(
       resolveHookExternalContentSource(baseSessionKey);
     const promptTimeMs = Date.now();
     let sessionId: string | undefined;
-    if (markExposure) {
+    if (batch) {
       scheduledNoticePreparations.set(
         assertCurrent,
         (assertInputCurrent, source) =>
-          (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
+          (exposure ??= batch.markExposure(assertInputCurrent, source).catch((error: unknown) => {
             if (
               error instanceof PluginStateStoreError &&
               error.code === "PLUGIN_STATE_WRITE_FAILED" &&
@@ -380,9 +380,9 @@ export async function runCronSessionTurn(
     });
     const result = await receipt.settled;
     const unsubmittedNoticeAtMs =
-      exposure && !noticesStarted
+      exposure && batch && !noticesStarted
         ? await exposure.then(
-            () => notices.restoreUnsubmitted(),
+            () => batch.restoreUnsubmitted(),
             () => undefined,
           )
         : undefined;
@@ -459,7 +459,7 @@ export async function runCronSessionTurn(
       executionStarted: false,
     };
   } finally {
-    if (markExposure) {
+    if (batch) {
       scheduledNoticePreparations.delete(assertCurrent);
     }
     if (!params.sessionPreparation) {

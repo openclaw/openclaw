@@ -150,7 +150,7 @@ export type SpawnInput =
       input?: string;
       prepareInput?: () => void | Promise<void>;
       onInputSubmitted?: () => void;
-      prepareTargetSpawn?: (stage?: "launcher") => void | Promise<void>;
+      prepareTargetSpawn?: () => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
       releaseOnRootExit?: true;

@@ -27,6 +27,7 @@ import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { scheduledNoticeBatches } from "../infra/scheduled-notice.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
@@ -813,7 +814,9 @@ it.each(["read error", "second restart"])(
           resolveSessionEventTarget: adapter.resolveCronTarget,
           runSessionEvent: async ({ sessionPreparation }) => {
             const { notices } = sessionPreparation!;
-            await notices.markExposure?.(notices.assertCurrent, "transport");
+            await scheduledNoticeBatches
+              .get(notices.assertCurrent)
+              ?.markExposure(notices.assertCurrent, "transport");
             turns.push(notices.events.map(({ text }) => text));
             notices.settleStarted();
             return turns.length === 1

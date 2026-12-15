@@ -57,32 +57,22 @@ export type WindowsJobControlMessage = { job: string | undefined } & (
     >)
 );
 
-type WindowsJobCommand = [
+export function spawnWindowsJobChild(
   command: string,
   args: string[],
   options: SpawnOptions,
   admitCommand?: (launch: () => void) => void | Promise<void>,
-];
-
-export function spawnWindowsJobChild(...args: WindowsJobCommand) {
-  return resolveWindowsJobLauncher()?.(...args);
-}
-
-export function resolveWindowsJobLauncher() {
+): { child: ChildProcess; job: ManagedWindowsJob } | undefined {
   if (process.platform !== "win32") {
     return undefined;
   }
   const launcher = resolveManagedWindowsJobEntrypointUrl();
-  if (!existsSync(launcher) || !isSupported()) {
+  if (!existsSync(launcher)) {
     return undefined;
   }
-  return launchWindowsJobChild.bind(null, launcher);
-}
-
-function launchWindowsJobChild(
-  launcher: URL,
-  ...[command, args, options, admitCommand]: WindowsJobCommand
-): { child: ChildProcess; job: ManagedWindowsJob } {
+  if (!isSupported()) {
+    return undefined;
+  }
   const configuredStdio = options.stdio;
   const stdio: Exclude<StdioOptions, string> = Array.isArray(configuredStdio)
     ? [...configuredStdio]

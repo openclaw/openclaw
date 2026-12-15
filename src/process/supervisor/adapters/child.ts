@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
-  resolveWindowsJobLauncher,
+  spawnWindowsJobChild,
   WindowsJobSetupError,
   type ManagedWindowsJob,
   type WindowsJobExtinction,
@@ -42,6 +42,8 @@ import type {
 import { createManagedChildStdin, submitChildInput } from "./child-stdin.js";
 import { toStringEnv } from "./env.js";
 import { createProcessAdapterEvents } from "./process-events.js";
+
+class WindowsJobUnavailable extends Error {}
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
 const FORCED_WINDOWS_CLOSE_SETTLE_MS = 250;
@@ -114,7 +116,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   input?: string;
   prepareInput?: () => void | Promise<void>;
   onInputSubmitted?: () => void;
-  prepareTargetSpawn?: (stage?: "launcher") => void | Promise<void>;
+  prepareTargetSpawn?: () => void | Promise<void>;
   stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
@@ -166,7 +168,21 @@ export async function createChildAdapter(
         windowsVerbatimArguments: params.windowsVerbatimArguments,
       });
   const argv0 = invocation.command === params.argv[0] ? params.argv0 : undefined;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    if (params.abortSignal?.aborted) {
+      throw new Error("child construction aborted");
+    }
+  };
   const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  const prepareArgv = onArgvSubmitted && params.prepareInput;
+  const prepareTarget = prepareArgv
+    ? async () => {
+        await params.prepareTargetSpawn?.();
+        assertCurrent();
+        await prepareArgv();
+      }
+    : params.prepareTargetSpawn;
   const preparedSpawn = params.exactEnv
     ? { command: invocation.command, args: invocation.args, argv0, env: baseEnv, wrapped: false }
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
@@ -186,7 +202,7 @@ export async function createChildAdapter(
       executionScopeKey: params.executionScopeKey,
       assertCurrent: params.assertCurrent,
       beforeSpawn: params.beforeSpawn,
-      prepareTargetSpawn: params.prepareTargetSpawn,
+      prepareTargetSpawn: prepareTarget,
       initiateSpawn: params.initiateSpawn,
       command: preparedSpawn.command,
       args: preparedSpawn.args,
@@ -196,7 +212,7 @@ export async function createChildAdapter(
       env: preparedSpawn.env,
       stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
-      prepareInput: params.prepareInput,
+      prepareInput: prepareArgv ? undefined : params.prepareInput,
       onPendingLaunch: params.onPendingLaunch,
       onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
@@ -250,12 +266,6 @@ export async function createChildAdapter(
     ...(windowsShell ? { shell: true } : {}),
   };
 
-  const assertCurrent = () => {
-    params.assertCurrent?.();
-    if (params.abortSignal?.aborted) {
-      throw new Error("child construction aborted");
-    }
-  };
   let windowsJob: ManagedWindowsJob | undefined;
   let brokerChild: BrokerChild | undefined;
   let brokerGranted = false;
@@ -276,10 +286,11 @@ export async function createChildAdapter(
   let windowsCleanup: Promise<WindowsJobExtinction> | undefined;
   const launchGate = createDeferredCore();
   let windowsFallback: WindowsJobExtinction = { status: "uncertain", reason: "job-unavailable" };
-  let launchJob = resolveWindowsJobLauncher();
+  let tryWindowsJob = process.platform === "win32";
   const spawnChild = async () => {
-    if (params.prepareTargetSpawn) {
-      await params.prepareTargetSpawn(launchJob ? "launcher" : undefined);
+    const prepareSpawn = tryWindowsJob ? params.prepareTargetSpawn : prepareTarget;
+    if (prepareSpawn) {
+      await prepareSpawn();
     }
     return spawnAndWait({
       ...(process.platform === "win32"
@@ -290,17 +301,17 @@ export async function createChildAdapter(
                 nativeStarted = child.pid !== undefined;
                 return child;
               };
-              if (!launchJob) {
+              if (!tryWindowsJob) {
                 return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
               }
-              const owned = launchJob(
+              const owned = spawnWindowsJobChild(
                 command,
                 args,
                 { ...spawnOptions, signal: startupAbort?.signal },
                 async (launch) => {
                   await launchGate.promise;
-                  if (params.prepareTargetSpawn) {
-                    await params.prepareTargetSpawn();
+                  if (prepareTarget) {
+                    await prepareTarget();
                   }
                   assertCurrent();
                   params.beforeSpawn?.();
@@ -318,6 +329,12 @@ export async function createChildAdapter(
                   }
                 },
               );
+              if (!owned) {
+                if (prepareArgv) {
+                  throw new WindowsJobUnavailable();
+                }
+                return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
+              }
               windowsJob = owned.job;
               windowsCleanup = owned.job.certify();
               void windowsCleanup.catch(() => {});
@@ -367,14 +384,15 @@ export async function createChildAdapter(
       await windowsJob.admission;
     }
   } catch (error) {
-    if (!(error instanceof WindowsJobSetupError)) {
+    if (error instanceof WindowsJobSetupError) {
+      await windowsJob?.certify();
+      windowsFallback = { status: "uncertain", reason: error.reason, cause: error.cause };
+    } else if (!(error instanceof WindowsJobUnavailable)) {
       return launchFailed(error);
     }
-    await windowsJob?.certify();
-    windowsFallback = { status: "uncertain", reason: error.reason, cause: error.cause };
     windowsJob = undefined;
     windowsCleanup = undefined;
-    launchJob = undefined;
+    tryWindowsJob = false;
     spawned = await spawnChild();
   }
 
@@ -749,7 +767,7 @@ export async function createChildAdapter(
         throw new Error("worker lifecycle IPC channel was not created");
       }
       if (params.input !== undefined) {
-        if (params.prepareInput) {
+        if (!prepareArgv && params.prepareInput) {
           await params.prepareInput();
           assertCurrent();
         }
