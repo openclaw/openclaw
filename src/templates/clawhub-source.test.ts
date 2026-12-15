@@ -517,6 +517,18 @@ describe("public ClawHub Template catalog", () => {
     });
   });
 
+  it("returns optional script paths only when requested in catalog detail", async () => {
+    await prepareResolverFixture();
+    const scripts = path.join(fixtureRoot, "template-scripts");
+    await fs.mkdir(scripts);
+    await fs.writeFile(path.join(scripts, "brief.py"), "print(1)");
+    const detail = await readClawHubTemplateDetail({ packageName });
+    expect(detail.contents).not.toHaveProperty("scripts");
+    const expanded = await readClawHubTemplateDetail({ packageName, includeScripts: true });
+    expect(expanded.contents.scripts).toEqual(["brief.py"]);
+    expect(validateTemplatesCatalogDetailResult({ detail: expanded })).toBe(true);
+  });
+
   it("previews verified workspace files and declared skills", async () => {
     await expectPreview("instruction", "USER.md", "# Reader preferences\n");
     await expectPreview("instruction", "BOOTSTRAP.md", "# First-run setup\n");

@@ -187,7 +187,7 @@ export async function searchClawHubTemplates(
 }
 
 export async function readClawHubTemplateDetail(
-  params: ClawHubFetchOptions & { packageName: string; version?: string },
+  params: ClawHubFetchOptions & { packageName: string; version?: string; includeScripts?: boolean },
 ): Promise<ClawHubTemplateCatalogDetail> {
   requireTemplateName(params.packageName);
   if (params.version !== undefined) {
@@ -348,7 +348,7 @@ async function readPublicTemplate(params: Parameters<typeof readVerifiedArtifact
 }
 
 async function readClawHubTemplateContents(
-  params: ClawHubFetchOptions & ClawHubCoordinate,
+  params: ClawHubFetchOptions & ClawHubCoordinate & { includeScripts?: boolean },
   requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
   prepared: {
     download?: ClawHubDownloadResult;
@@ -460,7 +460,7 @@ async function readClawHubTemplateContents(
           value: {
             contents: {
               ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
-              ...(verified.source.scripts?.length
+              ...(params.includeScripts && verified.source.scripts?.length
                 ? { scripts: verified.source.scripts.map((s) => s.path) }
                 : {}),
               instructions: describedInstructions,

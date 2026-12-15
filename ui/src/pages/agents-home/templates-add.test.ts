@@ -492,6 +492,7 @@ describe("Template Add", () => {
 
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith("templates.catalog.detail", {
+        includeScripts: true,
         packageName: "@openclaw/another-template",
       }),
     );
