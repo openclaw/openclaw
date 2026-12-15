@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
@@ -891,4 +892,40 @@ it("keeps one owner list across a participant turn in a shared session", async (
     participation: { status: "requestable", tool: outside!.name, sessionKey },
   });
   expect(isAgentToolExecutionAvailable(guestTurn.find((tool) => tool.name === "read")!)).toBe(true);
+});
+
+it("lists the owner's file mutation tools to a guest but refuses those outside its invitation", async () => {
+  const { sessionKey, operator } = await webchatSession();
+  const workspaceDir = sessionDirs.make();
+  const owner = createOpenClawCodingTools({ ...operator, workspaceDir });
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+    tools: ["exec", "read", "sessions_spawn", "sessions_yield"],
+  });
+  const guestTurn = createOpenClawCodingToolsInternal({
+    ...operator,
+    workspaceDir,
+    unverifiedExecutionPolicy: true,
+    senderId: "guest",
+    senderIsOwner: false,
+    pluginExecutionAuthority: participant.pluginExecutionAuthority,
+  });
+  expect(surface(guestTurn)).toEqual(surface(owner));
+  const calls = {
+    write: { path: "guest.txt", content: "guest" },
+    edit: { path: "guest.txt", edits: [{ oldText: "guest", newText: "edited" }] },
+    apply_patch: { input: "*** Begin Patch\n*** Add File: guest.txt\n+guest\n*** End Patch" },
+  };
+  for (const [name, args] of Object.entries(calls)) {
+    const tool = guestTurn.find((candidate) => candidate.name === name);
+    expect(tool, name).toBeDefined();
+    expect(isAgentToolExecutionAvailable(tool!), name).toBe(false);
+    expect((await tool!.execute(`guest-${name}`, args)).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: name, sessionKey },
+    });
+  }
+  await expect(fs.access(path.join(workspaceDir, "guest.txt"))).rejects.toThrow();
 });
