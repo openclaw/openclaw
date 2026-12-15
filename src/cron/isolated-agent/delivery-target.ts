@@ -231,8 +231,6 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
-  // Shared history can belong to another chat. A per-peer DM, however, owns its
-  // recorded route even though its key does not include a channel name.
   const implicitSharedCurrent =
     options?.purpose !== "failure-alert" &&
     jobPayload.sessionTarget === "current" &&
