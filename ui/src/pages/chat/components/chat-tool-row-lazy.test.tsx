@@ -159,6 +159,28 @@ it("keeps card chrome through import recovery and retains the current resolved r
     const mutation = root.container.querySelector(`[data-tool-case="${name}"]`)!;
     expect(mutation.querySelector(".chat-tool-row__verb")?.textContent).toBe(verb);
   }
+  // mock-isolation: The lazy import must reject before the catalog can expose any exports.
+  vi.doMock(import("./chat-activity-summary.ts"), async () => {
+    throw new Error("Synthetic operation label failure");
+  });
+  try {
+    setMutations([
+      {
+        id: "receipt",
+        name: "sessions_send",
+        isError: true,
+        details: { status: "error", sentBeforeError: true },
+      },
+    ]);
+    flush();
+    await vi.dynamicImportSettled();
+    flush();
+    expect(
+      root.container.querySelector('[data-tool-case="sessions_send"] .chat-tool-row[aria-busy]'),
+    ).not.toBeNull();
+  } finally {
+    vi.doUnmock("./chat-activity-summary.ts");
+  }
   setMutations([]);
   setCard({
     id: "undo",

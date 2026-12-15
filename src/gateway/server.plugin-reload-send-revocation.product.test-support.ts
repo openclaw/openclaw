@@ -609,6 +609,7 @@ it.for(["allowed", "revoked"] as const)(
             runId: result.runId,
             status: "error",
             error: CONTINUATION_REVOKED,
+            targetDisposition: "not_accepted",
             sessionKey: targetKey,
           },
         ],

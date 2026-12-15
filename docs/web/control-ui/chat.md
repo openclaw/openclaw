@@ -97,11 +97,16 @@ confirmation shows their names and any available schedules in read-only cards.
 Commentary written alongside tool calls stays in place as its own row, and those
 calls join the activity group that follows it instead of appearing as separate rows.
 
-Tool activity names the recorded action and its target, such as a file, command,
-or conversation. Consecutive eligible actions share a factual summary such as
-**Read files, ran commands**. Expand the group to inspect individual inputs,
-outputs, and outcomes. Narration and events with their own placement separate
-activity groups.
+While work is running, the activity row shows the current action. Once it
+finishes, related steps share a short summary such as **Checked chats and
+subagents**. **Ran tests** describes the activity without claiming the tests
+passed. If the agent edits a file and retries a check, **Updated files** stays
+in the summary. Expand the row to see each attempt and any recorded exit code.
+Commentary and events with their own rows separate activity groups.
+
+For multiple messages, **1 sent · 1 failed** counts delivery attempts.
+Expand the row to see each recipient and outcome. **Delivery unconfirmed**
+means the destination may have received the message. Check before retrying.
 
 Claude CLI activity can appear while a turn is running. If the turn finishes
 silently without delivering a reply, Control UI hides its activity. The saved
@@ -109,11 +114,11 @@ transcript still contains the tool calls and results. Activity for delivered
 replies and errors stays visible.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
-execution title and source remain available in the call details. An execution
-without representative child actions keeps its descriptive title in the activity
-row, including when it fails. Starting another Code Mode execution does not by
-itself start another visual group. Activity
-summaries stay dimmed until hover or keyboard focus brightens their text, without
+execution title and source remain available in the call details. Chat hides
+successful executions that only check progress. If the execution fails, its
+title and failure stay visible. Starting another Code Mode execution does not
+by itself start another visual group. Activity summaries stay dimmed until
+hover or keyboard focus brightens their text, without
 an icon tooltip; screen readers retain the exact tool identity. The **Worked for**
 header shows elapsed time without adding a tool-call counter when expanded.
 When a run finishes while you are reading earlier work, that work stays open
@@ -261,14 +266,9 @@ shows **Stopped Atlas** for the same execution in that run, Chat skips the
 repeated stop notice. Listing subagents reads **Listed subagents**. Selecting a name
 opens that subagent in the **Subagents** panel; the rest of the row still
 expands the call's details. The panel labels elapsed
-work as **Duration** and shows **No subagents yet.** before any are listed. Collapsed activity counts subagents on
-their own, such as **1 other operation · 3 subagents**. A launch that was
-refused started no subagent and is counted with the other operations. While the
-step in progress has no title of its own, the collapsed row keeps showing that
-count. A launch that opens a
-child session in its own right, such as one asked for with `visible`, is not a
-subagent: its row and its place in that count stay those of an ordinary
-operation.
+work as **Duration** and shows **No subagents yet.** before any are listed.
+Only successful subagent launches count toward the total. A request that
+opens an interactive child chat stays with the other tool activity.
 
 The running count, the wait's count and name, and a launch row's state and link
 come from the session's subagent list. Until the pane has loaded it, the working
@@ -1088,18 +1088,21 @@ The Gateway logs a warning when chat naming fails.
 
 Collapsed tool rows keep the tool label visible and truncate long summaries with an ellipsis. Completed answers stay visible outside collapsed work, including when a later Gateway notice arrives. The completed response footer keeps the final answer's timestamp when earlier tool activity is restored after a reload. Expand a tool row to inspect its command, path, or query. Inspect subagent status from the parent conversation with `/subagents list` and `/subagents info <id|#>`, or read recent child messages with `/subagents log <id|#>`. See [Sub-agent slash command](/tools/subagents/slash-command).
 
-While the agent works, its latest tool-activity disclosure shows the current
-operation's purpose instead of operation counts. Within that disclosure, each title
-gets three seconds to read before a newer title replaces it; rapid calls keep only the newest
-pending update. The last purpose stays visible between tools, without a running
-ellipsis after that operation ends. The row stays expandable throughout. Failed
-or blocked operations and the end of the run bypass the hold, and settled activity
-returns to counts, or to a lone workflow's own row as described below. A new
-disclosure after inline narration starts with its own
-current purpose rather than moving an older operation across the narration.
-Reduced motion disables the title transition.
+While the agent works, the expandable row shows the current operation. Rapid
+updates share the row. A failure, a block, or the end of the run updates it
+immediately. When work ends, the row summarizes the recorded actions and
+outcomes. Commentary starts a new group. Reduced motion disables the title
+transition.
 
-Tool activity summaries count the operations inside a workflow rather than counting its wrapper again. A workflow whose recorded calls are all routine, such as plan or progress updates, is counted itself instead. Once it is no longer the live activity, activity that consists of one such successfully completed workflow shows that workflow's own titled row rather than a count; expand it for the routine calls and **Tool input**. A workflow that failed, was blocked, has no recorded outcome, or went through an approval review keeps the counted row with its status. Execution calls show the agent-provided purpose when available; titles describe intended work, while results determine success or failure. Recorded child calls appear under their operation instead of as separate peer rows. Expand the operation to inspect its children, then expand a child for its command, full output, and reported exit status. **Tool input** retains the wrapper's source and output. Collapsed operations include failures from their children, even when the wrapper or later calls succeed. Error messages and diagnostic paths stay inside the expandable tool details. Nested relationships use recorded call metadata from the same run and survive reloading; calls without an available, unambiguous parent stay separate. Untitled command previews flatten line breaks and truncate long commands; expanded details retain the original source.
+Chat summarizes the visible steps inside a workflow once. Expand the row for
+individual calls and **Tool input**. Titles describe the intended work. The
+recorded results determine whether it succeeded. A child call can fail even
+when its wrapper succeeds. Expand the child to inspect its command, full
+output, and reported exit status. **Tool input** retains the wrapper's source
+and output. Chat keeps error messages and diagnostic paths in the details.
+Nested calls stay grouped across reloads when they have an unambiguous parent
+in the same run. Untitled command previews shorten long commands and flatten
+line breaks. The details preserve the original source.
 
 Native Codex Code Mode calls show **run JavaScript** when no purpose is available. Expand **Tool input** to read the source. Captured text-block responses display their text directly, and completed command envelopes show readable output with nonzero exit codes kept visible. JSON output is indented without changing number or string values. **Raw details** retains the original response, including execution metadata. For long results, choose **Show full output** to inspect the complete response; copy and download preserve those captured bytes.
 

@@ -96,10 +96,7 @@ suite.define(() => {
       await historyPage.goto(`${suite.server.baseUrl}chat`);
       await historyPage.locator(".chat-text").getByText(completed, { exact: true }).waitFor();
       const group = historyPage.locator(".chat-activity-group__summary").first();
-      expect(await group.textContent()).not.toMatch(/failed|skipped|blocked/u);
-      expect(await group.locator(".chat-activity-group__label").textContent()).not.toContain(
-        "Write (failed)",
-      );
+      expect((await group.textContent())?.trim()).toBe("Command failed");
       await group.click();
       const historyRow = historyPage
         .locator(".chat-tool-msg-summary")
@@ -107,7 +104,7 @@ suite.define(() => {
       expect(await historyRow.textContent()).toContain("Skipped");
       await historyRow.click({ position: { x: 4, y: 4 } });
       expect(await historyPage.locator(".chat-tool-card__outcome").textContent()).toBe("Skipped");
-      expect(await group.textContent()).not.toMatch(/failed|skipped|blocked/u);
+      expect((await group.textContent())?.trim()).toBe("Command failed");
     } finally {
       await context.close();
     }

@@ -42,20 +42,6 @@ export function isStandaloneActivity(card: ToolCard): boolean {
   );
 }
 
-export function isExecutedCommandCard(card: ToolCard): boolean {
-  if (card.exitCode !== undefined) {
-    return true;
-  }
-  const call = unwrapToolCallForDisplay(card);
-  const args = asNullableRecord(call.args);
-  return (
-    card.bridgeDispatchStarted === true &&
-    call.name.trim().toLowerCase() === "exec" &&
-    !(typeof args?.command === "string" && args.command.trim()) &&
-    [args?.code, args?.input].some((code) => typeof code === "string" && code.trim())
-  );
-}
-
 export function isInvocationContainer(group: ToolCallGroup<ToolCard>): boolean {
   const call = unwrapToolCallForDisplay(group.card);
   const args = asNullableRecord(call.args);

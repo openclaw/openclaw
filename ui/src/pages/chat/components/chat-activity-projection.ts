@@ -82,18 +82,20 @@ function collectActivityGroup(
   const preparedByCall = new Map<string, ReturnType<typeof readPreparedActivity>[number]>();
   const suppressedCards = new Set<ToolCard>();
   const activityKeys = new Map<ReturnType<typeof readPreparedActivity>[number], string>();
-  const activity = shownGroups.flatMap<ProjectedActivity>((group, sourceOrder) => {
+  const activityOrder = new Map<ProjectedActivity, number>();
+  let sourceOrder = 0;
+  const activity = shownGroups.flatMap<ProjectedActivity>((group) => {
     if (group.compaction) {
       const compaction = group.compaction;
       const item: ProjectedActivity = {
         compaction,
-        sourceOrder,
         itemId: group.key,
         kind: "compaction",
         phase: compaction.phase === "active" ? "start" : "end",
         status: compaction.phase === "active" ? "running" : "completed",
         title: compaction.label,
       };
+      activityOrder.set(item, sourceOrder++);
       activityKeys.set(item, group.key);
       if (compaction.phase === "active" || (opts.runActive && group.runId === opts.activityRunId)) {
         currentRunActivity.add(item);
@@ -119,6 +121,7 @@ function collectActivityGroup(
       const runId = transcriptRunId(entry.message);
       const localPrepared = new Map(prepared.map((item) => [item.toolCallId, item]));
       for (const item of prepared) {
+        activityOrder.set(item, sourceOrder++);
         activityKeys.set(
           item,
           JSON.stringify([runId ?? entry.key, item.toolCallId ?? item.itemId]),
@@ -131,7 +134,7 @@ function collectActivityGroup(
         cards.push(card);
         toolContexts.set(card, {
           messageKey: entry.key,
-          sourceOrder,
+          sourceOrder: sourceOrder++,
           runId: card.runId ?? runId,
           disclosureId: `${entry.key}:toolcard:${index}`,
           onOpenWorkspaceFile: fileOptions.onOpenWorkspaceFile,
@@ -216,7 +219,6 @@ function collectActivityGroup(
       .filter((group) => !(group.children.length && isInvocationContainer(group)))
       .map((group, index) => [group.card, index]),
   );
-  const activityOrder = new Map(activity.map((item, index) => [item, index]));
   const representedActivity = new Set(
     [...preparedByCard.values()].map((item) => activityKeys.get(item)),
   );
@@ -247,6 +249,7 @@ function collectActivityGroup(
     cards,
     toolContexts,
     preparedByCard,
+    suppressedCards,
     currentRunActivity,
     activityKeys,
     visibleActivity,

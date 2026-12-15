@@ -4,6 +4,7 @@ import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { message, nativeMessage, pendingText } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { coalesceActivityRuns } from "./chat-turn-presentation.ts";
+import { summarizeOperations } from "./components/chat-activity-summary.ts";
 
 function marker(id: string, runId?: string, itemId?: string, timestamp = 2000) {
   return { role: "system", timestamp, __openclaw: { kind: "compaction", id, runId, itemId } };
@@ -118,7 +119,7 @@ it("does not reuse the live group key when a history prepend makes manual matchi
   expect(rows(prepended).some((row) => row.phase === "active")).toBe(true);
 });
 
-it("keeps six compactions count-free and puts compaction before generic tools", () => {
+it("keeps the active compaction visible beside generic activity", () => {
   const messages = Array.from({ length: 6 }, (_, i) => marker(String(i), "run", String(i)));
   const items = buildItems({ messages, runId: "run" });
   expect(items).toHaveLength(6);
@@ -135,8 +136,10 @@ it("keeps six compactions count-free and puts compaction before generic tools", 
     status: "running" as const,
   });
   expect(
-    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")]),
-  ).toBe("Compacting context, using tools");
+    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")], {
+      describe: summarizeOperations,
+    }).label,
+  ).toBe("Compacting context");
 });
 
 it("renders a legacy context event without changing adjacent messages", () => {

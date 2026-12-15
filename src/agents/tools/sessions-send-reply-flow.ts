@@ -467,6 +467,7 @@ export async function finishSessionsSendReply(params: {
       jsonResult({
         runId,
         status: result.status,
+        ...(result.status === "error" ? { targetDisposition: start.targetDisposition } : {}),
         error:
           result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
         sentBeforeError: true,

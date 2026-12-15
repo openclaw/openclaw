@@ -208,7 +208,7 @@ suite.define(() => {
             expect(await failedInspection.count()).toBe(0);
             const commands = page
               .locator(".chat-activity-group__summary")
-              .filter({ hasText: /^Ran commands/ });
+              .filter({ hasText: /Ran project checks.*Image inspection failed/ });
             expect(await commands.count()).toBe(1);
             await commands.click();
             await inspectedImages.nth(1).waitFor();

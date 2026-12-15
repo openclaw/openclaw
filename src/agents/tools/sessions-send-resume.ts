@@ -1,7 +1,5 @@
-import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { readAcpSessionEntryAsync } from "../../acp/runtime/session-meta.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/types.js";
 import { bindParentSubagentResume } from "../../gateway/session-subagent-resume.js";
@@ -9,6 +7,7 @@ import { jsonResult } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-helpers.js";
+import { sessionSendDispatchFailure, unconfirmedSessionSend } from "./sessions-send-helpers.js";
 
 export function captureSessionsSendResumeCaller(
   retainedSourceAssertion?: () => void,
@@ -79,9 +78,14 @@ export async function resumeSessionsSendTask(params: {
       ),
     );
     if (accepted.status !== "accepted" || accepted.taskRunId !== subagentResume.taskRunId) {
-      throw new Error(
-        "Gateway did not confirm the task resume; inspect subagents before retrying.",
-      );
+      return {
+        selfHeld: undefined,
+        result: unconfirmedSessionSend(
+          params.runId,
+          "Gateway did not confirm the task resume; inspect subagents before retrying.",
+          params.displayKey,
+        ),
+      };
     }
     recordSessionToolActionFact({
       operation: "send",
@@ -90,6 +94,7 @@ export async function resumeSessionsSendTask(params: {
       targetSessionKey: params.sessionKey,
     });
     return {
+      selfHeld: undefined,
       result: jsonResult({
         status: "accepted",
         mode: "resume",
@@ -100,14 +105,6 @@ export async function resumeSessionsSendTask(params: {
       }),
     };
   } catch (error) {
-    return {
-      selfHeld: readAgentSelfHeldRefusal(error),
-      result: jsonResult({
-        status: "error",
-        runId: params.runId,
-        sessionKey: params.displayKey,
-        error: formatErrorMessage(error),
-      }),
-    };
+    return sessionSendDispatchFailure(error, params.runId, params.displayKey);
   }
 }

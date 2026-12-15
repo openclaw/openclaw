@@ -4,7 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
+import type { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
@@ -49,6 +49,11 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import {
+  sendFailure,
+  sessionSendDispatchFailure,
+  unconfirmedSessionSend,
+} from "./sessions-send-helpers.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -122,12 +127,7 @@ export async function notifySessionsSendSession(params: {
       )
     : enqueue();
   if (!event?.id) {
-    return jsonResult({
-      runId: params.runId,
-      status: "error",
-      sessionKey: params.displayKey,
-      error,
-    });
+    return sendFailure("error", error, params.displayKey, params.runId);
   }
   return jsonResult({
     status: "queued",
@@ -300,7 +300,10 @@ export async function trySessionsSendActiveRunDelivery(
         };
       }
       if (steer.status === "indeterminate") {
-        throw new Error(steer.errorMessage);
+        return {
+          ok: false,
+          result: unconfirmedSessionSend(params.runId, steer.errorMessage, params.sessionKey),
+        };
       }
       if (
         params.allowActiveRunQueueDelivery &&
@@ -324,7 +327,7 @@ export async function trySessionsSendActiveRunDelivery(
     }
     return { fallbackSessionKey };
   } catch (error) {
-    return deliveryFailure(params, error);
+    return { ok: false, ...sessionSendDispatchFailure(error, params.runId, params.sessionKey) };
   }
 }
 
@@ -365,7 +368,12 @@ export async function recordSessionsSendForRequester(
     ),
   );
   if (!appended.ok) {
-    return deliveryFailure(params, `Message was not recorded: ${appended.error.code}`).result;
+    return sendFailure(
+      "error",
+      `Message was not recorded: ${appended.error.code}`,
+      params.sessionKey,
+      params.runId,
+    );
   }
   recordSessionToolActionFact({
     operation: "send",
@@ -397,6 +405,7 @@ export async function startSessionsSendAgentRun(
   params: SessionsSendDeliveryParams & { fallbackSessionKey?: string },
 ): Promise<SessionsSendStart> {
   const { fallbackSessionKey } = params;
+  const dispatchId = fallbackSessionKey ? crypto.randomUUID() : params.runId;
   const caller = getGatewayToolCallerIdentity();
   let fallback:
     | Awaited<ReturnType<NonNullable<SessionsSendDeliveryParams["prepareFallback"]>>>
@@ -440,7 +449,7 @@ export async function startSessionsSendAgentRun(
         ? {
             ...sendParams,
             sessionKey: fallbackSessionKey,
-            idempotencyKey: crypto.randomUUID(),
+            idempotencyKey: dispatchId,
           }
         : sendParams,
       timeoutMs: 10_000,
@@ -465,17 +474,15 @@ export async function startSessionsSendAgentRun(
       ? Promise.race([accepted.promise, responsePromise])
       : responsePromise);
     const responseRunId =
-      typeof response?.runId === "string" && response.runId ? response.runId : params.runId;
+      typeof response?.runId === "string" && response.runId ? response.runId : dispatchId;
     if (response?.admissionPending === true) {
       return {
         ok: false,
-        result: jsonResult({
-          runId: responseRunId,
-          status: "error",
-          error: "Gateway admission is still pending; inspect this run before retrying.",
-          sentBeforeError: true,
-          sessionKey: fallbackSessionKey ?? params.sessionKey,
-        }),
+        result: unconfirmedSessionSend(
+          responseRunId,
+          "Gateway admission is still pending; inspect this run before retrying.",
+          fallbackSessionKey ?? params.sessionKey,
+        ),
       };
     }
     return {
@@ -485,24 +492,15 @@ export async function startSessionsSendAgentRun(
       ...(fallbackSessionKey ? { a2aSessionKey: fallbackSessionKey } : {}),
     };
   } catch (err) {
-    const failure = deliveryFailure(params, err);
-    return fallbackSessionKey ? { ok: false, result: failure.result } : failure;
+    const failure = sessionSendDispatchFailure(
+      err,
+      dispatchId,
+      fallbackSessionKey ?? params.sessionKey,
+    );
+    return fallbackSessionKey ? { ok: false, result: failure.result } : { ok: false, ...failure };
   } finally {
     fallback?.close();
   }
-}
-
-function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
-  return {
-    selfHeld: readAgentSelfHeldRefusal(error),
-    ok: false as const,
-    result: jsonResult({
-      runId: params.runId,
-      status: "error",
-      error: error instanceof Error ? error.message : typeof error === "string" ? error : "error",
-      sessionKey: params.sessionKey,
-    }),
-  };
 }
 
 export function resolveConfiguredAgentMainSessionKey(params: {
