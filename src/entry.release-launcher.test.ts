@@ -76,6 +76,8 @@ it("holds the release lease while a process started from a prepared release runs
     env: {
       ...process.env,
       NODE_OPTIONS: "",
+      // The resident launcher forks with IPC, so the Gateway never re-spawns for the compile cache.
+      NODE_DISABLE_COMPILE_CACHE: "1",
       OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
       OPENCLAW_STATE_DIR: path.join(root, "state"),
       OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
