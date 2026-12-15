@@ -25,6 +25,17 @@ const SANDBOX_HOST_CSP_MAX_HEADER_BYTES = 6 * 1024;
 const SANDBOX_HOST_CSP_MAX_ENCODED_BYTES = Math.ceil(SANDBOX_HOST_CSP_MAX_JSON_BYTES / 3) * 4 + 4;
 const sandboxHostPaths = new LruCache<string>(64);
 
+// Injected into every App document: signals the proxy when the document
+// unloads (navigation commit), so the proxy can revoke the bridge before the
+// replacement document runs instead of waiting for its load event.
+function buildSandboxInnerUnloadSignalHtml(): string {
+  return `<script>(()=>{
+  addEventListener("pagehide", () => {
+    try { parent.postMessage({ type: "openclaw:sandbox-inner-unloading" }, "*"); } catch {}
+  }, true);
+})();</script>`;
+}
+
 function buildSandboxShortcutBridgeHtml(): string {
   return `<script>(()=>{
   const parent=window.parent;
@@ -280,6 +291,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const blockDescendantFrames = csp?.blockDescendantFrames === true;
   const serializedDocumentGuard = JSON.stringify(
     buildSandboxDocumentGuardHtml(blockDescendantFrames) +
+      buildSandboxInnerUnloadSignalHtml() +
       buildSandboxShortcutBridgeHtml() +
       buildSandboxWidgetScrollBridgeHtml() +
       WIDGET_SIZE_CONFIRMATION_HTML,
@@ -382,6 +394,10 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
             }, { once: true });
             let appDocumentLoads = 0;
             nextInner.addEventListener("load", () => {
+              // Backstop for the pagehide signal above: ignore load events
+              // from before the App document was installed, then count every
+              // later load as a navigation away from it.
+              if (nextInner.getAttribute("srcdoc") === null) return;
               appDocumentLoads += 1;
               // The first load is the App document just installed; any later
               // load means the frame navigated away from it.
@@ -445,6 +461,14 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     }
     if (event.source === inner.contentWindow) {
       if (bridgeRevoked) return;
+      if (event.data?.type === "openclaw:sandbox-inner-unloading") {
+        // The current App document is unloading: a navigation is committing.
+        // Revoke immediately, before the replacement document can run. The
+        // signal is forgeable only by the document that currently holds the
+        // bridge, and forging it only revokes that document's own bridge.
+        revokeBridge();
+        return;
+      }
       if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;
       if (event.data?.type === "openclaw:widget-bridge-port-offer" || event.data?.type === "openclaw:widget-prompt-offer") {
         const port = event.ports[0];

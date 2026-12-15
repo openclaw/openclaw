@@ -14,5 +14,11 @@ describe("buildSandboxHostProxyHtml", () => {
     // Revocation destroys the navigated browsing context instead of leaving
     // the relay's WindowProxy pointing at the replacement document.
     expect(html).toContain("inner.replaceWith(replacement)");
+    // App documents signal pagehide so revocation happens at navigation
+    // commit, before the replacement document can run.
+    expect(html).toContain("openclaw:sandbox-inner-unloading");
+    expect(html).toContain("pagehide");
+    // The load backstop ignores loads from before the App document install.
+    expect(html).toContain('getAttribute("srcdoc")');
   });
 });

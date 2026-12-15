@@ -242,6 +242,7 @@ export function runStandaloneMcpAppHost(config: {
       initialized = false;
       initializeAccepted = false;
       retireOperations();
+      fail("MCP App navigated away from its document; relaunch the view to continue");
       return;
     }
     if (message.method === "ping" && message.id !== undefined) {
