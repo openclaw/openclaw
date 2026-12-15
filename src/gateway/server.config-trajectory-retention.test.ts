@@ -38,17 +38,23 @@ afterEach(() => {
   sweeps.pending.length = 0;
 });
 
-async function drainSweeps(): Promise<void> {
+async function drainSweeps(): Promise<(Promise<void> | undefined)[]> {
+  const drained: (Promise<void> | undefined)[] = [];
   for (;;) {
     const batch = sweeps.pending.splice(0);
     if (batch.length === 0) {
-      return;
+      return drained;
     }
+    drained.push(...batch);
     await Promise.all(batch);
   }
 }
 
-function target(sessionId: string): SqliteTrajectoryRuntimeScope & { storePath: string } {
+function target(sessionId: string): SqliteTrajectoryRuntimeScope & {
+  agentId: string;
+  sessionKey: string;
+  storePath: string;
+} {
   return {
     agentId: "main",
     sessionId,
@@ -87,7 +93,9 @@ describe("gateway-applied trajectory retention config", () => {
     expect(recorder).not.toBeNull();
     recorder!.recordEvent("before-apply");
     await recorder!.flush();
-    await drainSweeps();
+    const defaultSweeps = await drainSweeps();
+    expect(defaultSweeps.length).toBeGreaterThan(0);
+    expect(defaultSweeps.every((pending) => pending !== undefined)).toBe(true);
     expect(await eventTypes(history)).toEqual(["historical"]);
 
     const original = await getCurrentConfigObject();
@@ -103,8 +111,9 @@ describe("gateway-applied trajectory retention config", () => {
 
     recorder!.recordEvent("after-apply");
     await recorder!.flush();
-    expect(sweeps.pending.length).toBeGreaterThan(0);
-    await drainSweeps();
+    const appliedSweeps = await drainSweeps();
+    expect(appliedSweeps.length).toBeGreaterThan(0);
+    expect(appliedSweeps.every((pending) => pending !== undefined)).toBe(true);
 
     expect(await eventTypes(history)).toEqual([]);
     expect(await eventTypes(current)).toEqual(["before-apply", "after-apply"]);
