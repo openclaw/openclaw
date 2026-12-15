@@ -101,23 +101,16 @@ type ChatEffortPickerPanelProps = Pick<
   | "fastMode"
   | "sessionKey"
   | "thinkingDisabled"
+  | "thinking"
   | "onFastModeSelect"
   | "onThinkingSelect"
 > & {
   view: {
-    sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
     hasThinkingOverride: boolean;
     selectedThinkingValue: string;
-    effectiveThinkingValue: string;
-    sliderIndex: number;
-    sliderUnanchored: boolean;
     reasoningValueText: string;
     reasoningValueLabel: string;
-    onlyStop: ChatEffortPickerParams["thinking"]["options"][number] | undefined;
-    onlyStopSelected: boolean;
-    modes: ChatEffortPickerParams["thinking"]["modes"];
-    defaultOnly: boolean;
   };
 };
 
@@ -160,6 +153,13 @@ function ReasoningOption(props: {
 
 export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   const view = () => props.view;
+  const stops = () => props.thinking.options;
+  const selection = () => props.thinking.selection;
+  const sliderIndex = () => {
+    const selected = selection();
+    return selected.kind === "anchored" ? selected.index : 0;
+  };
+  const sliderUnanchored = () => selection().kind === "unanchored";
   const select = (value: string) => void props.onThinkingSelect(value, props.sessionKey);
   const speed = createMemo(() => {
     const mode = props.fastMode;
@@ -227,19 +227,16 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       );
     }
   };
-  const committedSliderValue = createMemo(() => String(view().sliderIndex));
+  const committedSliderValue = createMemo(() => String(sliderIndex()));
   const sliderFraction = (index: number, count: number) => (count > 1 ? index / (count - 1) : 0);
   const syncSliderPreview = (
     input: HTMLInputElement,
     nextIndex?: number,
-    position = nextIndex ?? view().sliderIndex,
+    position = nextIndex ?? sliderIndex(),
   ) => {
-    const preview = nextIndex === undefined ? undefined : view().sliderStops[nextIndex];
-    const index = nextIndex ?? view().sliderIndex;
-    slider?.style.setProperty(
-      "--reasoning-fill",
-      String(sliderFraction(position, view().sliderStops.length)),
-    );
+    const preview = nextIndex === undefined ? undefined : stops()[nextIndex];
+    const index = nextIndex ?? sliderIndex();
+    slider?.style.setProperty("--reasoning-fill", String(sliderFraction(position, stops().length)));
     if (valueLabel) {
       valueLabel.dataset.inherited = String(!preview && !view().hasThinkingOverride);
     }
@@ -256,7 +253,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     for (const notch of notchElements) {
       notch.toggleAttribute(
         "data-filled",
-        Boolean(preview || !view().sliderUnanchored) &&
+        Boolean(preview || !sliderUnanchored()) &&
           Number(notch.dataset.chatThinkingStopIndex) <= position,
       );
     }
@@ -264,7 +261,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   const resetSliderPreview = (input: HTMLInputElement, restoreValue = false) => {
     previewIndex = undefined;
     if (restoreValue) {
-      input.value = String(view().sliderIndex);
+      input.value = String(sliderIndex());
     }
     syncSliderPreview(input);
   };
@@ -273,8 +270,8 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     const input = event.currentTarget as HTMLInputElement;
     const position = Number(input.value);
     const index = Math.round(position);
-    if (view().sliderStops[index]) {
-      const previous = previewIndex ?? view().sliderIndex;
+    if (stops()[index]) {
+      const previous = previewIndex ?? sliderIndex();
       previewIndex = index;
       syncSliderPreview(input, index, position);
       animateChange(previous, index);
@@ -284,9 +281,9 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     // SAFETY: Change, click, and keyboard commit all originate on the range input.
     const input = event.currentTarget as HTMLInputElement;
     const index = Math.round(Number(input.value));
-    const stop = view().sliderStops[index];
+    const stop = stops()[index];
     input.value = String(index);
-    animateChange(previewIndex ?? view().sliderIndex, index);
+    animateChange(previewIndex ?? sliderIndex(), index);
     resetSliderPreview(input);
     if (props.thinkingDisabled || !stop || stop.value === view().selectedThinkingValue) {
       return;
@@ -318,7 +315,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 >
                   {view().reasoningValueText}
                 </span>
-                <For each={view().sliderStops} keyed={(stop) => stop.value}>
+                <For each={stops()} keyed={(stop) => stop.value}>
                   {(stop, index) => (
                     <span
                       ref={elementRef<HTMLSpanElement>((element) => {
@@ -335,7 +332,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               </span>
             }
           />
-          {view().sliderStops.length > 1 ? (
+          {stops().length > 1 ? (
             <div
               ref={elementRef<HTMLDivElement>((element) => {
                 slider = element;
@@ -343,14 +340,14 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               })}
               class="chat-controls__reasoning-slider"
               style={{
-                "--reasoning-fill": sliderFraction(view().sliderIndex, view().sliderStops.length),
+                "--reasoning-fill": sliderFraction(sliderIndex(), stops().length),
               }}
             >
               <div class="chat-controls__reasoning-track" aria-hidden="true">
                 <div class="chat-controls__reasoning-fill" />
               </div>
               <div class="chat-controls__reasoning-dots" aria-hidden="true">
-                <For each={view().sliderStops} keyed={(stop) => stop.value}>
+                <For each={stops()} keyed={(stop) => stop.value}>
                   {(stop, index) => (
                     <span
                       ref={elementRef<HTMLSpanElement>((element) => {
@@ -360,9 +357,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                       class="chat-controls__reasoning-dot"
                       data-stop={stop().value}
                       data-chat-thinking-stop-index={index()}
-                      data-filled={
-                        !view().sliderUnanchored && index() <= view().sliderIndex ? "" : undefined
-                      }
+                      data-filled={!sliderUnanchored() && index() <= sliderIndex() ? "" : undefined}
                     />
                   )}
                 </For>
@@ -372,17 +367,17 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   "chat-controls__reasoning-range",
                   {
                     "chat-controls__reasoning-range--inherit": !view().hasThinkingOverride,
-                    "chat-controls__reasoning-range--unanchored": view().sliderUnanchored,
+                    "chat-controls__reasoning-range--unanchored": sliderUnanchored(),
                   },
                 ]}
                 type="range"
                 min="0"
-                max={view().sliderStops.length - 1}
+                max={stops().length - 1}
                 step="any"
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
-                data-chat-thinking-values={view()
-                  .sliderStops.map((stop) => stop.value)
+                data-chat-thinking-values={stops()
+                  .map((stop) => stop.value)
                   .join(",")}
                 aria-label={t("chat.selectors.thinkingLevel")}
                 aria-valuetext={view().reasoningValueLabel}
@@ -404,10 +399,10 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 }}
                 onClick={(event: MouseEvent) => {
                   if (
-                    view().sliderUnanchored &&
+                    sliderUnanchored() &&
                     !pointerCommitted &&
                     // SAFETY: This click handler belongs to the range input.
-                    Number((event.currentTarget as HTMLInputElement).value) === view().sliderIndex
+                    Number((event.currentTarget as HTMLInputElement).value) === sliderIndex()
                   ) {
                     onSliderCommit(event);
                   }
@@ -419,7 +414,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   }
                   const input = event.currentTarget;
                   const current = Math.round(Number(input.value));
-                  const last = view().sliderStops.length - 1;
+                  const last = stops().length - 1;
                   const rtl = getComputedStyle(input).direction === "rtl";
                   const next =
                     event.key === "Home"
@@ -454,15 +449,15 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 }
               />
             </div>
-          ) : view().onlyStop ? (
+          ) : stops().length === 1 ? (
             <ReasoningOption
-              value={view().onlyStop?.value ?? ""}
-              label={view().onlyStop?.label ?? ""}
-              selected={view().onlyStopSelected}
+              value={stops()[0]?.value ?? ""}
+              label={stops()[0]?.label ?? ""}
+              selected={!sliderUnanchored() && sliderIndex() === 0}
               disabled={props.thinkingDisabled}
               onSelect={select}
             />
-          ) : view().defaultOnly ? (
+          ) : props.thinking.defaultOnly ? (
             <ReasoningOption
               value=""
               label={t("chat.modelControls.default")}
@@ -471,24 +466,22 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               onSelect={select}
             />
           ) : undefined}
-          <For each={view().modes} keyed={(mode) => mode.value}>
-            {(mode) => (
-              <ReasoningOption
-                value={mode().value}
-                label={mode().label}
-                selected={view().effectiveThinkingValue === mode().value}
-                disabled={props.thinkingDisabled}
-                onSelect={(value) => {
-                  if (view().selectedThinkingValue === value) {
-                    select("");
-                  } else if (view().effectiveThinkingValue !== value) {
-                    select(value);
-                  }
-                }}
-                toggle
-              />
-            )}
-          </For>
+          {props.thinking.ultraLabel !== undefined && (
+            <ReasoningOption
+              value="ultra"
+              label={props.thinking.ultraLabel ?? ""}
+              selected={selection().value === "ultra"}
+              disabled={props.thinkingDisabled}
+              onSelect={(value) => {
+                if (view().selectedThinkingValue === value) {
+                  select("");
+                } else if (selection().value !== value) {
+                  select(value);
+                }
+              }}
+              toggle
+            />
+          )}
         </div>
       )}
       {props.fastMode.supported && (

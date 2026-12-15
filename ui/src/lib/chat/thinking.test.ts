@@ -163,7 +163,7 @@ it("keeps a saved Off on a non-reasoning model that also offers Ultra", () => {
   const session = { modelProvider: entry.provider, model: entry.id, thinkingLevel: "off" };
   expect(select({ catalog: [entry], session })).toMatchObject({
     options: [{ value: "off" }],
-    modes: [{ value: "ultra" }],
+    ultraLabel: "Ultra",
     selection: { source: "override", value: "off" },
   });
 });
@@ -208,7 +208,7 @@ it.each([true, false])(
       sessionsResult: roster(session, { ...sessionFor(defaults), ...profile }),
     });
     expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max"]);
-    expect(state.modes.map((mode) => mode.value)).toEqual(conflict ? [] : ["ultra"]);
+    expect(state.ultraLabel).toBe(conflict ? undefined : "Ultra");
     expect(state.inherited.value).toBe(conflict ? "" : "ultra");
   },
 );
@@ -228,13 +228,13 @@ it("offers only confirmed effort levels and keeps Ultra apart from them", () => 
 
   const first = route(confirmed);
   expect(first.options.map(({ value }) => value)).toEqual(["medium", "high"]);
-  expect(first.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
+  expect(first.ultraLabel).toBe("Ultra");
   expect(first.defaultOnly).toBe(false);
   expect(first.selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
 
   const unknown = route(fallback);
   expect(unknown.options).toEqual([]);
-  expect(unknown.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
+  expect(unknown.ultraLabel).toBe("Ultra");
   expect(unknown.defaultOnly).toBe(true);
   expect(unknown.inherited).toMatchObject({ named: false, displayLabel: "Default" });
   expect(unknown.selection).toMatchObject({
