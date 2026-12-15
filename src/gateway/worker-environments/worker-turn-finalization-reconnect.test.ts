@@ -32,7 +32,6 @@ import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import { createWorkerEnvironmentService } from "./service.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
-import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import * as worker from "./worker-turn-launcher.test-support.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
@@ -340,19 +339,21 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
     ]);
     expect(firstSettled).toBe(false);
     await connect();
+    await recovery.reconcileActive(worker.ENVIRONMENT_ID);
     release.resolve();
-    const failure = await withinTest(
+    const outcome = await withinTest(
       first.then(
-        () => undefined,
+        (result) => result,
         (error: unknown) => error,
       ),
       signal,
     );
-    expect(failure).toBeInstanceOf(WorkerWorkspaceReconciliationError);
+    expect(outcome).toMatchObject({ payloads: [{ text: "Reply 1" }] });
     await withinTest(waitForSessionRunEnd(worker.SESSION_ID, null), signal);
     await recovery.reconcileActive(worker.ENVIRONMENT_ID);
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     expect(await worker.placements.getAsync(worker.SESSION_ID)).toMatchObject({
+      state: "active",
       turnClaim: null,
       workspaceBaseManifestRef: worker.MANIFEST_REF,
     });
