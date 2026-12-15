@@ -226,6 +226,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
         <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
         <input type="password" value="Alpha BetaGamma">
+        <h2 aria-label="Account"><a href="/help">Help</a><img alt="Alpha"><img alt="BetaGamma"></h2>
+        <h2 aria-label="Alpha BetaGamma"><img alt="Alpha"><a href="/help">Help</a><img alt="BetaGamma"></h2>
         <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
         <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
         <input aria-label="Email" autocomplete="username" value="visible@example.test">
@@ -264,6 +266,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         for (const tree of [root, revealed]) {
           const ai = buildAiSnapshotFromChromeMcpSnapshot({ root: tree });
           expect(ai.snapshot).toContain("Order 91234567");
+          expect(ai.snapshot).toContain("Help");
           expect(ai.snapshot).toContain("visible@example.test");
           expect(ai.snapshot).not.toMatch(/4242424242424242|value="837"/);
           expect(JSON.stringify([tree, ai])).not.toMatch(/SECRET-|\b123 ?456\b/);

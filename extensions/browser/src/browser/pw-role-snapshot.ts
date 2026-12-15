@@ -5,7 +5,7 @@ import {
   SensitiveSnapshotValues,
   type FieldDescriptor,
   isSensitiveFieldDescriptor,
-  enterSnapshotLabel,
+  SnapshotLabelFragments,
   VALUE_FIELD_ROLES,
 } from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
@@ -413,25 +413,13 @@ export async function redactAiSnapshotFieldValues(
   if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
-  const scopes: number[] = [];
-  const fragments: Array<{ text: string; mask: () => void }> = [];
-  const flushFragments = () => {
-    if (fragments.length > 1) {
-      sensitive.matchText(
-        fragments.map(({ text }) => text),
-        (part) => fragments[part]!.mask(),
-      );
-    }
-    fragments.length = 0;
-  };
+  const fragments = new SnapshotLabelFragments(sensitive);
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
-    const independent = enterSnapshotLabel(
-      scopes,
+    const independent = fragments.enter(
       getIndentLevel(line),
       parsed?.role ?? "",
       Boolean(parsed?.nameToken),
-      flushFragments,
     );
     if (!parsed) {
       const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
@@ -451,11 +439,8 @@ export async function redactAiSnapshotFieldValues(
       const text = decodeSnapshotScalar(tail.slice(2));
       const head = line.slice(0, line.length - tail.length + 2);
       if (!independent) {
-        fragments.push({
-          text,
-          mask: () => {
-            lines[index] = head + REDACTED_FIELD_VALUE;
-          },
+        fragments.add(text, () => {
+          lines[index] = head + REDACTED_FIELD_VALUE;
         });
       }
       const masked = VALUE_FIELD_ROLES.has(role)
@@ -479,7 +464,7 @@ export async function redactAiSnapshotFieldValues(
       lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
     };
     if (!independent) {
-      fragments.push({ text: name, mask });
+      fragments.add(name, mask);
     }
     if (
       sensitive.redact(name) !== name ||
@@ -488,7 +473,7 @@ export async function redactAiSnapshotFieldValues(
       mask();
     }
   }
-  flushFragments();
+  fragments.flush();
   return lines.join("\n");
 }
 

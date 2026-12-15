@@ -395,6 +395,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <h2>Unrelated heading</h2>
           <h2><img alt="Alpha"><img alt="BetaGamma"></h2>
           <h2 aria-label="Account"><a href="/help">Help</a><img alt="Alpha"><img alt="BetaGamma"></h2>
+          <h2 aria-label="Alpha BetaGamma"><img alt="Alpha"><a href="/help">Help</a><img alt="BetaGamma"></h2>
           <input autocomplete="one-time-code" value="987654">
           <p>987</p><p>654</p>
           <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>

@@ -474,29 +474,41 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-export function enterSnapshotLabel(
-  scopes: number[],
-  depth: number,
-  role: string,
-  named: boolean,
-  flush: () => void,
-): boolean {
-  const previous = scopes.length;
-  while (scopes.length && scopes[scopes.length - 1]! >= depth) {
-    scopes.pop();
+type LabelScope = { depth: number; fragments: Array<{ text: string; mask: () => void }> };
+
+export class SnapshotLabelFragments {
+  private readonly scopes: LabelScope[] = [{ depth: -1, fragments: [] }];
+
+  constructor(private readonly sensitive: SensitiveSnapshotValues) {}
+
+  enter(depth: number, role: string, named: boolean): boolean {
+    this.flush(depth);
+    const independent =
+      (named && this.scopes.length === 1 && role !== "img" && role !== "image") ||
+      INTERACTIVE_ROLES.has(role) ||
+      CONTENT_ROLES.has(role) ||
+      role === "paragraph";
+    if (independent) {
+      this.scopes.push({ depth, fragments: [] });
+    }
+    return independent;
   }
-  const independent =
-    (named && scopes.length === 0) ||
-    INTERACTIVE_ROLES.has(role) ||
-    CONTENT_ROLES.has(role) ||
-    role === "paragraph";
-  if (independent || scopes.length !== previous) {
-    flush();
+
+  add(text: string, mask: () => void) {
+    this.scopes.at(-1)!.fragments.push({ text, mask });
   }
-  if (independent) {
-    scopes.push(depth);
+
+  flush(depth = -1) {
+    while (this.scopes.length && this.scopes.at(-1)!.depth >= depth) {
+      const { fragments } = this.scopes.pop()!;
+      if (fragments.length > 1) {
+        this.sensitive.matchText(
+          fragments.map(({ text }) => text),
+          (part) => fragments[part]!.mask(),
+        );
+      }
+    }
   }
-  return independent;
 }
 
 export function redactSnapshotLabels<T>(
@@ -508,17 +520,7 @@ export function redactSnapshotLabels<T>(
   if (!sensitive.needsRedaction) {
     return;
   }
-  const fragments: Array<{ node: T; text: string }> = [];
-  const flush = () => {
-    if (fragments.length > 1) {
-      sensitive.matchText(
-        fragments.map(({ text }) => text),
-        (index) => setName(fragments[index]!.node, REDACTED_FIELD_VALUE),
-      );
-    }
-    fragments.length = 0;
-  };
-  const scopes: number[] = [];
+  const fragments = new SnapshotLabelFragments(sensitive);
   const pending = roots.toReversed().map((node) => ({ node, maskText: false, depth: 0 }));
   const seen = new Set<T>();
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
@@ -529,11 +531,11 @@ export function redactSnapshotLabels<T>(
     seen.add(node);
     const { role, name, children } = read(node);
     const text = role === "statictext" || role === "inlinetextbox";
-    const independent = enterSnapshotLabel(scopes, depth, role, !text && Boolean(name), flush);
+    const independent = fragments.enter(depth, role, !text && Boolean(name));
     const inherited = maskText && !independent;
     const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
     if (name && !independent && role !== "inlinetextbox") {
-      fragments.push({ node, text: name });
+      fragments.add(name, () => setName(node, REDACTED_FIELD_VALUE));
     }
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
@@ -548,7 +550,7 @@ export function redactSnapshotLabels<T>(
       });
     }
   }
-  flush();
+  fragments.flush();
 }
 
 export function redactAXLabels(nodes: RawAXNode[], sensitive: SensitiveSnapshotValues): void {
