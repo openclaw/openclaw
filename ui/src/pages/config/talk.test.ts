@@ -993,7 +993,9 @@ describe("Talk settings page revamp", () => {
       }),
     });
     const select = (provider: string) => {
-      page.configObject = { talk: { realtime: { mode: "stt-tts" }, transcription: { provider } } };
+      page.configObject = {
+        talk: { agentId: "writer", realtime: { mode: "stt-tts" }, transcription: { provider } },
+      };
       flush();
     };
     select("acme");
@@ -1019,6 +1021,7 @@ describe("Talk settings page revamp", () => {
     expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
     expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=keyed" });
+    expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("main");
     select("missing");
     expect(stt(page)?.params.options[0]).toMatchObject({
       value: "missing",

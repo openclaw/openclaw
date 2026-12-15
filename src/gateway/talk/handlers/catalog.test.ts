@@ -124,6 +124,7 @@ describe("talk.catalog handler", () => {
           local,
           apiKeyRequired: true,
           resolveConfig: ({ rawConfig }) => rawConfig,
+          isConfigured: () => false,
           isConfiguredAsync: async ({ providerConfig, selectedExplicitly }) =>
             selectedExplicitly === true && providerConfig.apiKey === "catalog-test-key",
           createSession: () => {

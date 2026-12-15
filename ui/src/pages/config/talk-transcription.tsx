@@ -228,7 +228,7 @@ function TalkProviderPicker(props: {
                     if (setup() === "models") {
                       navigateToModelProvider(
                         context,
-                        readTrimmedString(readRecord(props.configObject.talk)?.agentId),
+                        context.gateway.snapshot.assistantAgentId ?? null,
                         selected().value,
                       );
                     } else {
