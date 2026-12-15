@@ -952,6 +952,7 @@ export function renderMatrixReport(fixtures) {
   const unclassified = ran.filter(
     (cell) => !ranOn(cell.after?.outcome) && cell.after?.outcome !== "refused",
   );
+  const harness = cells.filter((cell) => cell.created?.harness);
   const downgraded = ran.filter(
     (cell) => cell.baseline.outcome === "admitted" && cell.after?.outcome === "capped",
   );
@@ -960,7 +961,7 @@ export function renderMatrixReport(fixtures) {
   );
   const lines = [
     `ran-on-12.11 & refused-after-upgrade = ${refused.length}`,
-    `cells = ${cells.length}; created on 12.11 = ${cells.filter((cell) => cell.created?.jobId).length}; ran on 12.11 = ${ran.length}; admitted→capped after upgrade = ${downgraded.length}; ran on 12.11 but unclassified after upgrade = ${unclassified.length}`,
+    `cells = ${cells.length}; created on 12.11 = ${cells.filter((cell) => cell.created?.jobId).length}; ran on 12.11 = ${ran.length}; admitted→capped after upgrade = ${downgraded.length}; ran on 12.11 but unclassified after upgrade = ${unclassified.length}; harness misses = ${harness.length}`,
     `heads: ${[...new Set(fixtures.map((fixture) => `${fixture.lane}: ${fixture.baselineVersion} → ${fixture.head ?? "not upgraded"}`))].join("; ")}`,
     "",
     "| roles | requester | target | payload | created via | on 12.11 | after upgrade | cause |",
@@ -988,6 +989,7 @@ export function renderMatrixReport(fixtures) {
     failed:
       refused.length > 0 ||
       unclassified.length > 0 ||
+      harness.length > 0 ||
       security.length !== expectedSecurity ||
       security.some(({ row }) => !row.pass),
   };
@@ -1419,7 +1421,17 @@ function cliCreate(cell, job, secrets) {
   }
   return createdId(run.stdout.slice(run.stdout.indexOf("{")));
 }
+async function requesterSession(ctx, requester, open) {
+  try {
+    ctx.sessions[requester] = await open();
+  } catch (error) {
+    ctx.setup[requester] = clip(error instanceof Error ? error.message : String(error));
+  }
+}
 async function createCell(ctx, cell) {
+  if (ctx.setup?.[cell.requester]) {
+    return { error: `harness setup failed: ${ctx.setup[cell.requester]}`, harness: true };
+  }
   const job = matrixJob(cell, ctx.sessions[cell.requester]);
   try {
     if (cell.surface === "control-ui-rpc") {
@@ -1462,6 +1474,7 @@ async function createCell(ctx, cell) {
       error: clip(
         `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}`,
       ),
+      harness: error?.code !== "ERR_ASSERTION",
     };
   }
 }
@@ -1574,17 +1587,22 @@ async function seedMatrix(p, packageRoot) {
         await matrixCall(ctx.clients[who], "sessions.create", { agentId: "main" })
       ).key;
     }
-    await telegramInject("CRM-HELLO:channel");
-    await until(() => readJson(m.service).hello.channel, "Telegram DM did not reach the agent");
-    ctx.sessions.channel = await until(
-      async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes("telegram")),
-      "Telegram DM session was not listed",
-    );
-    await hookTurn(secrets, "CRM-HELLO:none");
-    ctx.sessions.none = await until(
-      async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes(hookSessionKey)),
-      "Webhook session was not listed",
-    );
+    ctx.setup = fixture.setup = {};
+    await requesterSession(ctx, "channel", async () => {
+      await telegramInject("CRM-HELLO:channel");
+      await until(() => readJson(m.service).hello.channel, "Telegram DM did not reach the agent");
+      return await until(
+        async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes("telegram")),
+        "Telegram DM session was not listed",
+      );
+    });
+    await requesterSession(ctx, "none", async () => {
+      await hookTurn(secrets, "CRM-HELLO:none");
+      return await until(
+        async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes(hookSessionKey)),
+        "Webhook session was not listed",
+      );
+    });
     writeJson(m.fixture, fixture);
     for (const cell of matrixCells(lane)) {
       fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
