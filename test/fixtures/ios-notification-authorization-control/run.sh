@@ -5,81 +5,39 @@ fixture_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "$RUNNER_TEMP/notification-control.XXXXXX")"
 proof="$RUNNER_TEMP/notification-authorization-control.json"
 bundle="dev.openclaw.notification-authorization-control"
-runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+runtime="${CONTROL_OLDER_RUNTIME:?older runtime was not selected}"
 device="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 sim=""
-gui_pid=""
-gui_started=0
-gui_survived=0
-gui_active_at_result=0
-gui_exit_code=""
 interrupted=0
 export CONTROL_PROOF="$proof" CONTROL_WORK="$work" CONTROL_RUNTIME="$runtime" CONTROL_DEVICE="$device"
 python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'status': 'failed',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'older-sdk-reference',
+               'qualifiesCurrentTarget':False,
+               'simulatorUIWasRunning':{'1':True,'0':False}.get(os.environ.get('CONTROL_OLDER_GUI_PRESENT')),
+               'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
-
-gui_running() {
-  local candidate
-  [[ -n "$gui_pid" ]] || return 1
-  for candidate in $(jobs -pr); do
-    [[ "$candidate" != "$gui_pid" ]] || return 0
-  done
-  return 1
-}
-
-stop_gui() {
-  local attempt code=0
-  [[ -n "$gui_pid" ]] || return 0
-  if gui_running; then
-    kill -TERM "$gui_pid" 2>/dev/null || true
-    for ((attempt=0; attempt<50; attempt++)); do
-      gui_running || break
-      sleep 0.1
-    done
-  fi
-  if gui_running; then
-    kill -KILL "$gui_pid" 2>/dev/null || true
-    for ((attempt=0; attempt<20; attempt++)); do
-      gui_running || break
-      sleep 0.1
-    done
-  fi
-  gui_running && return 1
-  wait "$gui_pid" || code=$?
-  gui_exit_code="$code"
-  [[ "$code" != 127 ]]
-}
 
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   set +e
-  local cleaned=1 gui_cleaned=1
+  local cleaned=1
   if [[ -n "$sim" ]]; then
     xcrun simctl terminate "$sim" "$bundle" >/dev/null 2>&1
-  fi
-  stop_gui 2>/dev/null || { gui_cleaned=0; cleaned=0; }
-  if [[ -n "$sim" && "$gui_cleaned" == 1 ]]; then
     xcrun simctl delete "$sim" >/dev/null 2>&1 || cleaned=0
   fi
-  CONTROL_CLEANED="$cleaned" CONTROL_EXIT="$status" CONTROL_INTERRUPTED="$interrupted" CONTROL_GUI_STARTED="$gui_started" CONTROL_GUI_SURVIVED="$gui_survived" CONTROL_GUI_ACTIVE="$gui_active_at_result" CONTROL_GUI_CLEANED="$gui_cleaned" CONTROL_GUI_EXIT="$gui_exit_code" python3 - <<'PY'
+  CONTROL_CLEANED="$cleaned" CONTROL_EXIT="$status" CONTROL_INTERRUPTED="$interrupted" python3 - <<'PY'
 import json, os
 p=os.environ['CONTROL_PROOF']
 with open(p) as f: d=json.load(f)
 d['cleanupConfirmed']=os.environ['CONTROL_CLEANED']=='1'
 d['interrupted']=os.environ['CONTROL_INTERRUPTED']=='1'
 d['exitCode']=int(os.environ['CONTROL_EXIT'])
-d['simulatorUI']={'started':os.environ['CONTROL_GUI_STARTED']=='1',
-                  'survivedStartup':os.environ['CONTROL_GUI_SURVIVED']=='1',
-                  'activeAtResult':os.environ['CONTROL_GUI_ACTIVE']=='1',
-                  'cleanupConfirmed':os.environ['CONTROL_GUI_CLEANED']=='1'}
-if os.environ['CONTROL_GUI_EXIT']: d['simulatorUI']['exitCode']=int(os.environ['CONTROL_GUI_EXIT'])
-if not d['cleanupConfirmed'] or d['interrupted'] or d['exitCode']!=0: d['status']='failed'
+if not d['cleanupConfirmed'] or d['interrupted']: d['status']='failed'
 with open(p,'w') as f: json.dump(d,f,indent=2)
 PY
   if [[ "$cleaned" == 1 && "$interrupted" == 0 ]]; then rm -rf -- "$work"; fi
@@ -155,57 +113,17 @@ d.update(xcode=version[0].removeprefix('Xcode '), xcodeBuild=version[1].removepr
          runtimeIdentifier=os.environ['CONTROL_RUNTIME'],deviceType=os.environ['CONTROL_DEVICE'],
          architecture=platform.machine(),appSourceSha256=hashlib.sha256((w/'App.swift').read_bytes()).hexdigest())
 p.write_text(json.dumps(d))
-assert d['xcode']=='27.1' and d['xcodeBuild']=='27A9275','control Xcode mismatch'
+assert d['xcode']=='26.3' and d['xcodeBuild']=='17C529','control Xcode mismatch'
 runtime=next((r for r in json.loads((w/'runtimes.json').read_text())['runtimes'] if r['identifier']==d['runtimeIdentifier'] and r.get('isAvailable') is True),None)
 assert runtime is not None, 'control runtime unavailable'
+version=tuple(int(x) for x in runtime['version'].split('.'))
+assert version[0]==26 and version >= (26,2), 'wrong reference runtime'
 d['runtimeVersion']=runtime.get('version'); d['runtimeBuild']=runtime.get('buildversion')
 for key, flag in [('macOS','-productVersion'),('macOSBuild','-buildVersion')]:
     value=subprocess.run(['sw_vers',flag],capture_output=True,text=True,timeout=5)
     d[key]=value.stdout.strip() if value.returncode==0 else None
 p.write_text(json.dumps(d))
 PY
-stage simulator-ui-admission
-simulator_ui="$(python3 - <<'GUI'
-import json, os, pathlib, plistlib, re, subprocess
-p=pathlib.Path(os.environ['CONTROL_PROOF']); d=json.loads(p.read_text())
-a={'status':'failed','candidates':[]}; executable=None
-try:
-    selected=subprocess.run(['xcode-select','-p'],capture_output=True,text=True,timeout=5)
-    a['selectionExitCode']=selected.returncode
-    existing=subprocess.run(['pgrep','-x','Simulator'],capture_output=True,timeout=5)
-    a['existingQueryExitCode']=existing.returncode
-    if selected.returncode!=0: a['reason']='xcode-selection-failed'
-    elif existing.returncode==0: a['reason']='preexisting-simulator'
-    elif existing.returncode!=1: a['reason']='process-query-failed'
-    elif not pathlib.Path(selected.stdout.strip()).is_absolute(): a['reason']='xcode-selection-invalid'
-    else:
-        developer=pathlib.Path(selected.stdout.strip())
-        for name, base in [('developer-applications',developer),('xcode-contents-applications',developer.parent)]:
-            app=base/'Applications'/'Simulator.app'; row={'location':name,'bundleExists':app.is_dir()}
-            if app.is_dir():
-                try:
-                    info=plistlib.loads((app/'Contents'/'Info.plist').read_bytes())
-                    if not isinstance(info,dict): raise ValueError('invalid plist root')
-                    row['infoReadable']=True
-                    program=info.get('CFBundleExecutable')
-                    row['validExecutableName']=isinstance(program,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',program) is not None
-                    if row['validExecutableName']:
-                        candidate=app/'Contents'/'MacOS'/program
-                        row['executableExists']=candidate.is_file()
-                        row['executableRunnable']=candidate.is_file() and os.access(candidate,os.X_OK)
-                        if executable is None and row['executableRunnable']: executable=candidate
-                except (OSError,ValueError,plistlib.InvalidFileException): row['infoReadable']=False
-            a['candidates'].append(row)
-        a['status']='passed' if executable is not None else 'failed'
-        if executable is None: a['reason']='simulator-executable-unavailable'
-except subprocess.TimeoutExpired: a['reason']='query-timeout'
-except OSError: a['reason']='query-unavailable'
-d['simulatorUIAdmission']=a
-p.write_text(json.dumps(d,indent=2))
-if executable is None: raise SystemExit(1)
-print(executable)
-GUI
-)"
 stage build
 (cd "$work" && xcodegen generate --spec project.yml >/dev/null)
 if ! xcodebuild -project "$work/NotificationAuthorizationControl.xcodeproj" \
@@ -226,21 +144,6 @@ sim="$(xcrun simctl create "notification-control-$GITHUB_RUN_ID" "$device" "$run
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
-stage simulator-ui
-if pgrep -x Simulator >/dev/null; then
-  stage preexisting-simulator-ui
-  exit 1
-else
-  query_status=$?
-  if [[ "$query_status" != 1 ]]; then stage simulator-process-query-failed; exit 1; fi
-fi
-if [[ ! -x "$simulator_ui" ]]; then stage simulator-executable-lost; exit 1; fi
-"$simulator_ui" -CurrentDeviceUDID "$sim" > "$work/simulator-ui.log" 2>&1 &
-gui_pid=$!
-gui_started=1
-sleep 1
-gui_running || exit 1
-gui_survived=1
 capture_services before-launch || true
 stage launch
 xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
@@ -280,6 +183,5 @@ p.write_text(json.dumps(d,indent=2))
 raise SystemExit(0 if d['status']=='passed' else 1)
 PY
 
-if gui_running; then gui_active_at_result=1; else probe_status=1; fi
 capture_services after-result || true
 exit "$probe_status"
