@@ -52,6 +52,7 @@ import {
 } from "./plugin-cache-files.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
+import { hasKind } from "./slots.js";
 
 type SeenIdEntry = {
   candidate: PluginCandidate;
@@ -147,9 +148,8 @@ function pushStandaloneFileStartupDiagnostic(params: {
   if (!state.enabled || !state.explicitlyEnabled) {
     return;
   }
-  // Gateway startup selects slot owners without activation metadata.
   if (
-    normalized.slots.memory === record.id ||
+    (hasKind(record.kind, "memory") && normalized.slots.memory === record.id) ||
     resolveSelectedContextEnginePluginIdFromConfig(
       normalized,
       normalized.slots.contextEngine,

@@ -182,20 +182,28 @@ describe("standalone plugin file startup intent", () => {
     },
     { name: "listed in load.paths only", plugins: {}, warns: false },
     {
-      name: "selected memory slot",
+      name: "selected memory slot, manifest declares the memory kind",
       plugins: { ...enabled, slots: { memory: "tool-policy" } },
+      kind: "memory",
       warns: false,
+    },
+    {
+      name: "selected memory slot, manifest declares no kind",
+      plugins: { ...enabled, slots: { memory: "tool-policy" } },
+      warns: true,
     },
     {
       name: "owner of the selected context engine slot",
       plugins: { ...enabled, slots: { contextEngine: "policy-engine" } },
+      kind: "context-engine",
       contextEngineIds: ["policy-engine"],
       warns: false,
     },
-  ])("$name: warns $warns", ({ plugins, activation, contextEngineIds, warns }) => {
+  ])("$name: warns $warns", ({ plugins, activation, kind, contextEngineIds, warns }) => {
     const manifest = {
       ...(activation ? { activation } : {}),
-      ...(contextEngineIds ? { kind: "context-engine", contextEngineIds } : {}),
+      ...(kind ? { kind } : {}),
+      ...(contextEngineIds ? { contextEngineIds } : {}),
     };
     const file = candidate("config", manifest, "tool-policy");
     fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
@@ -205,6 +213,13 @@ describe("standalone plugin file startup intent", () => {
       candidates: [file],
     });
 
-    expect(registry.diagnostics.some((diag) => diag.message.includes(warning))).toBe(warns);
+    expect(
+      registry.diagnostics.some(
+        (diag) =>
+          diag.level === "warn" &&
+          diag.pluginId === "tool-policy" &&
+          diag.message.includes(warning),
+      ),
+    ).toBe(warns);
   });
 });
