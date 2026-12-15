@@ -257,7 +257,11 @@ export function snapshotGroupHistory(
   return {
     entries: contextEntries,
     keepUnread(rows: GroupHistoryEntry[], limit: number) {
-      unread = { rows, limit };
+      const local = new Set(contextEntries);
+      const restored = rows.filter((row) => !local.has(row));
+      if (restored.length) {
+        unread = { rows: [...entries, ...restored], limit };
+      }
     },
     markConsumed: () => {
       consumed = true;

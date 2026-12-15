@@ -348,6 +348,17 @@ it.each(["single", "blocked", "broadcast"])(
     });
     const recovered: unknown[] = [];
     const queued = route !== "broadcast";
+    const blocked = route === "blocked";
+    const blockedResult = {
+      beforeAgentRunBlocked: true,
+      queuedFinal: true,
+      counts: { final: 1, block: 0, tool: 0 },
+    };
+    const question = (id: string, n: number) => ({
+      ...groupMessage(id, "", n, "222"),
+      message: tagged("When @123?"),
+    });
+    const afterBlocks: string[] = [];
     const followups: unknown[] = [];
     const arrivals: string[] = [];
     for (const restart of [false, true]) {
@@ -376,29 +387,26 @@ it.each(["single", "blocked", "broadcast"])(
           if (ctx.MessageSid === "question") {
             const rows = ctx.InboundHistory!;
             const note = rows[0]!;
-            if (restart && route === "blocked") {
+            if (restart && blocked) {
               currentNote = () => note.body;
               await replyOptions!.turnAdoptionLifecycle!.onAdopted();
-              return {
-                beforeAgentRunBlocked: true,
-                queuedFinal: true,
-                counts: { final: 1, block: 0, tool: 0 },
-              };
+              return blockedResult;
             }
             const save = () =>
               history.capture!({
-                entries: [
-                  {
-                    sender: note.sender,
-                    senderIds: history.senders.get(note)!,
-                    parts: [{ id: note.messageId, body: read(note) }],
-                  },
-                ],
+                entries: rows.map((row) => ({
+                  sender: row.sender,
+                  senderIds: history.senders.get(row)!,
+                  parts: [{ id: row.messageId, body: read(row) }],
+                })),
               });
             const read = history.retainQueuedRows!(() => rows, until.signal, save);
             currentNote = () => read(note);
             await save();
             replyOptions!.turnAdoptionLifecycle!.onDeferred!();
+          } else if (ctx.MessageSid === "next") {
+            afterBlocks.push(...(ctx.InboundHistory ?? []).map((row) => row.body));
+            await replyOptions!.turnAdoptionLifecycle!.onAdopted();
           } else if (restart && ctx.MessageSid !== "original") {
             followups.push([ctx.AgentId, ctx.InboundHistory ?? [], history]);
           } else if (restart) {
@@ -406,9 +414,12 @@ it.each(["single", "blocked", "broadcast"])(
               ctx.SessionKey?.split(":")[1],
               ctx.MessageSid,
               ctx.RawBody,
-              ctx.InboundHistory ?? [],
+              (ctx.InboundHistory ?? []).map((row) => row.body),
             ]);
             await replyOptions!.turnAdoptionLifecycle?.onAdopted();
+            if (blocked) {
+              return blockedResult;
+            }
             if (broadcast && ctx.AgentId === "alice") {
               dispatcher.sendFinalReply({ text: "@bob can you confirm?" });
             }
@@ -435,12 +446,11 @@ it.each(["single", "blocked", "broadcast"])(
         sock.ev.emit("messages.upsert", {
           type: "notify",
           messages: restart
-            ? [edit("unmatched", "missing")]
+            ? [edit("unmatched", "missing"), ...(blocked ? [question("next", 3)] : [])]
             : [
                 groupMessage("original", "Thursday", 0),
-                ...(queued
-                  ? [{ ...groupMessage("question", "", 1, "222"), message: tagged("When @123?") }]
-                  : []),
+                ...(blocked ? [groupMessage("sibling", "Dock 7", 0)] : []),
+                ...(queued ? [question("question", 1)] : []),
                 edit("accepted", "original"),
               ],
         });
@@ -456,7 +466,7 @@ it.each(["single", "blocked", "broadcast"])(
           expect(currentNote?.()).toBe("Saturday");
         }
         expect(await durableInboundQueue.listClaims()).toHaveLength(
-          Number(queued && !(restart && route === "blocked")) + Number(!restart),
+          Number(queued && !(restart && blocked)) + Number(!restart),
         );
       } finally {
         until.abort();
@@ -465,9 +475,12 @@ it.each(["single", "blocked", "broadcast"])(
       }
     }
     const agent = route === "broadcast" ? "alice" : "main";
+    if (blocked) {
+      expect(afterBlocks).toEqual(["Saturday", "Dock 7"]);
+    }
     expect({ arrivals: arrivals.toSorted(), recovered, followups }).toEqual({
       arrivals: ["missing", "original"],
-      recovered: [[agent, "original", "Friday @123", []]],
+      recovered: [[agent, "original", "Friday @123", blocked ? ["Dock 7"] : []]],
       followups: route === "broadcast" ? [["alice", [], undefined]] : [],
     });
   },
