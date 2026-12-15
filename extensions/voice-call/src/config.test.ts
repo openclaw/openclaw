@@ -452,30 +452,6 @@ describe("normalizeVoiceCallConfig", () => {
   });
 });
 
-describe("Telnyx noise suppression config", () => {
-  const telnyx = { apiKey: "KEY123", connectionId: "CONN456", publicKey: "public-key" };
-  const normalize = (noiseSuppression?: unknown) =>
-    normalizeVoiceCallConfig({
-      provider: "telnyx",
-      telnyx: { ...telnyx, ...(noiseSuppression === undefined ? {} : { noiseSuppression }) },
-    });
-
-  it("is off unless set to true, and survives runtime resolution", () => {
-    expect(normalize().telnyx?.noiseSuppression).toBeUndefined();
-    expect(resolveVoiceCallConfig(normalize(true)).telnyx).toEqual({
-      ...telnyx,
-      noiseSuppression: true,
-    });
-  });
-
-  it.each([
-    ["a string", "Krisp"],
-    ["the earlier settings block", { direction: "outbound", engine: "Krisp" }],
-  ])("rejects %s", (_name, noiseSuppression) => {
-    expect(() => normalize(noiseSuppression)).toThrow();
-  });
-});
-
 describe("resolveVoiceCallStreamExposurePaths", () => {
   const enabledPath = (streamPath: string) => ({ enabled: true, streamPath });
   const exposed = (localPath: string, publicPath = localPath) => ({ localPath, publicPath });

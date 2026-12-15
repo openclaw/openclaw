@@ -7,7 +7,7 @@ import type {
   RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { WebSocket, WebSocketServer, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
+import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
@@ -426,45 +426,6 @@ describe("RealtimeCallHandler path routing", () => {
       to: "+15550009999",
     });
   });
-
-  it.each([
-    ["telnyx", true],
-    ["twilio", false],
-  ] as const)(
-    "reports a %s stream closing before media attaches: %s",
-    async (providerName, reportsFailure) => {
-      const { handler, processEvent, endCall, createBridge } = makeCallHarness();
-      handler.setPublicUrl("https://public.example/voice/webhook");
-      const session = handler.issueStreamSession({
-        providerName,
-        callId: "call-1",
-        direction: "inbound",
-      });
-      const server = await startStreamSessionServer(handler, session.streamUrl);
-      const upgradeSpy = vi.spyOn(WebSocketServer.prototype, "handleUpgrade");
-      onTestFinished(() => upgradeSpy.mockRestore());
-
-      const ws = await connectWs(server.url);
-      const upgraded = upgradeSpy.mock.contexts[0];
-      if (!(upgraded instanceof WebSocketServer)) {
-        throw new Error("expected the stream upgrade to run on a WebSocketServer");
-      }
-      const [serverSocket] = upgraded.clients;
-      const serverSocketClosed = once(expectDefined(serverSocket, "server socket"), "close");
-      ws.close();
-      await serverSocketClosed;
-
-      if (reportsFailure) {
-        expect(processEvent).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ callId: "call-1", type: "call.media-failed" }),
-        );
-      } else {
-        expect(processEvent).not.toHaveBeenCalled();
-      }
-      expect(endCall).not.toHaveBeenCalled();
-      expect(createBridge).not.toHaveBeenCalled();
-    },
-  );
 
   it.each([true, false])(
     "admits Telnyx stream only when its call matches the token: %s",

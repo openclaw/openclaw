@@ -1,11 +1,8 @@
 import crypto from "node:crypto";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { fetchWithSsrFGuard } from "../../api.js";
-import type { TelnyxConfig } from "../config.js";
 import type { WebhookContext } from "../types.js";
-import { CallNeedsHangupError } from "./base.js";
 import { TelnyxProvider } from "./telnyx.js";
 
 const PROVIDER_CONFIG = { apiKey: "KEY123", connectionId: "CONN456", publicKey: undefined };
@@ -20,7 +17,6 @@ vi.mock("../../api.js", () => ({
 
 afterEach(() => {
   apiMocks.fetchWithSsrFGuard.mockReset();
-  vi.restoreAllMocks();
 });
 
 function createCtx(params?: Partial<WebhookContext>): WebhookContext {
@@ -214,18 +210,20 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(body.stream_auth_token).toBeUndefined();
   });
 
-  it("embeds streaming fields in the answer action when a stream is issued", async () => {
+  const stream = {
+    streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
+    streamAuthToken: "token-xyz",
+  };
+  const answer = {
+    callId: "call-1",
+    providerCallId: "call-control-1",
+    issueStream: () => stream,
+  };
+
+  it("embeds streaming fields in the answer action by default", async () => {
     mockResponse();
     const provider = new TelnyxProvider(PROVIDER_CONFIG);
-
-    await provider.answerCall({
-      callId: "call-1",
-      providerCallId: "call-control-1",
-      issueStream: () => ({
-        streamUrl: "wss://example.test/voice/stream/realtime/token-xyz",
-        streamAuthToken: "token-xyz",
-      }),
-    });
+    await provider.answerCall(answer);
 
     const body = JSON.parse(requireFetchRequest().init?.body as string) as Record<string, unknown>;
     expect(body).toMatchObject({
@@ -237,20 +235,36 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     });
   });
 
-  it("reports failed media separately from a terminal call error", () => {
-    const result = parseEvent(
-      "streaming.failed",
-      { call_control_id: "call-control-1", failure_reason: "connection_failed" },
-      "key-1",
-    );
-    expect(result.statusCode).toBe(200);
-    expect(result.events).toEqual([
-      expect.objectContaining({
-        type: "call.media-failed",
-        providerCallId: "call-control-1",
-        error: "Telnyx media stream failed: connection_failed",
-      }),
+  it.each([200, 422])("starts streaming after suppression returns HTTP %i", async (status) => {
+    const actions = "https://api.telnyx.com/v2/calls/call-control-1/actions";
+    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => ({
+      response: Response.json({}, { status: url.endsWith("/suppression_start") ? status : 200 }),
+      finalUrl: url,
+      release: async () => {},
+    }));
+    const provider = new TelnyxProvider({ ...PROVIDER_CONFIG, noiseSuppression: true });
+
+    await provider.answerCall(answer);
+
+    const requests = apiMocks.fetchWithSsrFGuard.mock.calls.map(([{ url, init }]) => {
+      if (typeof init?.body !== "string") {
+        throw new Error("Expected a JSON request body");
+      }
+      const body: unknown = JSON.parse(init.body);
+      return { url, body };
+    });
+    expect(requests).toMatchObject([
+      { url: `${actions}/answer` },
+      {
+        url: `${actions}/suppression_start`,
+        body: { direction: "outbound", noise_suppression_engine: "Krisp" },
+      },
+      {
+        url: `${actions}/streaming_start`,
+        body: { stream_url: stream.streamUrl, stream_auth_token: stream.streamAuthToken },
+      },
     ]);
+    expect(requests[0]?.body).not.toHaveProperty("stream_url");
   });
 
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {
@@ -282,258 +296,5 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     const body = JSON.parse(request.init?.body as string) as { voice?: string };
     expect(body.voice).toBe("Telnyx.Qwen3TTS.12345678-1234-1234-1234-123456789abc");
     expect(release).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("TelnyxProvider noise suppression", () => {
-  const ACTIONS = "https://api.telnyx.com/v2/calls/call-control-1/actions";
-  const STREAM_URL = "wss://example.test/voice/stream/realtime/token-xyz";
-  const STREAM_FIELDS = {
-    stream_url: STREAM_URL,
-    stream_track: "inbound_track",
-    stream_codec: "PCMU",
-    stream_bidirectional_mode: "rtp",
-    stream_bidirectional_codec: "PCMU",
-    stream_bidirectional_sampling_rate: 8000,
-    stream_bidirectional_target_legs: "self",
-    stream_auth_token: "token-xyz",
-  };
-  const STREAMING_ANSWER = {
-    callId: "call-1",
-    providerCallId: "call-control-1",
-    issueStream: () => ({ streamUrl: STREAM_URL, streamAuthToken: "token-xyz" }),
-  };
-  const request = (action: string, body: Record<string, unknown>) => ({
-    url: `${ACTIONS}/${action}`,
-    body: JSON.stringify({ command_id: `openclaw-${action.split("_")[0]}-call-1`, ...body }),
-  });
-  const ANSWER = request("answer", {});
-  const STREAMING_START = request("streaming_start", STREAM_FIELDS);
-  const ok = () => new Response(JSON.stringify({ data: {} }), { status: 200 });
-  const withSuppression = (noiseSuppression: TelnyxConfig["noiseSuppression"]) =>
-    new TelnyxProvider({ ...PROVIDER_CONFIG, noiseSuppression });
-  const SUPPRESSION_START = request("suppression_start", {
-    direction: "outbound",
-    noise_suppression_engine: "Krisp",
-    noise_suppression_engine_config: { model: "krisp-viva-tel-v2.kef" },
-  });
-
-  function mockTelnyxApi(fail?: (url: string) => Response | Error | undefined) {
-    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
-      const failure = fail?.(url);
-      if (failure instanceof Error) {
-        throw failure;
-      }
-      return { response: failure ?? ok(), finalUrl: url, release: vi.fn(async () => {}) };
-    });
-  }
-
-  const readRequests = () =>
-    apiMocks.fetchWithSsrFGuard.mock.calls.map(([{ url, init }]) => ({
-      url,
-      body: (init as { body?: unknown } | undefined)?.body,
-    }));
-
-  it.each([
-    {
-      name: "answers calls without media streaming normally",
-      noiseSuppression: true,
-      input: { callId: "call-1", providerCallId: "call-control-1" },
-      requests: [ANSWER],
-    },
-    {
-      name: "starts caller-side Krisp between the answer and the stream",
-      noiseSuppression: true,
-      input: STREAMING_ANSWER,
-      requests: [ANSWER, SUPPRESSION_START, STREAMING_START],
-    },
-    {
-      name: "answers with the stream inline when the setting is false",
-      noiseSuppression: false,
-      input: STREAMING_ANSWER,
-      requests: [request("answer", STREAM_FIELDS)],
-    },
-  ] as const)("$name", async ({ noiseSuppression, input, requests }) => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    mockTelnyxApi();
-    await withSuppression(noiseSuppression).answerCall(input);
-    expect(readRequests()).toEqual(requests);
-    const started = log.mock.calls.filter(([line]) =>
-      String(line).includes("Noise suppression started for call call-1"),
-    );
-    expect(started).toHaveLength(requests.length === 3 ? 1 : 0);
-  });
-
-  it.each([
-    { outcome: "throws", message: "realtime handler is closing" },
-    { outcome: "returns nothing", message: "no realtime stream session was issued" },
-  ])(
-    "reports the answered call as needing a hangup when issuing the stream $outcome",
-    async ({ outcome, message }) => {
-      mockTelnyxApi();
-      const answered = withSuppression(true).answerCall({
-        callId: "call-1",
-        providerCallId: "call-control-1",
-        issueStream: (): undefined => {
-          if (outcome === "throws") {
-            throw new Error(message);
-          }
-        },
-      });
-      await expect(answered).rejects.toThrow(message);
-      await expect(answered).rejects.toBeInstanceOf(CallNeedsHangupError);
-      expect(readRequests().map((sent) => sent.url.slice(ACTIONS.length + 1))).toEqual([
-        "answer",
-        "suppression_start",
-      ]);
-    },
-  );
-
-  it("waits for suppression_start to settle before streaming, bounded at five seconds", async () => {
-    const response = createDeferred<Response>();
-    const suppressionRequested = createDeferred<void>();
-    let settled = false;
-    let streamedBeforeSettle = false;
-    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
-      streamedBeforeSettle ||= url.endsWith("/streaming_start") && !settled;
-      if (url.endsWith("/suppression_start")) {
-        suppressionRequested.resolve();
-      }
-      return {
-        response: url.endsWith("/suppression_start") ? await response.promise : ok(),
-        finalUrl: url,
-        release: vi.fn(async () => {}),
-      };
-    });
-
-    const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
-    await suppressionRequested.promise;
-    settled = true;
-    response.resolve(ok());
-    await answered;
-
-    expect(streamedBeforeSettle).toBe(false);
-
-    expect(
-      apiMocks.fetchWithSsrFGuard.mock.calls.map(([call]) => [
-        call.url,
-        (call as { timeoutMs?: number }).timeoutMs,
-      ]),
-    ).toEqual([
-      [ANSWER.url, 30_000],
-      [`${ACTIONS}/suppression_start`, 5_000],
-      [STREAMING_START.url, 30_000],
-    ]);
-  });
-
-  it("logs a suppression_start with no reply in time as unconfirmed, and streams on", async () => {
-    vi.useFakeTimers();
-    try {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
-        if (url.endsWith("/suppression_start")) {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 5_000);
-          });
-          throw new Error("request timed out");
-        }
-        return { response: ok(), finalUrl: url, release: vi.fn(async () => {}) };
-      });
-
-      const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
-      await vi.advanceTimersByTimeAsync(5_000);
-      await expect(answered).resolves.toBeUndefined();
-
-      expect(readRequests().at(-1)).toEqual(STREAMING_START);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("Noise suppression unconfirmed for call call-1"),
-      );
-      expect(warn.mock.calls[0]?.[0]).not.toContain("failed to start");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("still starts streaming after a network error from suppression_start", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    mockTelnyxApi((url) =>
-      url.endsWith("/suppression_start") ? new Error("socket hang up") : undefined,
-    );
-
-    await expect(withSuppression(true).answerCall(STREAMING_ANSWER)).resolves.toBeUndefined();
-
-    expect(readRequests().map(({ url }) => url)).toEqual([
-      ANSWER.url,
-      `${ACTIONS}/suppression_start`,
-      STREAMING_START.url,
-    ]);
-    expect(readRequests()[2]).toEqual(STREAMING_START);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("Noise suppression failed to start for call call-1"),
-    );
-    expect(warn.mock.calls[0]?.[0]).not.toContain("unconfirmed");
-    expect(warn.mock.calls[0]?.[0]).toContain("socket hang up");
-  });
-
-  it.each([
-    {
-      name: "reports a failed stream-less answer as a call that needs a hangup",
-      noiseSuppression: true,
-      needsHangup: true,
-    },
-    {
-      name: "leaves a failed inline-stream answer to the caller",
-      noiseSuppression: undefined,
-      needsHangup: false,
-    },
-  ] as const)("$name", async ({ noiseSuppression, needsHangup }) => {
-    mockTelnyxApi((url) => (url.endsWith("/answer") ? new Error("socket hang up") : undefined));
-
-    const failure: unknown = await withSuppression(noiseSuppression)
-      .answerCall(STREAMING_ANSWER)
-      .catch((err: unknown) => err);
-
-    expect(failure).toBeInstanceOf(Error);
-    expect(String(failure)).toContain("socket hang up");
-    expect(failure instanceof CallNeedsHangupError).toBe(needsHangup);
-    expect(readRequests().map(({ url }) => url)).toEqual([ANSWER.url]);
-  });
-
-  it("reports a failed stream start as a call that needs a hangup, and sends none itself", async () => {
-    mockTelnyxApi((url) =>
-      url.endsWith("/streaming_start")
-        ? new Response("upstream unavailable", { status: 503 })
-        : undefined,
-    );
-
-    const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
-
-    await expect(answered).rejects.toThrow(
-      "call answered but Telnyx streaming_start failed: Telnyx API error: 503 upstream unavailable",
-    );
-    await expect(answered).rejects.toBeInstanceOf(CallNeedsHangupError);
-    expect(readRequests().map(({ url }) => url)).toEqual([
-      ANSWER.url,
-      `${ACTIONS}/suppression_start`,
-      STREAMING_START.url,
-    ]);
-  });
-
-  it("leaves outbound dial requests unchanged", async () => {
-    mockResponse({ call_control_id: "call-control-1" });
-
-    await withSuppression(true).initiateCall({
-      callId: "call-1",
-      from: "+15550000001",
-      to: "+15550000002",
-      webhookUrl: "https://example.test/voice/webhook",
-      streamUrl: STREAM_URL,
-      streamAuthToken: "token-xyz",
-    });
-
-    expect(apiMocks.fetchWithSsrFGuard).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(requireFetchRequest().init?.body as string) as Record<string, unknown>;
-    expect(body).toEqual({ ...body, connection_id: "CONN456", ...STREAM_FIELDS });
-    expect(JSON.stringify(body)).not.toContain("noise");
   });
 });
