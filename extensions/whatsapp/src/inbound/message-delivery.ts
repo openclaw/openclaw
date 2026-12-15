@@ -67,16 +67,9 @@ function linkedHdPhotoParent(msg: WAMessage) {
   ) {
     return undefined;
   }
-  const parent = association.parentMessageKey;
-  if (
-    !parent?.id ||
-    (parent.remoteJid && parent.remoteJid !== msg.key.remoteJid) ||
-    (parent.participant && parent.participant !== msg.key.participant) ||
-    (parent.fromMe != null && parent.fromMe !== Boolean(msg.key.fromMe))
-  ) {
-    return undefined;
-  }
-  return parent.id;
+  // The nested key can describe the sender's outgoing message. Only its ID
+  // is shared; photoKey scopes the lookup using the received chat and sender.
+  return association.parentMessageKey?.id;
 }
 
 function parseWhatsAppTimestampSeconds(value: unknown): number | undefined {

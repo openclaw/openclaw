@@ -343,11 +343,20 @@ describe("web inbound media saves with extension", () => {
     });
     onTestFinished(() => listener.close());
     const sock = await createWaSocket(false, false);
-    const send = (id: string, message: proto.IMessage, remoteJid = "111@s.whatsapp.net") =>
+    const send = (
+      id: string,
+      message: proto.IMessage,
+      remoteJid = "111@s.whatsapp.net",
+      participant?: string,
+    ) =>
       sock.ev.emit("messages.upsert", {
         type: "notify",
         messages: [
-          { key: { id, fromMe: false, remoteJid }, message, messageTimestamp: 1_700_000_000 },
+          {
+            key: { id, fromMe: false, remoteJid, participant },
+            message,
+            messageTimestamp: 1_700_000_000,
+          },
         ],
       });
     return { onMessage, send };
@@ -388,19 +397,23 @@ describe("web inbound media saves with extension", () => {
   });
 
   const photo = { imageMessage: { mimetype: "image/jpeg", caption: "receipt" } };
-  function linkedPhoto(parentId: string): proto.IMessage {
+  function linkedPhoto(parentId: string, fromMe = false): proto.IMessage {
     return {
       ...photo,
       messageContextInfo: {
         messageAssociation: {
           associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
-          parentMessageKey: { id: parentId, remoteJid: "111@s.whatsapp.net", fromMe: false },
+          parentMessageKey: {
+            id: parentId,
+            remoteJid: fromMe ? "me@s.whatsapp.net" : "111@s.whatsapp.net",
+            fromMe,
+          },
         },
       },
     };
   }
 
-  it.each(["plain", "wrapped"])(
+  it.each(["plain", "wrapped", "sender-side"])(
     "delivers a photo once when its %s HD copy names the accepted parent",
     async (form) => {
       const { onMessage, send } = await startMediaCase();
@@ -408,7 +421,7 @@ describe("web inbound media saves with extension", () => {
       const parent = await waitForMessage(onMessage);
       expect(parent.payload.media?.path).toBeTruthy();
 
-      const child = linkedPhoto(`standard-${form}`);
+      const child = linkedPhoto(`standard-${form}`, form === "sender-side");
       send(
         `high-${form}`,
         form === "plain"
@@ -436,7 +449,7 @@ describe("web inbound media saves with extension", () => {
     const parent = await waitForMessage(onMessage);
     expect(parent.payload.media?.path).toBeUndefined();
     onMessage.mockClear();
-    send("only", linkedPhoto("failed"));
+    send("only", linkedPhoto("failed", true));
     const child = await waitForMessage(onMessage);
     expect(child.payload.media?.path).toBeTruthy();
   });
@@ -468,9 +481,25 @@ describe("web inbound media saves with extension", () => {
     const first = await waitForMessage(onMessage);
     expect(first.payload.media?.path).toBeTruthy();
     onMessage.mockClear();
-    send("other-chat", linkedPhoto("standalone"), "333@s.whatsapp.net");
+    send("other-chat", linkedPhoto("standalone", true), "333@s.whatsapp.net");
     const other = await waitForMessage(onMessage);
     expect(other.payload.media?.path).toBeTruthy();
+  });
+
+  it("matches a group HD link only for the participant who sent the parent", async () => {
+    const { onMessage, send } = await startMediaCase();
+    const group = "111@g.us";
+    const sender = "111@s.whatsapp.net";
+    send("group-parent", photo, group, sender);
+    await waitForMessage(onMessage);
+    const child = linkedPhoto("group-parent", true);
+    send("other-sender", child, group, "222@s.whatsapp.net");
+    send("same-sender", child, group, sender);
+    await inboundWork.waitForDrained();
+    expect(onMessage.mock.calls.map(([msg]) => msg.event.id)).toEqual([
+      "group-parent",
+      "other-sender",
+    ]);
   });
 
   it("stores image extension and keeps document filename", async () => {
