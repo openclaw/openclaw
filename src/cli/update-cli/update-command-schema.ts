@@ -41,6 +41,7 @@ import {
   readGitPinInstallation,
   resolvePackageUpdateRoute,
 } from "../../update/installation-identity.js";
+import { checkUpdatePackageWriteAccess } from "../../update/package-write-access.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
@@ -118,9 +119,31 @@ export async function previewUpdateCommand(params: {
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
+    const env = opts.run?.env ?? process.env;
+    const owned = await hasReleaseUpdateOwner(env);
+    const packageRoute =
+      prepared.installKind === "package" && target.updateInstallKind === "package"
+        ? await resolvePackageUpdateRoute({
+            root: prepared.discoveredRoot,
+            env,
+            owned,
+            switchToGit: target.switchToGit,
+          })
+        : undefined;
+    const packageRelease = packageRoute?.kind === "release";
     if (
+      packageRelease &&
+      !target.packageAlreadyCurrent &&
+      preflight.preflightFailures.length === 0
+    ) {
+      const refusal = await checkUpdatePackageWriteAccess(target.root, prepared.installKind, env);
+      if (refusal) {
+        preflight.preflightFailures.push(refusal);
+        preflight.preflightNotes.push(`Would refuse update: ${refusal.message}`);
+      }
+    } else if (
+      !packageRelease &&
       target.packageInstallTarget &&
-      !target.previewFrontend &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
     ) {
@@ -141,8 +164,6 @@ export async function previewUpdateCommand(params: {
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
-    const env = opts.run?.env ?? process.env;
-    const owned = await hasReleaseUpdateOwner(env);
     if (!target.packageAlreadyCurrent && owned) {
       await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
         (error: unknown) => {
@@ -157,16 +178,6 @@ export async function previewUpdateCommand(params: {
     }
     const mode = target.mode;
 
-    const packageRoute =
-      prepared.installKind === "package" && target.updateInstallKind === "package"
-        ? await resolvePackageUpdateRoute({
-            root: prepared.discoveredRoot,
-            env,
-            owned,
-            switchToGit: target.switchToGit,
-          })
-        : undefined;
-    const packageRelease = packageRoute?.kind === "release";
     const currentRelease = packageRelease && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
@@ -215,7 +226,7 @@ export async function previewUpdateCommand(params: {
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
       : packageRelease
-        ? "Restart the Gateway to activate the prepared release"
+        ? "Restart the Gateway to activate the prepared release if a service or running Gateway is available. Otherwise, activation waits for the next start."
         : "Restart gateway service and run doctor checks";
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",

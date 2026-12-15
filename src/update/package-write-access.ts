@@ -24,3 +24,17 @@ export async function canWriteUpdatePackage(
     return false;
   }
 }
+
+export async function checkUpdatePackageWriteAccess(
+  root: string,
+  installKind: string,
+  env: NodeJS.ProcessEnv,
+) {
+  if (await canWriteUpdatePackage(root, installKind, env)) {
+    return null;
+  }
+  return {
+    reason: "package-not-writable",
+    message: `The global package at ${root} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+  };
+}

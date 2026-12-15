@@ -60,7 +60,7 @@ import {
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { canWriteUpdatePackage } from "./package-write-access.js";
+import { checkUpdatePackageWriteAccess } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -419,11 +419,9 @@ export async function prepareUpdate(params: {
       ) {
         return await current(target.version);
       }
-      if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
-        return await fail(
-          "package-not-writable",
-          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
-        );
+      const refusal = await checkUpdatePackageWriteAccess(runningRoot, install.kind, env);
+      if (refusal) {
+        return await fail(refusal.reason, refusal.message);
       }
       const checked = await preflight({
         target,

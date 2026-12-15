@@ -104,7 +104,7 @@ describe("update command admission with fresh state", () => {
         expect.stringMatching(/prepare package release .*private/i),
         expect.stringMatching(/check the candidate/i),
         expect.stringMatching(/global .*forward.*launcher/i),
-        expect.stringMatching(/restart.*gateway.*release/i),
+        expect.stringMatching(/restart.*gateway.*if.*next start/i),
       ],
     });
     expectFreshStatePreserved(fixture);
