@@ -15,7 +15,6 @@ export type TaskPublicationRead = {
   branchUrls?: string[];
 };
 
-/** Only compact acknowledged publication facts cross the worker boundary, never PR bodies. */
 export function readTaskPublicationReceipts(db: EngineConnection, input: TaskPublicationRead) {
   const query = getNodeSqliteKysely<DB>(db);
   let receipts = query
@@ -46,7 +45,6 @@ export function readTaskPublicationReceipts(db: EngineConnection, input: TaskPub
     ) {
       continue;
     }
-    // Old receipts without a lifecycle sidecar can only match an originally absent revision.
     let selection = query
       .selectFrom(table)
       .select([
@@ -132,8 +130,6 @@ export function readTaskPublicationReceipts(db: EngineConnection, input: TaskPub
         ),
       ),
     );
-  // A URL is the publisher's canonical repository/number identity. Windowing bounds the
-  // preview without truncating its count, even after repeated publications of the same PR.
   const ranked = query
     .with("selected", () => selected)
     .selectFrom("selected")

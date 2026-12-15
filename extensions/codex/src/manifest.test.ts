@@ -1,4 +1,3 @@
-// Codex tests cover manifest plugin behavior.
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CODEX_APP_SERVER_VERSION } from "./app-server/version.js";

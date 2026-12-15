@@ -14,7 +14,7 @@ import {
   readNativeSubagentCollection,
   withNativeSubagentCollectorOwner,
 } from "./agents-wait-tool.js";
-import { collectorRun } from "./agents-wait-tool.test-support.js";
+import { collectorRun, waitAtBoundary } from "./agents-wait-tool.test-support.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const key = "agent:main:main";
@@ -73,7 +73,6 @@ describe("native collector requester ownership", () => {
       expect(result.completed).toMatchObject([
         { runId: "done", result: "reviewed", status: "done" },
       ]);
-      // The chat owns its collectors: a reset does not hide a run that an earlier session started.
       expect(result.pending).toEqual(["pending", "reset"]);
       expect(result.errors).toEqual([
         { runId: "foreign", error: "not_owner" },
@@ -113,8 +112,8 @@ describe("native collector requester ownership", () => {
   );
 });
 
-describe("agents_wait collection receipts", () => {
-  it("settles every terminal collection on the admitted run's receipts for every harness", async () => {
+describe("collector receipts", () => {
+  it("settles terminal results collected by Code Mode and agents_wait on the admitted run", async () => {
     await withOpenClawTestState(
       {
         label: "native-collector-receipts",
@@ -153,7 +152,6 @@ describe("agents_wait collection receipts", () => {
           expectsCompletionMessage,
           collector: true as const,
         });
-        // sessions_spawn records each receipt on the admitted run when it executes.
         mergeAcceptedSessionSpawnsForRun(run, [receipt("done"), receipt("cancelled", true)]);
         mergeAcceptedSessionSpawnsForRun(run, [
           receipt("failed"),
@@ -165,16 +163,16 @@ describe("agents_wait collection receipts", () => {
         const tool = createAgentsWaitTool({ agentSessionKey: key, agentId: "main" });
         await withGatewayToolCallerIdentity(
           { agentId: "main", sessionKey: key, operationalRunInstance: run },
-          () =>
-            tool.execute("wait", {
-              ids: ["done", "failed", "timeout", "cancelled", "pending"],
+          async () => {
+            await waitAtBoundary("bridge", "done");
+            await tool.execute("wait", {
+              ids: ["failed", "timeout", "cancelled", "pending"],
               timeoutSeconds: 0,
-            }),
+            });
+          },
         );
 
-        // Harnesses that only project sessions_spawn receipts (Copilot) settle through the run.
         const settled = mergeAcceptedSessionSpawnsForRun(run, [receipt("done")]);
-        // A child still running, or never passed to agents_wait, is still owed.
         expect(settled).toEqual([
           settledReceipt("done"),
           settledReceipt("cancelled"),

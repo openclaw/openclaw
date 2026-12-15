@@ -96,8 +96,6 @@ function findAvailableCommandPersistentApproval(
     } else {
       continue;
     }
-    // A durable grant must show its complete target before the bounded command
-    // preview. Keep one-shot approval when that target cannot be shown accurately.
     if (
       target.length > PERSISTENT_APPROVAL_TARGET_MAX_LENGTH ||
       sanitizeCodexApprovalVisibleText(target) !== target

@@ -1,4 +1,3 @@
-// One content-input owner for UI cache reuse and source-revision comparisons.
 import fs from "node:fs";
 import path from "node:path";
 import { hashInputFiles, listCacheFiles, type BuildCacheEntry } from "./build-artifact-cache.mts";
@@ -14,8 +13,6 @@ export async function createControlUiBuildInputs(
       ? (await import("./bundled-plugin-build-entries.mjs"))
           .collectSourceCheckoutPluginBuildEntries({
             cwd: repoRoot,
-            // Private runtime plugins do not change UI discovery. Keep the full
-            // source inventory in both flavors so new UI declarations invalidate reuse.
             env: { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" },
           })
           .map(({ id, isolated, packageJson }) => {
@@ -47,11 +44,8 @@ export async function createControlUiBuildInputs(
     ".npmrc",
     "patches",
     "tsconfig.json",
-    // Poster generation reads bundled fonts outside the UI source tree.
     "src/gateway/assets/session-card/Lato-Regular.ttf",
     "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
-    // Package metadata discovers new generations; all copied files (including
-    // deferred chunks absent from Vite's module graph) invalidate reuse.
     ...(() => {
       const root = path.join(repoRoot, "dist/extensions");
       if (!fs.existsSync(root)) {
@@ -72,8 +66,6 @@ export async function createControlUiBuildInputs(
               `Invalid packaged plugin manifest for ${entry.name}: missing plugin id`,
             );
           }
-          // The distribution plugin consumes only declared native UI assets.
-          // Keep malformed declarations in the key so Vite still rejects them.
           if (manifest.controlUi === undefined) {
             return [];
           }
@@ -113,7 +105,6 @@ export async function createControlUiBuildInputs(
         platform: process.platform,
         arch: process.arch,
         sourcePluginInventory,
-        // New glob matches must miss; existing tests matter only if Vite consumed them.
         testInputPaths: [...testInputs].map((file) => path.relative(repoRoot, file)),
       }),
     );

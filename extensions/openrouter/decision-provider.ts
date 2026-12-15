@@ -39,8 +39,6 @@ function buildRequest(batch: DecisionBatchV2, context: DecisionProviderContextV2
       model: context.model,
       extraParams,
     })?.patch ?? extraParams;
-  // This route only documents provider preferences. Do not silently drop configured
-  // parameter limits, privacy settings or unsupported chat controls.
   if (routed && Object.keys(routed).some((key) => key !== "provider")) {
     return undefined;
   }
@@ -79,7 +77,6 @@ export function buildOpenRouterDecisionProvider(): DecisionProviderV2 {
         baseUrl,
         endpointPath: "systemone",
         body: JSON.stringify(body),
-        // OpenRouter reports an overloaded upstream as 529.
         statusReason: (status) => (status === 529 ? "rate-limited" : undefined),
         decode: (payload) =>
           decodeOpenRouterDecisionResult(batch, payload, context.model.inference?.decision),

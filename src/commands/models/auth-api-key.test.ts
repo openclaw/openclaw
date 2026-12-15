@@ -164,7 +164,6 @@ it.each([
   ["config transform", true],
 ] as const)("checks requester authority after %s (revoked=%s)", async (stage, revoke) => {
   await seedKey("sample:manual", "synthetic-before", "writer");
-  // The same guarded config write also widens this allowlist for the saved provider.
   const seeded = await readConfig();
   writeConfig({
     ...seeded,

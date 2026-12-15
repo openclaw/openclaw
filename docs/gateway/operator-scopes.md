@@ -288,6 +288,11 @@ agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
 an access policy supplied by a plugin.
 
+A role's agent list also covers requests that name an agent's workspace or
+memory: `memory.search`, `memory.get`, `memory.status`, `agents.files.*`,
+`agents.workspace.*` and `doctor.memory.*` refuse an agent outside the list.
+When such a request omits the agent, the Gateway default agent must be in the list.
+
 ```json5
 {
   gateway: {
@@ -516,7 +521,17 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called: a call to a listed tool outside it never runs
+and returns a refusal. The refusal's `participation.status` is `requestable`
+when the invitation is the only reason for the refusal, or `not_grantable` for
+tools no participant can use, such as `openclaw`. A tool that sender, group,
+agent, sandbox, run, or owner-only policy also denies keeps that ordinary
+refusal, which the session creator cannot waive. Each participant turn also tells the
+agent which tools that participant can call. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -550,7 +565,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials
@@ -637,8 +654,9 @@ omitting the field keeps that behavior unchanged, and callers with
 `projects.list` and can be opened with `sessions.create`, native background
 spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
-worktree, even if the request asks for the current checkout. Grants do not
-extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+worktree, even if the request asks for the current checkout. A `projectGitUrl`
+that names a granted project opens it like its `projectId`. Grants do not extend
+folder browsing, `cwd`, cloning by URL, or `projects.searchRemote`.
 A grant admits local checkouts and projects whose origin is not on GitHub as
 before. For a private GitHub repository, the grant admits only people whose own
 GitHub account can read it: the person needs a verified GitHub account on their
@@ -1171,8 +1189,11 @@ dispatch so authorization failures have one standard structured response:
   `operator.admin`.
   For non-admin callers, the handler limits `cwd` to configured agent
   workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
-  `projectGitUrl` (clone or reuse a repository by URL with the Gateway's GitHub
-  identity) requires `operator.write`.
+  Cloning or reusing a repository by `projectGitUrl` with the Gateway's GitHub
+  identity requires `operator.write`. Without it, a `projectGitUrl` that names a
+  registered project the caller can open continues as that `projectId`; any
+  other URL is refused with the same error, whether or not it is registered, and
+  nothing is cloned or fetched.
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
@@ -1246,7 +1267,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the

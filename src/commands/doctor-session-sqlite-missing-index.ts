@@ -15,7 +15,6 @@ import { verifyCanonicalSessionTranscriptSources } from "../infra/session-sqlite
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
-/** Missing index receipts describe history; only unimported transcript content requires action. */
 export function createMissingSessionIndexVerifier(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -93,7 +92,6 @@ export function createMissingSessionIndexVerifier(params: {
       });
       return true;
     } catch {
-      // Incomplete evidence retains the existing actionable finding; it cannot certify history.
       return false;
     }
   };

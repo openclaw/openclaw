@@ -408,7 +408,6 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
       agentId: "support",
       sessionKey: "agent:support:discord:channel:general",
     });
-    // Older tool calls may still send sessionKey; they are accepted and the field is ignored.
     const args = {
       ...params,
       to: "+15550001234",
@@ -448,7 +447,6 @@ it.each(["voicecall.initiate", "voicecall.start"])(
     });
     const { methods, service } = registerVoiceCall({
       logger: noopLogger,
-      // A requester named on the wire cannot clear the caller's own requirement.
       sessionStore: { "agent:main:main": { sessionId: "owner-main" } },
     });
     await service.start(createServiceContext());

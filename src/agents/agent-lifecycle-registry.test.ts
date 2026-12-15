@@ -72,8 +72,6 @@ async function withAgentDeletion<T>(
   run: Parameters<typeof withAgentDeletionRuntime<T>>[1],
   agentId = "main",
 ): Promise<T> {
-  // Lifecycle assertions await the real worker, independent of host startup load.
-  // Keep lease expiry and fresh Atomics acknowledgements on real Date/performance clocks.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     return await withAgentDeletionRuntime(

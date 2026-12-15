@@ -235,6 +235,11 @@ realtime Talk. See [Talk realtime migration](/gateway/doctor/config-migrations#t
 
 `talk.catalog` exposes primary provider ids and registry aliases. It exposes each provider's valid modes/transports/brain strategies/realtime audio formats/capability flags. It exposes the runtime-selected readiness result. First-party Talk clients should read that catalog instead of maintaining provider aliases locally. For ordinary browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in` for the effective model and Talk agent. The catalog does not resolve or refresh credentials. It omits this field if the route cannot be determined from configured inputs. Treat an older Gateway that omits group readiness as unverified rather than definitively unconfigured. Streaming transcription providers are discovered through `talk.catalog.transcription`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk keeps its existing selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, and Mistral.
 
+The `speech.ready` flag reflects the selected speech provider's configured state,
+not whether any other speech provider is available. Speech provider entries
+advertise `managed-room` as their supported `stt-tts` transport. Android's native
+Talk route uses device speech recognition and does not require a realtime provider.
+
 ## Notes
 
 - ElevenLabs `talk.speak` uses the resolved Talk format unless the request specifies one. Browser and Android Talk play raw PCM, 8 kHz μ-law, and 8 kHz A-law without changing the bytes returned to RPC clients. Read Aloud and native Chat Listen use `tts.speak` and keep the standard ElevenLabs MP3 format.
@@ -242,7 +247,7 @@ realtime Talk. See [Talk realtime migration](/gateway/doctor/config-migrations#t
 - Native Talk uses the active Gateway session. macOS observes the accepted run through Gateway completion and retrieves its complete matching reply from history before speaking.
 - The gateway resolves Talk playback through `talk.speak` using the active Talk provider. Android falls back to local system TTS only when that RPC is unavailable.
 - macOS local MLX playback uses the bundled `openclaw-mlx-tts` helper when present, or an executable on `PATH`. Set `OPENCLAW_MLX_TTS_BIN` to point at a custom helper binary during development. The helper streams PCM, keeps one selected model resident, and supports Fish S2 Pro reference audio through `providers.mlx.referenceAudioPath` plus `referenceText`.
-- Voice directive value ranges (ElevenLabs): the `stability`, `similarity`, and `style` keys accept `0..1`. The `speed` key accepts `0.5..2`. The `latency_tier` key accepts `0..4`.
+- Voice directive value ranges (ElevenLabs): the `stability`, `similarity`, and `style` keys accept `0..1`. For `speed`, see the [ElevenLabs voice settings](/tools/tts/field-reference). The `latency_tier` key accepts `0..4`.
 
 ## Related
 

@@ -11,7 +11,6 @@ import {
   resolveAgentsApiNativeToolPolicy,
 } from "./config.js";
 
-/** The binding owner calls this once, under its lease, before admitting legacy state. */
 export async function migrateAgentsApiBinding(
   binding: LegacyAgentsApiBinding,
   params: AgentHarnessAttemptParamsV2,
@@ -25,8 +24,6 @@ export async function migrateAgentsApiBinding(
   assertMigrationCurrent();
   const config = agentsApiConfigSchema.parse(readPluginConfig() ?? {});
   if (!config.forwarding.gatewayTools || !config.forwarding.mcpServers) {
-    // Historical declarations allowed forwarding. Do not discover MCP or resolve
-    // its credentials merely to reject a binding that cannot adopt restrictions.
     throw new Error(
       "Agents API legacy binding cannot adopt forwarding restrictions; restore the original configuration and API key and retry, or reset the OpenClaw session to settle the saved native session with a currently authorized key. The saved binding has been retained.",
     );
@@ -35,9 +32,6 @@ export async function migrateAgentsApiBinding(
   const { webSearchEnabled } = resolveAgentsApiNativeToolPolicy(params, config);
   const mcpTools = await buildAgentsApiMcpTools(params);
   assertMigrationCurrent();
-  // v2026.9.9 wrote [model, key, ...selfHostedEnvironment]. Later authFingerprint
-  // writers added explicit hosted network policy and MCP. Empty additions keep
-  // the shipped producer's exact bytes; never revive its unmerged-tools fallback.
   const identity = [
     params.model.id,
     params.resolvedApiKey,
@@ -46,15 +40,10 @@ export async function migrateAgentsApiBinding(
   ];
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   if (binding.authFingerprint !== fingerprint || !webSearchEnabled) {
-    // A digest cannot separate changed credentials from changed configuration.
-    // Session retrieval is not equivalent evidence: MCP responses omit secrets,
-    // and effective environment defaults do not recover the authored identity.
     throw new Error(
       "Agents API legacy binding cannot verify the original model, API key, environment, MCP, or web-search policy; restore the original configuration and API key and retry, or reset the OpenClaw session to settle the saved native session with a currently authorized key. The saved binding has been retained.",
     );
   }
-  // A matching historical digest proves configuration, not current API access.
-  // No input, remote update, or local conversion precedes this authenticated read.
   try {
     const signal = params.abortSignal
       ? AbortSignal.any([params.abortSignal, AbortSignal.timeout(30_000)])

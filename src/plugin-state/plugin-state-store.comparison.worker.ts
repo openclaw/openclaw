@@ -33,7 +33,6 @@ export type PluginStateComparisonLimits = Pick<
   "maxEntries" | "overflowPolicy"
 >;
 
-/** Called after canonical writable admission, with the native owner's recorded database identity. */
 export function observePluginStateEntry(
   store: PluginStateDatabase,
   params: Key,
@@ -92,7 +91,6 @@ function applyComparedEntry(
   return { status: "applied" };
 }
 
-/** The caller owns the IMMEDIATE transaction containing comparison, expiry, quotas and mutation. */
 export function compareAndApplyPluginStateEntry(
   store: PluginStateDatabase,
   params: PluginStatePreparedComparison & PluginStateComparisonLimits,

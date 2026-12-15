@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serialize } from "node:v8";
 import { getChildLogger } from "../logging/logger.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
@@ -88,7 +89,6 @@ export function findReusableSqliteWorkerClient(
   stores: Iterable<StoreClient>,
   databasePath: string,
 ): StoreClient | undefined {
-  // A published client proves physical identity admission finished; initialized alone does not.
   for (const client of stores) {
     if (!client.sealed && client.isAvailable() && client.actor.pathReferences.has(databasePath)) {
       return client;
@@ -131,6 +131,10 @@ export function captureSqliteWorkerOpen(
   assertCurrent?: () => void,
   custody: SqliteWorkerOpenCustody = {},
 ): PreparedSqliteWorkerOpen {
+  validateSqliteWorkerModuleUrl(options.moduleUrl);
+  const capturedModule = pluginInstanceInvocation
+    .getStore()
+    ?.instance.resolveModuleSource?.(fileURLToPath(options.moduleUrl));
   const { createAdmission, preparation, retireIdle, ...native } = custody;
   const inCaller = AsyncLocalStorage.snapshot();
   const ownedAdmission = options.admission;
@@ -140,7 +144,6 @@ export function captureSqliteWorkerOpen(
         ownedAdmission.assertCurrent();
       }
     : assertCurrent;
-  // Queued dispatch and native grants must retain the opener's live authority context.
   const assertOpening = checkOpening ? () => inCaller(checkOpening) : undefined;
   const databasePath = path.resolve(options.databasePath);
   if (
@@ -188,7 +191,7 @@ export function captureSqliteWorkerOpen(
           },
         }
       : {}),
-    moduleUrl: new URL(options.moduleUrl),
+    moduleUrl: capturedModule ? pathToFileURL(capturedModule) : new URL(options.moduleUrl),
     databasePath,
     input: serialize(options.input),
     existingOnly: options.existingOnly === true,
@@ -203,7 +206,6 @@ function validateSqliteWorkerModuleUrl(moduleUrl: URL): void {
 }
 
 export async function prepareSqliteWorkerDatabaseAdmission(options: PreparedSqliteWorkerOpen) {
-  validateSqliteWorkerModuleUrl(options.moduleUrl);
   const databasePath = path.resolve(options.databasePath);
   const inputHash = createHash("sha256").update(options.input).digest("hex");
   const identity = await prepareSqliteDatabaseAdmissionAsync({
@@ -277,7 +279,6 @@ export function retainSqliteWorkerAdmissionPathReferences(actor: Actor, paths: S
   };
 }
 
-/** All clients of one shared actor suspend its timer while maintenance retains it. */
 export function suspendSqliteWorkerScheduledMaintenance(
   actor: Actor,
   maintenanceScope: PreparedSqliteWorkerOpen["maintenanceScope"],
@@ -396,8 +397,6 @@ export function prepareSqliteWorkerActorContext(
     request.stateDatabasePath = actor.stateDatabasePath ?? actor.databasePath;
     const delivered = {
       ...stateContext,
-      // Environment-only callers must retain the actor's observed older-service
-      // restriction. These facts belong to its open admission, not each callback.
       gatewayServiceInstallation: actor.stateContext?.gatewayServiceInstallation,
       ...(actor.stateContext?.scheduledMaintenanceSuspension
         ? { scheduledMaintenanceSuspension: actor.stateContext.scheduledMaintenanceSuspension }
@@ -424,7 +423,6 @@ export function prepareSqliteWorkerActorContext(
   return undefined;
 }
 
-/** A matched reply retains original actor custody; a maintenance fact grants no access. */
 export function publishSqliteWorkerWalCheckpoint(
   job: Pick<Job, "request" | "assertCurrent" | "custody">,
   actors: ReadonlySet<Pick<Actor, "id" | "identity">>,
@@ -450,7 +448,6 @@ export function publishSqliteWorkerWalCheckpoint(
       return;
     }
     try {
-      // Ordinary host-admitted commands need not carry the optional fast-grant authority.
       job.assertCurrent?.();
       if (readSqliteWorkerRequestCustody(job.custody.descriptor)) {
         publishSqliteWalCheckpointObservation(
@@ -458,14 +455,11 @@ export function publishSqliteWorkerWalCheckpoint(
           walCheckpoint.checkpoint,
         );
       }
-    } catch {
-      // A stale maintenance fact cannot affect another native owner's work or result.
-    }
+    } catch {}
     return;
   }
 }
 
-/** The captured opening and companion locators own the exact file-creation allowlist. */
 export function captureSqliteWorkerCreationPaths(source: {
   opening?: readonly string[];
   companions?: { primary: string; paths: readonly string[] };

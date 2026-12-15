@@ -94,7 +94,6 @@ describe("resolveDiscordChannelAllowlist", () => {
         channel("c7", "\u2757\uFE0F"),
       ],
     });
-    // ASCII aliases retain their historical first-match binding; emoji-only names match nothing.
     expect(res.map(({ resolved, channelId }) => ({ resolved, channelId }))).toEqual([
       { resolved: true, channelId: "c3" },
       { resolved: true, channelId: "c4" },
@@ -189,7 +188,6 @@ describe("resolveDiscordChannelAllowlist", () => {
   });
 
   it("bare numeric guild id is misrouted as channel id (regression)", async () => {
-    // Provider must prefix guild-only entries; a bare ID follows channel lookup.
     const res = await resolve(["999"], {
       guilds: [{ id: "999", name: "My Server" }],
       lookup: () => new Response(JSON.stringify({ message: "Unknown Channel" }), { status: 404 }),

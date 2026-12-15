@@ -23,7 +23,6 @@ function run(index: number, usage: number | undefined) {
     action: "finished",
     status: "ok",
     runId: `run-${index}`,
-    // A NO_REPLY run on a live Gateway (2026-12-04) recorded no summary or suppression reason.
     ...(alert ? { summary: `Disk usage is ${usage}%, above the limit.` } : {}),
     usage: { total_tokens: 6_000 },
   };
@@ -32,7 +31,6 @@ function run(index: number, usage: number | undefined) {
   return { entry, evidence: { definition, ...(reading ? { reading } : {}) } };
 }
 
-/** Oldest first in, newest first out, like run history. */
 function history(usages: Array<number | undefined>) {
   return usages.map((usage, index) => run(index, usage)).toReversed();
 }
@@ -82,6 +80,26 @@ describe("compareCronJobWithScript", () => {
     await expect(runScript(offer!.script, "96 errors: 0\n")).rejects.toThrow();
   });
 
+  it("preserves dashboard outcomes without changing the alert text or quiet checks", async () => {
+    const runs = history([62, 91, 70, 88, 55, 93]);
+    for (const { entry } of runs) {
+      entry.result = entry.summary
+        ? { outcome: "needs_attention", summary: entry.summary }
+        : { outcome: "no_change" };
+    }
+    const offer = compareCronJobWithScript(job, runs)!;
+    const summary = "Disk usage is 96%, above the limit.";
+    await expect(runScript(offer.script, "96")).resolves.toEqual({
+      notify: summary,
+      result: { outcome: "needs_attention", summary },
+    });
+    await expect(runScript(offer.script, "55")).resolves.toEqual({
+      result: { outcome: "no_change" },
+    });
+    runs[0]!.entry.result = { outcome: "done", summary: runs[0]!.entry.summary! };
+    expect(compareCronJobWithScript(job, runs)).toBeUndefined();
+  });
+
   it("keeps an unseen exception on the agent even when every recorded decision matches", () => {
     const prompt = job.message.replace(
       "say so",
@@ -123,7 +141,6 @@ describe("compareCronJobWithScript", () => {
     const message = `Run ${command}. Alert if reading is above 85°C. Otherwise stay quiet.`;
     const fixture = {
       command,
-      // All classifications agree with raw >85. At a later 90°F the two rules diverge.
       values: [62, 191, 70, 188, 55, 193],
       alert: (value: number) => `Temperature: ${(((value - 32) * 5) / 9).toFixed(1)} °C.`,
     };
@@ -185,7 +202,6 @@ describe("compareCronJobWithScript", () => {
 describe("createCronScriptEvidenceCollector", () => {
   it("keeps the exec arguments and drops the reading when the run did more", () => {
     const single = createCronScriptEvidenceCollector("d");
-    // An agent run on a live Gateway (2026-12-04) labeled its call with a title.
     single.started("a", "exec", {
       command: "cat disk.txt",
       title: "Read disk usage file",

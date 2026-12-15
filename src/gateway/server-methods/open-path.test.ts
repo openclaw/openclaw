@@ -92,8 +92,6 @@ it("keeps xdg-open stderr truncation surrogate-safe", async () => {
   const spawned = fakeChild(promise);
 
   const execution = execOpenPath(linuxCommand, "linux");
-  // 4095 ASCII chars plus one emoji: a plain slice for the final slot would
-  // keep only the emoji's high surrogate half.
   spawned.stderr.write(`${"x".repeat(4095)}🤖`);
   reject(new Error("Command failed with exit code 3: xdg-open"));
   const expectedMessage = `Command failed with exit code 3: xdg-open: ${"x".repeat(4_095)}`;

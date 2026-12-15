@@ -22,7 +22,6 @@ type LineTextPart = { text: string; table?: boolean };
 type LineTextSegment = { type: "text"; text: string; parts?: LineTextPart[] };
 type LineMessageSegment = LineTextSegment | { type: "flex"; message: FlexMessage };
 
-/** Prose uses LINE's Markdown chunker. A projected table needs contiguous, lossless slices. */
 export function chunkLineText(
   segment: LineTextSegment,
   limit: number,
@@ -36,7 +35,6 @@ export function chunkLineText(
   let firstTable = Infinity;
   let lastTable = 0;
   const flush = () => {
-    // The raw push sender trims prose. Limit that trim to bytes outside the prepared table.
     const start = Math.min(text.length - text.trimStart().length, firstTable);
     const end = Math.max(text.trimEnd().length, lastTable);
     const pushText = text.slice(start, end);
@@ -78,9 +76,6 @@ const LINE_MARKDOWN_OPTIONS = {
   preserveSourceBlockSpacing: true,
 } as const;
 const TRANSCRIPT_ROLE_PREFIX = "[assistant-authored transcript] ";
-// How much code one Flex card shows. Nothing in LINE caps a Flex text this low —
-// it is the card's own readable budget — so a longer block is delivered as text
-// rather than cut down to it.
 const LINE_FLEX_CODE_CARD_MAX_CHARS = 2000;
 
 function parseLineMarkdown(text: string, tableMode: "block" | "bullets" = "block") {
@@ -99,7 +94,6 @@ function rangesOverlap(
   return left.start < right.end && right.start < left.end;
 }
 
-/** A link shows its href after the label unless the label already is that address. */
 function linkAddsHref(rawLabel: string, href: string): boolean {
   const label = rawLabel.trim();
   return Boolean(href && label && label !== href && `mailto:${label}` !== href);
@@ -115,7 +109,6 @@ function trimOutsideInlineCode(
   if (!first || !last) {
     return text.trim();
   }
-  // Underline tags disappear from the projection. Only whitespace outside code can be padding.
   const before = ir.text.slice(0, first.start).replace(/<\/?u>/gi, "");
   const after = ir.text.slice(last.end).replace(/<\/?u>/gi, "");
   const start = Math.min(before.length, text.length - text.trimStart().length);
@@ -203,7 +196,6 @@ function projectPlainText(
         if ("text" in insertion) {
           output += insertion.text;
         } else if ("tableText" in insertion) {
-          // Trim surrounding layout without trimming the first or last cell of a table.
           output += "\n\n";
           const preceding = parts.length ? output : output.trimStart();
           if (preceding) {
@@ -344,7 +336,6 @@ function renderTableCell(cell: MarkdownTableCell): RenderedCell {
 }
 
 function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefined {
-  // Receipt cards keep 12 plain rows; generic and styled layouts keep only 10.
   const requiresPlainCells = table.rowCells.length > 10;
   if (requiresPlainCells && (table.headers.length !== 2 || table.rowCells.length > 12)) {
     return undefined;
@@ -424,7 +415,6 @@ function convertTableToFlexBubble(table: MarkdownTableMeta): FlexBubble | undefi
   };
 }
 
-/** Parse once, route existing block surfaces to Flex, and project the remainder as plain text. */
 export function processLineMessage(text: string): LineMessageSegment[] {
   const { ir, tables } = parseLineMarkdown(text);
   const codeSpans = ir.styles.filter((span) => span.style === "code_block");
@@ -442,7 +432,6 @@ export function processLineMessage(text: string): LineMessageSegment[] {
         projectPlainText(cell)
           .replace(/[\\|`*_[\]~<>&]/gu, "\\$&")
           .replace(/\r?\n/gu, " ")
-          // Keep code-owned edges through the bullet parse. CommonMark leaves all-space spans intact.
           .replace(
             /^\s+|(?<=\S)\s+$/gu,
             (edge) => "`" + (/[^ ]/u.test(edge) ? ` ${edge} ` : edge) + "`",
@@ -473,14 +462,9 @@ export function processLineMessage(text: string): LineMessageSegment[] {
       ...(span.language ? { language: span.language } : {}),
       code: ir.text.slice(span.start, span.end).trimEnd(),
     };
-    // An empty fence has no code to show, and LINE rejects the whole push when a
-    // Flex text is blank, so it drops out instead of costing the reply.
     if (!block.code.trim()) {
       continue;
     }
-    // A block the card would have to cut is delivered as the text it was written
-    // as, the same way an oversized table is: the reader gets all of it, chunked
-    // by the ordinary text limit, instead of a card ending in an ellipsis.
     if (block.code.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
       plainTextInsertions.push({ position: span.start, text: `\n\n${block.code}\n\n` });
       continue;

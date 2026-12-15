@@ -109,7 +109,6 @@ function assertStateDatabaseIntegrityBeforeMutation(
       toVersion: OPENCLAW_STATE_SCHEMA_VERSION,
     });
   }
-  // Older content is verified before the migration owner can mutate it.
   assertStateDatabaseIntegrityOnce(database, pathname);
 }
 
@@ -152,7 +151,6 @@ export function runStateOpenSteps<Input>(
   return step.value;
 }
 
-/** Doctor retains this unpublished handle while generation observations run in children. */
 export async function openUnpublishedStateDatabaseAsync(
   params: UnpublishedStateDatabaseOptions,
 ): Promise<OpenClawStateDatabase> {
@@ -259,7 +257,6 @@ function* openNativeStateDatabase(
       }
     }
   };
-  // Observing an existing generation never authorizes recreating it after a reset.
   const db = openTrackedStateDatabase(params.pathname, {
     existingOnly: original !== undefined,
     expectedIdentity: original ? `file:${original.dev}:${original.ino}` : undefined,
@@ -394,7 +391,6 @@ function* openNativeStateDatabase(
                     ) {
                       throw error;
                     }
-                    // Another process's offline maintenance refuses this pass; the next tick retries.
                     stateDbLog.debug(
                       "Shared-state WAL maintenance deferred during offline maintenance",
                       {
@@ -420,8 +416,6 @@ function* openNativeStateDatabase(
         },
       });
     };
-    // A writer that first enters WAL under EXCLUSIVE uses a private WAL index
-    // and cannot release that lock while it stays open for the lease worker.
     const beforeExclusive = params.existingSchema
       ? undefined
       : () => {
@@ -479,7 +473,6 @@ function* openNativeStateDatabase(
         try {
           if (engine) {
             const open = () => {
-              // Retain a successful connection before its postimage observation can fail.
               selected = withEngineStoreAdmission(openSelected);
               return selected;
             };
@@ -532,7 +525,6 @@ function* openNativeStateDatabase(
       },
     };
   } catch (error) {
-    // Acquisition owns the native handle until every setup and hardening step returns.
     const errors = openClawStateDatabaseCache.closeUnpublishedOpenClawStateDatabaseHandle({
       db: selected,
       path: params.pathname,

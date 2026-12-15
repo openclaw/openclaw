@@ -71,7 +71,6 @@ function committedSourceFixture(files: Record<string, string | null>) {
     }
   }
   const git = (...args: string[]) =>
-    // Corruption controls own loose objects; automatic packing would move the target first.
     execFileSync(
       "git",
       [
@@ -356,7 +355,6 @@ it("reads only committed source and preserves read failures under inherited Git 
   try {
     const source = committedSourceFixture({
       [metadata]: "selected committed text\n",
-      // Git samples directory 17/ for its loose-object auto-GC threshold.
       "gc-sample-a": "gc sample 376\n",
       "gc-sample-b": "gc sample 568\n",
       "gc-sample-c": "gc sample 675\n",
@@ -400,7 +398,6 @@ it.each(["tree", "blob"] as const)(
       `${source.git("cat-file", "commit", source.sha).replace(/^tree [0-9a-f]{40}/u, `tree ${tree}`)}\n`,
     );
     source.git("update-ref", "HEAD", commit);
-    // Typed cat-file accepts these conversions; source identity must still reject them.
     expect(source.git("cat-file", type, wrongOid).length).toBeGreaterThan(0);
     expect(() => createFrozenTargetSource(source.root, commit).readText("contract.txt")).toThrow();
   },
@@ -736,7 +733,7 @@ it("keeps host-only generated registry state out of the container copy", () => {
     `db.prepare("DELETE FROM config_machine_state WHERE state_key = ?").run("plugins.installedIndex");`,
     "PRAGMA secure_delete = ON",
     "VACUUM",
-    "host-absolute paths",
+    'openclaw_live_scrub_staged_plugin_index "$dest_dir"',
   ]) {
     expect(script).toContain(fragment);
   }

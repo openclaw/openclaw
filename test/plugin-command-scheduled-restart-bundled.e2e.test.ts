@@ -1,6 +1,3 @@
-// Real Gateway processes of one built package prove restart continuity for a core-bundled
-// plugin's requester-admitted schedules: the same build re-arms them, while a build change or a
-// disabled plugin ends them for good.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,15 +13,12 @@ import { createScheduledRestartConnector } from "./plugin-command-scheduled-rest
 const PLUGIN_ID = "scheduled-restart-bundled-proof";
 const MODEL = "scheduled-restart-bundled-model";
 const SESSION_KEY = "agent:main:scheduled-restart-bundled";
-// See plugin-command-scheduled-restart.e2e.test.ts: long enough that a restart usually lands
-// between occurrences, short enough to stay well under CI no-output limits.
 const EVERY_MS = 20_000;
 const MAX_RUNS = 2;
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
 type Tick = { pid: number; label: string; module: string };
 
-/** Links a build output tree into a private package, copying across filesystems. */
 async function linkTree(from: string, to: string): Promise<void> {
   await fs.mkdir(to, { recursive: true });
   const entries = await fs.readdir(from, { withFileTypes: true });
@@ -54,16 +48,11 @@ async function linkTree(from: string, to: string): Promise<void> {
   }
 }
 
-/** Replaces, never edits, a file that may share its data with the checkout's build. */
 async function replaceFile(file: string, content: string) {
   await fs.rm(file, { force: true });
   await fs.writeFile(file, content);
 }
 
-/**
- * A private installed package of the checkout's build, as a package manager lays it out: its own
- * `dist` and `dist-runtime` trees, so a bundled plugin's real path lies in that package's build.
- */
 async function stagePackage(root: string, tickFile: string, signal: AbortSignal) {
   const packageRoot = path.join(root, "openclaw");
   await withDistArtifactOwnership(
@@ -95,7 +84,6 @@ async function stagePackage(root: string, tickFile: string, signal: AbortSignal)
   const buildInfoPath = path.join(packageRoot, "dist", "build-info.json");
   const buildInfo = JSON.parse(await fs.readFile(buildInfoPath, "utf8")) as Record<string, unknown>;
   await replaceFile(buildInfoPath, JSON.stringify(buildInfo));
-  // The core-bundled plugin under test ships inside the build, in both bundled trees.
   for (const output of ["dist", "dist-runtime"]) {
     const pluginDir = path.join(packageRoot, output, "extensions", PLUGIN_ID);
     await fs.mkdir(pluginDir);
@@ -125,10 +113,6 @@ async function stagePackage(root: string, tickFile: string, signal: AbortSignal)
   }
   return {
     packageRoot,
-    /**
-     * An in-place rebuild at the same paths with the same plugin version. It keeps the build ID,
-     * as an explicit UI build ID does, while the build time and commit change.
-     */
     rebuild: () =>
       replaceFile(
         buildInfoPath,
@@ -198,7 +182,6 @@ it.skipIf(process.platform === "win32")(
       modelId: MODEL,
       bindError: "scheduled restart model fixture did not bind",
       onRequest: async (request, response) => {
-        // Scheduled command occurrences must never prompt the model.
         modelRequests.push(request.url);
         response.writeHead(500).end();
       },
@@ -211,7 +194,6 @@ it.skipIf(process.platform === "win32")(
       reasoning: false,
       toolProfile: "minimal",
     });
-    // No load path: the plugin is discovered only as a core-bundled plugin of the package.
     config.plugins = {
       allow: [PLUGIN_ID],
       entries: { [PLUGIN_ID]: { enabled: true } },
@@ -261,7 +243,6 @@ it.skipIf(process.platform === "win32")(
       await instance.startGateway();
       return await connect();
     };
-    /** Claims an occurrence now; one with no matching loaded code retires its schedule. */
     const expectRetiredWithoutRunning = async (
       gateway: Awaited<ReturnType<typeof connect>>,
       id: string,
@@ -281,14 +262,12 @@ it.skipIf(process.platform === "win32")(
       let gateway = await connect();
       await gateway.client.request("sessions.create", { key: SESSION_KEY, agentId: "main" });
 
-      // Same build: a crash between occurrences re-arms the schedule in the next process.
       const resumed = await gateway.schedule("same-build");
       await vi.waitFor(async () => expect(await ticksFor("same-build")).toHaveLength(1), {
         timeout: 60_000,
         interval: 100,
       });
       const [first] = await ticksFor("same-build");
-      // It ran the bundled code shipped inside the private package's build.
       expect(first!.module).toContain(pkg.packageRoot + "/dist");
       expect(first!.module).toContain("/extensions/" + PLUGIN_ID + "/");
       await vi.waitFor(
@@ -316,12 +295,10 @@ it.skipIf(process.platform === "win32")(
         { timeout: 30_000, interval: 200 },
       );
 
-      // Another build at the same paths, with the same plugin version and build ID: never re-armed.
       const upgraded = await gateway.schedule("changed-build");
       gateway = await restart(gateway, () => pkg.rebuild());
       await expectRetiredWithoutRunning(gateway, upgraded, "changed-build");
 
-      // A bundled plugin disabled while the Gateway is down never fires again.
       const disabled = await gateway.schedule("plugin-disabled");
       const written = JSON.parse(await fs.readFile(instance.configPath, "utf8")) as typeof config;
       gateway = await restart(gateway, () =>
@@ -332,7 +309,6 @@ it.skipIf(process.platform === "win32")(
       );
       await expectRetiredWithoutRunning(gateway, disabled, "plugin-disabled");
 
-      // Restoring the accepting build and re-enabling the plugin revives neither.
       gateway = await restart(gateway, async () => {
         await pkg.restoreBuild();
         await instance.state.writeConfig(written);

@@ -192,6 +192,16 @@ describe("buildAssistantMessage", () => {
     expect(result.stopReason).toBe("stop");
     expect(result.content).toEqual([{ type: "text", text: emojiAnswer }]);
   });
+
+  it("strips Kimi inline reasoning on the ollama-cloud provider's bare ids", () => {
+    const leaked = `${"Thinking through the request before answering the user. ".repeat(2)}\uFE0F The answer.`;
+    const result = buildAssistantMessage(createAssistantResponse({ content: leaked }), {
+      ...modelInfo,
+      provider: "ollama-cloud",
+      id: "kimi-k3",
+    });
+    expect(result.content).toEqual([{ type: "text", text: "The answer." }]);
+  });
 });
 
 function createPendingCancelNdjsonStream(lines: string[]) {

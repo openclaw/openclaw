@@ -64,7 +64,6 @@ it.each([0, 3])("preserves transferred PCM view bounds at offset %i", async (off
   await admitted;
   expect(append.mock.calls.map(([pcm]) => pcm)).toEqual([expected]);
 
-  // Clear must retire the old converter before the next caller-owned chunk arrives.
   sender.clear();
   const borrowed = Buffer.from(expected);
   const next = once(output.port, "message");
@@ -87,12 +86,10 @@ it.each([true, false])("retains exact speech only while playback is held (%s)", 
   fixture.playback.enqueueExactSpeechMessage("one answer");
   expect(fixture.sendUserMessage).toHaveBeenCalledWith("one answer");
   if (!hold) {
-    // Delay main-thread delivery, not the media owner.
     audio.removeAllListeners("event");
   }
   audio.send({ type: "output-hold", hold });
-  await send(Buffer.alloc(9_600, Buffer.from([0xe0, 0x2e]))); // int16le 12,000
-  // The worker acknowledges after append, including its synchronous playback grant.
+  await send(Buffer.alloc(9_600, Buffer.from([0xe0, 0x2e])));
   expect(fixture.player.state.status === fixture.voiceSdk.AudioPlayerStatus.Idle).toBe(hold);
   if (!hold) {
     const state = fixture.player.state;
@@ -139,7 +136,6 @@ it("keeps exact speech owned when response completion overtakes direct PCM", asy
   const { fixture, send, retain, done } = await createDirectPlaybackFixture();
   fixture.playback.enqueueExactSpeechMessage("in transit");
   const admitted = send();
-  // This follows the legacy GPT-Live transcript completion through the real harness.
   done();
   const pendingBeforeAdmission = fixture.playback.retainedExactSpeechTexts();
   await admitted;

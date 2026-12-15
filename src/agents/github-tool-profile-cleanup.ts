@@ -78,7 +78,6 @@ async function cleanupProfileRoot(params: {
       }
       continue;
     }
-    // An orphan root is retired only after every direct child is admitted.
     if (orphanAgent) {
       return;
     }
@@ -91,7 +90,6 @@ async function cleanupProfileRoot(params: {
     if (!candidateIdentity) {
       continue;
     }
-    // Gateway startup cannot overlap a valid setup transaction; staging trees here are orphans.
     await params.root.remove(relativePath, {
       recursive: true,
       maxEntries: Infinity,
@@ -118,8 +116,6 @@ async function readPreservedProfiles(config: OpenClawConfig) {
       return [resolveManagedGitHubAgentKey(agentId), new Set(profileId ? [profileId] : [])];
     }),
   );
-  // Initial setup can be durable before its config CAS is known. Pending
-  // refresh metadata also owns the selected stable profile until recovery.
   for (const { record } of await listGitHubOAuthRecords()) {
     if (!record) {
       continue;
@@ -136,7 +132,6 @@ async function readPreservedProfiles(config: OpenClawConfig) {
   return { systemProfiles, agentProfiles };
 }
 
-/** Retires only generations unreferenced by the immutable startup config snapshot. */
 export async function cleanupRetiredManagedGitHubProfiles(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -147,7 +142,6 @@ export async function cleanupRetiredManagedGitHubProfiles(params: {
     scope: "system",
     env: params.env,
   });
-  // Open each cleanup root in order. Only an admitted root needs the shared recovery snapshot.
   let recovery: ReturnType<typeof readPreservedProfiles> | undefined;
   const preserved = () => (recovery ??= readPreservedProfiles(params.config));
   const system = await openCleanupRoot(systemRoot, "managed GitHub profile root", warnings);

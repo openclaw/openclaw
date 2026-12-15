@@ -4,7 +4,6 @@ import { SLACK_HUDDLES_PLATFORM_ADAPTER } from "./slack-huddles-platform-adapter
 const HUDDLE_URL = "https://app.slack.com/huddle/T0123ABCD/C0123ABCD";
 export const CLIENT_URL = "https://app.slack.com/client/T0123ABCD/C0123ABCD";
 
-/** A small DOM fixture: selectors resolve actual attributes and parent/child relationships. */
 export class PageNode {
   readonly children: PageNode[] = [];
   parentElement?: PageNode;
@@ -194,12 +193,9 @@ export function fixture(params: {
   document: ReturnType<typeof page>;
   currentUrl?: string;
   window?: Record<string, unknown>;
-  /** Seeds the marker a completed Join click leaves behind. */
   joined?: boolean;
-  /** Runs inside the shared runtime's awaited device enumeration. */
   onEnumerateDevices?: () => void;
   devices?: { kind: string; label: string; deviceId: string }[];
-  /** Adds a microphone permission query and runs this inside its await. */
   onPermissionQuery?: () => void;
 }) {
   const window =
@@ -223,7 +219,6 @@ export function fixture(params: {
     location,
     window,
     crypto: { randomUUID: () => "slack-caption-epoch" },
-    // Capture setup past the ownership check is the shared runtime's concern; stop there.
     AudioContext: function AudioContext() {
       throw new Error("audio capture passed ownership");
     },
@@ -254,7 +249,6 @@ export function fixture(params: {
     },
     setTimeout(callback: () => void, delay: number) {
       const id = nextTimer++;
-      // Shared UI settling awaits one microtask; caption settlement remains explicitly driven.
       if (delay === 120) {
         queueMicrotask(callback);
       } else {
@@ -329,7 +323,6 @@ export function preview(label: string, micOn = false, fallback = false) {
   return { document: page(modal), join, mic };
 }
 
-/** An in-call page; `member` renders Slack's header proof that this device is in the channel's huddle. */
 export function inCall(
   marker = qaNode("huddle_toolbar__leave_button", "Leave Huddle"),
   micOn = false,

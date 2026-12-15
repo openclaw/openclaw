@@ -65,7 +65,13 @@ pub enum GatewayOwnership {
     Remote,
 }
 
-#[derive(Clone)]
+#[derive(PartialEq)]
+pub(crate) enum ConfirmedTerminalReply {
+    Silent,
+    Stopped,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
@@ -149,9 +155,20 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    result: Option<Value>,
+    #[serde(default, skip_serializing)]
+    summary: Option<String>,
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
     #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+impl ChatSendAck {
+    fn completed_run(&self) -> bool {
+        self.status == "ok"
+            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -193,8 +210,34 @@ impl ChatSendResult {
     }
 
     pub(crate) fn completed_run(&self) -> bool {
-        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+        matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
     }
+
+    pub(crate) fn side_reply(&self) -> Option<Value> {
+        let QuickChatAck::Run(run) = &self.ack else {
+            return None;
+        };
+        if run.status != "ok" {
+            return None;
+        }
+        side_reply(run.result.as_ref()?.get("payloads")?)
+    }
+}
+
+pub(crate) fn side_reply(payloads: &Value) -> Option<Value> {
+    let payload = payloads.as_array()?.iter().find(|payload| {
+        payload["btw"]["question"]
+            .as_str()
+            .is_some_and(|question| !question.trim().is_empty())
+    })?;
+    let text = payload["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
+    Some(if payload["isError"].as_bool() == Some(true) {
+        json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
+    } else {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -272,6 +315,7 @@ enum GatewayRequest {
     AgentWait {
         run_id: String,
         generation: GatewayGeneration,
+        timeout_ms: u64,
     },
     RefreshCanvasSurface {
         observed_url: String,
@@ -654,6 +698,21 @@ impl GatewayClient {
         self.set_configuration(app, Some(config));
     }
 
+    pub fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+        let unchanged = self
+            .inner
+            .config
+            .lock()
+            .expect("gateway config mutex poisoned")
+            .config
+            .as_ref()
+            == Some(config);
+        if unchanged && !self.is_connected() {
+            self.resume_reconnect();
+        }
+        unchanged
+    }
+
     pub fn clear_configuration(&self, app: &AppHandle) {
         self.set_configuration(app, None);
     }
@@ -892,7 +951,9 @@ impl GatewayClient {
         let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
-                classify_chat_ack(run)?;
+                if !run.completed_run() {
+                    classify_chat_ack(run)?;
+                }
                 if run.run_id != idempotency_key {
                     return Err("Gateway acknowledged a different Quick Chat run."
                         .to_string()
@@ -914,20 +975,44 @@ impl GatewayClient {
         })
     }
 
-    pub(crate) async fn confirm_silent_reply(
+    pub(crate) async fn chat_run_result(
         &self,
         run_id: String,
         generation: GatewayGeneration,
-    ) -> Result<bool, String> {
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
         let receipt: Value = self
             .request(GatewayRequest::AgentWait {
                 run_id: run_id.clone(),
                 generation,
+                timeout_ms,
             })
             .await?;
-        Ok(receipt["runId"] == run_id
-            && receipt["status"] == "ok"
-            && receipt["terminalReply"]["disposition"] == "silent")
+        self.with_generation(generation, || {
+            if receipt["runId"] != run_id {
+                return Err("Gateway returned a different Quick Chat run.".to_string());
+            }
+            Ok(receipt)
+        })
+    }
+
+    pub(crate) async fn confirm_terminal_reply(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+    ) -> Result<Option<ConfirmedTerminalReply>, String> {
+        let receipt = self.chat_run_result(run_id, generation, 5000).await?;
+        Ok(
+            if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+                Some(ConfirmedTerminalReply::Silent)
+            } else if receipt["status"] == "error"
+                && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+            {
+                Some(ConfirmedTerminalReply::Stopped)
+            } else {
+                None
+            },
+        )
     }
 
     pub(crate) async fn chat_history(
@@ -1954,8 +2039,9 @@ async fn perform_session_request(
             }
             params
         }
-        // The final can precede the chat settlement receipt. Wait briefly, within the RPC deadline.
-        GatewayRequest::AgentWait { run_id, .. } => json!({ "runId": run_id, "timeoutMs": 5000 }),
+        GatewayRequest::AgentWait {
+            run_id, timeout_ms, ..
+        } => json!({ "runId": run_id, "timeoutMs": timeout_ms }),
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
                 "sessionKey": target.session_key,
@@ -2173,11 +2259,34 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
     if event.event == "config.changed" {
         config_changed.store(true, Ordering::SeqCst);
     }
-    if event.event != "chat" {
+    let side_result = event.event == "chat.side_result";
+    if event.event != "chat" && !side_result {
         return;
     }
     if let Some(payload) = event.payload.as_object() {
         let mut payload = payload.clone();
+        if side_result {
+            if payload.get("kind").and_then(Value::as_str) != Some("btw") {
+                return;
+            }
+            let Some(text) = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return;
+            };
+            if payload.get("isError").and_then(Value::as_bool) == Some(true) {
+                payload.insert("state".to_string(), json!("error"));
+                payload.insert("errorMessage".to_string(), json!(text));
+            } else {
+                payload.insert("state".to_string(), json!("final"));
+                payload.insert(
+                    "message".to_string(),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": text}]}),
+                );
+            }
+        }
         // Stamp the socket that delivered this event, not whichever route is active now.
         payload.insert("gatewayGeneration".to_string(), json!(generation));
         let _ = app.emit_to(QUICKCHAT_LABEL, CHAT_EVENT, payload);
@@ -2469,12 +2578,18 @@ pub(crate) mod tests {
             &mut self,
             method: &str,
         ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
-            let request = tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
-                .await
-                .expect("RPC fixture deadline")
-                .expect("RPC fixture closed");
+            let request = self.next_request().await;
             assert_eq!(request.0["method"], method);
             request
+        }
+
+        pub(crate) async fn next_request(
+            &mut self,
+        ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
+            tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
+                .await
+                .expect("RPC fixture deadline")
+                .expect("RPC fixture closed")
         }
 
         pub(crate) async fn no_request(&mut self) {
@@ -3914,6 +4029,8 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
+                summary: None,
                 error: None,
                 message: None,
             })
@@ -3923,6 +4040,8 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
+                summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
             })
@@ -4261,6 +4380,25 @@ esac
         }
     }
 
+    #[test]
+    fn local_recovery_resumes_only_the_unchanged_gateway() {
+        let client = GatewayClient::new();
+        let url = "ws://localhost".into();
+        let mut config = GatewayWsConfig::new(url, None, None, None, GatewayOwnership::Local);
+        let owner = client.replace_configuration(Some(config.clone()));
+        let (commands, mut receiver) = mpsc::channel(1);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+
+        assert!(client.resume_if_configured(&config));
+        assert_eq!(client.generation().0, owner);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DriverCommand::Reconfigure)
+        ));
+        config.token = Some("rotated".into());
+        assert!(!client.resume_if_configured(&config));
+    }
+
     #[tokio::test]
     async fn reopening_quick_chat_resumes_only_a_paused_reconnect() {
         let client = GatewayClient::new();
@@ -4360,6 +4498,8 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                result: None,
+                summary: None,
                 error: None,
                 message: None,
             }),

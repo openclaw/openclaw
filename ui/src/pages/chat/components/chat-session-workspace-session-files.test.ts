@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSessionFilesDisplay } from "../../../app/settings-contract.ts";
-import type { WorkspaceCatalogFile } from "./chat-session-workspace-catalog.ts";
+import {
+  type WorkspaceCatalogFile,
+  workspaceFolderTrail,
+} from "./chat-session-workspace-catalog.ts";
 import { orderSessionFiles } from "./chat-session-workspace-session-files.ts";
 import type { TranscriptAttachmentEntry } from "./chat-sidebar-content-types.ts";
 
@@ -25,7 +28,6 @@ function names(entries: ReturnType<typeof orderSessionFiles>) {
 }
 
 describe("orderSessionFiles", () => {
-  // The Gateway lists modified files before read files by path, never by time.
   const files = [
     file("zeta.txt", 3_000),
     file("report-10.pdf", 1_000),
@@ -73,5 +75,28 @@ describe("normalizeSessionFilesDisplay", () => {
       view: "grid",
       sort: "default",
     });
+  });
+});
+
+it("navigates escaped top-level folders back to the Files root", () => {
+  for (const name of ["@team", "~"]) {
+    expect(workspaceFolderTrail(`./${name}`)).toEqual({
+      parent: "",
+      folders: [{ path: `./${name}`, label: name }],
+    });
+    expect(workspaceFolderTrail(`./${name}/docs`)).toEqual({
+      parent: `./${name}`,
+      folders: [
+        { path: `./${name}`, label: name },
+        { path: `./${name}/docs`, label: "docs" },
+      ],
+    });
+  }
+  expect(workspaceFolderTrail("docs/api")).toEqual({
+    parent: "docs",
+    folders: [
+      { path: "docs", label: "docs" },
+      { path: "docs/api", label: "api" },
+    ],
   });
 });

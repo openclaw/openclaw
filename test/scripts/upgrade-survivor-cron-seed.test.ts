@@ -35,8 +35,6 @@ it.each([
         exports: { "./plugin-sdk/cron-store-runtime": "./cron-store-runtime.mjs" },
       }),
     );
-    // The package operation is substituted, but the real phase sequence must resolve
-    // its installed SDK and seed SQLite before the historical no-restart update.
     writeFileSync(
       path.join(packageRoot, "cron-store-runtime.mjs"),
       `
@@ -203,7 +201,9 @@ if (args[0] === "config") {
     let jobs;
     try { jobs = db.prepare("SELECT job_json FROM cron_jobs ORDER BY rowid").all().map(row => JSON.parse(row.job_json)); }
     finally { db.close(); }
-    assert.deepEqual(jobs.map((job) => job.id), ["cron-pre-cap", "cron-ownerless-cap", "cron-owner-session", "cron-encoded-account", "cron-agent-mismatch"]);
+    assert.deepEqual(jobs.map((job) => job.id), ["cron-pre-cap", "cron-ownerless-cap", "cron-owner-session", "cron-encoded-account", "cron-agent-mismatch", "cron-paused-one-shot"]);
+    assert.equal(jobs[5].enabled, false);
+    assert.deepEqual(jobs[5].schedule, { kind: "at", at: "2026-07-02T10:00:00.000Z" });
     assert.equal(jobs.every((job) => job.scheduledToolPolicy === undefined), true);
     assert.equal(fs.existsSync(path.join(state, "cron", "jobs.json")), false);
     if (process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.6.34") {
@@ -227,7 +227,6 @@ if (args[0] === "config") {
     const phaseStart = source.indexOf("phase storage-preflight");
     const updatePhase = "phase update-candidate update_candidate";
     const phaseEnd = source.indexOf(updatePhase, phaseStart) + updatePhase.length;
-    // Run the actual phase sequence; substitute external model, package, and service operations.
     writeFileSync(
       runnerPath,
       `${source.slice(0, phaseStart)}

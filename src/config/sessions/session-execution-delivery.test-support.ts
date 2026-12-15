@@ -5,7 +5,6 @@ import type {
 
 type ExecutionModule = typeof import("../../state/openclaw-agent-execution.js");
 
-/** Keep native execution real while each fixture owns its delivery hooks. */
 export function decorateSessionExecutionCaptures(
   actual: ExecutionModule,
   decorateWorker: (worker: AgentDatabaseExecutionScope) => AgentDatabaseExecutionScope,

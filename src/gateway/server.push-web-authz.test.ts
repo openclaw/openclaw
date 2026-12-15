@@ -95,8 +95,6 @@ test("protects Web Push ownership through authenticated browser RPCs and profile
         ok: true,
         payload: { durableIdentity: true, device: { enabled: false, label: "Owner browser" } },
       });
-      // A real browser account switch retains the subscription material, and
-      // transfers ownership without leaking the former account's overrides.
       expect((await rpcReq(otherProfile, "push.web.subscribe", { endpoint, keys })).ok).toBe(true);
       expect(await rpcReq(otherProfile, "push.web.preferences.get", { endpoint })).toMatchObject({
         ok: true,

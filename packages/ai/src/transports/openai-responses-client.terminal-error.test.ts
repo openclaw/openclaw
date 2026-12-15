@@ -375,6 +375,28 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "reports deadline expiry without length recovery (active tool: %s)",
+  async (activeTool) => {
+    const reason = "reasoning_deadline_exceeded";
+    queueEvents(
+      ...(activeTool ? [outputItem("added", probe("expired"))] : []),
+      terminalEvent("resp_expired", reason, { status: "incomplete" }),
+    );
+    const result = await (await run()).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("Start a new turn");
+    expect(isResponsesOutputLimitToolCallError(result)).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      terminalDiagnostic({
+        stopReason: "error",
+        incompleteReason: reason,
+        ...(activeTool ? { incompleteToolCallId: "call_expired|fc_expired" } : {}),
+      }),
+    );
+  },
+);
+
 it.each([
   { reason: "content_filter", activeTool: false },
   { reason: "content_filter", activeTool: true },

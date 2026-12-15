@@ -198,3 +198,23 @@ it("selects logical overrides from a legacy fallback", () => {
     });
   }
 });
+
+it("clears catalog-derived effort provenance when overrides author a thinking map", () => {
+  const cfg = providerConfig("openai", {
+    baseUrl: platformRoute.baseUrl,
+    models: [model("gpt-5.5", "GPT-5.5", { thinkingLevelMap: { off: "none", high: "high" } })],
+  });
+  const overrides = createConfiguredModelCatalogOverridesResolver({ cfg })(platformEntry);
+  const catalogDonor: ModelCatalogEntry = { ...chatGPTEntry, catalogReasoningEfforts: true };
+
+  const { entry: projected } = project({
+    catalog: [catalogDonor],
+    ...(overrides ? { overrides } : {}),
+  });
+
+  expect(projected.thinkingLevelMap).toEqual({ off: "none", high: "high" });
+  expect(projected.catalogReasoningEfforts).toBeUndefined();
+
+  const { entry: markerOnly } = project({ entry: catalogDonor, catalog: [catalogDonor] });
+  expect(markerOnly.catalogReasoningEfforts).toBe(true);
+});

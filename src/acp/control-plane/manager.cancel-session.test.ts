@@ -9,7 +9,6 @@ import {
   readySessionMeta,
 } from "./manager.test-helpers.js";
 
-// Load manager defaults only after the unit fixture registers its module mocks.
 const { createGate } = await import("./manager.cancellation-locator.test-support.js");
 const sessionKey = "agent:codex:acp:child-1";
 

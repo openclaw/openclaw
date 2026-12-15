@@ -17,7 +17,6 @@ export function createDiagnosticsMetrics(
   meter: Meter,
   metricNamePrefix = DEFAULT_METRIC_NAME_PREFIX,
 ) {
-  // A preloaded SDK retains its meter and instruments across plugin service reloads.
   let meterBaselines = sessionRowSelectionBaselines.get(meter);
   if (!meterBaselines) {
     sessionRowSelectionBaselines.set(meter, (meterBaselines = new Map()));

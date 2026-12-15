@@ -183,6 +183,7 @@ it("keeps hostile transcript delimiters and instructions out of system priority"
   ]) {
     expect(call?.extraSystemPrompt).toContain(instruction);
   }
+  expect(call?.extraSystemPrompt).not.toMatch(/english|language/i);
   expect(call?.extraSystemPrompt).not.toContain(hostile);
   expect(call?.extraSystemPrompt).not.toContain("inheritedSessionMessages");
   expect(call?.prompt).toBe("What happened?");
@@ -539,14 +540,11 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
     const internalTarget = { agentId, sessionId, sessionKey, storePath };
     expect(loadExactSessionEntry(internalTarget)).toBeDefined();
     await vi.advanceTimersByTimeAsync(60_000);
-    // An executing answer crosses the old wall-clock limit; the runner monitors stalls.
     expect(run.abortSignal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(run.abortSignal?.aborted).toBe(true);
-    // A deadline cancels execution, but must not retire its source facts before settlement.
     expect(() => run.preparedRunAdmission?.assertSourceCurrent()).not.toThrow();
     expect(respond).not.toHaveBeenCalled();
-    // An unauthenticated RPC client owns the shared thread.
     await expectFailure(harness.ask("Too early?", shared), "busy");
     finish.resolve();
     await pending;

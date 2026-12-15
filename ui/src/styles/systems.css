@@ -10,9 +10,6 @@ openclaw-systems-page,
 openclaw-systems-page {
   height: 100%;
 }
-/* Systems renders in the full-bleed chat content column and reads in the standard wide
-   page column (.settings-page--wide: 1120px, --space-4 inline padding), centred. The
-   device head, the health strip and the desktop card share its edges. */
 .systems-workspace {
   --systems-inset: var(--space-4);
   flex-direction: column;
@@ -67,33 +64,31 @@ openclaw-systems-page {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.systems-icon-button:disabled,
-.systems-backups__check:disabled {
+.systems-icon-button:disabled {
   opacity: 0.45;
 }
 .systems-icon-button svg {
   width: 17px;
   height: 17px;
 }
-/* The health strip: one row of equal cards, then one caption line. Complete lists live
-   in Details; the strip never acquires a nested scrollbar. */
 .systems-overview {
   flex: 0 0 auto;
   padding: 0 var(--systems-inset) 14px;
 }
-/* Loading, a device without telemetry and a full reading keep one strip height. */
 .systems-overview__telemetry:not(.systems-overview__telemetry--collapsed) {
   min-height: var(--strip-height, 130px);
 }
 .systems-overview--compact {
-  min-height: 114px;
+  min-height: 0;
+}
+.systems-overview--compact:not(:has(> .systems-callout)) {
+  display: none;
 }
 .systems-overview .systems-vitals {
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
 }
-.systems-overview .systems-vitals > *,
-.systems-overview .systems-backups--summary {
+.systems-overview .systems-vitals > * {
   min-width: 0;
   min-height: 100px;
   margin: 0;
@@ -102,13 +97,10 @@ openclaw-systems-page {
   background: var(--bg-hover);
 }
 .systems-volume-summary,
-.systems-overview .systems-backups--summary,
 .systems-overview .systems-no-telemetry {
   padding: 8px 10px;
 }
-/* Disk and Backups head their cards like the load and memory tiles. */
-.systems-volume-summary > span,
-.systems-backups--summary h2 {
+.systems-volume-summary > span {
   font-weight: 400;
   line-height: 20px;
   white-space: normal;
@@ -131,7 +123,6 @@ openclaw-systems-page {
   width: 14px;
   height: 14px;
 }
-/* Collapsed, the strip is one quiet line of headline values that expands again. */
 .systems-strip-line {
   display: flex;
   align-items: center;
@@ -177,7 +168,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   flex-wrap: wrap;
   gap: 3px 8px;
 }
-/* Match JetBrains Mono’s character advance while the metric caption uses a fallback. */
 .systems-vital .sparkline-tile__sub {
   font-size-adjust: ch-width 0.6;
 }
@@ -217,86 +207,15 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   color: var(--muted);
   font-size: 11px;
 }
-.systems-backups {
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.systems-backups ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.systems-backups__targets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 10px 24px;
-}
-.systems-backup,
-.systems-storage-location {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.systems-backup__heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.systems-backup strong,
-.systems-storage-location strong,
 .systems-session-link__title {
   color: var(--text);
   font-weight: 500;
-}
-.systems-backup__state {
-  color: var(--ok);
-}
-.systems-backup__error {
-  margin: 4px 0 0;
-}
-.systems-backup__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 12px;
-  color: var(--muted);
-}
-.systems-backup__destination {
-  display: block;
-  color: var(--muted);
-}
-.systems-backups__hint {
-  color: var(--muted);
-  margin: 4px 0;
-}
-.systems-storage-location {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 12px;
-  padding: 5px 0;
-}
-.systems-storage-location p {
-  grid-column: 1 / -1;
-}
-.systems-callout button,
-.systems-backups__check {
-  padding: 3px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-}
-.systems-backups__check {
-  font-size: 11px;
 }
 .systems-body {
   gap: 12px;
   padding: 0 var(--systems-inset) var(--systems-inset);
   position: relative;
 }
-/* The viewer is its own card at the composer's radius and takes the remaining height. */
 .systems-desktop,
 .systems-details {
   border: 1px solid var(--border);
@@ -306,8 +225,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
 .systems-desktop {
   overflow: hidden;
 }
-/* A customizable select sizes to its selected option. Reserve the widest translated
-   choice without moving the other controls when the operator changes modes. */
 .systems-desktop .desktop-toolbar select.desktop-sizing {
   display: inline-block;
   width: max-content;
@@ -370,14 +287,16 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   background: var(--bg-elevated);
   overflow-wrap: anywhere;
 }
-.systems-backup[data-status="failed"] .systems-backup__state,
-.systems-backup__error,
-.systems-callout--error,
-.systems-backups__summary[data-status="failed"] {
+.systems-callout--error {
   color: var(--danger);
 }
 .systems-callout button {
   margin-left: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
 }
 .systems-callout p {
   margin: 5px 0;
@@ -469,7 +388,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
 .systems-session-link:hover .systems-session-link__title {
   color: var(--accent);
 }
-/* Outranks the shared select's display so the picker stays phone-only. */
 .systems-workspace .systems-toolbar > select.systems-mobile-picker {
   display: none;
   min-width: 0;
@@ -478,8 +396,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   padding: 6px 0 12px;
   min-width: 0;
 }
-/* Same quiet filter row as the rest of the sidebar: no boxed field, the refresh
-   control only shows on hover/focus so the default state costs nothing. */
 .systems-filter {
   display: flex;
   align-items: center;
@@ -565,8 +481,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   font-weight: 500;
   color: var(--muted);
 }
-/* Rows read as two lines: the name in --text, the device fact under it in --muted,
-   selection as a text-tinted fill rather than an accent border. */
 .systems-machine {
   display: flex;
   align-items: flex-start;
@@ -663,7 +577,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   .systems-heading {
     display: none;
   }
-  /* Level with the 32px icon buttons beside it, and drawn with the same border. */
   .systems-workspace .systems-toolbar > select.systems-mobile-picker {
     --settings-control-height: 32px;
 
@@ -693,9 +606,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
     width: min(300px, 90%);
     box-shadow: var(--shadow-lg);
   }
-  .systems-backups {
-    padding: 8px 10px;
-  }
   .systems-overview .systems-vitals {
     grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -719,48 +629,29 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   }
 }
 @media (max-width: 640px) {
-  /* Keep the persistent outlet at the chat inset; pad only this page's content. */
   .systems-workspace {
     --systems-inset: 0px;
 
     padding: 8px 8px 16px;
   }
 
-  /* With stats off the viewer takes the space: Backups goes with the stats and only
-     notices keep the overview, which must not stay behind as an empty focus stop. */
-  .systems-overview--compact {
-    min-height: 0;
-  }
-  .systems-overview--compact > .systems-backups {
-    display: none;
-  }
-  .systems-overview--compact:not(:has(> .systems-callout)) {
-    display: none;
-  }
-
   .systems-desktop {
-    /* The panel tint belongs to the viewer's stage; the bar sits on the page. */
     .bp:not(:fullscreen) {
       background: transparent;
     }
 
-    /* Keep the label's leading edge and the 88px hit area. Only reserve the
-       compact chevron inset used by the device picker above. */
     @media (forced-colors: none) {
       .desktop-toolbar select.desktop-sizing {
         padding-inline-end: 28px;
       }
     }
 
-    /* Wrapped rows start at one edge and Disconnect closes the bar on the right. */
     .desktop-toolbar__spacer {
       display: none;
     }
     .desktop-toolbar--connection > :last-child {
       margin-inline-start: auto;
     }
-    /* Without app launchers the spacer breaks view controls from window controls, and its
-       empty line takes two row gaps. Fullscreen's tooltip wrapper has no box of its own. */
     .desktop-toolbar.desktop-toolbar--connection:not(:has(> .desktop-apps)) {
       row-gap: 4px;
 
@@ -783,7 +674,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   }
 }
 
-/* Touch has no hover to reveal refresh; focus alone would hide it in the phone drawer. */
 @media (hover: none) {
   .systems-filter__refresh {
     opacity: 1;
@@ -823,19 +713,4 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   color: var(--accent);
   line-height: 20px;
   text-decoration: underline;
-}
-.systems-backups--summary {
-  display: grid;
-  grid-template: 20px 20px / minmax(0, 1fr) auto;
-  gap: 4px 12px;
-}
-.systems-backups--summary h2,
-.systems-backups--summary p {
-  margin: 0;
-}
-.systems-backups--summary p {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }

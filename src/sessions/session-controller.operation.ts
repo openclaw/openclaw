@@ -10,6 +10,7 @@ import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/r
 import type * as replyRunSettle from "../auto-reply/reply/reply-run-finalization-lease.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { registerTurnObjectOwner, settleTurnObjectOwner } from "../infra/turn-object-census.js";
 import { markDiagnosticRunProgress } from "../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -21,6 +22,7 @@ import {
   type ReplyOperationEvent,
   type ReplyOperationResult,
 } from "./reply-operation-state.js";
+import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
   flushReplyOperationAfterClear,
   registerFollowupAdmissionBarrier,
@@ -52,6 +54,7 @@ import {
   clearReplyRunState,
   evictReplyOperationByOperation,
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
   operationsByUpstreamAbortSignal,
@@ -65,7 +68,10 @@ import {
 import { backendReadyByOperation } from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
-import { logReplyWatchdog } from "./session-controller.watchdog-step.js";
+import {
+  logReplyWatchdog,
+  type ReplyWatchdogCleanupFacts,
+} from "./session-controller.watchdog-step.js";
 import {
   createSessionControllerWatchdog,
   type SessionWatchdogWait,
@@ -78,7 +84,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   const { sessionKey, sessionId } = admitted;
   let owner = admitted.owner;
   const controller = new AbortController();
-  // Mutable for rekey adoption; closures must read this, never params.sessionKey.
   let currentSessionKey = sessionKey;
   let currentSessionId = sessionId;
   let currentAgentId = resolveReplyOperationAgentId(
@@ -92,7 +97,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let acceptedSteeredInboundAudio = false;
   let sourceReply = startReplyInput();
   const sourceReplyListeners = new Set<() => void>();
-  // A recorded yield ends the turn's work before settlement records it as the result.
   const ended = () => state.result !== null || state.phase === "yielded";
   const settledResult = (): ReplyOperationResult =>
     state.phase === "yielded" ? { kind: "yielded" } : { kind: "completed" };
@@ -118,12 +122,32 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let cleanupPreservesOutcome = false;
   const executionCleanups = new Set<() => Promise<void>>();
   const terminalProducerFences = createTerminalProducerFenceRegistry(() => ownerSettled);
+  let lastCleanup: Pick<ReplyWatchdogCleanupFacts, "cleanup" | "cleanupFailures"> = {
+    cleanupFailures: 0,
+  };
   let phaseWait: SessionWatchdogWait | undefined;
   const finishOwner = () => {
     if (ownerSettled) {
       return;
     }
     ownerSettled = true;
+    if (operationsByUpstreamAbortSignal.get(operation.abortSignal) === operation) {
+      operationsByUpstreamAbortSignal.delete(operation.abortSignal);
+    }
+    if (
+      upstreamAbortSignal &&
+      operationsByUpstreamAbortSignal.get(upstreamAbortSignal) === operation
+    ) {
+      operationsByUpstreamAbortSignal.delete(upstreamAbortSignal);
+    }
+    settleTurnObjectOwner(
+      operation,
+      state.result?.kind === "aborted" || controller.signal.aborted
+        ? "aborted"
+        : state.result?.kind === "failed" || producerError !== undefined
+          ? "error"
+          : "ok",
+    );
     watchdog.close();
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
@@ -161,7 +185,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   };
 
   const markProgress = (reason: string) => {
-    // Phase observations must not renew the semantic-stall deadline.
     watchdog.progress("transport", reason);
     markDiagnosticRunProgress({
       sessionId: currentSessionId,
@@ -229,7 +252,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         )
       : undefined;
     updateFollowupAdmissionSessionId(operation);
-    // Start owner handoff before waking a successor that could snapshot state it mutates.
     startReplyOperationSuccessorBarriers(operation);
     markProgress("reply_operation:ended");
     clearReplyRunState({
@@ -268,6 +290,23 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     settleOwner,
   });
 
+  const expireOwnerObserved = async (
+    effect: Parameters<typeof expireOwner>[0],
+    cleanup: boolean,
+  ) => {
+    const facts: typeof lastCleanup = { cleanup: "pending", cleanupFailures: 0 };
+    lastCleanup = facts;
+    try {
+      const result = await expireOwner(effect, cleanup);
+      facts.cleanup = "returned";
+      return result;
+    } catch (error) {
+      facts.cleanup = "threw";
+      facts.cleanupFailures = error instanceof AggregateError ? error.errors.length : 1;
+      throw error;
+    }
+  };
+
   const complete = (
     barrier?: PromiseLike<unknown>,
     timeoutMs?: number | ReplyFollowupAdmissionBarrierTimeoutPolicy,
@@ -298,14 +337,19 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const watchdog = createSessionControllerWatchdog({
     startedAtMs,
-    // Exact custody survives rekey and rotation; never rediscover the owner through its slot.
     isCurrent: () => installed && !ownerSettled,
     readPhase: () =>
       ownerSettled ? "settled" : ended() ? "terminal" : state.abortFrozen ? "finishing" : "active",
     readBackend: () => getAttachedBackend(operation),
-    requestStop: (effect) => expireOwner(effect, false),
-    expireCleanup: (effect) => expireOwner(effect, true),
-    onRecovery: (decision) => logReplyWatchdog(operation, decision),
+    requestStop: (effect) => expireOwnerObserved(effect, false),
+    expireCleanup: (effect) => expireOwnerObserved(effect, true),
+    onRecovery: (decision) =>
+      logReplyWatchdog(operation, decision, {
+        operationPhase: state.phase,
+        executionStarted: hasReplyOperationExecutionStarted(operation),
+        producerFences: terminalProducerFences.size,
+        ...lastCleanup,
+      }),
   });
 
   const abortOperation = (
@@ -319,14 +363,12 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       detachUpstreamAbort();
     }
     abortInternally(abortReason);
-    // Cancellation may throw. Only actual producer completion releases custody.
     try {
       backend?.cancel(reason);
     } finally {
       watchdog.beginTerminal();
     }
   };
-  // Agent-run abort codes on the reason select the cancel reason and result code.
   const abortWithReason = (reason: unknown) => {
     const restart = isAgentRunRestartAbortReason(reason);
     const superseded = isAgentRunSupersededAbortReason(reason);
@@ -395,6 +437,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     get requesterPrincipalKey() {
       return toolAuthority.requesterPrincipalKey;
     },
+    get questionAnswerPrincipalKey() {
+      return toolAuthority.questionAnswerPrincipalKey;
+    },
     get personalToolParticipants() {
       return toolAuthority.personalToolParticipants;
     },
@@ -409,7 +454,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     setAutomaticFallbackRoute: toolAuthority.setAutomaticFallbackRoute,
     get phase() {
-      // The released SDK reports native yield as running until normal completion.
       return state.phase === "yielded" ? (state.result ? "completed" : "running") : state.phase;
     },
     get result() {
@@ -476,6 +520,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
+      noteReplyOperationSourceReply(operation);
       if (!sourceReply.delivered) {
         sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());
@@ -549,7 +594,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
             sessionKey: update.sessionKey,
             agentId: update.agentId,
             aliases: mailboxClaim ? capturedTarget.aliases : [update.sessionKey],
-            // A moved command selects the destination identity, not the source incarnation.
             incarnation: mailboxClaim ? capturedTarget.incarnation : undefined,
           })
         : undefined;
@@ -593,8 +637,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     detachBackend(handle) {
       const attachment = owner.attachment;
       if (owner.active === operation && attachment?.backend?.handle === handle) {
-        // Recovery keeps this logical owner but replaces its attempt. New input
-        // must wait for that owner's next backend, not reuse the old readiness.
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();
@@ -612,9 +654,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       detachUpstreamAbort();
       watchdog.beginFinalization();
     },
-    retainFailureUntilComplete() {
-      // Published SDK opt-in; controller failures already retain custody until complete().
-    },
+    retainFailureUntilComplete() {},
     yield() {
       const before = state;
       apply({ type: "yield" });
@@ -654,7 +694,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         return false;
       }
       const backend = getAttachedBackend(operation);
-      // Read before aborting: the abort closes the retry wait that explains the stop.
       const stop = watchdog.describeStop();
       staleExpiryReason ??= stop.staleReason;
       apply({ type: "freeze" });
@@ -711,6 +750,12 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     }
   });
 
+  registerTurnObjectOwner(
+    "reply_operation",
+    operation,
+    undefined,
+    operation.turnKind === "visible" ? "chat" : "other",
+  );
   backendReadyByOperation.set(operation, backendReady);
   installReplyOperationAdmission(operation, admitted, params.mailboxClaim);
   installed = true;

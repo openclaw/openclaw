@@ -115,8 +115,6 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
         total_count: fixture.incompleteHistory ? 1 : (fixture.previous?.length ?? 0),
       };
       if (fixture.largeHistory) {
-        // Exercise the real Node stdout cap with a fixed oversized API fixture.
-        // gh's projection omits irrelevant commit metadata before it is buffered.
         const history = [
           {
             id: 1,
@@ -226,8 +224,6 @@ describe("Gateway Store release handoff", () => {
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining("publication is not complete yet"),
       );
-      // Any attempt to poll or inspect the not-yet-completed build is rejected by
-      // the fixture. This request must finish without consuming build lifetime.
     },
   );
 

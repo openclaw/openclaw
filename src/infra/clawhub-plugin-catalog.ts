@@ -108,7 +108,7 @@ export type ClawHubPluginVersionCategories = {
 
 type ClawHubReadOptions = Pick<
   ClawHubRequestParams,
-  "baseUrl" | "token" | "skipAuth" | "timeoutMs"
+  "baseUrl" | "token" | "skipAuth" | "timeoutMs" | "signal"
 >;
 
 const BARE_ICON_KEY = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
@@ -190,7 +190,6 @@ function parseCatalogPackage(
   const icon =
     readClawHubStringField(value, "icon", context) ??
     readClawHubStringField(value, "ownerImage", context);
-  // Registry-owned icons are relative; published packages may also use external URLs.
   const iconUrl = resolveClawHubImageUrl(icon, baseUrl) ?? icon;
   const verificationTier = readClawHubStringField(value, "verificationTier", context);
   const featured = readOptionalBoolean(value, "featured", context);
@@ -396,8 +395,6 @@ function readConnectionDisplayName(value: unknown): string | undefined {
   return truncateUtf16Safe(value.trim().replace(/\s+/gu, " "), 120) || undefined;
 }
 
-// A registry can omit this enrichment entirely; ambiguous or unusable evidence must not
-// change ordinary plugin search results.
 function readAppConnections(response: Record<string, unknown>): ClawHubConnectionEvidence {
   const evidence: ClawHubConnectionEvidence =
     typeof response.connectionsIncomplete === "boolean"
@@ -422,7 +419,6 @@ function readAppConnections(response: Record<string, unknown>): ClawHubConnectio
   const iconUrl =
     typeof entry.app.iconUrl === "string" ? normalizeCatalogIconUrl(entry.app.iconUrl) : undefined;
   const connectors: ClawHubAppConnection["connectors"] = [];
-  // Bound inspected rows, not just accepted packages: each can prompt a detail lookup.
   const candidates = entry.connectors.slice(0, 5);
   if (candidates.length < entry.connectors.length) {
     evidence.connectionsIncomplete = true;
@@ -475,13 +471,13 @@ export async function fetchClawHubPluginCatalog(
     token: params.token,
     skipAuth: params.skipAuth,
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
   };
   if (query) {
     const searchSource = isClawHubTelemetryDisabled() ? undefined : params.searchSource;
     const value = await fetchClawHubJson<unknown>({
       ...shared,
       path: "/api/v1/plugins/search",
-      // Marked searches record demand; replay could duplicate a committed observation.
       retryTransientReads: searchSource === undefined,
       search: {
         q: query,
@@ -508,7 +504,6 @@ export async function fetchClawHubPluginCatalog(
   const curatedCategory = (params.intent ?? "all") === "all" && Boolean(params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
-    // Curated discovery shares the public CDN snapshot, just like the overview.
     skipAuth:
       params.skipAuth ??
       (curatedCategory && !params.token && isDefaultClawHubBaseUrl(params.baseUrl)),
@@ -547,7 +542,6 @@ export async function fetchClawHubPluginOverview(
 ): Promise<{ items: ClawHubPluginCatalogEntry[]; categories: ClawHubPluginCategory[] }> {
   const value = await fetchClawHubJson<unknown>({
     ...options,
-    // This viewer-independent snapshot uses the public CDN; ambient auth bypasses its cache.
     skipAuth: options.skipAuth ?? (!options.token && isDefaultClawHubBaseUrl(options.baseUrl)),
     path: "/api/v1/plugins/overview",
     search: { previewCursors: "true" },
@@ -574,7 +568,6 @@ export async function fetchClawHubPluginCategories(
   return parsePluginCategories(value);
 }
 
-/** Read effective categories for exact installed ClawHub package versions in one request. */
 export async function fetchClawHubPluginVersionCategories(
   params: ClawHubReadOptions & {
     packages: ReadonlyArray<{ name: string; version: string }>;

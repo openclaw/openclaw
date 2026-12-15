@@ -10,7 +10,7 @@ export type PendingAgentDatabaseInspection = {
 };
 export type AgentRestartInputRecovery = Pick<
   AgentInputRecoveryAdmission,
-  "sessions" | "deferred"
+  "sessions" | "prioritize" | "deferred"
 > & {
   run: () => Promise<void>;
 };
@@ -25,15 +25,16 @@ type AgentDatabaseStartupPreparationInput = {
 export type AgentDatabaseStartupActivation = {
   isCurrent: () => boolean;
   preparationReady: Promise<void>;
+  waitForPostReadyWork?: () => Promise<void>;
   openAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<AsyncDisposable | void>;
   migrateAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<void | {
     maintain?: () => Promise<void>;
     recoverInputs?: AgentRestartInputRecovery;
   }>;
-  /** Admission may fail after publication; its publisher owns withdrawal of retained inputs. */
-  publishAgent: (input: AgentDatabaseStartupPreparationInput) => Promise<void | (() => void)>;
+  publishAgent: (
+    input: AgentDatabaseStartupPreparationInput & { ifMissing?: boolean },
+  ) => Promise<void | (() => void)>;
   captureReadAdmission?: (input: AgentDatabaseStartupPreparationInput) => () => void;
-  /** The Gateway owns full verification after bounded current-schema admission. */
   verifyIntegrity?: AgentDatabaseStartupVerifier;
 };
 export type AgentDatabaseStartupPreparationPhase =

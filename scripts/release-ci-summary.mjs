@@ -102,7 +102,6 @@ import {
   isWaived,
   readReleaseValidationWaivers,
   readReleaseValidationWaiversAsync,
-  RELEASE_VALIDATION_WAIVERS_PATH,
 } from "./lib/release-validation-waivers.mjs";
 import {
   resolveQualificationAdmissionDescriptor,
@@ -118,7 +117,7 @@ import {
 
 export { resolveVerifierIdentity } from "./lib/release-evidence-identity.mjs";
 
-const sortReleaseJsonValueKeys = /** @type {<T>(value: T) => T} */ (sortJsonValueKeys); // Validated release JSON preserves its structural type.
+const sortReleaseJsonValueKeys = /** @type {<T>(value: T) => T} */ (sortJsonValueKeys);
 const DEFAULT_REPO = process.env.OPENCLAW_RELEASE_REPO || "openclaw/openclaw";
 const PHASED_RELEASE_EVIDENCE_SCHEMA = "openclaw.release-validation-evidence/v4";
 const BUILD_ONLY_PREPARATION = Symbol("build-only preparation evidence");
@@ -126,9 +125,6 @@ const SHA_PINNED_BRANCH_PATTERN = /^release-ci\/[a-f0-9]{12}-[1-9][0-9]*$/u;
 const MANIFEST_ARTIFACT_ENTRY = "full-release-validation-manifest.json";
 const MAX_MANIFEST_ENTRY_LIST_BYTES = 8 * 1024;
 const MAX_MANIFEST_ARTIFACT_ZIP_BYTES = MAX_RELEASE_ARTIFACT_BYTES + MAX_MANIFEST_ENTRY_LIST_BYTES;
-// Release evidence lookups run during full release validation, so keep enough
-// headroom for GitHub latency while preventing one stalled read from consuming
-// the workflow budget.
 const GH_COMMAND_TIMEOUT_MS = 60_000;
 const ARTIFACT_DOWNLOAD_MIN_BYTES_PER_SECOND = 256 * 1024;
 const ARTIFACT_DOWNLOAD_OVERHEAD_MS = 60_000;
@@ -165,7 +161,6 @@ const PHASED_CHILD_DISPATCHES = [
   "npmTelegram",
   "productPerformance",
 ].map(childDispatch);
-// One phased child set plus current and reused parents.
 const MAX_EXPECTED_RUN_ATTEMPTS = PHASED_CHILD_DISPATCHES.length + 2;
 const MAX_EXPECTED_RUN_ATTEMPTS_JSON_BYTES = 4 * 1024;
 
@@ -359,13 +354,14 @@ function downloadReleaseJsonArtifact(
   }
 }
 
-function tryDownloadExecutionPlan(runId, repository = DEFAULT_REPO) {
-  return downloadReleaseJsonArtifact(runId, repository, {
+function tryDownloadExecutionPlan(runId, repository = DEFAULT_REPO, runGh = runReleaseCiGh) {
+  const artifact = {
     artifactName: `full-release-execution-plan-${runId}`,
     entryName: "full-release-execution-plan.json",
     directoryPrefix: "openclaw-release-execution-plan-",
     label: "release execution plan",
-  });
+  };
+  return downloadReleaseJsonArtifact(runId, repository, artifact, runGh);
 }
 
 function readEvidenceJson(route, repository, immutableReads) {
@@ -536,8 +532,6 @@ export async function authenticateOriginalExecutionPlanDigest(workflow, sealer, 
       /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z) FRV_EXECUTION_PLAN_SHA256=([a-f0-9]{64})\r?$/gmu,
     ),
   ];
-  // Job step times have second precision; log timestamps retain fractional seconds.
-  // Only the post-upload witness authenticates cache bytes, never their own digest.
   const time = Date.parse(matches[0]?.[1]);
   if (matches.length !== 1 || !Number.isFinite(time) || time < start || time >= end + 1000) {
     throw new Error("publication original plan digest witness is missing or ambiguous");
@@ -629,8 +623,6 @@ export async function restoreOriginalPublicationAdmission({ request, client, cac
   const sealEnd = Date.parse(seal?.completed_at);
   const uploadStart = Date.parse(upload?.started_at);
   const uploadEnd = Date.parse(upload?.completed_at);
-  // A failed/cancelled sealer may have written its complete interruption
-  // checkpoint. The guarded successful upload, not overall job success, seals it.
   if (
     sealers.length !== 1 ||
     sealer.run_attempt !== sealAttempt ||
@@ -657,8 +649,6 @@ export async function restoreOriginalPublicationAdmission({ request, client, cac
     upload,
     evidenceClient,
   );
-  // Frozen historical workflows have no durable digest witness. Their original
-  // artifact remains mandatory; a self-consistent cache cannot replace provenance.
   const retained =
     originalDigest && cachedPlan !== undefined
       ? { plan: cachedPlan }
@@ -686,8 +676,6 @@ export async function restoreOriginalPublicationAdmission({ request, client, cac
     throw new Error("cached publication plan differs from its authenticated original");
   }
   const source = validatePublicationSourceBinding(plan);
-  // Older Q bound explicit empty values for these retired inputs. Its signed
-  // source bytes stay untouched; only compare the effective operands.
   const effectiveCoverage = (coverage) =>
     Object.fromEntries(
       Object.entries(coverage).filter(
@@ -821,12 +809,9 @@ function requiredChildKeysForManifest(manifest) {
     manifest.validationInputs,
     manifest.version === 4 ? 3 : 2,
   );
-  // Receipts written before stable-client coverage keep their original inventory.
   if (!Object.hasOwn(manifest.childRuns ?? {}, "stableClientCompatibility")) {
     selectedKeys.delete("stableClientCompatibility");
   }
-  // validateParentManifest authenticates the explicit policy before selection;
-  // an older beta receipt without this marker still requires its full child set.
   if (manifest.validationInputs?.coveragePolicy === "npm-beta-v1") {
     selectedKeys.delete("productPerformance");
     selectedKeys.delete("npmTelegram");
@@ -903,8 +888,6 @@ function findExactChildRun(child, repository = DEFAULT_REPO) {
   return selectExactChildRunFromPages(runPages, child.displayTitle, child.headBranch);
 }
 
-// The listing keeps the 1,000-job inventory ceiling of ten 100-job pages, whatever page size
-// readReleaseJobListing selects.
 const MAX_RUN_JOBS = 1000;
 
 function findRunJobsAll(
@@ -2296,8 +2279,6 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
     getSourceFiles(requests) {
       const sources = new Map();
       const [owner, name] = normalizedRepository.split("/");
-      // Bound GraphQL response size and request count for publication recovery:
-      // even 299 changed metadata paths use at most 19 batch requests, not 598.
       for (let offset = 0; offset < requests.length; offset += 32) {
         const batch = requests.slice(offset, offset + 32);
         const fields = batch
@@ -2341,18 +2322,10 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
     },
     getWorkflowSource(sha, sourceWorkflowPath = ".github/workflows/full-release-validation.yml") {
       if (
-        ![
-          ".github/workflows/full-release-validation.yml",
-          ".github/workflows/plugin-npm-release.yml",
-          ".github/workflows/ci.yml",
-          ".github/workflows/full-release-receipt-recovery.yml",
-          ".github/workflows/openclaw-performance.yml",
-          ".github/workflows/plugin-prerelease.yml",
-          RELEASE_VALIDATION_WAIVERS_PATH,
-          ".github/workflows/openclaw-release-checks.yml",
-        ].includes(sourceWorkflowPath)
+        !/^[\w.-]+(?:\/[\w.-]+)*$/u.test(sourceWorkflowPath) ||
+        sourceWorkflowPath.split("/").some((segment) => segment === "." || segment === "..")
       ) {
-        throw new Error("Unsupported immutable release workflow path");
+        throw new Error("Invalid immutable release workflow path");
       }
       return readImmutableSourceFile(sha, sourceWorkflowPath);
     },
@@ -2407,8 +2380,6 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
         const query = args.indexOf("--jq");
         const request = query < 0 ? args : [...args.slice(0, query), ...args.slice(query + 2)];
         const route = request[1].replace("repos/" + normalizedRepository + "/", "");
-        // The raw comparison includes patches; use the existing full-response
-        // reader rather than the tooling reader's projected-response buffer.
         return JSON.stringify(readJson(route));
       });
     },
@@ -2479,8 +2450,8 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
         immutableReads,
       );
     },
-    loadExecutionPlan(runId) {
-      return tryDownloadExecutionPlan(runId, normalizedRepository);
+    loadExecutionPlan(runId, runGh = runReleaseCiGh) {
+      return tryDownloadExecutionPlan(runId, normalizedRepository, runGh);
     },
     loadExecutionPlanEvidence(runId) {
       return readExecutionPlanEvidence(
@@ -2492,9 +2463,6 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
   };
 }
 
-// This is an effective child projection, never a replacement immutable plan.
-// The only supported substitution is the normal CI from the explicitly retained
-// publication origin. C/Q, coverage, baselines and every other child stay fixed.
 async function recoveryChildProjection(plan, selection, client) {
   if (selection === undefined) {
     return { plan };
@@ -2604,8 +2572,6 @@ function requirePinnedRecoveryPlan(plan) {
   }
 }
 
-// Sealing reuses this one observation of the original plan and child runs.
-// The full verifier still re-reads them before the manifest is written.
 async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
   const runId = normalizeRequiredRunId(sourceRunId, "original qualification run");
   const run = await client.getRun(runId);
@@ -2736,8 +2702,6 @@ export async function sealReleaseRecovery(
     manifest.advisoryJobs.push(...releaseChildAdvisories(observation));
   }
   manifest.recovery = { ...request, producer };
-  // Use the full publication verifier before writing a byte. This internal
-  // active-producer mode is not exposed by the verification CLI.
   await validateReleaseRunEvidence(
     {
       repository: producer.repository,
@@ -2766,8 +2730,6 @@ async function assertRecoveryAttempts(recovery, client) {
   }
 }
 
-// Observations may advance; an authenticated normal-CI selection may substitute
-// that child only. Admission, input, artifact and immutable-plan fields stay fixed.
 function recoveryManifestFromPlan(plan, sourceRunAttempt, publicationArtifacts) {
   return buildReleaseValidationManifest({
     plan,
@@ -3082,8 +3044,6 @@ async function validateStrictChildRun({
   if (originAttempt === undefined) {
     throw new Error(`manifest child dispatch tuple mismatch: ${child.name}`);
   }
-  // P owns a substituted selection; its original parent's dispatch is the
-  // witness. Never pretend the retained Q parent dispatched the original CI.
   const dispatchParent = recoveryNormalCiOrigin
     ? {
         runId: recoveryNormalCiOrigin.parentRunId,
@@ -3216,8 +3176,6 @@ async function validateStrictChildRun({
     throw new Error(`manifest child run does not pass release policy: ${child.name}`);
   }
   if (child.manifestKey === "productPerformance") {
-    // The authenticated composite selects the newest executed attempt per job,
-    // including a carried guard or a newer failure that supersedes its success.
     validatePerformanceArtifactOnlyJobs(
       composite ? jobs : jobs.filter((job) => Number(job.run_attempt) === effectiveRunAttempt),
     );
@@ -3265,16 +3223,12 @@ function qualificationReuseIdentity(admission) {
   ) {
     throw new Error("Qualification reuse transport differs from its authenticated Q identity");
   }
-  // Admission authenticates the original schedule. Reuse compares measured
-  // coverage, which is identical whether independent jobs waited for npm or not.
   if (envelope.laneInputs?.preflight_first === "true") {
     delete envelope.laneInputs.preflight_first;
     if (!Object.keys(envelope.laneInputs).length) {
       delete envelope.laneInputs;
     }
   }
-  // Each receipt authenticates its own P and dispatch locator. Reuse binds the
-  // candidate qualification and coverage, not the revision that evaluates it.
   return {
     candidateSha: request.candidateSha,
     qualificationSha: request.qualificationSha,
@@ -3300,13 +3254,9 @@ function qualificationReusePolicyIdentity(admission, promotion = false) {
   const inputs = { ...identity.inputs };
   const envelope = JSON.parse(inputs.trusted_workflow_json);
   if (promotion) {
-    // Discovery is dispatch control, not a measured qualification input. The
-    // authenticated source must already be a direct root with all groups.
     delete inputs.reuse_evidence;
     envelope.publicationSelection = promotionSelection(envelope.publicationSelection);
   }
-  // Changelog-only C descendants can advance their C-owned Q with C. An
-  // independently selected Q is policy, not product identity, and stays exact.
   const qualificationSha =
     identity.qualificationSha === identity.candidateSha ? "<candidate>" : identity.qualificationSha;
   inputs.ref = "<candidate>";
@@ -3515,8 +3465,6 @@ async function validateReleaseEvidenceGraph(
       "Recovery is an explicit original-plan aggregate, not parent discovery or reuse",
     );
   }
-  // A sealed recovery may be checked against the release target without
-  // requesting reuse of a different parent or candidate.
   if (
     recovery &&
     expectedTargetSha !== undefined &&
@@ -3534,8 +3482,6 @@ async function validateReleaseEvidenceGraph(
   };
   let requestedReuseDelta;
   if (reuseRequest !== undefined) {
-    // Reject mismatched searches before fetching root/child evidence. Matching
-    // metadata only admits a candidate to the full verifier below; it never passes it.
     const manifest = currentEvidence.manifest;
     if (
       manifest.version !== 4 ||
@@ -4011,7 +3957,7 @@ async function validateReleaseEvidenceGraph(
     if (reuse || qualificationReuse || reuseRequest) {
       throw new Error("Fast-track binds the original direct FRV, not reused qualification.");
     }
-    const { authenticateFastTrackPolicy, parseFastTrackPacket } =
+    const { authenticateFastTrackPolicy } =
       await import("./lib/release-fast-track-publication.mts");
     const executionPlan = sourcePlans.get(currentEvidence.manifest.runId);
     const jobs = [];
@@ -4041,8 +3987,6 @@ async function validateReleaseEvidenceGraph(
         }).find((entry) => entry.name === accepted.name);
         observed.set(job.name, { ...job, acceptedRunAttempt: original.runAttempt });
       }
-      // Composition carries earlier executions over skipped rerun projections.
-      // Still enumerate checks that never executed in any bound attempt.
       for (const entry of attempts) {
         for (const job of entry.jobs) {
           if (!observed.has(job.name)) {
@@ -4100,37 +4044,17 @@ async function validateReleaseEvidenceGraph(
       });
       await collect(run, child.runId, boundAttempt, child.runAttempt);
     }
-    const packet = parseFastTrackPacket(fastTrackRequest);
     const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-    // Beta-prerelease fast-tracks carry no reference and skip delta measurement.
-    if (packet.request.policy === "approved-fast-track-v1" && packet.request.reference) {
-      if (
-        execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--is-shallow-repository"], {
-          encoding: "utf8",
-        }).trim() === "true"
-      ) {
-        execFileSync("git", ["-C", repositoryRoot, "fetch", "--unshallow", "--no-tags", "origin"], {
-          stdio: "pipe",
-        });
-      }
-      for (const commit of [packet.request.candidateSha, packet.request.reference.targetSha]) {
-        try {
-          execFileSync("git", ["-C", repositoryRoot, "cat-file", "-e", commit + "^{commit}"], {
-            stdio: "ignore",
-          });
-        } catch {
-          execFileSync("git", ["-C", repositoryRoot, "fetch", "--no-tags", "origin", commit], {
-            stdio: "pipe",
-          });
-        }
-      }
-    }
     const fastTrack = await authenticateFastTrackPolicy({
       packet: fastTrackRequest,
       publication: fastTrackPublication,
       manifest: currentEvidence.manifestJson,
       jobs,
       repositoryRoot,
+      readComparison: (reference, candidate) =>
+        evidenceClient.readWorkloadIdentity(
+          "compare/" + reference + "..." + candidate + "?per_page=1&page=2",
+        ),
       readPublishedRelease: (tag) => {
         const release = evidenceClient.readWorkloadIdentity(
           "releases/tags/" + encodeURIComponent(tag),
@@ -4260,8 +4184,6 @@ async function validateReleaseEvidenceGraph(
     }
     return { child, runId: child.plannedChild.runId };
   });
-  // The fixed child set bounds concurrent reads (at most seven). Each child
-  // walks its attempts/pages serially; drain all reads before returning or failing.
   const waiverPolicy = await readReleaseValidationWaiversAsync((sourcePath) =>
     evidenceClient.getWorkflowSource(
       qualificationReuse?.qualificationSha ?? currentEvidence.manifest.workflowSha,
@@ -4347,8 +4269,6 @@ async function validateReleaseEvidenceGraph(
   ) {
     throw new Error("release manifest waivers differ from checked-in release tooling policy");
   }
-  // Authenticate root failures against their own candidate above, then enforce
-  // the grant's destination binding even when changelog-only reuse is valid.
   const destinationTargetSha =
     reuseRequest?.targetSha ?? expectedTargetSha ?? currentEvidence.manifest.targetSha;
   if (waivers.some((waiver) => waiver.targetSha && waiver.targetSha !== destinationTargetSha)) {
@@ -4438,8 +4358,6 @@ export async function validateReleaseRunEvidence(options, client, recoveryDraft 
   return evidence;
 }
 
-// This read-only result proves preparation, never qualification or publication authority.
-// Publishers must authenticate a fast-track request and npm-release environment approval and verify the sealed bytes.
 export async function validateReleaseBuildOnlyEvidence(options, client) {
   const evidence = await validateReleaseEvidenceGraph(
     options,
@@ -4453,8 +4371,6 @@ export async function validateReleaseBuildOnlyEvidence(options, client) {
   return evidence;
 }
 
-// Normalize only after the owner has authenticated the complete evidence graph.
-// Recovery retains its original admission here, never in the aggregate source field.
 function qualificationFacts(evidence) {
   const admission = evidence.qualificationAdmission;
   const manifest = evidence.current.manifest;
@@ -4764,7 +4680,6 @@ function readSummaryParentRun(runId, repository) {
 }
 
 function validateSummaryManifest(rawManifest, parent, runId, repository) {
-  // Summary/watch must use this parent's immutable Q, not the verifier's local P ledger.
   const client = createReleaseEvidenceClient(repository);
   const waiverPolicy = readReleaseValidationWaivers((sourcePath) =>
     client.getWorkflowSource(parent.headSha, sourcePath),
@@ -4793,8 +4708,6 @@ function readSummaryEvidence(runId, repository, label) {
   };
 }
 
-// The recovery CLI has no dispatch capability: request preparation reads the
-// original plan; sealing runs only inside the authenticated P workflow.
 export async function runReleaseRecoveryCli(
   args,
   env = process.env,
@@ -4875,8 +4788,6 @@ export async function runReleaseRecoveryCli(
   return true;
 }
 
-// Acquisition binds the exact producer artifact; the publisher must still run
-// strict qualification and publication controls against the acquired bytes.
 export async function acquirePublicationManifest(
   { repository, runId, expectedRunAttempts },
   client,

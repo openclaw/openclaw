@@ -1,4 +1,3 @@
-/** Public facade for deterministic Gateway startup plugin planning. */
 export {
   collectConfiguredMemoryEmbeddingProviderIds,
   collectConfiguredMemoryEmbeddingStartupProviderOwners,

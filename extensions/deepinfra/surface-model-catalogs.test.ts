@@ -1,5 +1,4 @@
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-// Deepinfra tests cover surface model catalogs plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   listDeepInfraImageGenCatalog,
@@ -134,11 +133,6 @@ describe("listDeepInfraImageGenCatalog", () => {
 
 describe("listDeepInfraVideoGenCatalog", () => {
   it("returns null when live discovery succeeds but the response has zero video-gen entries", async () => {
-    // Current production state: TTS/STT/T2V models lack the OPENAI tag the
-    // backend filter requires, so a key-authenticated discovery still
-    // produces zero video-gen entries. We must return null so the registered
-    // provider's static fallback list is consulted instead of an empty
-    // "live" answer.
     const mockFetch = vi.fn().mockResolvedValue(
       Response.json({
         data: [
@@ -182,8 +176,6 @@ describe("listDeepInfraVideoGenCatalog", () => {
       expect(first?.kind).toBe("video_generation");
       expect(first?.capabilities?.generate?.supportsAspectRatio).toBe(true);
       expect(first?.capabilities?.generate?.supportedDurationSeconds).toEqual([5, 8]);
-      // Catalog must not advertise options the runtime drops: guidance is not
-      // part of the /v1/openai/videos contract, so catalog == runtime providerOptions.
       expect(first?.capabilities?.providerOptions).not.toHaveProperty("guidance_scale");
       expect(first?.capabilities?.providerOptions).not.toHaveProperty("guidanceScale");
     });

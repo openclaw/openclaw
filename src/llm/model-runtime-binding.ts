@@ -28,7 +28,6 @@ function bindModelRuntime(model: Model, binding: ModelRuntimeBinding): Model {
   return bound;
 }
 
-/** Carries the prepared lifecycle runtime without changing the serialized model shape. */
 export function bindModelLlmRuntime(
   model: Model,
   runtime: LlmRuntime,
@@ -62,7 +61,6 @@ export function getModelCompletionTransport(model: RuntimeBoundModel): Model | u
   return model[MODEL_LLM_RUNTIME]?.completionTransport;
 }
 
-/** Associates a prepared stream entry point with the runtime that owns it. */
 export function bindStreamLlmRuntime(streamFn: object, runtime: LlmRuntime): void {
   streamLlmRuntimes.set(streamFn, runtime);
 }

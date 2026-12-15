@@ -3,7 +3,6 @@ import {
   omitFrozenSqlSection,
 } from "../state/openclaw-historical-imports.test-support.js";
 
-// Restore the beta.6 lease layout and omit objects introduced by the v19 writer.
 export function historicalV16AgentSchemaSql(): string {
   let sql = agentV19Schema()
     .replace(
@@ -63,7 +62,6 @@ CREATE INDEX IF NOT EXISTS idx_agent_state_leases_owner
   return sql;
 }
 
-/** Exact schema bytes from v2026.7.2-beta.4, the first tagged agent schema v14. */
 export function historicalV14AgentSchemaSql(): string {
   let sql = historicalV16AgentSchemaSql();
   sql = omitFrozenSqlSection(

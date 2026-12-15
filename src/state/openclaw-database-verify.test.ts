@@ -24,6 +24,14 @@ import { assertAgentDatabaseAdmitted } from "./agent-database-admission.js";
 import { prepareAgentDatabaseStartupVerification as prepareStartupVerification } from "./agent-database-startup-integrity.js";
 import { verifyAgentDatabaseStartupIntegrity } from "./agent-database-startup-verification.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
+import {
+  readAgentDatabaseLeases,
+  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
+} from "./openclaw-agent-db-lease-rows.js";
+import {
+  claimOpenClawAgentDatabaseLease,
+  releaseOpenClawAgentDatabaseLease,
+} from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -49,6 +57,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   repairOpenClawStateDatabaseSchema,
+  runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -147,6 +156,7 @@ it("rejects an impossible freelist header without a full database scan", () => {
 
 it("binds background startup verification to its original lifetime and physical file", async () => {
   const { path: file, agentId } = f.agent();
+  revokeSqliteDatabaseAdmissionsForPath(file);
   const input = { agentId, paths: [file], env: f.env, signal: new AbortController().signal };
   const verifyIntegrity = vi.fn(
     async (verification: Parameters<typeof verifyAgentDatabaseStartupIntegrity>[0]) => {
@@ -199,7 +209,6 @@ it("reports an uncleared quarantine row instead of claiming repair success", () 
   expect(before).toMatchObject({ kind: "agent", reason: "corrupt index" });
   {
     using quarantine = openDatabase(f.storePath);
-    // chmod cannot refuse writes from root; fail the real SQLite writes instead.
     quarantine.exec(`
         CREATE TRIGGER refuse_quarantine_clear BEFORE DELETE ON quarantined_databases
         BEGIN SELECT RAISE(ABORT, 'quarantine store is read-only'); END;
@@ -423,7 +432,6 @@ it.each([false, true, "replacement at quarantine grant"] as const)(
                       const granted = grant(() => {
                         beforeRelease?.();
                         if (replace) {
-                          // The second quarantine guard is inside the real writer transaction.
                           using probe = openDatabase(
                             path.join(
                               env.OPENCLAW_STATE_DIR,
@@ -454,7 +462,6 @@ it.each([false, true, "replacement at quarantine grant"] as const)(
             }
           },
         });
-        // Join fixture startup before exercising the bounded request-facing write admission.
         await admission.waitForAgentPreparation("main", { env });
         await admission.waitForAgentPreparation("main", { env, forWrite: true });
         expect(() => assertAgentDatabaseAdmitted("main", { env })).not.toThrow();
@@ -523,7 +530,6 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
         verifyIntegrity,
       });
       try {
-        // Startup has no pending agent: the writable runtime admission must own this debt.
         await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 2 });
         await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 3 });
         expect(verifyIntegrity).toHaveBeenCalledOnce();
@@ -545,7 +551,6 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
           await admission.pendingPreparation;
           expect(verifyIntegrity).toHaveBeenCalledOnce();
           await closeOpenClawAgentDatabasesAsync();
-          // Native loss requires fresh proof; an inconclusive attempt still must not loop.
           invalidateOpenClawAgentDatabaseValidation(pathname, "a maintenance write");
           revokeSqliteDatabaseAdmissionsForPath(pathname);
           await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 5 });
@@ -564,6 +569,67 @@ it.each(["healthy", "inconclusive", "corrupt"] as const)(
         }
       } finally {
         checking.resolve();
+        await owner.stop();
+      }
+    });
+  },
+);
+
+it.each(["exited-owner", "unhealthy-close"] as const)(
+  "keeps completed full verification across a lease release only for an exited owner (%s)",
+  async (release) => {
+    const env = { OPENCLAW_STATE_DIR: fs.realpathSync(tempDirs.make("lease-verification-")) };
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const scope = { agentId: "main", env, sessionKey: "agent:main:retained" };
+    await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 1 });
+    const pathname = openOpenClawAgentDatabase(scope).path;
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    await withAgentDatabaseStartupAdmission(async (admission) => {
+      const owner = admission.adopt();
+      admission.activate({
+        isCurrent: () => true,
+        preparationReady: Promise.resolve(),
+        openAgent: async () => {},
+        migrateAgent: async () => {},
+        publishAgent: async () => {},
+        verifyIntegrity: verifyAgentDatabaseStartupIntegrity,
+      });
+      try {
+        await replaceSessionEntry(scope, { sessionId: "retained", updatedAt: 2 });
+        await admission.pendingPreparation;
+        const verified = readSqliteDatabaseIntegrityVerification(pathname);
+        expect(verified?.verifiedAt).toEqual(expect.any(Number));
+
+        const leaseId = claimOpenClawAgentDatabaseLease({ ...scope, path: pathname }, "peer");
+        if (release === "exited-owner") {
+          runOpenClawStateWriteTransaction(
+            ({ db }) => {
+              const row = readAgentDatabaseLeases(db, leaseId)[0]!;
+              releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
+                db,
+                {
+                  leaseId,
+                  agentId: row.agent_id,
+                  path: row.path,
+                  ownerPid: row.owner_pid,
+                  ownerStartTime: row.owner_start_time,
+                },
+                "unknown",
+              );
+            },
+            { env },
+          );
+        } else {
+          releaseOpenClawAgentDatabaseLease(leaseId, { env });
+        }
+
+        expect(readSqliteDatabaseIntegrityVerification(pathname)).toEqual(
+          release === "exited-owner" ? verified : undefined,
+        );
+      } finally {
         await owner.stop();
       }
     });

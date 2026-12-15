@@ -71,8 +71,6 @@ suite.define(() => {
     async (route) => {
       await suite.withPage({ viewport: { width: 1240, height: 794 } }, async ({ page }) => {
         await installMockGateway(page, {
-          // A configured default keeps /new on its composer; without one it already
-          // shows the full-page model setup action rather than a model picker.
           agentModel: route === "new" ? "example/model-a" : null,
           models: [],
           presenceUsers: [{ id: "synthetic-operator", self: true }],
@@ -94,7 +92,6 @@ suite.define(() => {
           await setup.press("Enter");
         }
         await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
-        // The connect link lands on the provider catalog with its search focused.
         const search = page.locator("[data-models-catalog-search]");
         await expect
           .poll(() => search.evaluate((node) => node === document.activeElement))
@@ -205,7 +202,6 @@ suite.define(() => {
       expect(await option.textContent()).not.toContain("via ClawRouter");
       expect(await option.getAttribute("aria-selected")).toBe("true");
       await page.keyboard.press("Escape");
-      // A fresh canonical descriptor must preserve the same model and effort facts.
       await evaluateControlUiContext(page, async (app) => {
         const reconcile = app.sessions.captureReconcile();
         const { session } = await app.sessions.describe(
@@ -293,7 +289,6 @@ suite.define(() => {
       const refresh = picker.locator(".chat-controls__model-search-wrap [data-chat-model-refresh]");
       expect(await refresh.count()).toBe(0);
       const search = picker.locator("[data-chat-model-search]");
-      // Shortcuts activate after the cold panel loads and stay live when it reopens.
       await trigger.press("/");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       const requestsBeforeReopen = (await gateway.getRequests("models.list")).length;
@@ -345,7 +340,6 @@ suite.define(() => {
         .getByRole("button", { name: "Collapse sidebar", exact: true });
       const toggleSidebar = async () => {
         for (const pressed of ["false", "true"]) {
-          // Sessions reopens a collapsed panel; the panel header collapses it.
           await (pressed === "false" ? collapse : sessions).click();
           await expect.poll(() => sessions.getAttribute("aria-pressed")).toBe(pressed);
           await page.locator(".shell").evaluate(async (shell) => {
@@ -485,7 +479,6 @@ suite.define(() => {
         expect(await currentOption.getAttribute("aria-selected")).toBe("true");
         expect(await picker.locator('[data-chat-account-option="more"]').count()).toBe(0);
         expect(await gateway.getRequests(rpc)).toHaveLength(baseline);
-        // The fixture overflows. Reaching the footer via focus or wheel loads the next page.
         if (input === "keyboard") {
           await manage.focus();
         } else {
@@ -552,7 +545,6 @@ suite.define(() => {
         } else {
           await workOption.hover();
           await page.mouse.down();
-          // A peer message refreshes history between pointer down and activation.
           const historyRequests = await gateway.deferNext("chat.history");
           await gateway.emitGatewayEvent("session.message", {
             sessionKey,
@@ -571,7 +563,6 @@ suite.define(() => {
         if (input === "pointer") {
           await gateway.resolveDeferred("chat.history");
         }
-        // A pending model override must not change the confirmed account.
         await expect.poll(() => currentOption.isVisible()).toBe(true);
         expect(await currentOption.textContent()).toContain(personal.label);
         expect(await currentOption.getAttribute("aria-selected")).toBe("true");
@@ -700,7 +691,6 @@ suite.define(() => {
           await expect
             .poll(() => menu.getByRole("option", { name: new RegExp(longName) }).count())
             .toBe(1);
-          // Escape clears a search query before it dismisses the picker.
           await menu.locator("[data-chat-model-search]").fill("");
           await page.keyboard.press("Escape");
           await expect
@@ -710,7 +700,6 @@ suite.define(() => {
         await page.setViewportSize({ width: 393, height: 852 });
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await composer.locator("textarea").click();
-        // Re-entering mobile editing animates the toolbar before it can be clicked.
         await expect.poll(() => composer.getAttribute("data-composer-layout")).toBeNull();
         await composer.evaluate(async (input) => {
           await Promise.all(input.getAnimations().map((animation) => animation.finished));
@@ -749,7 +738,6 @@ suite.define(() => {
         await slider.press("End");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await needleAngle()).toBe(120);
-        // The expanded picker suppresses its trigger hint while owning Escape.
         await slider.hover();
         const openTooltips = page.locator("openclaw-tooltip[open]");
         await expect.poll(() => openTooltips.count()).toBe(0);
@@ -760,6 +748,42 @@ suite.define(() => {
         expect(await slider.inputValue()).toBe("1");
         expect(await effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await slider.evaluate((node) => node === document.activeElement)).toBe(true);
+        if (route === "chat") {
+          await gateway.waitForRequest("sessions.patch", { match: { thinkingLevel: "high" } });
+          const box = await slider.boundingBox();
+          if (!box) {
+            throw new Error("Compact effort slider must be visible");
+          }
+          const y = box.y + box.height / 2;
+          const low = { thinkingLevel: "low" };
+          const beforeClick = (await gateway.getRequests("sessions.patch", low)).length;
+          await page.mouse.click(box.x + 8, y);
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("Low");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeClick,
+                match: low,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "low" });
+
+          const high = { thinkingLevel: "high" };
+          const beforeDrag = (await gateway.getRequests("sessions.patch", high)).length;
+          await page.mouse.move(box.x + 8, y);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width - 8, y, { steps: 12 });
+          await page.mouse.up();
+          await expect.poll(() => slider.getAttribute("aria-valuetext")).toBe("High");
+          expect(
+            (
+              await gateway.waitForRequest("sessions.patch", {
+                after: beforeDrag,
+                match: high,
+              })
+            ).params,
+          ).toMatchObject({ key: "agent:main:main", thinkingLevel: "high" });
+        }
         await page.keyboard.press("Escape");
         await expect.poll(() => slider.isVisible()).toBe(false);
         await expect

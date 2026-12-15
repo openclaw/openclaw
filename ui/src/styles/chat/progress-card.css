@@ -165,7 +165,6 @@
   font-weight: 400;
 }
 
-/* Keep live announcements accessible; the button carries the visible feedback. */
 .session-progress-card__refresh-status:is([data-state="pending"], [data-state="updated"]) {
   position: absolute;
   width: 1px;
@@ -212,12 +211,10 @@
   margin-block: 0 var(--space-2);
   accent-color: var(--accent);
 
-  /* The block bar already breaks the line when Markdown adds a hard break. */
   & + br {
     display: none;
   }
 
-  /* Unmeasured progress and forced colors keep the browser's native indicator. */
   @media (forced-colors: none) {
     &[value] {
       appearance: none;
@@ -283,7 +280,6 @@
 .session-progress-card__step-marker[data-status="pending"] {
   opacity: 0.9;
 
-  /* The 20-unit circle plus its 1.5-unit stroke fills 21.5 of the 24-unit viewBox. */
   svg {
     scale: calc(24 / 21.5);
   }

@@ -38,6 +38,10 @@ should use the nested request payload.
 - `approvalCapability.authorizeActorActionAsync` and
   `approvalCapability.getActionAvailabilityState` are the shared
   approval-auth interface.
+- Native controls pass the authenticated delivered `conversationId` through
+  `resolveApprovalOverGateway`. The approval-auth callback receives that fact
+  and the exact pending request, so channel policy can distinguish a group
+  decision from a direct-message decision, including explicit forwarding targets.
 - A channel that enforces host-configured, request-scoped plugin reviewer lists
   for native cards, forwarded prompts, and final decisions sets
   `approvalCapability.supportsScopedPluginApprovalApprovers: true`. When a
@@ -162,6 +166,14 @@ through decision resolution, including after loading persisted plugin state.
 iMessage native poll and reaction indexes follow the same rule after a restart.
 
 Other approval helpers:
+
+- Use `truncateExecApprovalCommand` from
+  `openclaw/plugin-sdk/approval-reply-runtime` for shorter previews of already-sanitized
+  exec command text. It keeps both ends at grapheme boundaries and counts hidden
+  UTF-16 units within the supplied display budget; short text is unchanged.
+  `resolveExecApprovalReviewUrl` from the same subpath returns a full-review link
+  using `gateway.publicOrigin` and the Control UI base path, or `undefined` when
+  no public origin is available or the Control UI is disabled.
 
 - Use `settleApprovalReaction` from
   `openclaw/plugin-sdk/approval-reaction-runtime` for explicitly authorized

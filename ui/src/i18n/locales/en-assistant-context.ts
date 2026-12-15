@@ -6,7 +6,7 @@ const enAssistantContext = {
     title: en.assistantPanel.title,
     home: en.assistantPanel.home,
     toggle: en.assistantPanel.toggle,
-    openHome: en.assistantPanel.openHome,
+    openSessionChat: en.assistantPanel.openSessionChat,
     close: en.assistantPanel.close,
     resize: en.assistantPanel.resize,
     dockBottom: en.assistantPanel.dockBottom,

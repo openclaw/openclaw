@@ -28,8 +28,6 @@ import { withMediaReadScope } from "./fetch.read-scope.js";
 import { saveMediaStream, type SavedMedia } from "./store.js";
 import { SaveMediaSourceError } from "./store.shared.js";
 
-// Large media endpoints get a generous header-only deadline. The timer is
-// cleared once headers arrive, so healthy streaming bodies keep their own limits.
 const DEFAULT_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 15 * 60_000;
 
 type FetchMediaResult = {
@@ -44,7 +42,6 @@ export type SavedRemoteMedia = SavedMedia & {
 
 type MediaFetchErrorCode = "max_bytes" | "http_error" | "fetch_failed";
 
-/** Retry policy applied around the complete guarded fetch and body read/save operation. */
 export type MediaFetchRetryOptions = RetryOptions;
 
 export class MediaFetchError extends Error {
@@ -65,7 +62,6 @@ export class MediaFetchError extends Error {
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-/** Alternate dispatcher/lookup pair tried inside a single guarded fetch attempt. */
 type FetchDispatcherAttempt = {
   dispatcherPolicy?: PinnedDispatcherPolicy;
   lookupFn?: LookupFn;
@@ -74,34 +70,21 @@ type FetchDispatcherAttempt = {
 type FetchMediaOptions = {
   url: string;
   fetchImpl?: FetchLike;
-  /** Final synchronous check repeated for every media attempt and redirect. */
   beforeRequest?: GuardedFetchOptions["beforeRequest"];
   requestInit?: RequestInit;
   filePathHint?: string;
   maxBytes?: number;
   maxRedirects?: number;
-  /** Require HTTPS for the initial URL and every redirect target. */
   requireHttps?: boolean;
-  /** Abort the complete guarded fetch and body operation after this deadline (ms). */
   timeoutMs?: number;
-  /** Abort if final response headers have not arrived by this deadline (ms). */
   responseHeaderTimeoutMs?: number;
-  /** Abort if the response body stops yielding data for this long (ms). */
   readIdleTimeoutMs?: number;
   ssrfPolicy?: SsrFPolicy;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   dispatcherAttempts?: FetchDispatcherAttempt[];
   shouldRetryFetchError?: (error: unknown) => boolean;
-  /**
-   * Retries the complete guarded fetch/read-or-save operation. Dispatcher
-   * attempts still run inside each retry attempt.
-   */
   retry?: MediaFetchRetryOptions;
-  /**
-   * Allow an operator-configured explicit proxy to resolve target DNS after
-   * hostname-policy checks instead of forcing local pinned-DNS first.
-   */
   trustExplicitProxyDns?: boolean;
 };
 
@@ -116,7 +99,6 @@ type SaveResponseMediaOptions = {
 };
 
 type SaveRemoteMediaOptions = FetchMediaOptions & {
-  /** Revalidate caller-owned read authority through transport and file publication. */
   assertCurrent?: () => void;
   fallbackContentType?: string;
   subdir?: string;
@@ -191,7 +173,6 @@ function* parseContentDispositionParameters(header: string): Generator<{
     if (separator > 0) {
       yield {
         name: parameter.slice(0, separator).trim().toLowerCase(),
-        // Apostrophes are token characters, not HTTP quoted-string delimiters.
         value: parameter
           .slice(separator + 1)
           .trim()
@@ -225,7 +206,6 @@ function decodeQuotedRemoteFileName(value: string): string {
   ) {
     return value.replace(/\\(.)/gu, "$1");
   }
-  // Backslash-only legacy paths need every separator, including before Unicode or spaces.
   return value.replace(/\\"/gu, '"');
 }
 
@@ -243,7 +223,6 @@ export function parseContentDispositionFileName(header?: string | null): string 
     if (parameter.name !== "filename*") {
       continue;
     }
-    // An unusable extended name must not hide a valid plain filename.
     const fileName = basenameFromAnyPath(decodeExtendedRemoteFileName(parameter.value) ?? "");
     if (fileName) {
       return fileName;
@@ -281,7 +260,6 @@ async function fetchGuardedMediaResponse(
   } = options;
   const sourceUrl = redactSensitiveText(url);
 
-  // Dispatcher attempts are fallback routes inside one logical guarded fetch operation.
   const attempts =
     dispatcherAttempts && dispatcherAttempts.length > 0
       ? dispatcherAttempts
@@ -303,6 +281,7 @@ async function fetchGuardedMediaResponse(
             ? withTrustedExplicitProxyGuardedFetchMode
             : withStrictGuardedFetchMode)({
             url,
+            outboundHttpFamily: "media",
             fetchImpl,
             ...(beforeRequest ? { beforeRequest } : {}),
             init: requestInit,
@@ -344,7 +323,6 @@ async function fetchGuardedMediaResponse(
   } catch (err) {
     throw createMediaFetchFailure(sourceUrl, err);
   } finally {
-    // Clear only the header timer; release owns the parent signal during body reads.
     responseHeaderDeadline.cleanup();
   }
 }
@@ -363,7 +341,6 @@ async function assertMediaResponseOk(params: {
   const statusText = res.statusText ? ` ${res.statusText}` : "";
   const redirected = finalUrl !== url ? ` (redirected to ${redactSensitiveText(finalUrl)})` : "";
   let detail = `HTTP ${res.status}${statusText}`;
-  // Failed response bodies may have been deliberately discarded by the caller.
   if (res.ok) {
     detail += "; empty response body";
   } else if (res.body) {
@@ -382,7 +359,6 @@ async function assertMediaResponseOk(params: {
   );
 }
 
-// Caller-provided responses may already be partially read; discard their remaining bytes too.
 function assertMediaContentLength(params: {
   res: Response;
   sourceUrl: string;
@@ -452,8 +428,6 @@ function resolveResponseContentType(params: {
   }
   const headerContentType = params.headerContentType?.split(";")[0]?.trim().toLowerCase();
   const fallbackContentType = params.fallbackContentType.split(";")[0]?.trim().toLowerCase();
-  // Some platforms mislabel audio/video container uploads by top-level type.
-  // Preserve the caller hint when only that top-level prefix differs.
   if (
     headerContentType?.startsWith("video/") &&
     fallbackContentType?.startsWith("audio/") &&
@@ -488,7 +462,6 @@ async function* responseBodyChunks(
     }
   } finally {
     if (!completed) {
-      // Let the file writer close its handle and the request owner abort any capture tee.
       void reader.cancel().catch(() => undefined);
     }
     try {
@@ -532,8 +505,6 @@ async function saveOkMediaResponse(
       params.originalFilename,
       detectionFilePathHint,
     );
-    // Keep the response decoder hint when staging an attachment for a channel.
-    // MIME sniffing still owns the type; it must not erase the charset.
     if (contentType && saved.contentType) {
       try {
         const headerMime = new MIMEType(contentType);
@@ -543,9 +514,7 @@ async function saveOkMediaResponse(
           storedMime.params.set("charset", charset);
           saved.contentType = storedMime.toString();
         }
-      } catch {
-        // Malformed metadata does not invalidate successfully downloaded media.
-      }
+      } catch {}
     }
     return { ...saved, ...(fileName ? { fileName } : {}) };
   } catch (err) {
@@ -582,7 +551,6 @@ function shouldRetryMediaFetch(err: unknown): boolean {
   return isTransientNetworkError(err);
 }
 
-/** Validates and saves a caller-provided response without performing a new fetch. */
 export async function saveResponseMedia(
   res: Response,
   options: SaveResponseMediaOptions = {},
@@ -605,7 +573,6 @@ export async function saveResponseMedia(
   });
 }
 
-/** Fetches media through SSRF guards and saves the body into the media store. */
 export async function saveRemoteMedia(options: SaveRemoteMediaOptions): Promise<SavedRemoteMedia> {
   return await withMediaReadScope(options, (scopedOptions) =>
     withGuardedMediaResponse(scopedOptions, ({ response: res, finalUrl, sourceUrl }) =>
@@ -658,7 +625,6 @@ async function withGuardedMediaResponse<T>(
   });
 }
 
-/** Fetches media through SSRF guards and returns the bounded response body as a buffer. */
 export async function readRemoteMediaBufferWithHeaders(
   options: FetchMediaOptions,
 ): Promise<FetchMediaResult & { headerContentType?: string }> {
@@ -711,7 +677,6 @@ export async function readRemoteMediaBufferWithHeaders(
   });
 }
 
-/** Preserve the public buffer result while internal text consumers retain decoder metadata. */
 export async function readRemoteMediaBuffer(options: FetchMediaOptions): Promise<FetchMediaResult> {
   const { buffer, contentType, fileName } = await readRemoteMediaBufferWithHeaders(options);
   return { buffer, contentType, fileName };

@@ -39,29 +39,21 @@ describe("agent command bootstrap seeding", () => {
   afterEach(closeOpenClawStateDatabaseForTest);
 
   it.for([
-    { oneShotCliRun: true, seeded: false },
-    { oneShotCliRun: false, seeded: true },
+    { name: "one-shot run", oneShotCliRun: true, seeded: false },
+    { name: "persistent run", oneShotCliRun: false, seeded: true },
+    {
+      name: "child completion wake",
+      oneShotCliRun: false,
+      inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
+      seeded: false,
+    },
+    { name: "subagent run", oneShotCliRun: false, lane: "subagent", seeded: false },
   ])(
-    "seeds the bootstrap ritual only when a later turn can finish it: oneShotCliRun=$oneShotCliRun",
-    async ({ oneShotCliRun, seeded }) => {
+    "seeds the bootstrap ritual only on a user turn a later turn can finish: $name",
+    async ({ oneShotCliRun, inputProvenance, lane, seeded }) => {
       await withTempHome(async (home) => {
         const workspace = path.join(home, "openclaw");
-        const cfg: OpenClawConfig = {
-          agents: {
-            defaults: {
-              model: { primary: "anthropic/claude-opus-4-6" },
-              models: { "anthropic/claude-opus-4-6": {} },
-              workspace,
-            },
-          },
-          session: { store: path.join(home, "sessions.json"), mainKey: "main" },
-        };
-        configIoMocks.loadConfig.mockReturnValue(cfg);
-
-        await prepareAgentCommandExecution(
-          { message: "hi", agentId: "main", sessionId: "first-run", oneShotCliRun },
-          runtime,
-        );
+        await prepareTurn(home, workspace, "first-run", oneShotCliRun, { inputProvenance, lane });
 
         for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md"]) {
           expect(fs.existsSync(path.join(workspace, name)), name).toBe(seeded);
@@ -70,7 +62,16 @@ describe("agent command bootstrap seeding", () => {
     },
   );
 
-  function prepareTurn(home: string, workspace: string, sessionId: string, oneShotCliRun: boolean) {
+  function prepareTurn(
+    home: string,
+    workspace: string,
+    sessionId: string,
+    oneShotCliRun: boolean,
+    source: Pick<
+      Parameters<typeof prepareAgentCommandExecution>[0],
+      "inputProvenance" | "lane"
+    > = {},
+  ) {
     configIoMocks.loadConfig.mockReturnValue({
       agents: {
         defaults: {
@@ -82,7 +83,7 @@ describe("agent command bootstrap seeding", () => {
       session: { store: path.join(home, "sessions.json"), mainKey: "main" },
     } satisfies OpenClawConfig);
     return prepareAgentCommandExecution(
-      { message: "hi", agentId: "main", sessionId, oneShotCliRun },
+      { message: "hi", agentId: "main", sessionId, oneShotCliRun, ...source },
       runtime,
     );
   }
@@ -102,7 +103,6 @@ describe("agent command bootstrap seeding", () => {
       bootstrap: true,
     },
     {
-      // A Git repository counts as an existing project, so the ritual is not seeded.
       name: "a git project",
       files: { "README.md": "# task\n", ".git/HEAD": "ref: refs/heads/main\n" },
       bootstrap: false,

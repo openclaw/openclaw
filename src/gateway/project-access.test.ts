@@ -46,7 +46,6 @@ function visibilityFetch(
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = new URL(url).pathname.split("/");
-    // Account N's current login is `userN` unless `logins` renames it.
     if (path.at(-2) === "user") {
       const id = Number(path.at(-1));
       return Response.json({ id, login: logins[id] ?? `user${id}` });
@@ -144,7 +143,6 @@ describe("project access", () => {
     await expect(
       filterProjectsForRequester(cfg, projects, { ...listed, projects: "*" }),
     ).resolves.toEqual(projects);
-    // Grants never widen repository URLs.
     await expect(
       canRequesterUseRepositoryUrl(cfg, project("openclaworg").originUrl, listed),
     ).resolves.toBe(false);
@@ -154,7 +152,6 @@ describe("project access", () => {
     await expect(access("site", listed)).resolves.toBe("public");
     await expect(access("openclaworg", listed)).resolves.toBe("granted");
     await expect(access("openclaworg", guest)).resolves.toBeUndefined();
-    // Unknown visibility never upgrades a grant to the public direct-checkout path.
     await expect(access("handbook", { ...listed, projects: "*" })).resolves.toBe("granted");
     await expect(access("openclaworg", maintainer)).resolves.toBe("full");
     await expect(
@@ -179,13 +176,10 @@ describe("project access", () => {
     const access = (requester: ProjectRequester, target = project("openclaworg")) =>
       resolveProjectAccess(cfg, target, requester, { fresh: true });
     await expect(access(granted(101))).resolves.toBe("granted");
-    // No linked GitHub account, no repository access, or no answer: no private access.
     await expect(access(granted())).resolves.toBeUndefined();
     await expect(access(granted(202))).resolves.toBeUndefined();
     await expect(access(granted(303))).resolves.toBeUndefined();
-    // Any verified account of the person may carry access.
     await expect(access(granted(202, 101))).resolves.toBe("granted");
-    // Local checkouts and other hosts have no GitHub account to check; the grant admits them.
     const local = { id: "local", source: "registered" as const };
     const gitlab = {
       id: "gitlab",
@@ -199,7 +193,6 @@ describe("project access", () => {
       "granted",
     );
     await expect(resolveProjectAccess(cfg, local, guest, { fresh: true })).resolves.toBeUndefined();
-    // Every github.com remote form is checked, not only the canonical HTTPS URL.
     for (const originUrl of [
       "git@github.com:project-access-test/openclaworg.git",
       "github.com:project-access-test/openclaworg.git",
@@ -221,7 +214,6 @@ describe("project access", () => {
     ).toContain(
       "https://api.github.com/repos/project-access-test/openclaworg/collaborators/user101/permission",
     );
-    // A configured Enterprise host keeps its own name, including a `www.` prefix.
     await expect(
       resolveProjectAccess(
         { gateway: { github: { host: "www.ghe.example.test" } } } as OpenClawConfig,
@@ -233,7 +225,6 @@ describe("project access", () => {
         { fresh: true },
       ),
     ).resolves.toBeUndefined();
-    // A github.com login says nothing about an Enterprise account of the same name.
     const enterprise = {
       gateway: {
         github: { host: "ghe.example.test", apiBaseUrl: "https://ghe.example.test/api/v3" },
@@ -250,14 +241,12 @@ describe("project access", () => {
         { fresh: true },
       ),
     ).resolves.toBeUndefined();
-    // Without a Gateway GitHub credential nothing can confirm access.
     vi.stubEnv("GH_TOKEN", "");
     await expect(access(granted(101))).resolves.toBeUndefined();
   });
 
   it("checks the verified account, not a login someone else now holds", async () => {
     vi.stubEnv("GH_TOKEN", "service-token");
-    // Account 101 renamed; its old login now belongs to account 999, which can read.
     visibilityFetch(
       { openclaworg: "private" },
       { "openclaworg:recycled": "read" },
@@ -276,7 +265,6 @@ describe("project access", () => {
 
   it("caches GitHub access per person and repository until a fresh source handoff", async () => {
     vi.stubEnv("GH_TOKEN", "service-token");
-    // Answers are module-wide; these accounts are not used by other tests.
     let now = Date.now();
     using _ = vi.spyOn(Date, "now").mockImplementation(() => now);
     const permissions: Record<string, string | number> = { "openclaworg:user111": "read" };
@@ -290,11 +278,9 @@ describe("project access", () => {
     await expect(check(true)).resolves.toHaveLength(0);
     permissions["openclaworg:user111"] = 502;
     now += 10 * 60_000;
-    // An outage denies without caching; the next answer is used.
     await expect(check()).resolves.toHaveLength(0);
     permissions["openclaworg:user111"] = "read";
     await expect(check()).resolves.toHaveLength(1);
-    // Another person's answer is never reused.
     await expect(
       filterProjectsForRequester(cfg, [project("openclaworg")], {
         ...requester,
@@ -345,12 +331,9 @@ describe("project access", () => {
         ...guest,
         projects: ["openclaworg"],
       });
-      // Grants are read live: removing one denies the creator's next spawn.
       const revokedCfg = structuredClone(roleCfg);
       delete revokedCfg.gateway!.roles!.definitions.guest!.projects;
       expect(resolveRunProjectRequester(revokedCfg, { profileId: profile.id })).toEqual(guest);
-      // The admitted operator's effective scopes (membership caps included) win over the
-      // role, while its project grant follows that person's current role.
       const operatorAuthority = { profileId: profile.id, scopes: ["operator.sessions.write"] };
       expect(resolveRunProjectRequester(roleCfg, { operatorAuthority })).toEqual({
         ...guest,
@@ -363,13 +346,11 @@ describe("project access", () => {
           operatorAuthority: { profileId: profile.id, scopes: [] },
         }),
       ).toEqual({ kind: "operator", scopes: [], projects: ["openclaworg"] });
-      // Full-access runs never consult their role.
       expect(
         resolveRunProjectRequester(roleCfg, {
           operatorAuthority: { profileId: profile.id, scopes: ["operator.write"] },
         }),
       ).toEqual(maintainer);
-      // Owner, cron and unlinked runs carry no role and stay Gateway-internal.
       expect(resolveRunProjectRequester(roleCfg, {})).toEqual({ kind: "internal" });
       expect(resolveRunProjectRequester(cfg, { profileId: profile.id })).toEqual({
         kind: "internal",
@@ -403,13 +384,10 @@ describe("project access", () => {
       const staffGrant = { ...guest, projects: ["staff-secret"] };
       expect(projectRequesterForProfile(roleCfg, scopes, staff.id)).toEqual(staffGrant);
       mergeProfiles(merged.id, staff.id);
-      // The merged profile now resolves to the staff role, but its admitted work keeps no grant.
       const operatorAuthority = { profileId: merged.id, scopes };
       expect(resolveRunProjectRequester(roleCfg, { operatorAuthority })).toEqual(guest);
       expect(projectRequesterForProfile(roleCfg, scopes, merged.id)).toEqual(guest);
-      // Creator-fallback scopes still follow the merge; its grant does not.
       expect(resolveRunProjectRequester(roleCfg, { profileId: merged.id })).toEqual(guest);
-      // A client prepared for the canonical profile keeps that profile's grant for its aliases.
       const aliasClient = {
         connect: { scopes },
         authenticatedUserProfile: { profileId: merged.id },

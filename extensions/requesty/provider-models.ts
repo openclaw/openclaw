@@ -14,7 +14,6 @@ const REQUESTY_STATIC_MODELS = buildManifestModelProviderConfig({
 const REQUESTY_DEFAULT_MODEL = REQUESTY_STATIC_MODELS[0]!;
 
 export const REQUESTY_BASE_URL = REQUESTY_MANIFEST_CATALOG.baseUrl;
-// Managed policies are routed by bare name and filtered to the caller's key.
 export const REQUESTY_MODELS_PATH = "models/managed";
 export const REQUESTY_MODELS_URL = `${REQUESTY_BASE_URL}${REQUESTY_MODELS_PATH}`;
 export const REQUESTY_DEFAULT_MODEL_ID = REQUESTY_DEFAULT_MODEL.id;
@@ -22,8 +21,6 @@ export const REQUESTY_DEFAULT_MODEL_REF = `${REQUESTY_PROVIDER_ID}/${REQUESTY_DE
 export const REQUESTY_DEFAULT_CONTEXT_WINDOW = REQUESTY_DEFAULT_MODEL.contextWindow;
 export const REQUESTY_DEFAULT_MAX_TOKENS = REQUESTY_DEFAULT_MODEL.maxTokens;
 
-// Operator rows may keep hosting prefixes (`vertex/claude-sonnet-4-6`), so
-// prompt-cache TTL eligibility keys on the model segment alone.
 export function isRequestyAnthropicModel(modelId: string): boolean {
   return /(?:^|\/)claude-/i.test(modelId);
 }
@@ -37,7 +34,6 @@ function toPricePerMillion(perToken: unknown): number {
   return Number.isFinite(price) && price >= 0 ? price : 0;
 }
 
-/** Requesty publishes per-token USD prices; OpenClaw costs are per million tokens. */
 function toModelDefinition(row: Record<string, unknown>, id: string): ModelDefinitionConfig {
   const fallback = REQUESTY_STATIC_MODELS.find((model) => model.id === id);
   const reasoning = row.supports_reasoning === true;
@@ -46,8 +42,6 @@ function toModelDefinition(row: Record<string, unknown>, id: string): ModelDefin
     name: id,
     reasoning,
     input: row.supports_vision === true ? ["text", "image"] : ["text"],
-    // The router's base URL reads as a custom endpoint, which disables effort
-    // selection by default; Requesty parses plain `reasoning_effort`.
     ...(reasoning ? { compat: { supportsReasoningEffort: true } } : {}),
     cost: {
       input: toPricePerMillion(row.input_price),
@@ -70,13 +64,10 @@ export function projectRequestyModels(rows: readonly unknown[]): ModelDefinition
   const models: ModelDefinitionConfig[] = [];
   const discoveredIds = new Set<string>();
   for (const row of rows) {
-    // Malformed rows are skipped so one bad entry never hides the rest of the catalog.
     if (!isRecord(row) || typeof row.id !== "string") {
       continue;
     }
     const id = row.id.trim();
-    // Model selection reads a trailing @suffix as an auth profile, so regional
-    // policies (`claude-sonnet-4-6@eu`) would silently lose their routing.
     if (!id || id.includes("@") || discoveredIds.has(id) || row.api !== "chat") {
       continue;
     }

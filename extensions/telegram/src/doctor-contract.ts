@@ -11,8 +11,7 @@ import {
   normalizeChannelAccounts,
   type CompatMutationResult,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { mergeTelegramAccountConfig } from "./account-config.js";
-import { listTelegramAccountIds } from "./account-selection.js";
+import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./account-config.js";
 import {
   DEFAULT_TELEGRAM_WEBHOOK_PATH,
   resolveTelegramGatewayWebhookUrl,
@@ -48,8 +47,6 @@ function stripRetiredTelegramTuning(
       changed = true;
     }
   }
-  // Account IDs and sender-policy keys can equal retired setting names. Descend
-  // only through Telegram's config maps, never arbitrary object properties.
   const maps = scope === "topic" ? [] : scope === "chat" ? ["topics"] : ["groups", "direct"];
   if (scope === "channel") {
     maps.push("accounts");

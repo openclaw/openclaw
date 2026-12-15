@@ -1,3 +1,4 @@
+import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
@@ -5,7 +6,6 @@ import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.li
 import type { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
 import type { PreparedModelRuntimeRefreshOptions } from "./prepared-model-runtime.types.js";
 
-/** Publication scheduling may finish before acquisition; shutdown joins both. */
 export class PreparedModelRuntimePublicationQueue {
   #tail: Promise<void> = Promise.resolve();
   readonly #pending = new Set<Promise<unknown>>();
@@ -15,7 +15,11 @@ export class PreparedModelRuntimePublicationQueue {
 
   enqueue(task: () => Promise<void>, release?: Promise<void>): Promise<void> {
     const previous = this.#tail;
-    const publication = this.track(previous.then(() => runOutsideRemoteModelCatalogSnapshot(task)));
+    const publication = this.track(
+      readOnlyWorkerScope.exit(() =>
+        previous.then(() => runOutsideRemoteModelCatalogSnapshot(task)),
+      ),
+    );
     this.#tail = (
       release ? previous.then(() => Promise.race([publication, release])) : publication
     ).then(
@@ -39,7 +43,6 @@ export class PreparedModelRuntimePublicationQueue {
   ): Promise<void> {
     const assertLifetime = capturePreparedModelRuntimeLifetime();
     const refresh = this.admit(publication, isCurrent);
-    // Join outside the queue so successors can run; startup bounds only this observer.
     const completion = options.joinSupersedingPublication
       ? (async () => {
           let current = refresh;

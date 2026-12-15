@@ -58,7 +58,6 @@ it.each([
   expect(result.ok ? "" : result.diagnostic).toContain(diagnostic);
 });
 
-// ESM-only SDK resolution previously reported an installed package as missing.
 it("resolves the installed SDK package through import conditions", async () => {
   vi.resetModules();
   const artifactVerification = await import("./driver-artifact-verification.js");
@@ -67,7 +66,6 @@ it("resolves the installed SDK package through import conditions", async () => {
   const { verifyInstalledCuaDriverArtifacts } = await import("./driver-artifacts.js");
   expect(verifyInstalledCuaDriverArtifacts()).toEqual({ ok: true });
 
-  // macOS skips digests; still exercise native package resolution through the SDK.
   const { resolvePackageJson, linuxLibc } = inspectionSpy.mock.lastCall![0];
   const sdkManifestPath = resolvePackageJson("@trycua/cua-driver");
   assert(sdkManifestPath, "Installed CUA Driver SDK resolution was not observed");

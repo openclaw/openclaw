@@ -237,6 +237,10 @@ may need `core.longpaths=true` in their own configuration, for example with
 Managed Gateway startup uses a Scheduled Task with the current user's S4U
 principal, boot and logon triggers, and a direct `cmd.exe` action for the readable
 `gateway.cmd` script. It can run before login without storing a password.
+The task runs at normal priority (Task Scheduler priority 4), so the Gateway and
+the updates it stages get the same CPU, I/O and memory priority as a terminal
+launch. `openclaw doctor --fix` refreshes tasks registered at the earlier
+below-normal priority 7.
 S4U does not provide Windows network credentials or access to encrypted files;
 installations that need those capabilities can retain an operator-configured
 Password task. Reinstall refreshes its launcher files without replacing its
@@ -253,6 +257,9 @@ interactive tasks for desktop access. If the account cannot be identified or
 task creation is denied, the desktop task or Startup-folder fallback requires
 interactive logon; it cannot provide unattended boot startup. Run installation
 from an elevated terminal as the intended service user to register boot tasks.
+When a non-elevated reinstall, update or `openclaw doctor --fix` cannot replace an
+existing task, the task is left unchanged, still starts the refreshed `gateway.cmd`,
+and the command names the settings it could not apply.
 `openclaw doctor --fix` migrates recognized older Gateway definitions from
 interactive logon to unattended startup, backing up the definition and launcher
 before repair. Custom definitions remain operator-owned.

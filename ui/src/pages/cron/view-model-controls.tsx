@@ -14,11 +14,8 @@ import type { CronProps } from "./view-types.ts";
 import "../../styles/chat/composer.css";
 
 const SESSION_KEY = "cron-editor";
-// Automation payloads carry a model and a reasoning level; speed, context window,
-// access program and runtime stay with the agent's defaults.
 const NO_FAST_MODE = { active: false, currentOverride: "", label: "", supported: false } as const;
 
-/** The session composer's model and reasoning pickers, bound to the automation's payload. */
 export function CronModelControls(
   props: Pick<
     CronProps,
@@ -32,7 +29,6 @@ export function CronModelControls(
     }
     return {
       ...resolveModelCatalogState(catalog, { retired: catalog.retired }),
-      // Payloads cannot pin a runtime, so runtime variants are not choices here.
       catalog: catalog.models.map(({ runtimeChoices: _runtimeChoices, ...entry }) => entry),
     };
   });
@@ -80,7 +76,6 @@ export function CronModelControls(
           return;
         }
         const current = metadata();
-        // Like a new session's draft, a level the next model does not offer falls back to Default.
         const { thinkingLevel: payloadThinking } = reconcileDraftModelSelection({
           model: next,
           thinkingLevel: props.form.payloadThinking.trim(),
@@ -91,7 +86,6 @@ export function CronModelControls(
         props.onFormChange({ payloadModel: next, payloadThinking });
       },
       onThinkingSelect: (next) => {
-        // The model's own level is its Default, as the default model's row is in the model menu.
         const inherited = resolveChatThinkingSelectState({
           catalog: metadata().catalog,
           defaults: draft.thinkingDefaults,

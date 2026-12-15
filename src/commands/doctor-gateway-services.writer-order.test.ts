@@ -27,8 +27,6 @@ const service = vi.hoisted(() => ({
   buildPlan: vi.fn(),
 }));
 
-// Start at the config-flow output contract. Snapshot validation, the registered
-// gateway runner, and atomic config writes remain real; native effects are mocked.
 vi.mock("./doctor-gateway-services.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-gateway-services.js")>()),
   maybeScanExtraGatewayServices: vi.fn(),
@@ -204,7 +202,6 @@ describe("Doctor gateway config writer ordering", () => {
           throw new Error("fixture service install failed");
         });
         if (outcome === "validation-refusal") {
-          // Port zero reaches the real writer's schema refusal, not an earlier service guard.
           ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, port: 0 } };
         }
         const candidate = ctx.cfg;
@@ -289,7 +286,6 @@ describe("Doctor gateway config writer ordering", () => {
 
   const legacyVersion = "2026.5.16-beta.4";
   const primary = "local-fixture/chat";
-  // A chosen primary makes the legacy parent's version override observable.
   it.each([
     { parent: "legacy writable", defer: undefined, model: undefined, stamp: legacyVersion },
     { parent: "explicit deferral", defer: "1", model: undefined, stamp: legacyVersion },

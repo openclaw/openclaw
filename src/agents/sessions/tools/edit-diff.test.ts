@@ -1,4 +1,3 @@
-import { applyPatch } from "diff";
 import { describe, expect, it } from "vitest";
 import { prepareFileEdit, type Edit } from "./edit-diff.js";
 import { prepareFileDiff } from "./file-diff.js";
@@ -151,14 +150,10 @@ describe("prepareFileDiff", () => {
     const newContent = oldContent.replace(/^2$/m, "TWO").replace(/^9$/m, "NINE");
 
     const result = prepareFileDiff("example.txt", oldContent, newContent, { context: 1 });
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       diff: "  1 1\n- 2 2\n+ 2 TWO\n  3 3\n    ...\n  8 8\n- 9 9\n+ 9 NINE\n 10 10",
       firstChangedLine: 2,
     });
-    if (!result) {
-      throw new Error("Expected an unbounded diff receipt");
-    }
-    expect(applyPatch(oldContent, result.patch)).toBe(newContent);
   });
 });
 

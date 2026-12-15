@@ -13,10 +13,8 @@ import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-s
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
 import { projectEffectiveExecPolicy } from "../../agents/session-permission-exec-mode.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import {
-  prepareAgentToolSurfacePresentation,
-  type AgentToolSurfacePlanParams,
-} from "../../agents/tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../../agents/tool-surface-model-plan.js";
+import type { AgentToolSurfacePlanParams } from "../../agents/tool-surface-plan.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
@@ -59,8 +57,6 @@ export async function resolveWorkerToolAuthority(params: {
         inheritRuntimeToolAllowlist: true,
       });
       if (capabilityProfile.policy.delegatedToolPolicy) {
-        // Worker-local tools do not carry the Gateway’s live delegation authority.
-        // This gate also covers dispatch of existing sessions and required placement.
         throw new Error(
           "Worker execution cannot enforce a delegated tool grant. Run this session locally.",
         );
@@ -105,7 +101,6 @@ export async function resolveWorkerToolAuthority(params: {
           modelId: params.modelRef.model,
         }),
       });
-      // Node/sandbox execution remains outside the worker-local exec transport.
       const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();

@@ -126,7 +126,8 @@ it("opens and focuses the native menu while keeping unavailable terminal selecti
   expect(menu.querySelector(".session-menu__info")?.textContent?.trim()).toBe("Last active 57d");
   expect(terminal).toMatchObject({
     disabled: true,
-    title: "Terminal opening is unavailable for this session.",
+    title:
+      "You can’t open this session in a terminal from this menu. Choose Open in OpenClaw instead.",
   });
   terminal.click();
   expect(onAction).not.toHaveBeenCalled();

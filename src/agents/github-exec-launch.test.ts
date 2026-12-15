@@ -10,6 +10,7 @@ import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
 import { quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { buildCliRespawnPlan } from "../entry.respawn.js";
 import * as runtimeEntrypoints from "../infra/runtime-process-url.js";
+import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { getShellConfig } from "./shell-utils.js";
@@ -345,6 +346,67 @@ describe.skipIf(!hasPowerShell)("GitHub launch PowerShell boundary", () => {
   );
 });
 
+it.skipIf(
+  process.platform !== "linux" ||
+    spawnSync("gh", ["--version"]).status !== 0 ||
+    spawnSync("dbus-launch", ["--version"]).status !== 0 ||
+    (await fs.stat(`/run/user/${process.getuid?.()}/bus`).then(
+      () => true,
+      () => false,
+    )) ||
+    (await fs.stat(`/run/user/${process.getuid?.()}/dbus-session`).then(
+      () => true,
+      () => false,
+    )),
+)("does not leave a D-Bus daemon after managed gh auth status exits", async () => {
+  const root = await tempRoot();
+  const token = "synthetic-status-token";
+  const profile = await profileAt(root, "github.com", token);
+  await fs.writeFile(
+    path.join(profile, "hosts.yml"),
+    JSON.stringify({
+      "github.com": {
+        user: "fixture",
+        oauth_token: token,
+        users: { fixture: { oauth_token: token } },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const daemons = async () => {
+    const found: number[] = [];
+    for (const pid of await fs.readdir("/proc")) {
+      if (!/^\d+$/.test(pid)) {
+        continue;
+      }
+      try {
+        const [name, env] = await Promise.all([
+          fs.readFile(`/proc/${pid}/comm`, "utf8"),
+          fs.readFile(`/proc/${pid}/environ`, "utf8"),
+        ]);
+        if (name.trim() === "dbus-daemon" && env.split("\0").includes(`HOME=${root}`)) {
+          found.push(Number(pid));
+        }
+      } catch {}
+    }
+    return found;
+  };
+  try {
+    const result = await run(
+      buildGitHubExecLaunchArgv(["gh", "auth", "status", "--hostname", "github.com"], profile),
+      root,
+      { env: { GH_CONFIG_DIR: profile, HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "" } },
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("GH_TOKEN");
+    expect(await daemons(), "gh exited but left task-owned D-Bus daemons").toEqual([]);
+  } finally {
+    for (const pid of await daemons()) {
+      killPidIfAlive(pid);
+    }
+  }
+});
+
 describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", () => {
   for (const runtime of [process.execPath, "bun"]) {
     it.skipIf(runtime === "bun" && spawnSync("bun", ["--version"]).status !== 0)(
@@ -370,7 +432,6 @@ describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", (
         `,
         );
         const driver = path.join(root, "driver.mts");
-        // Exercise the source route in each runtime; real exec tests cover prepared artifacts.
         const source = new URL("./github-exec-launch.ts", import.meta.url).href;
         await fs.writeFile(
           driver,
@@ -393,7 +454,6 @@ describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", (
         ];
         const { code, stdout, stderr } = await run([runtime, ...argv], root, {
           cwd: commandCwd,
-          // Keep this checkout's source aliases while exercising a foreign command cwd.
           env: {
             ZDOTDIR: root,
             TSX_TSCONFIG_PATH: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),

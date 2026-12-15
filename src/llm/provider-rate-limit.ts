@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
@@ -11,45 +12,48 @@ import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { getModelTransportContext } from "./model-transport-context.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "./types.js";
 
-type Waiter = {
-  order: number;
+const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
+
+type WaitOptions = {
   priority: "interactive" | "background";
   maxRetryDelayMs: number;
   provider: string;
   model: string;
   retryDeadline?: number;
-  gate: Gate;
   signal?: AbortSignal;
+  onWait?: (retryAt: number) => () => void;
+  physicalSend?: boolean;
+};
+
+type Waiter = WaitOptions & {
+  order: number;
+  gate: Gate;
   abort: () => void;
   resolve: () => void;
   reject: (error: unknown) => void;
-  onWait?: (retryAt: number) => () => void;
   stopWaiting?: () => void;
   done: boolean;
 };
 
 type Gate = {
-  // Gate deadlines stay monotonic; status boundaries project them to epoch timestamps.
   keys: Set<string>;
   retryAt: number;
   nextAt: number;
   expiresAt: number;
   queue: Waiter[];
   timer?: ReturnType<typeof setTimeout>;
-  // Unknown scope permits one check in flight; known shared scope never does.
   probe?: "checking" | "superseded" | "shared";
 };
 
 type TargetedProbe = {
   matchesBearer: (sent: string) => boolean;
-  // One reservation per check, including nested transports and redirects.
   admission?: "waiting" | { scope: string } | "sent" | "closed";
   observed?: { key: string; gate: Gate };
 };
 
-// Source and built SDK consumers can coexist in one process.
 const state = resolveGlobalSingleton(Symbol.for("openclaw.providerRateLimit"), () => ({
   gates: new Map<string, Gate>(),
   waiterOrder: 0,
@@ -60,11 +64,29 @@ const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: Targe
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
 );
 
+const admittedSendLimit = new AsyncContext<number>(
+  Symbol.for("openclaw.providerRateLimit.sendLimit"),
+);
+
+function sendWaitLimit(
+  callCap: number | undefined,
+  timeoutMs: number | undefined,
+  context: ReturnType<typeof getModelTransportContext>,
+) {
+  const enclosingCap = context?.maxRetryDelayMs;
+  const cap = callCap ?? enclosingCap ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  return Math.min(
+    cap > 0 ? cap : Infinity,
+    enclosingCap !== undefined && enclosingCap > 0 ? enclosingCap : Infinity,
+    timeoutMs ?? Infinity,
+    context?.timeoutMs ?? Infinity,
+  );
+}
+
 function hasActiveQueue(gate: Gate): boolean {
   return gate.queue.length > 0 || gate.nextAt > monotonicNow();
 }
 
-/** Run one pinned completion. The caller resolves only after verifying its target and visible text. */
 export async function withTargetedRateLimitProbe<T>(
   target: Pick<TargetedProbe, "matchesBearer"> & { settle?: () => Promise<void> },
   run: () => Promise<T>,
@@ -99,7 +121,6 @@ export async function withTargetedRateLimitProbe<T>(
   }
 }
 
-/** Bound only the next admission with a monotonic deadline, not useful responses or later tools. */
 export function withProviderRateLimitRetryDeadline<T>(
   deadline: number | undefined,
   run: () => T,
@@ -127,9 +148,7 @@ function retryDeadlineError(waiter: Waiter) {
 function stopWaiting(waiter: Waiter) {
   try {
     waiter.stopWaiting?.();
-  } catch {
-    // Status reporting must not hold provider admission open.
-  }
+  } catch {}
   waiter.stopWaiting = undefined;
 }
 
@@ -147,6 +166,10 @@ function notify(waiter: Waiter) {
   const floorMs = waiter.gate.retryAt - now;
   if (waiter.maxRetryDelayMs > 0 && floorMs > waiter.maxRetryDelayMs) {
     waiter.gate.queue.splice(waiter.gate.queue.indexOf(waiter), 1);
+    if (waiter.physicalSend) {
+      finish(waiter);
+      return;
+    }
     finish(
       waiter,
       new FailoverError(
@@ -167,9 +190,7 @@ function notify(waiter: Waiter) {
     waiter.stopWaiting = waiter.onWait?.(
       Date.now() + Math.max(waiter.gate.retryAt, waiter.gate.nextAt) - now,
     );
-  } catch {
-    // Status reporting is best effort; the queue still owns admission.
-  }
+  } catch {}
   if (waiter.done) {
     stopWaiting(waiter);
   }
@@ -193,7 +214,6 @@ function schedule(gate: Gate) {
   const wakeAt = gate.queue.length
     ? Math.min(admissionAt, gate.expiresAt, deadline)
     : gate.expiresAt;
-  // Shared recovery outlives the request that last adjusted its floor.
   gate.timer = runInDetachedAsyncContext(() =>
     setTimeout(
       () => {
@@ -248,7 +268,6 @@ function requestScope(model: Pick<Model, "id" | "provider" | "baseUrl">): string
   return sha256Hex(JSON.stringify([model.provider, model.baseUrl, model.id]));
 }
 
-/** A provider-internal replay or redirect cannot spend the pinned admission twice. */
 export function claimTargetedProbeFetch(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
@@ -272,6 +291,18 @@ export function claimTargetedProbeFetch(
   }
 }
 
+function rateLimitKey(
+  scope: string,
+  organization: string | null | undefined,
+  credential: string | null | undefined,
+) {
+  return organization
+    ? `${scope}:org:${sha256Hex(organization)}`
+    : credential
+      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
+      : undefined;
+}
+
 function requestIdentity(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
@@ -284,16 +315,10 @@ function requestIdentity(
   const scope = requestScope(model);
   const organization = headers.get("openai-organization");
   const credential = headers.get("authorization") ?? options?.apiKey;
-  // Explicit organization selection can put the same credential in different buckets.
-  const key = organization
-    ? `${scope}:org:${sha256Hex(organization)}`
-    : credential
-      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
-      : undefined;
+  const key = rateLimitKey(scope, organization, credential);
   return { scope, key, organization };
 }
 
-/** Known rate limits remain saturated through the gate's recovery window. */
 export function getProviderRateLimitState(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options?: Pick<SimpleStreamOptions, "apiKey" | "headers">,
@@ -314,7 +339,64 @@ export function getProviderRateLimitState(
   };
 }
 
-/** Coordinates known shared rate limits; the caller remains the sole retry owner. */
+function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
+  const { signal } = options;
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const waiter: Waiter = {
+      ...options,
+      gate,
+      order: state.waiterOrder++,
+      resolve,
+      reject,
+      done: false,
+      abort() {
+        const queue = waiter.gate.queue;
+        queue.splice(queue.indexOf(waiter), 1);
+        finish(waiter, signal?.reason);
+        schedule(waiter.gate);
+      },
+    };
+    gate.queue.push(waiter);
+    signal?.addEventListener("abort", waiter.abort, { once: true });
+    notify(waiter);
+    if (!waiter.done) {
+      schedule(gate);
+    }
+  });
+}
+
+export function waitForOrdinaryProviderSend(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  headers: HeadersInit | undefined,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): Promise<void> | undefined {
+  if (!gates.size || !headers || admissionContext.getStore()?.probe) {
+    return undefined;
+  }
+  const physical = headers instanceof Headers ? headers : new Headers(headers);
+  const key = rateLimitKey(
+    requestScope(model),
+    physical.get("openai-organization"),
+    physical.get("authorization"),
+  );
+  const gate = key ? gates.get(key) : undefined;
+  if (!gate || gate.retryAt <= monotonicNow()) {
+    return undefined;
+  }
+  const context = getModelTransportContext();
+  return waitAtGate(gate, {
+    physicalSend: true,
+    provider: model.provider,
+    model: model.id,
+    signal,
+    priority: context?.priority ?? "background",
+    onWait: context?.onRateLimitWait,
+    maxRetryDelayMs: sendWaitLimit(admittedSendLimit.getStore(), timeoutMs, context),
+  });
+}
+
 export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   model: Pick<Model, "id" | "provider" | "baseUrl" | "headers">,
   options: T & { [admittedAccount]?: string },
@@ -323,11 +405,20 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
   const retryDeadline = admissionContext.getStore();
+  const admittedOptions = key && !inherited ? { ...options, [admittedAccount]: key } : options;
 
   return {
-    // Delegating transports carry one admission to the physical request. A different
-    // account or model must enter its own gate; unrelated calls do not inherit admission.
-    options: key && !inherited ? { ...options, [admittedAccount]: key } : options,
+    runWithSendLimit<R>(run: (options: T) => R): R {
+      const inheritedLimit = inherited ? admittedSendLimit.getStore() : undefined;
+      const limit = sendWaitLimit(
+        options.maxRetryDelayMs ?? inheritedLimit,
+        clampPositiveTimerTimeoutMs(options.timeoutMs),
+        getModelTransportContext(),
+      );
+      return admittedSendLimit.run(Math.min(limit, inheritedLimit ?? Infinity), () =>
+        run(admittedOptions),
+      );
+    },
     async wait(
       onWait?: (retryAt: number) => () => void,
       priority: "interactive" | "background" = "background",
@@ -361,33 +452,14 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         }
         return;
       }
-      await new Promise<void>((resolve, reject) => {
-        const waiter: Waiter = {
-          order: state.waiterOrder++,
-          priority,
-          maxRetryDelayMs: options.maxRetryDelayMs ?? 60_000,
-          provider: model.provider,
-          model: model.id,
-          retryDeadline: retryDeadline?.pendingUntil,
-          gate,
-          signal,
-          resolve,
-          reject,
-          onWait,
-          done: false,
-          abort() {
-            const queue = waiter.gate.queue;
-            queue.splice(queue.indexOf(waiter), 1);
-            finish(waiter, signal?.reason);
-            schedule(waiter.gate);
-          },
-        };
-        gate.queue.push(waiter);
-        signal?.addEventListener("abort", waiter.abort, { once: true });
-        notify(waiter);
-        if (!waiter.done) {
-          schedule(gate);
-        }
+      await waitAtGate(gate, {
+        priority,
+        maxRetryDelayMs: options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS,
+        provider: model.provider,
+        model: model.id,
+        retryDeadline: retryDeadline?.pendingUntil,
+        signal,
+        onWait,
       });
       if (probe?.admission === "waiting") {
         probe.admission = { scope };
@@ -396,7 +468,6 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         retryDeadline.pendingUntil = undefined;
       }
     },
-    // Observation can outlive consumption; never capture request options or its signal.
     observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
   };
 }
@@ -409,11 +480,8 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (!sharedTpm && !isRateLimitErrorMessage(message.errorMessage ?? "")) {
     return;
   }
-  // Explicit organization limits are not candidates for early checks, even when they
-  // don't qualify for the short-window TPM queue or identify an organization to merge.
   const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
   const existing = gates.get(key);
-  // Even a new 429 below the ordinary gate threshold contradicts an in-flight check.
   if (existing && sharedScope) {
     existing.probe = "shared";
   } else if (existing?.probe === "checking") {
@@ -448,9 +516,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
     gate.probe = "shared";
   }
   gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
-  // Successful traffic must not perpetuate recovery pacing indefinitely.
   gate.expiresAt = gate.retryAt + 60_000;
-  // A longer floor can remove waiters whose configured delay cap it exceeds.
   for (const waiter of gate.queue.slice()) {
     notify(waiter);
   }

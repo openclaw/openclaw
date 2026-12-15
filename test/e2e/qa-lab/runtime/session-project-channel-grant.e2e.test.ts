@@ -21,8 +21,6 @@ type ProviderMessage = {
   tool_calls?: { function: { name: string; arguments: string } }[];
 };
 
-// A channel turn's project tool follows the grant admission gave its sender: the configured
-// owner lists and moves; a sender admission gives no grant is refused with the gate's sentence.
 it(
   "session_project on a channel turn follows the sender's admitted grant",
   { timeout: 180_000 },
@@ -190,13 +188,10 @@ it(
             }
           ).worktrees.find((tree) => tree.ownerId?.includes("qa-operator"))?.ownerId;
 
-        // The configured owner (`commands.ownerAllowFrom`): admission grants owner. The move
-        // yields the turn and runs after it, so its proof is the conversation's new checkout.
         await send("qa-operator");
         expect(results.get("qa-operator")?.[0], "owner list result").toContain(projectId);
         await expect.poll(movedOwnerKey, { timeout: 30_000 }).toBeDefined();
 
-        // An allowlisted sender with no owner entry and no link: admission grants nothing.
         await send("qa-guest");
         const guest = results.get("qa-guest") ?? [];
         expect(guest, "guest results").toHaveLength(1);

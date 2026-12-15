@@ -35,11 +35,7 @@ function agentExplicitlyReferencesCanonicalModel(agent: unknown, modelRef: strin
   if (modelConfigContainsRef(asMutableRecord(record.subagents)?.model, modelRef)) {
     return true;
   }
-  const compaction = asMutableRecord(record.compaction);
-  return (
-    modelConfigContainsRef(compaction?.model, modelRef) ||
-    asMutableRecord(record.models)?.[modelRef] !== undefined
-  );
+  return asMutableRecord(record.models)?.[modelRef] !== undefined;
 }
 
 function resolveCurrentRuntimeIdForCanonicalModel(params: {
@@ -129,15 +125,6 @@ function legacyEntryExplicitNonDefaultRuntimeId(
     const id = normalizeString(asMutableRecord(legacyEntry?.agentRuntime)?.id);
     if (id && id !== "auto" && id !== "default") {
       return id;
-    }
-  }
-  return undefined;
-}
-
-export function agentIdFromAgentPath(agentPath: string): string | undefined {
-  for (const prefix of ["agents.entries.", "agents.list."]) {
-    if (agentPath.startsWith(prefix)) {
-      return agentPath.slice(prefix.length);
     }
   }
   return undefined;
@@ -256,8 +243,6 @@ function preRepairLegacyModelPolicyExplicitNonDefaultRuntimePin(params: {
   if (!runtimeId || runtimeId === "auto" || runtimeId === "default" || runtimeId === "codex") {
     return undefined;
   }
-  // Resolver source "model" covers agent model maps and provider catalog entries;
-  // only provider-owned policy needs an eager canonical policy write.
   if (resolved.source === "model") {
     const providerModelRuntimeId = providerModelExplicitNonDefaultRuntimeId({
       cfg: params.cfg,

@@ -1,5 +1,3 @@
-// CLI backend live probe helpers run cron/MCP/image probes through the gateway
-// CLI backend and poll for externally visible live results.
 import { randomUUID } from "node:crypto";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asLoopbackSchemaRecord } from "@openclaw/normalization-core/record-coerce";
@@ -26,8 +24,6 @@ import {
 import { getActiveMcpLoopbackRuntime } from "./mcp-http.loopback-runtime.js";
 import { extractPayloadText } from "./test-helpers.agent-results.js";
 
-// CI Docker live lanes can see repeated cancelled cron tool calls before a job
-// finally sticks, and the created job may take extra time to surface via the CLI.
 const CLI_CRON_MCP_PROBE_MAX_ATTEMPTS = 10;
 const CLI_CRON_MCP_PROBE_VERIFY_POLLS = 20;
 const CLI_CRON_MCP_PROBE_VERIFY_POLL_MS = 2_000;
@@ -296,8 +292,6 @@ export async function verifyCliCronMcpLoopbackPreflight(params: {
     throw new Error(`mcp loopback tools/list did not expose ${AUTOMATIONS_TOOL_NAME}`);
   }
 
-  // The owner token permits discovery but carries no admitted agent turn.
-  // verifyCliCronMcpProbe proves mutations through the real agent's live MCP grant.
   logCliCronProbe("loopback-preflight:done");
 }
 
@@ -320,9 +314,6 @@ export async function verifyCliBackendImageProbe(params: {
     {
       sessionKey: params.sessionKey,
       idempotencyKey: `idem-${runIdImage}-image`,
-      // Route all providers through the same attachment pipeline. Claude CLI
-      // still receives a local file path, but now via the runner code we
-      // actually want to validate instead of an ad hoc prompt-only shortcut.
       message:
         "What animal is drawn in the attached image? Reply with only the lowercase animal name.",
       attachments: [

@@ -22,7 +22,6 @@ export async function applyCliExecutionStartupPresentation(params: {
   showBanner?: boolean;
   version?: string;
 }) {
-  // Machine-readable commands must route diagnostics away before startup can print.
   if (params.startupPolicy.suppressDoctorStdout) {
     routeLogsToStderr();
   }
@@ -47,6 +46,7 @@ export async function ensureCliExecutionBootstrap(params: {
   allowInvalid?: boolean;
   beforeStatePreparation?: StartupConfigPreflightOptions["beforeStatePreparation"];
   loadPlugins?: boolean;
+  serviceRefresh?: boolean;
 }) {
   const { runtime, commandPath, startupPolicy, allowInvalid, beforeStatePreparation } = params;
   const { suppressDoctorStdout, pluginRegistry, skipConfigGuard, validateConfigOnly } =
@@ -64,6 +64,7 @@ export async function ensureCliExecutionBootstrap(params: {
         ...(allowInvalid ? { allowInvalid: true } : {}),
         ...(validateConfigOnly ? { validateConfigOnly: true } : {}),
         ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
+        ...(params.serviceRefresh ? { serviceRefresh: true } : {}),
         ...(suppressDoctorStdout ? { suppressDoctorStdout: true } : {}),
       });
     });

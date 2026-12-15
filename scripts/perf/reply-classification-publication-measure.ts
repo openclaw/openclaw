@@ -1,11 +1,3 @@
-/**
- * Retained tool-classification publication cost (synthetic sessions, no database or Gateway).
- * Run each revision with Node 26.12:
- * node --import ./scripts/tsx.mjs scripts/perf/reply-classification-publication-measure.ts --output result.json
- * Repeat >=5 alternating pairs. Add --allocations for a separate collected-object heap pass.
- * For promotion, add Node --expose-gc --trace-gc-nvp and --gc-log trace.log, redirect stdout
- * to that log. Never use traced/sampled timings as untraced latency/GC evidence.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";

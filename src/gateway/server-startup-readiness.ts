@@ -7,6 +7,7 @@ type GatewayReadinessLog = {
   getReadiness: PreparedReadinessChecker;
   isClosing?: () => boolean;
   startupTrace?: GatewayStartupTrace;
+  waitForAgentPreparation?: (agentId: string) => Promise<void> | undefined;
 };
 
 export async function logGatewayReady(
@@ -20,10 +21,24 @@ export async function logGatewayReady(
     await announceGatewayInstallationReady(params.getReadiness);
   }
   const prepared = await params.getReadiness.prepare();
-  if (!params.isClosing?.() && prepared.publish().ready) {
+  const readiness = prepared.publish();
+  if (params.isClosing?.()) {
+    return;
+  }
+  if (readiness.ready) {
     params.startupTrace?.mark("ready");
     params.log.info(
       updateCanary ? "candidate gateway ready; autonomous sidecars suppressed" : "gateway ready",
+    );
+    return;
+  }
+  const { waitForAgentPreparation, ...once } = params;
+  if (waitForAgentPreparation && readiness.agentDatabases?.length) {
+    void Promise.all(
+      readiness.agentDatabases.map(async ({ agentId }) => await waitForAgentPreparation(agentId)),
+    ).then(
+      () => logGatewayReady(once, updateCanary),
+      () => {},
     );
   }
 }

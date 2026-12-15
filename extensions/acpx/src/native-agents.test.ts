@@ -19,7 +19,6 @@ function writeExecutable(dir: string, name: string, body: string) {
   return file;
 }
 
-// Detection only resolves the CLI on PATH and never runs it.
 const agyBody = `process.exit(1);`;
 
 function hostPath(files: Record<string, string>) {
@@ -57,7 +56,6 @@ it.skipIf(process.platform === "win32")(
   "falls back to the registry runtime without the CLI",
   () => {
     const par = path.join(hostPath(registryRuntime), "agy_acp_server.par");
-    // The registry launch adds platform arguments (Linux: `--uid=`); only the executable matters.
     const launch = launchOf({});
     expect(launch?.kind === "installed" ? launch.argv[0] : launch).toBe(par);
     const [agent] = listAcpxNativeAgents({}, antigravity);

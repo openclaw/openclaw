@@ -3,7 +3,6 @@ import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import type { TooltipElement } from "../components/tooltip.ts";
 import type { ControlUiMockGateway } from "./control-ui-e2e-contract.ts";
 
-// Playwright serializes this function; keep runtime dependencies inside its body.
 export function readControlUiE2eBrowserState() {
   const copy = (value: unknown): unknown => {
     try {
@@ -47,7 +46,6 @@ export function readControlUiE2eBrowserState() {
       : null;
   const send = document.querySelector<HTMLButtonElement>(".chat-send-btn--send");
   const stop = document.querySelector<HTMLButtonElement>(".chat-send-btn--stop");
-  // Structural facts identify keyboard/overlay ownership without exposing content or IDs.
   const describeElement = (element: Element | null) =>
     element
       ? {
@@ -68,8 +66,6 @@ export function readControlUiE2eBrowserState() {
       : null;
   const openTooltips = [...document.querySelectorAll<TooltipElement>("openclaw-tooltip[open]")];
   const sendLabel = send?.getAttribute("aria-label");
-  // Submit-disabled labels can contain server errors. Only known static UI copy
-  // may reach CI logs; private reports retain the existing detailed state.
   const safeValue = (value: unknown, allowed: string[]) =>
     allowed.find((entry) => entry === value) ?? "unknown";
   const nullableBoolean = (value: unknown) => (typeof value === "boolean" ? value : null);
@@ -276,7 +272,6 @@ export function readControlUiE2eBrowserState() {
       hasApp: Boolean(app),
       hasShell: Boolean(shell),
       readyState: document.readyState,
-      // Resource timing omits stalled fetches; compare it with the script sources.
       completedResources: performance
         .getEntriesByType("resource")
         .filter((entry) => /\.(?:js|css)(?:\?|$)/u.test(entry.name))

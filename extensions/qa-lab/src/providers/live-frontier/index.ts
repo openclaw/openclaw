@@ -4,9 +4,6 @@ function isOpenAiModel(modelRef: string) {
   return modelRef.startsWith("openai/");
 }
 
-// claude-cli is an Anthropic-backed Claude runtime, so it shares the Anthropic
-// turn-timeout floors; mirror the claude-cli==anthropic precedent in the aimock
-// and mock-openai servers.
 function isAnthropicFamilyModel(modelRef: string) {
   return modelRef.startsWith("anthropic/") || modelRef.startsWith("claude-cli/");
 }

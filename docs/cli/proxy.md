@@ -64,7 +64,7 @@ See [Network Proxy](/security/network-proxy) for deployment guidance and denial 
 
 For guarded model HTTPS requests under the loopback wrapper, the child keeps normal provider routing and sends the redacted capture to the parent separately. The loopback capture listener is not trusted as an upstream proxy for those requests. Managed proxy routing is unchanged.
 
-When OpenClaw captures an instrumented HTTP request, it masks short credentials from sensitive request headers in that exchange's saved request and response headers and bodies. This includes the content types stored with capture events and blobs. The standalone proxy applies the same masking to its saved headers and body previews. It forwards the original traffic to the upstream server and the client.
+When OpenClaw captures an HTTP exchange, it masks values from sensitive request headers in saved headers, bodies, paths, metadata, and errors. This includes content types stored with events and blobs. The standalone proxy applies the same request-scoped masking to its saved headers, paths, errors, and body previews. The upstream server and client receive the original traffic. Existing captures are not rewritten.
 
 If `run` has no command after `--`, or `blob` cannot find the requested id,
 the CLI prints the specific reason on stderr and exits with status `1`.

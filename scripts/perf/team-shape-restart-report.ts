@@ -1,6 +1,5 @@
 import { asNonArrayRecord as record } from "../../packages/normalization-core/src/record-coerce.ts";
 
-// Analyze captured public RPC evidence without treating consumed input as an answer.
 export type StressInput = {
   id: string;
   sessionKey: string;
@@ -133,7 +132,6 @@ export function summarizeRestartStress(params: {
     const requestAt = firstActivity[input.id];
     const activityAt =
       typeof requestAt === "number" && requestAt >= input.sentAt ? requestAt : activity?.at;
-    // Deliberate SIGKILL writes no resume markers; pending work from that session may be lost.
     const crash = params.restarts.find(
       (restart) =>
         restart.kind.toUpperCase() === "SIGKILL" &&
@@ -278,7 +276,7 @@ export function summarizeRestartStress(params: {
                   : "unknown"
               : starts.length || idleMessages.length
                 ? "fail"
-                : "unknown", // Disconnected silence does not prove idle inactivity.
+                : "unknown",
       };
     });
   });

@@ -84,7 +84,6 @@ describe("installed skill catalog", () => {
   ])(
     "bounds idle catalog retention by count and aggregate bytes (%j)",
     async ({ catalogs, descriptionBytes }) => {
-      // Whitespace grows retained metadata without creating millions of postings.
       const description = `${" ".repeat(descriptionBytes)}quasar`;
       const publications = Array.from({ length: catalogs }, (_, index) => ({
         ...createCanonicalFixtureSkill({
@@ -102,7 +101,6 @@ describe("installed skill catalog", () => {
         expect((await searchInstalledSkills(current, "quasar")).skills[0]?.name).toBe(
           publication.name,
         );
-        // Eviction limits idle sharing, not the admitted run's own current view.
         await searchInstalledSkills(current, "quasar");
       }
       expect(prepare).toHaveBeenCalledTimes(catalogs + 1);
@@ -143,7 +141,6 @@ describe("installed skill catalog", () => {
     expect(await matchingNames(installed(revised), "nebula")).toEqual(["large-0"]);
     expect(await matchingNames(installed([...catalog]), "nebula")).toEqual([]);
     expect(tokenize.mock.calls.filter(([text]) => text.startsWith("#"))).toHaveLength(136);
-    // Each published body is prepared once; fresh catalogs reuse its bounded text hash.
     expect(hash.mock.calls.filter(([text]) => text.startsWith("#"))).toHaveLength(136);
   });
 
@@ -168,7 +165,6 @@ describe("installed skill catalog", () => {
   it("refreshes body facts when admitted file revisions change or disappear", async () => {
     const directory = temps.make("skill-body-edits-");
     const filePath = path.join(directory, "SKILL.md");
-    // Filesystem clock ticks need not distinguish immediate writes of equal size.
     let ctimeMs = 1;
     const open = fsSafe.openLocalFileSafely;
     vi.spyOn(fsSafe, "openLocalFileSafely").mockImplementation(async (options) => {
@@ -365,7 +361,6 @@ describe("installed skill catalog", () => {
     const second = [skill("retained", "Metadata", "Astrometric")];
     const result = await searchBodies(second, "astrometric");
     expect(result.skills[0]?.name).toBe("retained");
-    // Metadata has no run-held reference; body postings do.
     const bodyBuilds = build.mock.calls
       .slice(before)
       .filter(([documents]) => documents.some(({ terms }) => terms.has("astrometric")));

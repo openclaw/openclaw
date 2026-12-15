@@ -13,7 +13,10 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
@@ -64,7 +67,6 @@ function retireCronMutationTriggerState(
   if (!job || startedAtMs === undefined) {
     return;
   }
-  // Legacy running markers have no receipt association; history retains that identity.
   const receiptId =
     job.state.runningReceiptId ??
     findCronRunRecoveryInDatabase({ database: db, jobId, storeKey, startedAt: startedAtMs })
@@ -93,8 +95,6 @@ function applyCronReceiptMutation(
     }
     const current = changes.previousById.get(mutation.jobId);
     if (current?.state.runningAtMs !== undefined) {
-      // The first Enable of the same one-shot fences stale completion, but the running
-      // receipt still owns the occurrence. A replacement (even a round trip) does not.
       const { runningReceiptId, runningScheduleChangeId } = current.state;
       nextJob.state.runningScheduleChangeId =
         runningReceiptId &&
@@ -132,7 +132,6 @@ function cancelChangedQueuedRuns(
       continue;
     }
     const current = currentJobs.get(previous.id);
-    // Re-arming an already consumed exit watch leaves its accepted event intact.
     const rearmedExit =
       current &&
       previous.schedule.kind === "on-exit" &&
@@ -148,7 +147,9 @@ function cancelChangedQueuedRuns(
       jobId: previous.id,
     });
     const error = current
-      ? "cron: queued job schedule changed or was disabled"
+      ? current.enabled
+        ? CRON_QUEUED_JOB_RESCHEDULED
+        : "cron: queued job schedule changed or was disabled"
       : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
@@ -189,8 +190,6 @@ export function mutateCronJobsInWorker(
     ? installCronSchedulerSnapshot(input.storeKey, input.snapshot.scheduler, database.path)
     : getCronSchedulerSnapshot(input.storeKey, database.path);
   const mutationSnapshot = { ...scheduler?.config, nowMs: input.snapshot.nowMs };
-  // Runtime postimages retain cleared fields as undefined; compare their persisted
-  // state without normalizing the observed definition or private authority.
   const preconditionJob = input.preconditionJob
     ? {
         ...input.preconditionJob,
@@ -219,8 +218,6 @@ export function mutateCronJobsInWorker(
           ) {
             throw new CronJobsStoreChangedError(input.storeKey);
           }
-          // Compare persisted state without rerunning the host precondition.
-          // Cloning matches its wire representation: authority payloads use null prototypes.
           if (preconditionJob) {
             const current = previous.jobs.find((job) => job.id === preconditionJob.id);
             if (
@@ -236,7 +233,6 @@ export function mutateCronJobsInWorker(
               throw new CronJobsStoreChangedError(input.storeKey);
             }
           }
-          // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
           const recoveredEnd =
             expectedCurrent !== undefined &&
             input.jobMutation.kind !== "remove" &&
@@ -362,7 +358,6 @@ export function mutateCronJobsInWorker(
     if (!database.db.isOpen || database.db.isTransaction) {
       throw error;
     }
-    // Typed refusal is safe only after rollback; uncertain commits retain generic failure.
     return {
       mutationRefusal: { kind: "store-changed" },
     };

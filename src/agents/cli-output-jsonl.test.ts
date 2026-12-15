@@ -224,7 +224,6 @@ describe("parseCliJsonl", () => {
       "google-gemini-cli",
     );
 
-    // rawFinalText is omitted when the final message equals the reply text.
     expect(result?.rawFinalText ?? result?.text.trim()).toBe(expected);
   });
 
@@ -274,7 +273,6 @@ describe("parseCliJsonl", () => {
   });
 
   it("captures the last Claude session_id when an ephemeral id precedes the canonical one", () => {
-    // SessionStart hooks can emit ephemeral IDs whose transcripts never land on disk.
     const result = parseFrames(
       { type: "system", subtype: "init", session_id: "session-ephemeral" },
       { type: "system", subtype: "init", session_id: "session-canonical" },
@@ -292,7 +290,6 @@ describe("parseCliJsonl", () => {
       "claude-cli",
     );
 
-    // The parent message_delta refines the earlier 5-token assistant snapshot.
     expect(output.usage).toEqual({
       input: 4418,
       output: 534,
@@ -309,7 +306,6 @@ describe("parseCliJsonl", () => {
       cacheWrite1h: 36955,
       total: undefined,
     });
-    // Every write in this turn used the 1h TTL; the CLI reports costUSD 0.40499 for it.
     const opus48 = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
     expect(calculateUsageCost(output.diagnosticUsage ?? {}, opus48).total).toBeCloseTo(0.40499, 8);
   });
@@ -332,8 +328,6 @@ describe("parseCliJsonl", () => {
   });
 
   it("keeps subagent thinking, tools, and messages out of the parent lane", () => {
-    // Claude Code 2.1.234 capture: an Agent (Explore) subagent runs in the
-    // background; its assistant/user records carry parent_tool_use_id.
     const thinking: string[] = [];
     const toolStarts: string[] = [];
     const toolResults: string[] = [];

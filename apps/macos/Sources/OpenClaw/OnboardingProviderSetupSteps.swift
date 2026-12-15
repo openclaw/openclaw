@@ -13,11 +13,14 @@ struct OnboardingProviderSetupSteps: View {
             self.actions
         }
         .environment(\.openURL, AppActivation.shared.openURLAction)
-        .onAppear {
-            self.openProviderAuthURLIfNeeded(self.model.authStep?.externalurl)
-        }
-        .onChange(of: self.model.authStep?.externalurl) { _, rawURL in
-            self.openProviderAuthURLIfNeeded(rawURL)
+        .task(id: self.model.authStep?.id) {
+            guard let step = self.model.authStep,
+                  let url = OnboardingProviderAuthLink.safeURL(step.externalurl) else { return }
+            if url != self.openedProviderAuthURL {
+                guard AppActivation.shared.open(url) else { return }
+                self.openedProviderAuthURL = url
+            }
+            await self.model.followBrowserSignInStep(step)
         }
     }
 
@@ -156,14 +159,6 @@ struct OnboardingProviderSetupSteps: View {
                 }
             }
         }
-    }
-
-    private func openProviderAuthURLIfNeeded(_ rawURL: String?) {
-        guard let url = OnboardingProviderAuthLink.safeURL(rawURL),
-              url != openedProviderAuthURL
-        else { return }
-        self.openedProviderAuthURL = url
-        AppActivation.shared.open(url)
     }
 
     @ViewBuilder

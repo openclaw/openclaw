@@ -1,0 +1,268 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { zstdDecompressSync } from "node:zlib";
+import { afterAll, assert, expect, it, vi } from "vitest";
+import { exportTrajectoriesCommand } from "../commands/export-trajectories.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
+import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
+import type { RespondFn } from "../gateway/server-methods/types.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { listTrajectoryArchiveRuns, readTrajectoryArchiveRun } from "./runtime-archive-read.js";
+import {
+  acknowledgeTrajectoryArchive,
+  advanceTrajectoryArchive,
+} from "./runtime-archive.sqlite.js";
+import {
+  beginTrajectoryRuntimeRetention,
+  deleteTrajectoryRuntimeRetention,
+  prepareTrajectoryRuntimeRetention,
+  selectTrajectoryRuntimeRetentionBatch,
+} from "./runtime-retention.sqlite.js";
+import { loadSqliteTrajectoryRuntimeEventRowsSync } from "./runtime-store.sqlite.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+  trajectoryEventBytes,
+} from "./runtime-store.test-support.js";
+
+const dirs = useSessionStoreTempDirs(afterAll, "openclaw-trajectory-archive-");
+const now = Date.parse("2026-07-26T00:00:00Z");
+const delay = 2 * 60 * 60 * 1000;
+
+async function setup() {
+  const root = dirs.make();
+  const storePath = path.join(root, "agents", "main", "sessions", "sessions.json");
+  const options = {
+    agentId: "main",
+    path: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+  };
+  for (const sessionId of ["a", "b"]) {
+    await replaceSessionEntry(
+      { sessionKey: "agent:main:" + sessionId, storePath },
+      { sessionId, updatedAt: 10 },
+    );
+  }
+  const database = openOpenClawAgentDatabase(options);
+  return {
+    options,
+    storePath,
+    database,
+    db: database.db,
+    write: <T>(operation: () => T) => runOpenClawAgentWriteTransaction(operation, options),
+  };
+}
+
+function event(sessionId: string, runId: string, type: string, at = now, payloadSize = 120) {
+  return createTrajectoryEvent({
+    sessionId,
+    runId,
+    type,
+    ts: new Date(at).toISOString(),
+    payloadSize,
+  });
+}
+
+it("keeps rolling prefixes and globally expired runs until the archived cursor is acknowledged", async () => {
+  const { database, options, storePath, db, write } = await setup();
+  const older = [
+    event("a", "old", "session.started", now - 30 * 86_400_000),
+    event("a", "old", "session.ended", now - 30 * 86_400_000),
+  ];
+  const latest = [event("a", "new", "session.started"), event("a", "new", "session.ended")];
+  const maxRuntimeBytes = Math.max(trajectoryEventBytes(older), trajectoryEventBytes(latest));
+  const scope = {
+    storePath,
+    trajectoryArchiveGuard: true,
+    maxRuntimeBytes,
+    maxGlobalRuntimeBytes: maxRuntimeBytes,
+  };
+  const load = () =>
+    loadSqliteTrajectoryRuntimeEventRowsSync({ ...scope, sessionId: "a" }).map((row) => row.event);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "a" }, older);
+    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "a" }, latest);
+    expect(load()).toEqual([...older, ...latest]);
+    clock.mockReturnValue(now + 60 * 60 * 1000);
+    appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId: "b" }, [
+      event("b", "other", "session.started"),
+    ]);
+    expect(load()).toEqual([...older, ...latest]);
+    write(() => advanceTrajectoryArchive(db, now + delay - 1));
+    expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
+    write(() => advanceTrajectoryArchive(db, now + delay));
+    const page = await listTrajectoryArchiveRuns({ ...options, limit: 1 });
+    expect(page.runs).toMatchObject([
+      {
+        runId: "old",
+        cursor: 1,
+        firstSeq: 0,
+        lastSeq: 1,
+        logicalBytes: trajectoryEventBytes(older),
+      },
+    ]);
+    await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toMatchObject({
+      lines: older.map((ev) => JSON.stringify(ev)),
+    });
+    expect(write(() => acknowledgeTrajectoryArchive(db, 1, now + delay)).acknowledgedThrough).toBe(
+      1,
+    );
+    clock.mockReturnValue(now + delay);
+    const lease = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(lease, 0, 1);
+    const sweepId = beginTrajectoryRuntimeRetention(db, lease);
+    const snapshot = prepareTrajectoryRuntimeRetention(
+      db,
+      { ...scope, sessionId: "b" },
+      now + delay,
+    );
+    expect(snapshot).toMatchObject({
+      archiveAcknowledgedThrough: 1,
+      runs: expect.arrayContaining([expect.objectContaining({ runId: "old", archiveCursor: 1 })]),
+    });
+    const batch = selectTrajectoryRuntimeRetentionBatch(db, { sweepId, snapshot });
+    expect(batch).not.toHaveProperty("refresh");
+    expect(batch.runs.map((run) => run.runId)).toEqual(["old"]);
+    expect(write(() => deleteTrajectoryRuntimeRetention(database, batch))).toMatchObject({
+      deleted: 1,
+    });
+    expect(load()).toEqual(latest);
+    expect(write(() => acknowledgeTrajectoryArchive(db, 1, now + delay)).acknowledgedThrough).toBe(
+      1,
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-registers reopened runs ahead of the cursor", async () => {
+  const { options, storePath, db, write } = await setup();
+  const scope = { storePath };
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    for (const sessionId of ["b", "a"]) {
+      const legacy = Array.from({ length: 34 }, () => event(sessionId, "same", "tool.call"));
+      appendSqliteTrajectoryRuntimeEvents({ ...scope, sessionId }, [
+        ...legacy,
+        event(sessionId, "same", "session.ended"),
+      ]);
+    }
+    expect(write(() => advanceTrajectoryArchive(db, now + delay))).toEqual({
+      backfillComplete: false,
+      more: true,
+    });
+    expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
+    expect(write(() => advanceTrajectoryArchive(db, now + delay))).toEqual({
+      backfillComplete: false,
+      more: true,
+    });
+    expect(write(() => advanceTrajectoryArchive(db, now + delay))).toEqual({
+      backfillComplete: true,
+      more: false,
+    });
+    expect(
+      (await listTrajectoryArchiveRuns(options)).runs.map((run) => [run.cursor, run.sessionId]),
+    ).toEqual([
+      [1, "a"],
+      [2, "b"],
+    ]);
+    clock.mockReturnValue(now + delay);
+    appendSqliteTrajectoryRuntimeEvents(
+      { ...scope, sessionId: "a", trajectoryArchiveGuard: false },
+      [event("a", "same", "session.started"), event("a", "same", "session.ended")],
+    );
+    await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toBeNull();
+    expect(() => write(() => acknowledgeTrajectoryArchive(db, 1, now + delay))).toThrow(
+      "cursor is not current",
+    );
+    expect(write(() => acknowledgeTrajectoryArchive(db, 2, now + delay)).acknowledgedThrough).toBe(
+      2,
+    );
+    write(() => advanceTrajectoryArchive(db, now + delay * 2));
+    expect(
+      (await listTrajectoryArchiveRuns(options)).runs.map((run) => [run.cursor, run.sessionId]),
+    ).toEqual([[3, "a"]]);
+    write(() => {
+      db.prepare("DELETE FROM trajectory_runtime_events WHERE session_id = ?").run("a");
+    });
+    await expect(readTrajectoryArchiveRun({ ...options, cursor: 3 })).resolves.toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("registers and acknowledges through the Gateway's admitted worker at the configured store", async () => {
+  const { options, storePath } = await setup();
+  const completed = event("a", "worker-run", "session.ended", Date.now() - delay - 1000);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [completed]);
+  const config = {
+    agents: { entries: { main: {} } },
+    session: { store: storePath, maintenance: { trajectoryArchiveGuard: true } },
+  };
+  const context = sessionSharingTestContext(vi.fn(), config);
+  const call = async (
+    suffix: "status" | "ack",
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => {
+    const method = "sessions.trajectoryArchive." + suffix;
+    const respond = vi.fn<RespondFn>();
+    await trajectoryArchiveHandlers[method]!({
+      req: { type: "req", id: "archive", method, params },
+      params,
+      client: null,
+      context,
+      respond,
+      signal,
+      isWebchatConnect: () => false,
+    });
+    return respond.mock.calls[0];
+  };
+  expect(await call("status", { agentId: "main" })).toEqual([
+    true,
+    expect.objectContaining({
+      agentId: "main",
+      backfillComplete: true,
+      registeredThrough: 1,
+      acknowledgedThrough: 0,
+    }),
+  ]);
+  const loaded = await readTrajectoryArchiveRun({ ...options, cursor: 1 });
+  expect(loaded?.lines).toEqual([JSON.stringify(completed)]);
+  const archiveDir = dirs.make();
+  const configPath = path.join(archiveDir, "openclaw.json");
+  await writeFile(configPath, JSON.stringify(config));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  const log = vi.fn();
+  try {
+    await exportTrajectoriesCommand(
+      { agent: "main", outputDir: path.join(archiveDir, "archives"), raw: true, json: true },
+      { log, error: vi.fn(), exit: vi.fn() },
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const logged = log.mock.calls[0];
+  assert(logged);
+  const exported = JSON.parse(logged[0]);
+  expect(exported).toMatchObject({ nextCursor: 1, exportedRuns: 1 });
+  expect(zstdDecompressSync(await readFile(exported.artifacts[0].dataPath)).toString()).toBe(
+    JSON.stringify(completed) + "\n",
+  );
+  expect(await call("ack", { agentId: "main", cursor: 1 }, AbortSignal.abort())).toEqual([
+    false,
+    undefined,
+    expect.objectContaining({ message: expect.stringMatching(/abort/iu) }),
+  ]);
+  expect((await listTrajectoryArchiveRuns(options)).acknowledgedThrough).toBe(0);
+  expect(await call("ack", { agentId: "main", cursor: 1 })).toEqual([
+    true,
+    expect.objectContaining({ acknowledgedThrough: 1 }),
+  ]);
+  await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toBeNull();
+});

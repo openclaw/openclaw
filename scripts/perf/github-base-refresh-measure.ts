@@ -1,18 +1,3 @@
-/**
- * A/A/B manifest+staging proof using native Git and synthetic files only.
- * node --import ./scripts/tsx.mjs scripts/perf/github-base-refresh-measure.ts
- *   --fixture <new-directory> --mode prepare [--files 62000 --bytes 18000]
- * Save the parent's workspace-manifest-computation.runtime.ts, then run --mode compare
- * --baseline-runtime <saved-file> [--samples 5]. Each A arm executes that frozen owner
- * with the original two-checkout preparation. B executes the current owner. Includes
- * cleanup. Compare manifest bytes, build-cache inputs, and staged commit OIDs.
- * --representative adds renames, deletions, modes, symlinks, gitlinks, directory/file
- * replacements, excluded paths, build-cache inputs and a newline filename.
- * --census counts deleted spool/input files in a separate, untimed accounting run.
- * Allocation uses Node 26's V8 counter; native CPU uses a time -l Git wrapper on macOS.
- * Temporary file inventory counts exclude intermediate Git packs removed by the
- * checkout owner; payload bytes are logical, not device-level writes or btrfs PSI.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -198,8 +183,6 @@ try {
       return { files, bytes };
     };
     let deleted = { files: 0, bytes: 0 };
-    // A separate census run observes files before each owner cleanup, including
-    // pack spools and fast-import input. Do not use its timings as performance proof.
     if (values.census) {
       const remove = fs.rm;
       fs.rm = async (target, options) => {
@@ -283,7 +266,6 @@ try {
         const ownerMs = performance.now() - started;
         const usage = process.cpuUsage(cpu);
         const allocationBytes = getHeapStatistics().total_allocated_bytes - allocated;
-        // Census is outside owner timing/CPU/allocation; deletion is measured separately.
         const retained = await inventory(temporaryRoot);
         const cleanupCpu = process.cpuUsage();
         const cleanupStarted = performance.now();

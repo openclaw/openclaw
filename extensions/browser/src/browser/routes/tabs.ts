@@ -36,7 +36,6 @@ import {
 
 const DEFAULT_TAB_REACHABILITY_TIMEOUT_MS = 300;
 const TAB_REACHABILITY_RETRY_DELAY_MS = 250;
-// Each check is a host DNS lookup on the libuv pool (4 threads by default); leave one free.
 const TAB_URL_CHECK_CONCURRENCY = 3;
 
 async function runTabsProfileRoute(params: {
@@ -87,8 +86,6 @@ async function ensureBrowserRunning(
   signal: AbortSignal,
 ) {
   let isReachable = await checkTabReachability(ctx, profileCtx, signal);
-  // A running browser can outlive one short CDP probe; retry once before
-  // rejecting a tab mutation and leaving session-owned tabs behind.
   if (!isReachable && !signal.aborted) {
     await sleepWithAbort(TAB_REACHABILITY_RETRY_DELAY_MS);
     signal.throwIfAborted();
@@ -195,7 +192,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
             return tab;
           } catch (error) {
             const failure = toBrowserErrorResponse(error);
-            // Preserve safe tab management without turning a DNS failure into a policy denial.
             return {
               ...tab,
               url: "",
@@ -210,8 +206,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       tabs = results;
     }
     signal.throwIfAborted();
-    // Only an isolated browser owned by OpenClaw may follow the preview size.
-    // Attached sessions and remote CDP browsers retain their existing viewport.
     return {
       running: true,
       tabs,
@@ -313,9 +307,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
     });
   });
 
-  // Closing never contacts the tab's address, so both close routes skip the URL
-  // navigation policy that guards focus/select. Session cleanup closes tabs by raw
-  // target ID and must still end tabs that later moved to a blocked destination.
   app.delete("/tabs/:targetId", async (req, res) => {
     const targetId = parseRequiredTargetId(res, req.params.targetId);
     if (!targetId) {

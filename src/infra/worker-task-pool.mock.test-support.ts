@@ -13,7 +13,6 @@ function closedResources() {
   return closed.operation;
 }
 
-/** No native resources are allocated; both resource-retirement paths remain available. */
 export function createOwnedWorkerTaskPoolMock<Input, Output>(
   overrides: Partial<Pool<Input, Output>>,
 ): Pool<Input, Output> {

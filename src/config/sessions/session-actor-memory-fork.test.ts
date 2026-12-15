@@ -101,7 +101,6 @@ const degradedCompaction = {
   details: { readFiles: [], modifiedFiles: [], qualityDegraded: true },
 };
 
-/** Fixture transcript extended past a lossy compaction (c1), then u3/a3. */
 const degradedTranscript: readonly unknown[] = [
   ...transcript,
   degradedCompaction,
@@ -109,9 +108,6 @@ const degradedTranscript: readonly unknown[] = [
   message("a3", "u3", 7, { role: "assistant", content: "Third answer", stopReason: "stop" }),
 ];
 
-/** As above, plus a side branch (u2b) off a1 for switch-away coverage. The leaf
- * control pins the active leaf to a3: without it the last event (u2b) would be
- * the leaf, and switching to u2b would be a refused no-op. */
 const degradedBranchTranscript: readonly unknown[] = [
   ...degradedTranscript,
   message("u2b", "a1", 8, { role: "user", content: "Side question" }),
@@ -242,10 +238,8 @@ describe("memory actor fork and cut", () => {
       editorAttachments: [{ mimeType: "image/png", data: "c3ludGhldGlj" }],
     });
     assert(rewind.status === "created", "Rewind failed");
-    // The cut keeps the transcript identity; the writer claim is what is retired.
     expect(rewind.entry.sessionId).toBe("parent-session");
     expect(rewind.entry.lifecycleRevision).not.toBe(expectedState.lifecycleRevision);
-    // The control rotates the generation, as SQLite does: a pre-cut cursor is refused.
     expect(
       await readMemory(storage(parent), "session.history.raw-delta", {
         limits: { cursor: drained.cursor },
@@ -268,7 +262,6 @@ describe("memory actor fork and cut", () => {
     });
     expect(old.kind).toBe("full");
     if (old.kind === "full") {
-      // The original window is retained: every seeded event plus the one control.
       expect(old.snapshot.events).toMatchObject([
         ...transcript,
         boundary,
@@ -298,8 +291,6 @@ describe("memory actor fork and cut", () => {
     ).toHaveLength(5);
   });
 
-  // Rewinding to before a lossy compaction must not keep warning that the restored
-  // history may be missing details: the degraded flag belongs to the selected path.
   it("rewinds before a degraded compaction and clears the degraded flag", async () => {
     const { parent, acquire } = await fixture({}, degradedTranscript);
     expect((await readParentEntry(parent))?.compactionQualityDegraded).toBe(true);
@@ -319,8 +310,6 @@ describe("memory actor fork and cut", () => {
     expect((await readParentEntry(active))?.compactionQualityDegraded).toBeUndefined();
   });
 
-  // The flag is derived from the selected path, not cleared unconditionally:
-  // switching away drops it, switching back to the degraded branch restores it.
   it("restores the degraded flag when switching back to degraded history", async () => {
     const { parent, acquire } = await fixture({}, degradedBranchTranscript);
     expect((await readParentEntry(parent))?.compactionQualityDegraded).toBe(true);

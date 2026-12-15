@@ -22,8 +22,6 @@ function resolvePrExemptChangedTargets(changedPaths: readonly string[], cwd: str
     return cached;
   }
   const paths = [...changedPaths];
-  // Explicit source owners cover spawned processes and filename readers;
-  // transitive imports cover subjects reached through shared integration fixtures.
   const targets = new Set(
     [
       ...resolvePolicyTestTargets(paths, { cwd }),

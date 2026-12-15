@@ -161,7 +161,6 @@ it("counts caller-visible conversations once through direct and delegated work b
         "ownerSessionCounts",
       );
 
-      // Live registry changes, not persisted status, own the next count.
       clearAgentRunContext(runIds[0]!);
       clearAgentRunContext(runIds[1]!);
       releaseWait?.();
@@ -182,7 +181,6 @@ it("counts caller-visible conversations once through direct and delegated work b
         clearAgentRunContext(runIds[0]);
       }
 
-      // A yielded parent still owns working descendants, even when they are hidden from the list.
       const childRun = createSubagentRunRecord({
         runId: "counts-child",
         childSessionKey: child,
@@ -212,7 +210,6 @@ it("counts caller-visible conversations once through direct and delegated work b
       finishRun(grandchildRun);
       const selections = vi.spyOn(projection, "selectEntries");
       await expectCounts(8, 0);
-      // Retained terminal history is not a candidate for the live running-count facet.
       expect(
         selections.mock.calls.filter(
           ([query]) =>
@@ -221,13 +218,11 @@ it("counts caller-visible conversations once through direct and delegated work b
         ),
       ).toEqual([]);
       selections.mockRestore();
-      // A later child turn has a new execution ID but retains the original parent lineage.
       startRun(runIds[0], grandchild, "work");
       await expectCounts(8, 1);
       clearAgentRunContext(runIds[0]);
       await expectCounts(8, 0);
 
-      // A sharing/ownership change during readiness must affect the whole facet.
       const ensure = projection.prepareSelection;
       vi.spyOn(projection, "prepareSelection").mockImplementationOnce(async () => {
         assignSessionOwner(
@@ -345,7 +340,6 @@ it("counts visible delegated execution, excludes paused work, and expires retain
         expect(result.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
         clearAgentRunContext("visible-followup");
 
-        // A native reply can execute without either a projected agent run or a spawn registration.
         const reply = createReplyOperation({
           agentId: "main",
           sessionKey: visible.sessionKey,
@@ -560,7 +554,6 @@ it("credits only the current registered requester across controllers, agents and
       await assertCounts(owner, 1);
       await assertCounts(controllerOwner, 0);
       clearAgentRunContext("plugin-follow-up");
-      // The same physical chat gets a new transcript. Only a new registration changes the requester.
       replaceSessionEntrySync(child, {
         ...profileEntry("rolled-transcript", now + 1, owner),
         lifecycleRevision: "next-transcript",
@@ -616,7 +609,6 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
       }),
     );
     const read = async (adaRunning: number, bobRunning: number, bobOpen = true) => {
-      // The second list reuses the same topology with a fresh query window.
       for (let pass = 0; pass < 2; pass++) {
         const result = await listSessions({
           client,
@@ -643,13 +635,11 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
     };
     try {
       chain.forEach(retainRun);
-      // Registrations alone do not make the child chain readable by this viewer.
       await read(0, 0);
       chain.forEach(publishLink);
       await read(1, 0);
       publishLink({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
       await read(0, 1);
-      // Running descendant facts survive archival; only open conversations enter the facet.
       await patchSessionEntryCore(mainScope("deep-bob"), () => ({ archivedAt: now }));
       await read(0, 0, false);
       const archived = await listSessions({
