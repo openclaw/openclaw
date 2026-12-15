@@ -596,6 +596,7 @@ function resolveCodexServiceTier(
 ): ResponseCreateParamsStreaming["service_tier"] | undefined {
   if (
     responseServiceTier === "default" &&
+    configuredServiceTier === (requestServiceTier === "fast" ? "priority" : requestServiceTier) &&
     (configuredServiceTier === "flex" || configuredServiceTier === "priority")
   ) {
     return configuredServiceTier;
