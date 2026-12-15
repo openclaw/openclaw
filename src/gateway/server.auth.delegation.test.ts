@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -55,6 +55,11 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         allowUsers: ["external@example.test"],
         deviceAutoApprove: { enabled: true, scopes: ["operator.admin"] },
         delegation: { credentialFile },
+        gitCoauthor: {
+          nameHeader: "x-occ-git-coauthor-name",
+          emailHeader: "x-occ-git-coauthor-email",
+          emailVerifiedHeader: "x-occ-git-coauthor-email-verified",
+        },
       },
     },
     {
@@ -115,8 +120,12 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         scope: string,
         credential = key,
         paired?: { identityPath: string; token: string },
+        assertion?: string,
       ) => {
-        const ws = await openWs(port, headers(subject, scope, credential));
+        const ws = await openWs(port, {
+          ...headers(subject, scope, credential),
+          ...(assertion ? { "x-occ-git-coauthor-assertion": assertion } : {}),
+        });
         sockets.push(ws);
         const { device } = await createSignedDevice({
           token: paired?.token ?? null,
@@ -240,10 +249,43 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         );
         expect(delegatedBootstrap).toMatchObject({ status: 200, cookies: [] });
         expect(JSON.parse(delegatedBootstrap.body).pluginFrameGrants).toEqual([]);
-        const reconnect = await connect("a", "operator.sessions.write");
+        const payload = Buffer.from(JSON.stringify(["José 山田", "jose@example.test"])).toString(
+          "base64url",
+        );
+        const policy = "oce-git-coauthor:v1";
+        const signature = createHmac("sha256", Buffer.from(key, "hex"))
+          .update(
+            JSON.stringify([
+              policy,
+              headers("a", "operator.sessions.write")["x-occ-identity"],
+              payload,
+            ]),
+          )
+          .digest("hex");
+        const reconnect = await connect(
+          "a",
+          "operator.sessions.write",
+          key,
+          undefined,
+          `v1.${payload}.${signature}`,
+        );
         expect(
           (await rpcReq<UsersSelfResult>(reconnect.ws, "users.self", {})).payload?.profile.id,
         ).toBe(profileId);
+        expect(
+          await rpcReq(reconnect.ws, "users.prefs.get", { keys: ["git.coauthor.organization"] }),
+        ).toMatchObject({
+          ok: true,
+          payload: {
+            entries: {
+              "git.coauthor.organization": {
+                name: "José 山田",
+                email: "jose@example.test",
+                policy,
+              },
+            },
+          },
+        });
         const seeded = await seedApprovedOperatorReadPairing({
           identityPrefix: "delegation-admin-device",
           clientId: CONTROL_UI_CLIENT.id,

@@ -34,10 +34,20 @@ export function normalizeGitCoauthorIdentity(value: unknown): GitCoauthorIdentit
 
 export type GitCoauthorOrganizationIdentity = GitCoauthorIdentity & { policy: string };
 
+export const OCE_GIT_COAUTHOR_POLICY = "oce-git-coauthor:v1";
+
 export function gitCoauthorOrganizationPolicy(
   userHeader: string | undefined,
   mapping: { nameHeader: string; emailHeader: string; emailVerifiedHeader?: string },
 ): string {
+  if (
+    userHeader?.toLowerCase() === "x-occ-identity" &&
+    mapping.nameHeader.toLowerCase() === "x-occ-git-coauthor-name" &&
+    mapping.emailHeader.toLowerCase() === "x-occ-git-coauthor-email" &&
+    mapping.emailVerifiedHeader?.toLowerCase() === "x-occ-git-coauthor-email-verified"
+  ) {
+    return OCE_GIT_COAUTHOR_POLICY;
+  }
   return JSON.stringify(
     [userHeader, mapping.nameHeader, mapping.emailHeader, mapping.emailVerifiedHeader].map(
       (header) => header?.toLowerCase() ?? null,
