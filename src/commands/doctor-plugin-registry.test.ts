@@ -683,6 +683,68 @@ describe("maybeRepairPluginRegistryState", () => {
   });
 
   it.each([false, true])(
+    "removes a package-name record that points at the removed shadow (json5=%s)",
+    async (json5Manifest) => {
+      const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest });
+      await writePersistedInstalledPluginIndex(
+        createCurrentIndexWithNpmRecord({
+          pluginId: "@openclaw/bundled-demo",
+          packageName: "@openclaw/bundled-demo",
+          packageDir: managed.packageDir,
+          version: "2026.5.2",
+        }),
+        { stateDir },
+      );
+
+      await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+      expect(fs.existsSync(managed.packageDir)).toBe(false);
+      const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+      expect(Object.keys(persisted.installRecords)).toEqual([]);
+    },
+  );
+
+  it("keeps install records outside the removed shadow", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const linkedDir = path.join(stateDir, "linked", "bundled-demo");
+    fs.mkdirSync(linkedDir, { recursive: true });
+    const other = createManagedNpmPlugin({
+      stateDir,
+      id: "other-demo",
+      packageName: "@vendor/other-demo",
+      version: "1.0.0",
+    });
+    const linkedRecord: PluginInstallRecord = {
+      source: "path",
+      sourcePath: linkedDir,
+      installPath: linkedDir,
+      version: "2026.6.0",
+    };
+    const otherRecord: PluginInstallRecord = {
+      source: "npm",
+      spec: "@vendor/other-demo@1.0.0",
+      installPath: other.packageDir,
+      version: "1.0.0",
+      resolvedName: "@vendor/other-demo",
+      resolvedVersion: "1.0.0",
+      resolvedSpec: "@vendor/other-demo@1.0.0",
+      integrity: "sha512-other",
+    };
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({ "bundled-demo": linkedRecord, "other-demo": otherRecord }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(fs.existsSync(other.packageDir)).toBe(true);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords["bundled-demo"]).toEqual(linkedRecord);
+    expect(persisted.installRecords["other-demo"]).toEqual(otherRecord);
+  });
+
+  it.each([false, true])(
     "handles stale local bundled plugin install records with repair=%s",
     async (shouldRepair) => {
       const { stateDir, staleDir, bundledDir, params } = await createStaleLocalFixture();

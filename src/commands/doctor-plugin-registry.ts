@@ -8,12 +8,13 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { writeJsonTarget } from "../infra/json-file.js";
 import {
   tryReadJson5ObjectSync,
   tryReadJsonObjectSync as readJsonObject,
 } from "../infra/json-files.js";
-import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
+import { isPathInside, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
 import {
@@ -53,7 +54,7 @@ import {
   type StaleLocalBundledPluginInstallRecord,
 } from "../plugins/stale-local-bundled-plugin-install-records.js";
 import { normalizeOptionalTrimmedStringRecord } from "../shared/collection-input.js";
-import { shortenHomePath } from "../utils.js";
+import { resolveUserPath, shortenHomePath } from "../utils.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   resolveDoctorPluginNpmRoots,
@@ -373,6 +374,35 @@ function removeManagedNpmPackageLockDependency(params: {
   }
 }
 
+function resolveExistingRealPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  try {
+    return resolvePathViaExistingAncestorSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function withoutInstallRecordsInside(
+  records: Record<string, PluginInstallRecord>,
+  removedDirs: readonly string[],
+  env: NodeJS.ProcessEnv | undefined,
+): Record<string, PluginInstallRecord> {
+  let remaining = records;
+  for (const [pluginId, record] of Object.entries(records)) {
+    const location =
+      normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
+    if (!location) {
+      continue;
+    }
+    const resolved = resolveExistingRealPath(resolveUserPath(location, env));
+    if (removedDirs.some((dir) => isPathInside(dir, resolved))) {
+      remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
+    }
+  }
+  return remaining;
+}
+
 export function maybeRepairStaleManagedNpmBundledPlugins(
   params: PluginRegistryDoctorRepairParams & {
     installRecords?: Record<string, PluginInstallRecord>;
@@ -399,13 +429,14 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     return null;
   }
 
-  let installRecords = params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params);
+  const installRecords = withoutInstallRecordsInside(
+    params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params),
+    stale.map((plugin) => resolveExistingRealPath(plugin.packageDir)),
+    params.env,
+  );
   const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
     (left, right) => left.localeCompare(right),
   );
-  for (const pluginId of removedPluginIds) {
-    installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
-  }
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
   }
@@ -681,12 +712,6 @@ async function inspectOrRepairPluginRegistryState(
     await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
-  const stalePluginIdsToRemove = [
-    ...new Set([
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds ?? []),
-      ...removedStaleLocalBundledPluginIds,
-    ]),
-  ];
   if (!params.prompter.shouldRepair) {
     if (preflight.action === "migrate") {
       note(
@@ -702,7 +727,7 @@ async function inspectOrRepairPluginRegistryState(
 
   const installRecords = await loadRepairedPluginInstallRecords(
     params,
-    stalePluginIdsToRemove,
+    removedStaleLocalBundledPluginIds,
     staleManagedNpmBundledPluginRepair?.installRecords,
   );
   let index: InstalledPluginIndex;
