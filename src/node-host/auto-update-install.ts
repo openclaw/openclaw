@@ -15,9 +15,11 @@ import {
   resolveNpmSpecMetadata,
   withInstallWorkspace,
 } from "../infra/install-source-utils.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
 import { isExactRegistryVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-inventory.js";
+import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { fetchRegistryPackageDocument } from "../infra/update-check-package-target.js";
@@ -32,8 +34,10 @@ import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-pref
 import { AUTO_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { runStep } from "../infra/update-runner-command.js";
 import type { CommandRunner } from "../infra/update-runner-types.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { preparePackage } from "../update/prepare-package.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import {
   assertNodeRuntimeSchemaVersions,
@@ -118,6 +122,16 @@ export async function prepareNodeRuntimeUpdate(params: {
     "releases",
     `${version}-${digest}`,
   );
+  const verifyPackage = async (packageRoot: string) => {
+    const errors = [
+      ...(await collectInstalledGlobalPackageErrors({ packageRoot, expectedVersion: version })),
+      ...(await collectPackageDistContentInventoryErrors(packageRoot)),
+    ];
+    if (errors.length) {
+      throw new Error(errors.join("; "));
+    }
+    await readNodeRuntimeUpdateManifest(packageRoot);
+  };
   const prepareGeneration = async (
     generationRoot: string,
   ): Promise<PreparedNodeRuntimeUpdate | { invalidRuntime: string }> => {
@@ -135,17 +149,7 @@ export async function prepareNodeRuntimeUpdate(params: {
       const retained = (await lstatIfExists(packageRoot, "ENOENT")) !== undefined;
       if (retained) {
         try {
-          const errors = [
-            ...(await collectInstalledGlobalPackageErrors({
-              packageRoot,
-              expectedVersion: version,
-            })),
-            ...(await collectPackageDistContentInventoryErrors(packageRoot)),
-          ];
-          if (errors.length) {
-            throw new Error(errors.join("; "));
-          }
-          await readNodeRuntimeUpdateManifest(packageRoot);
+          await verifyPackage(packageRoot);
         } catch (error) {
           assertCurrent();
           return {
@@ -248,6 +252,40 @@ export async function prepareNodeRuntimeUpdate(params: {
           },
           { manager },
         );
+        if (!process.versions.bun) {
+          assertCurrent();
+          const staging = path.join(generationRoot, "staging");
+          await fs.rm(staging, { recursive: true, force: true });
+          await fs.mkdir(staging, { recursive: true });
+          try {
+            const candidate = await withCommandProcessScope(
+              () =>
+                preparePackage({
+                  spec,
+                  archivePath,
+                  staging,
+                  npm: resolveNpmCommand([]),
+                  node: process.execPath,
+                  timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+                  env,
+                }),
+              params.signal,
+            );
+            assertCurrent();
+            if (!candidate.ok) {
+              throw new Error(candidate.stderrTail);
+            }
+            const { releaseRoot } = candidate;
+            await verifyPackage(releaseRoot);
+            await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
+            await fs.mkdir(layout.globalRoot, { recursive: true });
+            assertCurrent();
+            await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
+          } finally {
+            await fs.rm(staging, { recursive: true, force: true });
+          }
+          return prepared;
+        }
         const runCommand: CommandRunner = async (argv, options) => {
           assertCurrent();
           const result = await runCommandWithTimeout(argv, {
