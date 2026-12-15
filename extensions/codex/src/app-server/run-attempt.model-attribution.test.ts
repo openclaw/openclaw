@@ -177,6 +177,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
       queueMicrotask(() => sendTurn("interrupted"));
       return {};
     },
+    "mcpServerStatus/list": () => ({ data: [], nextCursor: null }),
     "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
     "thread/unsubscribe": () => ({ status: "unsubscribed" }),
   };

@@ -443,6 +443,9 @@ export async function tryReuseCodexLiveThread(
     throwIfAborted,
   } = options;
   const incognito = isIncognitoSessionKey(params.params.sessionKey);
+  if (params.pluginThreadConfig?.appsDenied && !binding.pluginAppsFingerprint) {
+    return { kind: "resume" };
+  }
   const reuseInstructionSources = (
     sources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"],
   ) => {
