@@ -39,6 +39,7 @@ function completedResponse(
   cacheWriteTokens = 0,
   cacheWriteDetails?: { ttl_30m_tokens: number; ttl_12h_tokens: number },
   billedTicks?: unknown,
+  modelId = model.id,
 ): SdkResponse {
   return {
     data: (async function* () {
@@ -46,7 +47,7 @@ function completedResponse(
         type: "response.completed",
         response: {
           id: "resp_priced",
-          model: "gpt-5.5",
+          model: modelId,
           status: "completed",
           service_tier: serviceTier,
           output: [
@@ -114,6 +115,32 @@ describe("managed Responses transport service-tier pricing", () => {
     );
     const result = await stream.result();
     expect(result.usage.cost.total).toBeCloseTo(30, 6);
+  });
+
+  it.each([
+    { route: "managed", id: "gpt-6-astra" },
+    { route: "simple", id: "gpt-6-astra" },
+    { route: "managed", id: "gpt-6.1-sol" },
+    { route: "simple", id: "gpt-6.1-sol" },
+  ])("prices $id Ultrafast on the $route route", async ({ route, id }) => {
+    sseState.outcomes.push(
+      completedResponse("ultrafast", 250_000, 250_000, undefined, undefined, id),
+    );
+    const streamFn =
+      route === "managed" ? createOpenAIResponsesTransportStreamFn() : streamSimpleOpenAIResponses;
+    const result = await (
+      await streamFn(
+        { ...model, id, cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
+        { messages: [] },
+        { apiKey: "test-key", transport: "sse", serviceTier: "ultrafast" },
+      )
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.input).toBe(6);
+    expect(result.usage.cost.output).toBe(60);
+    expect(result.usage.cost.cacheRead).toBeCloseTo(0.15, 10);
+    expect(result.usage.cost.cacheWrite).toBe(3.75);
+    expect(result.usage.cost.total).toBeCloseTo(69.9, 10);
   });
 
   it.each([
