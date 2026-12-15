@@ -253,6 +253,81 @@ describe("sendMediaFeishu msg_type routing", () => {
     },
   );
 
+  it.each([
+    [
+      "UEsDBBQAAAAAAGFIj13GEnoH8QAAAPEAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMEFAAAAAAAYUiPXSuEJhIEAAAABAAAABEAAAB3b3JkL2RvY3VtZW50LnhtbDx4Lz5QSwECFAMUAAAAAABhSI9dxhJ6B/EAAADxAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAAAGFIj10rhCYSBAAAAAQAAAARAAAAAAAAAAAAAACAASIBAAB3b3JkL2RvY3VtZW50LnhtbFBLBQYAAAAAAgACAIAAAABVAQAAAAA=",
+      "report.docx",
+      "doc",
+    ],
+    [
+      "UEsDBBQAAAAAAGFIj110vYL26QAAAOkAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii94bC93b3JrYm9vay54bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi92bmQub3BlbnhtbGZvcm1hdHMtb2ZmaWNlZG9jdW1lbnQuc3ByZWFkc2hlZXRtbC5zaGVldC5tYWluK3htbCIvPjwvVHlwZXM+UEsDBBQAAAAAAGFIj10rhCYSBAAAAAQAAAAPAAAAeGwvd29ya2Jvb2sueG1sPHgvPlBLAQIUAxQAAAAAAGFIj110vYL26QAAAOkAAAATAAAAAAAAAAAAAACAAQAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQDFAAAAAAAYUiPXSuEJhIEAAAABAAAAA8AAAAAAAAAAAAAAIABGgEAAHhsL3dvcmtib29rLnhtbFBLBQYAAAAAAgACAH4AAABLAQAAAAA=",
+      "report.xlsx",
+      "xls",
+    ],
+    [
+      "UEsDBBQAAAAAAGFIj10vICcR9gAAAPYAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii9wcHQvcHJlc2VudGF0aW9uLnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC5wcmVzZW50YXRpb25tbC5wcmVzZW50YXRpb24ubWFpbit4bWwiLz48L1R5cGVzPlBLAwQUAAAAAABhSI9dK4QmEgQAAAAEAAAAFAAAAHBwdC9wcmVzZW50YXRpb24ueG1sPHgvPlBLAQIUAxQAAAAAAGFIj10vICcR9gAAAPYAAAATAAAAAAAAAAAAAACAAQAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQDFAAAAAAAYUiPXSuEJhIEAAAABAAAAABQAAAAAAAAAAAAAAIABJwEAAHBwdC9wcmVzZW50YXRpb24ueG1sUEsFBgAAAAACAAIAgwAAAF0BAAAAAA==",
+      "report.pptx",
+      "ppt",
+    ],
+  ] as const)(
+    "preserves native upload type for staged Office document %s",
+    async (base64, displayName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: Buffer.from(base64, "base64"),
+        fileName: "report.bin",
+        contentType: "application/octet-stream",
+      });
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: displayName });
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it.each([
+    ["report.doc", "doc"],
+    ["report.xls", "xls"],
+    ["report.ppt", "ppt"],
+    ["demo.mp4", "stream"],
+  ] as const)("routes staged legacy Office CFB displayed as %s", async (displayName, fileType) => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: Buffer.from("d0cf11e0a1b11ae1", "hex"),
+      fileName: "report.bin",
+      contentType: "application/octet-stream",
+    });
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: displayName });
+    expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it.each([
+    ["report.mp4", "report.docx", "doc"],
+    ["report.xlsx", "report.docx", "doc"],
+    ["report.bin", "demo.mp4", "doc"],
+  ] as const)(
+    "keeps verified Word bytes staged as %s on the native path",
+    async (sourceName, displayName, fileType) => {
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer: Buffer.from(
+          "UEsDBBQAAAAAAGFIj13GEnoH8QAAAPEAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMEFAAAAAAAYUiPXSuEJhIEAAAABAAAABEAAAB3b3JkL2RvY3VtZW50LnhtbDx4Lz5QSwECFAMUAAAAAABhSI9dxhJ6B/EAAADxAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAAAGFIj10rhCYSBAAAAAQAAAARAAAAAAAAAAAAAACAASIBAAB3b3JkL2RvY3VtZW50LnhtbFBLBQYAAAAAAgACAIAAAABVAQAAAAA=",
+          "base64",
+        ),
+        fileName: sourceName,
+        contentType: "application/octet-stream",
+      });
+      await sendMedia({ mediaUrl: `/tmp/${sourceName}`, fileName: displayName });
+      expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+    },
+  );
+
+  it("does not let an Office display name promote unknown bytes", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("report.bin", "application/octet-stream", "generic"),
+    );
+    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: "report.docx" });
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.docx" });
+  });
+
   it("keeps a generic ZIP with an incorrect OOXML MIME hint out of the Office path", async () => {
     loadWebMediaMock.mockResolvedValueOnce(
       webMedia(

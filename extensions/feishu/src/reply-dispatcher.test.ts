@@ -681,6 +681,18 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     expect(calls[1]).toMatchObject({ mediaUrl: "/tmp/b.pdf", fileName: "B.pdf" });
   });
 
+  it("keeps positional reply names in their original slots (#205246)", async () => {
+    useNonStreamingAutoAccount();
+    const { options } = createDispatcherHarness();
+    await options.final({
+      text: "Files",
+      mediaUrls: ["/tmp/a.pdf", "/tmp/b.pdf"],
+      attachments: [{ path: "/tmp/a.pdf", name: "A-final.pdf" }, { name: "B-final.pdf" }],
+    });
+    const calls = sendMediaFeishuMock.mock.calls.map(([params]) => params);
+    expect(calls.map((call) => call.fileName)).toEqual(["A-final.pdf", "B-final.pdf"]);
+  });
+
   it("aligns reply names with the normalized send sequence (#205246)", async () => {
     useNonStreamingAutoAccount();
     const { options } = createDispatcherHarness();

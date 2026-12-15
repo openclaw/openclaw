@@ -319,9 +319,16 @@ function detectFileType(fileName: string): "pdf" | "doc" | "xls" | "ppt" | "stre
   }
 }
 
+const FEISHU_VERIFIED_OFFICE_FILE_TYPES = new Map<string, "doc" | "xls" | "ppt">([
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls"],
+  ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt"],
+]);
+
 type FeishuMedia = {
   buffer: Buffer;
   fileName: string;
+  displayFileName?: string;
   contentType?: string;
 };
 
@@ -342,6 +349,18 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
 
   if (detectedContentType === "application/pdf") {
     return { fileType: "pdf", msgType: "file" };
+  }
+
+  const officeFileType = FEISHU_VERIFIED_OFFICE_FILE_TYPES.get(detectedContentType);
+  if (officeFileType) {
+    return { fileType: officeFileType, msgType: "file" };
+  }
+
+  if (detectedContentType === "application/x-cfb" && params.displayFileName) {
+    const legacyFileType = detectFileType(params.displayFileName);
+    if (legacyFileType === "doc" || legacyFileType === "xls" || legacyFileType === "ppt") {
+      return { fileType: legacyFileType, msgType: "file" };
+    }
   }
 
   if (
@@ -567,7 +586,11 @@ export async function sendMediaFeishu(
     throw new Error("Either mediaUrl or mediaBuffer must be provided");
   });
   const loadedRouting = await runBeforeFeishuMessageDispatch(() =>
-    resolveFeishuOutboundMediaKind({ ...loaded, fileName: loaded.sourceFileName }),
+    resolveFeishuOutboundMediaKind({
+      ...loaded,
+      fileName: loaded.sourceFileName,
+      displayFileName: loaded.fileName,
+    }),
   );
   await runBeforeFeishuMessageDispatch(() =>
     assertFeishuUploadWithinEnvelope({
@@ -618,7 +641,12 @@ export async function sendMediaFeishu(
     prepared.contentType === loaded.contentType
       ? loadedRouting
       : await runBeforeFeishuMessageDispatch(() =>
-          resolveFeishuOutboundMediaKind({ buffer, fileName: sourceFileName, contentType }),
+          resolveFeishuOutboundMediaKind({
+            buffer,
+            fileName: sourceFileName,
+            displayFileName: name,
+            contentType,
+          }),
         );
   const voiceIntentDegradedToFile =
     routing.msgType !== "audio" &&

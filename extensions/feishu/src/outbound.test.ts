@@ -1190,8 +1190,82 @@ describe("Feishu media filename override (#205246)", () => {
       attachments: [{ path: bUrl, name: "B.pdf" }, { name: "A.pdf" }],
     });
     expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
-    expect([0, 1].map((index) => uploadName(index))).toEqual(["A.pdf", "B.pdf"]);
+    expect([0, 1].map((index) => uploadName(index))).toEqual(["a.pdf", "B.pdf"]);
   });
+
+  it.each([
+    ["combined fallback", "probe", undefined],
+    ["separated fallback", "probe", propagation],
+    ["card", nativeCardText, undefined],
+  ] as const)(
+    "keeps positional names in their original slots on the %s path",
+    async (_label, text, channelData) => {
+      await sendPayload({
+        text,
+        mediaUrls: [aUrl, bUrl],
+        attachments: [{ path: aUrl, name: "A-final.pdf" }, { name: "B-final.pdf" }],
+        ...(channelData ? { channelData } : {}),
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+      expect([0, 1].map((index) => uploadName(index))).toEqual(["A-final.pdf", "B-final.pdf"]);
+    },
+  );
+
+  it.each([
+    [
+      "reversed referenced rows",
+      [aUrl, bUrl],
+      [
+        { path: bUrl, name: "B.pdf" },
+        { path: aUrl, name: "A.pdf" },
+      ],
+      ["A.pdf", "B.pdf"],
+    ],
+    ["extra attachment rows", [aUrl], [{ name: "A.pdf" }, { name: "Extra.pdf" }], ["A.pdf"]],
+    ["missing attachment rows", [aUrl, bUrl], [{ name: "A.pdf" }], ["A.pdf", "b.pdf"]],
+    [
+      "duplicate referenced urls",
+      [aUrl, aUrl],
+      [{ path: aUrl, name: "A.pdf" }],
+      ["A.pdf", "A.pdf"],
+    ],
+    ["blank positional name", [aUrl, bUrl], [{ name: " " }, { name: "B.pdf" }], ["a.pdf", "B.pdf"]],
+    [
+      "referenced row after positional slot",
+      [aUrl, bUrl],
+      [{ name: "A.pdf" }, { path: bUrl, name: "B.pdf" }],
+      ["A.pdf", "B.pdf"],
+    ],
+    [
+      "unmatched referenced row before positional",
+      [aUrl, bUrl],
+      [{ path: "/tmp/x.pdf", name: "X.pdf" }, { name: "B.pdf" }],
+      ["a.pdf", "B.pdf"],
+    ],
+    [
+      "chain shift after referenced row",
+      [aUrl, bUrl, "/tmp/c.pdf"],
+      [{ path: aUrl, name: "A.pdf" }, { name: "B.pdf" }, { name: "C.pdf" }],
+      ["A.pdf", "B.pdf", "C.pdf"],
+    ],
+    [
+      "unnamed referenced row before positional",
+      [aUrl, bUrl],
+      [{ path: aUrl }, { name: "B.pdf" }],
+      ["a.pdf", "B.pdf"],
+    ],
+  ] as const)(
+    "handles %s in attachment name matching",
+    async (_label, mediaUrls, attachments, expected) => {
+      await sendPayload({
+        text: "probe",
+        mediaUrls: [...mediaUrls],
+        attachments: [...attachments],
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(mediaUrls.length);
+      expect(mediaUrls.map((_url, index) => uploadName(index))).toEqual([...expected]);
+    },
+  );
 
   it("preserves positional attachment names when fallback media and text are separated", async () => {
     await sendPayload({

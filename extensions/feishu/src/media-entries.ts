@@ -5,24 +5,8 @@ export function collectNormalizedFeishuMediaEntries(
   payload: Pick<ReplyPayload, "attachments">,
   mediaUrls: readonly string[],
 ) {
-  const attachments = payload.attachments ?? [];
-  const isReferenced = (attachment: (typeof attachments)[number]) =>
-    Boolean(
-      (attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath)?.trim(),
-    );
-  const positional = collectReplyMediaEntries({
+  return collectReplyMediaEntries({
     mediaUrls: [...mediaUrls],
-    attachments: attachments.filter((attachment) => !isReferenced(attachment)),
+    attachments: payload.attachments,
   });
-  const referenced = collectReplyMediaEntries(
-    {
-      mediaUrls: [...mediaUrls],
-      attachments: attachments.filter(isReferenced),
-    },
-    mediaUrls,
-  );
-  return mediaUrls.map((url, index) => ({
-    url,
-    attachment: referenced[index]?.attachment ?? positional[index]?.attachment,
-  }));
 }
