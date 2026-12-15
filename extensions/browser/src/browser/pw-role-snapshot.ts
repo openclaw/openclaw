@@ -413,15 +413,12 @@ export async function redactAiSnapshotFieldValues(
     return lines.join("\n");
   }
   let labelIndent = -1;
-  const fragments: Array<{ index: number; text: string; head: string }> = [];
+  const fragments: Array<{ text: string; mask: () => void }> = [];
   const flushFragments = () => {
     if (fragments.length > 1) {
       sensitive.matchText(
         fragments.map(({ text }) => text),
-        (part) => {
-          const { index, head } = fragments[part]!;
-          lines[index] = head + REDACTED_FIELD_VALUE;
-        },
+        (part) => fragments[part]!.mask(),
       );
     }
     fragments.length = 0;
@@ -429,7 +426,9 @@ export async function redactAiSnapshotFieldValues(
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
     const indent = getIndentLevel(line);
-    const independent = !parsed || parsed.nameToken || INTERACTIVE_ROLES.has(parsed.role);
+    const insideLabel = labelIndent >= 0 && indent > labelIndent;
+    const independent =
+      !parsed || (!insideLabel && parsed.nameToken) || INTERACTIVE_ROLES.has(parsed.role);
     if (independent || indent <= labelIndent) {
       flushFragments();
       labelIndent = parsed?.tail === ":" ? indent : -1;
@@ -452,7 +451,12 @@ export async function redactAiSnapshotFieldValues(
       const text = decodeSnapshotScalar(tail.slice(2));
       const head = line.slice(0, line.length - tail.length + 2);
       if (!independent) {
-        fragments.push({ index, text, head });
+        fragments.push({
+          text,
+          mask: () => {
+            lines[index] = head + REDACTED_FIELD_VALUE;
+          },
+        });
       }
       const masked = VALUE_FIELD_ROLES.has(role)
         ? sensitive.redactSelection(role, text)
@@ -465,15 +469,23 @@ export async function redactAiSnapshotFieldValues(
       continue;
     }
     const name = decodeSnapshotName(parsed.nameToken);
-    if (
-      name &&
-      (sensitive.redact(name) !== name ||
-        localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE)
-    ) {
-      const token = line.startsWith("'", parsed.prefix.length)
-        ? parsed.nameToken.replaceAll("'", "''")
-        : parsed.nameToken;
+    if (!name) {
+      continue;
+    }
+    const token = line.startsWith("'", parsed.prefix.length)
+      ? parsed.nameToken.replaceAll("'", "''")
+      : parsed.nameToken;
+    const mask = () => {
       lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+    };
+    if (!independent) {
+      fragments.push({ text: name, mask });
+    }
+    if (
+      sensitive.redact(name) !== name ||
+      localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE
+    ) {
+      mask();
     }
   }
   flushFragments();

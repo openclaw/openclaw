@@ -389,6 +389,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <button aria-label="Copy SECRET-PIN" aria-description="Info SECRET-PIN"></button>
           <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
           <input type="password" value="Alpha BetaGamma">
+          <button><img alt="Alpha"><img alt="BetaGamma"></button>
           <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
           <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
           <input autocomplete="one-time-code" aria-label="765&#8203;4&shy;32" value="765&#8203;4&shy;32">

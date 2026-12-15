@@ -63,7 +63,6 @@ export function describeSnapshotFields(
       const type = Element.prototype.getAttribute.call(element, "type");
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
       if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
-        // Force the empty marker in one operation. A failed write lets CDP retry natively.
         if (
           !marked &&
           !policy.metadataOnly &&
@@ -220,12 +219,13 @@ export class SensitiveSnapshotValues {
   redactLabel(text: string, limit: number): string {
     if (text.length > limit) {
       const sample = normalizeSnapshotText(text.slice(0, limit + 1)).replaceAll(" ", "");
+      const visibleLength = normalizeSnapshotText(text.slice(0, limit)).replaceAll(" ", "").length;
       for (const value of this.values) {
         const first = Math.max(0, sample.length - value.length + 1);
-        if (!this.spendComparisons(Math.max(1, sample.length - 1 - first))) {
+        if (!this.spendComparisons(Math.max(1, visibleLength - first))) {
           return REDACTED_FIELD_VALUE;
         }
-        for (let start = first; start < sample.length - 1; start++) {
+        for (let start = first; start < visibleLength; start++) {
           if (value.startsWith(sample.slice(start))) {
             return REDACTED_FIELD_VALUE;
           }
@@ -504,7 +504,8 @@ export function redactSnapshotLabels<T>(
     seen.add(node);
     const { role, name, children } = read(node);
     const text = role === "statictext" || role === "inlinetextbox";
-    const independent = !text && (name || INTERACTIVE_ROLES.has(role));
+    const insideLabel = labelDepth >= 0 && depth > labelDepth;
+    const independent = !text && ((!insideLabel && name) || INTERACTIVE_ROLES.has(role));
     const masked =
       (maskText && !independent) ||
       sensitive.redact(name) !== name ||
@@ -513,7 +514,7 @@ export function redactSnapshotLabels<T>(
       flush();
       labelDepth = independent ? depth : -1;
     }
-    if (role === "statictext" && name) {
+    if (name && (role === "statictext" || (insideLabel && !independent && !text))) {
       fragments.push({ node, text: name });
     }
     if (masked && name) {
