@@ -531,7 +531,8 @@
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
     "!dist/plugin-sdk/agent-control-runtime.d.ts",
-    "!dist/plugin-sdk/status-page.d.ts"
+    "!dist/plugin-sdk/status-page.d.ts",
+    "!dist/plugin-sdk/live-visual.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -1462,6 +1463,9 @@
     },
     "./plugin-sdk/transcripts": {
       "default": "./dist/plugin-sdk/transcripts.js"
+    },
+    "./plugin-sdk/live-visual": {
+      "default": "./dist/plugin-sdk/live-visual.js"
     },
     "./plugin-sdk/media-understanding": {
       "types": "./dist/plugin-sdk/media-understanding.d.ts",

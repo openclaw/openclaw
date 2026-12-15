@@ -221,6 +221,7 @@ export type PluginRecord = {
   realtimeVoiceProviderIds: string[];
   mediaUnderstandingProviderIds: string[];
   transcriptSourceProviderIds: string[];
+  liveVisualProviderIds: string[];
   imageGenerationProviderIds: string[];
   videoGenerationProviderIds: string[];
   musicGenerationProviderIds: string[];
@@ -289,6 +290,7 @@ export type PluginRegistry = {
   transcriptSourceProviders: PluginOwnedProviderRegistration<
     import("./types.js").TranscriptSourceProvider
   >[];
+  liveVisualProviders: PluginOwnedProviderRegistration<import("./types.js").LiveVisualProvider>[];
   imageGenerationProviders: PluginOwnedProviderRegistration<
     import("./types.js").ImageGenerationProviderPlugin
   >[];
