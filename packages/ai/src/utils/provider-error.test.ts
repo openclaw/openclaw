@@ -118,8 +118,8 @@ describe("projectProviderError", () => {
       expect(JSON.parse(projected.errorMessage.slice(5))).toMatchObject({
         error: { message: "Model is not available", code: "model_not_found" },
         request_id: "req_json",
-        ...(retryAfter ? { retry_after: 7 } : {}),
       });
+      expect(JSON.parse(projected.errorMessage.slice(5))).not.toHaveProperty("retry_after");
       expect(projected.retryAfterMs).toBe(retryAfter ? 7_000 : undefined);
     },
   );
@@ -129,6 +129,15 @@ describe("projectProviderError", () => {
       cause: new SyntaxError('Unexpected token "private-generated-text"'),
     });
     expect(projectProviderError(error).errorMessage).toBe(error.message);
+  });
+
+  it("keeps prose-only structured diagnostics parseable while carrying the wait", () => {
+    const message = "Rate limit exceeded. Please retry in 30 seconds.";
+    const projection = projectProviderError(
+      Object.assign(new Error(`429: ${JSON.stringify({ error: { message } })}`), { status: 429 }),
+    );
+    expect(projection.retryAfterMs).toBe(30_000);
+    expect(JSON.parse(projection.errorMessage.slice(5))).toEqual({ error: { message } });
   });
 
   it("preserves a valid structured envelope when adding the request ID would exceed the bound", () => {

@@ -479,6 +479,31 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("keeps normalized long waits out of transient profile failures", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    setAttempt(
+      fixture.input,
+      buildEmbeddedRunnerAssistant({
+        provider: "openai",
+        model: "fixture",
+        stopReason: "error",
+        errorMessage: '429: {"error":{"message":"Rate limit exceeded"},"request_id":"req_profile"}',
+        retryAfterMs: 120_000,
+      }),
+    );
+    setRuntimeModel(fixture.input, "openai", "fixture");
+    fixture.input.runtime.lastProfileId = undefined;
+    fixture.input.failover.advanceAuthProfile = vi.fn(async () => false);
+    fixture.input.failover.resolveAuthProfileFailureReason = vi.fn(() => null);
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).rejects.toMatchObject({
+      reason: "rate_limit",
+    });
+    expect(fixture.input.failover.resolveAuthProfileFailureReason).toHaveBeenCalledWith(
+      "rate_limit",
+      expect.objectContaining({ transientRateLimit: false }),
+    );
+  });
+
   it("does not renew a provider-declared permanent auth refusal", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({

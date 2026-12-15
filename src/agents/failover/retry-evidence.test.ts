@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { classifyFailoverSignal } from "./classify.js";
 import {
   classifyRateLimitWindow,
@@ -18,6 +20,65 @@ const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
   error: { details: [{ retryDelay, "@type": `type.googleapis.com/google.rpc.${type}` }] },
 });
 
+const projectedSignal = (projection: ReturnType<typeof projectProviderError>) =>
+  buildAssistantFailoverSignal(makeAssistantMessageFixture({ ...projection, provider: "openai" }));
+
+it.each([false, true])(
+  "does not promote an arbitrary body retry_after field (request ID=%s)",
+  (id) => {
+    const projection = projectProviderError(
+      Object.assign(
+        new Error('429: {"error":{"message":"Rate limit exceeded"},"retry_after":120}'),
+        {
+          status: 429,
+          ...(id ? { headers: new Headers({ "x-request-id": "req_body" }) } : {}),
+        },
+      ),
+    );
+    const signal = projectedSignal(projection);
+    expect(signal.retryAfterMs).toBeUndefined();
+    expect(classifyRateLimitWindow(signal)).toEqual({ kind: "short" });
+    expect(
+      shouldRetryFailoverSignal({ signal, classification: classifyFailoverSignal(signal) }),
+    ).toBe(true);
+    expect(JSON.parse(projection.errorMessage.slice(5)).retry_after).toBe(120);
+  },
+);
+
+it("keeps opaque provider data separate from the normalized header floor", () => {
+  const projection = projectProviderError(
+    Object.assign(new Error('429: {"error":{"message":"Rate limit exceeded"},"retry_after":120}'), {
+      status: 429,
+      headers: new Headers({ "retry-after": "30", "x-request-id": "req_header" }),
+    }),
+  );
+  const signal = projectedSignal(projection);
+  expect(signal.retryAfterMs).toBe(30_000);
+  expect(classifyRateLimitWindow(signal)).toEqual({ kind: "short", retryAfterSeconds: 30 });
+  expect(JSON.parse(projection.errorMessage.slice(5)).retry_after).toBe(120);
+});
+
+it("captures full prose timing independently of correlation metadata", () => {
+  const message =
+    "Rate limit exceeded. " + "x".repeat(300) + " Please retry in 120 seconds. " + "x".repeat(3580);
+  const original = `429: ${JSON.stringify({ error: { code: "rate_limit_exceeded", message } })}`;
+  expect(original.length + "; Retry-After: 30 seconds".length).toBeLessThanOrEqual(4096);
+  const projection = projectProviderError(
+    Object.assign(new Error(original), {
+      status: 429,
+      headers: new Headers({ "retry-after": "30", "x-request-id": "r".repeat(128) }),
+    }),
+  );
+  const signal = projectedSignal(projection);
+  expect(projection.retryAfterMs).toBe(120_000);
+  expect(signal.retryAfterMs).toBe(120_000);
+  expect(classifyRateLimitWindow(signal)).toEqual({ kind: "long" });
+  expect(
+    shouldRetryFailoverSignal({ signal, classification: classifyFailoverSignal(signal) }),
+  ).toBe(false);
+  expect(JSON.parse(projection.errorMessage.slice(5)).error.message).toBe(message);
+});
+
 it.each([30, 120, Infinity])(
   "keeps projected structured retry timing with request metadata: %s",
   (seconds) => {
@@ -33,9 +94,9 @@ it.each([30, 120, Infinity])(
         },
       ),
     );
-    const signal = { message: projection.errorMessage, status: 429 };
+    const signal = projectedSignal(projection);
     const classification = classifyFailoverSignal(signal);
-    expect(resolveRetryAfterMs(projection.errorMessage)).toBe(seconds * 1000);
+    expect(signal.retryAfterMs).toBe(seconds * 1000);
     expect(classifyRateLimitWindow(signal)).toEqual(
       seconds > 60 ? { kind: "long" } : { kind: "short", retryAfterSeconds: seconds },
     );
@@ -64,11 +125,10 @@ it.each(["nested", "root", "error string"])(
     );
     expect(projection.errorMessage.length).toBeLessThanOrEqual(4096);
     const body = JSON.parse(projection.errorMessage.slice(5));
-    expect(body.error.message).toContain(cause);
-    expect(body.error.code).toBe("rate_limit_exceeded");
-    expect(body.request_id).toBe("r".repeat(128));
-    expect(resolveRetryAfterMs(projection.errorMessage)).toBe(120_000);
-    expect(classifyRateLimitWindow(projection.errorMessage)).toEqual({ kind: "long" });
+    expect(body).toEqual(input);
+    const signal = projectedSignal(projection);
+    expect(signal.retryAfterMs).toBe(120_000);
+    expect(classifyRateLimitWindow(signal)).toEqual({ kind: "long" });
   },
 );
 

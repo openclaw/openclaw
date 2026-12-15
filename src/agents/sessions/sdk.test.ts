@@ -672,6 +672,37 @@ it.each([30, 120])("honors a projected structured Retry-After of %s seconds", as
     vi.useRealTimers();
   }
 });
+
+it("keeps a longer prose wait when correlation metadata reaches the size limit", async () => {
+  vi.useFakeTimers();
+  try {
+    const message =
+      "Rate limit exceeded. " +
+      "x".repeat(300) +
+      " Please retry in 120 seconds. " +
+      "x".repeat(3580);
+    const projection = projectProviderError(
+      Object.assign(new Error(`429: ${JSON.stringify({ error: { message } })}`), {
+        status: 429,
+        headers: new Headers({ "retry-after": "30", "x-request-id": "r".repeat(128) }),
+      }),
+    );
+    expect(projection.retryAfterMs).toBe(120_000);
+    mockRecovery(Object.assign(createAssistantError(projection.errorMessage), projection));
+    const { session } = await createRetrySession({ baseDelayMs: 2_000, maxRetries: 1 });
+    try {
+      const pending = session.prompt("Read the project overview.");
+      await vi.waitFor(() => expect(streamMocks.streamSimple).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(120_000);
+      await pending;
+      expect(streamMocks.streamSimple).toHaveBeenCalledTimes(1);
+    } finally {
+      session.dispose();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
 afterEach(resetSecretRedactionRegistryForTest);
 
 it.each([false, true])(

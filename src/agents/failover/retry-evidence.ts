@@ -108,17 +108,7 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
 }
 
 function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  const body = message
-    ? safeParseJsonRecord(extractLeadingHttpStatus(message.trim())?.rest ?? message)
-    : undefined;
-  const value = body?.retry_after;
-  const structuredSeconds =
-    typeof value === "number" && value >= 0 ? value : value === "Infinity" ? Infinity : undefined;
-  return maxDefined(
-    structuredSeconds,
-    parseGoogleRetryDelaySeconds(message),
-    proseRetrySeconds(message, nowMs),
-  );
+  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
 }
 
 export function resolveRetryAfterMs(

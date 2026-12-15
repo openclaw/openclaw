@@ -1,6 +1,5 @@
 import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
@@ -226,50 +225,16 @@ export function projectProviderError(
       } else {
         projection.retryAfterMs = null;
       }
+    }
+    if (retryAfterSeconds !== undefined) {
       suffixes.push(`; Retry-After: ${retryAfterSeconds} seconds`);
     }
-    if (requestId) {
-      const structured = /^(\d{3}:?\s*)?(\{[\s\S]*\})$/u.exec(projection.errorMessage);
-      const body = structured?.[2] ? safeParseJsonRecord(structured[2]) : undefined;
-      if (structured && body) {
-        const metadata = {
-          request_id: requestId,
-          ...(retryAfterSeconds !== undefined
-            ? {
-                retry_after: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : "Infinity",
-              }
-            : {}),
-        };
-        let message = `${structured[1] ?? ""}${stableStringify({ ...body, ...metadata })}`;
-        if (message.length > 4096 && retryAfterSeconds !== undefined) {
-          const detail = asOptionalRecord(body.error);
-          const field = (key: string, limit: number, fallback?: string) => {
-            const value =
-              readProviderErrorField(detail, key) ?? readProviderErrorField(body, key) ?? fallback;
-            return value === undefined ? undefined : truncateUtf16Safe(value, limit);
-          };
-          const code = field("code", 128, projection.errorCode);
-          const type = field("type", 128, projection.errorType);
-          message = `${structured[1] ?? ""}${stableStringify({
-            error: {
-              ...(code === undefined ? {} : { code }),
-              ...(type === undefined ? {} : { type }),
-              message: field(
-                "message",
-                256,
-                typeof body.error === "string"
-                  ? body.error
-                  : "Provider returned a structured error without a readable message.",
-              ),
-            },
-            ...metadata,
-          })}`;
-        }
-        if (message.length <= 4096) {
-          projection.errorMessage = message;
-        }
-        return projection;
-      }
+    if (
+      requestId &&
+      (!/^(\d{3}:?\s*)?\{/u.test(projection.errorMessage) ||
+        projection.errorMessage.length + suffixes.join("").length + requestId.length + 14 <=
+          4096)
+    ) {
       suffixes.push(`; request ID: ${requestId}`);
     }
     if (suffixes.length) {
