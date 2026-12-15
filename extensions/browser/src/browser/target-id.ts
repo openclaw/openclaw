@@ -1,6 +1,3 @@
-/**
- * Target id resolution helpers for Browser tab aliases and user-facing ids.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -8,9 +5,9 @@ import {
 import { BrowserTabNotFoundError, BrowserTargetAmbiguousError } from "./errors.js";
 import type { BrowserTab, ProfileRuntimeState } from "./server-context.types.js";
 
+const TAB_CRASH_OBSERVATION_TTL_MS = 5 * 60_000;
 const TAB_LABEL_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** Validate and normalize a user-facing tab label before browser mutation. */
 export function normalizeTabLabel(label: string): string {
   const trimmed = label.trim();
   if (!TAB_LABEL_PATTERN.test(trimmed)) {
@@ -26,7 +23,6 @@ function getTabAliasState(
   return profileState.tabAliases;
 }
 
-/** Assign a stable friendly id and optional validated label to one tab. */
 export function assignTabAlias(params: {
   profileState: ProfileRuntimeState;
   tab: BrowserTab;
@@ -55,6 +51,9 @@ export function assignTabAlias(params: {
     suggestedTargetId: entry.label ?? entry.tabId,
     tabId: entry.tabId,
     ...labelFields,
+    ...(entry.crashedAt !== undefined && Date.now() - entry.crashedAt < TAB_CRASH_OBSERVATION_TTL_MS
+      ? { crashed: true }
+      : {}),
   };
 }
 
@@ -66,7 +65,6 @@ function findConfidentReplacement(params: {
   newCandidates: BrowserTab[];
 }): BrowserTab | undefined {
   const { staleEntry, staleEntries, newCandidates } = params;
-  // Preserve shipped form-submit continuity when the replacement set is one-for-one.
   if (staleEntries.length === 1 && newCandidates.length === 1) {
     return newCandidates[0];
   }
@@ -79,11 +77,9 @@ function findConfidentReplacement(params: {
     ([, entry]) => normalizeOptionalString(entry.url) === url,
   );
   const candidates = newCandidates.filter((tab) => normalizeOptionalString(tab.url) === url);
-  // Duplicate URL buckets have no ordering contract, so only migrate an exact 1:1 bucket.
   return staleMatches.length === 1 && candidates.length === 1 ? candidates[0] : undefined;
 }
 
-/** Reconcile stable aliases with the latest authoritative browser tab list. */
 export function assignTabAliases(
   profileState: ProfileRuntimeState,
   tabs: BrowserTab[],
@@ -101,6 +97,7 @@ export function assignTabAliases(
       if (!candidate) {
         continue;
       }
+      delete staleEntry.crashedAt;
       aliases.byTargetId[candidate.targetId] = staleEntry;
       delete aliases.byTargetId[oldTargetId];
       if (profileState.lastTargetId === oldTargetId) {
@@ -117,24 +114,18 @@ export function assignTabAliases(
   return tabs.map((tab) => assignTabAlias({ profileState, tab }));
 }
 
-/** Result for resolving a user-supplied tab id, label, or target prefix. */
-type TargetIdResolution =
-  | { ok: true; targetId: string }
-  | { ok: false; reason: "not_found" | "ambiguous"; matches?: string[] };
-
-/** Resolves exact tab references first, then unique raw target-id prefixes. */
 export function resolveTargetIdFromTabs(
   input: string,
   tabs: Array<{ targetId: string; suggestedTargetId?: string; tabId?: string; label?: string }>,
-): TargetIdResolution {
+):
+  | { ok: true; targetId: string }
+  | { ok: false; reason: "not_found" | "ambiguous"; matches?: string[] } {
   const needle = input.trim();
   if (!needle) {
     return { ok: false, reason: "not_found" };
   }
 
-  // Friendly references and raw CDP ids share one input field, so a cross-namespace
-  // collision must fail closed instead of silently choosing a different tab.
-  const exactMatches = [
+  let matches = [
     ...new Set(
       tabs
         .filter(
@@ -147,21 +138,15 @@ export function resolveTargetIdFromTabs(
         .map((tab) => tab.targetId),
     ),
   ];
-  const onlyExact = exactMatches[0];
-  if (exactMatches.length === 1 && onlyExact !== undefined) {
-    return { ok: true, targetId: onlyExact };
+  if (matches.length === 0) {
+    const lower = normalizeLowercaseStringOrEmpty(needle);
+    matches = tabs
+      .map((tab) => tab.targetId)
+      .filter((id) => normalizeLowercaseStringOrEmpty(id).startsWith(lower));
   }
-  if (exactMatches.length > 1) {
-    return { ok: false, reason: "ambiguous", matches: exactMatches };
-  }
-
-  const lower = normalizeLowercaseStringOrEmpty(needle);
-  const matches = tabs
-    .map((t) => t.targetId)
-    .filter((id) => normalizeLowercaseStringOrEmpty(id).startsWith(lower));
 
   const only = matches.length === 1 ? matches[0] : undefined;
-  if (only) {
+  if (only !== undefined) {
     return { ok: true, targetId: only };
   }
   if (matches.length === 0) {

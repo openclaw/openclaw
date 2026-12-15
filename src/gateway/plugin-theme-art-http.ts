@@ -12,7 +12,6 @@ import { sendMethodNotAllowed } from "./http-common.js";
 import { resolveHttpImageRepresentation, sendHttpImageResponse } from "./http-image-response.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-utils.js";
 
-/** Serves published theme artwork without reopening plugin-owned files. */
 export async function handlePluginThemeArtHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -50,21 +49,19 @@ export async function handlePluginThemeArtHttpRequest(
     !request.value ||
     !themeId ||
     !THEME_LOCAL_ID_PATTERN.test(themeId) ||
-    (kind !== "hat" && kind !== "critter") ||
+    (kind !== "icon" && kind !== "hat" && kind !== "critter" && kind !== "background") ||
     !artId ||
     !THEME_ARTWORK_ID_PATTERN.test(artId)
   ) {
     respondNotFound(res);
     return true;
   }
-  const svg = resolvePluginThemeArtwork(request.value, themeId, kind, artId);
-  const image = svg
-    ? await resolveHttpImageRepresentation("theme-art.svg", Buffer.from(svg, "utf8"))
-    : undefined;
-  if (!image) {
+  const artwork = resolvePluginThemeArtwork(request.value, themeId, kind, artId);
+  const image = artwork && (await resolveHttpImageRepresentation(artwork.sourceName, artwork.body));
+  if (!artwork || !image) {
     respondNotFound(res);
     return true;
   }
-  sendHttpImageResponse({ req, res, image, filename: "plugin-theme-art.svg" });
+  sendHttpImageResponse({ req, res, image, filename: `plugin-${artwork.sourceName}` });
   return true;
 }

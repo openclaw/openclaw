@@ -1,5 +1,4 @@
-// Read-only Doctor must not rotate a server credential into a discarded database.
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { FetchLike } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBundleMcpToolRuntime } from "../agents/agent-bundle-mcp-tools.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
@@ -144,7 +143,9 @@ describe("Doctor OAuth snapshot isolation", () => {
     async ({ lane, rejected }) => {
       await withOpenClawTestState({ prefix: "openclaw-doctor-oauth-" }, async (state) => {
         const cfg = {
-          agents: { entries: { main: { default: true, workspace: state.workspaceDir } } },
+          agents: {
+            entries: { main: { workspace: state.workspaceDir, model: "openai/gpt-6-astra" } },
+          },
           mcp: {
             servers: {
               [SERVER_NAME]: {
@@ -196,7 +197,6 @@ describe("Doctor OAuth snapshot isolation", () => {
           }),
         );
 
-        // Normal runtime probing still rotates exactly once and commits the replacement.
         const liveRuntime = await createBundleMcpToolRuntime({
           cfg,
           workspaceDir: state.workspaceDir,

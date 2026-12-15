@@ -14,14 +14,12 @@ export type ClickClackAccountConfig = Omit<
   token?: unknown;
 };
 
-type ClickClackConfig = Omit<ClickClackConfigInput, "token" | "accounts"> & {
-  token?: unknown;
-  accounts?: Record<string, Partial<ClickClackAccountConfig>>;
-};
-
 export type CoreConfig = OpenClawConfig & {
   channels?: OpenClawConfig["channels"] & {
-    clickclack?: ClickClackConfig;
+    clickclack?: Omit<ClickClackConfigInput, "token" | "accounts"> & {
+      token?: unknown;
+      accounts?: Record<string, Partial<ClickClackAccountConfig>>;
+    };
   };
 };
 
@@ -89,29 +87,6 @@ export type ClickClackBotCommand = {
   updated_at: string;
 };
 
-/** One-time bot token and installer context returned by setup-code claim. */
-export type ClickClackSetupCodeClaim = {
-  contract_version?: 1;
-  api_base_url?: string;
-  token: string;
-  bot: {
-    id: string;
-    handle: string;
-    display_name: string;
-  };
-  workspace: {
-    id: string;
-    route_id: string;
-    slug: string;
-    name: string;
-  };
-  defaults: {
-    defaultTo?: string;
-    allowFrom?: string[];
-    agentActivity?: boolean;
-  };
-};
-
 export type ClickClackWorkspace = {
   id: string;
   route_id: string;
@@ -170,12 +145,6 @@ export type ClickClackEvent = {
   payload: Record<string, unknown>;
 };
 
-/**
- * Optional attribution metadata stamped onto agent-authored posts
- * (author_model / author_thinking / author_runtime). Servers that do not
- * define these columns ignore the unknown JSON fields, so sending them is
- * always safe; servers that do define them persist per-message provenance.
- */
 export type ClickClackMessageProvenance = {
   model?: string;
   thinking?: string;

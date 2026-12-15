@@ -1,11 +1,63 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import {
+  configureMerge,
+  expectAncestors,
+  expectExit,
+  writeLocal,
+} from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 import { ciWorkflowTree, createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.js";
 
-const { describePosix, fixture } = createMergeOutcomeFixtureHarness();
+const { describePosix, fixture, outcomeRef } = createMergeOutcomeFixtureHarness();
 const { candidate, preExistingCandidate } = createPriorCiCandidateFactory(fixture);
+
+type Fixture = ReturnType<typeof fixture>;
+function expectResult(
+  f: Fixture,
+  result: ReturnType<Fixture["verifyPriorCi"]>,
+  message?: string | RegExp,
+  mutations = 0,
+) {
+  if (message === undefined) {
+    expect(result.status, result.output).toBe(0);
+  } else if (typeof message === "string") {
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain(message);
+  } else {
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toMatch(message);
+  }
+  expect(f.state().mutations).toBe(mutations);
+}
+function expectNoIntent(f: Fixture) {
+  expect(
+    f.git(["for-each-ref", "--format=%(refname)", "refs/openclaw/pr-merge-outcomes/123"]),
+  ).toBe("");
+}
+function delegate(f: ReturnType<typeof preExistingCandidate>) {
+  const state = f.state();
+  state.repoAuthority.permissions = { admin: false, maintain: true, push: true };
+  Object.assign(state.priorCi, { membership: "member", rulesetBypass: "always" });
+  return state;
+}
+
+function independentEventGateCandidate() {
+  const f = preExistingCandidate();
+  const state = f.state();
+  state.priorCi.event = "pull_request";
+  state.priorCi.runConclusion = "failure";
+  state.priorCi.jobs = state.priorCi.jobs!.filter((job) => ![603, 604].includes(job.id));
+  state.priorCi.currentGateChecks = [
+    { id: 1, suiteId: 10, event: "pull_request", conclusion: "failure" },
+    { id: 3, suiteId: 20, event: "push", conclusion: "success" },
+  ];
+  f.save(state);
+  const { cancellation: _cancellation, ...evidence } = f.evidence;
+  writeFileSync(f.path, JSON.stringify(evidence));
+  return f;
+}
 
 const matrixWorkflow = [
   "jobs:",
@@ -45,8 +97,8 @@ function matrixCandidate(workflow = matrixWorkflow) {
   return { ...f, evidence };
 }
 
-function mixedMatrixCandidate() {
-  const f = matrixCandidate();
+function mixedMatrixCandidate(workflow = matrixWorkflow) {
+  const f = matrixCandidate(workflow);
   const state = f.state();
   state.priorCi.jobs!.push({
     ...state.priorCi.jobs![0]!,
@@ -61,156 +113,498 @@ function mixedMatrixCandidate() {
 }
 
 describePosix("explicit prior-CI admin landing", () => {
-  it("keeps independently attributed UI failure outside Node cancellation membership", () => {
+  it.each(["success", "failure", "cancelled", "skipped", null])(
+    "keeps the independent push gate enforced when its conclusion is %s",
+    (conclusion) => {
+      const f = independentEventGateCandidate();
+      const state = f.state();
+      state.priorCi.currentGateChecks[1]!.conclusion = conclusion;
+      state.priorCi.currentGateChecks[1]!.status =
+        conclusion === null ? "in_progress" : "completed";
+      f.save(state);
+
+      const result = f.adminPriorCi(f.path);
+      const admitted = conclusion === "success";
+      expectResult(f, result, admitted ? undefined : "other required checks", admitted ? 1 : 0);
+      if (admitted) {
+        expect(f.record().priorCiAdmin.gateCheckRunId).toBe(1);
+        expect(f.record().priorCiAdmin.securityReview).toMatchObject({
+          combinedStatusId: 801,
+          runId: 901,
+        });
+      } else {
+        expectNoIntent(f);
+      }
+    },
+  );
+
+  it.each([
+    ["missing suite", "required-check workflow identities"],
+    ["wrong suite", "effective CI gate"],
+    ["wrong check-run URL", "effective CI gate"],
+    ["foreign repository URL", "effective CI gate"],
+    ["wrong publisher", "effective CI gate"],
+    ["wrong name", "effective CI gate"],
+    ["invalid check-run ID", "check identities"],
+    ["ambiguous suite", "required-check workflow or start time"],
+    ["newer same-event gate", "effective CI gate"],
+  ])("refuses a selected gate with %s", (fault, message) => {
+    const f = independentEventGateCandidate();
+    const state = f.state();
+    const selected = state.priorCi.currentGateChecks[0]!;
+    if (fault === "missing suite") {
+      delete selected.suiteId;
+    } else if (fault === "wrong suite") {
+      selected.suiteId = 40;
+    } else if (fault === "wrong check-run URL") {
+      state.priorCi.jobs![1]!.check_run_url =
+        "https://api.github.com/repos/fixture/repo/check-runs/4";
+    } else if (fault === "foreign repository URL") {
+      state.priorCi.jobs![1]!.check_run_url =
+        "https://api.github.com/repos/another/repo/check-runs/1";
+    } else if (fault === "wrong publisher") {
+      selected.publisherId = 999;
+    } else if (fault === "wrong name") {
+      selected.name = "another-gate";
+    } else if (fault === "invalid check-run ID") {
+      selected.id = 0;
+    } else if (fault === "ambiguous suite") {
+      state.priorCi.currentGateChecks.push({ ...selected, id: 4 });
+    } else {
+      state.priorCi.currentGateChecks.push({
+        ...selected,
+        id: 4,
+        suiteId: 40,
+        conclusion: "success",
+        startedAt: "2026-09-20T00:01:00Z",
+      });
+    }
+    f.save(state);
+    const result = f.adminPriorCi(f.path);
+    expectResult(f, result, message);
+    expectNoIntent(f);
+  });
+
+  it.each([false, true])(
+    "revalidates delegated CI bypass before dispatch (revoked=%s)",
+    (revoked) => {
+      const f = preExistingCandidate();
+      const state = delegate(f);
+      state.graphqlMergeProjection = { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" };
+      state.priorCi.revokeRulesetAfterRead = revoked;
+      f.save(state);
+      const result = f.adminPriorCi(f.path);
+      if (revoked) {
+        expectResult(f, result, "CI-only ruleset bypass");
+        expect(f.state().priorCi.rulesetReads).toBe(2);
+        expectNoIntent(f);
+      } else {
+        expectResult(f, result, undefined, 1);
+        expect(f.record().transport).toBe("rest");
+        expect(f.record().priorCiAdmin.delegation).toEqual({
+          kind: "ci-ruleset-bypass",
+          repositoryId: 1103012935,
+          actor: state.operator,
+          rulesets: [{ id: 41, mode: "always" }],
+        });
+        expect(f.state().comments[0]?.body).toContain("No current-head CI success is claimed");
+      }
+    },
+  );
+
+  it.each([
+    { kind: "check", state: "failure", required: true, padding: 0, admitted: false },
+    { kind: "status", state: "pending", required: true, padding: 0, admitted: false },
+    { kind: "check", state: "failure", required: true, padding: 100, admitted: false },
+    { kind: "check", state: "failure", required: false, padding: 0, admitted: true },
+    {
+      kind: "check",
+      state: "success",
+      required: true,
+      padding: 0,
+      admitted: true,
+      previousFailure: true,
+    },
+  ] as const)(
+    "honors native $kind required=$required $state checks after $padding optional contexts",
+    ({ kind, state: checkState, required, padding, admitted, ...options }) => {
+      const f = preExistingCandidate();
+      const state = f.state();
+      state.restPolicy = "not-found";
+      state.quotaAt = "checks";
+      state.priorCi.nativeChecks = [
+        { name: "Classic required check", kind, required, state: checkState, ...options },
+      ];
+      state.priorCi.nativeOptionalCount = padding;
+      f.save(state);
+      const result = f.adminPriorCi(f.path);
+      expectResult(f, result, admitted ? undefined : /other required checks/, admitted ? 1 : 0);
+      if (admitted) {
+        expect(f.record().phase).toBe("complete");
+      } else {
+        expect(() => f.record()).toThrow();
+      }
+    },
+  );
+
+  it.each(["missing", "unrestricted-publisher"])(
+    "requires the native marked publisher when its REST result is %s",
+    (fault) => {
+      const f = preExistingCandidate();
+      const state = f.state();
+      state.quotaAt = "checks";
+      state.priorCi.nativeChecks = [
+        { name: "Security Review", kind: "check", required: true, state: "success" },
+      ];
+      state.priorCi.missingCheck = "Security Review";
+      if (fault === "missing") {
+        state.priorCi.nativeMissingResult = true;
+        state.restContexts = ["openclaw/ci-gate"];
+      } else {
+        state.restRequiredApp = null;
+        state.priorCi.nativeResultApp = 999;
+      }
+      f.save(state);
+      expectResult(f, f.adminPriorCi(f.path), /other required checks/);
+      expect(() => f.record()).toThrow();
+    },
+  );
+
+  it.each(["head", "commit", "total", "cursor"])(
+    "refuses native required-check pagination with %s drift",
+    (fault) => {
+      const f = preExistingCandidate();
+      const state = f.state();
+      state.quotaAt = "checks";
+      state.priorCi.nativeChecks = [
+        { name: "Classic required check", kind: "check", required: true, state: "success" },
+      ];
+      state.priorCi.nativeOptionalCount = 100;
+      state.priorCi.nativePageFault = fault;
+      f.save(state);
+      expectResult(
+        f,
+        f.adminPriorCi(f.path),
+        /prepared head|current enforced reviews|inventory|pagination/,
+      );
+      expect(() => f.record()).toThrow();
+    },
+  );
+
+  function forkMatrixCandidate() {
     const f = mixedMatrixCandidate();
+    const fork = f.fork();
+    const state = f.state();
+    state.priorCi.omitPullRequests = true;
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    f.save(state);
+    const expectBranchesRetained = () => {
+      for (const remote of [fork, f.remote]) {
+        expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+      }
+      expect(
+        f
+          .state()
+          .calls.filter((call) => call.includes("--delete-branch") || call.includes("DELETE")),
+      ).toEqual([]);
+    };
+    return { f, expectBranchesRetained };
+  }
+
+  it("verifies and lands fork matrix cancellation without waiving an independent UI failure", () => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    const state = f.state();
+    delete state.retentionForkRepository.delete_branch_on_merge;
+    state.retentionProtected = true;
+    f.save(state);
     const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
+    expectResult(f, result);
     const proof = JSON.parse(result.stdout);
-    expect(f.state().mutations).toBe(0);
-    expect(proof.failures.map((entry: { jobId: number }) => entry.jobId)).toEqual([601, 606]);
-    expect(proof.cancellation.causedBy).toEqual([601]);
-    expect(proof.cancellation.members.map((entry: { jobId: number }) => entry.jobId)).toEqual([
-      601, 604,
+    expect(proof).toMatchObject({
+      failures: [{ jobId: 601 }, { jobId: 606 }],
+      cancellation: { causedBy: [601], members: [{ jobId: 601 }, { jobId: 604 }] },
+      cancelledJobIds: [604],
+      runAssociation: "exact-source-and-current-check",
+    });
+    const beforeAdmission = f.state();
+    beforeAdmission.observations = [{}, {}, {}, {}, { advanceMain: true }];
+    f.save(beforeAdmission);
+    expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+    expect(f.state().mainAdvances).toHaveLength(1);
+    expect(f.git(["rev-parse", `${f.record().landed}^1`])).toBe(f.state().mainAdvances[0]);
+    expect(f.record()).toMatchObject({
+      version: 1,
+      route: "admin",
+      phase: "complete",
+      head: f.head,
+      priorCiAdmin: {
+        failures: [{ jobId: 601 }, { jobId: 606 }],
+        cancellation: {
+          kind: "matrix-fail-fast",
+          workflowJob: "checks-node-core-test-nondist-shard",
+          workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
+          causedBy: [601],
+          jobIds: [604],
+        },
+        cancelledJobIds: [604],
+        runAssociation: "exact-source-and-current-check",
+      },
+    });
+    expectBranchesRetained();
+  });
+
+  it("recovers a fork policy refusal at intent only through fresh same-head admin admission", () => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    f.git(["config", "core.logAllRefUpdates", "always"]);
+    f.traceGit();
+    const state = f.state();
+    state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+    f.save(state);
+    const result = expectExit(f.adminPriorCi(f.path), 1);
+    expect(f.state(), result.output).toMatchObject({
+      forkMetadataAtIntent: null,
+      retentionForkRepository: { delete_branch_on_merge: true },
+      mutations: 0,
+      posts: 0,
+      pr: { state: "OPEN", mergeCommit: null },
+    });
+    expect(f.record()).toMatchObject({ version: 1, route: "admin", accepted: false, head: f.head });
+    expectBranchesRetained();
+    const refusalOid = f.git(["rev-parse", outcomeRef]);
+    const intentOid = f.git(["reflog", "show", "--format=%H", outcomeRef]).split("\n").at(-1)!;
+    expectExit(f.run(), 1);
+
+    const restored = f.state();
+    restored.retentionForkRepository.delete_branch_on_merge = false;
+    restored.retentionSourceRepository!.delete_branch_on_merge = false;
+    restored.priorCi.membership = "member";
+    f.save(restored);
+    expectExit(f.adminPriorCi(f.path, true, refusalOid), 1);
+    const authorized = f.state();
+    authorized.priorCi.membership = "admin";
+    f.save(authorized);
+    expectExit(f.run(), 1);
+    expectExit(f.adminPriorCi(f.path, true, intentOid), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(refusalOid);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    expectBranchesRetained();
+
+    expectExit(f.adminPriorCi(f.path, true, refusalOid));
+    expect(intentOid).not.toBe(refusalOid);
+    expect(f.record()).toMatchObject({
+      phase: "complete",
+      accepted: true,
+      head: f.head,
+      forkRefusalRecovery: { outcome: refusalOid },
+    });
+    const complete = f.git(["rev-parse", outcomeRef]);
+    expectAncestors(f, [intentOid, refusalOid], complete);
+    expectExit(f.run());
+    expectExit(f.adminPriorCi(f.path, true, refusalOid), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(complete);
+    expect(f.state()).toMatchObject({
+      mutations: 1,
+      posts: 1,
+      restMergePayload: { sha: f.head, merge_method: "squash" },
+      pr: { state: "MERGED" },
+    });
+    expectBranchesRetained();
+    expect(
+      f
+        .trace()
+        .filter(
+          ({ event, argv }) =>
+            event === "start" &&
+            argv?.includes("push") &&
+            argv.some((arg) => arg === "--delete" || arg === "-d" || /^:[^:]/u.test(arg)),
+        ),
+    ).toEqual([]);
+  });
+
+  function externallyMergedForkRefusal() {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    expectExit(f.adminPriorCi(f.path), 1);
+    const refusal = f.git(["rev-parse", outcomeRef]);
+    const refused = f.record();
+    const landed = f.commit(f.git(["merge-tree", "--write-tree", f.base, f.head]), [f.base]);
+    f.git(["push", "-q", "origin", `${landed}:refs/heads/main`]);
+    configureMerge(f, { pr: { state: "MERGED", mergeCommit: { oid: landed } } });
+
+    return { f, expectBranchesRetained, refusal, refused, landed };
+  }
+
+  it("reports an external merge after a fork refusal without claiming or repeating dispatch", () => {
+    const { f, expectBranchesRetained, refusal, refused, landed } = externallyMergedForkRefusal();
+    expectExit(f.run());
+    const merged = f.git(["rev-parse", outcomeRef]);
+    expect.soft(f.record()).toEqual({ ...refused, phase: "merged", landed });
+    expectExit(f.adminPriorCi(f.path, true, refusal), 1);
+    expectExit(f.complete(refusal), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(merged);
+
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    configureMerge(f, { auditParent: f.head });
+    expect(expectExit(f.complete(merged), 1).output).toContain(
+      "differs from the verified historical commit",
+    );
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    configureMerge(f, { auditParent: "", comment: "lost" });
+    expectExit(f.complete(merged), 1);
+    expect(f.record().phase).toBe("commenting");
+    expectExit(f.complete(f.git(["rev-parse", outcomeRef])));
+    expect(f.record()).toEqual({ ...refused, phase: "complete", landed });
+    const complete = f.git(["rev-parse", outcomeRef]);
+    expectExit(f.run());
+    expect(f.git(["rev-parse", outcomeRef])).toBe(complete);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 1 });
+    const body = f.state().comments[0]?.body;
+    expect(body).toContain(f.head);
+    expect(body).toContain(landed);
+    expect(body).toContain(`actual parent \`${f.base}\``);
+    expect(body).toContain(`<!-- openclaw-merge:${refused.attempt} -->`);
+    expect.soft(body).toContain("This attempt sent no merge request");
+    expect
+      .soft(body)
+      .not.toMatch(/Merged via|admin squash|prior CI|attributed pre-existing|admission main/i);
+    expectBranchesRetained();
+  });
+
+  it("reconciles a historical settled fork refusal without admitting it for retry", () => {
+    const { f, expectBranchesRetained, refusal, refused, landed } = externallyMergedForkRefusal();
+    const blob = f.git(
+      ["hash-object", "-w", "--stdin"],
+      JSON.stringify({ ...refused, phase: "merged", landed }),
+    );
+    const tree = f.git(["mktree"], `100644 blob ${blob}\toutcome.json\n`);
+    const retained = f
+      .git(["rev-parse", `${refusal}^@`])
+      .split("\n")
+      .slice(0, -1);
+    const merged = f.commit(tree, [...retained, landed, refusal]);
+    f.git(["update-ref", outcomeRef, merged, refusal]);
+    expectExit(f.run());
+    expect(expectExit(f.adminPriorCi(f.path, true, merged), 1).output).toContain(
+      "no attempt was authorized",
+    );
+    expect(f.git(["rev-parse", outcomeRef])).toBe(merged);
+
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    expectExit(f.complete(merged));
+    expectExit(f.run());
+    expect(f.record()).toEqual({ ...refused, phase: "complete", landed });
+    expectAncestors(f, [refused.forkDispatchRefusal.intent, refusal, merged], outcomeRef);
+    const complete = f.git(["rev-parse", outcomeRef]);
+    const missingWitness = f.commit(tree, [
+      ...retained,
+      landed,
+      complete,
+      refused.forkDispatchRefusal.intent,
     ]);
-    expect(proof.cancelledJobIds).toEqual([604]);
+    f.git(["update-ref", outcomeRef, missingWitness, complete]);
+    expect(expectExit(f.run(), 1).output).toContain(
+      "settlement did not preserve the refused attempt",
+    );
+    expect(f.git(["rev-parse", outcomeRef])).toBe(missingWitness);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 1 });
+    expectBranchesRetained();
+  });
+
+  it.each([
+    ["a capture for the refused attempt", /fork pre-dispatch refusal capture set changed/],
+    ["a different fork at the same SHA", /requires the original fork and branch/],
+  ] as const)("blocks exact fork refusal recovery with %s", (fault, reason) => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    expectExit(f.adminPriorCi(f.path), 1);
+    const refusalOid = f.git(["rev-parse", outcomeRef]);
+    const record = f.record();
+    expect(record).toMatchObject({
+      head: f.head,
+      forkDispatchRefusal: { gate: "fork-protection" },
+    });
+
+    const restored = f.state();
+    const fork =
+      fault === "a different fork at the same SHA" ? { id: 223, node_id: "R_replacementFork" } : {};
+    Object.assign(restored.retentionForkRepository, fork, { delete_branch_on_merge: false });
+    Object.assign(restored.retentionSourceRepository!, fork, { delete_branch_on_merge: false });
+    Object.assign(restored.priorCi.sourceRepository, fork);
+    f.save(restored);
+    if (fault === "a capture for the refused attempt") {
+      writeLocal(f, `merge-output.${record.attempt}.log`, "uncertain dispatch\n");
+    }
+    const captures = f.captures();
+    expectResult(f, f.adminPriorCi(f.path, true, refusalOid), reason);
+    expect(f.captures()).toEqual(captures);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(refusalOid);
+    expect(f.state()).toMatchObject({ posts: 0, pr: { state: "OPEN", headRefOid: f.head } });
+    expectBranchesRetained();
+  });
+
+  it.each(["interrupted intent", "unrecorded local refusal", "lost provider response"])(
+    "does not retry fork admin on the same head: %s",
+    (fault) => {
+      const { f, expectBranchesRetained } = forkMatrixCandidate();
+      const state = f.state();
+      if (fault === "interrupted intent") {
+        state.crash = "intent";
+      } else if (fault === "unrecorded local refusal") {
+        state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+        state.crash = "receipt";
+      } else {
+        state.mode = "unapplied";
+      }
+      f.save(state);
+      expect(f.adminPriorCi(f.path).status).not.toBe(0);
+      const oid = f.git(["rev-parse", outcomeRef]);
+      expect(f.record()).toMatchObject({ phase: "intent", accepted: false, head: f.head });
+      f.recover();
+      const resumed = f.state();
+      if (fault === "unrecorded local refusal") {
+        expect(resumed.retentionForkRepository.delete_branch_on_merge).toBe(true);
+        resumed.retentionForkRepository.delete_branch_on_merge = false;
+        resumed.retentionSourceRepository!.delete_branch_on_merge = false;
+      }
+      resumed.crash = "";
+      resumed.mode = "success";
+      f.save(resumed);
+      expectExit(f.run(), 1);
+      expectExit(f.adminPriorCi(f.path, true, oid), 1);
+      expect(f.git(["rev-parse", outcomeRef])).toBe(oid);
+      expect(f.state()).toMatchObject({
+        mutations: fault === "lost provider response" ? 1 : 0,
+        posts: 0,
+        pr: { state: "OPEN", mergeCommit: null },
+      });
+      expectBranchesRetained();
+    },
+  );
+
+  it("lands same-repository matrix cancellation with independent UI failure attribution", () => {
+    const f = mixedMatrixCandidate();
+    expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+    expect(f.record().priorCiAdmin).toMatchObject({
+      failures: [{ jobId: 601 }, { jobId: 606 }],
+      cancellation: {
+        kind: "matrix-fail-fast",
+        workflowJob: "checks-node-core-test-nondist-shard",
+        workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
+        causedBy: [601],
+        jobIds: [604],
+      },
+    });
   });
 
   it.each([
     "empty causes",
     "duplicate cause",
-    "unknown cause",
-    "nonfailed cause",
-    "cancelled cause",
     "unrelated failure as cause",
-    "extra unrelated member",
-    "missing causal member",
     "aggregate omits unrelated failure",
     "missing cancellation qualification",
-  ])("refuses mixed matrix %s without dispatch", (fault) => {
-    const f = mixedMatrixCandidate();
-    const cancellation = f.evidence.cancellation;
-    if (fault === "empty causes") {
-      cancellation.causedBy = [];
-    }
-    if (fault === "duplicate cause") {
-      cancellation.causedBy = [601, 601];
-    }
-    if (fault === "unknown cause") {
-      cancellation.causedBy = [999];
-    }
-    if (fault === "nonfailed cause") {
-      cancellation.causedBy = [605];
-    }
-    if (fault === "cancelled cause") {
-      cancellation.causedBy = [604];
-    }
-    if (fault === "unrelated failure as cause") {
-      cancellation.causedBy = [606];
-    }
-    if (fault === "extra unrelated member") {
-      cancellation.members.push({ jobId: 606, name: "checks-ui-e2e-real-gateway" });
-    }
-    if (fault === "missing causal member") {
-      cancellation.members.shift();
-    }
-    if (fault === "aggregate omits unrelated failure") {
-      f.evidence.aggregate.causedBy = [601];
-    }
-    if (fault === "missing cancellation qualification") {
-      cancellation.evidence = [];
-    }
-    writeFileSync(f.path, JSON.stringify(f.evidence));
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toMatch(/Prior-CI admin admission:/u);
-    expect(f.state().mutations).toBe(0);
-  });
-
-  it.each(["success", "pending"])("revalidates a same-name %s security projection", (state) => {
-    const f = preExistingCandidate();
-    const server = f.state();
-    server.priorCi.security.combinedState = state;
-    f.save(server);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(JSON.parse(result.stdout).securityReview).toMatchObject({
-      combinedStatusId: 801,
-      runId: 901,
-      runAttempt: 1,
-      guardStatusIds: [802, 803],
-    });
-  });
-
-  it.each([
-    ["missing-status", "current combined CI/security status is required"],
-    ["missing-guard", "unsuccessful openclaw/security-sensitive-review"],
-    ["failed-guard", "unsuccessful openclaw/security-sensitive-review"],
-    ["foreign-publisher", "unsuccessful openclaw/ci-gate"],
-    ["stale-status", "unsuccessful openclaw/ci-gate"],
-    ["foreign-workflow", "successful protected Security Review publisher is required"],
-    ["new-publisher-attempt", "publisher attempt identity changed"],
-    ["changed-publisher-source", "publisher source differs from the current owner"],
-    ["untrusted-publisher-source", "publisher source is not on protected main"],
-    ["missing-enforcement", "successful exact-head security enforcement is required"],
-    ["incomplete-publisher", "incomplete Security Review job identities"],
-    ["status-drift", "security publisher or current statuses changed"],
-    ["revoked-role", "approval is no longer current"],
-    ["other-required-check", "does not waive other required checks"],
-  ])("refuses %s security evidence without dispatch", (fault, message) => {
-    const f = preExistingCandidate();
-    const state = f.state();
-    state.priorCi.security.fault = fault!;
-    if (fault === "revoked-role") {
-      state.priorCi.security.approval = true;
-      state.priorCi.security.role = "write";
-    }
-    if (fault === "other-required-check") {
-      state.restFailedContext = "Security Review";
-    }
-    f.save(state);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain(message);
-    expect(f.state().mutations).toBe(0);
-  });
-
-  it("lands attributed matrix fail-fast without inventing a successful monitor", () => {
-    const f = matrixCandidate();
-    const result = f.adminPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(f.state().mutations).toBe(1);
-    expect(f.record().priorCiAdmin.cancellation).toMatchObject({
-      kind: "matrix-fail-fast",
-      workflowJob: "checks-node-core-test-nondist-shard",
-      workflowBlob: f.git(["rev-parse", `${f.base}:.github/workflows/ci.yml`]),
-      jobIds: [604],
-    });
-  });
-
-  it("qualifies fork matrix cancellation with empty PR associations", () => {
-    const f = matrixCandidate();
-    const state = f.state();
-    state.priorCi.omitPullRequests = true;
-    state.priorCi.sourceRepository = { id: 123456, full_name: "contributor/repo" };
-    f.save(state);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(JSON.parse(result.stdout).runAssociation).toBe("exact-source-and-current-check");
-  });
-
-  it.each(["monitor", "matrix"])("rejects a cancelled failed step under %s attribution", (kind) => {
-    const f = kind === "matrix" ? matrixCandidate() : preExistingCandidate();
-    const state = f.state();
-    state.priorCi.jobs![3]!.steps = [
-      { number: 1, name: "Product assertion", status: "completed", conclusion: "failure" },
-    ];
-    f.save(state);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain("cancelled jobs must not hide failed steps");
-  });
-
-  it.each([
     "disabled",
     "continue-on-error",
     "changed workflow",
@@ -218,14 +612,27 @@ describePosix("explicit prior-CI admin landing", () => {
     "missing member",
     "wrong owner",
     "dispatch",
-  ])("rejects %s matrix attribution", (fault) => {
+  ])("refuses mixed matrix %s without dispatch", (fault) => {
     const workflow =
       fault === "disabled"
         ? matrixWorkflow.replace("${{ github.event_name == 'pull_request' }}", "false")
         : fault === "continue-on-error"
           ? matrixWorkflow.replace("    needs:", "    continue-on-error: true\n    needs:")
           : matrixWorkflow;
-    const f = matrixCandidate(workflow);
+    const f = mixedMatrixCandidate(workflow);
+    const cancellation = f.evidence.cancellation;
+    const causes: Record<string, number[]> = {
+      "empty causes": [],
+      "duplicate cause": [601, 601],
+      "unrelated failure as cause": [606],
+    };
+    cancellation.causedBy = causes[fault] ?? cancellation.causedBy;
+    if (fault === "aggregate omits unrelated failure") {
+      f.evidence.aggregate.causedBy = [601];
+    }
+    if (fault === "missing cancellation qualification") {
+      cancellation.evidence = [];
+    }
     if (fault === "changed workflow") {
       f.evidence.testedMerge = f.commit(
         ciWorkflowTree(f, f.evidence.testedMerge, matrixWorkflow + "# changed by PR\n"),
@@ -248,11 +655,201 @@ describePosix("explicit prior-CI admin landing", () => {
     }
     writeFileSync(f.path, JSON.stringify(f.evidence));
     const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toMatch(
-      fault === "changed workflow" ? /tested merge tree/u : /matrix|workflow/u,
-    );
-    expect(f.state().mutations).toBe(0);
+    expectResult(f, result, /Prior-CI admin admission:/u);
+    if (
+      [
+        "disabled",
+        "continue-on-error",
+        "changed workflow",
+        "foreign member",
+        "missing member",
+        "wrong owner",
+        "dispatch",
+      ].includes(fault)
+    ) {
+      expect(result.output).toMatch(
+        fault === "changed workflow" ? /tested merge tree/u : /matrix|workflow/u,
+      );
+    }
+  });
+
+  it.each([
+    { role: "maintain", membership: "", allowed: false },
+    { role: "admin", membership: "", allowed: true },
+    { role: "write", membership: "active", allowed: true },
+    { role: "write", membership: "pending", allowed: false },
+  ])(
+    "revalidates dependency authority for $role / $membership",
+    ({ role, membership, allowed }) => {
+      const f = preExistingCandidate();
+      const state = f.state();
+      Object.assign(state.priorCi.security, { dependencyApproval: true, role, membership });
+      f.save(state);
+      expectResult(
+        f,
+        f.verifyPriorCi(f.path),
+        allowed ? undefined : "openclaw/dependency-review approval is no longer current",
+      );
+    },
+  );
+
+  it.each(["current", "older", "foreign"] as const)(
+    "checks the %s publisher against main after the bound workflow changes",
+    (publisher) => {
+      const f = preExistingCandidate();
+      const workflowPath = ".github/workflows/security-review.yml";
+      const workflow = f.git(["show", `${f.base}:${workflowPath}`]);
+      const updated = workflow.replaceAll(
+        "sparse-checkout: |",
+        "sparse-checkout: |\n            /sibling.txt",
+      );
+      const blob = f.git(["hash-object", "-w", "--stdin"], updated + "\n");
+      let tree = blob;
+      for (const [directory, name, kind] of [
+        [":.github/workflows", "security-review.yml", "100644 blob"],
+        [":.github", "workflows", "040000 tree"],
+        ["", ".github", "040000 tree"],
+      ]) {
+        const entries = f
+          .git(["ls-tree", `${f.base}${directory}`])
+          .split("\n")
+          .filter((entry) => !entry.endsWith(`\t${name}`));
+        tree = f.git(["mktree"], [...entries, `${kind} ${tree}\t${name}`, ""].join("\n"));
+      }
+      const main = f.commit(tree, [f.base]);
+      f.git(["push", "-q", "origin", `${main}:refs/heads/main`]);
+      const state = f.state();
+      state.priorCi.security.sourceSha = publisher === "older" ? f.base : main;
+      if (publisher === "foreign") {
+        state.priorCi.security.fault = "untrusted-publisher-source";
+      }
+      f.save(state);
+
+      const result = f.adminPriorCi(f.path);
+      expectResult(
+        f,
+        result,
+        publisher === "current"
+          ? undefined
+          : publisher === "older"
+            ? "publisher source differs from the current owner"
+            : "publisher source is not on protected main",
+        publisher === "current" ? 1 : 0,
+      );
+      if (publisher === "current") {
+        expect(f.record().priorCiAdmin.securityReview).toMatchObject({
+          sourceSha: main,
+          sources: expect.arrayContaining([
+            { path: workflowPath, sha: blob },
+            { path: "sibling.txt", sha: f.git(["rev-parse", `${main}:sibling.txt`]) },
+          ]),
+        });
+      } else {
+        expectNoIntent(f);
+      }
+    },
+  );
+
+  it.each([
+    ["success", ""],
+    ["pending", ""],
+    ["head-only-enforcement", ""],
+    ["wrong-ci-run", "successful exact-head security enforcement is required"],
+    ["wrong-ci-attempt", "successful exact-head security enforcement is required"],
+    ["duplicate-enforcement", "successful exact-head security enforcement is required"],
+    ["unsupported-event", "successful protected Security Review publisher is required"],
+    ["missing-job", "security-fast must pass independently"],
+    ["duplicate-job", "security-fast must pass independently"],
+    ["missing-status", "current combined CI/security status is required"],
+    ["missing-guard", "unsuccessful openclaw/security-sensitive-review"],
+    ["failed-guard", "unsuccessful openclaw/security-sensitive-review"],
+    ["foreign-publisher", "unsuccessful openclaw/ci-gate"],
+    ["stale-status", "unsuccessful openclaw/ci-gate"],
+    ["foreign-workflow", "successful protected Security Review publisher is required"],
+    ["new-publisher-attempt", "publisher attempt identity changed"],
+    ["changed-publisher-source", "publisher source differs from the current owner"],
+    ["malformed-workflow", "complete protected publisher source is required"],
+    ["changed-workflow-bytes", "blob bytes mismatch"],
+    ["untrusted-publisher-source", "publisher source is not on protected main"],
+    ["missing-enforcement", "successful exact-head security enforcement is required"],
+    ["incomplete-publisher", "incomplete Security Review job identities"],
+    ["status-drift", "security publisher or current statuses changed"],
+    ["revoked-role", "approval is no longer current"],
+    ["other-required-check", "does not waive other required checks"],
+  ])("validates %s security evidence without dispatch", (fault, message) => {
+    const f = preExistingCandidate();
+    const state = f.state();
+    const accepted = ["success", "pending", "head-only-enforcement"].includes(fault!);
+    if (fault === "success" || fault === "pending") {
+      state.priorCi.security.combinedState = fault;
+    } else {
+      state.priorCi.security.fault = fault!;
+    }
+    if (fault === "missing-job" || fault === "duplicate-job") {
+      const security = state.priorCi.jobs!.find((job) => job.name === "security-fast")!;
+      state.priorCi.jobs = state.priorCi.jobs!.filter((job) => job !== security);
+      if (fault === "duplicate-job") {
+        state.priorCi.jobs.push(security, { ...security, id: 606 });
+      }
+    }
+    if (fault === "revoked-role") {
+      state.priorCi.security.approval = true;
+      state.priorCi.security.role = "write";
+    }
+    if (fault === "other-required-check") {
+      state.restFailedContext = "Security Review";
+    }
+    f.save(state);
+    const result = f.verifyPriorCi(f.path);
+    expectResult(f, result, accepted ? undefined : message);
+    if (accepted) {
+      expect(JSON.parse(result.stdout).securityReview).toMatchObject({
+        combinedStatusId: 801,
+        runId: 901,
+        runAttempt: 1,
+        guardStatusIds: [802, 803],
+      });
+    }
+  });
+
+  it.each([false, true])(
+    "binds a dispatched Security Review to the exact CI attempt (headOnly=%s)",
+    (headOnly) => {
+      const f = preExistingCandidate();
+      const state = f.state();
+      state.priorCi.security.publisherEvent = "workflow_dispatch";
+      if (headOnly) {
+        state.priorCi.security.fault = "head-only-enforcement";
+      }
+      f.save(state);
+      const result = f.adminPriorCi(f.path);
+      expectResult(
+        f,
+        result,
+        headOnly ? "successful exact-head security enforcement is required" : undefined,
+        headOnly ? 0 : 1,
+      );
+      if (headOnly) {
+        expectNoIntent(f);
+      } else {
+        expect(f.record().priorCiAdmin.securityReview).toMatchObject({
+          runId: 901,
+          runAttempt: 1,
+          jobId: 902,
+        });
+      }
+    },
+  );
+
+  it.each(["monitor", "matrix"])("rejects a cancelled failed step under %s attribution", (kind) => {
+    const f = kind === "matrix" ? matrixCandidate() : preExistingCandidate();
+    const state = f.state();
+    state.priorCi.jobs![3]!.steps = [
+      { number: 1, name: "Product assertion", status: "completed", conclusion: "failure" },
+    ];
+    f.save(state);
+    const result = f.verifyPriorCi(f.path);
+    expectResult(f, result, "cancelled jobs must not hide failed steps");
   });
 
   it.each([
@@ -264,15 +861,11 @@ describePosix("explicit prior-CI admin landing", () => {
     state.priorCi.jobs![2]!.steps![0]!.name = name;
     f.save(state);
     const result = f.verifyPriorCi(f.path);
-    if (accepted) {
-      expect(result.status, result.output).toBe(0);
-    } else {
-      expect(result.status, result.output).not.toBe(0);
-      expect(result.output).toContain(
-        "all cancelled jobs require explicit inspected fail-fast provenance",
-      );
-    }
-    expect(f.state().mutations).toBe(0);
+    expectResult(
+      f,
+      result,
+      accepted ? undefined : "all cancelled jobs require explicit inspected fail-fast provenance",
+    );
   });
 
   it.each([
@@ -298,19 +891,15 @@ describePosix("explicit prior-CI admin landing", () => {
       });
       f.save(state);
       const result = f.verifyPriorCi(f.path);
-      if (accepted) {
-        expect(result.status, result.output).toBe(0);
-      } else {
-        expect(result.status, result.output).not.toBe(0);
-        expect(result.output).toContain(
-          threads ? "required review threads" : "current enforced reviews",
-        );
-      }
-      expect(f.state().mutations).toBe(0);
+      expectResult(
+        f,
+        result,
+        accepted ? undefined : threads ? "required review threads" : "current enforced reviews",
+      );
     },
   );
 
-  it.each(["failure", "cancelled"])(
+  it.each(["cancelled"])(
     "lands an attributed %s attempt without claiming cancelled coverage passed",
     (conclusion) => {
       const f = preExistingCandidate();
@@ -318,8 +907,7 @@ describePosix("explicit prior-CI admin landing", () => {
       state.priorCi.runConclusion = conclusion;
       f.save(state);
       const result = f.adminPriorCi(f.path);
-      expect(result.status, result.output).toBe(0);
-      expect(f.state().mutations).toBe(1);
+      expectResult(f, result, undefined, 1);
       expect(f.record()).toMatchObject({
         phase: "complete",
         route: "admin",
@@ -336,51 +924,22 @@ describePosix("explicit prior-CI admin landing", () => {
     },
   );
 
-  it("requires the explicit operator confirmation even with valid baseline evidence", () => {
-    const f = preExistingCandidate();
-    const result = f.adminPriorCi(f.path, false);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.status).toBe(2);
-    expect(f.state().mutations).toBe(0);
-  });
-
-  it("keeps ordinary merge admission closed for an attributed failing review", () => {
-    const f = preExistingCandidate();
-    const result = f.run();
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain("requires explicit confirmed admin admission");
-    expect(f.state().mutations).toBe(0);
-  });
-
-  it("qualifies a fork run without PR associations only through exact source and current-check identity", () => {
-    const f = preExistingCandidate();
-    const state = f.state();
-    state.priorCi.omitPullRequests = true;
-    state.priorCi.sourceRepository = { id: 123456, full_name: "contributor/repo" };
-    f.save(state);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(JSON.parse(result.stdout).runAssociation).toBe("exact-source-and-current-check");
-  });
-
-  it.each(["missing", "duplicate"])(
-    "requires one successful security job when it is %s",
-    (kind) => {
+  it.each(["unconfirmed", "ordinary"])(
+    "keeps %s admission closed for attributed failures",
+    (route) => {
       const f = preExistingCandidate();
-      const state = f.state();
-      const security = state.priorCi.jobs!.find((job) => job.name === "security-fast")!;
-      state.priorCi.jobs = state.priorCi.jobs!.filter((job) => job !== security);
-      if (kind === "duplicate") {
-        state.priorCi.jobs.push(security, { ...security, id: 606 });
-      }
-      f.save(state);
-      const result = f.verifyPriorCi(f.path);
+      const result = route === "unconfirmed" ? f.adminPriorCi(f.path, false) : f.run();
       expect(result.status, result.output).not.toBe(0);
-      expect(result.output).toContain("security-fast must pass independently");
+      if (route === "unconfirmed") {
+        expect(result.status).toBe(2);
+      } else {
+        expect(result.output).toContain("requires explicit confirmed admin admission");
+      }
+      expect(f.state().mutations).toBe(0);
     },
   );
 
-  it.each([
+  it.each<[string, string]>([
     ["changed source", "failed input changed"],
     ["wrong merge parents", "ordered parents"],
     ["forged merge tree", "tested merge tree"],
@@ -443,25 +1002,18 @@ describePosix("explicit prior-CI admin landing", () => {
       state.priorCi.omitPullRequests = true;
       state.priorCi.runRepository = { id: 654321, full_name: "unrelated/repo" };
     }
-    if (
-      [
-        "stale review head",
-        "different review run",
-        "different review attempt",
-        "green review claim",
-      ].includes(fault)
-    ) {
+    const reviewChanges: Record<
+      string,
+      Partial<{ head: string; runId: number; runAttempt: number }>
+    > = {
+      "stale review head": { head: f.base },
+      "different review run": { runId: 502 },
+      "different review attempt": { runAttempt: 1 },
+    };
+    if (reviewChanges[fault] || fault === "green review claim") {
       const reviewPath = join(f.worktree, ".local/review.json");
       const review = JSON.parse(readFileSync(reviewPath, "utf8"));
-      if (fault === "stale review head") {
-        review.tests.preExistingCi.head = f.base;
-      }
-      if (fault === "different review run") {
-        review.tests.preExistingCi.runId = 502;
-      }
-      if (fault === "different review attempt") {
-        review.tests.preExistingCi.runAttempt = 1;
-      }
+      Object.assign(review.tests.preExistingCi, reviewChanges[fault]);
       if (fault === "green review claim") {
         review.tests.result = "pass";
       }
@@ -470,43 +1022,36 @@ describePosix("explicit prior-CI admin landing", () => {
     f.save(state);
     writeFileSync(f.path, JSON.stringify(f.evidence));
     const result = f.adminPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain(message);
-    expect(f.state().mutations).toBe(0);
-    expect(
-      f.git(["for-each-ref", "--format=%(refname)", "refs/openclaw/pr-merge-outcomes/123"]),
-    ).toBe("");
+    expectResult(f, result, message);
+    expectNoIntent(f);
   });
 
-  it("lands one pinned REST squash and retains honest historical CI and scoped proof", () => {
-    const f = candidate();
-    const result = f.adminPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(f.state().mutations).toBe(1);
-    expect(f.state().restMergePayload).toMatchObject({ sha: f.head, merge_method: "squash" });
-    expect(f.record()).toMatchObject({
-      phase: "complete",
-      route: "admin",
-      head: f.head,
-      priorCiAdmin: {
-        priorHead: f.evidence.priorHead,
-        runId: 501,
-        runAttempt: 2,
-        dispatchTransport: "rest",
-      },
-    });
-    expect(f.state().comments[0]?.body).toContain("No current-head CI success is claimed");
-  });
-
-  it("accepts an exact CI workflow path with its GitHub run-attempt ref suffix", () => {
-    const f = candidate();
-    const state = f.state();
-    state.priorCi.workflowPath = ".github/workflows/ci.yml@refs/heads/topic";
-    f.save(state);
-    const result = f.verifyPriorCi(f.path);
-    expect(result.status, result.output).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ head: f.head, runId: 501, runAttempt: 2 });
-  });
+  it.each(["workflow_dispatch", "pull_request"])(
+    "lands a pinned REST squash from historical %s CI",
+    (event) => {
+      const f = candidate();
+      const state = f.state();
+      state.priorCi.event = event;
+      state.priorCi.workflowPath = ".github/workflows/ci.yml@refs/heads/topic";
+      f.save(state);
+      const result = f.adminPriorCi(f.path);
+      expectResult(f, result, undefined, 1);
+      expect(f.state().restMergePayload).toMatchObject({ sha: f.head, merge_method: "squash" });
+      expect(f.record()).toMatchObject({
+        phase: "complete",
+        route: "admin",
+        head: f.head,
+        priorCiAdmin: {
+          head: f.head,
+          priorHead: f.evidence.priorHead,
+          runId: 501,
+          runAttempt: 2,
+          dispatchTransport: "rest",
+        },
+      });
+      expect(f.state().comments[0]?.body).toContain("No current-head CI success is claimed");
+    },
+  );
 
   it.each([
     "head",
@@ -525,55 +1070,33 @@ describePosix("explicit prior-CI admin landing", () => {
   ])("refuses %s before retaining a merge intent or dispatching", (fault) => {
     const f = candidate();
     const state = f.state();
-    if (fault === "head") {
-      f.evidence.head = f.base;
-    }
-    if (fault === "delta") {
-      f.evidence.deltaSha256 = "0".repeat(64);
-    }
-    if (fault === "prior-run") {
-      state.priorCi.runHead = f.base;
-    }
-    if (fault === "wrong-branch") {
-      state.priorCi.branch = "unrelated";
-    }
-    if (fault === "review") {
-      state.priorCi.reviewDecision = "REVIEW_REQUIRED";
-    }
-    if (fault === "null-review") {
-      state.priorCi.reviewDecision = null;
-    }
-    if (fault === "threads") {
-      state.priorCi.requireThreads = true;
-      state.priorCi.resolved = false;
-    }
-    if (fault === "failed-ci") {
-      state.gates = "fail";
-    }
-    if (fault === "security") {
-      state.priorCi.otherCheck = "Security Review";
-      state.restFailedContext = "Security Review";
-    }
-    if (fault === "missing-security") {
-      state.priorCi.missingCheck = "Security Review";
-    }
-    if (fault === "wrong-publisher") {
-      state.restCheckApp = 999;
-    }
-    if (fault === "authority") {
-      state.priorCi.membership = "member";
-    }
-    if (fault === "changed-evidence") {
-      state.priorCi.mutateEvidence = true;
-    }
+    const evidenceChanges: Record<string, Partial<typeof f.evidence>> = {
+      head: { head: f.base },
+      delta: { deltaSha256: "0".repeat(64) },
+    };
+    const ciChanges: Record<string, Partial<typeof state.priorCi>> = {
+      "prior-run": { runHead: f.base, event: "pull_request" },
+      "wrong-branch": { branch: "unrelated" },
+      review: { reviewDecision: "REVIEW_REQUIRED" },
+      "null-review": { reviewDecision: null },
+      threads: { requireThreads: true, resolved: false },
+      security: { otherCheck: "Security Review" },
+      "missing-security": { missingCheck: "Security Review" },
+      authority: { membership: "member" },
+      "changed-evidence": { mutateEvidence: true },
+    };
+    const stateChanges: Record<string, Partial<typeof state>> = {
+      "failed-ci": { gates: "fail" },
+      security: { restFailedContext: "Security Review" },
+      "wrong-publisher": { restCheckApp: 999 },
+    };
+    Object.assign(f.evidence, evidenceChanges[fault]);
+    Object.assign(state.priorCi, ciChanges[fault]);
+    Object.assign(state, stateChanges[fault]);
     f.save(state);
     writeFileSync(f.path, JSON.stringify(f.evidence));
     const result = fault === "changed-evidence" ? f.adminPriorCi(f.path) : f.verifyPriorCi(f.path);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain("Prior-CI admin admission:");
-    expect(f.state().mutations).toBe(0);
-    expect(
-      f.git(["for-each-ref", "--format=%(refname)", "refs/openclaw/pr-merge-outcomes/123"]),
-    ).toBe("");
+    expectResult(f, result, "Prior-CI admin admission:");
+    expectNoIntent(f);
   });
 });

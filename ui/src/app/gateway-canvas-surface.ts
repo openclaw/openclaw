@@ -13,16 +13,10 @@ export function createGatewayCanvasSurfaceLease(
   let canvasSurfaceLeaseClient: GatewayBrowserClient | null = null;
   let canvasSurfaceLeaseGeneration = 0;
   let canRefresh = false;
-  const loadCanvasSurfaceLease = (): Promise<CanvasSurfaceLease> => {
-    if (canvasSurfaceLease) {
-      return Promise.resolve(canvasSurfaceLease);
-    }
-    if (canvasSurfaceLeaseLoad) {
-      return canvasSurfaceLeaseLoad;
-    }
-    const load = import("./canvas-surface-lease.runtime.ts").then(
-      ({ createCanvasSurfaceLease }) => {
-        const lease = createCanvasSurfaceLease({
+  const loadCanvasSurfaceLease = (): Promise<CanvasSurfaceLease> =>
+    (canvasSurfaceLeaseLoad ??= import("./canvas-surface-lease.runtime.ts")
+      .then(({ createCanvasSurfaceLease }) => {
+        canvasSurfaceLease = createCanvasSurfaceLease({
           request: (method, params) => {
             const requestClient = canvasSurfaceLeaseClient;
             if (!requestClient || currentClient() !== requestClient) {
@@ -39,18 +33,12 @@ export function createGatewayCanvasSurfaceLease(
             onChange(canvasPluginSurfaceUrl);
           },
         });
-        canvasSurfaceLease = lease;
-        return lease;
-      },
-    );
-    canvasSurfaceLeaseLoad = load;
-    void load.catch(() => {
-      if (canvasSurfaceLeaseLoad === load) {
+        return canvasSurfaceLease;
+      })
+      .catch((error: unknown) => {
         canvasSurfaceLeaseLoad = null;
-      }
-    });
-    return load;
-  };
+        throw error;
+      }));
   const beginCanvasSurfaceLease = (
     nextClient: GatewayBrowserClient,
     auth: GatewayHelloOk["auth"],
@@ -60,8 +48,6 @@ export function createGatewayCanvasSurfaceLease(
     canvasSurfaceLeaseGeneration += 1;
     canvasSurfaceLeaseClient = nextClient;
     canRefresh = hasOperatorReadAccess(auth);
-    // Rotation keeps mounted frames; a new hello starts a connection and must
-    // re-key them before the synchronously published URL can render.
     bumpCanvasWidgetFrameConnectionGeneration();
     return canvasSurfaceLeaseGeneration;
   };
@@ -83,10 +69,7 @@ export function createGatewayCanvasSurfaceLease(
           lease.start(helloUrl);
         }
       })
-      .catch(() => {
-        // main.ts owns lazy-chunk fetch recovery through the Vite preload-error
-        // listener; retrying the same module URL cannot escape its cached failure.
-      });
+      .catch(() => {});
   };
   const stopCanvasSurfaceLease = () => {
     if (!canvasSurfaceLeaseClient) {
@@ -95,8 +78,6 @@ export function createGatewayCanvasSurfaceLease(
     canvasSurfaceLeaseGeneration += 1;
     canvasSurfaceLeaseClient = null;
     canvasSurfaceLease?.stop();
-    // Disconnect invalidates every capability URL, including those held by a
-    // frame that remounts after the socket closes.
     bumpCanvasWidgetFrameConnectionGeneration();
   };
   return {

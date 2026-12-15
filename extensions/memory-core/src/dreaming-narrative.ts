@@ -6,23 +6,15 @@ import {
   SUBAGENT_RUNTIME_REQUEST_SCOPE_ERROR_CODE,
 } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
-import { appendNarrativeEntry, clampDreamDiaryContextEntry } from "./dreaming-dreams-file.js";
+import {
+  appendNarrativeEntry,
+  clampDreamDiaryContextEntry,
+  FALLBACK_NARRATIVE,
+} from "./dreaming-dreams-file.js";
+import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
+import type { WorkspaceFileMode } from "./workspace-file-mode.js";
 
 export type DreamingCompletion = Pick<PluginRuntime["subagent"], "complete">;
-
-export type NarrativePhaseData = {
-  phase: "light" | "deep" | "rem";
-  /** Short memory snippets the phase processed. */
-  snippets: string[];
-  /** Concept tags / themes that surfaced (REM and light). */
-  themes?: string[];
-  /** Snippets that were promoted to durable memory (deep). */
-  promotions?: string[];
-  currentDate?: string;
-  recentDiaryEntries?: string[];
-  /** Tracked inputs that must still exist when generated text is published. */
-  sourceEntryKeys?: readonly string[];
-};
 
 type Logger = {
   info: (message: string) => void;
@@ -56,8 +48,6 @@ const NARRATIVE_SYSTEM_PROMPT = [
   "- Output ONLY the diary entry. No preamble, no sign-off, no commentary.",
 ].join("\n");
 
-// Bound best-effort diary inference independently from the parent sweep.
-const NARRATIVE_TIMEOUT_MS = 60_000;
 const RECENT_DIARY_CONTEXT_LIMIT = 3;
 function isRequestScopedSubagentRuntimeError(err: unknown): boolean {
   return (
@@ -76,11 +66,9 @@ function formatFallbackWriteFailure(err: unknown): string {
   );
 }
 
-const REQUEST_SCOPED_FALLBACK_NARRATIVE =
-  "A memory trace surfaced, but details were unavailable in this run.";
-
 export async function appendFallbackNarrativeEntry(params: {
   workspaceDir: string;
+  workspaceFileMode?: WorkspaceFileMode;
   data: NarrativePhaseData;
   nowMs: number;
   timezone?: string;
@@ -90,9 +78,8 @@ export async function appendFallbackNarrativeEntry(params: {
   try {
     await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
-      // Raw snippets and promotions are pre-processing memory staging fragments.
-      // Keep fallback diary text generic so DREAMS.md never leaks staging content.
-      narrative: REQUEST_SCOPED_FALLBACK_NARRATIVE,
+      workspaceFileMode: params.workspaceFileMode,
+      narrative: FALLBACK_NARRATIVE,
       nowMs: params.nowMs,
       timezone: params.timezone,
     });
@@ -115,8 +102,6 @@ function isConfiguredModelUnavailableNarrativeError(error: unknown): boolean {
   ) {
     errors.push(current);
   }
-  // Runtime wrappers retain provider causes, but denied authority never authorizes
-  // a retry through the default model even if a nested cause names a missing model.
   if (errors.some((entry) => extractErrorCode(entry) === "LLM_COMPLETION_NOT_AUTHORIZED")) {
     return false;
   }
@@ -179,21 +164,20 @@ function buildNarrativePrompt(data: NarrativePhaseData): string {
   return lines.join("\n");
 }
 
-export type DreamNarrativeRequest = {
-  /** Agent whose configured model and credentials own the completion. */
+export type DreamNarrativeRequest = PreparedDreamNarrative & {
   agentId: string;
+  timeoutMs: number;
   subagent: DreamingCompletion;
   workspaceDir: string;
-  data: NarrativePhaseData;
+  workspaceFileMode?: WorkspaceFileMode;
   nowMs?: number;
-  timezone?: string;
-  model?: string;
   logger: Logger;
+  runInBackground?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
-export type DreamNarrativeOutcome =
-  | { status: "completed" | "pending" | "skipped" }
-  | { status: "degraded"; error: string };
+export type DreamNarrativeOutcome = {
+  status: "completed" | "pending" | "skipped" | "degraded";
+};
 
 async function generateAndAppendDreamNarrative(
   params: DreamNarrativeRequest,
@@ -211,7 +195,7 @@ async function generateAndAppendDreamNarrative(
           message,
           extraSystemPrompt: NARRATIVE_SYSTEM_PROMPT,
           ...(model ? { model } : {}),
-          timeoutMs: NARRATIVE_TIMEOUT_MS,
+          timeoutMs: params.timeoutMs,
         });
         narrative = result.text.trim();
         break;
@@ -233,10 +217,11 @@ async function generateAndAppendDreamNarrative(
         nowMs,
         reason: "the narrative run produced no text",
       });
-      return { status: "degraded", error: "the narrative run produced no text" };
+      return { status: "degraded" };
     }
     const dreamsPath = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
+      workspaceFileMode: params.workspaceFileMode,
       narrative,
       nowMs,
       timezone: params.timezone,
@@ -266,28 +251,18 @@ async function generateAndAppendDreamNarrative(
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
     });
-    return { status: "degraded", error: formatErrorMessage(error) };
+    return { status: "degraded" };
   }
   return { status: "completed" };
 }
 
-/**
- * Single entry point for every dreaming phase. Cron sweeps detach so a stalled diary run
- * cannot hold the sweep open; heartbeat sweeps await so the phase reports the outcome.
- * A sweep without an owning agent still runs; only the subagent narrative is unavailable.
- */
 export async function runDreamNarrative(
-  params: Omit<DreamNarrativeRequest, "agentId"> & { agentId?: string; detached?: boolean },
+  params: Omit<DreamNarrativeRequest, "agentId"> & { agentId?: string },
 ): Promise<DreamNarrativeOutcome> {
-  const { agentId, detached, ...rest } = params;
-  // Nothing to narrate is a no-op on every path; checking ownership first would let an
-  // ownerless empty sweep append a diary entry for material that never existed.
+  const { agentId, runInBackground, ...rest } = params;
   if (rest.data.snippets.length === 0 && !rest.data.promotions?.length) {
     return { status: "skipped" };
   }
-  // Model and credential selection requires the workspace's owning agent.
-  // Write the local diary fallback instead of skipping the entry without a trace, and
-  // keep it on the same dispatch so a detached cron sweep never awaits a diary write.
   const job = agentId
     ? () => generateAndAppendDreamNarrative({ ...rest, agentId })
     : async () => {
@@ -299,14 +274,11 @@ export async function runDreamNarrative(
         });
         return { status: "completed" as const };
       };
-  if (detached) {
-    // The shared runtime queue bounds inference; the sweep never waits for diary publication.
-    queueMicrotask(() => {
-      void job().catch((error: unknown) => {
-        rest.logger.warn(
-          `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,
-        );
-      });
+  if (runInBackground) {
+    void runInBackground(job).catch((error: unknown) => {
+      rest.logger.warn(
+        `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,
+      );
     });
     return { status: "pending" };
   }

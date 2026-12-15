@@ -1,13 +1,14 @@
-// The journal owns both sides of each preparation rename, including lost acknowledgements.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
-import { hasErrnoCode } from "./errors.js";
+import { requireDirectorySync, syncDirectory, syncDirectorySync } from "./directory-durability.js";
+import { ignoreMissingPath } from "./errno.js";
+import { formatErrorMessage } from "./errors.js";
 import {
   packageActivationIdentity,
   resolvePackageActivationHelper,
   resolvePackageActivationControl,
+  resolvePackageActivationJournalPath,
   type PackageActivationJournal,
   type PackageActivationRecord,
 } from "./package-update-activation-journal.js";
@@ -16,10 +17,7 @@ export function packageActivationIdentityOrAbsent(file: string, directory: boole
   try {
     return packageActivationIdentity(file, directory);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
+    return ignoreMissingPath(error) ?? null;
   }
 }
 
@@ -47,14 +45,12 @@ export function inspectPackageActivationCustody(anchor: string, record: PackageA
       entry.source === descriptor.authority.installKey ||
       entry.source.startsWith(`${anchor}${path.sep}`) ||
       fs.realpathSync(path.dirname(entry.source)) !== path.dirname(entry.source) ||
-      packageActivationIdentity(path.dirname(entry.source), true) !== entry.sourceParentIdentity
+      packageActivationIdentity(path.dirname(entry.source), "parent") !== entry.sourceParentIdentity
     ) {
       throw new Error("Package preparation source parent changed.");
     }
     const source = packageActivationIdentityOrAbsent(entry.source, entry.name !== "helper");
     const target = packageActivationIdentityOrAbsent(destination, entry.name !== "helper");
-    // First use publishes the complete control directory in one rename; its
-    // helper is already resident, unlike every later journal-owned transfer.
     const resident = entry.name === "helper" && entry.source === destination;
     if (
       resident &&
@@ -99,8 +95,6 @@ export async function completePackageActivationCustody(
     return;
   }
   const entries = inspectPackageActivationCustody(anchor, record);
-  // Reconcile a first-use control publication whose rename acknowledgement was
-  // lost before its parents were persisted. Do this before any journal writes.
   const control = resolvePackageActivationControl(anchor);
   for (const directory of new Set([
     control,
@@ -146,8 +140,6 @@ export async function completePackageActivationCustody(
       }
       await fsp.rename(entry.source, entry.destination);
     }
-    // An observed rename is not durable until both directory entries are
-    // synchronized, including when resuming an already-moved transfer.
     for (const directory of new Set([
       path.dirname(entry.source),
       path.dirname(entry.destination),
@@ -179,4 +171,84 @@ export async function completePackageActivationCustody(
     }
   }
   journal.transition(record, "prepared", null, assertCurrent);
+}
+
+export function settlePackageActivationCustody(params: {
+  anchor: string;
+  journal: PackageActivationJournal;
+  record: PackageActivationRecord;
+  settlement: Extract<NonNullable<PackageActivationRecord["intent"]>, { settled: boolean }>;
+  assertCurrent: () => void;
+  assertArchiveCurrent?: () => void;
+  onSettled?: () => void;
+}) {
+  const { anchor, journal, settlement, assertCurrent } = params;
+  const record = journal.transition(
+    params.record,
+    "superseded",
+    { ...settlement, settled: true },
+    assertCurrent,
+  );
+  params.onSettled?.();
+  const warning = archivePackageActivationCustody(
+    anchor,
+    journal,
+    record,
+    params.assertArchiveCurrent ?? assertCurrent,
+  );
+  return {
+    record,
+    warning: `${settlement.detail ?? settlement.kind}. ${warning ?? `Preserved at ${anchor}.superseded-${record.descriptor.operationId}`}`,
+    archiveWarning: warning,
+  };
+}
+
+export function archivePackageActivationCustody(
+  anchor: string,
+  journal: PackageActivationJournal,
+  record: PackageActivationRecord,
+  assertCurrent: () => void,
+) {
+  const retained = `${anchor}.superseded-${record.descriptor.operationId}`;
+  try {
+    journal.archiveSettled(record, assertCurrent);
+    const descriptor = record.descriptor;
+    const stage = path.resolve(descriptor.originalStageRoot, "../../..");
+    if (
+      record.intent?.kind === "recovery-lease-missing" &&
+      record.intent.replacementIdentity === descriptor.previous.identity &&
+      record.publications.length === 0 &&
+      path.dirname(stage) === path.dirname(anchor) &&
+      path.basename(stage).startsWith(".openclaw.update-stage-") &&
+      descriptor.originalStageRoot ===
+        path.join(stage, "lib/node_modules", path.basename(descriptor.authority.installKey)) &&
+      fs.lstatSync(stage, { throwIfNoEntry: false })
+    ) {
+      const stageArchive = path.join(retained, "update-stage");
+      assertCurrent();
+      const candidateSource = descriptor.preparation.find((entry) => entry.name === "candidate")!;
+      if (
+        fs.realpathSync(stage) !== stage ||
+        !fs.lstatSync(stage).isDirectory() ||
+        fs.lstatSync(stageArchive, { throwIfNoEntry: false }) ||
+        packageActivationIdentity(path.dirname(descriptor.originalStageRoot), "parent") !==
+          candidateSource.sourceParentIdentity
+      ) {
+        throw new Error("Recorded package update stage changed before archival.");
+      }
+      fs.renameSync(stage, stageArchive);
+      for (const directory of [path.dirname(stage), retained]) {
+        assertCurrent();
+        requireDirectorySync(syncDirectorySync(directory), "Package update stage archive");
+      }
+    }
+  } catch (error) {
+    assertCurrent();
+    if (fs.lstatSync(resolvePackageActivationJournalPath(anchor), { throwIfNoEntry: false })) {
+      journal.assertCurrent(record);
+    }
+    return `Closed recovery evidence could not be fully archived at ${retained}: ${formatErrorMessage(error)}`;
+  }
+  assertCurrent();
+  return undefined;
 }

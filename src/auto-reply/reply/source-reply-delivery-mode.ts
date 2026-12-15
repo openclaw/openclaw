@@ -1,21 +1,26 @@
-/** Source-reply visibility and suppression policy for auto-reply delivery. */
 import {
   isSyntheticSourceReplyTurn,
+  resolveCommandReplyExpectation,
+  resolveReplyExpectation,
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSilentReplySettings } from "../../config/silent-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isInternalPluginEvent,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type { SessionSendPolicyDecision } from "../../sessions/send-policy.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { classifySilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandTurnContext } from "../command-turn-context.js";
 import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import type { FollowupRun } from "./queue/types.js";
 
-/** Minimal inbound context needed for source-reply delivery decisions. */
 export type SourceReplyDeliveryModeContext = Pick<
   MsgContext,
   | "ChatType"
@@ -30,10 +35,10 @@ export type SourceReplyDeliveryModeContext = Pick<
   | "CommandTurn"
   | "BotUsername"
   | "WasMentioned"
+  | "MentionSource"
   | "InputProvenance"
 >;
 
-/** Returns true for text slash commands that lack authorization metadata. */
 export function isUnauthorizedTextSlashCommand(ctx: SourceReplyDeliveryModeContext): boolean {
   const commandTurn = resolveCommandTurnContext(ctx);
   return (
@@ -43,7 +48,6 @@ export function isUnauthorizedTextSlashCommand(ctx: SourceReplyDeliveryModeConte
   );
 }
 
-/** Returns true for internal message-channel turns that should remain local. */
 export function isInternalSourceReplyChannel(ctx: SourceReplyDeliveryModeContext): boolean {
   const providerChannel = normalizeMessageChannel(ctx.Provider);
   const surfaceChannel = normalizeMessageChannel(ctx.Surface);
@@ -55,7 +59,6 @@ export function isInternalSourceReplyChannel(ctx: SourceReplyDeliveryModeContext
   );
 }
 
-/** Resolves whether normal final text should auto-deliver or require the message tool. */
 export function resolveSourceReplyDeliveryMode(params: {
   cfg: OpenClawConfig;
   ctx: SourceReplyDeliveryModeContext;
@@ -80,36 +83,45 @@ export function resolveSourceReplyDeliveryMode(params: {
     return "automatic";
   }
   const chatType = normalizeChatType(params.ctx.ChatType);
-  if (
-    (chatType === "group" || chatType === "channel") &&
-    isUnauthorizedTextSlashCommand(params.ctx)
-  ) {
+  const isGroup = chatType === "group" || chatType === "channel";
+  if (isGroup && isUnauthorizedTextSlashCommand(params.ctx)) {
     return "message_tool_only";
   }
-  const configuredMode =
-    chatType === "group" || chatType === "channel"
-      ? (params.cfg.messages?.groupChat?.visibleReplies ?? params.cfg.messages?.visibleReplies)
-      : (params.cfg.messages?.visibleReplies ??
-        (isInternalSourceReplyChannel(params.ctx) ? "automatic" : params.defaultVisibleReplies));
-  const mode = configuredMode === "message_tool" ? "message_tool_only" : "automatic";
-  if (mode === "message_tool_only" && params.messageToolAvailable === false) {
-    return "automatic";
-  }
-  return mode;
+  const configuredMode = isGroup
+    ? (params.cfg.messages?.groupChat?.visibleReplies ?? params.cfg.messages?.visibleReplies)
+    : (params.cfg.messages?.visibleReplies ??
+      (isInternalSourceReplyChannel(params.ctx) ? "automatic" : params.defaultVisibleReplies));
+  return configuredMode === "message_tool" && params.messageToolAvailable !== false
+    ? "message_tool_only"
+    : "automatic";
 }
 
-/** Selects reply requiredness at admission, preserving configured ambient group silence. */
 export function resolveSourceReplyExpectation(params: {
   ctx: SourceReplyDeliveryModeContext;
   cfg: OpenClawConfig;
-  isHeartbeat?: boolean;
+  scheduledAutomation?: boolean;
 }): ReplyExpectation {
+  if (params.scheduledAutomation) {
+    return "optional";
+  }
+  const provenance = params.ctx.InputProvenance;
   if (
-    isSyntheticSourceReplyTurn({
-      inputProvenance: params.ctx.InputProvenance,
-      isHeartbeat: params.isHeartbeat,
-    })
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "plugins.install" || provenance.sourceTool === "mcp.authLogin") &&
+    isInternalSourceReplyChannel(params.ctx)
   ) {
+    return "required";
+  }
+  const commandExpectation = resolveCommandReplyExpectation({
+    cfg: params.cfg,
+    sessionKey: params.ctx.SessionKey,
+    messageChannel: params.ctx.Provider ?? params.ctx.Surface,
+    opts: { inputProvenance: provenance },
+  });
+  if (commandExpectation === "result-required") {
+    return commandExpectation;
+  }
+  if (isSyntheticSourceReplyTurn({ inputProvenance: provenance })) {
     return "optional";
   }
   if (isExplicitCommandTurnContext(params.ctx, params.cfg)) {
@@ -126,7 +138,7 @@ export function resolveSourceReplyExpectation(params: {
   });
   if (
     conversationType === "group" &&
-    params.ctx.WasMentioned !== true &&
+    (params.ctx.WasMentioned !== true || params.ctx.MentionSource === "implicit_thread") &&
     resolveSilentReplySettings({
       cfg: params.cfg,
       surface: params.ctx.Surface ?? params.ctx.Provider,
@@ -138,10 +150,33 @@ export function resolveSourceReplyExpectation(params: {
   return "required";
 }
 
-/** Resolves source delivery, hooks, lifecycle, and typing suppression flags. */
+export function resolveFollowupReplyExpectation(turn: {
+  queued: FollowupRun;
+  config: OpenClawConfig;
+  operation?: ReplyOperation;
+}) {
+  const { queued } = turn;
+  return resolveReplyExpectation({
+    replyOperation: turn.operation,
+    terminalReplyExpectation:
+      queued.run.terminalReplyExpectation ??
+      resolveSourceReplyExpectation({
+        ctx: {
+          Provider: queued.run.messageProvider,
+          SessionKey: queued.run.sessionKey,
+          InboundEventKind: queued.currentInboundEventKind,
+          InputProvenance: queued.run.inputProvenance,
+        },
+        cfg: turn.config,
+        scheduledAutomation: queued.run.scheduledAutomation !== undefined,
+      }),
+  });
+}
+
 export function resolveSourceReplyVisibilityPolicy(params: {
   cfg: OpenClawConfig;
   ctx: SourceReplyDeliveryModeContext;
+  scheduledAutomation?: boolean;
   requested?: SourceReplyDeliveryMode;
   strictMessageToolOnly?: boolean;
   sendPolicy: SessionSendPolicyDecision;
@@ -149,23 +184,17 @@ export function resolveSourceReplyVisibilityPolicy(params: {
   explicitSuppressTyping?: boolean;
   shouldSuppressTyping?: boolean;
   messageToolAvailable?: boolean;
-  /**
-   * Sender-independent availability for the session-stable mode. The stable
-   * mode feeds CLI binding facts shared by every turn kind, so a sender-scoped
-   * message-tool denial must not downgrade it while sender-less synthetic
-   * turns resolve tool-only — that hash split resets the CLI session (#121485).
-   */
   sessionStableMessageToolAvailable?: boolean;
   defaultVisibleReplies?: "automatic" | "message_tool";
-  isHeartbeat?: boolean;
 }) {
   const sourceReplyDeliveryMode = resolveSourceReplyDeliveryMode(params);
   const hasStableTurnOverride =
     !isSyntheticSourceReplyTurn({
       inputProvenance: params.ctx.InputProvenance,
-      isHeartbeat: params.isHeartbeat,
+      scheduledAutomation: params.scheduledAutomation,
     }) &&
-    (params.requested !== undefined || isExplicitCommandTurnContext(params.ctx, params.cfg));
+    (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
+      (params.requested !== undefined && params.ctx.InboundEventKind !== "room_event"));
   const sessionStableSourceReplyDeliveryMode = hasStableTurnOverride
     ? sourceReplyDeliveryMode
     : resolveSourceReplyDeliveryMode({
@@ -182,19 +211,23 @@ export function resolveSourceReplyVisibilityPolicy(params: {
       });
   const sendPolicyDenied = params.sendPolicy === "deny";
   const progressRefresh = isProgressCardRefreshInputProvenance(params.ctx.InputProvenance);
+  const internalPlugin = isInternalPluginEvent(params.ctx.InputProvenance);
   const suppressAutomaticSourceDelivery =
-    progressRefresh || sourceReplyDeliveryMode === "message_tool_only";
+    progressRefresh || internalPlugin || sourceReplyDeliveryMode === "message_tool_only";
   const suppressDelivery = sendPolicyDenied || suppressAutomaticSourceDelivery;
   const deliverySuppressionReason = sendPolicyDenied
     ? "sendPolicy: deny"
-    : progressRefresh
-      ? "progress card refresh"
-      : suppressAutomaticSourceDelivery
-        ? "sourceReplyDeliveryMode: message_tool_only"
-        : "";
+    : internalPlugin
+      ? "internal plugin event"
+      : progressRefresh
+        ? "progress card refresh"
+        : suppressAutomaticSourceDelivery
+          ? "sourceReplyDeliveryMode: message_tool_only"
+          : "";
 
   const suppressTyping =
     progressRefresh ||
+    internalPlugin ||
     sendPolicyDenied ||
     params.explicitSuppressTyping === true ||
     params.shouldSuppressTyping === true;

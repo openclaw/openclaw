@@ -1,9 +1,6 @@
 import { z, type ZodRawShape, type ZodTypeAny } from "zod";
 import { NativeExecApprovalEnableModeSchema } from "./zod-schema.approvals.js";
-import {
-  ChannelHealthMonitorSchema,
-  ChannelHeartbeatVisibilitySchema,
-} from "./zod-schema.channels.js";
+import { ChannelHealthMonitorSchema } from "./zod-schema.channels.js";
 import {
   BlockStreamingChunkSchema,
   ChannelDeliveryStreamingConfigSchema,
@@ -20,34 +17,40 @@ import {
 export { ChannelBotLoopProtectionSchema } from "./zod-schema.channel-bot-loop.js";
 
 export const UnifiedStreamingModeSchema = z.enum(["off", "partial", "block", "progress"]);
-export const ChannelStreamingPreviewSchema = z
-  .object({
-    chunk: BlockStreamingChunkSchema.optional(),
-    toolProgress: z.boolean().optional(),
-    commandText: z.enum(["raw", "status"]).optional(),
-  })
-  .strict();
-export const ChannelStreamingProgressSchema = z
-  .object({
-    label: z.union([z.string(), z.literal(false)]).optional(),
-    labels: z.array(z.string()).optional(),
-    maxLines: z.number().int().positive().optional(),
-    maxLineChars: z.number().int().positive().optional(),
-    toolProgress: z.boolean().optional(),
-    commandText: z.enum(["raw", "status"]).optional(),
-    commentary: z.boolean().optional(),
-    narration: z.boolean().optional(),
-  })
-  .strict();
-export const ChannelPreviewStreamingConfigSchema = z
-  .object({
-    mode: UnifiedStreamingModeSchema.optional(),
-    chunkMode: TextChunkModeSchema.optional(),
-    preview: ChannelStreamingPreviewSchema.optional(),
-    progress: ChannelStreamingProgressSchema.optional(),
-    block: ChannelStreamingBlockSchema.optional(),
-  })
-  .strict();
+export const ChannelGroupDmSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  groupEnabled: z.boolean().optional(),
+  groupChannels: z.array(z.union([z.string(), z.number()])).optional(),
+});
+export const ChannelThreadBindingsSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  idleHours: z.number().nonnegative().optional(),
+  maxAgeHours: z.number().nonnegative().optional(),
+  spawnSessions: z.boolean().optional(),
+  defaultSpawnContext: z.enum(["isolated", "fork"]).optional(),
+});
+export const ChannelStreamingPreviewSchema = z.strictObject({
+  chunk: BlockStreamingChunkSchema.optional(),
+  toolProgress: z.boolean().optional(),
+  commandText: z.enum(["raw", "status"]).optional(),
+});
+export const ChannelStreamingProgressSchema = z.strictObject({
+  label: z.union([z.string(), z.literal(false)]).optional(),
+  labels: z.array(z.string()).optional(),
+  maxLines: z.number().int().positive().optional(),
+  maxLineChars: z.number().int().positive().optional(),
+  toolProgress: z.boolean().optional(),
+  commandText: z.enum(["raw", "status"]).optional(),
+  commentary: z.boolean().optional(),
+  narration: z.boolean().optional(),
+});
+export const ChannelPreviewStreamingConfigSchema = z.strictObject({
+  mode: UnifiedStreamingModeSchema.optional(),
+  chunkMode: TextChunkModeSchema.optional(),
+  preview: ChannelStreamingPreviewSchema.optional(),
+  progress: ChannelStreamingProgressSchema.optional(),
+  block: ChannelStreamingBlockSchema.optional(),
+});
 
 const CommonCapabilitiesSchema = z.array(z.string()).optional();
 const CommonIdListSchema = z.array(z.union([z.string(), z.number()])).optional();
@@ -57,44 +60,37 @@ const CommonStreamingSchema = ChannelDeliveryStreamingConfigSchema.optional();
 const CommonMediaMaxMbSchema = z.number().positive().optional();
 const CommonReplyToModeSchema = ReplyToModeSchema.optional();
 
-// Defaults belong only to the channel root: materializing them on an account
-// shadows explicit root policy, while removing them entirely can fail open.
 const ChannelAccountPolicyDefaults = {
   dmPolicy: DmPolicySchema.optional().default("pairing"),
   groupPolicy: GroupPolicySchema.optional().default("allowlist"),
 };
 
-/** Canonical optional account contract shared by bundled messaging channels. */
-export const CommonChannelAccountSchema = z
-  .object({
-    name: z.string().optional(),
-    capabilities: CommonCapabilitiesSchema,
-    markdown: MarkdownConfigSchema,
-    configWrites: z.boolean().optional(),
-    enabled: z.boolean().optional(),
-    dmPolicy: DmPolicySchema.optional(),
-    allowFrom: CommonIdListSchema,
-    defaultTo: CommonDefaultToSchema,
-    groupAllowFrom: CommonIdListSchema,
-    groupPolicy: GroupPolicySchema.optional(),
-    mentionPatterns: CommonMentionPatternsSchema,
-    contextVisibility: ContextVisibilityModeSchema.optional(),
-    historyLimit: z.number().int().min(0).optional(),
-    dmHistoryLimit: z.number().int().min(0).optional(),
-    dms: z.record(z.string(), DmConfigSchema.optional()).optional(),
-    textChunkLimit: z.number().int().positive().optional(),
-    streaming: CommonStreamingSchema,
-    heartbeatVisibility: ChannelHeartbeatVisibilitySchema,
-    healthMonitor: ChannelHealthMonitorSchema,
-    responsePrefix: z.string().optional(),
-    mediaMaxMb: CommonMediaMaxMbSchema,
-    replyToMode: CommonReplyToModeSchema,
-  })
-  .strict();
+export const CommonChannelAccountSchema = z.strictObject({
+  name: z.string().optional(),
+  capabilities: CommonCapabilitiesSchema,
+  markdown: MarkdownConfigSchema,
+  configWrites: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  dmPolicy: DmPolicySchema.optional(),
+  allowFrom: CommonIdListSchema,
+  defaultTo: CommonDefaultToSchema,
+  groupAllowFrom: CommonIdListSchema,
+  groupPolicy: GroupPolicySchema.optional(),
+  mentionPatterns: CommonMentionPatternsSchema,
+  contextVisibility: ContextVisibilityModeSchema.optional(),
+  historyLimit: z.number().int().min(0).optional(),
+  dmHistoryLimit: z.number().int().min(0).optional(),
+  dms: z.record(z.string(), DmConfigSchema.optional()).optional(),
+  textChunkLimit: z.number().int().positive().optional(),
+  streaming: CommonStreamingSchema,
+  healthMonitor: ChannelHealthMonitorSchema,
+  responsePrefix: z.string().optional(),
+  mediaMaxMb: CommonMediaMaxMbSchema,
+  replyToMode: CommonReplyToModeSchema,
+});
 
 type CommonChannelAccountField = keyof typeof CommonChannelAccountSchema.shape;
 
-/** Build optional account leaves and separate root-only policy defaults. */
 export function buildChannelAccountSchemaParts<
   TCapabilities extends ZodTypeAny = typeof CommonCapabilitiesSchema,
   TAllowFrom extends z.ZodType<Array<string | number> | undefined> = typeof CommonIdListSchema,
@@ -133,13 +129,16 @@ export function buildChannelAccountSchemaParts<
   const accountShape = Object.fromEntries(
     Object.entries(shape).filter(([key]) => !omitted.has(key as CommonChannelAccountField)),
   ) as Omit<typeof shape, TOmit[number]>;
-  return { accountShape, rootPolicyShape: ChannelAccountPolicyDefaults };
+  return {
+    accountShape,
+    rootPolicyShape: ChannelAccountPolicyDefaults,
+    groupDmShape: ChannelGroupDmSchema.shape,
+  };
 }
 
 export const ChannelDangerouslyAllowNameMatchingSchema = z.boolean().optional();
 export const ChannelSendReadReceiptsSchema = z.boolean().optional();
 
-/** Build the shared allowBots leaf without widening boolean-only channels. */
 type ChannelAllowBotsSchema<TAllowMentions extends boolean | undefined> =
   TAllowMentions extends true
     ? z.ZodOptional<z.ZodUnion<readonly [z.ZodBoolean, z.ZodLiteral<"mentions">]>>
@@ -155,13 +154,13 @@ export function buildChannelAllowBotsSchema<
   return schema as ChannelAllowBotsSchema<TAllowMentions>;
 }
 
-/** Build native exec-approval routing with channel-specific approver ids and extras. */
+// oxlint-disable-next-line typescript/no-generated-empty-object-type -- A keyless Zod shape preserves named fields without a string index signature.
 export function buildChannelExecApprovalsSchema<T extends ZodRawShape = Record<never, never>>(
   approverSchema: ZodTypeAny,
   extraShape?: T,
 ) {
   return z
-    .object({
+    .strictObject({
       enabled: NativeExecApprovalEnableModeSchema.optional(),
       approvers: z.array(approverSchema).optional(),
       agentFilter: z.array(z.string()).optional(),
@@ -169,7 +168,6 @@ export function buildChannelExecApprovalsSchema<T extends ZodRawShape = Record<n
       target: z.enum(["dm", "channel", "both"]).optional(),
       ...(extraShape ?? ({} as T)),
     })
-    .strict()
     .optional();
 }
 
@@ -188,18 +186,15 @@ type EnumSchema<TValues extends StringEnumValues> = z.ZodEnum<{
 
 type EnumShape<TValues, TKey extends string> = TValues extends StringEnumValues
   ? { [TResultKey in TKey]: z.ZodOptional<EnumSchema<TValues>> }
-  : Record<never, never>;
+  : object;
 type ChannelReactionShape<TOptions extends ChannelReactionShapeOptions> = ZodRawShape &
   EnumShape<TOptions["notificationModes"], "reactionNotifications"> &
   EnumShape<TOptions["reactionLevels"], "reactionLevel"> &
   (TOptions["reactionAllowlist"] extends true
     ? { reactionAllowlist: z.ZodOptional<z.ZodArray<z.ZodUnion<[z.ZodString, z.ZodNumber]>>> }
-    : Record<never, never>) &
-  (TOptions["ackReaction"] extends ZodTypeAny
-    ? { ackReaction: TOptions["ackReaction"] }
-    : Record<never, never>);
+    : object) &
+  (TOptions["ackReaction"] extends ZodTypeAny ? { ackReaction: TOptions["ackReaction"] } : object);
 
-/** Build the repeated reaction leaves while retaining each channel's exact enum. */
 export function buildChannelReactionShape<const TOptions extends ChannelReactionShapeOptions>(
   options: TOptions,
 ): ChannelReactionShape<TOptions> {

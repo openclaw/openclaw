@@ -1,28 +1,25 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Normalizes plugin config and resolves effective enablement, slots, and activation sources. */
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
   resolveMemorySlotDecisionShared,
-  resolvePluginActivationDecisionShared,
-  toPluginActivationState,
+  resolvePluginActivationStateShared,
   type PluginActivationConfigSourceLike,
   type PluginActivationStateLike,
 } from "./config-activation-shared.js";
 import {
   normalizePluginsConfigWithResolverCore,
-  resolveChannelConfigEnablement,
   type NormalizedPluginsConfig as SharedNormalizedPluginsConfig,
 } from "./config-normalization-shared.js";
+import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
+import { resolvePluginRegistrationConfigKey } from "./loader-registration-config.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { defaultSlotIdForKey } from "./slots.js";
 
 export type PluginActivationState = PluginActivationStateLike;
 
-export type PluginActivationConfigSource = {
-  plugins: NormalizedPluginsConfig;
-  rootConfig?: OpenClawConfig;
-} & PluginActivationConfigSourceLike<OpenClawConfig>;
+export type PluginActivationConfigSource = PluginActivationConfigSourceLike;
 
 export type NormalizedPluginsConfig = SharedNormalizedPluginsConfig;
 
@@ -34,13 +31,11 @@ const BUILT_IN_PLUGIN_ALIAS_LOOKUP = new Map<string, string>([
 const RETIRED_PLUGIN_IDS = new Set([
   "google-antigravity-auth",
   "google-gemini-cli-auth",
-  "skill-workshop",
   "webhooks",
 ]);
 
-/** Normalizes user/config plugin ids into the canonical lowercase key form. */
 export function normalizePluginId(id: string): string {
-  const normalized = normalizeOptionalLowercaseString(id) ?? "";
+  const normalized = normalizePluginPolicyId(id);
   return BUILT_IN_PLUGIN_ALIAS_LOOKUP.get(normalized) ?? normalized;
 }
 
@@ -48,40 +43,236 @@ export function isRetiredPluginId(id: string): boolean {
   return RETIRED_PLUGIN_IDS.has(normalizePluginId(id));
 }
 
-/** Identifies the credential-free marker that records an explicit plugin disable decision. */
 export function isExplicitPluginDisableMarker(value: unknown): boolean {
   return isRecord(value) && value.enabled === false && Object.keys(value).length === 1;
 }
 
-export const normalizePluginsConfig = (
+export const createNormalizedPluginsConfig = (
   config?: OpenClawConfig["plugins"],
-): NormalizedPluginsConfig => {
-  return normalizePluginsConfigWithResolverCore(config, normalizePluginId);
+): NormalizedPluginsConfig => normalizePluginsConfigWithResolverCore(config, normalizePluginId);
+
+export const normalizePluginsConfig = (
+  input?: OpenClawConfig["plugins"],
+): NormalizedPluginsConfig => resolvePluginsConfigSnapshot(input).value;
+
+type PluginsConfigSnapshot = {
+  value: NormalizedPluginsConfig;
+  registrationKeys?: WeakMap<NormalizedPluginsConfig, string>;
 };
 
-/** Resolves the enabled plugin selected to own the context-engine slot. */
-export function resolveSelectedContextEnginePluginId(config?: OpenClawConfig): string | undefined {
+function resolvePluginsConfigSnapshot(input?: OpenClawConfig["plugins"]): PluginsConfigSnapshot {
+  if (preparedRuntimePluginsConfig && preparedRuntimePluginsConfig.source === input) {
+    return preparedRuntimePluginsConfig;
+  }
+  const config = input ?? EMPTY_PLUGINS_CONFIG;
+  if (!isDeeplyFrozenPlainData(config)) {
+    return { value: createNormalizedPluginsConfig(config) };
+  }
+  let value = frozenPluginsConfigs.get(config);
+  if (!value) {
+    value = { value: createSharedNormalizedPluginsConfig(config) };
+    frozenPluginsConfigs.set(config, value);
+  }
+  return value;
+}
+
+export function resolvePreparedPluginRegistrationConfigKey(params: {
+  runtimeConfig: OpenClawConfig["plugins"];
+  sourceConfig: OpenClawConfig["plugins"];
+}): string {
+  const runtime = resolvePluginsConfigSnapshot(params.runtimeConfig);
+  const source =
+    params.sourceConfig === params.runtimeConfig
+      ? runtime
+      : resolvePluginsConfigSnapshot(params.sourceConfig);
+  const keys = (runtime.registrationKeys ??= new WeakMap());
+  let key = keys.get(source.value);
+  if (key === undefined) {
+    key = resolvePluginRegistrationConfigKey({
+      runtimeEntries: runtime.value.entries,
+      sourceEntries: source.value.entries,
+    });
+    keys.set(source.value, key);
+  }
+  return key;
+}
+
+export type ContextEngineOwnerMetadata = {
+  id: string;
+  contextEngineIds?: readonly string[];
+};
+
+type ContextEngineOwnerRecord =
+  | ContextEngineOwnerMetadata
+  | Pick<InstalledPluginIndexRecord, "pluginId" | "contextEngineIds">;
+
+function contextEngineOwnerPluginId(record: ContextEngineOwnerRecord): string {
+  return "id" in record ? record.id : record.pluginId;
+}
+
+let preparedRuntimePluginsConfig:
+  | (PluginsConfigSnapshot & { source: OpenClawConfig["plugins"] })
+  | undefined;
+const EMPTY_PLUGINS_CONFIG = Object.freeze({});
+const frozenPluginsConfigs = new WeakMap<
+  NonNullable<OpenClawConfig["plugins"]>,
+  PluginsConfigSnapshot
+>();
+
+function createSharedNormalizedPluginsConfig(
+  config: OpenClawConfig["plugins"],
+): NormalizedPluginsConfig {
+  const value = createNormalizedPluginsConfig(config);
+  for (const entry of Object.values(value.entries)) {
+    Object.freeze(entry.hooks?.timeouts);
+    Object.freeze(entry.hooks);
+    Object.freeze(entry.subagent?.allowedModels);
+    Object.freeze(entry.subagent);
+    Object.freeze(entry.llm?.allowedModels);
+    Object.freeze(entry.llm?.allowedCompletionModels);
+    Object.freeze(entry.llm);
+    Object.freeze(entry);
+  }
+  Object.freeze(value.entries);
+  for (const field of [value.allow, value.deny, value.loadPaths, value.slots]) {
+    Object.freeze(field);
+  }
+  return Object.freeze(value);
+}
+
+export function prepareRuntimePluginsConfig(config: OpenClawConfig | null): void {
+  preparedRuntimePluginsConfig = config
+    ? { source: config.plugins, value: createSharedNormalizedPluginsConfig(config.plugins) }
+    : undefined;
+}
+
+export function resolveSelectedContextEnginePluginId(
+  config: OpenClawConfig | undefined,
+  records: readonly ContextEngineOwnerMetadata[],
+): string | undefined {
   const plugins = normalizePluginsConfig(config?.plugins);
-  return resolveSelectedContextEnginePluginIdFromConfig(plugins, plugins.slots.contextEngine);
+  return resolveSelectedContextEnginePluginIdFromConfig(
+    plugins,
+    plugins.slots.contextEngine,
+    records,
+  );
+}
+
+function isContextEngineOwnerEligible(
+  plugins: NormalizedPluginsConfig,
+  pluginId: string,
+  normalizedEngineId: string,
+): boolean {
+  if (
+    !plugins.enabled ||
+    !pluginId ||
+    plugins.deny.includes(pluginId) ||
+    plugins.entries[pluginId]?.enabled === false
+  ) {
+    return false;
+  }
+  return (
+    pluginId === normalizedEngineId ||
+    ((plugins.entries[pluginId]?.enabled === true || plugins.allow.includes(pluginId)) &&
+      (plugins.allow.length === 0 || plugins.allow.includes(pluginId)))
+  );
+}
+
+export function resolveEligibleContextEngineDeclaredOwners(
+  plugins: NormalizedPluginsConfig,
+  engineId: string | null | undefined,
+  records: readonly ContextEngineOwnerRecord[],
+  normalizeId: (id: string) => string = normalizePluginId,
+): { hasDeclarations: boolean; pluginIds: string[] } {
+  const declared = records.filter(
+    (record) => engineId && record.contextEngineIds?.includes(engineId),
+  );
+  const normalizedEngineId = engineId ? normalizePluginPolicyId(normalizeId(engineId)) : undefined;
+  return {
+    hasDeclarations: declared.length > 0,
+    pluginIds: normalizedEngineId
+      ? [...new Set(declared.map(contextEngineOwnerPluginId))].filter((pluginId) =>
+          isContextEngineOwnerEligible(
+            plugins,
+            normalizePluginPolicyId(normalizeId(pluginId)),
+            normalizedEngineId,
+          ),
+        )
+      : [],
+  };
+}
+
+export function resolveEligibleContextEngineOwnerIds(
+  plugins: NormalizedPluginsConfig,
+  engineId: string | null | undefined,
+  records: readonly ContextEngineOwnerRecord[],
+  normalizeId: (id: string) => string = normalizePluginId,
+): string[] {
+  if (!plugins.enabled || !engineId || engineId === defaultSlotIdForKey("contextEngine")) {
+    return [];
+  }
+  const declared = resolveEligibleContextEngineDeclaredOwners(
+    plugins,
+    engineId,
+    records,
+    normalizeId,
+  );
+  const legacyId = normalizePluginPolicyId(normalizeId(engineId));
+  const legacy = records
+    .filter(
+      (record) =>
+        normalizePluginPolicyId(normalizeId(contextEngineOwnerPluginId(record))) === legacyId &&
+        record.contextEngineIds === undefined,
+    )
+    .map(contextEngineOwnerPluginId);
+  const legacyIndependentlyApproved =
+    !declared.hasDeclarations ||
+    plugins.entries[legacyId]?.enabled === true ||
+    plugins.allow.includes(legacyId);
+  return [
+    ...new Set([
+      ...declared.pluginIds,
+      ...(legacy.length > 0 &&
+      legacyIndependentlyApproved &&
+      isContextEngineOwnerEligible(plugins, legacyId, legacyId)
+        ? legacy
+        : []),
+    ]),
+  ];
 }
 
 export function resolveSelectedContextEnginePluginIdFromConfig(
   plugins: NormalizedPluginsConfig,
-  pluginId: string | null | undefined,
+  engineId: string | null | undefined,
+  records: readonly ContextEngineOwnerRecord[],
+  normalizeId: (id: string) => string = normalizePluginId,
 ): string | undefined {
-  if (
-    !plugins.enabled ||
-    !pluginId ||
-    pluginId === defaultSlotIdForKey("contextEngine") ||
-    plugins.deny.includes(pluginId) ||
-    plugins.entries[pluginId]?.enabled === false
-  ) {
+  if (!plugins.enabled || !engineId || engineId === defaultSlotIdForKey("contextEngine")) {
     return undefined;
   }
-  return pluginId;
+  const owners = resolveEligibleContextEngineOwnerIds(plugins, engineId, records, normalizeId);
+  return owners.length === 1 ? owners[0] : undefined;
 }
 
-/** Canonicalizes one plugin entry and its policy-list ids before a targeted mutation. */
+export function withContextEngineOwner(
+  plugins: NormalizedPluginsConfig,
+  records: readonly ContextEngineOwnerRecord[],
+  normalizeId: (id: string) => string = normalizePluginId,
+): NormalizedPluginsConfig {
+  const selectedOwner = resolveSelectedContextEnginePluginIdFromConfig(
+    plugins,
+    plugins.slots.contextEngine,
+    records,
+    normalizeId,
+  );
+  return {
+    ...plugins,
+    contextEngineOwnerId: selectedOwner
+      ? normalizePluginPolicyId(normalizeId(selectedOwner))
+      : null,
+  };
+}
+
 export function normalizePluginTargetConfig(
   config: OpenClawConfig,
   pluginId: string,
@@ -98,8 +289,6 @@ export function normalizePluginTargetConfig(
   if (hasTargetEntry) {
     const { config: pluginConfig, ...entry } = normalized.entries[normalizedId] ?? {};
     entries[normalizedId] = {
-      // Auth/setup compares this authored candidate after it is persisted as JSON.
-      // Absent optional runtime fields must not become non-round-trippable own keys.
       ...Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)),
       ...(isRecord(pluginConfig) ? { config: pluginConfig } : {}),
     };
@@ -184,20 +373,18 @@ export function isTestDefaultMemorySlotDisabled(
 export function resolveEffectivePluginActivationState(params: {
   id: string;
   origin: PluginOrigin;
-  config: NormalizedPluginsConfig;
+  config?: NormalizedPluginsConfig;
   rootConfig?: OpenClawConfig;
   enabledByDefault?: boolean;
   activationSource?: PluginActivationConfigSource;
   autoEnabledReason?: string;
   channelIds?: readonly string[];
 }): PluginActivationState {
-  return toPluginActivationState(
-    resolvePluginActivationDecisionShared({
-      ...params,
-      allowBundledChannelExplicitBypassesAllowlist: true,
-      resolveChannelConfigEnablement,
-    }),
-  );
+  return resolvePluginActivationStateShared({
+    ...params,
+    config: params.config ?? normalizePluginsConfig(params.rootConfig?.plugins),
+    allowBundledChannelExplicitBypassesAllowlist: true,
+  });
 }
 
 function toEnableStateResult(state: PluginActivationState): { enabled: boolean; reason?: string } {

@@ -1,9 +1,11 @@
 import {
   resumeScheduledTaskAutoStartAfterUpdate,
   suspendScheduledTaskAutoStartForUpdate,
-} from "../../daemon/schtasks.js";
+} from "../../daemon/schtasks-control.js";
+import { sendUpdateResultTelemetry } from "../../infra/update-result-telemetry.js";
 import { finishUpdateRun } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import {
   registerSignalExitBarrier,
   registerSignalExitGate,
@@ -18,30 +20,37 @@ export class UpdateCommandAbort extends Error {
   }
 }
 
-export type WindowsTaskAutoStartRecovery = {
-  suspended: Promise<boolean>;
-  beginMutation: () => void;
-  assertRecoveryCurrent: () => void;
-  restore: (
-    restartSafe?: boolean,
-    guard?: () => Promise<void>,
-    assertCurrent?: () => void,
-  ) => Promise<void>;
-  handoff: (guard: () => Promise<void>) => void;
-  complete: (restartSafe?: boolean, options?: { preserveState?: true }) => Promise<void>;
-  interrupted: () => boolean;
-};
+export type WindowsTaskAutoStartRecovery = ReturnType<typeof createWindowsTaskAutoStartRecovery>;
+
+export async function abortWindowsTaskUpdateIfInterrupted(
+  recovery: WindowsTaskAutoStartRecovery,
+): Promise<void> {
+  if (!recovery.interrupted()) {
+    return;
+  }
+  await restoreAndCompleteWindowsTask(recovery);
+  throw new UpdateCommandAbort();
+}
+
+export async function restoreAndCompleteWindowsTask(recovery: WindowsTaskAutoStartRecovery) {
+  try {
+    await recovery.restore();
+  } finally {
+    await recovery.complete();
+  }
+}
 
 export function createWindowsTaskAutoStartRecovery(params: {
   serviceEnv: NodeJS.ProcessEnv;
   assertCurrentService?: () => Promise<void>;
-  assertCurrent?: () => void;
+  assertCurrent?: (phase?: "restore") => void;
   alreadySuspended?: true;
   updateRun?: UpdateCommandOptions["run"];
-}): WindowsTaskAutoStartRecovery {
+}) {
   let guard = params.assertCurrentService;
   let restorePromise: Promise<void> | undefined;
   let settlement: Promise<void> | undefined;
+  let shutdown: Promise<void> | undefined;
   let restoreAllowed = !params.alreadySuspended;
   let restorationAttempted = false;
   let restorationFailed = false;
@@ -49,31 +58,32 @@ export function createWindowsTaskAutoStartRecovery(params: {
   let closed = false;
   let interrupted = false;
   let unregisterSignalExitBarrier = () => {};
-  let finishUpdate: (() => void) | undefined;
-  const assertCurrentService = async () => {
-    params.assertCurrent?.();
+  const assertCurrentService = async (phase?: "restore") => {
+    params.assertCurrent?.(phase);
     await guard?.();
-    params.assertCurrent?.();
+    params.assertCurrent?.(phase);
   };
-  const updateFinished = new Promise<void>((resolve) => {
-    finishUpdate = resolve;
-  });
-  const unregisterSignalExitGate = registerSignalExitGate(updateFinished);
+  const updateFinished = createDeferredCore();
+  const unregisterSignalExitGate = registerSignalExitGate(updateFinished.promise);
   const onSignal = (exitCode: number) => {
+    if (shutdown) {
+      return;
+    }
     interrupted = true;
-    void waitForSignalExitBarriers()
+    shutdown = waitForSignalExitBarriers(exitCode === 143 ? "SIGTERM" : "SIGINT")
       .catch((error: unknown) => {
         defaultRuntime.error(`Failed to complete update shutdown cleanup: ${String(error)}`);
       })
-      .finally(() => process.exit(exitCode));
+      .finally(() => {
+        process.exitCode = exitCode;
+      });
   };
   const onSigint = () => onSignal(130);
   const onSigterm = () => onSignal(143);
-  const onSigbreak = () => onSignal(130);
   const removeSignalHandlers = () => {
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigterm);
-    process.off("SIGBREAK", onSigbreak);
+    process.off("SIGBREAK", onSigint);
     unregisterSignalExitBarrier();
   };
   const restore = (
@@ -94,18 +104,13 @@ export function createWindowsTaskAutoStartRecovery(params: {
           return;
         }
         await resumeScheduledTaskAutoStartAfterUpdate(params.serviceEnv, {
-          assertCurrent: params.assertCurrent,
+          assertCurrent: () => params.assertCurrent?.("restore"),
           beforeMutation: async () => {
-            params.assertCurrent?.();
-            await guard?.();
-            params.assertCurrent?.();
-            // Repair cancellation fences activation, while compensation retains its service guard.
+            await assertCurrentService("restore");
             assertCurrent?.();
             if (closed || !restoreAllowed) {
               throw new Error("Windows task restoration authority has closed.");
             }
-            // A failed /ENABLE may already have committed. Keep compensation until
-            // the entire activation and verification outcome is settled.
             restorationAttempted = true;
           },
         });
@@ -118,8 +123,6 @@ export function createWindowsTaskAutoStartRecovery(params: {
   };
   const complete = (restartSafe = true, options?: { preserveState?: true }) => {
     if (settlement) {
-      // The settling owner reports native failure once; retained cleanup handles
-      // still drain it without replacing that already-reported outcome.
       return settlement.catch(() => undefined);
     }
     const recordInterruption =
@@ -141,10 +144,8 @@ export function createWindowsTaskAutoStartRecovery(params: {
           (await suspensionPromise.catch(() => false))
         ) {
           await suspendScheduledTaskAutoStartForUpdate(params.serviceEnv, {
-            assertCurrent: params.assertCurrent,
-            beforeMutation: assertCurrentService,
-            // Failed verification removed the original safety proof. A timed-out
-            // /DISABLE must never be compensated by enabling that installation.
+            assertCurrent: () => params.assertCurrent?.("restore"),
+            beforeMutation: () => assertCurrentService("restore"),
             restoreOnFailure: false,
           });
         }
@@ -153,8 +154,8 @@ export function createWindowsTaskAutoStartRecovery(params: {
           cause instanceof Error ? cause : new Error("Windows native recovery failed", { cause });
       }
       try {
-        if (finishUpdate && recordInterruption && params.updateRun) {
-          params.assertCurrent?.();
+        if (recordInterruption && params.updateRun) {
+          params.assertCurrent?.("restore");
           const failed = restorationFailed || !restartSafe;
           finishUpdateRun(
             params.updateRun.runId,
@@ -166,7 +167,8 @@ export function createWindowsTaskAutoStartRecovery(params: {
                   ? "update-failed"
                   : "cancelled",
             },
-            { env: params.updateRun.env },
+            params.updateRun,
+            (payload) => void sendUpdateResultTelemetry(payload, { env: params.updateRun?.env }),
           );
         }
       } catch (cause) {
@@ -182,9 +184,12 @@ export function createWindowsTaskAutoStartRecovery(params: {
             )
           : settlementFailure;
       } finally {
-        removeSignalHandlers();
-        finishUpdate?.();
-        finishUpdate = undefined;
+        if (shutdown) {
+          void shutdown.then(removeSignalHandlers, removeSignalHandlers);
+        } else {
+          removeSignalHandlers();
+        }
+        updateFinished.resolve();
         unregisterSignalExitGate();
       }
       if (failure) {
@@ -195,10 +200,8 @@ export function createWindowsTaskAutoStartRecovery(params: {
   };
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
-  process.on("SIGBREAK", onSigbreak);
+  process.on("SIGBREAK", onSigint);
   unregisterSignalExitBarrier = registerSignalExitBarrier(restore);
-  // The parent retains failed-handoff compensation; the fresh worker adopts
-  // this observed suspension and enables only at its activation boundary.
   const suspensionPromise = params.alreadySuspended
     ? Promise.resolve(true)
     : suspendScheduledTaskAutoStartForUpdate(params.serviceEnv, {
@@ -208,22 +211,20 @@ export function createWindowsTaskAutoStartRecovery(params: {
   return {
     suspended: suspensionPromise,
     assertRecoveryCurrent: () => {
-      params.assertCurrent?.();
-      // Interruption can still recover the original runtime; transferred or settled owners cannot.
+      params.assertCurrent?.("restore");
       if (closed || delegated) {
         throw new Error("Windows task recovery authority has closed or transferred.");
       }
     },
     beginMutation: () => {
       params.assertCurrent?.();
-      // Async preflight cannot admit mutation after interruption or settlement.
       if (interrupted || closed || delegated) {
         throw new UpdateCommandAbort();
       }
       restoreAllowed = false;
     },
     restore,
-    handoff: (guardianGuard) => {
+    handoff: (guardianGuard: () => Promise<void>) => {
       params.assertCurrent?.();
       if (closed || delegated) {
         throw new Error("Windows task recovery cannot transfer after settlement.");

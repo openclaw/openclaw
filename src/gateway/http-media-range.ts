@@ -36,14 +36,9 @@ function parseParameterValue(value: string): string | null {
   return escaped ? null : parsed;
 }
 
-type ParsedMediaType = {
-  type: string;
-  subtype: string;
-  parameters: Map<string, string>;
-  quality: number;
-};
+type ParsedMediaType = NonNullable<ReturnType<typeof parseMediaType>>;
 
-function parseMediaType(value: string, allowQuality: boolean): ParsedMediaType | null {
+function parseMediaType(value: string, allowQuality: boolean) {
   const segments = splitHttpHeaderValue(value, ";", "quoted-string");
   if (!segments) {
     return null;
@@ -65,7 +60,6 @@ function parseMediaType(value: string, allowQuality: boolean): ParsedMediaType |
   const parameters = new Map<string, string>();
   for (const rawParameter of segments) {
     const parameter = trimHttpOptionalWhitespace(rawParameter);
-    // RFC 9110 permits a semicolon whose optional parameter is omitted.
     if (!parameter) {
       continue;
     }
@@ -77,15 +71,11 @@ function parseMediaType(value: string, allowQuality: boolean): ParsedMediaType |
     if (separator <= 0) {
       return null;
     }
-    // Parameter grammar has no whitespace around `=`; accepting it can route
-    // a malformed negotiation request into a persistent SSE response.
     const rawValue = parameter.slice(separator + 1);
     if (!rawValue) {
       return null;
     }
     if (name === "q") {
-      // RFC 9110 recognizes q as the weight regardless of parameter order;
-      // every other parameter still participates in representation matching.
       if (!allowQuality || qualitySeen || !HTTP_QVALUE_PATTERN.test(rawValue)) {
         return null;
       }
@@ -123,7 +113,6 @@ function matchesRepresentation(
   return true;
 }
 
-/** Checks the quality of the most specific range matching the offered representation. */
 export function acceptsMediaType(
   accept: string | undefined,
   expectedRepresentation: string,
@@ -149,7 +138,6 @@ export function acceptsMediaType(
     if (!parsedRange || !matchesRepresentation(parsedRange, representation, allowWildcards)) {
       continue;
     }
-    // Exact types outrank parameterized wildcards; parameters only break type ties.
     const mediaSpecificity = parsedRange.type === "*" ? 0 : parsedRange.subtype === "*" ? 1 : 2;
     const parameterSpecificity = parsedRange.parameters.size;
     const comparison =
@@ -165,7 +153,6 @@ export function acceptsMediaType(
   return bestQuality > 0;
 }
 
-/** Wildcards cannot opt callers into long-lived streaming responses. */
 export function hasExplicitAcceptableMediaRange(
   accept: string | undefined,
   expectedRepresentation: string,

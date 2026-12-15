@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
   spawnWindowsJobChild,
@@ -12,34 +12,34 @@ import {
   resolveWindowsSpawnProgramCandidate,
 } from "../../../plugin-sdk/windows-spawn.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import {
-  createAwaitedDecodedOutput,
-  joinProcessCompletionAndOutput,
-  onDecodedOutput,
-} from "../../decoded-output.js";
-import { killProcessTree, signalProcessTree } from "../../kill-tree.js";
+import { joinProcessCompletionAndOutput, onDecodedOutput } from "../../decoded-output.js";
+import { signalProcessTree } from "../../kill-tree.js";
+import type { OomSpawnOptions } from "../../linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
 import { pipeProcessOutput } from "../../pipe-output.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "../../scoped-child-reaper.js";
+import { BrokerChild } from "../../spawn-broker/child.js";
+import { getSpawnBroker } from "../../spawn-broker/context.js";
 import { SpawnBrokerError } from "../../spawn-broker/protocol.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../../spawn-secret-input.js";
-import { spawnWithFallback } from "../../spawn-utils.js";
+import { spawnAndWait, spawnProcess } from "../../spawn-utils.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
   resolveTrustedWindowsCmdExe,
   resolveWindowsCommandShim,
 } from "../../windows-command.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../cancellation-policy.js";
+import { createOutputRelay } from "../service-child-output-relay.js";
 import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
+  ChildStdinMode,
   ProcessAdapterConstruction,
   ProcessAdapterStartup,
   SpawnProcessAdapter,
   SpawnSecretInput,
 } from "../types.js";
-import { createManagedChildStdin } from "./child-stdin.js";
+import { createManagedChildStdin, submitChildInput } from "./child-stdin.js";
 import { toStringEnv } from "./env.js";
 import { createProcessAdapterEvents } from "./process-events.js";
 
@@ -60,15 +60,12 @@ function resolveChildInvocation(params: {
   const candidate = resolveWindowsSpawnProgramCandidate({
     command,
     env: params.env,
-    // npm shims invoke `node` from PATH; process.execPath may be a packaged OpenClaw executable.
     execPath:
       process.platform === "win32"
         ? resolveWindowsExecutablePath("node", params.env ?? process.env)
         : undefined,
   });
   const args = [...candidate.leadingArgv, ...params.argv.slice(1)];
-  // Keep the historical package-manager fallback when PATH probing cannot see
-  // its shim; every resolved wrapper takes the direct Node/exe path above.
   const resolvedCommand =
     candidate.resolution === "direct" && candidate.command === command
       ? resolveWindowsCommandShim({
@@ -93,6 +90,7 @@ function resolveChildInvocation(params: {
 type ChildAdapter = SpawnProcessAdapter<NodeJS.Signals | null> &
   Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
 type WorkerChildAdapter = ChildAdapter & {
+  readonly jobKillOnClose?: true;
   closeStartGate?: () => void;
   openStartGate?: () => Promise<void>;
 };
@@ -101,13 +99,12 @@ export type AwaitedStdoutChildAdapter = WorkerChildAdapter & AwaitedStdoutConsum
 const WORKER_START_MESSAGE = { type: "openclaw-worker-start-v1" } as const;
 
 type ChildAdapterInput = ProcessAdapterConstruction & {
-  /** Retain a local tree owner independently of Gateway service markers. */
   ownProcessTree?: true;
-  /** Preserve an owner-materialized Windows shell invocation without parsing it again. */
+  retainNativeCustody?: true;
+  releaseOnRootExit?: true;
+  terminateOnHostLoss?: true;
   windowsShell?: true;
-  /** Own a separately signalable tree whose private IPC channel gates worker startup. */
   ownedWorker?: true;
-  /** Preserve the supplied environment exactly by skipping environment-mutating spawn wrappers. */
   exactEnv?: true;
   onWorkerMessage?: (message: unknown) => void;
   cwd?: string;
@@ -115,7 +112,10 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   argv0?: string;
   windowsVerbatimArguments?: boolean;
   input?: string;
-  stdinMode?: "inherit" | "pipe-open" | "pipe-closed";
+  prepareInput?: () => void | Promise<void>;
+  onInputSubmitted?: () => void;
+  prepareTargetSpawn?: () => void | Promise<void>;
+  stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
 } & (
@@ -134,8 +134,11 @@ export async function createChildAdapter(
 ): Promise<ProcessAdapterStartup<WorkerChildAdapter>> {
   if (params.anchoredShellCommand !== undefined) {
     return await createServiceChildRelayAdapter({
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       assertCurrent: params.assertCurrent,
       beforeSpawn: params.beforeSpawn,
+      initiateSpawn: params.initiateSpawn,
       command: process.platform === "win32" ? params.anchoredShellCommand : "/bin/sh",
       args: process.platform === "win32" ? [] : ["-c", params.anchoredShellCommand],
       windowsShellCommand: process.platform === "win32" ? params.anchoredShellCommand : undefined,
@@ -163,47 +166,80 @@ export async function createChildAdapter(
         windowsVerbatimArguments: params.windowsVerbatimArguments,
       });
   const argv0 = invocation.command === params.argv[0] ? params.argv0 : undefined;
+  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
   const preparedSpawn = params.exactEnv
     ? { command: invocation.command, args: invocation.args, argv0, env: baseEnv, wrapped: false }
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
-
   const stdinMode = params.stdinMode ?? (params.input !== undefined ? "pipe-closed" : "inherit");
 
+  const requiresOwner = params.ownProcessTree || process.env.OPENCLAW_SERVICE_MARKER?.trim();
   if (
     process.platform !== "win32" &&
     params.ownedWorker === undefined &&
-    (params.ownProcessTree === true || process.env.OPENCLAW_SERVICE_MARKER?.trim())
+    (requiresOwner ||
+      (params.onInputSubmitted &&
+        preparedSpawn.wrapped &&
+        (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
     return await createServiceChildRelayAdapter({
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       assertCurrent: params.assertCurrent,
       beforeSpawn: params.beforeSpawn,
+      prepareTargetSpawn: params.prepareTargetSpawn,
+      initiateSpawn: params.initiateSpawn,
       command: preparedSpawn.command,
       args: preparedSpawn.args,
       argv0: preparedSpawn.argv0,
+      sandboxTransport: params.sandboxTransport,
       cwd: params.cwd,
       env: preparedSpawn.env,
-      stdinMode,
+      stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
+      prepareInput: params.prepareInput,
+      onPendingLaunch: params.onPendingLaunch,
+      onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
+      allowProcessGroupFallback: !requiresOwner && !params.retainNativeCustody ? true : undefined,
       abortSignal: params.abortSignal,
       onSpawnCleanup: params.onSpawnCleanup,
       stderrDestination: params.stderrDestination,
       stdoutConsumption: params.stdoutConsumption,
+      terminateOnHostLoss: params.terminateOnHostLoss,
+      releaseOnRootExit: params.releaseOnRootExit,
+      retainNativeCustody: params.retainNativeCustody,
     });
   }
 
-  // A detached POSIX child is still a descendant in the service cgroup/job, but
-  // owns a process group that can be killed without touching the node host.
   const useDetached = process.platform !== "win32";
 
-  const stdio: SpawnStdioEntry[] = [stdinMode === "inherit" ? "inherit" : "pipe", "pipe", "pipe"];
-  using secretDelivery = prepareSecretInputStdio(stdio, params.secretInput);
+  const stdio: SpawnStdioEntry[] = [
+    stdinMode === "inherit" || stdinMode === "overlapped" ? stdinMode : "pipe",
+    "pipe",
+    "pipe",
+  ];
+  using constructionOwner = new DisposableStack();
+  const secretDelivery = constructionOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
+  const parentSignal = params.abortSignal;
+  const startupAbort =
+    process.platform === "win32" && parentSignal ? new AbortController() : undefined;
+  if (parentSignal && startupAbort) {
+    // Node retains its spawn signal until exit. Stop forwarding at readiness so
+    // completing the constructing turn does not kill a retained process.
+    const abort = () => startupAbort.abort(parentSignal.reason);
+    parentSignal.addEventListener("abort", abort, { once: true });
+    constructionOwner.defer(() => parentSignal.removeEventListener("abort", abort));
+    if (parentSignal.aborted) {
+      abort();
+    }
+  }
   if (params.ownedWorker !== undefined) {
     stdio.push("ipc");
   }
 
-  const options: SpawnOptions = {
+  const options: OomSpawnOptions = {
+    sandboxTransport: params.sandboxTransport,
     cwd: params.cwd,
     env: preparedSpawn.env,
     argv0: preparedSpawn.argv0,
@@ -221,31 +257,69 @@ export async function createChildAdapter(
     }
   };
   let windowsJob: ManagedWindowsJob | undefined;
+  let brokerChild: BrokerChild | undefined;
+  let brokerGranted = false;
+  let nativeStarted = false;
+  const mayHaveStarted = () =>
+    nativeStarted ||
+    windowsJob?.notStarted === false ||
+    (brokerGranted && brokerChild?.notStarted === false);
+  if (onArgvSubmitted) {
+    params.onPendingLaunch?.(mayHaveStarted);
+  }
+  const launchFailed = (error: unknown): never => {
+    if (mayHaveStarted()) {
+      onArgvSubmitted?.();
+    }
+    throw error;
+  };
   let windowsCleanup: Promise<WindowsJobExtinction> | undefined;
   const launchGate = createDeferredCore();
   let windowsFallback: WindowsJobExtinction = { status: "uncertain", reason: "job-unavailable" };
   let tryWindowsJob = true;
-  const spawnChild = () =>
-    spawnWithFallback({
+  const spawnChild = async () => {
+    if (params.prepareTargetSpawn) {
+      await params.prepareTargetSpawn();
+    }
+    return spawnAndWait({
       ...(process.platform === "win32"
         ? {
-            spawnImpl: (command, args, spawnOptions) => {
+            spawnImpl: (command, args, spawnOptions, initiateSpawn) => {
+              const launchNative = () => {
+                const child = spawn(command, args, spawnOptions);
+                nativeStarted = child.pid !== undefined;
+                return child;
+              };
               if (!tryWindowsJob) {
-                return spawn(command, args, spawnOptions);
+                return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
               }
               const owned = spawnWindowsJobChild(
                 command,
                 args,
-                { ...spawnOptions, signal: params.abortSignal },
+                { ...spawnOptions, signal: startupAbort?.signal },
                 async (launch) => {
                   await launchGate.promise;
+                  if (params.prepareTargetSpawn) {
+                    await params.prepareTargetSpawn();
+                  }
                   assertCurrent();
                   params.beforeSpawn?.();
-                  launch();
+                  if (initiateSpawn) {
+                    const settlement = windowsJob?.ready.catch(async () => {
+                      const outcome = await windowsJob?.certify();
+                      if (outcome?.status !== "confirmed") {
+                        throw new Error("Windows Job launch retirement is unconfirmed");
+                      }
+                    });
+                    void settlement?.catch(() => {});
+                    initiateSpawn(launch, settlement);
+                  } else {
+                    launch();
+                  }
                 },
               );
               if (!owned) {
-                return spawn(command, args, spawnOptions);
+                return initiateSpawn ? initiateSpawn(launchNative) : launchNative();
               }
               windowsJob = owned.job;
               windowsCleanup = owned.job.certify();
@@ -254,15 +328,40 @@ export async function createChildAdapter(
               return owned.child;
             },
           }
-        : {}),
+        : onArgvSubmitted
+          ? {
+              spawnImpl: (...args) => {
+                const child = spawnProcess(...args);
+                if (child instanceof BrokerChild) {
+                  brokerChild = child;
+                } else {
+                  nativeStarted = child.pid !== undefined;
+                }
+                return child;
+              },
+            }
+          : {}),
       assertCurrent: () => {
         assertCurrent();
         params.beforeSpawn?.();
       },
+      initiateSpawn:
+        process.platform !== "win32" && params.onInputSubmitted && getSpawnBroker()
+          ? (launch, settlement) => {
+              const grant = () => {
+                assertCurrent();
+                brokerGranted = true;
+                return launch();
+              };
+              return params.initiateSpawn ? params.initiateSpawn(grant, settlement) : grant();
+            }
+          : params.initiateSpawn,
       argv: [preparedSpawn.command, ...preparedSpawn.args],
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       options,
-      fallbacks: useDetached && params.ownedWorker === undefined ? [{ detached: false }] : [],
     });
+  };
 
   let spawned: Awaited<ReturnType<typeof spawnChild>>;
   try {
@@ -272,9 +371,8 @@ export async function createChildAdapter(
     }
   } catch (error) {
     if (!(error instanceof WindowsJobSetupError)) {
-      throw error;
+      return launchFailed(error);
     }
-    // No command has been admitted. Retire the launcher before the ordinary spawn.
     await windowsJob?.certify();
     windowsFallback = { status: "uncertain", reason: error.reason, cause: error.cause };
     windowsJob = undefined;
@@ -283,7 +381,7 @@ export async function createChildAdapter(
     spawned = await spawnChild();
   }
 
-  const child = spawned.child as ChildProcessWithoutNullStreams;
+  const child = spawned as ChildProcessWithoutNullStreams;
   const events = createProcessAdapterEvents();
   if (params.onWorkerMessage) {
     child.on("message", (message) => {
@@ -291,9 +389,7 @@ export async function createChildAdapter(
         if (!windowsJob?.isControlMessage(message)) {
           params.onWorkerMessage?.(message);
         }
-      } catch {
-        // Worker diagnostics cannot change child supervision.
-      }
+      } catch {}
     });
   }
   const disconnectWorkerIpc = () => {
@@ -308,22 +404,23 @@ export async function createChildAdapter(
       }
     }
   };
-  // Pipe errors can arrive before output subscribers attach. Close remains
-  // responsible for decoder flush and Windows drain completion.
   child.stdout.on("error", (error) => events.emitError(error, "stdout"));
   child.stderr.on("error", (error) => events.emitError(error, "stderr"));
   child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
-  const childStdin = spawned.child.stdin;
+  const childStdin = child.stdin;
   const stdin = createManagedChildStdin(childStdin);
   const outputUnsubscribers: Array<() => void> = [];
-  const awaitedStdout =
+  const stdoutRelay = createOutputRelay(
+    child.stdout,
+    false,
     params.stdoutConsumption === "awaited"
-      ? createAwaitedDecodedOutput(child.stdout, () => {
+      ? () => {
           if (!hardKillRequested) {
             kill("SIGKILL");
           }
-        })
-      : undefined;
+        }
+      : undefined,
+  );
   if (params.stderrDestination) {
     outputUnsubscribers.push(
       pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
@@ -333,7 +430,6 @@ export async function createChildAdapter(
   }
   const completion = createDeferredCore<{ code: number | null; signal: NodeJS.Signals | null }>();
   const cleanup = createDeferredCore();
-  // Worker errors can precede wait(), including while secret delivery is still pending.
   void completion.promise.catch(() => {});
   let waitSettled = false;
   let processClosed = false;
@@ -348,8 +444,7 @@ export async function createChildAdapter(
   let windowsTreeKillCompleted = false;
   let childExitState: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   let childCloseState: { code: number | null; signal: NodeJS.Signals | null } | null = null;
-  let stdoutDrained = child.stdout == null;
-  let stderrDrained = child.stderr == null;
+  const pendingOutput = new Set([child.stdout, child.stderr].filter((stream) => stream != null));
   let workerIpcDisconnected = false;
   let openWorkerStdio = 0;
 
@@ -380,7 +475,6 @@ export async function createChildAdapter(
 
   const settleObservedClose = (value: { code: number | null; signal: NodeJS.Signals | null }) => {
     processClosed = true;
-    // Native close fences new signals; join all already-admitted deliveries before success.
     if (treeSignaling) {
       treeSignaling = treeSignaling.then(() => cleanup.resolve(), cleanup.reject);
     } else {
@@ -399,14 +493,14 @@ export async function createChildAdapter(
   };
 
   const scheduleForceKillWaitFallback = (signal: NodeJS.Signals) => {
-    // Repeated hard cancellation must not postpone the owner's terminal result.
     if (forceKillWaitFallbackTimer || waitSettled) {
       return;
     }
-    // Some Windows child processes never emit `close` after a hard kill.
     forceKillWaitFallbackTimer = setTimeout(() => {
       cleanup.reject(new Error("child cleanup could not be confirmed before the kill deadline"));
-      awaitedStdout?.close();
+      if (stdoutRelay.consume) {
+        stdoutRelay.clear();
+      }
       settleWait({ code: null, signal });
     }, FORCE_KILL_WAIT_FALLBACK_MS);
     forceKillWaitFallbackTimer.unref?.();
@@ -439,8 +533,7 @@ export async function createChildAdapter(
       (process.platform !== "win32" && (!workerIpcDisconnected || openWorkerStdio > 0)) ||
       isWindowsHardKillSettlementBlocked() ||
       childExitState == null ||
-      !stdoutDrained ||
-      !stderrDrained
+      pendingOutput.size > 0
     ) {
       return;
     }
@@ -448,8 +541,6 @@ export async function createChildAdapter(
   };
 
   if (params.ownedWorker) {
-    // Parent-initiated IPC disconnect can suppress Node's child close event.
-    // Preserve its exit-and-closed-pipes boundary, including secret descriptors.
     child.once("disconnect", () => {
       workerIpcDisconnected = true;
       maybeSettleAfterExit();
@@ -466,20 +557,15 @@ export async function createChildAdapter(
     }
   }
 
-  const markStdoutDrained = () => {
-    stdoutDrained = true;
-    maybeSettleAfterExit();
-  };
-  const markStderrDrained = () => {
-    stderrDrained = true;
-    maybeSettleAfterExit();
-  };
-  child.stdout?.once("end", markStdoutDrained);
-  child.stdout?.once("close", markStdoutDrained);
-  child.stderr?.once("end", markStderrDrained);
-  child.stderr?.once("close", markStderrDrained);
+  for (const stream of pendingOutput) {
+    const markDrained = () => {
+      pendingOutput.delete(stream);
+      maybeSettleAfterExit();
+    };
+    stream.once("end", markDrained);
+    stream.once("close", markDrained);
+  }
 
-  // Worker IPC failures close authority; ordinary post-spawn errors are nonterminal.
   child.on("error", (error) => {
     events.emitError(error, "process");
     if (params.ownedWorker || error instanceof SpawnBrokerError) {
@@ -501,52 +587,24 @@ export async function createChildAdapter(
     settleObservedClose(childExitState);
   });
 
-  // A no-detach fallback shares the Gateway's group and must never group-kill it.
-  const childIsDetached = useDetached && !spawned.usedFallback;
-  const attachedLinuxFallback = process.platform === "linux" && !childIsDetached;
-  let attachedTerminationStarted = false;
-  let attachedTermination: ReturnType<typeof killProcessTree>;
   const scheduleAdoptedReapForChild = () => {
-    // Reap after Node exit/adoption — not at signal time — and never waitpid
-    // the tracked root (libuv owns that ChildProcess).
-    scheduleAdoptedChildZombieReapAfterExit(child, childIsDetached);
+    scheduleAdoptedChildZombieReapAfterExit(child, useDetached);
   };
-  const signalProcessTreeForChild = (pid: number, signal: "SIGTERM" | "SIGKILL") => {
-    if (attachedLinuxFallback) {
-      if (attachedTerminationStarted) {
-        if (signal === "SIGKILL") {
-          attachedTermination?.force();
-        }
-      } else if (!childExitState) {
-        // Retain one identity-bound snapshot across root settlement. Its timer
-        // must survive disposal when the supervisor clears its own grace timer.
-        attachedTerminationStarted = true;
-        attachedTermination = killProcessTree(pid, {
-          detached: false,
-          graceMs: GRACEFUL_CANCEL_TIMEOUT_MS,
-          force: signal === "SIGKILL",
-        });
-      }
-      return;
-    }
-    signalProcessTree(pid, signal, { detached: childIsDetached });
-    scheduleAdoptedReapForChild();
-  };
-  const signalProcessTreeForChildAndWait = (pid: number, signal: "SIGTERM" | "SIGKILL") =>
+  const signalProcessTreeForChildAndWait = (pid: number) =>
     new Promise<void>((resolve) => {
-      if (attachedLinuxFallback) {
-        signalProcessTreeForChild(pid, signal);
-        resolve();
-        return;
-      }
-      signalProcessTree(pid, signal, {
-        detached: childIsDetached,
+      signalProcessTree(pid, "SIGKILL", {
+        detached: useDetached,
         onComplete: () => {
           scheduleAdoptedReapForChild();
           resolve();
         },
       });
     });
+  const signalChild = (signal?: NodeJS.Signals) => {
+    try {
+      child.kill(signal);
+    } catch {}
+  };
   const kill = (signal?: NodeJS.Signals) => {
     if (windowsJob) {
       try {
@@ -558,11 +616,14 @@ export async function createChildAdapter(
       scheduleForceKillWaitFallback(signal ?? "SIGKILL");
       return;
     }
-    // A delayed private-input failure must not signal a PID whose child has closed.
     if (processClosed) {
-      if (signal === undefined || signal === "SIGKILL") {
-        attachedTermination?.force();
-      }
+      return;
+    }
+    if (
+      process.platform === "win32" &&
+      (childExitState !== null || child.exitCode !== null || child.signalCode !== null)
+    ) {
+      scheduleForceKillWaitFallback(signal ?? "SIGKILL");
       return;
     }
     const pid = child.pid ?? undefined;
@@ -570,18 +631,11 @@ export async function createChildAdapter(
       hardKillRequested = true;
       scheduleForcedWindowsCloseSettlement();
       if (pid) {
-        // Let the tree owner traverse the live root before directly killing it.
-        // On Windows, killing the root first can make `taskkill /T` lose the
-        // descendant relationship. (#71662)
         const previousSignal = treeSignaling;
         treeSignaling = (async () => {
           try {
-            await signalProcessTreeForChildAndWait(pid, "SIGKILL");
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // The native close observation still owns confirmation.
-            }
+            await signalProcessTreeForChildAndWait(pid);
+            signalChild("SIGKILL");
             windowsTreeKillCompleted = true;
             if (childCloseState) {
               settleObservedClose(childExitState ?? childCloseState);
@@ -598,28 +652,21 @@ export async function createChildAdapter(
         })();
       } else {
         windowsTreeKillCompleted = true;
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // ignore kill errors
-        }
+        signalChild("SIGKILL");
       }
       scheduleForceKillWaitFallback("SIGKILL");
       return;
     }
     if (signal === "SIGTERM" && pid) {
-      signalProcessTreeForChild(pid, "SIGTERM");
+      signalProcessTree(pid, "SIGTERM", { detached: useDetached });
+      scheduleAdoptedReapForChild();
       return;
     }
-    try {
-      child.kill(signal);
-    } catch {
-      // ignore kill errors for non-kill signals
-    }
+    signalChild(signal);
   };
 
   const dispose = () => {
-    awaitedStdout?.close();
+    stdoutRelay.clear();
     clearForcedWindowsCloseTimer();
     if (params.ownedWorker !== undefined) {
       disconnectWorkerIpc();
@@ -627,7 +674,6 @@ export async function createChildAdapter(
     for (const unsubscribe of outputUnsubscribers.splice(0)) {
       unsubscribe();
     }
-    // Error handling and Node's child-close bookkeeping must remain attached during destroy.
     child.stdout.destroy();
     child.stderr.destroy();
     if (!windowsJob) {
@@ -638,29 +684,25 @@ export async function createChildAdapter(
 
   let startGateOpened = false;
   const adapter: WorkerChildAdapter = {
+    ...(windowsJob ? { jobKillOnClose: true as const } : {}),
     get pid() {
       return windowsJob?.commandPid ?? child.pid;
     },
     stdin,
     oomScoreWrapperSelected: preparedSpawn.wrapped,
     supportsRawOutput: true,
-    onStdout: (listener, onRaw) => {
-      if (awaitedStdout) {
-        throw new Error("Process stdout requires its awaited consumer");
-      }
-      outputUnsubscribers.push(onDecodedOutput(child.stdout, listener, onRaw));
-    },
-    ...(awaitedStdout ? { consumeStdout: awaitedStdout.consume } : {}),
+    onStdout: stdoutRelay.subscribe,
+    ...(stdoutRelay.consume ? { consumeStdout: stdoutRelay.consume } : {}),
     onStderr: (listener, onRaw) => {
       outputUnsubscribers.push(onDecodedOutput(child.stderr, listener, onRaw));
     },
     onExit: events.onExit,
     onError: events.onError,
     wait: async () => {
-      if (!awaitedStdout) {
-        return await completion.promise;
-      }
-      return await joinProcessCompletionAndOutput(completion.promise, awaitedStdout.drain());
+      const output = stdoutRelay.drain();
+      return output
+        ? await joinProcessCompletionAndOutput(completion.promise, output)
+        : await completion.promise;
     },
     ...(process.platform === "win32" && {
       waitForExtinction: () => windowsCleanup ?? cleanup.promise.then(() => windowsFallback),
@@ -698,25 +740,33 @@ export async function createChildAdapter(
     params.onSpawnCleanup?.(adapter.waitForExtinction?.() ?? cleanup.promise);
   }
   launchGate.resolve();
+  const readyOwner = constructionOwner.move();
   const ready = (async () => {
     try {
       if (windowsJob) {
-        await windowsJob.ready;
+        await windowsJob.ready.catch(launchFailed);
       }
-      // Construction may outlive admission; publish cleanup before any private input.
+      onArgvSubmitted?.();
       assertCurrent();
       if (params.ownedWorker !== undefined && (!child.connected || !child.channel)) {
         throw new Error("worker lifecycle IPC channel was not created");
       }
       if (params.input !== undefined) {
-        childStdin?.write(params.input);
+        if (params.prepareInput) {
+          await params.prepareInput();
+          assertCurrent();
+        }
+        if (params.input && params.onInputSubmitted) {
+          submitChildInput(childStdin, params.input, params.onInputSubmitted);
+        } else {
+          childStdin?.write(params.input);
+        }
         stdin?.end();
       } else if (stdinMode === "pipe-closed") {
         stdin?.end();
       }
       if (params.secretInput) {
         assertCurrent();
-        // deliverTo transfers its pipe synchronously; readiness retains the writer.
         await secretDelivery?.deliverTo(child, { abortSignal: params.abortSignal });
       }
     } catch (error) {
@@ -731,7 +781,7 @@ export async function createChildAdapter(
       }
       throw error;
     }
-  })();
+  })().finally(() => readyOwner.dispose());
   void ready.catch(() => {});
   return { adapter, ready };
 }

@@ -1,4 +1,3 @@
-// Shared record helpers for legacy config migration modules.
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { isRecord } from "../../../utils.js";
 type JsonRecord = Record<string, unknown>;
@@ -6,7 +5,17 @@ type JsonRecord = Record<string, unknown>;
 export type { JsonRecord };
 export { isRecord };
 
-/** Visit mutable agent entries before or after read-time roster normalization. */
+export function someAgentEntry(
+  value: unknown,
+  predicate: (agent: Record<string, unknown>) => boolean,
+): boolean {
+  let matched = false;
+  visitAgentEntries({ agents: value }, (agent) => {
+    matched ||= predicate(agent);
+  });
+  return matched;
+}
+
 export function visitAgentEntries(
   raw: JsonRecord,
   visitor: (entry: JsonRecord, path: string) => void,
@@ -18,7 +27,6 @@ export function visitAgentEntries(
         visitor(entry, `agents.entries.${agentId}`);
       }
     }
-    // Roster conversion discards a residual list; its settings must not affect other owners.
     return;
   }
   if (Array.isArray(agents?.list)) {
@@ -30,7 +38,6 @@ export function visitAgentEntries(
   }
 }
 
-/** Visit agent defaults and authored entries without copying their mutable fields. */
 export function visitAgentConfigScopes(
   raw: JsonRecord,
   visitor: (scope: JsonRecord, path: string) => void,
@@ -42,7 +49,6 @@ export function visitAgentConfigScopes(
   visitAgentEntries(raw, visitor);
 }
 
-/** Delete a nested retired config path, with `*` matching record entries. */
 export function deleteRetiredPath(
   owner: unknown,
   path: readonly string[],
@@ -78,7 +84,6 @@ export function deleteRetiredPath(
   return true;
 }
 
-/** Visit a channel root followed by its object-shaped accounts in config order. */
 export function visitChannelEntries(
   raw: JsonRecord,
   channelId: string,
@@ -101,4 +106,23 @@ export function visitChannelEntries(
       visitor(account, `channels.${channelId}.accounts.${accountId}`);
     }
   }
+}
+
+export function moveLegacyConfigKey(
+  owner: JsonRecord | null | undefined,
+  legacyKey: string,
+  canonicalKey: string,
+  path: string,
+  changes: string[],
+): void {
+  if (!owner || !Object.hasOwn(owner, legacyKey)) {
+    return;
+  }
+  if (owner[canonicalKey] === undefined) {
+    owner[canonicalKey] = owner[legacyKey];
+    changes.push(`Moved ${path}.${legacyKey} → ${path}.${canonicalKey}.`);
+  } else {
+    changes.push(`Removed ${path}.${legacyKey} (${path}.${canonicalKey} already set).`);
+  }
+  delete owner[legacyKey];
 }

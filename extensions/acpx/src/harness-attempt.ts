@@ -1,26 +1,480 @@
 import { randomUUID } from "node:crypto";
 import type {
   AcpPermissionHandler,
+  AcpRuntimeOptions,
+  AcpRuntimeEvent as AcpxRuntimeEvent,
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
-import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import {
+  consumeAcpTurnStream,
+  createLazyAcpElicitationHandler,
+} from "openclaw/plugin-sdk/acp-runtime";
+import {
+  convertToLlm,
+  estimateTokens,
+  IMAGE_BLOCK_TOKENS,
+  serializeConversation,
+  shouldCompact,
+} from "openclaw/plugin-sdk/agent-core";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  AgentHarnessPreflightError,
+  awaitAgentEndSideEffects,
+  buildAgentHookContextChannelFields,
+  buildEmbeddedForegroundPromptContext,
+  buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
+  formatErrorMessage,
+  isSubagentSessionKey,
   resolveBootstrapContextForRun,
+  resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  resolveCompactionTimeoutMs,
+  runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
+  toolPolicy,
   type AgentHarnessAttemptParamsV2,
   type EmbeddedRunAttemptResult,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  selectNativeSwitchHistory,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  buildSessionContext,
+  type SessionEntry,
+  SessionManager,
+} from "openclaw/plugin-sdk/agent-sessions";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
-import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
+import {
+  assertAgyDefaultMode,
+  buildAgyContainedToolGuidance,
+  isNativeAgyLaunch,
+  prepareAgyContainedLaunch,
+} from "./agy-contained.js";
+import {
+  compactedSinceLastRequest,
+  lastRecordedRequestId,
+  retryRequestId,
+  sendAcpCompact,
+} from "./harness-compact.js";
+import { readAcpSelectOption } from "./harness-config-option.js";
+import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import {
+  denyPermissionOnce,
+  hostCapabilityApprovals,
+  resolveAcpPermissionRequest,
+} from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+type ToolLoopback = NonNullable<
+  Awaited<
+    ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
+  >
+>;
+type McpServers = Extract<AcpRuntimeOptions["mcpServers"], unknown[]>;
+type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
+type ActiveRunInjection = NonNullable<
+  Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
+>;
+
+const log = createSubsystemLogger("acpx");
+const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
+const ACP_ACTIVITY_GRACE_MS = 60_000;
+const ACP_QUIET_TOOL_MS = 15 * 60_000;
+const ACP_FINAL_USAGE_TIMEOUT_MS = 1_000;
+const CONTAINED_HOST_OWNED_TOOLS = [
+  "ls",
+  "read",
+  "write",
+  "edit",
+  "apply_patch",
+  "exec",
+  "process",
+];
+const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_VERIFICATION_REQUIRED = "Verification Required";
+const AGY_RETRY_BACKOFF_MS = 2_000;
+const AGY_RETRY_PROMPT = "continue";
+
+const PART_SEPARATOR = "\n\n";
+const CONTEXT_HEADER = "Conversation context before this turn:\n";
+const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
+const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
+const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
+const MIN_EXCERPT_BYTES = 1_024;
+const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
+
+type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
+
+function isSummaryMessage(message: AgentMessage): message is SummaryMessage {
+  return message.role === "compactionSummary" || message.role === "branchSummary";
+}
+
+function serializeMessages(selected: AgentMessage[]) {
+  return selected.length ? serializeConversation(convertToLlm(selected)).trim() : "";
+}
+
+function serializeReplay(messages: readonly AgentMessage[]) {
+  const summaries = messages.filter(isSummaryMessage);
+  return {
+    summaries,
+    summary: serializeMessages(summaries),
+    turns: messages.flatMap((message) => {
+      const text = isSummaryMessage(message) ? "" : serializeMessages([message]);
+      return text ? [{ message, text }] : [];
+    }),
+  };
+}
+
+type ClippableMessage = Extract<AgentMessage, { role: "user" | "toolResult" | "assistant" }>;
+
+function isClippable(message: AgentMessage): message is ClippableMessage {
+  return message.role === "user" || message.role === "toolResult" || message.role === "assistant";
+}
+
+function messageText(message: ClippableMessage) {
+  const { content } = message;
+  return typeof content === "string"
+    ? content
+    : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+function clipMessage(message: ClippableMessage, size: number) {
+  const text = `${MESSAGE_EXCERPT}\n${truncateUtf8Suffix(messageText(message), size)}`;
+  return serializeMessages([
+    message.role === "user"
+      ? { ...message, content: text }
+      : { ...message, content: [{ type: "text", text }] },
+  ]);
+}
+
+function clipSummary(summary: SummaryMessage, size: number) {
+  return serializeMessages([
+    { ...summary, summary: `${truncateUtf8Prefix(summary.summary, size)}\n${SUMMARY_EXCERPT}` },
+  ]);
+}
+
+function completeFileBlocksPrefix(text: string) {
+  let depth = 0;
+  let safe = 0;
+  for (const match of text.matchAll(/<file\b|<\/file>/g)) {
+    if (match[0] === "</file>") {
+      depth -= 1;
+      if (depth < 0) {
+        return text.slice(0, match.index);
+      }
+      if (depth === 0) {
+        safe = match.index + match[0].length;
+      }
+    } else if (depth++ === 0) {
+      safe = match.index;
+    }
+  }
+  return depth === 0 ? text : text.slice(0, safe);
+}
+
+function estimateTextTokens(text: string) {
+  return estimateTokens({ role: "user", content: text, timestamp: 0 });
+}
+
+function largestFitting(length: number, fits: (size: number) => boolean) {
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
+}
+
+const REPLAY_PRIORITY = {
+  notice: 0,
+  summary: 1,
+  excerpt: 2,
+  newest: 3,
+  newestAndSummary: 4,
+} as const;
+
+function boundReplayContext(
+  replay: {
+    summaries: SummaryMessage[];
+    summary: string;
+    turns: Array<{ message: AgentMessage; text: string }>;
+  },
+  maxBytes: number,
+  maxTokens: number,
+) {
+  const join = (...parts: string[]) => parts.filter(Boolean).join(PART_SEPARATOR);
+  const fits = (text: string) =>
+    Buffer.byteLength(text) <= maxBytes && estimateTextTokens(text) <= maxTokens;
+  const full = join(replay.summary, ...replay.turns.map((turn) => turn.text));
+  if (!full || fits(full)) {
+    return full ? { text: full, priority: REPLAY_PRIORITY.newestAndSummary } : undefined;
+  }
+  const newest = replay.turns.at(-1);
+  const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
+  const separatorTokens = estimateTextTokens(PART_SEPARATOR);
+  const costs = replay.turns.map((turn) => ({
+    bytes: Buffer.byteLength(turn.text),
+    tokens: estimateTextTokens(turn.text),
+  }));
+  const withSuffix = (prefix: string, first: number) =>
+    join(prefix, ...replay.turns.slice(first).map((turn) => turn.text));
+  const suffixStart = (prefix: string) => {
+    const base = newest ? join(prefix, newest.text) : "";
+    if (!newest || !fits(base)) {
+      return replay.turns.length;
+    }
+    let bytes = Buffer.byteLength(base);
+    let tokens = estimateTextTokens(base);
+    let first = replay.turns.length - 1;
+    while (first > 0) {
+      const cost = costs[first - 1];
+      const nextBytes = bytes + separatorBytes + (cost?.bytes ?? 0);
+      const nextTokens = tokens + separatorTokens + (cost?.tokens ?? 0);
+      if (nextBytes > maxBytes || nextTokens > maxTokens) {
+        const exact = withSuffix(prefix, first - 1);
+        if (!fits(exact)) {
+          break;
+        }
+        bytes = Buffer.byteLength(exact);
+        tokens = estimateTextTokens(exact);
+      } else {
+        bytes = nextBytes;
+        tokens = nextTokens;
+      }
+      first -= 1;
+    }
+    return first;
+  };
+  if (replay.summary && newest && fits(join(replay.summary, newest.text))) {
+    const plain = suffixStart(replay.summary);
+    if (plain < suffixStart(join(replay.summary, HISTORY_OMITTED))) {
+      return {
+        text: withSuffix(replay.summary, plain),
+        priority: REPLAY_PRIORITY.newestAndSummary,
+      };
+    }
+  }
+  if (newest && fits(newest.text) && !fits(join(HISTORY_OMITTED, newest.text))) {
+    return {
+      text: withSuffix("", suffixStart("")),
+      priority: replay.summary ? REPLAY_PRIORITY.newest : REPLAY_PRIORITY.newestAndSummary,
+    };
+  }
+  if (!fits(HISTORY_OMITTED)) {
+    return undefined;
+  }
+  const clipTurn = (
+    turn: { message: AgentMessage } | undefined,
+    before: string,
+    after: string,
+    maxSize = Number.POSITIVE_INFINITY,
+    within = fits,
+  ) => {
+    const message = turn?.message;
+    if (!message || !isClippable(message)) {
+      return "";
+    }
+    const length = Math.min(Buffer.byteLength(messageText(message)), maxSize);
+    const size = largestFitting(length, (n) =>
+      within(join(before, clipMessage(message, n), after)),
+    );
+    return size > 0 && truncateUtf8Suffix(messageText(message), size).trim()
+      ? clipMessage(message, size)
+      : "";
+  };
+  const latest = replay.summaries.at(-1);
+  const halfFits = (text: string) =>
+    Buffer.byteLength(text) <= maxBytes / 2 && estimateTextTokens(text) <= maxTokens / 2;
+  const newestWhole = newest !== undefined && fits(join(HISTORY_OMITTED, newest.text));
+  const reserved = newestWhole
+    ? newest.text
+    : clipTurn(newest, HISTORY_OMITTED, "", MIN_EXCERPT_BYTES, halfFits);
+  const summaryFits = (size: number) =>
+    latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
+  const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
+    ? replay.summary
+    : latest && summaryFits(0)
+      ? clipSummary(latest, largestFitting(Buffer.byteLength(latest.summary), summaryFits))
+      : "";
+  const head = join(summary, HISTORY_OMITTED);
+  if (!newestWhole) {
+    const excerpt = clipTurn(newest, head, "");
+    const alone = excerpt ? "" : clipTurn(newest, "", "");
+    if (alone) {
+      return { text: alone, priority: REPLAY_PRIORITY.excerpt };
+    }
+    return {
+      text: join(head, excerpt),
+      priority: excerpt
+        ? REPLAY_PRIORITY.excerpt
+        : summary
+          ? REPLAY_PRIORITY.summary
+          : REPLAY_PRIORITY.notice,
+    };
+  }
+  const first = suffixStart(head);
+  const plain = suffixStart(summary);
+  const priority =
+    summary === replay.summary ? REPLAY_PRIORITY.newestAndSummary : REPLAY_PRIORITY.newest;
+  if (plain < first) {
+    return { text: withSuffix(summary, plain), priority };
+  }
+  const kept = withSuffix("", first);
+  return {
+    text: join(head, clipTurn(replay.turns[first - 1], head, kept), kept),
+    priority,
+  };
+}
+
+async function assembleHandoffContext(params: {
+  instructions: string | undefined;
+  previous: AgentMessage[];
+  currentTurn: string;
+  images: NonNullable<AgentHarnessAttemptParamsV2["images"]>;
+  windowTokens: number;
+  prepareContextMedia: AgentHarnessAttemptParamsV2["hostCapabilities"]["prepareContextMedia"];
+}) {
+  const { previous } = params;
+  const promptParts = [
+    params.instructions,
+    previous.length ? `${CONTEXT_HEADER}${JSON.stringify(previous)}` : undefined,
+    params.currentTurn,
+  ].filter((part) => part !== undefined);
+  const images = [...params.images];
+  if (previous.length > 0 && params.prepareContextMedia) {
+    const omitted = "[Earlier attachment contents omitted to fit the model context]";
+    const historyIndex = promptParts.length - 1;
+    let remaining = Math.max(
+      0,
+      params.windowTokens * 4 -
+        Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
+        images.length * IMAGE_BLOCK_TOKENS * 4 -
+        omitted.length -
+        2,
+    );
+    let mediaOmitted = false;
+    for (const message of previous.toReversed()) {
+      const media = await params.prepareContextMedia({
+        message,
+        maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
+      });
+      const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
+      const size =
+        (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
+        media.images.reduce(
+          (sum, image) =>
+            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+          0,
+        );
+      if (size > remaining) {
+        mediaOmitted = true;
+        continue;
+      }
+      remaining -= size;
+      promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
+      images.unshift(...media.images);
+    }
+    if (mediaOmitted) {
+      promptParts.splice(historyIndex, 0, omitted);
+    }
+  }
+  return { promptParts, images };
+}
+
+function isSteeredInput(entry: SessionEntry) {
+  if (entry.type !== "message" || entry.message.role !== "user") {
+    return false;
+  }
+  const internal: unknown = Reflect.get(entry.message, "__openclaw");
+  return (
+    internal !== null &&
+    typeof internal === "object" &&
+    typeof Reflect.get(internal, "steerTargetRunId") === "string"
+  );
+}
+
+function collectSteersReceivedByRequest(
+  entries: SessionEntry[],
+  requestIndex: number,
+  requestId: string,
+) {
+  const received = new Set<string>();
+  for (const entry of entries.slice(requestIndex + 1)) {
+    if (entry.type !== "message") {
+      continue;
+    }
+    if (isSteeredInput(entry)) {
+      received.add(entry.id);
+      continue;
+    }
+    if (entry.message.role === "user") {
+      break;
+    }
+    const key: unknown = Reflect.get(entry.message, "idempotencyKey");
+    if (typeof key !== "string" || !key.startsWith(`${requestId}:acp:`)) {
+      return new Set<string>();
+    }
+  }
+  return received;
+}
+
+function buildReplayMessages(
+  entries: SessionEntry[],
+  previousIndex: number,
+  currentId?: string,
+  received: ReadonlySet<string> = new Set(),
+) {
+  const candidates = entries.slice(previousIndex + 1);
+  const replay = candidates.filter((entry) => !received.has(entry.id) && entry.id !== currentId);
+  const first = replay[0];
+  const boundary = replay.findLast(
+    (entry) => entry.type === "compaction" || entry.type === "reset",
+  );
+  const skippedKept =
+    boundary?.firstKeptEntryId && received.has(boundary.firstKeptEntryId)
+      ? candidates.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+      : -1;
+  if (boundary && skippedKept >= 0) {
+    const successor = candidates
+      .slice(skippedKept + 1)
+      .find((entry) => !received.has(entry.id) && entry.id !== currentId);
+    replay[replay.indexOf(boundary)] = {
+      ...boundary,
+      firstKeptEntryId: successor?.id ?? boundary.id,
+    };
+  } else if (
+    first &&
+    boundary?.firstKeptEntryId &&
+    entries.some((entry, index) => index <= previousIndex && entry.id === boundary.firstKeptEntryId)
+  ) {
+    replay[replay.indexOf(boundary)] = { ...boundary, firstKeptEntryId: first.id };
+  }
+  return buildSessionContext(replay).messages;
+}
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -30,23 +484,52 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  containment?: {
+    stateDir: string;
+    agentProcessEnvAllow?: readonly string[];
+    agentProcessEnvBlock?: readonly string[];
+  };
+  logger?: { warn: (message: string) => void };
+  promptTextLimitBytes?: number;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
-  if (!input.agentId || !input.sessionKey) {
+  const { agentId, sessionKey } = input;
+  if (!agentId || !sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
-  const agentId = input.agentId;
-  const sessionKey = input.sessionKey;
+  const startedAtMs = Date.now();
+  const exec = input.execOverrides;
+  const fullAccess =
+    input.permissionMode === "full" &&
+    (exec?.mode ?? "full") === "full" &&
+    (exec?.security ?? "full") === "full" &&
+    (exec?.ask ?? "off") === "off";
+  const turnContext = {
+    runId: input.runId,
+    config: input.config,
+    agentId,
+    sessionKey,
+    sessionId: input.sessionId,
+    workspaceDir: input.workspaceDir,
+    modelProviderId: input.provider,
+    modelId: input.modelId,
+    trigger: input.trigger,
+  };
+  const hookContext = {
+    ...turnContext,
+    inputProvenance: input.inputProvenance,
+    ...buildAgentHookContextChannelFields(input),
+    channelContext: input.channelContext,
+    contextTokenBudget: input.contextWindowInfo?.tokens ?? input.contextTokenBudget,
+    contextWindowSource: input.contextWindowInfo?.source,
+    contextWindowReferenceTokens: input.contextWindowInfo?.referenceTokens,
+  };
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
     params.generationSignal,
     ...(input.abortSignal ? [input.abortSignal] : []),
   ]);
-  const eventGate = { open: !signal.aborted };
-  const stopDelivery = () => {
-    eventGate.open = false;
-  };
   const assertActive = () => {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();
@@ -58,24 +541,217 @@ export async function runAcpHarnessAttempt(params: {
     storePath: resolveStorePath(input.config?.session?.store, { agentId }),
   };
   const recorder = input.userTurnTranscriptRecorder;
-  if (!recorder) {
+  if (!recorder && !input.suppressNextUserMessagePersistence) {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
-  let handle: AcpRuntimeHandle | undefined;
+  let replaySafe = true;
+  let staleRetried = false;
   let text = "";
+  let publishedLength = 0;
+  let segmentText = "";
+  let segmentMessageId: string | undefined;
+  let segmentMayBeSilent = true;
+  let sawSilentSegment = false;
+  let fallbackBoundary = false;
+  let antigravity = false;
+  const joinedText = () => {
+    if (!text) {
+      return segmentText;
+    }
+    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const control = `${SILENT_REPLY_TOKEN}\n`;
+    return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+  };
+  const visibleText = () => {
+    if (!antigravity) {
+      return joinedText();
+    }
+    const joined = joinedText().trimEnd();
+    const notice = AGY_NOTICE.exec(joined);
+    if (!notice) {
+      return joined;
+    }
+    const visible = joined.slice(0, notice.index).trimEnd();
+    return isSilentReplyText(visible) ? "" : visible;
+  };
+  const finishSegment = () => {
+    if (isSilentReplyText(segmentText)) {
+      sawSilentSegment = true;
+    } else if (segmentText.trim()) {
+      text = joinedText();
+    }
+    segmentText = "";
+    segmentMessageId = undefined;
+    segmentMayBeSilent = true;
+  };
+  let assistantStarted = false;
   let reasoning = "";
   let started = false;
+  let backendFailed = false;
   let settled = false;
+  let lastActivityAtMs = 0;
+  let userWaits = 0;
+  const runningTools = new Set<string>();
+  const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
+    userWaits += 1;
+    try {
+      return await wait();
+    } finally {
+      userWaits -= 1;
+      lastActivityAtMs = Date.now();
+    }
+  };
   let timedOut = false;
   let denied = false;
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
+  // The switch view this attempt seeds, which its reply records for the run's later seeds.
+  let handoffRecord: ContextHandoffRecord | undefined;
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
-  const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
+  let contextTokens: number | undefined;
+  let contextUsed: number | undefined;
+  let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
+  const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
   let messages: AgentMessage[] = [];
+  let loopback: ToolLoopback | undefined;
+  const closeLoopback = () => {
+    const owned = loopback;
+    loopback = undefined;
+    return owned?.close();
+  };
+  let releasePreflight: (() => Promise<void>) | undefined;
+  async function abandonPreflight() {
+    const release = releasePreflight;
+    releasePreflight = undefined;
+    await release?.().catch(() =>
+      log.warn("Could not release unused ACP worker", { runId: input.runId }),
+    );
+  }
+  let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let compacting = false;
+  let steerTurn: { handle: AcpRuntimeTurnInput["handle"]; requestId: string } | undefined;
+  let steerGate: "pending" | "ready" | "closed" = "pending";
+  let resolveSteerGate = () => {};
+  const steerGateDecided = new Promise<void>((resolve) => {
+    resolveSteerGate = resolve;
+  });
+  const decideSteerGate = (next: "ready" | "closed") => {
+    if (steerGate === "closed" || steerGate === next) {
+      return;
+    }
+    steerGate = next;
+    resolveSteerGate();
+  };
+  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
+  const waitForSteerGate = async (
+    options: Parameters<ActiveRunInjection["queueMessage"]>[1],
+    deadline: AbortSignal | undefined,
+  ) => {
+    if (steerGate !== "pending") {
+      return;
+    }
+    const stop = AbortSignal.any([
+      ...(options?.abortSignal ? [options.abortSignal] : []),
+      ...(deadline ? [deadline] : []),
+    ]);
+    await racePromiseWithAbortSignal(steerGateDecided, stop, (aborted) => aborted.reason);
+  };
+  const canSteer = () =>
+    steerGate === "ready" && started && !settled && !signal.aborted && steerTurn !== undefined;
+  const steer = async (
+    steerText: string,
+    options: Parameters<ActiveRunInjection["queueMessage"]>[1],
+    assertCurrent: () => void,
+    prepareCurrent?: () => Promise<void>,
+  ) => {
+    let result: { transcriptCommit: "unconfirmed"; errorMessage: string } | undefined;
+    const deadline =
+      options?.deliveryTimeoutMs !== undefined
+        ? AbortSignal.timeout(Math.max(1, options.deliveryTimeoutMs))
+        : undefined;
+    try {
+      await waitForSteerGate(options, deadline);
+      await prepareCurrent?.();
+      deadline?.throwIfAborted();
+      if (!steerTurn || !canSteer()) {
+        throw new Error(`${params.label} is not accepting input for this turn`);
+      }
+      let submitting = false;
+      const submission = runtime.steerTurn({
+        handle: steerTurn.handle,
+        requestId: steerTurn.requestId,
+        text: buildCurrentInboundPrompt({
+          context:
+            options?.currentInboundContext?.consumeForSubmission?.() ??
+            options?.currentInboundContext,
+          prompt: steerText,
+        }),
+        signal,
+        assertActive: () => {
+          assertActive();
+          assertCurrent();
+          deadline?.throwIfAborted();
+          if (!canSteer()) {
+            throw new Error(`${params.label} is not accepting input for this turn`);
+          }
+          submitting = true;
+        },
+      });
+      if (deadline) {
+        const submitted = await racePromiseWithAbortSignal(submission, deadline).then(
+          () => true,
+          (error: unknown) => {
+            if (!deadline.aborted) {
+              throw error;
+            }
+            return false;
+          },
+        );
+        if (!submitted) {
+          submission.catch(() => {});
+          if (!submitting) {
+            throw new Error(
+              `${params.label} did not start steered input before its delivery deadline`,
+            );
+          }
+          return {
+            transcriptCommit: "unconfirmed" as const,
+            errorMessage: `${params.label} did not confirm steered input before its delivery deadline`,
+          };
+        }
+      } else {
+        await submission;
+      }
+      lastActivityAtMs = Date.now();
+      options?.onQueueAccepted?.(true);
+      const steered = options?.userTurnTranscriptRecorder;
+      if (steered) {
+        steered.markSentToProvider?.();
+        try {
+          await steered.persistApproved();
+          if (!steered.hasPersisted()) {
+            throw new Error("ACP steered input was not committed to its transcript");
+          }
+        } catch (error) {
+          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
+        }
+      }
+    } finally {
+      options?.onQueueSettled?.();
+    }
+    return result;
+  };
+  const messageInjectionV2 = {
+    version: 2 as const,
+    supportsDeferredContext: true as const,
+    isAvailable: () => (steerGate === "pending" ? !settled && !signal.aborted : canSteer()),
+    queueMessage: (steerText, options, assertCurrent) => steer(steerText, options, assertCurrent),
+    queueMessageAsync: (steerText, options, preparation) =>
+      steer(steerText, options, preparation.assertCurrent, preparation.prepareCurrent),
+  } satisfies ActiveRunInjection;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -83,21 +759,187 @@ export async function runAcpHarnessAttempt(params: {
     queueMessage: async () => {
       throw new Error(`${params.label} does not support live message injection`);
     },
+    messageInjectionV2,
+    supportsTranscriptCommitWait: true,
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
-    isCompacting: () => false,
+    ownsLiveness: () =>
+      !settled &&
+      !signal.aborted &&
+      (compacting ||
+        (started &&
+          (userWaits > 0 ||
+            Date.now() - lastActivityAtMs <
+              (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
+    isCompacting: () => compacting,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+    taskSuggestionDeliveryMode: input.taskSuggestionDeliveryMode,
   };
   let activeRegistered = false;
+  let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  assertActive();
+  async function retryStaleHandle<A, T>(
+    operation: (arg: A) => Promise<T>,
+    arg: A,
+    refresh: () => Promise<unknown> | undefined,
+  ): Promise<T> {
+    try {
+      return await operation(arg);
+    } catch (error) {
+      if (
+        staleRetried ||
+        !replaySafe ||
+        !(error instanceof AcpRuntimeError) ||
+        error.detailCode !== ACPX_STALE_HANDLE
+      ) {
+        throw error;
+      }
+      assertActive();
+      staleRetried = true;
+      await abandonPreflight();
+      await refresh();
+      assertActive();
+      return await operation(arg);
+    }
+  }
+  function sessionChanged() {
+    replaySafe = false;
+    const message = `Your message was not sent: ${params.label}’s conversation history or available tools no longer match. Send your message again.`;
+    return Object.assign(new AgentHarnessPreflightError(message, { userMessage: message }), {
+      detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+    });
+  }
+  async function prepareSession(
+    contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
+    systemPromptAppend: string | undefined,
+    expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
+  ) {
+    let mcpServers = expected?.mcpServers;
+    const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+    const target = () => ({
+      onPreflightRelease(release: () => Promise<void>) {
+        releasePreflight = release;
+      },
+      agentId,
+      sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
+      agent: params.agent,
+      agentCommand: contained?.command ?? params.command,
+      mode: "persistent" as const,
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(contained ? { contained: true } : {}),
+        ...(mcpServers && { mcpServers }),
+      },
+      cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
+      ...(systemPromptAppend && {
+        sessionOptions: { systemPrompt: { append: systemPromptAppend } },
+      }),
+    });
+    let handle = await runtime.ensureSession(target());
+    assertActive();
+    const supportsToolAttachment =
+      (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
+      (await runtime.advertisesHttpMcp({ handle }));
+    if (expected && supportsToolAttachment !== (mcpServers !== undefined)) {
+      throw sessionChanged();
+    }
+    const status = await runtime.getStatus({ handle });
+    assertActive();
+    const lastRequestId = lastRecordedRequestId(status.lastRequestId);
+    if (expected && lastRequestId !== expected.lastRequestId) {
+      throw sessionChanged();
+    }
+    if (contained) {
+      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
+    }
+    const modelChanged = status.models?.currentModelId !== input.modelId;
+    if (modelChanged) {
+      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+    }
+    assertActive();
+    const compat = asOptionalRecord(input.model.compat);
+    const catalogDefault = compat?.defaultThinkingLevel;
+    const inheritedEffort =
+      typeof catalogDefault === "string" &&
+      Array.isArray(compat?.thinkingLevels) &&
+      compat.thinkingLevels.includes(catalogDefault)
+        ? catalogDefault
+        : undefined;
+    const effort = input.requestedThinkLevel ?? inheritedEffort;
+    if (effort !== undefined) {
+      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      assertActive();
+      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+      const levels = selected.models?.currentModelId === input.modelId ? option?.values : undefined;
+      if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
+        const hint = levels?.length
+          ? `Choose one of: ${levels.join(", ")}.`
+          : "Choose a supported effort.";
+        throw new Error(
+          `${params.label} does not offer thinking level ${effort} for this model. ${hint} Then retry your message.`,
+        );
+      }
+      if (option && option.currentValue !== effort) {
+        const accepted = await runtime.setConfigOption({
+          handle,
+          key: option.id,
+          value: effort,
+          signal,
+          assertActive,
+        });
+        assertActive();
+        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+        if (applied?.id !== option.id || applied.currentValue !== effort) {
+          throw new Error(
+            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+          );
+        }
+      }
+    }
+    if (supportsToolAttachment && !expected) {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+      await runtime.close({
+        handle,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      await abandonPreflight();
+      assertActive();
+      handle = await runtime.ensureSession(target());
+      assertActive();
+    }
+    const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
+    assertActive();
+    return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
+  }
   try {
-    setActiveEmbeddedRun(input.sessionId, activeRun, sessionKey, input.sessionFile, agentId);
+    assertActive();
+    activeAttachment = setActiveEmbeddedRun(
+      input.sessionId,
+      activeRun,
+      sessionKey,
+      input.sessionFile,
+      agentId,
+    );
     activeRegistered = true;
-    input.replyOperation?.attachBackend(activeRun);
-    signal.addEventListener("abort", stopDelivery, { once: true });
     timer = setTimeout(() => {
       timedOut = true;
       input.onAttemptTimeout?.(new Error("ACP turn timed out"));
@@ -111,131 +953,505 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
-    const target = {
-      agentId,
-      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
-      agent: params.agent,
-      agentCommand: params.command,
-      mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
-      cwd: input.workspaceDir,
-    };
-    // Session initialization cannot guard model controls; select only with live turn authority below.
-    handle = await runtime.ensureSession(target);
+    const contained =
+      params.containment &&
+      (input.pluginHarnessToolPolicyRestricted === true ||
+        Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
+        : undefined;
     assertActive();
-    const status = await runtime.getStatus({ handle });
+    const resolveBootstrap = () =>
+      resolveBootstrapContextForRun({
+        workspaceDir: input.workspaceDir,
+        config: input.config,
+        sessionKey,
+        sessionId: input.sessionId,
+        agentId,
+        chatType: input.chatType,
+        contextMode: input.bootstrapContextMode,
+        runKind: input.bootstrapContextRunKind,
+      });
+    const sessionBootstrap =
+      params.agent === "antigravity" &&
+      !entries.some((entry) => {
+        const key = entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : null;
+        return typeof key === "string" && key.includes(":acp:");
+      })
+        ? await resolveBootstrap()
+        : undefined;
     assertActive();
-    if (status.models?.currentModelId !== input.modelId) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+    let systemPromptAppend =
+      sessionBootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`).join("\n\n") ||
+      undefined;
+    let prepared = await retryStaleHandle(
+      (launch: typeof contained) => prepareSession(launch, systemPromptAppend),
+      contained,
+      closeLoopback,
+    );
+    antigravity = prepared.advertisesAntigravity;
+    const steerable = (await runtime.getCapabilities({ handle: prepared.handle })).steer === true;
+    if (!steerable) {
+      decideSteerGate("closed");
     }
     assertActive();
-    const lastRequestId = status.lastRequestId;
-    const previousAssistantIndex = lastRequestId
-      ? entries.findLastIndex(
+    const { lastRequestId } = prepared;
+    let previousIndex = -1;
+    let interrupted = false;
+    if (lastRequestId) {
+      const assistantKey = `${lastRequestId}:acp:assistant`;
+      previousIndex = entries.findLastIndex(
+        (entry) =>
+          entry.type === "message" &&
+          "idempotencyKey" in entry.message &&
+          entry.message.idempotencyKey === assistantKey,
+      );
+      if (previousIndex < 0) {
+        previousIndex = entries.findLastIndex(
           (entry) =>
             entry.type === "message" &&
-            "idempotencyKey" in entry.message &&
-            entry.message.idempotencyKey === `${lastRequestId}:acp:assistant`,
-        )
-      : -1;
-    const previousUserIndex =
-      lastRequestId && previousAssistantIndex < 0
-        ? entries.findLastIndex(
-            (entry) =>
-              entry.type === "message" &&
-              entry.message.role === "user" &&
-              (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
-          )
-        : -1;
-    if (lastRequestId && previousAssistantIndex < 0 && previousUserIndex < 0) {
-      throw new Error(
-        "ACP conversation history cannot be reconciled; reset this session before continuing",
-      );
+            entry.message.role === "user" &&
+            (entry.id === lastRequestId || lastRequestId.startsWith(`${entry.id}:acp:`)),
+        );
+        if (previousIndex < 0) {
+          throw new Error(
+            "ACP conversation history cannot be reconciled; reset this session before continuing",
+          );
+        }
+        interrupted = true;
+      }
     }
-    await recorder.persistApproved({ expectedSessionId: input.sessionId });
+    await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
-    const admission = recorder.getAdmissionReceipt();
-    if (recorder.isBlocked() || !recorder.hasPersisted() || !admission) {
+    const admission = recorder?.getAdmissionReceipt();
+    if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
-    // A provider attempt can lose authority before committing its assistant row.
-    // Correlate its admitted user without replaying that possibly cancelled request.
-    const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
-    const previous = buildSessionContext(
-      entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission.entryId),
-    ).messages;
-    const bootstrap = !lastRequestId
-      ? await resolveBootstrapContextForRun({
-          workspaceDir: input.workspaceDir,
-          config: input.config,
-          sessionKey,
-          sessionId: input.sessionId,
-          agentId,
-          chatType: input.chatType,
-          contextMode: input.bootstrapContextMode,
-          runKind: input.bootstrapContextRunKind,
-        })
-      : undefined;
+    const requestAnchor =
+      admission?.entryId ??
+      entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
+      input.runId;
+    const bootstrapAppended =
+      systemPromptAppend !== undefined &&
+      !lastRequestId &&
+      (await runtime.advertisesSystemPromptAppend({ handle: prepared.handle }));
+    assertActive();
+    const bootstrap =
+      !lastRequestId && !bootstrapAppended
+        ? (sessionBootstrap ?? (await resolveBootstrap()))
+        : undefined;
+    const toolNames = loopback?.toolNames ?? [];
+    const targetToolNames = loopback?.targetToolNames ?? toolNames;
+    const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
     const built = await resolveAgentHarnessBeforePromptBuildResult({
+      currentUserMessage: recorder ? ((await recorder.resolveMessage()) ?? input.prompt) : "",
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        toolNames.length
+          ? buildHarnessVisibleReplyGuidance({
+              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+              messageToolAvailable: targetToolNames.includes("message"),
+              currentConversation: {
+                agentSessionKey: sessionKey,
+                currentChannelProvider: input.messageChannel ?? input.messageProvider,
+                currentChannelId: input.currentChannelId,
+                currentMessagingTarget: input.currentMessagingTarget,
+              },
+              requireExplicitMessageTarget:
+                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+              messageToolFinalByDefault: input.messageToolFinalByDefault,
+            })
+          : undefined,
+        contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
         .join("\n\n"),
-      ctx: {
-        runId: input.runId,
-        agentId,
-        sessionId: input.sessionId,
-        sessionKey,
-        workspaceDir: input.workspaceDir,
-        config: input.config,
-        trigger: input.trigger,
-        modelProviderId: input.provider,
-        modelId: input.modelId,
-      },
+      ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
     });
-    if (built.toolsAllow) {
+    if (bootstrapAppended && built.systemPromptReplaced) {
+      await runtime.close({
+        handle: prepared.handle,
+        reason: "prompt-hook-replaced-instructions",
+        discardPersistentState: true,
+      });
+      await abandonPreflight();
+      assertActive();
+      systemPromptAppend = undefined;
+      prepared = await prepareSession(contained, undefined, prepared);
+      antigravity = prepared.advertisesAntigravity;
+      assertActive();
+    }
+    const promptToolsAllowed = built.toolsAllow
+      ? toolPolicy.createToolPolicyMatcher({ allow: built.toolsAllow })
+      : undefined;
+    if (promptToolsAllowed && (!contained || !targetToolNames.every(promptToolsAllowed))) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+    const instructions = built.developerInstructions
+      ? `Conversation instructions:\n${built.developerInstructions}`
+      : undefined;
+    const currentTurn = `Current turn:\n${built.prompt}`;
+    const inputImages = input.images ?? [];
+    const windowTokens =
+      (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
+      (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
+    const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
+    const previousEntry = entries[previousIndex];
+    const measured =
+      previousEntry?.type === "message" && previousEntry.message.role === "assistant"
+        ? previousEntry.message.usage?.contextUsage
+        : undefined;
+    const sameNativeContext =
+      Boolean(lastRequestId) && !compactedSinceLastRequest(prepared.status.lastRequestId);
+    const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
+    const promptTokenRoom = windowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
+    const promptByteRoom = Math.min(
+      promptTokenRoom * 4,
+      params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
+    );
+    const handoffRoute =
+      input.continuation !== undefined ||
+      input.pluginRuntimeRefreshMessages !== undefined ||
+      input.skipPreparedUserTurnMessage === true ||
+      input.replayCurrentTranscript !== undefined;
+    const excludeCurrent = (message: AgentMessage) =>
+      !admission?.idempotencyKey ||
+      Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
+    const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
+    const roomBytes =
+      promptByteRoom -
+      Buffer.byteLength(fixedText) -
+      separatorBytes -
+      Buffer.byteLength(CONTEXT_HEADER);
+    // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
+    // text it sends within the room left after fixed input. A resumed session keeps its own
+    // context and the missed-history budget.
+    const switched =
+      lastRequestId ||
+      handoffRoute ||
+      (input.contextEngine && input.contextEngine.info.id !== "legacy")
+        ? undefined
+        : selectNativeSwitchHistory({
+            messages: buildReplayMessages(entries, previousIndex, admission?.entryId).filter(
+              excludeCurrent,
+            ),
+            route: `${input.provider}/${input.modelId}`,
+            sessionKey,
+            historyTool: targetToolNames.includes("sessions_history"),
+            searchTool: targetToolNames.includes("sessions_search"),
+            contextTokens: windowTokens,
+            config: input.config,
+            maxBytes: Math.max(0, roomBytes),
+            messageBytes: (message) =>
+              Buffer.byteLength(serializeMessages([message])) + separatorBytes,
+          });
+    handoffRecord = switched?.record;
+    // The switch cap also bounds the attachment text restored for that history.
+    const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
+    const textAllowanceTokens =
+      promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
+    const previous =
+      switched?.messages ??
+      (!lastRequestId && input.hostCapabilities.prepareBoundedSeed
+        ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
+          ? []
+          : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
+        : buildReplayMessages(
+            entries,
+            previousIndex,
+            admission?.entryId,
+            lastRequestId && interrupted
+              ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
+              : undefined,
+          )
+      ).filter(excludeCurrent);
+    const handoffContext = handoffRoute
+      ? await assembleHandoffContext({
+          instructions,
+          previous,
+          currentTurn,
+          images: inputImages,
+          windowTokens,
+          prepareContextMedia: input.hostCapabilities.prepareContextMedia,
+        })
+      : undefined;
+    const mediaOmittedNotice = "[Earlier attachment contents omitted to fit the model context]";
+    const noticeBytes = input.hostCapabilities.prepareContextMedia
+      ? Buffer.byteLength(mediaOmittedNotice) + separatorBytes
+      : 0;
+    const noticeTokens = input.hostCapabilities.prepareContextMedia
+      ? estimateTextTokens(`${PART_SEPARATOR}${mediaOmittedNotice}`)
+      : 0;
+    const historyBytes = Math.max(0, textAllowanceBytes - noticeBytes);
+    const replayTokens = Math.max(0, textAllowanceTokens - noticeTokens);
+    const serializedReplay =
+      !handoffContext && previous.length ? serializeReplay(previous) : undefined;
+    const reserveReplay = serializedReplay
+      ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
+      : undefined;
+    const reservePriority = reserveReplay?.priority ?? REPLAY_PRIORITY.notice;
+    const fullReplay =
+      serializedReplay && noticeBytes > 0 && reservePriority < REPLAY_PRIORITY.newestAndSummary
+        ? boundReplayContext(
+            serializedReplay,
+            Math.max(0, textAllowanceBytes),
+            Math.max(0, textAllowanceTokens),
+          )
+        : undefined;
+    const selected =
+      fullReplay !== undefined && fullReplay.priority > reservePriority
+        ? fullReplay
+        : reserveReplay;
+    let replay = selected?.text;
+    let replayPriority = selected?.priority ?? REPLAY_PRIORITY.notice;
+    const promptParts = handoffContext?.promptParts ?? [
+      ...(instructions ? [instructions] : []),
+      ...(replay === undefined ? [] : [`${CONTEXT_HEADER}${replay}`]),
+      currentTurn,
+    ];
+    const images = handoffContext?.images ?? [...inputImages];
+    if (
+      !handoffContext &&
+      previous.length > 0 &&
+      input.hostCapabilities.prepareContextMedia &&
+      textAllowanceBytes > 0 &&
+      textAllowanceTokens > 0
+    ) {
+      const mediaHeader = "Earlier attachment context:\n";
+      const historyIndex = promptParts.length - 1;
+      const windowBytes =
+        (windowTokens - occupiedTokens) * 4 -
+        Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
+        images.length * IMAGE_BLOCK_TOKENS * 4;
+      let remainingBytes = Math.max(0, windowBytes - noticeBytes);
+      const reservedWindowBytes = Math.max(0, windowBytes) - remainingBytes;
+      const reservedTextBytes = Math.max(0, textAllowanceBytes) - historyBytes;
+      const reservedTokens = Math.max(0, textAllowanceTokens) - replayTokens;
+      let textBytes = historyBytes - (replay ? Buffer.byteLength(replay) : 0);
+      let remainingTokens = replayTokens - (replay === undefined ? 0 : estimateTextTokens(replay));
+      let mediaOmitted = false;
+      let screenshotTried = false;
+      for (const message of previous.toReversed()) {
+        const media = await input.hostCapabilities.prepareContextMedia({
+          message,
+          maxChars: Math.max(
+            1,
+            Math.min(
+              remainingBytes + reservedWindowBytes,
+              textBytes + reservedTextBytes,
+              (remainingTokens + reservedTokens) * 4,
+            ) -
+              mediaHeader.length -
+              separatorBytes,
+          ),
+        });
+        const imageSize = media.images.reduce(
+          (sum, image) =>
+            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+          0,
+        );
+        const imageTokens = Math.ceil(imageSize / 4);
+        const imageShortBytes = imageSize - remainingBytes - reservedWindowBytes;
+        const imageShortTokens = imageTokens - remainingTokens - reservedTokens;
+        if (
+          !screenshotTried &&
+          media.images.length &&
+          serializedReplay &&
+          replay !== undefined &&
+          (imageShortBytes > 0 || imageShortTokens > 0)
+        ) {
+          const shrunk = boundReplayContext(
+            serializedReplay,
+            Buffer.byteLength(replay) - Math.max(0, imageShortBytes),
+            estimateTextTokens(replay) - Math.max(0, imageShortTokens),
+          );
+          const newer = new Set(previous.slice(previous.indexOf(message) + 1));
+          const newerText = serializedReplay.turns
+            .filter((turn) => newer.has(turn.message))
+            .map((turn) => turn.text)
+            .join(PART_SEPARATOR);
+          if (shrunk && shrunk.priority >= replayPriority && shrunk.text.endsWith(newerText)) {
+            const freedBytes = Buffer.byteLength(replay) - Buffer.byteLength(shrunk.text);
+            const freedTokens = estimateTextTokens(replay) - estimateTextTokens(shrunk.text);
+            promptParts.splice(historyIndex - 1, 1, `${CONTEXT_HEADER}${shrunk.text}`);
+            remainingBytes += freedBytes;
+            remainingTokens += freedTokens;
+            textBytes += freedBytes;
+            replay = shrunk.text;
+            replayPriority = shrunk.priority;
+          }
+        }
+        screenshotTried ||= media.images.length > 0;
+        const wholeText = media.text ? `${mediaHeader}${media.text}` : undefined;
+        const wholeTextSize = wholeText ? Buffer.byteLength(wholeText) + separatorBytes : 0;
+        const wholeTextTokens = wholeText ? estimateTextTokens(`${PART_SEPARATOR}${wholeText}`) : 0;
+        const wholeFits =
+          imageSize + wholeTextSize <= remainingBytes + reservedWindowBytes &&
+          wholeTextSize <= textBytes + reservedTextBytes &&
+          imageTokens + wholeTextTokens <= remainingTokens + reservedTokens;
+        const imagesFit =
+          imageSize <= remainingBytes + reservedWindowBytes &&
+          imageTokens <= remainingTokens + reservedTokens;
+        if (media.images.length && !imagesFit) {
+          mediaOmitted = true;
+        }
+        const textByteRoom = Math.min(textBytes, remainingBytes - (imagesFit ? imageSize : 0));
+        const textTokenRoom = remainingTokens - (imagesFit ? imageTokens : 0);
+        const textFits = (candidate: string) =>
+          Buffer.byteLength(candidate) + separatorBytes <= textByteRoom &&
+          estimateTextTokens(`${PART_SEPARATOR}${candidate}`) <= textTokenRoom;
+        let mediaText = wholeText;
+        if (!wholeFits && media.text && mediaText && !textFits(mediaText)) {
+          const sourceText = media.text;
+          const body = (size: number) =>
+            completeFileBlocksPrefix(truncateUtf8Prefix(sourceText, size)).trimEnd();
+          const excerpt = (size: number) => `${mediaHeader}${body(size)}\n${ATTACHMENT_EXCERPT}`;
+          const excerptBytes = largestFitting(Buffer.byteLength(sourceText), (size) =>
+            textFits(excerpt(size)),
+          );
+          mediaText = body(excerptBytes) ? excerpt(excerptBytes) : undefined;
+          mediaOmitted ||= mediaText === undefined;
+        }
+        const textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
+        const textTokens = mediaText ? estimateTextTokens(`${PART_SEPARATOR}${mediaText}`) : 0;
+        const admittedImages = imagesFit ? media.images : [];
+        const admittedSize = admittedImages.length ? imageSize : 0;
+        remainingBytes -= textSize + admittedSize;
+        remainingTokens -= textTokens + (admittedImages.length ? imageTokens : 0);
+        textBytes -= textSize;
+        promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
+        images.unshift(...admittedImages);
+      }
+      const noticeFits = () =>
+        remainingBytes + reservedWindowBytes >= noticeBytes &&
+        textBytes + reservedTextBytes >= noticeBytes &&
+        remainingTokens + reservedTokens >= noticeTokens;
+      const priority = replayPriority;
+      const noticeWanted = mediaOmitted && noticeFits();
+      let noticeIndex = historyIndex;
+      if (serializedReplay) {
+        const wholeTurns = (serialized: string | undefined) => {
+          if (serialized === undefined) {
+            return 0;
+          }
+          let kept = 0;
+          let end = serialized.length;
+          for (let index = serializedReplay.turns.length - 1; index >= 0; index -= 1) {
+            const turnText = serializedReplay.turns[index]?.text ?? "";
+            const start = end - turnText.length;
+            if (start < 0 || !serialized.startsWith(turnText, start)) {
+              break;
+            }
+            kept += 1;
+            if (
+              start > 0 &&
+              !serialized.startsWith(PART_SEPARATOR, start - PART_SEPARATOR.length)
+            ) {
+              break;
+            }
+            end = start - PART_SEPARATOR.length;
+          }
+          return kept;
+        };
+        const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
+        const replayCost = replay === undefined ? 0 : estimateTextTokens(replay);
+        const frameBytes =
+          replay === undefined ? Buffer.byteLength(CONTEXT_HEADER) + separatorBytes : 0;
+        const reclaimed = boundReplayContext(
+          serializedReplay,
+          replaySize +
+            Math.min(
+              textBytes + reservedTextBytes,
+              remainingBytes + reservedWindowBytes - frameBytes,
+            ),
+          replayCost + remainingTokens + reservedTokens,
+        );
+        const gained =
+          reclaimed?.priority === priority ? wholeTurns(reclaimed.text) - wholeTurns(replay) : 0;
+        if (
+          reclaimed !== undefined &&
+          (reclaimed.priority > priority ||
+            (reclaimed.priority === priority &&
+              (gained > 0 ||
+                (!noticeWanted && gained === 0 && Buffer.byteLength(reclaimed.text) > replaySize))))
+        ) {
+          promptParts.splice(
+            replay === undefined ? historyIndex : historyIndex - 1,
+            replay === undefined ? 0 : 1,
+            `${CONTEXT_HEADER}${reclaimed.text}`,
+          );
+          noticeIndex += replay === undefined ? 1 : 0;
+          textBytes -= Buffer.byteLength(reclaimed.text) - replaySize;
+          remainingBytes -= Buffer.byteLength(reclaimed.text) - replaySize + frameBytes;
+          remainingTokens -= estimateTextTokens(reclaimed.text) - replayCost;
+        }
+      }
+      if (mediaOmitted && noticeFits()) {
+        promptParts.splice(noticeIndex, 0, mediaOmittedNotice);
+      }
+    }
+    assertActive();
+    const promptText = promptParts.join(PART_SEPARATOR);
+    if (
+      prepared.status.availableCommands?.some((command) => command.name === "compact") &&
+      sameNativeContext &&
+      input.contextTokenBudget &&
+      measured?.state === "available" &&
+      shouldCompact(
+        measured.promptTokens + estimateTextTokens(promptText) + images.length * IMAGE_BLOCK_TOKENS,
+        input.contextTokenBudget,
+        {
+          enabled: input.config?.agents?.defaults?.compaction?.enabled !== false,
+          reserveTokens: Math.min(20_000, input.contextTokenBudget / 4),
+          keepRecentTokens: 0,
+        },
+      )
+    ) {
+      compacting = true;
+      const compactFailure = await sendAcpCompact({
+        runtime,
+        handle: prepared.handle,
+        sessionId: input.sessionId,
+        label: params.label,
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(
+            Math.min(resolveCompactionTimeoutMs(input.config), Math.floor(input.timeoutMs / 2)),
+          ),
+        ]),
+        assertActive,
+      })
+        .then((result) => (result.ok ? undefined : result.reason), formatErrorMessage)
+        .finally(() => {
+          compacting = false;
+        });
+      assertActive();
+      if (compactFailure) {
+        params.logger?.warn(`${params.label} budget compaction: ${compactFailure}`);
+      }
+    }
+    const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
-        const approvalSignal = AbortSignal.any([signal, context.signal]);
-        const detail = JSON.stringify(request.raw.toolCall);
-        // ACPX falls back from allow_once to allow_always; never widen the user's grant.
-        const supportsAllowOnce = request.raw.options.some(
-          (option) => option.kind === "allow_once",
-        );
-        const requestResult = await input.hostCapabilities.requestApproval({
-          title: `${params.label} permission request`,
-          description: request.raw.toolCall.title ?? "Native tool action",
-          detail,
-          signal: approvalSignal,
-          severity: "warning",
-          toolName: request.inferredKind ?? "other",
-          toolCallId: request.raw.toolCall.toolCallId,
-          allowedDecisions: supportsAllowOnce ? ["allow-once", "deny"] : ["deny"],
-          timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-          transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+        const decision = await resolveAcpPermissionRequest({
+          approvals: hostCapabilityApprovals(input.hostCapabilities),
+          label: params.label,
+          request,
+          signal: AbortSignal.any([signal, context.signal]),
+          onUnresolved: "deny",
         });
-        const result = requestResult?.id
-          ? await input.hostCapabilities.waitForApproval({
-              approvalId: requestResult.id,
-              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-              transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
-              signal: approvalSignal,
-            })
-          : undefined;
         assertActive();
-        approvalSignal.throwIfAborted();
-        const allowed = supportsAllowOnce && result?.decision === "allow-once";
+        const allowed =
+          decision?.outcome === "selected" &&
+          request.raw.options.some(
+            (option) => option.optionId === decision.optionId && option.kind === "allow_once",
+          );
         denied ||= !allowed;
-        return { outcome: allowed ? "allow_once" : "reject_once" };
+        return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
@@ -244,98 +1460,393 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const requestId = `${admission.entryId}:acp:${randomUUID()}`;
-    // Prose labels keep file paths and literal user text out of native slash-command dispatch.
+    const openclawToolTitles = new Map(
+      toolNames.flatMap((name) =>
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => [`${prefix}${name}`, name] as const),
+      ),
+    );
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      replaySafe = false;
+      // Prefer the exact tool name when the agent sends one: Antigravity titles
+      // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
+      // is its command line, so neither title may pass as an OpenClaw tool.
+      const toolName = asOptionalRecord(request.raw.toolCall)?.name;
+      if (
+        openclawToolTitles.has(
+          typeof toolName === "string" ? toolName : (request.raw.toolCall.title ?? ""),
+        )
+      ) {
+        return { outcome: "allow_once" };
+      }
+      if (contained) {
+        denied = true;
+        return denyPermissionOnce(request);
+      }
+      return fullAccess
+        ? { outcome: "allow_once" }
+        : awaitUser(() => requestApproval(request, context));
+    };
+    const requestId = `${requestAnchor}:acp:${randomUUID()}`;
+    const assistantItemId = `${requestId}:acp:assistant`;
+    const elicit = createLazyAcpElicitationHandler({
+      sourceSessionKey: sessionKey,
+      targetSessionKey: sessionKey,
+      outerRequestId: requestId,
+      agentId,
+      runId: input.runId,
+      delivery: input,
+      isActive: () => !signal.aborted,
+    });
+    const emit = (update: AgentEvent) => {
+      emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
+      return input.onAgentEvent?.(update);
+    };
+    const publishText = async (next: string) => {
+      if (next.length === publishedLength) {
+        return;
+      }
+      const delta = next.slice(publishedLength);
+      publishedLength = next.length;
+      await emit({ stream: "assistant", data: { text: next, delta, itemId: assistantItemId } });
+      assertActive();
+      await input.onPartialReply?.({ text: next });
+    };
+    const toolCalls = createAcpToolCallProjection({
+      label: params.label,
+      openclawToolTitles,
+      emit: async (update) => {
+        await emit(update);
+        assertActive();
+      },
+    });
+    const promptStop = new AbortController();
+    const delivered = loopback?.finalSourceReplySignal;
+    const stopPrompt = () => promptStop.abort();
+    const finishDeliveredPrompt = () => {
+      decideSteerGate("closed");
+      clearTimeout(timer);
+      void loopback?.close().then(stopPrompt, stopPrompt);
+    };
+    if (delivered?.aborted) {
+      finishDeliveredPrompt();
+    } else {
+      delivered?.addEventListener("abort", finishDeliveredPrompt, { once: true });
+    }
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
-      handle,
-      text: [
-        built.developerInstructions
-          ? `Conversation instructions:\n${built.developerInstructions}`
-          : undefined,
-        previous.length
-          ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
-          : undefined,
-        `Current turn:\n${built.prompt}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      handle: prepared.handle,
+      text: promptText,
       mode: "prompt",
       requestId,
-      signal,
+      signal: AbortSignal.any([signal, promptStop.signal]),
       assertActive,
       onPermissionRequest,
-      ...(input.images?.length
+      onElicitation: (request, context) => {
+        replaySafe = false;
+        return awaitUser(() => elicit(request, context));
+      },
+      ...(images.length
         ? {
-            attachments: input.images.map((image) => ({
+            attachments: images.map((image) => ({
               data: image.data,
               mediaType: image.mimeType,
             })),
           }
         : {}),
     };
-    const outcome = await consumeAcpTurnStream({
+    if (steerable) {
+      steerTurn = turn;
+    }
+    const stream = {
       runtime,
       turn,
-      eventGate,
+      eventGate: {
+        get open() {
+          return !signal.aborted;
+        },
+      },
       onBeforePrompt: assertActive,
+      onEvent: (event) => {
+        lastActivityAtMs = Date.now();
+        if (event.type === "status") {
+          contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
+          contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
+          if (event.tag === "usage_update" && params.agent === "antigravity") {
+            fallbackBoundary = true;
+          }
+          const status = event.compaction?.status;
+          if (status && (status === "in_progress") !== compacting) {
+            compacting = status === "in_progress";
+            void Promise.resolve(
+              emit({
+                stream: "compaction",
+                data: compacting
+                  ? { phase: "start" }
+                  : { phase: "end", completed: status === "completed" },
+              }),
+            ).catch((error: unknown) =>
+              log.warn(`compaction observer failed: ${formatErrorMessage(error)}`),
+            );
+          }
+        }
+      },
       onPromptStarted: () => {
+        replaySafe = false;
+        decideSteerGate(steerTurn !== undefined && !signal.aborted ? "ready" : "closed");
+        lastActivityAtMs = Date.now();
+        if (started) {
+          return;
+        }
         started = true;
-        recorder.markSentToProvider?.();
+        recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
-      onOutputEvent: async (event) => {
+      onOutputEvent: async (
+        event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
+      ) => {
+        replaySafe = false;
         assertActive();
         if (event.type === "text_delta") {
+          if (delivered?.aborted) {
+            return;
+          }
           if (event.stream === "thought") {
+            fallbackBoundary = true;
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
-            if (!text) {
+            if (!assistantStarted) {
+              assistantStarted = true;
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            text += event.text;
-            const update = { stream: "assistant", data: { text, delta: event.text } };
-            emitAgentEvent({
-              runId: input.runId,
-              sessionKey,
-              sessionId: input.sessionId,
-              ...update,
-            });
-            await input.onAgentEvent?.(update);
-            assertActive();
-            await input.onPartialReply?.({ text });
+            if (
+              segmentText &&
+              (event.messageId && segmentMessageId
+                ? event.messageId !== segmentMessageId
+                : fallbackBoundary)
+            ) {
+              finishSegment();
+            }
+            fallbackBoundary = false;
+            segmentMessageId = event.messageId ?? segmentMessageId;
+            segmentText += event.text;
+            if (segmentMayBeSilent) {
+              const candidate = segmentText.trimStart();
+              segmentMayBeSilent =
+                (candidate.length <= SILENT_REPLY_TOKEN.length &&
+                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
+                isSilentReplyText(segmentText);
+            }
+            if (!segmentMayBeSilent) {
+              await publishText(visibleText());
+            }
           }
         } else {
-          const existing = event.toolCallId
-            ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
-            : undefined;
-          const metadata = {
+          fallbackBoundary = true;
+          if (event.toolCallId) {
+            if (event.status === "completed" || event.status === "failed") {
+              runningTools.delete(event.toolCallId);
+            } else {
+              runningTools.add(event.toolCallId);
+            }
+          }
+          toolUpdates.set(event.toolCallId || Symbol("anonymous"), {
             toolName: event.title ?? event.kind ?? "tool",
             toolCallId: event.toolCallId,
             meta: event.text,
             isError: event.status === "failed",
-          };
-          if (existing) {
-            Object.assign(existing, metadata);
-          } else {
-            toolMetas.push(metadata);
-          }
+          });
+          await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
       },
+    } satisfies Parameters<typeof consumeAcpTurnStream>[0];
+    let requestTextStart = 0;
+    let requestToolStart = 0;
+    const takeBackendError = (mayRetry: boolean) => {
+      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      const body = notice?.[1] ?? "";
+      const backend = AGY_BACKEND_ERROR.exec(body);
+      if (
+        !notice ||
+        (!backend &&
+          (body !== AGY_VERIFICATION_REQUIRED ||
+            text.slice(requestTextStart, notice.index).trim() ||
+            toolUpdates.size > requestToolStart))
+      ) {
+        return undefined;
+      }
+      text = text.slice(0, notice.index).trimEnd();
+      if (isSilentReplyText(text)) {
+        sawSilentSegment = true;
+        text = "";
+      }
+      if (!backend) {
+        return {
+          retry: false,
+          error: new Error(
+            `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+            {
+              cause: new ProviderAuthFailure("provider_unavailable", {
+                providerDetail:
+                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+              }),
+            },
+          ),
+        };
+      }
+      const [, code, httpStatus, message] = backend;
+      const status = Number(httpStatus);
+      return {
+        retry:
+          mayRetry &&
+          (status === 429 ||
+            status >= 500 ||
+            (status === 404 && Boolean(text || sawSilentSegment || reasoning || toolUpdates.size))),
+        error: Object.assign(
+          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+          { status, code },
+        ),
+      };
+    };
+    let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
+      const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
+      turn.handle = refreshed.handle;
+      antigravity = refreshed.advertisesAntigravity;
     });
+    assertActive();
+    finishSegment();
+    let backendError = takeBackendError(true);
+    if (
+      backendError?.retry &&
+      !approvalFailure &&
+      outcome.terminalStatus !== "cancelled" &&
+      !promptStop.signal.aborted
+    ) {
+      await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
+      assertActive();
+      requestTextStart = text.length;
+      requestToolStart = toolUpdates.size;
+      turn.text = AGY_RETRY_PROMPT;
+      turn.requestId = retryRequestId(requestId);
+      delete turn.attachments;
+      outcome = await consumeAcpTurnStream(stream);
+      assertActive();
+      finishSegment();
+      backendError = takeBackendError(false);
+    }
+    decideSteerGate("closed");
+    cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
+    if (backendError) {
+      backendFailed = true;
+      throw approvalFailure ?? backendError.error;
+    }
+    if (!text && sawSilentSegment) {
+      text = SILENT_REPLY_TOKEN;
+    } else {
+      await publishText(text);
+    }
     if (approvalFailure) {
       throw approvalFailure;
     }
-    cancelled = outcome.terminalStatus === "cancelled";
-    if (!text.trim() && denied) {
-      text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+    clearTimeout(timer);
+    toolFacts = await closeLoopback();
+    assertActive();
+    await toolCalls.settle();
+    const emptyReply = !text.trim();
+    if (emptyReply && denied) {
+      const message = `${params.label} could not complete this turn because permission was not granted.`;
+      throw new AgentHarnessPreflightError(message, { userMessage: message });
+    }
+    if (
+      (emptyReply ||
+        (text === SILENT_REPLY_TOKEN &&
+          (input.trigger === "cron" || cancelled) &&
+          toolFacts?.didSendViaMessagingTool)) &&
+      [...toolUpdates.values()].some((tool) => tool.isError) &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool
+    ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    const usageBudgetMs = Math.min(
+      ACP_FINAL_USAGE_TIMEOUT_MS,
+      Math.floor((startedAtMs + input.timeoutMs - Date.now()) / 2),
+    );
+    const usageSignal = AbortSignal.any([
+      signal,
+      usageBudgetMs > 0 ? AbortSignal.timeout(usageBudgetMs) : AbortSignal.abort(),
+    ]);
+    const finalStatus = await racePromiseWithAbortSignal(
+      () => runtime.getStatus({ handle: turn.handle, signal: usageSignal }),
+      usageSignal,
+    ).catch((error: unknown) => {
+      if (!signal.aborted) {
+        log.warn("ACP turn completed without usage information", {
+          runId: input.runId,
+          ...(error instanceof AcpRuntimeError ? { code: error.detailCode ?? error.code } : {}),
+        });
+      }
+      return undefined;
+    });
+    const [firstUsage, retryUsage] = [requestId, retryRequestId(requestId)].map(
+      (id) => finalStatus?.usage?.perRequest?.[id],
+    );
+    const addUsage = (a: number | undefined, b: number | undefined) =>
+      a === undefined || b === undefined ? (a ?? b) : a + b;
+    const requestTotal = (request: NonNullable<typeof firstUsage>) =>
+      request.totalTokens ??
+      (request.inputTokens ?? 0) +
+        (request.outputTokens ?? 0) +
+        (request.cachedReadTokens ?? 0) +
+        (request.cachedWriteTokens ?? 0);
+    const usage =
+      firstUsage && retryUsage
+        ? {
+            inputTokens: addUsage(firstUsage.inputTokens, retryUsage.inputTokens),
+            outputTokens: addUsage(firstUsage.outputTokens, retryUsage.outputTokens),
+            cachedReadTokens: addUsage(firstUsage.cachedReadTokens, retryUsage.cachedReadTokens),
+            cachedWriteTokens: addUsage(firstUsage.cachedWriteTokens, retryUsage.cachedWriteTokens),
+            thoughtTokens: addUsage(firstUsage.thoughtTokens, retryUsage.thoughtTokens),
+            totalTokens: requestTotal(firstUsage) + requestTotal(retryUsage),
+          }
+        : (firstUsage ?? retryUsage);
+    assertActive();
+    const inputTokens = usage?.inputTokens ?? 0;
+    const outputTokens = usage?.outputTokens ?? 0;
+    const cacheReadTokens = usage?.cachedReadTokens ?? 0;
+    const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
+    const totalTokens =
+      usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+    const contextUsage =
+      contextUsed !== undefined
+        ? {
+            state: "available" as const,
+            promptTokens: contextUsed,
+            totalTokens: contextUsed,
+          }
+        : undefined;
+    if (usage || contextUsage) {
+      attemptUsage = {
+        ...(usage
+          ? {
+              input: inputTokens,
+              output: outputTokens,
+              ...(usage.cachedReadTokens !== undefined
+                ? { cacheRead: usage.cachedReadTokens }
+                : {}),
+              ...(usage.cachedWriteTokens !== undefined
+                ? { cacheWrite: usage.cachedWriteTokens }
+                : {}),
+              total: totalTokens,
+              ...(usage.thoughtTokens !== undefined
+                ? { reasoningTokens: usage.thoughtTokens }
+                : {}),
+            }
+          : {}),
+        ...(contextUsage ? { contextUsage } : {}),
+      };
+    }
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -348,49 +1859,83 @@ export async function runAcpHarnessAttempt(params: {
       stopReason: cancelled ? "aborted" : "stop",
       timestamp: Date.now(),
       usage: {
-        input: usage?.inputTokens ?? 0,
-        output: usage?.outputTokens ?? 0,
-        cacheRead: usage?.cachedReadTokens ?? 0,
-        cacheWrite: usage?.cachedWriteTokens ?? 0,
-        totalTokens: usage?.totalTokens ?? 0,
+        input: inputTokens,
+        output: outputTokens,
+        cacheRead: cacheReadTokens,
+        cacheWrite: cacheWriteTokens,
+        totalTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        ...(contextUsage ? { contextUsage } : {}),
       },
     };
-    const key = `${requestId}:acp:assistant`;
-    const written = await appendSessionTranscriptMessageByIdentityStrict({
-      ...transcript,
-      config: input.config,
-      runId: input.runId,
-      updateMode: "inline",
-      message: { ...assistant, idempotencyKey: key },
-      prepareMessageAfterIdempotencyCheck: (message) => {
-        input.hostCapabilities.assertActive();
-        return message;
-      },
-    });
-    if (written.kind !== "result") {
-      throw new Error("ACP assistant transcript was not committed");
+    const preparation = {
+      source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
+        .assertLegacyCurrent,
+    };
+    const append = async <T extends AgentMessage>(
+      message: T,
+      idempotencyKey: string,
+      kind: "tool" | "assistant",
+    ) => {
+      const written = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        updateMode: "inline",
+        message: { ...message, idempotencyKey },
+        preparation,
+      });
+      if (written.kind !== "result") {
+        throw new Error(`ACP ${kind} transcript was not committed`);
+      }
+      return written.result;
+    };
+    for (const { message, idempotencyKey } of toolCalls.transcript(
+      { api: input.model.api, provider: input.provider, modelId: input.modelId },
+      requestId,
+    )) {
+      await append(message, idempotencyKey, "tool");
     }
-    assistant = written.result.message;
-    assistantIdempotencyKey = key;
-    terminalAnchor = written.result.anchor;
+    const written = await append(
+      handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
+      assistantItemId,
+      "assistant",
+    );
+    assistant = written.message;
+    assistantIdempotencyKey = assistantItemId;
+    terminalAnchor = written.anchor;
     messages = (
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,
-        through: written.result.anchor,
+        through: terminalAnchor,
       })
     ).buildSessionContext().messages;
   } catch (error) {
     failure = error;
+    finishSegment();
   } finally {
     settled = true;
+    decideSteerGate("closed");
     clearTimeout(timer);
-    signal.removeEventListener("abort", stopDelivery);
+    if (failure || signal.aborted) {
+      await abandonPreflight();
+    }
+    toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
     if (activeRegistered) {
-      clearActiveEmbeddedRun(input.sessionId, activeRun, sessionKey, input.sessionFile);
+      clearActiveEmbeddedRun(
+        input.sessionId,
+        activeRun,
+        sessionKey,
+        input.sessionFile,
+        undefined,
+        activeAttachment,
+      );
     }
   }
-  return {
+
+  const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
+  const toolMetas = [...toolUpdates.values()];
+  const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
       : signal.aborted || cancelled
@@ -402,10 +1947,19 @@ export async function runAcpHarnessAttempt(params: {
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,
     runtimeModelSelection: { provider: input.provider, model: input.modelId },
+    ...(contextTokens
+      ? input.authoredContextTokenCap === undefined
+        ? { contextTokens, contextTokensSource: "runtime" }
+        : {
+            contextTokens: Math.min(contextTokens, input.authoredContextTokenCap),
+            contextTokensSource: "runtime-configured",
+          }
+      : {}),
     messagesSnapshot: messages,
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
+    ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
       ? {
           assistantTranscriptOwned: true,
@@ -418,12 +1972,46 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
+    ...deliveredFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
+      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,
       activeCount: 0,
     },
   };
+  const terminal = result.terminal;
+  const agentEnd = {
+    event: {
+      runId: input.runId,
+      messages: result.messagesSnapshot,
+      success: terminal.kind === "ok",
+      error:
+        terminal.kind === "failed"
+          ? formatErrorMessage(terminal.error)
+          : terminal.kind === "timeout"
+            ? "ACP turn timed out."
+            : undefined,
+      durationMs: Date.now() - startedAtMs,
+    },
+    ctx: {
+      ...hookContext,
+      foregroundPromptContext: buildEmbeddedForegroundPromptContext(
+        { ...input, agentId },
+        input.agentDir ?? resolveAgentDir(input.config ?? {}, agentId),
+      ),
+      compacted: false,
+    },
+    ...(terminalAnchor ? { completedTurnSource: terminalAnchor } : {}),
+  };
+  if (!input.messageChannel && !input.messageProvider) {
+    await awaitAgentEndSideEffects(agentEnd);
+  } else {
+    await runAgentEndSideEffectsAsync(agentEnd);
+  }
+  return result;
 }

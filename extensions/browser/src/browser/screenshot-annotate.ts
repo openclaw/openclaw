@@ -1,5 +1,3 @@
-// Projects document-space boxes into screenshot coordinates and builds Playwright overlays.
-
 const ANNOTATION_OVERLAY_ATTR = "data-openclaw-labels";
 const ANNOTATION_OVERLAY_ROOT_ID = "__openclaw-annotations__";
 export const ANNOTATION_MAX_LABELS_DEFAULT = 150;
@@ -10,7 +8,6 @@ export interface RawAnnotationInput {
   ref: string;
   role: string;
   name?: string;
-  /** Bounding box in document coordinates (viewport top-left + scroll). */
   doc: AnnotationBox;
 }
 
@@ -37,30 +34,12 @@ interface OverlayItem {
   h: number;
 }
 
-interface AnnotationPlan {
-  /** Always document-space items, fed to buildOverlayInjectionScript. */
-  overlayItems: OverlayItem[];
-  /** Items projected into the capture mode's image-space coordinates. */
-  annotations: AnnotationItem[];
-  /** Refs dropped because of maxLabels truncation. */
-  skipped: number;
-}
-
 interface PlanAnnotationsParams {
   inputs: RawAnnotationInput[];
   space: CoordinateSpace;
-  /** Required when space === "viewport". */
   scroll?: { x: number; y: number };
-  /**
-   * Viewport size (CSS px). Only meaningful when space === "viewport". When
-   * provided, refs whose document box falls outside the current viewport rect
-   * (`scroll` + this size) are counted as skipped instead of drawn, preserving
-   * the shipped `labelsSkipped` contract. Omit it to disable that accounting.
-   */
   viewport?: { width: number; height: number };
-  /** Required when space === "element". */
   elementRect?: AnnotationBox;
-  maxLabels?: number;
 }
 
 function refToNumber(ref: string): number {
@@ -72,9 +51,7 @@ function refToNumber(ref: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-export function planAnnotations(params: PlanAnnotationsParams): AnnotationPlan {
-  const maxLabels = params.maxLabels ?? ANNOTATION_MAX_LABELS_DEFAULT;
-
+export function planAnnotations(params: PlanAnnotationsParams) {
   if (params.space === "viewport" && !params.scroll) {
     throw new Error("planAnnotations: scroll is required when space is 'viewport'");
   }
@@ -82,20 +59,12 @@ export function planAnnotations(params: PlanAnnotationsParams): AnnotationPlan {
     throw new Error("planAnnotations: elementRect is required when space is 'element'");
   }
 
-  // Element-mode filter: discard inputs that do not overlap the element rect.
   let kept = params.inputs;
   if (params.space === "element" && params.elementRect) {
     const er = params.elementRect;
     kept = params.inputs.filter((input) => rectsOverlap(input.doc, er));
   }
 
-  // Viewport capture only shows refs inside the current viewport rect. An
-  // off-viewport ref is still surfaced in `annotations` (with its real,
-  // possibly out-of-image box) so callers can locate it, but it is not drawn
-  // and is counted as skipped. This keeps the shipped `labelsSkipped` meaning
-  // ("refs not present in the captured viewport image") instead of silently
-  // narrowing it. Only applied when the caller supplies the viewport size;
-  // without it we cannot decide off-screen state and skip nothing.
   const viewportRect =
     params.space === "viewport" && params.scroll && params.viewport
       ? {
@@ -112,13 +81,11 @@ export function planAnnotations(params: PlanAnnotationsParams): AnnotationPlan {
 
   for (const input of kept) {
     if (viewportRect && !rectsOverlap(input.doc, viewportRect)) {
-      // Outside the captured viewport: count as skipped (compat) but still
-      // report the annotation; do not draw it or consume the label budget.
       skipped += 1;
       annotations.push(toAnnotation(input, params));
       continue;
     }
-    if (overlayItems.length >= maxLabels) {
+    if (overlayItems.length >= ANNOTATION_MAX_LABELS_DEFAULT) {
       skipped += 1;
       continue;
     }
@@ -152,7 +119,6 @@ function projectBox(doc: AnnotationBox, params: PlanAnnotationsParams): Annotati
       : params.space === "element"
         ? params.elementRect!
         : { x: 0, y: 0 };
-  // Capture backends own clipping; partial overlaps keep their full box dimensions.
   return {
     x: doc.x - origin.x,
     y: doc.y - origin.y,
@@ -218,24 +184,14 @@ export function buildOverlayClearScript(): string {
 })();`;
 }
 
-/**
- * Translate the capture origin before scaling boxes into image pixels.
- * Also used for subsequent output resizing; inputs remain unchanged.
- */
 export function scaleAnnotations(
   items: AnnotationItem[],
   scaleX: number,
   scaleY: number,
   offset = { x: 0, y: 0 },
 ): AnnotationItem[] {
-  if (
-    !Number.isFinite(scaleX) ||
-    !Number.isFinite(scaleY) ||
-    scaleX <= 0 ||
-    scaleY <= 0 ||
-    (scaleX === 1 && scaleY === 1 && offset.x === 0 && offset.y === 0)
-  ) {
-    return items.map((it) => ({ ...it, box: { ...it.box } }));
+  if (scaleX === 1 && scaleY === 1 && offset.x === 0 && offset.y === 0) {
+    return items;
   }
   return items.map((it) => ({
     ...it,

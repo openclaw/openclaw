@@ -1,8 +1,3 @@
-/**
- * Fast OpenClaw tool-bundle mock.
- *
- * Provides lightweight built-in tool stubs for inventory-heavy tests.
- */
 import { vi } from "vitest";
 import { stubTool } from "./fast-tool-stubs.js";
 
@@ -27,7 +22,6 @@ const coreTools = [
   stubActionTool("nodes", ["list", "invoke"]),
   stubActionTool("automations", ["schedule", "cancel"]),
   stubActionTool("message", ["send", "reply"]),
-  stubTool("heartbeat_respond"),
   stubActionTool("gateway", ["config.get", "config.schema.lookup"]),
   stubTool("openclaw"),
   stubActionTool("agents_list", ["list", "show"]),
@@ -52,22 +46,22 @@ const coreTools = [
 ];
 
 const createOpenClawToolsMock = vi.fn(
-  (options?: { enableHeartbeatTool?: boolean; recordToolPrepStage?: (name: string) => void }) => {
+  (options?: { recordToolPrepStage?: (name: string) => void }) => {
     options?.recordToolPrepStage?.("openclaw-tools:test-helper");
-    return coreTools
-      .filter((tool) => tool.name !== "heartbeat_respond" || options?.enableHeartbeatTool === true)
-      .map((tool) => Object.assign({}, tool));
+    return coreTools.map((tool) => Object.assign({}, tool));
   },
 );
 
-// Preserve action enums for tools whose tests assert schema/inventory behavior without paying the
-// cost of constructing the real tool bundle. The real capability filter stays
-// in place so client-caps gating behaves like production in these suites.
+// mock-isolation: Policy fixtures use synthetic tools while retaining the real client-capability filter.
 vi.mock("../openclaw-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../openclaw-tools.js")>();
   return {
     createOpenClawTools: createOpenClawToolsMock,
-    filterToolsByClientCaps: actual.filterToolsByClientCaps,
+    createOpenClawToolsAsync: async (...args: Parameters<typeof createOpenClawToolsMock>) =>
+      createOpenClawToolsMock(...args),
+    createOpenClawToolsWithPreparation: async (
+      options: Parameters<typeof actual.createOpenClawToolsWithPreparation>[0],
+    ) => createOpenClawToolsMock(options),
     testing: {
       setDepsForTest: () => {},
     },

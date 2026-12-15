@@ -5,18 +5,16 @@ import type { ManagedUpdateLeaseAuthority } from "./update-command-executor-stat
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
 export type UpdateCommandExecutorOptions =
-  | {
-      existingAuthority: Omit<ManagedUpdateLeaseAuthority, "owner">;
-      legacyManagedParent?: never;
-      legacyPackageParent?: never;
-      legacyPackageHandoff?: never;
-    }
-  | {
-      existingAuthority?: never;
-      legacyManagedParent: { runId: string; handoffId: string; root: string };
-      legacyPackageParent?: never;
-      legacyPackageHandoff?: never;
-    }
+  | ({ legacyPackageParent?: never; legacyPackageHandoff?: never } & (
+      | {
+          existingAuthority: Omit<ManagedUpdateLeaseAuthority, "owner">;
+          legacyManagedParent?: never;
+        }
+      | {
+          existingAuthority?: never;
+          legacyManagedParent: { runId: string; handoffId: string; root: string };
+        }
+    ))
   | {
       existingAuthority?: never;
       legacyManagedParent?: never;
@@ -24,13 +22,12 @@ export type UpdateCommandExecutorOptions =
       legacyPackageHandoff?: { handoffId: string; root: string };
     };
 
-/** A live invocation, never a serialized claim, PID or recovered history row. */
 export type UpdateCommandExecutor = {
-  /** Acquire only after read-only service admission, before the first mutable phase. */
   enter(
     root: string,
     options?: { preflight?: true; activationTimeoutMs?: number; serviceRoot?: string },
   ): Promise<UpdateRecoveryFence>;
+  exclude?<T>(operation: () => Promise<T>): Promise<T>;
 };
 
 export function resolveUpdateCommandRetainedRoot(

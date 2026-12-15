@@ -1,13 +1,9 @@
-/**
- * Builds auth-state epochs for CLI-backed runtimes so reusable sessions reset
- * when the owning local credential identity changes.
- */
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  ensureAuthProfileStore,
-  loadAuthProfileStoreForRuntime,
+  ensureAuthProfileStoreAsync,
+  loadAuthProfileStoreForRuntimeAsync,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
@@ -29,43 +25,11 @@ import {
 } from "./execution-auth-binding.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
-const defaultCliAuthEpochDeps = {
-  readCodexCliCredentialsCached,
-  readGeminiCliCredentialsCached,
-  ensureAuthProfileStore,
-  loadAuthProfileStoreForRuntime,
-};
-
-type CliAuthEpochDeps = typeof defaultCliAuthEpochDeps;
-
-const cliAuthEpochDeps: CliAuthEpochDeps = { ...defaultCliAuthEpochDeps };
-
-/** Version salt for CLI auth epoch encoding semantics. */
 export const CLI_AUTH_EPOCH_VERSION = 7;
 
 const GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
 
-/** Overrides credential readers for auth-epoch unit tests. */
-function setCliAuthEpochTestDeps(overrides: Partial<CliAuthEpochDeps>): void {
-  Object.assign(cliAuthEpochDeps, overrides);
-}
-
-/** Restores default credential readers after auth-epoch unit tests. */
-function resetCliAuthEpochTestDeps(): void {
-  Object.assign(cliAuthEpochDeps, defaultCliAuthEpochDeps);
-}
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.cliAuthEpochTestApi")] = {
-    setCliAuthEpochTestDeps,
-    resetCliAuthEpochTestDeps,
-  };
-}
-
 function hashCliAuthEpochPart(value: string): string {
-  // Epoch hashes detect local auth-state changes; they are not password
-  // storage or credential verification.
-  // codeql[js/insufficient-password-hash]
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
@@ -107,10 +71,6 @@ function encodeAuthProfileCredential(credential: AuthProfileCredential): string 
       ]);
     case "token":
       if (credential.tokenRef !== undefined) {
-        // When a token profile has a stable account/ref identity, token
-        // material is a refreshable secret rather than the session owner.
-        // Plain token-only profiles still hash the token below so manual token
-        // replacement keeps invalidating reusable sessions.
         return JSON.stringify([
           "token-identity",
           credential.provider,
@@ -158,18 +118,14 @@ function getLocalCliCredential(
 ): CodexCliCredential | GeminiCliCredential | undefined {
   switch (provider) {
     case "codex-cli":
-      return (
-        cliAuthEpochDeps.readCodexCliCredentialsCached({ ttlMs, allowKeychainPrompt: false }) ??
-        undefined
-      );
+      return readCodexCliCredentialsCached({ ttlMs, allowKeychainPrompt: false }) ?? undefined;
     case "google-gemini-cli":
-      return cliAuthEpochDeps.readGeminiCliCredentialsCached({ ttlMs }) ?? undefined;
+      return readGeminiCliCredentialsCached({ ttlMs }) ?? undefined;
     default:
       return undefined;
   }
 }
 
-/** Resolves the stable auth epoch hash for a CLI runtime/provider session. */
 export async function resolveCliAuthEpoch(params: {
   provider: string;
   agentDir?: string;
@@ -188,7 +144,7 @@ export async function resolveCliAuthEpoch(params: {
   }
 
   if (authProfileId) {
-    const store = cliAuthEpochDeps.loadAuthProfileStoreForRuntime(params.agentDir, {
+    const store = await loadAuthProfileStoreForRuntimeAsync(params.agentDir, {
       readOnly: true,
       allowKeychainPrompt: false,
     });
@@ -204,22 +160,24 @@ export async function resolveCliAuthEpoch(params: {
   return hashCliAuthEpochPart(parts.join("\n"));
 }
 
-/**
- * Strict credential-owner proof for a verified inference turn. Unlike the
- * reusable-session epoch, identity-less OAuth tokens intentionally invalidate
- * on rotation because accepting an unknown replacement could cross accounts.
- */
-export function resolveCliAuthBindingFingerprint(params: {
+export async function resolveCliAuthBindingFingerprint(params: {
   provider: string;
   config: OpenClawConfig;
   agentDir?: string;
   authProfileId?: string;
-  /** Exact selected profile material actually forwarded to this execution. */
   resolvedAuth?: ResolvedProviderAuth;
   skipLocalCredential?: boolean;
-}): string | undefined {
+}): Promise<string | undefined> {
   const provider = params.provider.trim();
   const authProfileId = normalizeOptionalString(params.authProfileId);
+  const store = authProfileId
+    ? await ensureAuthProfileStoreAsync(params.agentDir, {
+        config: params.config,
+        readOnly: true,
+        allowKeychainPrompt: false,
+        externalCliProviderIds: [provider],
+      })
+    : undefined;
   const parts: string[] = [];
   const localCredential = params.skipLocalCredential ? undefined : getLocalCliCredential(provider);
   if (localCredential) {
@@ -233,13 +191,7 @@ export function resolveCliAuthBindingFingerprint(params: {
     parts.push(`local:${fingerprint}`);
   }
   if (authProfileId) {
-    const store = cliAuthEpochDeps.ensureAuthProfileStore(params.agentDir, {
-      config: params.config,
-      readOnly: true,
-      allowKeychainPrompt: false,
-      externalCliProviderIds: [provider],
-    });
-    const storedCredential = store.profiles[authProfileId];
+    const storedCredential = store?.profiles[authProfileId];
     if (!storedCredential) {
       return undefined;
     }
@@ -265,10 +217,8 @@ type CliRuntimeArtifactFingerprintParams = {
   runtimeArtifactId?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  executableIdentity?: CliExecutableIdentity;
 };
 
-/** Hash the exact executable plus backend-owned package implementation tree. */
 export function fingerprintCliRuntimeArtifact(params: {
   provider: string;
   backendId: string;
@@ -284,7 +234,6 @@ export function fingerprintCliRuntimeArtifact(params: {
   );
 }
 
-/** Re-resolve a CLI backend's complete executable/package artifact boundary. */
 export async function resolveCliRuntimeArtifactFingerprint(
   params: CliRuntimeArtifactFingerprintParams,
 ): Promise<string | undefined> {
@@ -300,17 +249,12 @@ export async function resolveCliRuntimeArtifactFingerprint(
   if (params.runtimeArtifactId && backend.id !== params.runtimeArtifactId) {
     return undefined;
   }
-  if (params.executableIdentity && params.executableIdentity.command !== backend.config.command) {
-    return undefined;
-  }
-  const executableIdentity =
-    params.executableIdentity ??
-    (await resolveCliExecutableIdentity({
-      command: backend.config.command,
-      ...(params.cwd ? { cwd: params.cwd } : {}),
-      ...(params.env ? { env: params.env } : {}),
-      ...(backend.runtimeArtifact ? { runtimeArtifact: backend.runtimeArtifact } : {}),
-    }));
+  const executableIdentity = await resolveCliExecutableIdentity({
+    command: backend.config.command,
+    ...(params.cwd ? { cwd: params.cwd } : {}),
+    ...(params.env ? { env: params.env } : {}),
+    ...(backend.runtimeArtifact ? { runtimeArtifact: backend.runtimeArtifact } : {}),
+  });
   if (!executableIdentity) {
     return undefined;
   }
@@ -321,11 +265,6 @@ export async function resolveCliRuntimeArtifactFingerprint(
   });
 }
 
-/**
- * Resolve a CLI runtime's non-secret owner shape. The trusted runner emits
- * this projection only after a real successful turn; callers must not treat
- * this pre-run value as proof by itself.
- */
 export async function resolveCliRuntimeOwnerFingerprint(params: {
   provider: string;
   config: OpenClawConfig;
@@ -336,7 +275,6 @@ export async function resolveCliRuntimeOwnerFingerprint(params: {
   skipLocalCredential?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  executableIdentity?: CliExecutableIdentity;
   runtimeArtifactFingerprint?: string;
 }): Promise<string | undefined> {
   const provider = params.provider.trim();
@@ -358,14 +296,13 @@ export async function resolveCliRuntimeOwnerFingerprint(params: {
       runtimeArtifactId: backend.id,
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.env ? { env: params.env } : {}),
-      ...(params.executableIdentity ? { executableIdentity: params.executableIdentity } : {}),
     }));
   if (!runtimeArtifactFingerprint) {
     return undefined;
   }
   let authProfileOwnerFingerprint: string | undefined;
   if (authProfileId) {
-    const store = cliAuthEpochDeps.ensureAuthProfileStore(params.agentDir, {
+    const store = await ensureAuthProfileStoreAsync(params.agentDir, {
       config: params.config,
       readOnly: true,
       allowKeychainPrompt: false,
@@ -390,6 +327,7 @@ export async function resolveCliRuntimeOwnerFingerprint(params: {
       bundleMcpMode: backend.bundleMcpMode,
       authEpochMode: backend.authEpochMode,
       nativeToolMode: backend.nativeToolMode,
+      hostOwnedTools: backend.hostOwnedTools,
       toolAvailabilityEnforcement: backend.toolAvailabilityEnforcement,
       sideQuestionToolMode: backend.sideQuestionToolMode,
     },

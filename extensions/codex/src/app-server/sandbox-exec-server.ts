@@ -1,14 +1,13 @@
-/**
- * Hosts the local OpenClaw sandbox exec-server that Codex app-server native
- * execution can register as an external environment.
- */
-import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
-import type { RawData, WebSocket } from "ws";
+import { rejectWebSocketUpgrade } from "openclaw/plugin-sdk/websocket-runtime";
+import type { RawData, WebSocket, WebSocketServer } from "ws";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { getCodexNativeProcessClient } from "./native-process-authority.js";
@@ -28,8 +27,8 @@ import type {
   OpenClawLeasedExecServer,
   OpenClawNodeExecServer,
 } from "./sandbox-exec-server/types.js";
+import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
-/** Codex environment metadata registered for one sandbox exec-server lease. */
 export type CodexSandboxExecEnvironment = {
   environmentId: string;
   cwd: string;
@@ -42,7 +41,6 @@ const codexNodeExecServerLeases = new WeakMap<
   CodexNodeExecServerLease
 >();
 
-/** Starts or reuses a sandbox exec-server and registers it with Codex app-server. */
 export async function ensureCodexSandboxExecServerEnvironment(params: {
   client: CodexAppServerClient;
   sandbox: SandboxContext | null;
@@ -69,22 +67,44 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
     );
   }
   const { server: execServer, nodeLease } = await acquireOpenClawExecServer({
+    ...params,
     sandbox: params.sandbox,
-    runtime: params.runtime,
-    signal: params.signal,
-    onExecutionDisconnect: params.onExecutionDisconnect,
   });
-  // Codex retains a thread's environment instance when its id and cwd stay equal.
-  // A single-use paired-node channel therefore needs a fresh selected identity.
   const processAuthority =
     params.requireProcessAuthority && !("node" in execServer)
       ? getCodexNativeProcessClient(params.client)
       : undefined;
-  if (processAuthority && !("node" in execServer)) {
-    const authorities = (execServer.processAuthorities ??= new Map());
-    if (!authorities.has(processAuthority.authPath)) {
-      authorities.set(processAuthority.authPath, processAuthority);
-      params.client.addCloseHandler(() => authorities.delete(processAuthority.authPath));
+  const processAuthorityPath = processAuthority
+    ? `${execServer.authPath}${processAuthority.authPath}`
+    : undefined;
+  if (!("node" in execServer)) {
+    let retained = execServer.clients.get(params.client);
+    if (!retained) {
+      retained = { unsubscribe: () => {} };
+      execServer.clients.set(params.client, retained);
+      const ownership = retained;
+      const externalProcess =
+        params.appServerStartOptions?.transport === "websocket" ||
+        params.appServerStartOptions?.transport === "unix";
+      ownership.unsubscribe = params.client.addTransportExitHandler(() => {
+        ownership.unsubscribe();
+        if (externalProcess) {
+          return;
+        }
+        execServer.clients.delete(params.client);
+        if (ownership.authorityPath) {
+          execServer.processAuthorities?.delete(ownership.authorityPath);
+        }
+        void closeOpenClawExecServerIfUnused(execServer).catch((error: unknown) => {
+          embeddedAgentLog.warn("codex sandbox exec-server client cleanup failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      });
+    }
+    if (processAuthority && processAuthorityPath) {
+      retained.authorityPath = processAuthorityPath;
+      (execServer.processAuthorities ??= new Map()).set(processAuthorityPath, processAuthority);
     }
   }
   const environmentId = nodeLease
@@ -95,8 +115,8 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
   try {
     const execServerUrl = nodeLease
       ? `${execServer.url}?lease=${nodeLease.id}`
-      : processAuthority
-        ? new URL(processAuthority.authPath, execServer.url).href
+      : processAuthorityPath
+        ? new URL(processAuthorityPath, execServer.url).href
         : execServer.url;
     await params.client.request(
       "environment/add",
@@ -123,7 +143,6 @@ export async function ensureCodexSandboxExecServerEnvironment(params: {
   return environment;
 }
 
-/** Releases the sandbox exec-server lease associated with a sandbox runtime. */
 export async function releaseCodexSandboxExecServerEnvironment(
   sandbox: SandboxContext | null | undefined,
   environment?: CodexSandboxExecEnvironment,
@@ -132,7 +151,7 @@ export async function releaseCodexSandboxExecServerEnvironment(
     return;
   }
   const server = await sandboxExecServerRegistry.servers
-    .get(sandbox.runtimeId)
+    .get(readCodexPlacementNodeId(sandbox) ? sandbox.runtimeId : sandbox)
     ?.catch(() => undefined);
   if (server) {
     const nodeLease = environment && codexNodeExecServerLeases.get(environment);
@@ -153,16 +172,16 @@ function canExposeLocalExecServerToAppServer(
   if (typeof startOptions.url !== "string") {
     return false;
   }
-  try {
-    const host = new URL(startOptions.url).hostname.toLowerCase();
-    const ipHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
-    if (host === "localhost" || ipHost === "::1") {
-      return true;
-    }
-    return isIP(ipHost) === 4 && ipHost.split(".")[0] === "127";
-  } catch {
+  const host = URL.parse(startOptions.url)?.hostname.toLowerCase();
+  if (!host) {
     return false;
   }
+  const ipHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  return (
+    host === "localhost" ||
+    ipHost === "::1" ||
+    (isIP(ipHost) === 4 && ipHost.split(".")[0] === "127")
+  );
 }
 
 async function acquireOpenClawExecServer(params: {
@@ -172,10 +191,19 @@ async function acquireOpenClawExecServer(params: {
   onExecutionDisconnect?: (error: Error) => void;
 }): Promise<{ server: OpenClawLeasedExecServer; nodeLease?: CodexNodeExecServerLease }> {
   const { sandbox, runtime, signal, onExecutionDisconnect } = params;
-  const key = sandbox.runtimeId;
+  const key = readCodexPlacementNodeId(sandbox) ? sandbox.runtimeId : sandbox;
   while (true) {
-    const existing = sandboxExecServerRegistry.servers.get(key);
-    const promise = existing ?? startAndRememberOpenClawExecServer(sandbox);
+    let promise = sandboxExecServerRegistry.servers.get(key);
+    if (!promise) {
+      const created = startOpenClawExecServer(sandbox);
+      sandboxExecServerRegistry.servers.set(key, created);
+      void created.catch(() => {
+        if (sandboxExecServerRegistry.servers.get(key) === created) {
+          sandboxExecServerRegistry.servers.delete(key);
+        }
+      });
+      promise = created;
+    }
     const server = await promise;
     if (!server.closed && sandboxExecServerRegistry.servers.get(key) === promise) {
       server.refCount += 1;
@@ -188,7 +216,6 @@ async function acquireOpenClawExecServer(params: {
       }
       try {
         const placementIdentity = readCodexPlacementWorkspaceIdentity(sandbox);
-        // Capture the admitted caller's exact async scope before a detached WebSocket event.
         const channel = await runtime.nodes.openDuplex({
           nodeId: server.node.id,
           command: "codex.exec-server.stdio.v1",
@@ -215,8 +242,6 @@ async function acquireOpenClawExecServer(params: {
           onDisconnected: onExecutionDisconnect,
         };
         server.node.leases.set(nodeLease.id, nodeLease);
-        // The approved child can exit before app-server claims its loopback socket.
-        // Observe that lifetime immediately instead of losing its terminal fact.
         void channel.closed
           .then(
             () => handleClosedCodexNodeExecServerLease(server, nodeLease, { failed: false }),
@@ -237,18 +262,51 @@ async function acquireOpenClawExecServer(params: {
   }
 }
 
-function startAndRememberOpenClawExecServer(
-  sandbox: SandboxContext,
-): Promise<OpenClawLeasedExecServer> {
-  const created = startOpenClawExecServer(sandbox);
-  const key = sandbox.runtimeId;
-  sandboxExecServerRegistry.servers.set(key, created);
-  void created.catch(() => {
-    if (sandboxExecServerRegistry.servers.get(key) === created) {
-      sandboxExecServerRegistry.servers.delete(key);
+function startLocalListener() {
+  const routes = new Map<string, WebSocketServer>();
+  const listener = createServer((_request, response) => {
+    response.writeHead(426).end("Upgrade Required");
+  });
+  listener.on("upgrade", (request, socket, head) => {
+    const key = URL.parse(request.url ?? "", "ws://127.0.0.1")?.pathname.split("/", 2)[1];
+    const server = key && routes.get(key);
+    if (!server) {
+      socket.once("error", () => socket.destroy());
+      rejectWebSocketUpgrade(socket, { status: 401 });
+      return;
+    }
+    server.handleUpgrade(request, socket, head, (client) => {
+      server.emit("connection", client, request);
+    });
+  });
+  listener.listen(0, "127.0.0.1");
+  return { listener, routes, ready: once(listener, "listening") };
+}
+
+const localListeners = new Map<string, ReturnType<typeof startLocalListener>>();
+
+async function listenForSandbox(runtimeId: string, authPath: string, server: WebSocketServer) {
+  let shared = localListeners.get(runtimeId);
+  if (!shared) {
+    shared = startLocalListener();
+    localListeners.set(runtimeId, shared);
+  }
+  const key = authPath.slice(1);
+  shared.routes.set(key, server);
+  server.once("close", () => {
+    shared.routes.delete(key);
+    if (!shared.routes.size) {
+      localListeners.delete(runtimeId);
+      shared.listener.close();
     }
   });
-  return created;
+  try {
+    await shared.ready;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  return shared.listener.address();
 }
 
 async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenClawLeasedExecServer> {
@@ -273,23 +331,32 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
     }
     connection = { kind: "sandbox", backend, fsBridge };
   }
+  const authPath = `/openclaw-${randomUUID()}`;
   const server = new websocket.WebSocketServer({
-    host: "127.0.0.1",
-    port: 0,
-    // Match ws' historical default: Codex fs/writeFile sends one base64 JSON-RPC
-    // frame, while the socket error handler below makes oversize frames nonfatal.
+    ...(placementNodeId ? { host: "127.0.0.1", port: 0 } : { noServer: true }),
     maxPayload:
       connection.kind === "node"
         ? CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES
         : CODEX_SANDBOX_EXEC_SERVER_MAX_INBOUND_MESSAGE_BYTES,
+    verifyClient: ({ req }: { req: IncomingMessage }) => {
+      const requestUrl = URL.parse(req.url ?? "", "ws://127.0.0.1");
+      return Boolean(
+        requestUrl &&
+        isExecServerCapabilityPath(execServer, requestUrl.pathname) &&
+        (!("node" in execServer) || readClaimableCodexNodeExecServerLease(execServer, requestUrl)),
+      );
+    },
   });
-  await once(server, "listening");
-  const address = server.address();
+  if (placementNodeId) {
+    await once(server, "listening");
+  }
+  const address = placementNodeId
+    ? server.address()
+    : await listenForSandbox(sandbox.runtimeId, authPath, server);
   if (!address || typeof address === "string") {
     throw new Error("OpenClaw Codex exec-server did not bind to a TCP port.");
   }
-  const environmentId = buildEnvironmentId(sandbox);
-  const authPath = `/openclaw-${randomUUID()}`;
+  const environmentId = `openclaw-sandbox-${randomUUID()}`;
   const url = `ws://127.0.0.1:${address.port}${authPath}`;
   const common = {
     authPath,
@@ -307,21 +374,20 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       ? { ...common, node: { id: connection.id, leases: new Map() } }
       : {
           ...common,
+          clients: new Map(),
           backend: connection.backend,
           fsBridge: connection.fsBridge,
-          // Bind isolation to this provisioned runtime, not mutable config or request claims.
           networkIsolated:
             (connection.backend.id === "docker" || connection.backend.id === "podman") &&
             sandbox.docker.network.trim().toLowerCase() === "none",
         };
+  const runInContext = AsyncLocalStorage.snapshot();
   server.on("connection", (socket, request) => {
-    // ws emits error for maxPayload rejections before auth or JSON-RPC sees the frame.
-    socket.on("error", handleExecServerSocketError);
-    const requestUrl = new URL(request.url ?? "", "ws://127.0.0.1");
-    if (
-      requestUrl.pathname !== execServer.authPath &&
-      ("node" in execServer || !execServer.processAuthorities?.has(requestUrl.pathname))
-    ) {
+    socket.on("error", (error) => {
+      embeddedAgentLog.debug("codex sandbox exec-server websocket failed", { error });
+    });
+    const requestUrl = URL.parse(request.url ?? "", "ws://127.0.0.1");
+    if (!requestUrl || !isExecServerCapabilityPath(execServer, requestUrl.pathname)) {
       socket.close(1008, "unauthorized");
       return;
     }
@@ -329,7 +395,12 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       handleNodeConnection(execServer, socket, requestUrl);
       return;
     }
-    handleConnection(execServer, socket, execServer.processAuthorities?.get(requestUrl.pathname));
+    runInContext(
+      handleConnection,
+      execServer,
+      socket,
+      execServer.processAuthorities?.get(requestUrl.pathname),
+    );
   });
   embeddedAgentLog.info("codex sandbox exec-server started", {
     environmentId,
@@ -339,29 +410,43 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
   return execServer;
 }
 
+function isExecServerCapabilityPath(
+  execServer: OpenClawLeasedExecServer,
+  pathname: string,
+): boolean {
+  return (
+    pathname === execServer.authPath ||
+    (!("node" in execServer) && execServer.processAuthorities?.has(pathname) === true)
+  );
+}
+
 async function releaseOpenClawExecServer(execServer: OpenClawLeasedExecServer): Promise<void> {
   if (execServer.closed) {
     return;
   }
   execServer.refCount = Math.max(0, execServer.refCount - 1);
-  if (execServer.refCount > 0) {
+  await closeOpenClawExecServerIfUnused(execServer);
+}
+
+async function closeOpenClawExecServerIfUnused(
+  execServer: OpenClawLeasedExecServer,
+): Promise<void> {
+  if (execServer.refCount > 0 || (!("node" in execServer) && execServer.clients.size > 0)) {
     return;
   }
-  const current = await sandboxExecServerRegistry.servers
-    .get(execServer.sandbox.runtimeId)
-    ?.catch(() => undefined);
-  if (execServer.refCount > 0 || execServer.closed) {
+  const key = "node" in execServer ? execServer.sandbox.runtimeId : execServer.sandbox;
+  const current = await sandboxExecServerRegistry.servers.get(key)?.catch(() => undefined);
+  if (
+    execServer.refCount > 0 ||
+    execServer.closed ||
+    (!("node" in execServer) && execServer.clients.size > 0)
+  ) {
     return;
   }
   if (current === execServer) {
-    sandboxExecServerRegistry.servers.delete(execServer.sandbox.runtimeId);
+    sandboxExecServerRegistry.servers.delete(key);
   }
   await sandboxExecServerRegistry.close(execServer);
-}
-
-function buildEnvironmentId(sandbox: SandboxContext): string {
-  const hash = createHash("sha256").update(sandbox.runtimeId).digest("hex").slice(0, 16);
-  return `openclaw-sandbox-${hash}`;
 }
 
 function readCodexPlacementNodeId(sandbox: SandboxContext): string | undefined {
@@ -377,7 +462,7 @@ function readCodexPlacementNodeId(sandbox: SandboxContext): string | undefined {
   return sandbox.placementNodeId;
 }
 
-function readCodexPlacementWorkspaceIdentity(sandbox: SandboxContext): {
+export function readCodexPlacementWorkspaceIdentity(sandbox: SandboxContext): {
   environmentId: string;
   sessionId: string;
   ownerEpoch: number;
@@ -385,13 +470,9 @@ function readCodexPlacementWorkspaceIdentity(sandbox: SandboxContext): {
 } {
   if (
     !("placementEnvironmentId" in sandbox) ||
-    typeof sandbox.placementEnvironmentId !== "string" ||
-    !sandbox.placementEnvironmentId ||
-    sandbox.placementEnvironmentId.trim() !== sandbox.placementEnvironmentId ||
+    !isWorkspaceIdentityString(sandbox.placementEnvironmentId) ||
     !("placementSessionId" in sandbox) ||
-    typeof sandbox.placementSessionId !== "string" ||
-    !sandbox.placementSessionId ||
-    sandbox.placementSessionId.trim() !== sandbox.placementSessionId ||
+    !isWorkspaceIdentityString(sandbox.placementSessionId) ||
     !("placementOwnerEpoch" in sandbox) ||
     typeof sandbox.placementOwnerEpoch !== "number" ||
     !Number.isSafeInteger(sandbox.placementOwnerEpoch) ||
@@ -409,18 +490,29 @@ function readCodexPlacementWorkspaceIdentity(sandbox: SandboxContext): {
   };
 }
 
+function isWorkspaceIdentityString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
+function readClaimableCodexNodeExecServerLease(
+  execServer: OpenClawNodeExecServer,
+  requestUrl: URL,
+): CodexNodeExecServerLease | undefined {
+  const leaseId = requestUrl.searchParams.get("lease");
+  const lease = leaseId ? execServer.node.leases.get(leaseId) : undefined;
+  return lease && !lease.claimed && !lease.closed ? lease : undefined;
+}
+
 function handleNodeConnection(
   execServer: OpenClawNodeExecServer,
   socket: WebSocket,
   requestUrl: URL,
 ): void {
-  const leaseId = requestUrl.searchParams.get("lease");
-  const lease = leaseId ? execServer.node.leases.get(leaseId) : undefined;
-  if (!lease || lease.claimed || lease.closed) {
+  const lease = readClaimableCodexNodeExecServerLease(execServer, requestUrl);
+  if (!lease) {
     socket.close(1008, "execution channel unavailable");
     return;
   }
-  // stdio has exactly one connection; a fresh attempt always owns a fresh channel.
   lease.claimed = true;
   trackExecServerCleanup(
     execServer,
@@ -478,18 +570,24 @@ function handleConnection(
     },
     processAuthority,
   );
-  socket.on("message", (data) => {
-    void handleMessage(session, data).catch((error: unknown) => {
-      embeddedAgentLog.warn("codex sandbox exec-server message failed", { error });
-    });
-  });
-  socket.on("close", () => {
-    trackExecServerCleanup(
-      execServer,
-      session.close(),
-      "codex sandbox exec-server socket cleanup failed",
-    );
-  });
+  socket.on(
+    "message",
+    AsyncLocalStorage.bind((data: RawData) => {
+      void handleMessage(session, data).catch((error: unknown) => {
+        embeddedAgentLog.warn("codex sandbox exec-server message failed", { error });
+      });
+    }),
+  );
+  socket.on(
+    "close",
+    AsyncLocalStorage.bind(() => {
+      trackExecServerCleanup(
+        execServer,
+        session.close(),
+        "codex sandbox exec-server socket cleanup failed",
+      );
+    }),
+  );
 }
 
 function trackExecServerCleanup(
@@ -509,15 +607,6 @@ function trackExecServerCleanup(
   );
 }
 
-function handleExecServerSocketError(error: unknown): void {
-  embeddedAgentLog.debug("codex sandbox exec-server websocket failed", { error });
-}
-
 async function handleMessage(session: CodexSandboxExecSession, data: RawData): Promise<void> {
-  const buffer = Array.isArray(data)
-    ? Buffer.concat(data)
-    : Buffer.isBuffer(data)
-      ? data
-      : Buffer.from(data);
-  await session.handleRequest(parseRequest(buffer.toString("utf8")));
+  await session.handleRequest(parseRequest(codexWebSocketDataToBuffer(data).toString("utf8")));
 }

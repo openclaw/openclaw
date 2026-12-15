@@ -3,7 +3,7 @@ import {
   type GatewayClientOptions,
   type RecoveryRequest,
 } from "@openclaw/gateway-client";
-import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { EventHub } from "./event-hub.js";
 import type {
   ConnectableOpenClawTransport,
@@ -12,14 +12,10 @@ import type {
   OpenClawTransport,
 } from "./types.js";
 
-// Gateway transport adapter that converts the lower-level GatewayClient into the
-// SDK transport interface and replays raw events for late subscribers.
-type GatewayClientLike = Pick<GatewayClient, "request" | "stopAndWait">;
-
 const RAW_EVENT_REPLAY_LIMIT = 1000;
 export const RUN_SUBMISSION_METHODS = new Set(["agent", "chat.send", "sessions.send"]);
 type GatewayConnectionEpoch = { current: boolean };
-export type GatewayEventReceipt = { epoch: GatewayConnectionEpoch; order: number };
+export type GatewayEventReceipt = { epoch: GatewayConnectionEpoch };
 export type GatewayReconnectContext = {
   epoch: GatewayConnectionEpoch;
   signal: AbortSignal;
@@ -43,8 +39,7 @@ export function observeGatewayReconnects(
   listeners.add(listener);
   reconnectObservers.set(transport, listeners);
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) {
+    if (listeners.delete(listener) && listeners.size === 0) {
       reconnectObservers.delete(transport);
     }
   };
@@ -63,7 +58,6 @@ export function takeGatewayResponseReceipt(response: unknown): GatewayResponseRe
   return receipt;
 }
 
-/** Explicit SDK projection with its broader identity and callback contracts preserved. */
 type GatewayClientTransportOptions = Pick<
   GatewayClientOptions,
   | "url"
@@ -102,31 +96,19 @@ type GatewayClientTransportOptions = Pick<
   onClose?: (code: number, reason: string) => void;
 };
 
-function toGatewayEvent(event: unknown): GatewayEvent {
-  const record = asRecord(event);
-  const eventName = typeof record.event === "string" ? record.event : "unknown";
-  return {
-    event: eventName,
-    payload: record.payload,
-    ...(typeof record.seq === "number" ? { seq: record.seq } : {}),
-    ...(record.stateVersion ? { stateVersion: record.stateVersion } : {}),
-  };
-}
-
-/** Connectable SDK transport backed by @openclaw/gateway-client. */
 export class GatewayClientTransport implements ConnectableOpenClawTransport {
   private readonly eventsHub = new EventHub<GatewayEvent>({
     replayLimit: RAW_EVENT_REPLAY_LIMIT,
   });
   private readonly options: GatewayClientTransportOptions;
-  private client: GatewayClientLike | null = null;
+  private client: GatewayClient | null = null;
   private connectPromise: Promise<void> | null = null;
   private rejectPendingConnect: ((error: Error) => void) | null = null;
   private closePromise: Promise<void> | null = null;
   private closed = false;
   private connectedOnce = false;
   private lastDisconnectedEvent: GatewayEvent | undefined;
-  private readonly responseObservers = new Map<string, (receipt: GatewayResponseReceipt) => void>();
+  private lastEventReceipt: GatewayResponseReceipt | undefined;
 
   constructor(options: GatewayClientTransportOptions = {}) {
     this.options = options;
@@ -142,14 +124,20 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
     this.connectPromise = new Promise<void>((resolve, reject) => {
       this.rejectPendingConnect = reject;
       let connectionEpoch: GatewayConnectionEpoch = { current: true };
+      this.lastEventReceipt = { epoch: connectionEpoch };
       let connectionAbort = new AbortController();
-      let eventOrder = 0;
       let lastEvent: GatewayEvent | undefined;
       const client = new GatewayClient({
         ...this.options,
-        onEvent: (event: unknown) => {
-          const normalized = toGatewayEvent(event);
-          eventReceipts.set(normalized, { epoch: connectionEpoch, order: ++eventOrder });
+        onEvent: ({ event, payload, seq, stateVersion }: GatewayEvent) => {
+          const normalized: GatewayEvent = {
+            event,
+            payload,
+            ...(seq !== undefined ? { seq } : {}),
+            ...(stateVersion ? { stateVersion } : {}),
+          };
+          eventReceipts.set(normalized, { epoch: connectionEpoch });
+          this.lastEventReceipt = { epoch: connectionEpoch, event: normalized };
           lastEvent = normalized;
           this.eventsHub.publish(normalized);
           this.options.onEvent?.(normalized);
@@ -158,7 +146,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onHelloOk?.(_hello);
           } finally {
-            // A retired client's late hello must not settle its replacement's connection.
             if (this.client === client && this.rejectPendingConnect === reject) {
               this.rejectPendingConnect = null;
               resolve();
@@ -198,7 +185,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onConnectError?.(error);
           } finally {
-            // Established reconnects belong to the GatewayClient; only initial failure retires it.
             if (this.client === client && this.rejectPendingConnect === reject) {
               this.client = null;
               this.connectPromise = null;
@@ -212,7 +198,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onReconnectPaused?.(info);
           } finally {
-            // A terminal reconnect has no retry owner, so future connects need a fresh client.
             if (this.client === client && this.rejectPendingConnect === null) {
               this.client = null;
               this.connectPromise = null;
@@ -225,22 +210,10 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           connectionEpoch.current = false;
           connectionAbort.abort();
           connectionEpoch = { current: true };
+          this.lastEventReceipt = { epoch: connectionEpoch };
           connectionAbort = new AbortController();
-          eventOrder = 0;
           lastEvent = undefined;
           this.options.onClose?.(code, reason);
-        },
-        onRequestTiming: (
-          timing: Parameters<NonNullable<GatewayClientOptions["onRequestTiming"]>>[0],
-        ) => {
-          if (timing.ok) {
-            this.responseObservers.get(timing.id)?.({
-              epoch: connectionEpoch,
-              order: ++eventOrder,
-              event: lastEvent,
-            });
-          }
-          this.options.onRequestTiming?.(timing);
         },
         onGap: this.options.onGap,
       } as never);
@@ -260,30 +233,11 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
     if (!this.client) {
       throw new Error("gateway transport is not connected");
     }
-    if (method !== "sessions.messages.unsubscribe" && !RUN_SUBMISSION_METHODS.has(method)) {
-      return await this.client.request<T>(method, params, options);
+    const result = await this.client.request<T>(method, params, options);
+    if (method === "sessions.messages.unsubscribe" && this.lastEventReceipt && isRecord(result)) {
+      responseReceipts.set(result, this.lastEventReceipt);
     }
-    let requestId: string | undefined;
-    let receipt: GatewayResponseReceipt | undefined;
-    try {
-      const result = await this.client.request<T>(method, params, {
-        ...options,
-        onSent: (id) => {
-          requestId = id;
-          this.responseObservers.set(id, (observed) => {
-            receipt = observed;
-          });
-        },
-      });
-      if (receipt && isRecord(result)) {
-        responseReceipts.set(result, receipt);
-      }
-      return result;
-    } finally {
-      if (requestId) {
-        this.responseObservers.delete(requestId);
-      }
-    }
+    return result;
   }
 
   events(filter?: (event: GatewayEvent) => boolean): AsyncIterable<GatewayEvent> {
@@ -294,9 +248,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
     if (this.closePromise) {
       return await this.closePromise;
     }
-    if (this.closed) {
-      return;
-    }
     this.closed = true;
     this.eventsHub.close();
     const client = this.client;
@@ -306,12 +257,10 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
     rejectPendingConnect?.(new Error("gateway transport closed before connect completed"));
     this.connectPromise = null;
     this.closePromise = client?.stopAndWait() ?? Promise.resolve();
-    await this.closePromise;
-    this.closePromise = null;
+    return this.closePromise;
   }
 }
 
-/** Narrow an SDK transport to one that supports explicit connect. */
 export function isConnectableTransport(
   transport: OpenClawTransport,
 ): transport is ConnectableOpenClawTransport {

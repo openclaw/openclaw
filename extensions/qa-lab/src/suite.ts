@@ -6,8 +6,6 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { QaGatewayChild, QaGatewayStopResult } from "./gateway-child.js";
 import type { QaLabServerHandle } from "./lab-server.types.js";
-import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
-import { splitQaModelRef } from "./model-selection.js";
 import { sanitizeQaProgressValue as sanitizeQaSuiteProgressValue } from "./progress-format.js";
 import {
   createQaTransportAdapter,
@@ -20,7 +18,7 @@ import type { QaScorecardChannelDriver } from "./scorecard-taxonomy.js";
 import type { QaSuiteGatewayHeapSnapshot, QaSuiteGatewayRssSample } from "./suite-artifacts.js";
 import { waitForQaHttpReady } from "./suite-http-readiness.js";
 import { shouldUseIsolatedQaSuiteScenarioWorkers } from "./suite-planning.js";
-import { runQaSuiteScenarioDefinition, runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
+import { runQaSuiteScenarioDefinition } from "./suite-runtime-flow.js";
 import type { QaSuiteSummaryJson } from "./suite-summary.js";
 import {
   rejectRemovedQaChannelDriverSelection,
@@ -78,8 +76,6 @@ export async function createQaSuiteTransportAdapter(params: {
 }
 
 export type QaSuiteRunParams = QaSuiteBaseRunParams & {
-  // Profile runs prove every applicable declared channel. Direct channel lanes
-  // still treat execution.channels as an OR eligibility list.
   expandScenarioChannels?: boolean;
 };
 
@@ -192,6 +188,7 @@ export async function runQaFlowSuiteCleanupPlan(params: {
   cleanupTransportAfterGatewayStop: () => Promise<void>;
   stopGateway: () => Promise<QaGatewayStopResult>;
   disposeAgentHarnesses: () => Promise<void>;
+  captureProviderArtifacts?: () => Promise<void>;
   stopProvider?: () => Promise<void>;
   finishLab: () => Promise<void>;
 }) {
@@ -213,14 +210,13 @@ export async function runQaFlowSuiteCleanupPlan(params: {
   };
   return runQaSuiteCleanupSteps([
     ...(params.closeWebSessions ? [{ phase: "web sessions", run: params.closeWebSessions }] : []),
-    // Drain transport HTTP work before stopping the gateway; otherwise a completed suite can
-    // emit an unhandled response-close rejection during delivery.
     { phase: "transport before gateway stop", run: params.cleanupTransportBeforeGatewayStop },
     { phase: "gateway stop", run: stopGatewayAndMark },
-    // Never release a credential-backed transport until gateway teardown proves
-    // that the isolated runtime reached its terminal boundary.
     { phase: "transport after gateway stop", run: cleanupTransportAfterGatewayStop },
     { phase: "agent harnesses", run: params.disposeAgentHarnesses },
+    ...(params.captureProviderArtifacts
+      ? [{ phase: "provider artifacts", run: params.captureProviderArtifacts }]
+      : []),
     ...(params.stopProvider ? [{ phase: "provider stop", run: params.stopProvider }] : []),
     { phase: "lab finish", run: params.finishLab },
   ]);
@@ -230,16 +226,13 @@ export function throwQaSuiteCleanupErrors(params: {
   cleanupFailures: readonly QaSuiteCleanupFailure[];
   runFailed: boolean;
   runError: unknown;
-  result?: QaSuiteResult;
   scenarios?: readonly QaSuiteScenarioResult[];
-  evidenceWritten?: boolean;
 }) {
   if (params.cleanupFailures.length === 0) {
     return;
   }
-  const result = params.result;
-  const scenarios = result?.scenarios ?? params.scenarios ?? [];
-  const scenariosCompleted = result !== undefined || params.scenarios !== undefined;
+  const scenarios = params.scenarios ?? [];
+  const scenariosCompleted = params.scenarios !== undefined;
   const failed = scenarios.filter((scenario) => scenario.status === "fail").length;
   const skipped = scenarios.filter((scenario) => scenario.status === "skip").length;
   const passed = scenarios.length - failed - skipped;
@@ -263,11 +256,6 @@ export function throwQaSuiteCleanupErrors(params: {
           `${sanitizeQaSuiteProgressValue(phase)}: ${sanitizeQaSuiteProgressValue(formatErrorMessage(error))}`,
       )
       .join("; ")}`,
-    ...(result
-      ? [
-          `retained artifacts: output=${sanitizeQaSuiteProgressValue(result.outputDir)} report=${sanitizeQaSuiteProgressValue(result.reportPath)} summary=${sanitizeQaSuiteProgressValue(result.summaryPath)}${params.evidenceWritten ? ` evidence=${sanitizeQaSuiteProgressValue(result.evidencePath)}` : ""}`,
-        ]
-      : []),
   ].join("\n");
   const errors = params.cleanupFailures.map((failure) => failure.error);
   if (params.runFailed) {
@@ -306,7 +294,7 @@ const QA_IMAGE_UNDERSTANDING_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAAAAklEQVR4AewaftIAAAK4SURBVO3BAQEAMAwCIG//znsQgXfJBZjUALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsl9wFmNQAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwP4TIF+7ciPkoAAAAASUVORK5CYII=";
 
 const QA_IMAGE_UNDERSTANDING_LARGE_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAACuklEQVR4Ae3BAQEAMAwCIG//znsQgXfJBZjUALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsBpjVALMaYFYDzGqAWQ0wqwFmNcCsl9wFmNQAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwGmNUAsxpgVgPMaoBZDTCrAWY1wKwP4TIF+2YE/z8AAAAASUVORK5CYII=";
+  "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAABA0lEQVR4nO3SsQkAMAzAsPz/dPtEIQVr0O7Bc2YOXbMdgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABogzQJwB4gwQZ4A4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNAnAHiDBA3HzSwaj0AA2AADIABMAAGwAAYAANgAAyAATAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABsAAGAADYADWAzAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAA8cAGTEYdyb/fLRQAAAABJRU5ErkJggg==";
 
 const QA_IMAGE_UNDERSTANDING_VALID_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAALklEQVR4nO3OoQEAAAyDsP7/9HYGJgJNdtuVDQAAAAAAACAHxH8AAAAAAACAHvBX0fhq85dN7QAAAABJRU5ErkJggg==";
@@ -320,11 +308,6 @@ export async function runQaSuiteScenarioDefinitionForRuntime(
   return await runQaSuiteScenarioDefinition({
     env,
     scenario,
-    runScenario: runQaSuiteScenarioSteps,
-    splitModelRef: splitQaModelRef,
-    formatErrorMessage,
-    liveTurnTimeoutMs: resolveQaLiveTurnTimeoutMs,
-    resolveQaLiveTurnTimeoutMs,
     constants: {
       imageUnderstandingPngBase64: QA_IMAGE_UNDERSTANDING_PNG_BASE64,
       imageUnderstandingLargePngBase64: QA_IMAGE_UNDERSTANDING_LARGE_PNG_BASE64,
@@ -355,21 +338,27 @@ export function buildQaSuiteRuntimeMetrics(params: {
       gatewayCpuCoreRatio: Math.round((gatewayProcessCpuMs / wallMs) * 1000) / 1000,
     });
   }
+  if (params.gatewayProcessRssStartBytes !== null) {
+    metrics.gatewayProcessRssStartBytes = params.gatewayProcessRssStartBytes;
+  }
+  if (params.gatewayProcessRssEndBytes !== null) {
+    metrics.gatewayProcessRssEndBytes = params.gatewayProcessRssEndBytes;
+  }
+  const gatewayProcessRssSamples = params.gatewayProcessRssSamples ?? [];
+  if (gatewayProcessRssSamples.length > 0) {
+    metrics.gatewayProcessRssSamples = gatewayProcessRssSamples;
+  }
   if (params.gatewayProcessRssStartBytes !== null && params.gatewayProcessRssEndBytes !== null) {
-    const gatewayProcessRssSamples = params.gatewayProcessRssSamples ?? [];
     const gatewayProcessRssPeakBytes =
       gatewayProcessRssSamples.length > 0
         ? Math.max(...gatewayProcessRssSamples.map((sample) => sample.gatewayProcessRssBytes))
         : Math.max(params.gatewayProcessRssStartBytes, params.gatewayProcessRssEndBytes);
     Object.assign(metrics, {
-      gatewayProcessRssStartBytes: params.gatewayProcessRssStartBytes,
-      gatewayProcessRssEndBytes: params.gatewayProcessRssEndBytes,
       gatewayProcessRssDeltaBytes:
         params.gatewayProcessRssEndBytes - params.gatewayProcessRssStartBytes,
       gatewayProcessRssPeakBytes,
       gatewayProcessRssPeakDeltaBytes:
         gatewayProcessRssPeakBytes - params.gatewayProcessRssStartBytes,
-      ...(gatewayProcessRssSamples.length > 0 ? { gatewayProcessRssSamples } : {}),
     });
   }
   if (params.gatewayHeapSnapshots?.length) {
@@ -399,19 +388,13 @@ async function listGatewayHeapSnapshotFiles(tempRoot: string) {
 }
 
 export async function captureGatewayHeapSnapshotCheckpoint(params: {
-  gateway: Pick<QaGatewayChild, "tempRoot" | "pid" | "signalProcess" | "call">;
+  gateway: Pick<QaGatewayChild, "tempRoot" | "signalProcess" | "call">;
   outputDir: string;
   label: string;
 }): Promise<QaSuiteGatewayHeapSnapshot | undefined> {
   const before = new Set(
     (await listGatewayHeapSnapshotFiles(params.gateway.tempRoot)).map((file) => file.pathName),
   );
-  const pid = params.gateway.pid;
-  const assertSameGateway = () => {
-    if (params.gateway.pid !== pid) {
-      throw new Error("Gateway changed during heap snapshot capture");
-    }
-  };
   const deadlineMs = Date.now() + 20_000;
   await params.gateway.signalProcess("SIGQUIT");
   let snapshotPath: string | undefined;
@@ -429,11 +412,7 @@ export async function captureGatewayHeapSnapshotCheckpoint(params: {
     return undefined;
   }
 
-  // Node opens the file before synchronous serialization. A same-process RPC after
-  // file appearance cannot respond until the signal handler has closed the writer.
-  assertSameGateway();
   await params.gateway.call("health", {}, { deadlineMs });
-  assertSameGateway();
   const { size: bytes } = await fs.stat(snapshotPath);
   const snapshotsDir = path.join(params.outputDir, "artifacts", "gateway-heap-snapshots");
   await fs.mkdir(snapshotsDir, { recursive: true });

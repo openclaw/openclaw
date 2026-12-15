@@ -1,23 +1,21 @@
-// Internal local-avatar resolution and pinned file reads.
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
+import { resolveUserPath } from "../infra/home-dir.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isRenderableAvatarImageDataUrl } from "../shared/avatar-limits.js";
 import {
   AVATAR_MAX_BYTES,
   hasAvatarUriScheme,
   isAvatarDataUrl,
   isAvatarHttpUrl,
-  isPathWithinRoot,
   isSupportedLocalAvatarExtension,
   isWindowsAbsolutePath,
   resolveAvatarMime,
 } from "../shared/avatar-policy.js";
-import { resolveUserPath } from "../utils.js";
-import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 
 export type LocalAgentAvatarFailureReason =
   | "missing"
@@ -31,8 +29,8 @@ type OpenedLocalAgentAvatarFile = {
   fd: number;
   stat: {
     ctimeMs: number;
-    dev: number;
-    ino: number;
+    dev: string;
+    ino: string;
     mtimeMs: number;
     size: number;
   };
@@ -43,7 +41,12 @@ type LocalAgentAvatarPath = {
   workspaceRoot: string;
 };
 
-/** Resolve one local avatar source while retaining its canonical workspace root. */
+function resolveLocalAgentAvatarSource(workspaceRoot: string, raw: string): string {
+  return raw.startsWith("~") || path.isAbsolute(raw)
+    ? resolveUserPath(raw)
+    : path.resolve(workspaceRoot, raw);
+}
+
 export function resolveLocalAgentAvatarPath(params: {
   raw: string;
   workspaceDir: string;
@@ -51,12 +54,9 @@ export function resolveLocalAgentAvatarPath(params: {
   | { ok: true; value: LocalAgentAvatarPath }
   | { ok: false; reason: LocalAgentAvatarFailureReason } {
   const workspaceRoot = resolveRealpathOrAbsolute(params.workspaceDir);
-  const resolved =
-    params.raw.startsWith("~") || path.isAbsolute(params.raw)
-      ? resolveUserPath(params.raw)
-      : path.resolve(workspaceRoot, params.raw);
+  const resolved = resolveLocalAgentAvatarSource(workspaceRoot, params.raw);
   const filePath = resolveRealpathOrAbsolute(resolved);
-  if (!isPathWithinRoot(workspaceRoot, filePath)) {
+  if (!isPathInside(workspaceRoot, filePath)) {
     return { ok: false, reason: "outside_workspace" };
   }
   if (!isSupportedLocalAvatarExtension(filePath)) {
@@ -70,10 +70,10 @@ export function resolveLocalAgentAvatarPath(params: {
     if (stat.size > AVATAR_MAX_BYTES) {
       return { ok: false, reason: "too_large" };
     }
+    return { ok: true, value: { filePath, workspaceRoot } };
   } catch {
     return { ok: false, reason: "missing" };
   }
-  return { ok: true, value: { filePath, workspaceRoot } };
 }
 
 function openResolvedLocalAgentAvatarFile(
@@ -101,8 +101,8 @@ function openResolvedLocalAgentAvatarFile(
       fd: opened.fd,
       stat: {
         ctimeMs: opened.stat.ctimeMs,
-        dev: opened.stat.dev,
-        ino: opened.stat.ino,
+        dev: opened.exactIdentity.dev.toString(),
+        ino: opened.exactIdentity.ino.toString(),
         mtimeMs: opened.stat.mtimeMs,
         size: opened.stat.size,
       },
@@ -115,6 +115,87 @@ function openResolvedLocalAgentAvatarFile(
 export type PreparedLocalAgentAvatarFile = Omit<OpenedLocalAgentAvatarFile, "fd"> & {
   body?: Buffer;
 };
+
+async function resolveLocalAgentAvatarFreshnessPath(value: string): Promise<string | undefined> {
+  let remaining = path.resolve(value);
+  if ((await fs.promises.realpath(remaining)) === remaining) {
+    return remaining;
+  }
+  for (let hops = 0; hops < 40; hops += 1) {
+    let current = path.parse(remaining).root;
+    const segments = remaining.slice(current.length).split(path.sep).filter(Boolean);
+    let redirected = false;
+    for (const [index, segment] of segments.entries()) {
+      const next = path.join(current, segment);
+      const stat = await fs.promises.lstat(next);
+      if (stat.isSymbolicLink()) {
+        await fs.promises.stat(next);
+        const target = await fs.promises.readlink(next);
+        if (target.split(/[\\/]/).includes("..")) {
+          return undefined;
+        }
+        remaining = path.resolve(current, target, ...segments.slice(index + 1));
+        redirected = true;
+        break;
+      }
+      current = next;
+    }
+    if (!redirected) {
+      return current;
+    }
+  }
+  return undefined;
+}
+
+export async function isLocalAgentAvatarFileCurrent(
+  input: LocalAgentAvatarRead,
+  file: PreparedLocalAgentAvatarFile,
+): Promise<boolean> {
+  let stat: fs.BigIntStats;
+  try {
+    const workspaceRoot = await resolveLocalAgentAvatarFreshnessPath(input.workspaceDir);
+    if (!workspaceRoot) {
+      return false;
+    }
+    const filePath = await resolveLocalAgentAvatarFreshnessPath(
+      resolveLocalAgentAvatarSource(workspaceRoot, input.source),
+    );
+    if (filePath !== file.path || !isPathInside(workspaceRoot, filePath)) {
+      return false;
+    }
+    stat = await fs.promises.stat(filePath, { bigint: true });
+  } catch {
+    return false;
+  }
+  const milliseconds = (ns: bigint) => {
+    const remainder = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
+    return Number((ns - remainder) / 1_000_000_000n) * 1_000 + Number(remainder) / 1_000_000;
+  };
+  return (
+    stat.isFile() &&
+    stat.size <= AVATAR_MAX_BYTES &&
+    stat.nlink === 1n &&
+    stat.dev.toString() === file.stat.dev &&
+    stat.ino.toString() === file.stat.ino &&
+    Number(stat.size) === file.stat.size &&
+    milliseconds(stat.mtimeNs) === file.stat.mtimeMs &&
+    milliseconds(stat.ctimeNs) === file.stat.ctimeMs
+  );
+}
+
+const inlineFiles = new WeakMap<PreparedLocalAgentAvatarFile, string>();
+
+export function localAgentAvatarDataUrl(file: PreparedLocalAgentAvatarFile): string | undefined {
+  if (!file.body) {
+    return undefined;
+  }
+  let dataUrl = inlineFiles.get(file);
+  if (!dataUrl) {
+    dataUrl = `data:${resolveAvatarMime(file.path)};base64,${file.body.toString("base64")}`;
+    inlineFiles.set(file, dataUrl);
+  }
+  return dataUrl;
+}
 
 export type LocalAgentAvatarResult =
   | { ok: true; file: PreparedLocalAgentAvatarFile }
@@ -142,7 +223,6 @@ export function localAgentAvatarRevision(
   return JSON.stringify([file.path, ctimeMs, dev, ino, mtimeMs, size]);
 }
 
-/** Worker-side admission keeps the descriptor pinned until the optional read completes. */
 export function readLocalAgentAvatarSnapshot(
   params: LocalAgentAvatarRead,
 ): LocalAgentAvatarSnapshot {
@@ -186,6 +266,7 @@ export async function prepareLocalAgentAvatarFile(params: {
 }): Promise<LocalAgentAvatarResult> {
   try {
     const { prepareLocalAgentAvatar } = await import("./identity-avatar-file-runtime.js");
+    const { resolveAgentWorkspaceDir } = await import("./agent-scope-config.js");
     return await prepareLocalAgentAvatar({
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
       source: params.source,
@@ -196,7 +277,6 @@ export async function prepareLocalAgentAvatarFile(params: {
   }
 }
 
-/** Resolve one configured avatar source for agent-list projections. */
 export async function resolveAgentAvatarUrlFromSource(
   cfg: OpenClawConfig,
   agentId: string,
@@ -221,7 +301,5 @@ export async function resolveAgentAvatarUrlFromSource(
     source: normalized,
     readBody: true,
   });
-  return prepared.ok && prepared.file.body
-    ? `data:${resolveAvatarMime(prepared.file.path)};base64,${prepared.file.body.toString("base64")}`
-    : undefined;
+  return prepared.ok ? localAgentAvatarDataUrl(prepared.file) : undefined;
 }

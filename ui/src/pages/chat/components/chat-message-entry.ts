@@ -1,7 +1,7 @@
+import { listen } from "../../../lib/reactive/listener.ts";
+import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { buildCachedChatItems } from "../chat-thread.ts";
-import { assistantGroupCanOwnActiveRunStatus } from "../chat-thread.ts";
 
-// The committed transcript owns arrivals; mounting a virtual row is not an arrival.
 export class ChatMessageEntryAnimations {
   private input: ReturnType<typeof buildCachedChatItems> | null = null;
   private projected: ReadonlyMap<string, string | null> = new Map();
@@ -17,16 +17,10 @@ export class ChatMessageEntryAnimations {
   }
 
   project(items: ReturnType<typeof buildCachedChatItems>): ReadonlyMap<string, string | null> {
-    // Live text is patched in place. Keys change with structural identity,
-    // so token paints do not need another history walk.
     if (this.input === items) {
       return this.projected;
     }
     const entries = new Map<string, string | null>();
-    // A reply can fill the viewport before its first paint, or finalize during
-    // arrival. Fading/translating that asynchronous body hides or snaps the text.
-    // Only prompts have a stable submission identity throughout their arrival.
-    // Other rows still anchor the order so a prepend is not mistaken for a first send.
     for (const item of items) {
       if (
         item.kind === "group" &&
@@ -74,7 +68,29 @@ export class ChatMessageEntryAnimations {
             current = element instanceof HTMLElement ? element : undefined;
           }
           if (current && this.pending.delete(identity)) {
-            this.enter(current);
+            const arriving = current;
+            this.active.get(arriving)?.();
+            if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+              return;
+            }
+            const finish = () => {
+              if (this.active.get(arriving) !== finish) {
+                return;
+              }
+              this.active.delete(arriving);
+              stopEnd();
+              stopCancel();
+              arriving.classList.remove("chat-bubble--enter");
+            };
+            const settled = (event: AnimationEvent) => {
+              if (event.target === arriving && event.animationName === "chat-message-enter") {
+                finish();
+              }
+            };
+            this.active.set(arriving, finish);
+            const stopEnd = listen(arriving, "animationend", settled);
+            const stopCancel = listen(arriving, "animationcancel", settled);
+            arriving.classList.add("chat-bubble--enter");
           }
         });
       }
@@ -85,7 +101,6 @@ export class ChatMessageEntryAnimations {
         this.refs.delete(key);
       }
     }
-    // Acknowledgement and remount are not new arrivals for a submitted prompt.
     for (const identity of entries.values()) {
       if (identity !== null) {
         this.seen.add(identity);
@@ -93,32 +108,6 @@ export class ChatMessageEntryAnimations {
     }
     this.committed = entries;
     this.enabled = enabled;
-  }
-
-  private enter(element: HTMLElement): void {
-    this.active.get(element)?.();
-    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    const finish = () => {
-      if (this.active.get(element) !== finish) {
-        return;
-      }
-      this.active.delete(element);
-      element.removeEventListener("animationend", settled);
-      element.removeEventListener("animationcancel", settled);
-      // A completed class otherwise replays when the retained bubble is reparented.
-      element.classList.remove("chat-bubble--enter");
-    };
-    const settled = (event: AnimationEvent) => {
-      if (event.target === element && event.animationName === "chat-message-enter") {
-        finish();
-      }
-    };
-    this.active.set(element, finish);
-    element.addEventListener("animationend", settled);
-    element.addEventListener("animationcancel", settled);
-    element.classList.add("chat-bubble--enter");
   }
 
   refFor = (key: string): ((element?: Element) => void) | undefined => this.refs.get(key);

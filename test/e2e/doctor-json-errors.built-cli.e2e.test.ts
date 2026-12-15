@@ -6,7 +6,6 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// The E2E lane prepares the built CLI before starting test workers.
 describe("Doctor JSON runtime failures", () => {
   it("owns JSON runtime failures before findings at the built CLI entrypoint", async () => {
     const root = tempDirs.make("openclaw-doctor-json-error-");
@@ -50,6 +49,7 @@ describe("Doctor JSON runtime failures", () => {
     expect(JSON.parse(result.stdout)).toEqual({
       schemaVersion: 1,
       ok: false,
+      status: "blocked",
       checksRun: 0,
       checksSkipped: 0,
       findings: [

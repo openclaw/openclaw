@@ -1,9 +1,12 @@
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { initSubagentRegistry } from "../agents/subagents/registry/subagent-registry.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { readInstallOwner } from "../infra/install-owner.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { installationRoot } from "../infra/update-immutable-install.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -13,7 +16,7 @@ import {
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
-import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import {
   completePluginMetadataSnapshot,
@@ -35,8 +38,7 @@ import {
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
-import type { GatewayPluginRuntimeClaim } from "./server-plugin-runtime-generation.js";
-import type { GatewayStartupTrace } from "./server-startup-trace.js";
+import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 
 type GatewayPluginBootstrapLog = {
   info: (message: string) => void;
@@ -45,87 +47,130 @@ type GatewayPluginBootstrapLog = {
   debug: (message: string) => void;
 };
 
-/** Returns the config snapshot used by channel/plugin startup maintenance. */
-export function resolveGatewayStartupMaintenanceConfig(params: {
-  cfgAtStart: OpenClawConfig;
-  startupRuntimeConfig: OpenClawConfig;
-}): OpenClawConfig {
-  // Early config recovery may supply channel blocks after the start snapshot; startup
-  // maintenance needs those owner configs even when the original snapshot was sparse.
-  return params.cfgAtStart.channels === undefined &&
-    params.startupRuntimeConfig.channels !== undefined
-    ? {
-        ...params.cfgAtStart,
-        channels: params.startupRuntimeConfig.channels,
-      }
-    : params.cfgAtStart;
-}
-
-/** Runs channel, session, and pairing maintenance before plugin bootstrap. */
-export async function runGatewayStartupMaintenance(params: {
-  cfgAtStart: OpenClawConfig;
-  startupRuntimeConfig: OpenClawConfig;
-  minimalTestGateway: boolean;
-  log: GatewayPluginBootstrapLog;
+export async function runGatewayPostReadyStartupMaintenance(params: {
+  getConfig: () => OpenClawConfig;
+  getPluginRegistry: () => PluginRegistry;
+  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "registrySource">;
+  databases: readonly import("./server-startup-session-migration.js").PreparedStartupSessionDatabase[];
+  signal: AbortSignal;
+  log: Pick<GatewayPluginBootstrapLog, "info" | "warn">;
+  startupTrace?: GatewayStartupTrace;
 }): Promise<void> {
-  const startupMaintenanceConfig = resolveGatewayStartupMaintenanceConfig({
-    cfgAtStart: params.cfgAtStart,
-    startupRuntimeConfig: params.startupRuntimeConfig,
-  });
-
-  const shouldRunStartupMaintenance =
-    !params.minimalTestGateway || startupMaintenanceConfig.channels !== undefined;
-  if (shouldRunStartupMaintenance) {
-    const { runChannelPluginStartupMaintenance } =
-      await import("../channels/plugins/lifecycle-startup.js");
-    const startupTasks = [
-      runChannelPluginStartupMaintenance({
-        cfg: startupMaintenanceConfig,
-        env: process.env,
-        log: params.log,
-      }),
-    ];
-    if (!params.minimalTestGateway) {
-      const { migrateLegacyDesktopStreamOptOuts } =
-        await import("../infra/device-pairing-node-desktop-migration.js");
-      const retiredDesktopApprovals =
-        await migrateLegacyDesktopStreamOptOuts(startupMaintenanceConfig);
-      if (retiredDesktopApprovals > 0) {
-        params.log.warn(
-          `Preserved disabled desktop access for ${retiredDesktopApprovals} paired node(s); approve their updated desktop capability to enable sharing.`,
+  const tasks = [
+    [
+      "plugin-registry",
+      async () => {
+        if (params.pluginMetadataSnapshot?.registrySource !== "derived") {
+          return;
+        }
+        const [{ withPluginLifecycleLeaseAsync }, { refreshPluginRegistryAfterConfigMutation }] =
+          await Promise.all([
+            import("../plugins/plugin-lifecycle-lease.js"),
+            import("../plugins/registry-refresh.js"),
+          ]);
+        await withPluginLifecycleLeaseAsync(
+          {
+            signal: params.signal,
+            assertCurrent: () => params.signal.throwIfAborted(),
+            processBound: true,
+            ...pluginIndexWriteLeaseOptions,
+          },
+          (lease) =>
+            refreshPluginRegistryAfterConfigMutation({
+              reason: "source-changed",
+              lease,
+              invalidateRuntimeCache: false,
+              logger: params.log,
+            }),
         );
+      },
+    ],
+    [
+      "channels",
+      async () => {
+        const { runChannelPluginStartupMaintenance } =
+          await import("../channels/plugins/lifecycle-startup.js");
+        params.signal.throwIfAborted();
+        await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
+          runChannelPluginStartupMaintenance({
+            cfg: params.getConfig(),
+            env: process.env,
+            log: params.log,
+          }),
+        );
+      },
+    ],
+    [
+      "sessions",
+      async () => {
+        const { runGatewaySessionStartupMaintenance } =
+          await import("./server-startup-session-migration.js");
+        params.signal.throwIfAborted();
+        await runGatewaySessionStartupMaintenance(params);
+      },
+    ],
+    [
+      "cli-launcher",
+      async () => {
+        const [{ repairPublishedPnpmLaunchers }, { repairLegacyGitReleaseLauncher }] =
+          await Promise.all([
+            import("../infra/update-launcher-repair.js"),
+            import("../update/repair-launcher.js"),
+          ]);
+        const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+        params.signal.throwIfAborted();
+        if (!root) {
+          return;
+        }
+        const legacyLauncher = await repairLegacyGitReleaseLauncher({ root });
+        if (legacyLauncher) {
+          params.log.info(
+            `Repaired the legacy release launcher ${legacyLauncher}: status checks no longer count as Gateway starts.`,
+          );
+        }
+        const { repaired, failed } = await repairPublishedPnpmLaunchers({ root });
+        for (const repair of repaired) {
+          params.log.info(
+            `Repaired the openclaw launcher ${repair.file}: it still pointed at the removed update stage ${repair.stage}.`,
+          );
+        }
+        for (const { file, error } of failed) {
+          params.log.warn(
+            `The openclaw launcher ${file} still points at a removed update stage and could not be repaired: ${formatErrorMessageWithCode(error)}. Recreate it with pnpm add -g --allow-build=openclaw openclaw@<installed-version>.`,
+          );
+        }
+      },
+    ],
+    [
+      "pairing",
+      async () => {
+        const { listLegacyPairingStoreFiles } = await import("../infra/pairing-files.js");
+        params.signal.throwIfAborted();
+        const files = await listLegacyPairingStoreFiles();
+        if (files.length > 0) {
+          params.log.warn(
+            `Legacy pairing stores require repair: ${files.join(", ")}. Stop the Gateway and run openclaw doctor --fix.`,
+          );
+        }
+      },
+    ],
+  ] as const;
+  await Promise.all(
+    tasks.map(async ([name, run]) => {
+      try {
+        params.signal.throwIfAborted();
+        await measureStartup(params.startupTrace, `startup.maintenance.${name}`, run);
+      } catch (error) {
+        if (!params.signal.aborted) {
+          params.log.warn(
+            `Gateway post-ready ${name} maintenance failed: ${formatErrorMessageWithCode(error)}`,
+          );
+        }
       }
-      const { runStartupSessionMigration } = await import("./server-startup-session-migration.js");
-      startupTasks.push(
-        runStartupSessionMigration({
-          cfg: params.cfgAtStart,
-          env: process.env,
-          log: params.log,
-        }),
-      );
-      const { listLegacyPairingStoreFiles } = await import("../infra/pairing-files.js");
-      startupTasks.push(
-        listLegacyPairingStoreFiles().then(
-          (files) => {
-            if (files.length > 0) {
-              params.log.warn(
-                `Legacy pairing stores require repair: ${files.join(", ")}. Stop the Gateway and run openclaw doctor --fix.`,
-              );
-            }
-          },
-          (error: unknown) => {
-            params.log.warn(
-              `Legacy pairing store inspection failed: ${String(error)}. Stop the Gateway and run openclaw doctor --fix.`,
-            );
-          },
-        ),
-      );
-    }
-    await Promise.all(startupTasks);
-  }
+    }),
+  );
 }
 
-/** Builds plugin startup state and gateway method lists before the server binds. */
 export async function prepareGatewayPluginBootstrap(params: {
   cfgAtStart: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -136,10 +181,7 @@ export async function prepareGatewayPluginBootstrap(params: {
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 }) {
   const activationSourceConfig = params.activationSourceConfig ?? params.cfgAtStart;
-  await initSubagentRegistry();
 
-  // Activation uses the pre-runtime source so auto-enable policy cannot be skewed by
-  // defaults injected while loading runtime config; runtime-only plugin config still merges in.
   const gatewayPluginConfig = params.minimalTestGateway
     ? params.cfgAtStart
     : resolveGatewayStartupPluginActivationConfig({
@@ -167,8 +209,6 @@ export async function prepareGatewayPluginBootstrap(params: {
           workerProviderIds: params.workerProviderIds ?? [],
           ambientEnvTriggers: params.ambientEnvTriggers,
         });
-  // Startup logging and lifecycle publication consume the process-stable metadata snapshot.
-  // Minimal gateways skip runtime lookup-table construction, not metadata ownership.
   const pluginManifestRecords =
     pluginLookUpTable?.manifestRegistry.plugins ??
     params.pluginMetadataSnapshot?.manifestRegistry.plugins ??
@@ -187,8 +227,20 @@ export async function prepareGatewayPluginBootstrap(params: {
         )
       : new Set<string>();
 
-  const baseMethods = listGatewayMethods();
-  // Core requests need a live local registry without displacing another Gateway's plugins.
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  if (!externallyManaged && installRoot) {
+    try {
+      externallyManaged = Boolean(await installationRoot(installRoot));
+    } catch (error) {
+      params.log.warn(
+        `Gateway update ownership inspection failed: ${formatErrorMessageWithCode(error)}`,
+      );
+    }
+  }
+  const baseMethods = listGatewayMethods().filter(
+    (method) => method !== "update.run" || !externallyManaged,
+  );
   const emptyPluginRegistry = createEmptyPluginRegistry();
   markPluginRegistryActive(emptyPluginRegistry);
   const pluginRegistry =
@@ -203,8 +255,6 @@ export async function prepareGatewayPluginBootstrap(params: {
       env: process.env,
       workspaceDir: defaultWorkspaceDir,
     });
-  // Requests can reach this registry before runtime attachment (or without it).
-  // Carry the complete boot generation so cold capabilities never rediscover source plugins.
   setPluginRuntimeLoadContext(pluginRegistry, {
     rawConfig: params.cfgAtStart,
     config: gatewayPluginConfig,
@@ -236,11 +286,6 @@ export async function prepareGatewayPluginBootstrap(params: {
   };
 }
 
-/**
- * Warn when `memory.search.provider` selects a memory embedding provider
- * that no loaded plugin registered. Without the owning plugin, `active-memory`
- * cannot embed and silently falls back to keyword/FTS-only recall.
- */
 export function warnUnregisteredConfiguredMemoryEmbeddingProviders(params: {
   config: OpenClawConfig;
   pluginRegistry: Partial<Pick<PluginRegistry, "embeddingProviders">>;
@@ -253,7 +298,7 @@ export function warnUnregisteredConfiguredMemoryEmbeddingProviders(params: {
   for (const provider of unregistered) {
     const path = `memory.search.${provider.source}`;
     params.log.warn(
-      `${path}="${provider.configuredId}" is configured, but no loaded plugin registered a memory embedding provider that can serve "${provider.configuredId}". Semantic memory recall will fall back to keyword/FTS-only search. Ensure the plugin that provides "${provider.configuredId}" is installed and enabled.`,
+      `${path}="${provider.configuredId}" is configured, but no loaded plugin registered a memory embedding provider that can serve "${provider.configuredId}". Semantic memory recall will fall back to keyword/FTS-only search. Check that the plugin that provides "${provider.configuredId}" is installed and enabled.`,
     );
   }
 }
@@ -313,7 +358,6 @@ async function warnConfiguredMemoryEmbeddingProviderSetup(params: {
   );
 }
 
-/** Loads startup plugin runtimes after the gateway listener binds. */
 export async function loadGatewayStartupPluginRuntime(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -327,24 +371,26 @@ export async function loadGatewayStartupPluginRuntime(params: {
   startupTrace?: Pick<GatewayStartupTrace, "detail">;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
   resolveGatewayContext?: GatewayContextResolver;
-  pluginRuntimeClaim?: GatewayPluginRuntimeClaim;
-  getCurrentPluginRegistry?: () => PluginRegistry;
+  signal?: AbortSignal;
 }) {
-  // Keep server-plugin-bootstrap behind one lazy boundary; startup config tests can exercise
-  // planning without importing plugin package runtimes.
-  const { prepareGatewayPluginLoad } = await import("./server-plugin-bootstrap.js");
-  await params.pluginRuntimeClaim?.waitForUnblocked();
-  if (params.pluginRuntimeClaim && !params.pluginRuntimeClaim.isCurrent()) {
-    const currentPluginRegistry = params.getCurrentPluginRegistry?.();
-    if (!currentPluginRegistry) {
-      throw new Error("superseded Gateway startup cannot resolve the current plugin runtime");
-    }
-    return {
-      pluginRegistry: currentPluginRegistry,
-      gatewayMethods: params.baseMethods,
-    };
+  const { confirmPluginStateMigrationReadiness } =
+    await import("../plugins/plugin-state-migration-readiness.js");
+  try {
+    await confirmPluginStateMigrationReadiness({
+      config: params.activationSourceConfig ?? params.cfg,
+      env: process.env,
+      signal: params.signal ?? new AbortController().signal,
+      warn: (message) => params.log.warn(message),
+    });
+  } catch (error) {
+    params.log.warn(`Plugin data/settings readiness could not be confirmed: ${String(error)}`);
   }
-  const loaded = prepareGatewayPluginLoad({
+  const beforeBootstrapImport = performance.now();
+  const { prepareGatewayPluginLoad } = await import("./server-plugin-bootstrap.js");
+  params.startupTrace?.detail("plugins.gateway-bootstrap-import", [
+    ["durationMs", performance.now() - beforeBootstrapImport],
+  ]);
+  const loaded = await prepareGatewayPluginLoad({
     loadIntent: "startup",
     cfg: params.cfg,
     activationSourceConfig: params.activationSourceConfig,
@@ -375,7 +421,6 @@ export async function loadGatewayStartupPluginRuntime(params: {
       pluginRegistry: loaded.pluginRegistry,
       log: params.log,
     });
-    // Setup diagnostics may be asynchronous; a stalled provider must not hold startup.
     void withPluginRuntimeRegistryScope(loaded.pluginRegistry, () =>
       warnConfiguredMemoryEmbeddingProviderSetup({
         config: loaded.resolvedConfig,
@@ -386,12 +431,6 @@ export async function loadGatewayStartupPluginRuntime(params: {
     ).catch((error: unknown) => {
       params.log.warn(`Memory embedding setup checks failed: ${String(error)}`);
     });
-    const metadata = getPluginRuntimeLoadContext(loaded.pluginRegistry)?.metadataSnapshot;
-    const { settlePluginNativeAdmissions } =
-      await import("../plugins/plugin-native-admission-state.js");
-    await settlePluginNativeAdmissions(
-      metadata ? getPluginMetadataSnapshotCache(metadata) : undefined,
-    );
     return loaded;
   } catch (error) {
     loaded.retireGatewayRuntimeBindings();

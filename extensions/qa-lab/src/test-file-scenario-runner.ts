@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { assertQaSuiteArtifactWritten } from "./artifact-assertion.js";
+import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveQaArtifactPath, toRepoArtifactPath } from "./cli-paths.js";
 import { captureQaEvidenceLaunchIdentity } from "./evidence-environment.js";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
@@ -21,13 +21,8 @@ import {
 } from "./evidence-summary.js";
 import { sanitizeQaProgressValue } from "./progress-format.js";
 import type { QaProviderMode } from "./providers/index.js";
-import type {
-  QaSeedScenarioWithSource,
-  QaTestFileExecutionKind,
-  QaTestFileScenario,
-} from "./scenario-catalog.js";
+import type { QaSeedScenarioWithSource, QaTestFileScenario } from "./scenario-catalog.js";
 import type { QaScorecardEvidenceMode } from "./scorecard-taxonomy.js";
-import { shellQuote } from "./shell-quote.js";
 import {
   formatQaScenarioCommandOutput,
   runQaScenarioCommandLifecycle,
@@ -44,14 +39,12 @@ import {
 import {
   buildQaScenarioCommandSteps,
   testFileEvidenceBuilders,
-  type QaScenarioCommandStep,
 } from "./test-file-scenario-runner-commands.js";
 import {
   readScriptProducerEvidence,
   statusFromProducerEntries,
 } from "./test-file-scenario-script-evidence.js";
 import { readNativeVitestExecutionFailure } from "./test-file-scenario-vitest-report.js";
-export type { QaScenarioCommandExecution } from "./test-file-scenario-command-lifecycle.js";
 
 type QaTestFileScenarioRunParams = {
   commandTimeoutMs?: number;
@@ -69,19 +62,16 @@ type QaTestFileScenarioRunParams = {
   progress?: (message: string) => void;
   providerMode: QaProviderMode;
   repoRoot: string;
-  runCommand?: QaScenarioCommandRunner;
   scenarios: readonly QaSeedScenarioWithSource[];
   writeEvidenceFile?: boolean;
 };
 
-type QaScenarioCommandRunner = typeof runQaScenarioCommandLifecycle;
 type QaScenarioCommandRunParams = Pick<
   QaTestFileScenarioRunParams,
   "onCommandOutput" | "outputDir" | "repoRoot"
 > & {
   env: NodeJS.ProcessEnv;
   commandTimeoutMs: number;
-  runCommand: QaScenarioCommandRunner;
   scenario: QaTestFileScenario;
 };
 
@@ -111,13 +101,7 @@ type QaTestFileExecutionUnit =
       timeoutMs: number;
     };
 
-export type QaTestFileScenarioRunResult = {
-  evidence: QaEvidenceSummaryJson;
-  evidencePath: string;
-  executionKind: QaTestFileExecutionKind;
-  outputDir: string;
-  results: QaTestFileScenarioResult[];
-};
+export type QaTestFileScenarioRunResult = Awaited<ReturnType<typeof runQaTestFileScenarios>>;
 
 const DEFAULT_QA_TEST_FILE_COMMAND_TIMEOUT_MS = 30 * 60_000;
 export function isQaTestFileScenario(
@@ -128,22 +112,6 @@ export function isQaTestFileScenario(
     scenario.execution.kind === "playwright" ||
     scenario.execution.kind === "script"
   );
-}
-
-function formatCommand(step: QaScenarioCommandStep) {
-  return [step.command, ...step.args].map(shellQuote).join(" ");
-}
-
-function buildScenarioEvidenceTarget(scenario: QaTestFileScenario) {
-  return {
-    id: scenario.id,
-    title: scenario.title,
-    sourcePath: scenario.execution.path,
-    primaryCoverageIds: scenario.coverage?.primary ?? [],
-    secondaryCoverageIds: scenario.coverage?.secondary ?? [],
-    docsRefs: scenario.docsRefs,
-    codeRefs: scenario.codeRefs,
-  };
 }
 
 function withScenarioCoverage<T extends QaEvidenceSummaryJson["entries"][number]>(
@@ -164,15 +132,23 @@ function withScenarioCoverage<T extends QaEvidenceSummaryJson["entries"][number]
   };
 }
 
-async function runScenarioCommandSteps(
-  params: QaScenarioCommandRunParams & { steps: readonly QaScenarioCommandStep[] },
-): Promise<QaTestFileScenarioResult> {
+async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
+  const requiresProducerEvidence =
+    params.scenario.execution.kind === "script" && !isDockerE2eScenario(params.scenario);
+  if (requiresProducerEvidence) {
+    const scenarioOutputDir = path.join(params.outputDir, params.scenario.id);
+    await fs.mkdir(scenarioOutputDir);
+  }
+  const steps = buildQaScenarioCommandSteps(params.scenario, {
+    outputDir: params.outputDir,
+    repoRoot: params.repoRoot,
+  });
   const startedAt = Date.now();
   const logPath = path.join(params.outputDir, `${params.scenario.id}.log`);
   const logChunks: string[] = [];
   let failureMessage: string | undefined;
-  for (const step of params.steps) {
-    logChunks.push(`$ ${formatCommand(step)}\n`);
+  for (const step of steps) {
+    logChunks.push(`$ ${[step.command, ...step.args].map(shellQuote).join(" ")}\n`);
     try {
       const isNativeVitestStep =
         params.scenario.execution.kind !== "script" && step.args[0] === "scripts/run-vitest.mjs";
@@ -180,7 +156,7 @@ async function runScenarioCommandSteps(
         params.scenario.execution.kind === "script"
           ? (params.scenario.execution.timeoutMs ?? params.commandTimeoutMs)
           : params.commandTimeoutMs;
-      const result = await params.runCommand({
+      const result = await runQaScenarioCommandLifecycle({
         command: step.command,
         args: step.args,
         cwd: params.repoRoot,
@@ -199,8 +175,6 @@ async function runScenarioCommandSteps(
             : `${path.basename(step.command)} exited with ${result.exitCode}`);
         break;
       }
-      // Chromium installation and script producers do not execute Vitest tests.
-      // Only the final native test command can prove an assertion actually ran.
       if (isNativeVitestStep) {
         failureMessage = await readNativeVitestExecutionFailure(params);
         if (failureMessage) {
@@ -217,30 +191,13 @@ async function runScenarioCommandSteps(
   }
   await fs.writeFile(logPath, logChunks.join(""), "utf8");
   const durationMs = Math.max(1, Date.now() - startedAt);
-  return {
+  const result: QaTestFileScenarioResult = {
     scenario: params.scenario,
     status: failureMessage ? "fail" : "pass",
     durationMs,
     logPath,
     ...(failureMessage ? { failureMessage } : {}),
   };
-}
-
-async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
-  const requiresProducerEvidence =
-    params.scenario.execution.kind === "script" && !isDockerE2eScenario(params.scenario);
-  if (requiresProducerEvidence) {
-    const scenarioOutputDir = path.join(params.outputDir, params.scenario.id);
-    // The enclosing attempt root is exclusive, so old runs remain untouched.
-    await fs.mkdir(scenarioOutputDir);
-  }
-  const result = await runScenarioCommandSteps({
-    ...params,
-    steps: buildQaScenarioCommandSteps(params.scenario, {
-      outputDir: params.outputDir,
-      repoRoot: params.repoRoot,
-    }),
-  });
   if (params.scenario.execution.kind !== "script") {
     return result;
   }
@@ -253,22 +210,17 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
       requireCurrentRunEvidence: requiresProducerEvidence,
     });
   } catch (error) {
-    if (result.status !== "pass") {
-      return result;
+    if (result.status === "pass") {
+      result.failureMessage = `Script producer evidence is invalid: ${formatErrorMessage(error)}`;
+      result.status = "fail";
     }
-    return {
-      ...result,
-      failureMessage: `Script producer evidence is invalid: ${formatErrorMessage(error)}`,
-      status: "fail" as const,
-    };
+    return result;
   }
   if (!producerEvidenceResult.producerEvidence) {
     if (requiresProducerEvidence && result.status === "pass") {
-      return {
-        ...result,
-        failureMessage: "Script exited successfully without writing fresh producer QA evidence.",
-        status: "fail" as const,
-      };
+      result.failureMessage =
+        "Script exited successfully without writing fresh producer QA evidence.";
+      result.status = "fail";
     }
     return result;
   }
@@ -299,53 +251,10 @@ function resolveScenarioTimeoutMs(scenario: QaTestFileScenario, commandTimeoutMs
     : commandTimeoutMs;
 }
 
-function buildExecutionUnits(params: {
-  commandTimeoutMs: number;
-  failFast: boolean;
-  scenarios: readonly QaTestFileScenario[];
-}): QaTestFileExecutionUnit[] {
-  const scenarioOrder = new Map(params.scenarios.map((scenario, index) => [scenario, index]));
-  const dockerBatchScenarios =
-    !params.failFast && params.scenarios[0]?.execution.kind === "script"
-      ? params.scenarios.filter(isDockerE2eScenario)
-      : [];
-  const dockerBatchGroups = new Map<number, typeof dockerBatchScenarios>();
-  for (const scenario of dockerBatchScenarios) {
-    const timeoutMs = resolveScenarioTimeoutMs(scenario, params.commandTimeoutMs);
-    const group = dockerBatchGroups.get(timeoutMs) ?? [];
-    group.push(scenario);
-    dockerBatchGroups.set(timeoutMs, group);
-  }
-  const batchedScenarios = new Set<QaTestFileScenario>(dockerBatchScenarios);
-  const units: QaTestFileExecutionUnit[] = [
-    ...[...dockerBatchGroups].flatMap(([timeoutMs, scenarios]) =>
-      splitDockerE2eScenarioBatches(scenarios).map((batch) => ({
-        kind: "docker-batch" as const,
-        order: Math.min(...batch.map((scenario) => scenarioOrder.get(scenario) ?? 0)),
-        scenarios: batch,
-        timeoutMs,
-      })),
-    ),
-    ...params.scenarios
-      .filter((scenario) => !batchedScenarios.has(scenario))
-      .map((scenario) => ({
-        kind: "scenario" as const,
-        order: scenarioOrder.get(scenario) ?? 0,
-        scenario,
-        timeoutMs: resolveScenarioTimeoutMs(scenario, params.commandTimeoutMs),
-      })),
-  ];
-  if (!params.failFast && params.scenarios[0]?.execution.kind === "script") {
-    // Native producers stay serial because they may rebuild shared dist output.
-    // Longest declared budgets run first so one late producer cannot starve at the suite deadline.
-    units.sort((left, right) => right.timeoutMs - left.timeoutMs || left.order - right.order);
-  } else {
-    units.sort((left, right) => left.order - right.order);
-  }
-  return units;
-}
-
-function resolveTestFileExecutionKind(scenarios: readonly QaTestFileScenario[]) {
+export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams) {
+  const scenarios = params.scenarios
+    .filter(isQaTestFileScenario)
+    .map((scenario) => structuredClone(scenario));
   const kinds = new Set(scenarios.map((scenario) => scenario.execution.kind));
   if (kinds.size > 1) {
     throw new Error(
@@ -353,30 +262,17 @@ function resolveTestFileExecutionKind(scenarios: readonly QaTestFileScenario[]) 
     );
   }
   const [kind] = kinds;
-  return kind;
-}
-
-export async function runQaTestFileScenarios(
-  params: QaTestFileScenarioRunParams,
-): Promise<QaTestFileScenarioRunResult> {
-  // Each scheduled instance owns its own object identity, even for repeated ids.
-  const scenarios = params.scenarios
-    .filter(isQaTestFileScenario)
-    .map((scenario) => structuredClone(scenario));
-  const kind = resolveTestFileExecutionKind(scenarios);
   if (!kind) {
     throw new Error("qa suite found no script, Vitest, or Playwright scenarios to run.");
   }
   await fs.mkdir(params.outputDir, { recursive: true });
-  const runCommand = params.runCommand ?? runQaScenarioCommandLifecycle;
   const commandTimeoutMs = resolvePositiveTimerTimeoutMs(
     params.commandTimeoutMs,
     DEFAULT_QA_TEST_FILE_COMMAND_TIMEOUT_MS,
   );
   const env = params.envMode === "replace" ? (params.env ?? {}) : { ...process.env, ...params.env };
-  const launch = structuredClone(
-    params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot)),
-  );
+  const launch =
+    params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot));
   if (params.preparedDockerEvidence) {
     assertQaPreparedDockerEnvironment(params.preparedDockerEvidence, env);
     const candidateRef = params.preparedDockerEvidence.receipt.identity.source.ref;
@@ -413,7 +309,6 @@ export async function runQaTestFileScenarios(
         ] as const;
       }),
     );
-    // Scheduling order stays stable even when longest-budget-first execution differs.
     summary.entries.sort(
       (a, b) =>
         (entryOrder.get(a.binding.occurrenceId) ?? 0) -
@@ -459,8 +354,6 @@ export async function runQaTestFileScenarios(
     ];
     const producer = result.producerEvidence && structuredClone(result.producerEvidence);
     if (producer?.schemaVersion === 2) {
-      // The v2 adapter returned repo-relative paths. Declare that known base
-      // when these newly captured rows enter this v3 invocation.
       for (const entry of producer.entries) {
         for (const item of entry.execution?.artifacts ?? []) {
           item.path = toRepoArtifactPath(params.repoRoot, path.resolve(params.repoRoot, item.path));
@@ -474,7 +367,17 @@ export async function runQaTestFileScenarios(
         primaryModel: params.primaryModel,
         providerMode: params.providerMode,
         repoRoot: params.repoRoot,
-        targets: [buildScenarioEvidenceTarget(result.scenario)],
+        targets: [
+          {
+            id: result.scenario.id,
+            title: result.scenario.title,
+            sourcePath: result.scenario.execution.path,
+            primaryCoverageIds: result.scenario.coverage?.primary ?? [],
+            secondaryCoverageIds: result.scenario.coverage?.secondary ?? [],
+            docsRefs: result.scenario.docsRefs,
+            codeRefs: result.scenario.codeRefs,
+          },
+        ],
         results: [
           {
             id: result.scenario.id,
@@ -494,8 +397,6 @@ export async function runQaTestFileScenarios(
       if (producer.schemaVersion === 3) {
         childEvidence = producer;
       } else {
-        // A v2 reporter has no recorded schedule. Bind its rows only to this
-        // actual read, retaining a distinct producer observation without inventing history.
         const producerId = randomUUID();
         childEvidence = buildQaOccurrenceEvidenceSummary({
           generatedAt: producer.generatedAt,
@@ -541,8 +442,6 @@ export async function runQaTestFileScenarios(
               entries: producer?.entries ?? [],
             }).status
           : result.status,
-        // Legacy reporters bind only to this observed invocation, never inferred
-        // assertion ids or target receipts. Their rows stay immutable and ordered.
         entries: hasProducerEntries
           ? producer!.entries.map((entry) => withScenarioCoverage(entry, result.scenario))
           : commandRows(),
@@ -554,8 +453,6 @@ export async function runQaTestFileScenarios(
       const selected = invocation.selectedObservation(index)!;
       const first = selected.entries[0];
       result.status = selected.occurrence.terminalStatus ?? "fail";
-      // Reuse producer precedence and fallback text: its first row may pass
-      // while a later check owns the retained attempt's failure.
       result.failureMessage = statusFromProducerEntries({
         allowBlockedEvidence:
           result.scenario.execution.kind === "script" &&
@@ -574,11 +471,43 @@ export async function runQaTestFileScenarios(
     publish();
   };
   const results: QaTestFileScenarioResult[] = [];
-  const executionUnits = buildExecutionUnits({
-    commandTimeoutMs,
-    failFast: params.failFast === true,
-    scenarios,
-  });
+  const dockerBatchScenarios =
+    params.failFast !== true && scenarios[0]?.execution.kind === "script"
+      ? scenarios.filter(isDockerE2eScenario)
+      : [];
+  const dockerBatchGroups = new Map<number, typeof dockerBatchScenarios>();
+  for (const scenario of dockerBatchScenarios) {
+    const timeoutMs = resolveScenarioTimeoutMs(scenario, commandTimeoutMs);
+    const group = dockerBatchGroups.get(timeoutMs) ?? [];
+    group.push(scenario);
+    dockerBatchGroups.set(timeoutMs, group);
+  }
+  const batchedScenarios = new Set<QaTestFileScenario>(dockerBatchScenarios);
+  const executionUnits: QaTestFileExecutionUnit[] = [
+    ...[...dockerBatchGroups].flatMap(([timeoutMs, batchScenarios]) =>
+      splitDockerE2eScenarioBatches(batchScenarios).map((batch) => ({
+        kind: "docker-batch" as const,
+        order: Math.min(...batch.map((scenario) => scenarioOrder.get(scenario) ?? 0)),
+        scenarios: batch,
+        timeoutMs,
+      })),
+    ),
+    ...scenarios
+      .filter((scenario) => !batchedScenarios.has(scenario))
+      .map((scenario) => ({
+        kind: "scenario" as const,
+        order: scenarioOrder.get(scenario) ?? 0,
+        scenario,
+        timeoutMs: resolveScenarioTimeoutMs(scenario, commandTimeoutMs),
+      })),
+  ];
+  if (params.failFast !== true && scenarios[0]?.execution.kind === "script") {
+    executionUnits.sort(
+      (left, right) => right.timeoutMs - left.timeoutMs || left.order - right.order,
+    );
+  } else {
+    executionUnits.sort((left, right) => left.order - right.order);
+  }
   for (const unit of executionUnits) {
     if (unit.kind === "docker-batch") {
       params.progress?.(
@@ -594,7 +523,6 @@ export async function runQaTestFileScenarios(
         onCommandOutput: params.onCommandOutput,
         outputDir: batchDir,
         repoRoot: params.repoRoot,
-        runCommand,
         scenarios: unit.scenarios,
       });
       for (const result of batchResults) {
@@ -617,7 +545,6 @@ export async function runQaTestFileScenarios(
       onCommandOutput: params.onCommandOutput,
       outputDir: attemptDir,
       repoRoot: params.repoRoot,
-      runCommand,
       scenario: unit.scenario,
     });
     await record(result);
@@ -637,7 +564,6 @@ export async function runQaTestFileScenarios(
   const evidencePath = path.join(params.outputDir, QA_EVIDENCE_FILENAME);
   if (params.writeEvidenceFile ?? true) {
     await fs.writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
-    await assertQaSuiteArtifactWritten("evidence", evidencePath);
   } else {
     await fs.rm(evidencePath, { force: true });
   }

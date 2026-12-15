@@ -1,22 +1,23 @@
-import type { DatabaseSync } from "node:sqlite";
 import type { SessionScope } from "../config/sessions/types.js";
 import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationInventory,
 } from "../plugins/doctor-contract-registry.js";
+import type { StateLeaseLoss } from "../shared/state-lease-loss.js";
+import type { DeferredPluginMigration } from "./deferred-plugin-migrations.contract.js";
+import type { EngineConnection } from "./sql-connection.js";
 import type { LegacyAuditLogsDetection } from "./state-migrations.audit-logs.types.js";
 import type { LegacyChannelPairingStateDetection } from "./state-migrations.channel-pairing.js";
 import type { LegacyDeviceIdentityDetection } from "./state-migrations.device-identity.types.js";
 import type { LegacyExecApprovalsDetection } from "./state-migrations.exec-approvals.types.js";
 import type { LegacyMcpOAuthDetection } from "./state-migrations.mcp-oauth.types.js";
 import type { LegacyMeetingTranscriptsDetection } from "./state-migrations.meeting-transcripts.types.js";
-import type { LegacyRestartSentinelDetection } from "./state-migrations.restart-sentinel.types.js";
 import type { SharedAuthStoreMigrationDetection } from "./state-migrations.shared-auth-store.types.js";
 import type { LegacyWorkspaceStateDetection } from "./state-migrations.workspace-setup.types.js";
 
 export type PluginDoctorRepairAuthority = {
   assertCurrent(): void;
-  assertOwnedInTransaction(database: DatabaseSync): void;
+  assertOwnedInTransaction(database: EngineConnection): void;
 };
 
 export type LegacyRescuePendingDetection = {
@@ -44,8 +45,6 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
   oauthDir: string;
   pluginSessionStoreAgentIds: readonly string[];
   sessions: {
-    legacyDir: string;
-    legacyStorePath: string;
     targetDir: string;
     targetStorePath: string;
     hasLegacy: boolean;
@@ -58,6 +57,7 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
     sources: Array<{ legacyDir: string; standalone: boolean; boundaryRoot: string }>;
     targetDir?: string;
     hasLegacy: boolean;
+    hasInspectionFailures?: boolean;
   };
   pluginPlans?: {
     hasLegacy: boolean;
@@ -79,25 +79,11 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
     legacyIds: string[];
     pathRewrites: Array<{ id: string; fromPath: string; toPath: string }>;
   };
-  deliveryQueues: {
-    outboundPath: string;
-    sessionPath: string;
-    hasLegacy: boolean;
-  };
   pairingStores: { sourcePaths: string[]; hasLegacy: boolean };
-  voiceWake: {
-    triggersPath: string;
-    routingPath: string;
-    hasLegacy: boolean;
-  };
-  updateCheck: LegacyFileDetection;
   configHealth: LegacyFileDetection;
-  pluginBindingApprovals: LegacyFileDetection;
-  currentConversationBindings: LegacyFileDetection;
   tuiLastSessions: LegacyFileDetection;
   commitments?: LegacyFileDetection;
   auditLogs: LegacyAuditLogsDetection;
-  acpReplayLedger: LegacyFileDetection;
   managedOutgoingImages: {
     sourceDir: string;
     hasLegacy: boolean;
@@ -112,7 +98,6 @@ export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" 
   execApprovals: LegacyExecApprovalsDetection;
   mcpOauth: LegacyMcpOAuthDetection;
   meetingTranscripts?: LegacyMeetingTranscriptsDetection;
-  restartSentinel?: LegacyRestartSentinelDetection;
   workspace: LegacyWorkspaceStateDetection;
   webPush: {
     subscriptionsPath: string;
@@ -134,7 +119,6 @@ export type MigrationLogger = {
 
 export type DetectedPluginDoctorStateMigrationPlan = {
   pluginId: string;
-  /** Only bundled/trusted-official owners may reach durable channel ingress queues. */
   trustedForDurableStores?: boolean;
   channelIds: string[];
   migration: PluginDoctorStateMigration;
@@ -144,17 +128,14 @@ export type DetectedPluginDoctorStateMigrationPlan = {
 export type MigrationMessages = {
   changes: string[];
   warnings: string[];
+  leaseLoss?: StateLeaseLoss;
   notices?: string[];
-  /** Active plugin owners whose required migration phases were inspected and completed. */
   completedPluginIds?: readonly string[];
-  /** Actual loaded migration contracts, independent of detector or writer success. */
   requiredPluginIds?: readonly string[];
-  /** Successful contract inspection found no state actions; this is not completion proof. */
+  deferredPluginMigrations?: readonly DeferredPluginMigration[];
   statelessPluginIds?: readonly string[];
   rehearsal?: { outsideRootLegacyFileCount: number };
-  /** The owner classified every warning as advisory, including a source-preserving skip. */
   warningDisposition?: "recoverable";
-  /** An intentional non-outcome can carry advisory warnings without becoming a refusal. */
   outcome?: "skipped" | "deferred";
   deferred?: Array<{
     reason: "owner-mismatch";
@@ -169,9 +150,7 @@ export type MigrationMessages = {
     outcome: "deferred";
     reason: "sqlite-family";
   }>;
-  /** Every blocking warning is an ownership refusal confined to these agent databases. */
   refusedAgentDatabasePaths?: readonly string[];
-  /** Wrong-owner copies successfully quarantined by this pass, after verifying the original. */
   recoveredAgentDatabasePaths?: readonly string[];
 };
 
@@ -204,12 +183,12 @@ export type LegacyStateMigrationStepReceipt = Omit<LegacyStateMigrationStepPlan,
   sqliteFamilies?: MigrationMessages["sqliteFamilies"];
   changes: string[];
   warnings: string[];
+  leaseLoss?: StateLeaseLoss;
   notices?: string[];
   refusedAgentDatabasePaths?: readonly string[];
   recoveredAgentDatabasePaths?: readonly string[];
   rehearsal?: MigrationMessages["rehearsal"];
   refusal?: { code: string; message: string };
-  /** The first refused step that prevented this step's mutation. */
   originatingRefusal?: { stepId: string; code: string; message: string };
 };
 
@@ -218,7 +197,6 @@ export type PlannedPluginDoctorAction = {
   id: string;
 };
 
-/** Immutable authority prepared before state mutation for the later session repair writer. */
 export type PreparedPostSessionPluginMigration = {
   step: Omit<LegacyStateMigrationStepPlan, "outcome">;
   plannedActions: readonly PlannedPluginDoctorAction[];
@@ -254,7 +232,6 @@ export type LegacyStateMigrationPlan = {
 };
 
 export type LegacyStateMigrationStep = Omit<LegacyStateMigrationStepPlan, "outcome"> & {
-  /** Read-only input validation may explain an independently refused, blocked writer. */
   inspectRefusal?: () => LegacyStateMigrationStepPlan["refusal"];
   runWithoutFileDetection?: boolean;
   collectNotices?: boolean;

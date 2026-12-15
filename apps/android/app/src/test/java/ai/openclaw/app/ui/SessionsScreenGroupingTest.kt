@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionAgentStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import kotlinx.coroutines.runBlocking
@@ -7,6 +8,65 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SessionsScreenGroupingTest {
+  @Test
+  fun snoozedFilterSeparatesSleepingRowsUntilTheirDeadline() {
+    val nowMs = 1_800_000_000_000L
+    val entries =
+      listOf(
+        session("active"),
+        session("sleeping").copy(snoozedUntil = nowMs + 1_000),
+        session("expired").copy(snoozedUntil = nowMs),
+        session("archived").copy(archived = true, snoozedUntil = nowMs + 1_000),
+      )
+
+    fun keys(
+      filter: SessionFilter,
+      current: String = "active",
+      time: Long = nowMs,
+    ) = resolveSessionBrowserEntries(entries, current, filter, recentFirst = true, nowMs = time).map { it.key }
+
+    assertEquals(listOf("active", "expired"), keys(SessionFilter.Recent))
+    assertEquals(listOf("sleeping"), keys(SessionFilter.Snoozed))
+    val sleeping = entries[1]
+    val writable = PersonalSessionPinAccess.Verified(ownSessionsOnly = false)
+    assertEquals(null, writable.nextSessionPin(sleeping, nowMs + 999))
+    assertEquals(true, writable.nextSessionPin(sleeping, nowMs + 1_000))
+    assertEquals(null, PersonalSessionPinAccess.ReadOnly.nextSessionPin(sleeping, nowMs + 1_000))
+    assertEquals(false, writable.copy(savedKeys = setOf(sleeping.key)).nextSessionPin(sleeping.copy(pinned = false), nowMs))
+    assertEquals(emptyList<String>(), keys(SessionFilter.Current, current = "sleeping"))
+    assertEquals(listOf("expired"), keys(SessionFilter.Current, current = "expired"))
+    assertEquals(listOf("archived"), keys(SessionFilter.Archived))
+    assertEquals(listOf("active", "sleeping", "expired"), keys(SessionFilter.Recent, time = nowMs + 1_000))
+    assertEquals(emptyList<String>(), keys(SessionFilter.Snoozed, time = nowMs + 1_000))
+    assertEquals(listOf("active", "sleeping", "expired", "archived"), keys(SessionFilter.Recent, current = "archived", time = nowMs + 1_000))
+  }
+
+  @Test
+  fun snoozeMenuRequiresADurableNonArchivedUnprotectedSession() {
+    val eligible = session("agent:main:dashboard:work").copy(sessionId = "durable")
+    assertEquals(true, canSnoozeSession(eligible))
+    assertEquals(true, canSnoozeSession(eligible.copy(pinned = true, hasActiveRun = true)))
+    assertEquals(true, canSnoozeSession(eligible.copy(parentSessionKey = "agent:main:main")))
+    listOf(
+      eligible.copy(key = "agent:main:subagent:child"),
+      eligible.copy(key = "subagent:child"),
+      eligible.copy(parentSessionKey = "parent"),
+      eligible.copy(spawnedBy = "parent"),
+    ).forEach { assertEquals(it.toString(), true, canSnoozeSession(it)) }
+    val ineligible =
+      listOf(
+        eligible.copy(sessionId = null),
+        eligible.copy(sessionId = " "),
+        eligible.copy(archived = true),
+        eligible.copy(isMain = true),
+        eligible.copy(key = "main"),
+        eligible.copy(key = "agent:main:main"),
+        eligible.copy(key = "global"),
+        eligible.copy(key = "unknown"),
+      )
+    ineligible.forEach { assertEquals(it.toString(), false, canSnoozeSession(it)) }
+  }
+
   @Test
   fun sessionPresentationTitlePrefersExplicitNamesAndKeepsDashboardPlaceholdersLocal() {
     val dashboardKey = "agent:main:dashboard:fresh"
@@ -367,6 +427,7 @@ class SessionsScreenGroupingTest {
         listOf(
           session("first", attention = "question", attentionExpiresAt = 100L),
           session("second", attention = "approval", attentionExpiresAt = 200L),
+          session("sleeping").copy(snoozedUntil = 150L),
         )
       var nowMs = 90L
       val waits = mutableListOf<Long>()
@@ -384,7 +445,9 @@ class SessionsScreenGroupingTest {
 
       assertEquals(listOf(10L, 1L), waits)
       assertEquals(100L, reachedAt)
-      assertEquals(200L, nextSessionStatusExpiry(entries, reachedAt))
+      assertEquals(150L, nextSessionStatusExpiry(entries, reachedAt))
+      assertEquals(200L, nextSessionStatusExpiry(entries, 150L))
+      assertEquals(null, nextSessionStatusExpiry(entries, 200L))
     }
 
   @Test

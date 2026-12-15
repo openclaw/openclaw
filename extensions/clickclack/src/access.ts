@@ -4,12 +4,9 @@ import {
   formatNormalizedAllowFromEntries,
   resolveAllowlistMatchByCandidates,
 } from "openclaw/plugin-sdk/allow-from";
-import type { ChannelBotLoopProtectionFacts } from "openclaw/plugin-sdk/channel-inbound";
-import type {
-  resolveStableChannelMessageIngress,
-  StableChannelIngressIdentityParams,
-} from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
+  buildMentionRegexes,
+  normalizeMentionText,
   resolveBotThreadMentionPolicy,
   resolveInboundMentionDecision,
 } from "openclaw/plugin-sdk/channel-mention-gating";
@@ -20,47 +17,21 @@ import {
   type ResolvedAgentRoute,
   type RoutePeer,
 } from "openclaw/plugin-sdk/routing";
-import { isClickClackAccountCurrent, resolveClickClackAccountConfig } from "./accounts.js";
+import {
+  isClickClackAccountCurrent,
+  resolveClickClackAccountConfig,
+  resolveClickClackAllowFrom,
+} from "./accounts.js";
 import { resolveClickClackDiscussionRoute } from "./discussions/routing.js";
 import { resolveClickClackGroupPolicy } from "./group-policy.js";
 import { createClickClackClient } from "./http-client.js";
-import { resolveClickClackMentionFacts } from "./mention-facts.js";
+import { clickClackIngressIdentity, normalizeClickClackUserId } from "./ingress-identity.js";
 import { getClickClackRuntime } from "./runtime.js";
 import { buildClickClackTarget } from "./target.js";
 import type { ClickClackMessage, CoreConfig, ResolvedClickClackAccount } from "./types.js";
 
 const CHANNEL_ID = "clickclack" as const;
-
-function normalizeClickClackUserId(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const withoutProvider = trimmed.replace(/^(clickclack|cc):/i, "").trim();
-  const directTarget = withoutProvider.match(/^dm:(.+)$/i);
-  return directTarget?.[1]?.trim() || withoutProvider || null;
-}
-
-const clickClackIngressIdentity = {
-  key: "user-id",
-  normalizeEntry: normalizeClickClackUserId,
-  normalizeSubject: normalizeClickClackUserId,
-  isWildcardEntry: (entry) => normalizeClickClackUserId(entry) === "*",
-  entryIdPrefix: "clickclack-user",
-} satisfies StableChannelIngressIdentityParams;
-
-type ClickClackDiscussionRoute = Extract<
-  Awaited<ReturnType<typeof resolveClickClackDiscussionRoute>>,
-  { state: "active" }
->["route"];
-
-type ClickClackPreparedInboundRoute = {
-  isDirect: boolean;
-  target: string;
-  route: ResolvedAgentRoute;
-  discussionRoute?: ClickClackDiscussionRoute;
-  revoked: boolean;
-};
+const CLICKCLACK_MENTION_PATTERN = /(?:^|[^a-z0-9_@-])@([a-z0-9][a-z0-9_-]{1,31})(?![a-z0-9_-])/giu;
 
 async function isClickClackBotOwnedThread(params: {
   account: ResolvedClickClackAccount;
@@ -93,141 +64,17 @@ async function isClickClackBotOwnedThread(params: {
       root.author_id === account.botUserId
     );
   } catch {
-    // Unreadable roots cannot establish ownership; keep the normal mention policy.
     return false;
   }
 }
 
-function resolveClickClackBotLoopConversationId(params: {
-  message: ClickClackMessage;
-  isDirect: boolean;
-}): string {
-  if (params.message.parent_message_id && params.message.thread_root_id) {
-    return params.message.thread_root_id;
-  }
-  return params.isDirect
-    ? (params.message.direct_conversation_id ?? params.message.author_id)
-    : (params.message.channel_id ?? params.message.thread_root_id ?? params.message.author_id);
-}
-
-function resolveAccountAgentRoute(params: {
-  cfg: OpenClawConfig;
-  account: ResolvedClickClackAccount;
-  target: string;
-  isDirect: boolean;
-}): ResolvedAgentRoute {
-  const runtime = getClickClackRuntime();
-  const peer: RoutePeer = {
-    kind: params.isDirect ? "direct" : "channel",
-    id: params.target,
-  };
-  const route = runtime.channel.routing.resolveAgentRoute({
-    cfg: params.cfg,
-    channel: CHANNEL_ID,
-    accountId: params.account.accountId,
-    peer,
-  });
-  const agentId = normalizeAgentId(params.account.agentId ?? route.agentId);
-  if (agentId === route.agentId) {
-    return route;
-  }
-  const dmScope = params.cfg.session?.dmScope ?? "main";
-  // Account-level agent ownership changes only the agent prefix. Preserve the
-  // resolved session policy so outbound recipient routing reaches this key.
-  const sessionKey = runtime.channel.routing.buildAgentSessionKey({
-    agentId,
-    mainKey: params.cfg.session?.mainKey,
-    channel: CHANNEL_ID,
-    accountId: params.account.accountId,
-    peer,
-    dmScope,
-    identityLinks: params.cfg.session?.identityLinks,
-  });
-  const mainSessionKey = runtime.channel.routing.buildAgentSessionKey({
-    agentId,
-    mainKey: params.cfg.session?.mainKey,
-    channel: CHANNEL_ID,
-    accountId: params.account.accountId,
-    dmScope: "main",
-  });
-  return {
-    ...route,
-    agentId,
-    dmScope,
-    sessionKey,
-    mainSessionKey,
-    lastRoutePolicy: sessionKey === mainSessionKey ? "main" : "session",
-  };
-}
-
-async function resolvePreparedInboundRoute(params: {
-  account: ResolvedClickClackAccount;
-  config: CoreConfig;
-  message: ClickClackMessage;
-}): Promise<ClickClackPreparedInboundRoute> {
-  const runtime = getClickClackRuntime();
-  const isDirect = Boolean(params.message.direct_conversation_id);
-  const target = buildClickClackTarget(
-    isDirect
-      ? { chatType: "direct", kind: "dm", id: params.message.author_id }
-      : { chatType: "group", kind: "channel", id: params.message.channel_id ?? "" },
-  );
-  const accountRoute = resolveAccountAgentRoute({
-    cfg: params.config as OpenClawConfig,
-    account: params.account,
-    target,
-    isDirect,
-  });
-  const discussionResolution =
-    !isDirect && params.message.channel_id
-      ? await resolveClickClackDiscussionRoute({
-          runtime,
-          accountId: params.account.accountId,
-          serverBaseUrl: params.account.baseUrl,
-          workspaceId: params.message.workspace_id,
-          channelId: params.message.channel_id,
-        })
-      : { state: "unbound" as const };
-  const discussionRoute =
-    discussionResolution.state === "active" ? discussionResolution.route : undefined;
-
-  return {
-    isDirect,
-    target,
-    route: discussionRoute
-      ? {
-          ...accountRoute,
-          agentId: discussionRoute.agentId,
-          sessionKey: discussionRoute.sessionKey,
-          lastRoutePolicy: "session",
-        }
-      : accountRoute,
-    discussionRoute,
-    revoked: discussionResolution.state === "revoked",
-  };
-}
-
-export type ClickClackInboundAccess = {
-  shouldDispatch: boolean;
-  isCurrent: () => boolean;
-  commandAuthorized: boolean;
-  /** Whether the resolved group policy required a direct mention. */
-  requireMention?: boolean;
-  mentionFacts: {
-    canDetectMention: boolean;
-    wasMentioned: boolean;
-    hasAnyMention?: boolean;
-  };
-  botLoopProtection?: ChannelBotLoopProtectionFacts;
-  preparedRoute: ClickClackPreparedInboundRoute;
-  channelIngress?: Awaited<ReturnType<typeof resolveStableChannelMessageIngress>>;
-};
+export type ClickClackInboundAccess = Awaited<ReturnType<typeof resolveClickClackInboundAccess>>;
 
 export async function resolveClickClackInboundAccess(params: {
   account: ResolvedClickClackAccount;
   config: CoreConfig;
   message: ClickClackMessage;
-}): Promise<ClickClackInboundAccess> {
+}) {
   const runtime = getClickClackRuntime();
   const initialGroupPolicy = resolveClickClackGroupPolicy({
     account: params.account,
@@ -248,13 +95,119 @@ export async function resolveClickClackInboundAccess(params: {
   const routeAccountConfig = rootPolicyConfigured
     ? resolveClickClackAccountConfig(routeConfig, params.account.accountId)
     : params.account;
-  const preparedRoute = await resolvePreparedInboundRoute({
-    ...params,
-    config: routeConfig,
-    account: { ...params.account, agentId: routeAccountConfig.agentId },
+  const routingMessage = params.message;
+  const routingAccount = { ...params.account, agentId: routeAccountConfig.agentId };
+  const routeRuntime = getClickClackRuntime();
+  const isDirect = Boolean(routingMessage.direct_conversation_id);
+  const target = buildClickClackTarget(
+    isDirect
+      ? { chatType: "direct", kind: "dm", id: routingMessage.author_id }
+      : { chatType: "group", kind: "channel", id: routingMessage.channel_id ?? "" },
+  );
+  const routingConfig = routeConfig as OpenClawConfig;
+  const peer: RoutePeer = {
+    kind: isDirect ? "direct" : "channel",
+    id: target,
+  };
+  let accountRoute: ResolvedAgentRoute = routeRuntime.channel.routing.resolveAgentRoute({
+    cfg: routingConfig,
+    channel: CHANNEL_ID,
+    accountId: routingAccount.accountId,
+    peer,
   });
-  // Root lookup can outlive policy changes. Refresh through the config owner without
-  // replacing the running transport's identity or rereading its credentials.
+  const agentId = normalizeAgentId(routingAccount.agentId ?? accountRoute.agentId);
+  if (agentId !== accountRoute.agentId) {
+    const dmScope = routingConfig.session?.dmScope ?? "main";
+    const sessionKey = routeRuntime.channel.routing.buildAgentSessionKey({
+      agentId,
+      mainKey: routingConfig.session?.mainKey,
+      channel: CHANNEL_ID,
+      accountId: routingAccount.accountId,
+      peer,
+      dmScope,
+      identityLinks: routingConfig.session?.identityLinks,
+    });
+    const mainSessionKey = routeRuntime.channel.routing.buildAgentSessionKey({
+      agentId,
+      mainKey: routingConfig.session?.mainKey,
+      channel: CHANNEL_ID,
+      accountId: routingAccount.accountId,
+      dmScope: "main",
+    });
+    accountRoute = {
+      ...accountRoute,
+      agentId,
+      dmScope,
+      sessionKey,
+      mainSessionKey,
+      lastRoutePolicy: sessionKey === mainSessionKey ? "main" : "session",
+    };
+  }
+  const discussionResolution = await (!isDirect && routingMessage.channel_id
+    ? resolveClickClackDiscussionRoute({
+        runtime: routeRuntime,
+        accountId: routingAccount.accountId,
+        serverBaseUrl: routingAccount.baseUrl,
+        workspaceId: routingMessage.workspace_id,
+        channelId: routingMessage.channel_id,
+      })
+    : { state: "unbound" as const });
+  const discussionRoute =
+    discussionResolution.state === "active" ? discussionResolution.route : undefined;
+  const preparedRoute = {
+    isDirect,
+    target,
+    route: discussionRoute
+      ? {
+          ...accountRoute,
+          agentId: discussionRoute.agentId,
+          sessionKey: discussionRoute.sessionKey,
+          lastRoutePolicy: "session" as const,
+        }
+      : accountRoute,
+    discussionRoute,
+    revoked: discussionResolution.state === "revoked",
+  };
+  const resolveMentionFacts = (mentionConfig: OpenClawConfig, mentionPatterns: string[]) => {
+    if (preparedRoute.isDirect) {
+      return { canDetectMention: false, wasMentioned: false };
+    }
+    const body = params.message.body;
+    if (!body) {
+      return { canDetectMention: true, wasMentioned: false, hasAnyMention: false };
+    }
+    const sharedMentionRegexes = buildMentionRegexes(mentionConfig, preparedRoute.route.agentId, {
+      provider: CHANNEL_ID,
+      conversationId: params.message.channel_id,
+    });
+    const localMentionRegexes = mentionPatterns.length
+      ? buildMentionRegexes(
+          {
+            ...mentionConfig,
+            messages: {
+              ...mentionConfig.messages,
+              groupChat: { ...mentionConfig.messages?.groupChat, mentionPatterns },
+            },
+          },
+          undefined,
+          { provider: CHANNEL_ID, conversationId: params.message.channel_id },
+        )
+      : [];
+    const bodyForRegex = normalizeMentionText(body);
+    const hasConfiguredMention = [...sharedMentionRegexes, ...localMentionRegexes].some((regex) =>
+      regex.test(bodyForRegex),
+    );
+    const mentionHandles = [...body.matchAll(CLICKCLACK_MENTION_PATTERN)]
+      .map((match) => match[1]?.toLowerCase())
+      .filter((handle): handle is string => Boolean(handle));
+    const botHandle = params.account.botHandle?.replace(/^@/u, "").trim().toLowerCase();
+    const hasHandleMention = botHandle ? mentionHandles.includes(botHandle) : false;
+    return {
+      canDetectMention: true,
+      wasMentioned: hasHandleMention || hasConfiguredMention,
+      hasAnyMention: mentionHandles.length > 0 || hasConfiguredMention,
+    };
+  };
   // SAFETY: The host validates ClickClack settings; the downstream readers remain read-only.
   const cfg = rootPolicyConfigured ? (runtime.config.current() as CoreConfig) : params.config;
   const accountPolicy = rootPolicyConfigured
@@ -274,42 +227,18 @@ export async function resolveClickClackInboundAccess(params: {
     cfg,
   );
 
-  const mentionFacts = resolveClickClackMentionFacts({
-    isDirect: preparedRoute.isDirect,
-    body: params.message.body,
-    mentionPatterns: effectiveGroupPolicy.mentionPatterns,
-    botHandle: params.account.botHandle,
-    cfg,
-    agentId: preparedRoute.route.agentId,
-    channelId: params.message.channel_id,
-  });
-  if (!isCurrent() || (params.message.kind !== undefined && params.message.kind !== "message")) {
-    return {
-      shouldDispatch: false,
-      isCurrent,
-      commandAuthorized: false,
-      requireMention: threadMentionPolicy.requireMention,
-      mentionFacts,
-      preparedRoute,
-    };
-  }
-  // Older ClickClack servers may omit author classification. Preserve the
-  // legacy ingress path for those responses and apply bot-only policy only to
-  // messages positively classified as bot-authored.
+  const mentionFacts = resolveMentionFacts(cfg, effectiveGroupPolicy.mentionPatterns);
   const isBotAuthor = params.message.author?.kind === "bot";
-  // The account's default allowFrom is wildcarded for human traffic. Bot
-  // admission is a separate opt-in boundary, so wildcard authorization must
-  // not implicitly trust every bot in the workspace.
-  const allowFrom = accountPolicy.allowFrom ?? ["*"];
-  const ingressAllowFrom = isBotAuthor
-    ? allowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
-    : allowFrom;
   const botMentionAllowed =
     !isBotAuthor ||
     effectiveGroupPolicy.allowBots === true ||
     (effectiveGroupPolicy.allowBots === "mentions" &&
       (preparedRoute.isDirect || mentionFacts.wasMentioned));
-  if (!botMentionAllowed) {
+  if (
+    !isCurrent() ||
+    (params.message.kind !== undefined && params.message.kind !== "message") ||
+    !botMentionAllowed
+  ) {
     return {
       shouldDispatch: false,
       isCurrent,
@@ -319,18 +248,23 @@ export async function resolveClickClackInboundAccess(params: {
       preparedRoute,
     };
   }
+  const allowFrom = resolveClickClackAllowFrom(accountPolicy);
+  const ingressAllowFrom = isBotAuthor
+    ? allowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
+    : allowFrom;
   const botLoopNowMs = parseDateStringTimestampMs(params.message.created_at);
   const botLoopProtection =
     isBotAuthor && params.message.author_id !== params.account.botUserId && params.account.botUserId
       ? {
-          // Keep reciprocal ClickClack accounts in one loop-guard namespace.
-          // The workspace is the shared boundary; account IDs would let the
-          // same conversation evade the budget by alternating receivers.
           scopeId: params.account.workspace,
-          conversationId: resolveClickClackBotLoopConversationId({
-            message: params.message,
-            isDirect: preparedRoute.isDirect,
-          }),
+          conversationId:
+            params.message.parent_message_id && params.message.thread_root_id
+              ? params.message.thread_root_id
+              : preparedRoute.isDirect
+                ? (params.message.direct_conversation_id ?? params.message.author_id)
+                : (params.message.channel_id ??
+                  params.message.thread_root_id ??
+                  params.message.author_id),
           senderId: params.message.author_id,
           receiverId: params.account.botUserId,
           eventId: params.message.id,
@@ -381,6 +315,7 @@ export async function resolveClickClackInboundAccess(params: {
       ? {
           cfg,
           modeWhenAccessGroupsOff: "configured",
+          hasControlCommand: runtime.channel.text.hasControlCommand(params.message.body, cfg),
         }
       : false,
   });
@@ -389,8 +324,6 @@ export async function resolveClickClackInboundAccess(params: {
     if (!isCurrent()) {
       return false;
     }
-    // Config publishes before the old channel monitor is aborted during reload.
-    // Recheck sender and activation policy after ingress awaits and again at dispatch.
     // SAFETY: The policy resolvers only read the host-validated current config.
     const currentCfg = runtime.config.current() as CoreConfig;
     const currentAccountPolicy = resolveClickClackAccountConfig(
@@ -401,7 +334,7 @@ export async function resolveClickClackInboundAccess(params: {
       account: currentAccountPolicy,
       channelId: params.message.channel_id,
     });
-    const currentAllowFrom = currentAccountPolicy.allowFrom ?? ["*"];
+    const currentAllowFrom = resolveClickClackAllowFrom(currentAccountPolicy);
     const currentIngressAllowFrom = isBotAuthor
       ? currentAllowFrom.filter((entry) => normalizeClickClackUserId(entry) !== "*")
       : currentAllowFrom;
@@ -416,8 +349,6 @@ export async function resolveClickClackInboundAccess(params: {
         { value: normalizeClickClackUserId(params.message.author_id) ?? undefined, source: "id" },
       ],
     }).allowed;
-    // Reuse only static membership already proved by ingress. A changed definition
-    // or removed reference invalidates it; dynamic membership needs its live owner.
     const staticGroupAllowed = currentIngressAllowFrom.some((entry) => {
       const name = parseAccessGroupAllowFromEntry(entry);
       if (!name) {
@@ -435,15 +366,7 @@ export async function resolveClickClackInboundAccess(params: {
     if (!directSenderAllowed && !staticGroupAllowed) {
       return false;
     }
-    const currentMentionFacts = resolveClickClackMentionFacts({
-      isDirect: preparedRoute.isDirect,
-      body: params.message.body,
-      mentionPatterns: currentGroupPolicy.mentionPatterns,
-      botHandle: params.account.botHandle,
-      cfg: currentCfg,
-      agentId: preparedRoute.route.agentId,
-      channelId: params.message.channel_id,
-    });
+    const currentMentionFacts = resolveMentionFacts(currentCfg, currentGroupPolicy.mentionPatterns);
     if (
       isBotAuthor &&
       currentGroupPolicy.allowBots !== true &&
@@ -474,7 +397,7 @@ export async function resolveClickClackInboundAccess(params: {
           }),
         hasControlCommand:
           shouldCheckCommand &&
-          runtime.channel.commands.shouldComputeCommandAuthorized(params.message.body, currentCfg),
+          runtime.channel.text.hasControlCommand(params.message.body, currentCfg),
         commandAuthorized: resolved.commandAccess.authorized,
       },
     }).shouldSkip;

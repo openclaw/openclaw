@@ -6,33 +6,144 @@ import {
 } from "../../agents/auth-health.js";
 import { DEFAULT_OAUTH_REFRESH_MARGIN_MS } from "../../agents/auth-profiles/credential-state.js";
 import { isExternalCliAuthProfileInScope } from "../../agents/auth-profiles/external-cli-sync.js";
-import { getRuntimeExternalCliProfileIds } from "../../agents/auth-profiles/runtime-external-profile-references.js";
 import { getRuntimeAuthProfileStoreSnapshotsRevision } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
-import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
+import {
+  listProviderEnvAuthLookupKeys,
+  resolveProviderEnvAuthLookupMaps,
+} from "../../agents/model-auth-env-vars.js";
+import { resolveProviderEnvAuthEvidence } from "../../agents/model-auth-env.js";
+import {
+  isKnownEnvApiKeyMarker,
+  isNonSecretApiKeyMarker,
+} from "../../agents/model-auth-markers.js";
+import { resolveProviderConfigSecretInput } from "../../agents/model-auth-provider-config.js";
+import {
+  resolveProviderEntryApiKeyProfileReference,
+  resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "../../agents/model-auth.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../../infra/provider-usage.types.js";
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "../server-model-catalog-auth.js";
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
-import { resolveProviderApiKeys } from "./models-auth-status-api-keys.js";
 import { resolveConfigBoundProfileIds } from "./models-auth-status-config.js";
 import type { ModelAuthStatusProvider } from "./models-auth-status.types.js";
 
 const apiKeyUsageStatusProviders = new Set<UsageProviderId>(["clawrouter", "deepseek"]);
 
-function resolveConfiguredProviders(
-  cfg: OpenClawConfig,
-  apiKeys: ReadonlyMap<string, ModelAuthStatusProvider["apiKey"]>,
-): {
-  providers: string[];
-  expectsOAuth: Set<string>;
-} {
-  const out = new Set<string>();
+type ModelAuthStatusFacts = ReturnType<typeof buildModelAuthStatusFacts>;
+const authStatusFacts = new WeakMap<
+  PreparedGatewayModelCatalogSnapshot["isCurrent"],
+  Map<
+    string,
+    {
+      profiles: AuthProfileStore["profiles"];
+      config: OpenClawConfig;
+      metadata: PreparedGatewayModelCatalogSnapshot["metadataSnapshot"];
+      agentDir: string;
+      workspaceDir: string;
+      revision: number;
+      facts: ModelAuthStatusFacts;
+    }
+  >
+>();
+
+function resolveEnvVarName(source: string): string | undefined {
+  const match = /^(?:shell env|env): ([A-Z][A-Z0-9_]*)$/u.exec(source);
+  return match?.[1];
+}
+
+function buildModelAuthStatusFacts(
+  preparedSnapshot: PreparedGatewayModelCatalogSnapshot,
+  now: number,
+) {
+  const { config: cfg, authStore: store, workspaceDir } = preparedSnapshot;
+  const authAliasLookupParams = {
+    config: cfg,
+    workspaceDir,
+    metadataSnapshot: preparedSnapshot.metadataSnapshot,
+    includeUntrustedWorkspacePlugins: false,
+  };
+  const lookupMaps = resolveProviderEnvAuthLookupMaps({
+    ...authAliasLookupParams,
+    config: cfg,
+    env: process.env,
+  });
+  const providerIds = new Set<string>([
+    ...Object.keys(cfg.models?.providers ?? {}),
+    ...Object.values(cfg.auth?.profiles ?? {})
+      .map((profile) => profile?.provider)
+      .filter((provider): provider is string => typeof provider === "string"),
+    ...listProviderEnvAuthLookupKeys(lookupMaps),
+  ]);
+  const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const explicitConfigApiKeyProviders = new Set<string>();
+  for (const rawProvider of providerIds) {
+    const provider = normalizeProviderId(rawProvider);
+    if (!provider) {
+      continue;
+    }
+    const { providerConfig, ref } = resolveProviderConfigSecretInput(cfg, provider);
+    if (hasConfiguredSecretInput(providerConfig?.apiKey, cfg.secrets?.defaults)) {
+      const profileReference = resolveProviderEntryApiKeyProfileReference({
+        cfg,
+        authAliasLookupParams,
+        provider,
+        store,
+      });
+      if (profileReference.kind !== "profile" && profileReference.kind !== "profile-incompatible") {
+        if (ref && ref.source !== "env") {
+          apiKeys.set(provider, { source: "config" });
+          continue;
+        }
+        const available = resolveUsableCustomProviderApiKey({ cfg, provider, env: process.env });
+        if (available) {
+          const rawKey =
+            typeof providerConfig?.apiKey === "string" ? providerConfig.apiKey.trim() : "";
+          if (rawKey && isNonSecretApiKeyMarker(rawKey, { includeEnvVarName: false })) {
+            continue;
+          }
+          const envVar =
+            ref?.source === "env"
+              ? ref.id
+              : profileReference.kind === "marker" && isKnownEnvApiKeyMarker(rawKey)
+                ? rawKey
+                : resolveEnvVarName(available.source);
+          apiKeys.set(provider, envVar ? { source: "env", envVar } : { source: "config" });
+          if (shouldPreferExplicitConfigApiKeyAuth(cfg, provider)) {
+            explicitConfigApiKeyProviders.add(provider);
+          }
+          continue;
+        }
+      }
+    }
+    const envEvidence = resolveProviderEnvAuthEvidence(provider, process.env, {
+      aliasMap: lookupMaps.aliasMap,
+      candidateMap: lookupMaps.envCandidateMap,
+      authEvidenceMap: lookupMaps.authEvidenceMap,
+    });
+    if (envEvidence?.mode === "api-key") {
+      const envVar = resolveEnvVarName(envEvidence.source);
+      apiKeys.set(provider, { source: "env", ...(envVar ? { envVar } : {}) });
+    }
+  }
+  const statusProviderIds = new Set<string>();
   const expectsOAuth = new Set<string>();
+  const includeConfiguredAuthProvider = (provider: string, mode: string | undefined) => {
+    if (apiKeys.has(provider)) {
+      return;
+    }
+    statusProviderIds.add(provider);
+    if (mode === "oauth") {
+      expectsOAuth.add(provider);
+    }
+  };
   for (const [id, provider] of Object.entries(cfg.models?.providers ?? {})) {
     const normalized = normalizeProviderId(id);
     if (!normalized) {
@@ -47,15 +158,8 @@ function resolveConfiguredProviders(
     if (mode !== "oauth" && mode !== "token" && !hasApiKey) {
       continue;
     }
-    if (apiKeys.has(normalized)) {
-      continue;
-    }
-    out.add(normalized);
-    if (mode === "oauth") {
-      expectsOAuth.add(normalized);
-    }
+    includeConfiguredAuthProvider(normalized, mode);
   }
-  // auth.profiles opt in via `mode: oauth | token`; API-key profiles have no lifecycle.
   for (const profile of Object.values(cfg.auth?.profiles ?? {})) {
     const provider = profile?.provider;
     const mode = profile?.mode;
@@ -70,50 +174,8 @@ function resolveConfiguredProviders(
     if (!normalized) {
       continue;
     }
-    if (apiKeys.has(normalized)) {
-      continue;
-    }
-    out.add(normalized);
-    if (mode === "oauth") {
-      expectsOAuth.add(normalized);
-    }
+    includeConfiguredAuthProvider(normalized, mode);
   }
-  return { providers: Array.from(out), expectsOAuth };
-}
-
-type ModelAuthStatusFacts = ReturnType<typeof buildModelAuthStatusFacts>;
-const authStatusFacts = new WeakMap<
-  OpenClawConfig,
-  Map<
-    string,
-    {
-      profiles: AuthProfileStore["profiles"];
-      owner: PreparedGatewayModelCatalogSnapshot["isCurrent"];
-      metadata: PreparedGatewayModelCatalogSnapshot["metadataSnapshot"];
-      agentDir: string;
-      workspaceDir: string;
-      revision: number;
-      facts: ModelAuthStatusFacts;
-    }
-  >
->();
-
-function buildModelAuthStatusFacts(
-  preparedSnapshot: PreparedGatewayModelCatalogSnapshot,
-  now: number,
-) {
-  const { config: cfg, authStore: store, workspaceDir } = preparedSnapshot;
-  // Generic auth helpers may consult provider metadata indirectly. Carry this owner's exact
-  // snapshot through them so a global miss cannot rediscover plugins on the event loop.
-  const authAliasLookupParams = {
-    config: cfg,
-    workspaceDir,
-    metadataSnapshot: preparedSnapshot.metadataSnapshot,
-    includeUntrustedWorkspacePlugins: false,
-  };
-  const apiKeys = resolveProviderApiKeys(cfg, store, authAliasLookupParams);
-  const configured = resolveConfiguredProviders(cfg, apiKeys);
-  const statusProviderIds = new Set(configured.providers);
   for (const provider of apiKeys.keys()) {
     statusProviderIds.add(provider);
   }
@@ -123,43 +185,38 @@ function buildModelAuthStatusFacts(
       statusProviderIds.add(provider);
     }
   }
-  const readAuthHealth = (): AuthHealthSummary =>
+  const readAuthHealth = (
+    oauthRefreshConfigured: PreparedGatewayModelCatalogSnapshot["oauthRefreshConfigured"],
+  ): AuthHealthSummary =>
     buildAuthHealthSummary({
       store,
       cfg,
+      oauthRefreshConfigured,
       providers: statusProviderIds.size > 0 ? [...statusProviderIds] : undefined,
-      allowKeychainPrompt: false,
       authAliasLookupParams,
     });
-  const authHealth = readAuthHealth();
-  // File-backed bootstrap can change without a Gateway publication. Its reader owns freshness.
+  const authHealth = readAuthHealth(preparedSnapshot.oauthRefreshConfigured);
   const readsExternalAuth = authHealth.profiles.some(
     (profile) =>
       profile.type === "oauth" &&
       isExternalCliAuthProfileInScope({ store, profileId: profile.profileId }),
   );
 
-  // Usage queries usually need refreshable credentials. Keep API-key status
-  // enrichment explicit so static auth providers are not polled by default.
   const usageProviderIds = [
     ...new Set(
-      authHealth.profiles
-        .filter((p) => {
-          if (p.type === "oauth" || p.type === "token") {
-            return true;
-          }
-          const usageProvider = resolveUsageProviderId(p.provider, {
-            credentialType: p.type,
-          });
-          return usageProvider ? apiKeyUsageStatusProviders.has(usageProvider) : false;
-        })
-        .map((p) => resolveUsageProviderId(p.provider, { credentialType: p.type }))
-        .filter((id): id is UsageProviderId => Boolean(id)),
+      authHealth.profiles.flatMap((profile) => {
+        const provider = resolveUsageProviderId(profile.provider, { credentialType: profile.type });
+        return provider &&
+          (profile.type === "oauth" ||
+            profile.type === "token" ||
+            apiKeyUsageStatusProviders.has(provider))
+          ? [provider]
+          : [];
+      }),
     ),
   ];
 
   const externalProfileIds = new Set(store.runtimeExternalProfileIds ?? []);
-  const externalCliProfileIds = new Set(getRuntimeExternalCliProfileIds(store));
   const logoutProfileIds = new Set(
     Object.entries(store.profiles)
       .filter(
@@ -169,8 +226,6 @@ function buildModelAuthStatusFacts(
       .map(([profileId]) => profileId),
   );
   const configBoundProfileIds = resolveConfigBoundProfileIds(cfg, store, authAliasLookupParams);
-  // Priority mutations cover the whole auth owner, including profiles under aliases.
-  // Every alias must advertise that same lock while profile source/logout stays individual.
   const configBoundAuthProviders = new Set(
     Object.entries(store.profiles)
       .filter(([profileId]) => configBoundProfileIds.has(profileId))
@@ -186,7 +241,6 @@ function buildModelAuthStatusFacts(
     workspaceDir,
     metadataSnapshot: preparedSnapshot.metadataSnapshot,
   }).capabilities;
-  // Credential warning/expiry boundaries are semantic invalidations, not a polling TTL.
   let refreshAt = Infinity;
   for (const profile of authHealth.profiles) {
     if (profile.expiresAt === undefined) {
@@ -202,12 +256,12 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
-    configured,
+    explicitConfigApiKeyProviders,
+    expectsOAuth,
     authHealth,
     readAuthHealth: readsExternalAuth ? readAuthHealth : undefined,
     usageProviderIds,
     externalProfileIds,
-    externalCliProfileIds,
     logoutProfileIds,
     configBoundProfileIds,
     configBoundAuthProviders,
@@ -221,11 +275,7 @@ export function readModelAuthStatusFacts(
   refresh: boolean,
   now: number,
 ) {
-  let agents = authStatusFacts.get(snapshot.config);
-  if (!agents) {
-    agents = new Map();
-    authStatusFacts.set(snapshot.config, agents);
-  }
+  const agents = getOrCreateWeakOwnerMap(authStatusFacts, snapshot.isCurrent);
   const revision = getRuntimeAuthProfileStoreSnapshotsRevision();
   const cached = agents.get(snapshot.agentId);
   if (
@@ -233,22 +283,23 @@ export function readModelAuthStatusFacts(
     cached &&
     cached.revision === revision &&
     cached.profiles === snapshot.authStore.profiles &&
-    cached.owner === snapshot.isCurrent &&
+    cached.config === snapshot.config &&
     cached.metadata === snapshot.metadataSnapshot &&
     cached.agentDir === snapshot.agentDir &&
     cached.workspaceDir === snapshot.workspaceDir &&
     now < cached.facts.refreshAt
   ) {
     return cached.facts.readAuthHealth
-      ? { ...cached.facts, authHealth: cached.facts.readAuthHealth() }
+      ? {
+          ...cached.facts,
+          authHealth: cached.facts.readAuthHealth(snapshot.oauthRefreshConfigured),
+        }
       : cached.facts;
   }
-  // Preparation is synchronous after acquiring the published owner: concurrent connections
-  // reuse this result before another request can begin the same computation.
   const facts = buildModelAuthStatusFacts(snapshot, now);
   agents.set(snapshot.agentId, {
     profiles: snapshot.authStore.profiles,
-    owner: snapshot.isCurrent,
+    config: snapshot.config,
     metadata: snapshot.metadataSnapshot,
     agentDir: snapshot.agentDir,
     workspaceDir: snapshot.workspaceDir,

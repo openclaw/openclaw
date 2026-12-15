@@ -1,9 +1,11 @@
-// Copies bundled plugin metadata into generated runtime locations.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import { SESSION_ICON_SVG_MAX_BYTES } from "../packages/gateway-protocol/src/session-agent-status.ts";
 import { MAX_THEME_DEFINITION_BYTES } from "../packages/gateway-protocol/src/theme.ts";
+import { loadPluginControlUiDeclaration } from "../src/plugins/control-ui-build-manifest.ts";
+import { createPluginCache, withPluginCache } from "../src/plugins/plugin-cache.ts";
 import {
   isPluginActivityToolName,
   MAX_PLUGIN_ACTIVITY_TOOL_ICONS,
@@ -17,6 +19,7 @@ import {
   mapPluginCatalogEntries,
 } from "./lib/bundled-plugin-build-entries.mjs";
 import { linkSourcePluginDependencies } from "./lib/bundled-plugin-dependency-links.mjs";
+import { ensureOpenClawExtensionAlias } from "./lib/bundled-plugin-sdk-alias.mjs";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import {
   mergeGeneratedChannelConfigs,
@@ -35,7 +38,12 @@ const GENERATED_BUNDLED_SKILLS_DIR = "bundled-skills";
 const TRANSIENT_COPY_ERROR_CODES = new Set(["EEXIST", "ENOENT", "ENOTEMPTY", "EBUSY"]);
 const COPY_RETRY_DELAYS_MS = [10, 25, 50];
 
-type CopyMetadataParams = { cwd?: string; repoRoot?: string; env?: NodeJS.ProcessEnv };
+type CopyMetadataParams = {
+  cwd?: string;
+  repoRoot?: string;
+  env?: NodeJS.ProcessEnv;
+  pluginIds?: ReadonlySet<string>;
+};
 type SkillPathParams = {
   distPluginDir: string;
   manifest: Record<string, unknown>;
@@ -60,6 +68,30 @@ function rewritePackageEntry(entry: unknown, extension: string): string | undefi
   const normalized = entry.replace(/^\.\//, "");
   const rewritten = normalized.replace(/\.[^.]+$/u, extension);
   return `./${rewritten}`;
+}
+
+function rewritePackageExportTargets(value: unknown, extension: string, types = false): unknown {
+  if (typeof value === "string") {
+    return !types && /(?<!\.d)\.[cm]?tsx?$/u.test(value)
+      ? rewritePackageEntry(value, extension)
+      : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((target) => rewritePackageExportTargets(target, extension, types));
+  }
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([condition, target]) => [
+        condition,
+        rewritePackageExportTargets(
+          target,
+          extension,
+          types || condition === "types" || condition.startsWith("types@"),
+        ),
+      ]),
+    );
+  }
+  return value;
 }
 
 function ensurePathInsideRoot(rootDir: string, rawPath: string): string {
@@ -107,8 +139,6 @@ function resolveDeclaredSkillSourcePath(params: {
 function resolveBundledSkillTarget(rawPath: string) {
   const normalized = normalizeManifestRelativePath(rawPath);
   if (/^node_modules(?:\/|$)/u.test(normalized)) {
-    // Bundled dist/plugin roots must not publish nested node_modules trees. Relocate
-    // dependency-backed skill assets into a dist-owned directory and rewrite the manifest.
     const trimmed = normalized.replace(/^node_modules\/?/u, "");
     if (!trimmed) {
       throw new Error(`node_modules skill path must point to a package: ${rawPath}`);
@@ -175,8 +205,6 @@ function copyDeclaredPluginSkillPaths(params: SkillPathParams): string[] {
     });
     const target = resolveBundledSkillTarget(raw);
     if (!fs.existsSync(sourcePath)) {
-      // Some Docker/lightweight builds intentionally omit optional plugin-local
-      // dependencies. Only advertise skill paths that were actually bundled.
       console.warn(
         `[bundled-plugin-metadata] skipping missing skill path ${sourcePath} (plugin ${pluginId})`,
       );
@@ -224,9 +252,7 @@ function copyPresentationAsset(
   let sourceIsFile = false;
   try {
     sourceIsFile = fs.lstatSync(source).isFile();
-  } catch {
-    // Missing or unreadable presentation assets must not invalidate the plugin package.
-  }
+  } catch {}
   if (!sourceIsFile) {
     removePathIfExists(target);
     return;
@@ -271,10 +297,11 @@ function copyPluginIcons(pluginDir: string, distPluginDir: string): void {
   }
 }
 
-/**
- * Copies bundled plugin metadata and package extension files.
- */
 export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void {
+  withPluginCache(createPluginCache(), () => copyMetadata(params));
+}
+
+function copyMetadata(params: CopyMetadataParams): void {
   const repoRoot = params.cwd ?? params.repoRoot ?? process.cwd();
   const env = params.env ?? process.env;
   const extensionsRoot = path.join(repoRoot, "extensions");
@@ -282,10 +309,9 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
   if (!fs.existsSync(extensionsRoot)) {
     return;
   }
-  // Fail closed before any dist/extensions removal: a symlinked dist root
-  // would redirect recursive deletes into the link target.
   assertRealOutputRoot(path.join(repoRoot, "dist"));
   assertRealOutputRoot(distExtensionsRoot);
+  ensureOpenClawExtensionAlias({ repoRoot, distExtensionsRoot });
 
   const buildEntries = new Map(
     collectSourceCheckoutPluginBuildEntries({ cwd: repoRoot, env }).map((entry) => [
@@ -294,9 +320,9 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
     ]),
   );
   const generatedChannelConfigsByPlugin = readGeneratedBundledChannelConfigs(repoRoot);
-  const sourcePluginDirs = new Set<string>();
+  const sourcePluginDirs = new Set<string>(["node_modules"]);
   for (const dirent of fs.readdirSync(extensionsRoot, { withFileTypes: true })) {
-    if (!dirent.isDirectory()) {
+    if (!dirent.isDirectory() || (params.pluginIds && !params.pluginIds.has(dirent.name))) {
       continue;
     }
 
@@ -315,8 +341,6 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
       continue;
     }
     const distNodeModules = path.join(distPluginDir, "node_modules");
-    // Remove only dist-owned entries, including an old directory link itself,
-    // before skill cleanup or an isolated/unified profile transition.
     fs.rmSync(distNodeModules, { recursive: true, force: true });
 
     sourcePluginDirs.add(dirent.name);
@@ -333,13 +357,23 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
         throw new Error(`invalid plugin manifest: ${manifestPath}`);
       }
       const pluginId = typeof manifest.id === "string" ? manifest.id : undefined;
+      const controlUi = loadPluginControlUiDeclaration({
+        rootDir: pluginDir,
+        controlUi: manifest.controlUi,
+        channels: manifest.channels,
+        pluginId,
+        rejectHardlinks: false,
+      });
+      if (!controlUi.ok) {
+        throw new Error(`${manifestPath}: ${controlUi.error}`);
+      }
       const mergedManifest = mergeGeneratedChannelConfigs(
-        mapPluginCatalogEntries(manifest, (entry: string) =>
-          rewritePackageEntry(entry, buildEntry.runtimeExtension),
+        mapPluginCatalogEntries(
+          { ...manifest, ...(controlUi.value ? { controlUi: controlUi.value } : {}) },
+          (entry: string) => rewritePackageEntry(entry, buildEntry.runtimeExtension),
         ),
         pluginId ? generatedChannelConfigsByPlugin.get(pluginId) : undefined,
       );
-      // Generated skill assets live under a dedicated dist-owned directory.
       removePathIfExists(path.join(distPluginDir, GENERATED_BUNDLED_SKILLS_DIR));
       const copiedSkills = copyDeclaredPluginSkillPaths({
         manifest: mergedManifest,
@@ -353,10 +387,21 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
       writeTextFileIfChanged(distManifestPath, `${JSON.stringify(bundledManifest, null, 2)}\n`);
       copyPluginIcons(pluginDir, distPluginDir);
       const pluginRoot = fs.realpathSync(pluginDir);
-      for (const relativePath of collectPluginThemeAssetPaths(bundledManifest)) {
-        const maxBytes = relativePath.toLowerCase().endsWith(".svg")
-          ? PLUGIN_ACTIVITY_ICON_MAX_BYTES
-          : MAX_THEME_DEFINITION_BYTES * 4;
+      const presentationAssets = new Set(collectPluginThemeAssetPaths(bundledManifest));
+      const controlUiIcons = new Set(
+        [controlUi.value?.panelIcon, controlUi.value?.navigationIcon].filter(
+          (icon): icon is string => Boolean(icon),
+        ),
+      );
+      for (const icon of controlUiIcons) {
+        presentationAssets.add(icon);
+      }
+      for (const relativePath of presentationAssets) {
+        const maxBytes = controlUiIcons.has(relativePath)
+          ? SESSION_ICON_SVG_MAX_BYTES
+          : relativePath.toLowerCase().endsWith(".svg")
+            ? PLUGIN_ACTIVITY_ICON_MAX_BYTES
+            : MAX_THEME_DEFINITION_BYTES * 4;
         const file = openRootFileSync({
           absolutePath: path.resolve(pluginRoot, relativePath),
           rootPath: pluginRoot,
@@ -370,13 +415,11 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
           try {
             contents = readFileDescriptorBoundedSync(file.fd, maxBytes);
           } catch {
-            // Unreadable presentation assets must not invalidate the plugin package.
           } finally {
             fs.closeSync(file.fd);
           }
         }
         const target = path.join(distPluginDir, relativePath);
-        // Declared paths are relative; reject generated directory links as well.
         assertRealOutputParents(target, distPluginDir);
         removePathIfExists(target);
         if (contents) {
@@ -413,13 +456,19 @@ export function copyBundledPluginMetadata(params: CopyMetadataParams = {}): void
       };
     }
 
+    if (packageJson && packageJson.exports !== undefined) {
+      packageJson.exports = rewritePackageExportTargets(
+        packageJson.exports,
+        buildEntry.runtimeExtension,
+      );
+    }
     writeTextFileIfChanged(distPackageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
     if (buildEntry.isolated) {
       linkSourcePluginDependencies(pluginDir, distNodeModules);
     }
   }
 
-  if (!fs.existsSync(distExtensionsRoot)) {
+  if (params.pluginIds || !fs.existsSync(distExtensionsRoot)) {
     return;
   }
 

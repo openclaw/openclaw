@@ -1,4 +1,6 @@
-/** Presentation only: a provider name alone does not identify Anthropic's execution route. */
+export const CLAUDE_CLI_SETUP_GUIDANCE =
+  "If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.";
+
 export function resolveModelRuntimeRoute(
   provider: string,
   runtimeId?: string,

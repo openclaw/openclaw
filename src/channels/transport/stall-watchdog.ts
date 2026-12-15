@@ -6,26 +6,8 @@ export type StallWatchdogTimeoutMeta = {
   timeoutMs: number;
 };
 
-/** Public control surface for a transport stall watchdog instance. */
-export type ArmableStallWatchdog = {
-  arm: (atMs?: number) => void;
-  touch: (atMs?: number) => void;
-  disarm: () => void;
-  stop: () => void;
-  isArmed: () => boolean;
-};
+export type ArmableStallWatchdog = ReturnType<typeof createArmableStallWatchdog>;
 
-function stringifyFailure(error: unknown): string {
-  try {
-    return String(error);
-  } catch {
-    // Thrown values are hostile input; coercion must not create a second failure
-    // that escapes the watchdog's timer boundary.
-    return "Unknown error";
-  }
-}
-
-/** Creates a watchdog that reports once when an armed transport goes idle. */
 export function createArmableStallWatchdog(params: {
   label: string;
   timeoutMs: number;
@@ -33,7 +15,7 @@ export function createArmableStallWatchdog(params: {
   abortSignal?: AbortSignal;
   runtime?: RuntimeEnv;
   onTimeout: (meta: StallWatchdogTimeoutMeta) => void;
-}): ArmableStallWatchdog {
+}) {
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 1);
   const defaultCheckIntervalMs = Math.min(5_000, Math.max(250, timeoutMs / 6));
   const checkIntervalMs = resolveTimerTimeoutMs(
@@ -49,25 +31,14 @@ export function createArmableStallWatchdog(params: {
 
   const report = (message: string) => {
     try {
-      const result = params.runtime?.error?.(message);
-      // Keep the public reporter contract void while assimilating host callbacks
-      // that return a thenable, so their rejection cannot escape this timer boundary.
-      void Promise.resolve(result).catch(() => {});
-    } catch {
-      // Runtime reporters are host-owned too; a reporter failure must not escape
-      // this timer boundary and terminate the gateway process.
-    }
+      params.runtime?.error?.(message);
+    } catch {}
   };
   const reportTimeoutFailure = (error: unknown) =>
-    report(
-      `[${params.label}] transport watchdog timeout handler failed: ${stringifyFailure(error)}`,
-    );
+    report(`[${params.label}] transport watchdog timeout handler failed: ${String(error)}`);
 
   const clearTimer = () => {
-    if (!timer) {
-      return;
-    }
-    clearInterval(timer);
+    clearInterval(timer ?? undefined);
     timer = null;
   };
 
@@ -76,9 +47,6 @@ export function createArmableStallWatchdog(params: {
   };
 
   const stop = () => {
-    if (stopped) {
-      return;
-    }
     stopped = true;
     disarm();
     clearTimer();
@@ -109,8 +77,6 @@ export function createArmableStallWatchdog(params: {
     if (idleMs < timeoutMs) {
       return;
     }
-    // Disarm before invoking onTimeout so retries or teardown cannot fire a
-    // second timeout from the same idle interval.
     disarm();
     report(
       `[${params.label}] transport watchdog timeout: idle ${Math.round(idleMs / 1000)}s (limit ${Math.round(timeoutMs / 1000)}s)`,

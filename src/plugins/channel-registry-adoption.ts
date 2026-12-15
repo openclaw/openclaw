@@ -22,7 +22,6 @@ type RuntimeChannelSource = {
   isCurrent: () => boolean;
 };
 
-/** Capture before preparation awaits; a successor cannot become this request's donor. */
 export function captureRuntimeChannelSource(
   registry: PluginRegistry | null,
 ): RuntimeChannelSource | undefined {
@@ -38,7 +37,6 @@ function gatewayOwner(registry: PluginRegistry) {
   return resolver && getCanonicalGatewayContextResolver(resolver);
 }
 
-/** A prepared view selects channels; the matching live instance owns their transport state. */
 export function adoptRuntimeChannelRegistrations(
   target: PluginRegistry,
   source: RuntimeChannelSource | undefined,
@@ -101,7 +99,6 @@ export function adoptRuntimeChannelRegistrations(
     if (
       !record?.enabled ||
       !donorRecord ||
-      // The borrowing projection already bound this registration to the target lifetime.
       record === donorRecord ||
       !local?.acceptingCalls ||
       !runtime?.acceptingCalls ||
@@ -115,14 +112,9 @@ export function adoptRuntimeChannelRegistrations(
     ) {
       return entry;
     }
-    // Both value views are existing admission owners. Captured methods and returned
-    // read grants must close with the scoped consumer even while the donor stays live.
     const scoped = local.wrap(runtime.wrap(registration));
     changed = true;
     return { ...scoped, borrowedRuntimeRecord: donorRecord };
   });
-  if (!source.isCurrent()) {
-    throw new Error("Channel runtime owner changed during prepared registry admission");
-  }
   return changed ? { ...target, channels } : target;
 }

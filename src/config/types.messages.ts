@@ -37,12 +37,6 @@ export type BroadcastEntry = string[] | BroadcastGroupConfig;
 export type BroadcastStrategy = NonNullable<DefinedSchemaInput<typeof BroadcastSchema>["strategy"]>;
 export type BroadcastConfig = {
   strategy?: BroadcastStrategy;
-  /**
-   * Map channel-qualified peer IDs to participant arrays or bounded group options.
-   * Unqualified WhatsApp peer arrays retain single-pass behavior.
-   *
-   * Note: the index signature includes `undefined` so `strategy?: ...` remains type-safe.
-   */
   [peerId: string]: BroadcastEntry | BroadcastStrategy | undefined;
 };
 
@@ -55,11 +49,7 @@ export type MessagesConfig = Omit<MessagesSchemaInput, "groupChat" | "visibleRep
   groupChat?: GroupChatConfig;
 };
 
-export type StatusReactionsConfig = NonNullable<MessagesConfig["statusReactions"]>;
-
 export type NativeCommandsSetting = boolean | "auto";
-
-export type CommandAllowFrom = Record<string, Array<string | number>>;
 
 export type CommandsConfig = DefinedSchemaInput<typeof CommandsSchema> & {
   /** @deprecated Doctor-only legacy input. */

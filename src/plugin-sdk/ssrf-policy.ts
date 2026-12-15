@@ -1,4 +1,3 @@
-// SSRF policy helpers enforce network target safety for plugin HTTP requests.
 import { asNullableRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeUniqueStringEntries } from "../../packages/normalization-core/src/string-normalization.js";
@@ -14,25 +13,21 @@ import {
 export { isPrivateIpAddress, mergeSsrFPolicies };
 export type { SsrFPolicy };
 
-/** Accepted channel config shapes that opt into private-network HTTP targets. */
 export type PrivateNetworkOptInInput =
   | boolean
   | null
   | undefined
   | Pick<SsrFPolicy, "allowPrivateNetwork" | "dangerouslyAllowPrivateNetwork">
   | {
-      /** Canonical explicit opt-in for private/internal network targets. */
       dangerouslyAllowPrivateNetwork?: boolean | null;
       /** @deprecated Compatibility alias; prefer dangerouslyAllowPrivateNetwork. */
       allowPrivateNetwork?: boolean | null;
-      /** Nested channel config shape used by current plugin network settings. */
       network?:
         | Pick<SsrFPolicy, "allowPrivateNetwork" | "dangerouslyAllowPrivateNetwork">
         | null
         | undefined;
     };
 
-/** Reads current and legacy private-network opt-in shapes from channel config. */
 export function isPrivateNetworkOptInEnabled(input: PrivateNetworkOptInInput): boolean {
   if (input === true) {
     return true;
@@ -50,23 +45,18 @@ export function isPrivateNetworkOptInEnabled(input: PrivateNetworkOptInInput): b
   );
 }
 
-/** Converts channel private-network opt-in config into the shared SSRF policy shape. */
 export function ssrfPolicyFromPrivateNetworkOptIn(
   input: PrivateNetworkOptInInput,
 ): SsrFPolicy | undefined {
   return isPrivateNetworkOptInEnabled(input) ? { allowPrivateNetwork: true } : undefined;
 }
 
-/** Compatibility wrapper for callers that already use the canonical dangerous flag name. */
 export function ssrfPolicyFromDangerouslyAllowPrivateNetwork(
   dangerouslyAllowPrivateNetwork: boolean | null | undefined,
 ): SsrFPolicy | undefined {
   return ssrfPolicyFromPrivateNetworkOptIn(dangerouslyAllowPrivateNetwork);
 }
 
-// Config-shape doctor migration lives in a leaf module so doctor contract
-// closures never load this file's SSRF runtime graph; re-exported here for
-// existing callers.
 export {
   createLegacyPrivateNetworkDoctorContract,
   hasLegacyFlatAllowPrivateNetworkAlias,
@@ -80,7 +70,6 @@ export function ssrfPolicyFromAllowPrivateNetwork(
   return ssrfPolicyFromDangerouslyAllowPrivateNetwork(allowPrivateNetwork);
 }
 
-/** Allows cleartext HTTP only when the target is loopback/private or DNS-pins to private IPs. */
 export async function assertHttpUrlTargetsPrivateNetwork(
   url: string,
   params: {
@@ -91,11 +80,8 @@ export async function assertHttpUrlTargetsPrivateNetwork(
     errorMessage?: string;
   } = {},
 ): Promise<void> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    // URL parser errors retain rejected input. Keep only stable classification.
+  const parsed = URL.parse(url);
+  if (!parsed) {
     const err = new TypeError("Invalid URL") as TypeError & { code: string };
     err.code = "ERR_INVALID_URL";
     throw err;
@@ -111,7 +97,6 @@ export async function assertHttpUrlTargetsPrivateNetwork(
     throw new Error(errorMessage);
   }
 
-  // Literal loopback/private hosts can stay local without DNS.
   if (isBlockedHostnameOrIp(hostname)) {
     return;
   }
@@ -125,8 +110,6 @@ export async function assertHttpUrlTargetsPrivateNetwork(
     throw new Error(errorMessage);
   }
 
-  // Private-network opt-in is for trusted private/internal targets, not a
-  // blanket exemption for cleartext public internet hosts.
   const pinned = await resolvePinnedHostnameWithPolicy(hostname, {
     lookupFn: params.lookupFn,
     signal: params.signal,
@@ -161,7 +144,6 @@ function isHostnameAllowedBySuffixAllowlist(
   return allowlist.some((entry) => normalized === entry || normalized.endsWith(`.${entry}`));
 }
 
-/** Normalize suffix-style host allowlists into lowercase canonical entries with wildcard collapse. */
 export function normalizeHostnameSuffixAllowlist(
   input?: readonly string[],
   defaults?: readonly string[],
@@ -172,36 +154,21 @@ export function normalizeHostnameSuffixAllowlist(
   }
   const normalized = normalizeUniqueStringEntries(source.map(normalizeHostnameSuffix));
   if (normalized.includes("*")) {
-    // `*` is an explicit opt-out from hostname suffix restrictions.
     return ["*"];
   }
   return normalized;
 }
 
-/** Check whether a URL is HTTPS and its hostname matches the normalized suffix allowlist. */
 export function isHttpsUrlAllowedByHostnameSuffixAllowlist(
   url: string,
   allowlist: readonly string[],
 ): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:") {
-      return false;
-    }
-    return isHostnameAllowedBySuffixAllowlist(parsed.hostname, allowlist);
-  } catch {
-    return false;
-  }
+  const parsed = URL.parse(url);
+  return (
+    parsed?.protocol === "https:" && isHostnameAllowedBySuffixAllowlist(parsed.hostname, allowlist)
+  );
 }
 
-/**
- * Converts suffix-style host allowlists (for example "example.com") into SSRF
- * hostname allowlist patterns used by the shared fetch guard.
- *
- * Suffix semantics:
- * - "example.com" allows "example.com" and "*.example.com"
- * - "*" disables hostname allowlist restrictions
- */
 export function buildHostnameAllowlistPolicyFromSuffixAllowlist(
   allowHosts?: readonly string[],
 ): SsrFPolicy | undefined {

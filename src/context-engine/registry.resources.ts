@@ -13,6 +13,7 @@ import {
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import {
   AsyncWorkScope,
+  AsyncWorkScopeClosedError,
   captureAsyncWorkTracker,
   getAsyncWorkSignal,
 } from "../shared/async-work-scope.js";
@@ -20,7 +21,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ContextEngine } from "./types.js";
 
-// Adoption preserves entry identity and the original registration source.
 const registrationSources = resolveGlobalSingleton(
   Symbol.for("openclaw.contextEngineRegistrationSources"),
   () => new WeakMap<ContextEngineRegistration, PluginRegistryInspectionResources>(),
@@ -38,40 +38,63 @@ export function recordContextEngineRegistrationSource(
 
 export class ContextEngineFactoryResources {
   private cleanupInvocations?: ReturnType<PluginInvocationScope["beginCleanup"]>;
-  readonly work = new AsyncWorkScope();
-  readonly context = this.work.run(() => AsyncLocalStorage.snapshot());
-  readonly cleanupWork = new AsyncWorkScope();
-  readonly cleanupContext = this.cleanupWork.run(() => AsyncLocalStorage.snapshot());
-  private readonly parentSignal = getAsyncWorkSignal();
+  private execution?: {
+    work: AsyncWorkScope;
+    context: ReturnType<typeof AsyncLocalStorage.snapshot>;
+    cleanupWork: AsyncWorkScope;
+    cleanupContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
+    parentSignal: AbortSignal | undefined;
+  };
   private readonly abort = () => {
-    this.context(() => this.work.beginClose(this.parentSignal?.reason));
-    this.cleanupContext(() => this.cleanupWork.beginClose(this.parentSignal?.reason));
+    const { work, context, cleanupWork, cleanupContext, parentSignal } = this.active;
+    context(() => work.beginClose(parentSignal?.reason));
+    cleanupContext(() => cleanupWork.beginClose(parentSignal?.reason));
   };
 
   constructor(
     private readonly claims: readonly { release: () => Promise<void> }[],
     private readonly invocations?: PluginInvocationScope,
   ) {
-    this.parentSignal?.addEventListener("abort", this.abort, { once: true });
-    if (this.parentSignal?.aborted) {
+    const work = new AsyncWorkScope();
+    const context = work.run(() => AsyncLocalStorage.snapshot());
+    const cleanupWork = new AsyncWorkScope();
+    const cleanupContext = cleanupWork.run(() => AsyncLocalStorage.snapshot());
+    const parentSignal = getAsyncWorkSignal();
+    this.execution = { work, context, cleanupWork, cleanupContext, parentSignal };
+    parentSignal?.addEventListener("abort", this.abort, { once: true });
+    if (parentSignal?.aborted) {
       this.abort();
     }
   }
 
+  get active() {
+    if (!this.execution) {
+      throw new AsyncWorkScopeClosedError();
+    }
+    return this.execution;
+  }
+
   run<T>(operation: () => T | Promise<T>): Promise<T> {
-    return this.work.track(() => this.context(() => this.invoke(operation)));
+    if (!this.execution) {
+      return Promise.reject(new AsyncWorkScopeClosedError());
+    }
+    const { work, context } = this.execution;
+    return work.track(() =>
+      context(() => (this.invocations ? this.invocations.run(operation) : operation())),
+    );
   }
 
   runCleanup<T>(operation: () => T): T {
+    const { work, context, cleanupWork, cleanupContext } = this.active;
     this.beginCleanup();
     try {
-      return this.cleanupWork.run(() =>
-        this.cleanupContext(() =>
+      return cleanupWork.run(() =>
+        cleanupContext(() =>
           this.cleanupInvocations ? this.cleanupInvocations.scope.run(operation) : operation(),
         ),
       );
     } finally {
-      this.context(() => this.work.beginClose());
+      context(() => work.beginClose());
     }
   }
 
@@ -79,16 +102,12 @@ export class ContextEngineFactoryResources {
     this.cleanupInvocations ??= this.invocations?.beginCleanup();
   }
 
-  private invoke<T>(operation: () => T): T {
-    return this.invocations ? this.invocations.run(operation) : operation();
-  }
-
   wrap<T>(value: T): T {
     return this.invocations ? this.invocations.wrap(value) : value;
   }
 
   async release(): Promise<void> {
-    this.parentSignal?.removeEventListener("abort", this.abort);
+    this.execution?.parentSignal?.removeEventListener("abort", this.abort);
     this.invocations?.release();
     let failure: { error: unknown } | undefined;
     try {
@@ -96,7 +115,6 @@ export class ContextEngineFactoryResources {
     } catch (error) {
       failure = { error };
     }
-    // An uncovered donor stays held while primary cleanup finishes, even if that cleanup fails.
     for (const claim of this.claims) {
       try {
         await claim.release();
@@ -104,6 +122,7 @@ export class ContextEngineFactoryResources {
         failure ??= { error };
       }
     }
+    this.execution = undefined;
     if (failure) {
       throw failure.error;
     }
@@ -132,7 +151,6 @@ function retainContextEngineFactorySource(
     const invocations = primary
       ? primary.createInvocationScope(registry)
       : new PluginInvocationScope(registry, instances, {
-          // A managed factory owns a logical consumer even on a caller-owned root view.
           retained:
             registration !== undefined &&
             getPluginValueInstance(registration.factory) !== undefined,
@@ -146,7 +164,6 @@ function retainContextEngineFactorySource(
   }
 }
 
-/** One instance may come from both factories; every source stays held through shared cleanup. */
 export async function disposeContextEngineSources(
   engine: ContextEngine | undefined,
   sources: readonly ContextEngineFactoryResources[],
@@ -159,18 +176,19 @@ export async function disposeContextEngineSources(
   for (const source of sources) {
     source.beginCleanup();
   }
-  // Start instance cleanup before retiring the factory lifetime that it may need to stop.
-  const cleanup = sources[0]!.cleanupWork.track(() => sources[0]!.runCleanup(dispose));
+  const cleanup = sources[0]!.active.cleanupWork.track(() => sources[0]!.runCleanup(dispose));
   for (const source of sources) {
-    source.context(() => source.work.beginClose());
+    const { work, context } = source.active;
+    context(() => work.beginClose());
   }
   const [engineResult] = await Promise.allSettled([cleanup]);
-  const scopes = sources.flatMap((source) => [source.work, source.cleanupWork]);
+  const scopes = sources.flatMap(({ active }) => [active.work, active.cleanupWork]);
   await AsyncWorkScope.runWhenAllIdle(
     () => scopes,
     () => {
       for (const source of sources) {
-        source.cleanupContext(() => source.cleanupWork.beginClose());
+        const { cleanupWork, cleanupContext } = source.active;
+        cleanupContext(() => cleanupWork.beginClose());
       }
     },
   );
@@ -178,9 +196,9 @@ export async function disposeContextEngineSources(
     () => scopes,
     () =>
       Promise.all(
-        sources.flatMap((source) => [
-          source.context(() => source.work.drain()),
-          source.cleanupContext(() => source.cleanupWork.drain()),
+        sources.flatMap(({ active: { work, context, cleanupWork, cleanupContext } }) => [
+          context(() => work.drain()),
+          cleanupContext(() => cleanupWork.drain()),
         ]),
       ),
   );
@@ -199,7 +217,6 @@ type ContextEngineFactoryFailureCleanup = (
   source: ContextEngineFactoryResources | undefined,
 ) => void;
 
-/** Report selection separately while its admitted owner joins failed-factory cleanup. */
 export async function runContextEngineFactoryResolution<T>(
   resolve: (abandon: ContextEngineFactoryFailureCleanup) => Promise<T>,
   onCleanupFailure?: () => void,
@@ -221,7 +238,6 @@ export async function runContextEngineFactoryResolution<T>(
       );
     }
   };
-  // Admit construction before either factory can escape into asynchronous work.
   void captureAsyncWorkTracker()(async () => {
     try {
       result.resolve(await resolve(abandon));
@@ -276,7 +292,6 @@ export type ContextEngineFactoryPreparation = {
   assertCurrent?: () => void;
 };
 
-/** Foreground engine resolution shares the same factory execution and physical resource owner. */
 export async function createContextEngineWithResources<T>(
   registry: PluginRegistry,
   registration: ContextEngineRegistration,

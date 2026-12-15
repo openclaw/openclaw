@@ -5,8 +5,11 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../test-utils/prepare-compiled-subprocesses.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { AgentHarness } from "../agents/harness/types.js";
+import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
@@ -18,10 +21,16 @@ const dispatch = vi.hoisted(() => ({
   run: async () => {},
   command: undefined as Promise<void> | undefined,
   memoryClosed: vi.fn(async () => {}),
+  startProxy: vi.fn<() => Promise<ProxyHandle | null>>(async () => null),
+  stopProxy: vi.fn(async (handle: ProxyHandle) => handle.stop()),
 }));
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const installUnhandledRejectionHandlerMock = vi.hoisted(() => vi.fn());
-// Only bootstrap/dispatch are replaced; process entry, registry scopes and cleanup are real.
+// mock-isolation: One Vitest process simulates both CLI and Gateway entries; subprocess tests own role immutability.
+vi.mock("../infra/database-engine/admission-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/database-engine/admission-scope.js")>()),
+  installDatabaseProcessRole: vi.fn(),
+}));
 vi.mock("./route.js", () => ({
   tryRouteCli: async () => {
     await dispatch.run();
@@ -29,7 +38,6 @@ vi.mock("./route.js", () => ({
   },
 }));
 vi.mock("../infra/is-main.js", () => ({ isMainModule: () => true }));
-vi.mock("../entry.esm-resolve-fast-path.js", () => ({ installDistEsmResolveFastPath() {} }));
 vi.mock("../entry.version-fast-path.js", () => ({ tryHandleRootVersionFastPath: () => false }));
 vi.mock("../entry.compile-cache.js", () => ({
   resolveEntryInstallRoot: () => process.cwd(),
@@ -56,17 +64,21 @@ vi.mock("./dotenv.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dotenv.js")>()),
   loadCliDotEnv() {},
 }));
+// mock-isolation: These lifecycle fixtures replace storage startup; PG CLI tests cover selection.
+vi.mock("./database-engine-selection.js", () => ({ prepareCliDatabaseEngine: async () => {} }));
 vi.mock("../config/io.js", () => ({ readBestEffortConfig: async () => ({}) }));
+// mock-isolation: Synthetic proxy handles exercise CLI custody without changing process-wide routing or starting Proxyline.
 vi.mock("../infra/net/proxy/proxy-lifecycle.js", () => ({
-  startProxy: async () => null,
-  stopProxy: async () => {},
+  startProxy: dispatch.startProxy,
+  stopProxy: dispatch.stopProxy,
 }));
 vi.mock("../plugins/memory-state.js", () => ({ hasMemoryRuntime: () => true }));
 vi.mock("../plugins/memory-runtime.js", () => ({
   closeActiveMemorySearchManagersCore: dispatch.memoryClosed,
 }));
 vi.mock("./gateway-cli/pre-bootstrap.js", () => ({ selectGatewayRunEnvironment: async () => {} }));
-vi.mock("./gateway-cli/run-command.js", () => ({
+vi.mock("./gateway-cli/run-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-cli/run-command.js")>()),
   addGatewayRunCommand: (command: import("commander").Command) =>
     command.action(() => dispatch.run()),
 }));
@@ -137,7 +149,6 @@ function resourceHarness(id: string) {
     },
     snapshot: () => ({ disposeCalls, exitCode: child?.exitCode, signalCode: child?.signalCode }),
     async closeAndJoin() {
-      // Setup can fail before spawn; teardown must preserve that original error.
       if (!child) {
         return;
       }
@@ -169,6 +180,7 @@ let originalTitle: string;
 let originalListeners: ReturnType<typeof process.listeners>;
 
 beforeEach(async () => {
+  vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
   vi.resetModules();
   registryApi = await import("../agents/harness/registry.js");
   runtime = await import("../plugins/runtime.js");
@@ -183,9 +195,12 @@ beforeEach(async () => {
   dispatch.command = undefined;
   dispatch.run = async () => {};
   dispatch.memoryClosed.mockClear();
+  dispatch.startProxy.mockReset().mockResolvedValue(null);
+  dispatch.stopProxy.mockClear();
   installUnhandledRejectionHandlerMock.mockClear();
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   process.argv = originalArgv;
   process.title = originalTitle;
   runtime.restoreActivePluginRegistrySnapshot(originalRegistrySnapshot);
@@ -216,6 +231,48 @@ async function runProcessEntry() {
 }
 
 describe("CLI process harness cleanup", () => {
+  it("retires an activated CLI plugin without a harness at command exit", async () => {
+    const dir = temp.make("cli-root-registry-");
+    const id = "cli-retirement-fixture";
+    const event = "openclaw:test:cli-root-retired";
+    const cleanup = vi.fn();
+    fs.writeFileSync(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id, configSchema: { type: "object", additionalProperties: false } }),
+    );
+    const entry = path.join(dir, "index.cjs");
+    fs.writeFileSync(
+      entry,
+      'module.exports = { id: "' +
+        id +
+        '", register(api) {' +
+        'api.registerRuntimeLifecycle({ id: "close", cleanup() { process.emit("' +
+        event +
+        '"); } }); } };',
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(dir, "state"));
+    process.on(event, cleanup);
+    dispatch.run = async () => {
+      const { ensureCliPluginRegistryLoaded } = await import("./plugin-registry-loader.js");
+      await ensureCliPluginRegistryLoaded({
+        scope: "all",
+        config: { plugins: { allow: [id], load: { paths: [entry] }, slots: { memory: "none" } } },
+      });
+      expect(runtime.getActivePluginRegistry()?.plugins).toContainEqual(
+        expect.objectContaining({ id, status: "loaded" }),
+      );
+      expect(cleanup).not.toHaveBeenCalled();
+    };
+    try {
+      await runProcessEntry();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(runtime.getActivePluginRegistry()).toBeNull();
+    } finally {
+      process.off(event, cleanup);
+      await runtime.clearActivePluginRegistry();
+    }
+  });
+
   it("reclaims earlier CLI captures and owns periodic cleanup until command exit", async () => {
     const stateDir = temp.make("cli-capture-orphans-");
     const source = path.join(stateDir, "fixture");
@@ -229,6 +286,13 @@ describe("CLI process harness cleanup", () => {
     release();
     const aged = new Date(Date.now() - 2 * 60 * 60_000);
     fs.utimesSync(prior, aged, aged);
+    const { getBoundLegacyPluginSdkResourceHost } =
+      await import("../plugins/legacy-sdk-resource-host.js");
+    const { getPluginCache } = await import("../plugins/plugin-cache.js");
+    const { PluginInstance } = await import("../plugins/plugin-instance.js");
+    const { capturePluginGenerationArtifact } =
+      await import("../plugins/plugin-generation-artifact.js");
+    await import("../infra/sqlite-wal.js");
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     const schedulerModule = await import("../infra/gateway-scheduler.js");
@@ -237,13 +301,12 @@ describe("CLI process harness cleanup", () => {
       .mockImplementation(function () {
         return scheduler;
       });
-    const { getPluginCache } = await import("../plugins/plugin-cache.js");
-    const { PluginInstance } = await import("../plugins/plugin-instance.js");
-    const { capturePluginGenerationArtifact } =
-      await import("../plugins/plugin-generation-artifact.js");
     let artifact: ReturnType<typeof capturePluginGenerationArtifact> | undefined;
     dispatch.run = async () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const host = getBoundLegacyPluginSdkResourceHost();
+      expect(host).toBeDefined();
+      expect(host?.scheduler).toBe(scheduler);
       artifact = capturePluginGenerationArtifact(source);
       const instance = new PluginInstance("orphan-recovery-fixture");
       instance.onModuleDispose(artifact.disposeAsync);
@@ -324,16 +387,175 @@ describe("CLI process harness cleanup", () => {
     },
   );
 
-  it("installs the rejection handler before the direct Gateway fast path", async () => {
-    dispatch.run = async () => {
+  it.each([undefined, "drained", "retained"] as const)(
+    "uses the actual Gateway cleanup receipt (%s), not its command name",
+    async (receipt) => {
+      const { getGatewayRunRuntimeHooks } = await import("./gateway-cli/runtime-hooks.js");
+      const { runCli } = await import("./run-main.js");
+      dispatch.run = async () => {
+        expect(installUnhandledRejectionHandlerMock).toHaveBeenCalledOnce();
+        if (receipt) {
+          getGatewayRunRuntimeHooks().onProcessResourcesSettled?.(receipt);
+        }
+      };
+      await runCli(["node", "openclaw", "gateway"]);
       expect(installUnhandledRejectionHandlerMock).toHaveBeenCalledOnce();
-    };
+      expect(dispatch.memoryClosed).toHaveBeenCalledTimes(receipt ? 0 : 1);
+    },
+  );
 
+  it("joins cancelled command work before signal finalizers", async () => {
+    const { withCliProcessScope } = await import("./runtime-cleanup-scope.js");
+    const { getAsyncWorkSignal } = await import("../shared/async-work-scope.js");
+    const { exitAfterSignalExitBarriers, registerSignalExitFinalizer, waitForCliSignalExit } =
+      await import("./signal-exit-barrier.js");
     const { runCli } = await import("./run-main.js");
-    await runCli(["node", "openclaw", "gateway"]);
-
-    expect(installUnhandledRejectionHandlerMock).toHaveBeenCalledOnce();
+    const entered = createDeferredCore();
+    const cancelled = createDeferredCore();
+    const finish = createDeferredCore();
+    let commandFinished = false;
+    dispatch.run = async () => {
+      const signal = getAsyncWorkSignal();
+      expect(signal).toBeDefined();
+      signal!.addEventListener("abort", () => cancelled.resolve(), { once: true });
+      entered.resolve();
+      await finish.promise;
+      commandFinished = true;
+    };
+    const finalize = vi.fn(async () => {
+      expect(commandFinished).toBe(true);
+      expect(dispatch.memoryClosed).toHaveBeenCalledOnce();
+    });
+    const unregister = registerSignalExitFinalizer(finalize);
+    const previousExitCode = process.exitCode;
+    const command = withCliProcessScope(() => runCli(argv));
+    try {
+      await entered.promise;
+      exitAfterSignalExitBarriers(143);
+      await cancelled.promise;
+      expect(finalize).not.toHaveBeenCalled();
+      expect(dispatch.memoryClosed).not.toHaveBeenCalled();
+      finish.resolve();
+      await command;
+      expect(await waitForCliSignalExit()).toBe(143);
+      expect(finalize).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await command;
+      await waitForCliSignalExit();
+      unregister();
+      process.exitCode = previousExitCode;
+    }
   });
+
+  it.each(["return", "throw", "SIGTERM", "SIGINT"] as const)(
+    "joins admitted command tails before stopping their managed proxy (%s)",
+    async (mode) => {
+      const { withCliProcessScope, getCliPluginInvocationResources } =
+        await import("./runtime-cleanup-scope.js");
+      const { getAsyncWorkSignal, trackAsyncWork } = await import("../shared/async-work-scope.js");
+      const { waitForCliSignalExit } = await import("./signal-exit-barrier.js");
+      const { runCli } = await import("./run-main.js");
+      const entered = createDeferredCore();
+      const cancelled = createDeferredCore();
+      const settling = createDeferredCore();
+      const finish = createDeferredCore();
+      const failure = new Error("command failed with an admitted proxy tail");
+      const signalCode = mode === "SIGTERM" ? 143 : mode === "SIGINT" ? 130 : undefined;
+      const previousExitCode = process.exitCode;
+      const signalListeners = vi.spyOn(process, "once");
+      let cancellation: unknown;
+      let proxyAlive = true;
+      let tailFinished = false;
+      let tailObservedProxy: boolean | undefined;
+      let tail: Promise<void> | undefined;
+      let restoreSettlementObserver: (() => void) | undefined;
+      const proxy: ProxyHandle = {
+        proxyUrl: "http://127.0.0.1:19876",
+        stop: vi.fn(async () => {
+          proxyAlive = false;
+        }),
+        kill: vi.fn(),
+      };
+      dispatch.startProxy.mockResolvedValueOnce(proxy);
+      dispatch.run = async () => {
+        const resources = getCliPluginInvocationResources()!;
+        const settleWork = resources.settleWork.bind(resources);
+        const observer = vi.spyOn(resources, "settleWork").mockImplementation(() => {
+          const pending = settleWork();
+          settling.resolve();
+          return pending;
+        });
+        restoreSettlementObserver = () => observer.mockRestore();
+        const signal = getAsyncWorkSignal()!;
+        tail = trackAsyncWork(async () => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              cancellation = signal.reason;
+              cancelled.resolve();
+            },
+            { once: true },
+          );
+          await finish.promise;
+          tailObservedProxy = proxyAlive;
+          tailFinished = true;
+        });
+        entered.resolve();
+        if (signalCode !== undefined) {
+          await cancelled.promise;
+        }
+        if (mode === "throw") {
+          throw failure;
+        }
+      };
+      const command = withCliProcessScope(() => runCli(argv));
+      const outcome = command.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      try {
+        await awaitGateBeforeSettlement(entered.promise, outcome, "command never dispatched");
+        if (signalCode !== undefined) {
+          const listener = signalListeners.mock.calls.find(([event]) => event === mode)?.[1];
+          expect(listener).toBeTypeOf("function");
+          listener!();
+          expect(cancellation).toMatchObject({
+            name: "AbortError",
+            code: 20,
+            message: `CLI stopping (${mode})`,
+          });
+        }
+        await awaitGateBeforeSettlement(settling.promise, outcome, "command skipped its work join");
+        expect(tailFinished).toBe(false);
+        expect(proxyAlive).toBe(true);
+        expect(dispatch.stopProxy).not.toHaveBeenCalled();
+        expect(dispatch.memoryClosed).not.toHaveBeenCalled();
+        finish.resolve();
+        expect(await outcome).toBe(mode === "throw" ? failure : undefined);
+        await tail;
+        expect(tailObservedProxy).toBe(true);
+        expect(tailFinished).toBe(true);
+        expect(dispatch.stopProxy).toHaveBeenCalledExactlyOnceWith(proxy);
+        expect(proxy.stop).toHaveBeenCalledOnce();
+        expect(proxy.kill).not.toHaveBeenCalled();
+        expect(proxyAlive).toBe(false);
+        expect(dispatch.memoryClosed).toHaveBeenCalledOnce();
+        expect(dispatch.stopProxy).toHaveBeenCalledBefore(dispatch.memoryClosed);
+        if (signalCode !== undefined) {
+          expect(await waitForCliSignalExit()).toBe(signalCode);
+        }
+      } finally {
+        finish.resolve();
+        await outcome;
+        await tail;
+        await waitForCliSignalExit();
+        restoreSettlementObserver?.();
+        signalListeners.mockRestore();
+        process.exitCode = previousExitCode;
+      }
+    },
+  );
 
   it("awaits a transient disposer before later finalizers and process completion", async () => {
     const registry = emptyRegistry.createEmptyPluginRegistry();
@@ -353,7 +575,6 @@ describe("CLI process harness cleanup", () => {
       returned = true;
     });
     try {
-      // Early command return must fail the assertion and still reach fixture teardown.
       await Promise.race([entered.promise, command]);
       expect(returned).toBe(false);
       await resource.ping();
@@ -368,6 +589,35 @@ describe("CLI process harness cleanup", () => {
       }
     }
     expect(dispatch.memoryClosed).toHaveBeenCalledOnce();
+  });
+
+  it("disposes a plugin-owned harness acquired in a turn that ended before command exit", async () => {
+    const { createOwnedInstance } = await import("../plugins/plugin-instance.test-support.js");
+    const { PluginInvocationScope } = await import("../plugins/plugin-invocation-scope.js");
+    const { instance, registry } = createOwnedInstance("turn-harness");
+    const resource = resourceHarness("turn-harness");
+    registry.agentHarnesses.push({
+      pluginId: instance.pluginId,
+      source: "runtime",
+      harness: instance.adopt(resource.harness),
+    });
+    dispatch.run = async () => {
+      const turn = new PluginInvocationScope(registry, [instance], { retained: true });
+      try {
+        await turn.run(() =>
+          scopes.withPluginRuntimeRegistryScope(registry, () => acquire("turn-harness")),
+        );
+      } finally {
+        turn.release();
+      }
+    };
+    try {
+      await runProcessEntry();
+      expect(resource.snapshot()).toEqual({ disposeCalls: 1, exitCode: 0, signalCode: null });
+    } finally {
+      await resource.closeAndJoin();
+      await instance.dispose();
+    }
   });
 
   it("retains transient cleanup from the primary executable bootstrap", async () => {
@@ -448,7 +698,6 @@ describe("CLI process harness cleanup", () => {
       };
       registerHarness(target, resource.harness);
     }
-    // The same exact registration can also be visible from the current registry.
     runtime.getActivePluginRegistry()!.agentHarnesses.push(registry.agentHarnesses[0]!);
     dispatch.run = async () => {
       for (const [index, target] of [registry, second].entries()) {

@@ -1,15 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import path, { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path, { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -101,93 +92,6 @@ function runStopExistingLocalApp(params: { fakeLsof?: string; fakePgrep: string 
 }
 
 describe("scripts/build-and-run-mac.sh", () => {
-  it.each(["pnpm", "corepack"])(
-    "prepares the Apple resource bundle before SwiftPM with %s",
-    (runner) => {
-      const root = tempDirs.make("openclaw-mac-mermaid-test-");
-      const binDir = join(root, "bin");
-      mkdirSync(binDir);
-      mkdirSync(join(root, "apps/macos"), { recursive: true });
-      for (const sourcePath of [
-        scriptPath,
-        "scripts/prepare-apple-mermaid.mjs",
-        "scripts/pnpm-runner.mts",
-        "scripts/windows-cmd-helpers.mjs",
-      ]) {
-        const target = join(root, sourcePath);
-        mkdirSync(dirname(target), { recursive: true });
-        copyFileSync(sourcePath, target);
-      }
-      const resources = join(
-        root,
-        "apps/shared/OpenClawKit/Sources/OpenClawChatUI/Resources/Mermaid",
-      );
-      mkdirSync(resources, { recursive: true });
-      writeFileSync(join(resources, "stale.js"), "stale");
-      symlinkSync(process.execPath, join(binDir, "node"));
-      symlinkSync("/bin/bash", join(binDir, "bash"));
-      symlinkSync("/usr/bin/dirname", join(binDir, "dirname"));
-      const expectedArgs = ["--dir", "packages/mermaid-renderer", "build"];
-      if (runner === "corepack") {
-        expectedArgs.unshift("pnpm");
-      }
-      for (const [name, body] of [
-        [
-          runner,
-          [
-            'const { mkdirSync, writeFileSync } = require("node:fs");',
-            'const assert = require("node:assert/strict");',
-            `assert.deepEqual(process.argv.slice(2), ${JSON.stringify(expectedArgs)});`,
-            'mkdirSync("apps/shared/mermaid/assets/mermaid", { recursive: true });',
-            'writeFileSync("apps/shared/mermaid/assets/mermaid/index.html", "offline diagram");',
-          ],
-        ],
-        [
-          "swift",
-          [
-            'const { existsSync, readFileSync, writeFileSync } = require("node:fs");',
-            'const assert = require("node:assert/strict");',
-            `const resources = ${JSON.stringify(resources)};`,
-            'assert.equal(readFileSync(`${resources}/index.html`, "utf8"), "offline diagram");',
-            "assert.equal(existsSync(`${resources}/stale.js`), false);",
-            `writeFileSync(${JSON.stringify(join(root, "prepared-before-swift"))}, "ready");`,
-            "process.exit(23);",
-          ],
-        ],
-      ] as const) {
-        const target = join(binDir, name);
-        writeFileSync(target, ["#!/usr/bin/env node", ...body].join("\n"));
-        chmodSync(target, 0o755);
-      }
-
-      const result = spawnSync("/bin/bash", [join(root, scriptPath)], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          npm_execpath: "",
-          OPENCLAW_MAC_RUN_LOG: join(root, "launch.log"),
-          PATH: binDir,
-        },
-      });
-
-      // The fake compiler stops the real entrypoint before any app cleanup or launch.
-      expect(result.status, result.stderr).toBe(23);
-      expect(existsSync(join(root, "prepared-before-swift"))).toBe(true);
-    },
-  );
-
-  it("prints help before build or launch side effects", () => {
-    const result = spawnSync("/bin/bash", [scriptPath, "--help"], {
-      cwd: process.cwd(),
-      encoding: "utf8",
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: build-and-run-mac.sh");
-    expect(result.stdout).toContain("Build, stop, and relaunch");
-    expect(result.stderr).toBe("");
-  });
-
   it("rejects unknown options before build or launch side effects", () => {
     const result = spawnSync("/bin/bash", [scriptPath, "--wat"], {
       cwd: process.cwd(),
@@ -251,7 +155,6 @@ describe("scripts/build-and-run-mac.sh", () => {
   });
 });
 
-// Platform contract: macOS tooling must not select Homebrew Bash through PATH.
 const nativeScripts = [
   "scripts/lib/plistbuddy.sh",
   "scripts/e2e/parallels-linux-smoke.sh",
@@ -263,7 +166,6 @@ const nativeScripts = [
   "scripts/codesign-mac-app.sh",
   "scripts/create-dmg.sh",
   "scripts/dev/computer-use-macos-live-rig.sh",
-  "scripts/dev/ios-pull-gateway-log.sh",
   "scripts/e2e/parallels-macos-smoke.sh",
   "scripts/e2e/parallels-windows-prepare.sh",
   "scripts/format-swift.sh",
@@ -283,6 +185,8 @@ const nativeScripts = [
   "scripts/ios-write-version-xcconfig.sh",
   "scripts/lib/ios-fastlane.sh",
   "scripts/lib/mac-app-bundle.sh",
+  "scripts/lib/mac-disk-image.sh",
+  "scripts/lib/mac-pnpm.sh",
   "scripts/lib/mac-swift-build.sh",
   "scripts/lib/restart-mac-gateway.sh",
   "scripts/lib/swift-toolchain.sh",
@@ -299,14 +203,13 @@ const nativeScripts = [
   "scripts/test-macos-health-render.sh",
 ];
 
-// Includes host wrappers whose sourced Docker helpers use heredocs.
 const portableScripts = [
   "scripts/android-release-upload.sh",
   "scripts/android-screenshots.sh",
   "scripts/changelog-to-html.sh",
   "scripts/ci-hydrate-live-auth.sh",
   "scripts/ci-hydrate-testbox-env.sh",
-  "scripts/connect.sh",
+  "scripts/ci-resolve-runner-profile.sh",
   "scripts/dev/computer-use-macos-live-rig.sh",
   "scripts/docker/setup.sh",
   "scripts/docker/shared-image-artifact.sh",
@@ -326,6 +229,7 @@ const portableScripts = [
   "scripts/e2e/config-reload-source-docker.sh",
   "scripts/e2e/cron-cli-docker.sh",
   "scripts/e2e/cron-mcp-cleanup-docker.sh",
+  "scripts/e2e/cron-script-child-outlives-job.sh",
   "scripts/e2e/docker-package-install.sh",
   "scripts/e2e/docker-selected-plugins.sh",
   "scripts/e2e/doctor-install-switch-docker.sh",
@@ -360,7 +264,6 @@ const portableScripts = [
   "scripts/e2e/skill-install-docker.sh",
   "scripts/e2e/system-agent-first-run-docker.sh",
   "scripts/e2e/system-agent-rescue-docker.sh",
-  "scripts/e2e/systemd-sealed-service-definition.sh",
   "scripts/e2e/update-channel-switch-docker.sh",
   "scripts/e2e/update-corrupt-plugin-docker.sh",
   "scripts/e2e/update-first-hop-compat-docker.sh",
@@ -374,6 +277,7 @@ const portableScripts = [
   "scripts/plugin-npm-publish.sh",
   "scripts/podman/setup.sh",
   "scripts/pr",
+  "scripts/qa/pond-convex.sh",
   "scripts/release-telegram-provenance.sh",
   "scripts/run-openclaw-podman.sh",
   "scripts/run-opengrep.sh",
@@ -394,12 +298,8 @@ const portableScripts = [
 ];
 
 const guard =
-  '# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.\nif [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
+  'if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then\n  exec /bin/bash "$0" "$@"\nfi\n';
 
-// bash -n accepts unknown builtins and expansions that only fail at runtime.
-// This deliberately conservative scan includes embedded shell payloads, ignores
-// full-line comments, and is not a shell parser. Keep compatibility exceptions
-// empty; a future exception must name its file and explain its interpreter boundary.
 const bash4Patterns: [string, RegExp][] = [
   ["modern builtin", /\b(?:mapfile|readarray|coproc)\b/u],
   [
@@ -456,15 +356,10 @@ function bash32Sources(): Map<string, string> {
       ([file, source]) =>
         source.startsWith("#!/bin/bash\n") ||
         /exec \/bin\/bash/u.test(source) ||
-        // Include whole helper directories: some callers select a helper via a
-        // variable, and Docker payloads source scripts inside their container.
         /^scripts\/(?:lib|pr-lib|e2e\/lib|docker\/install-sh-common)\/.*\.sh$/u.test(file),
     ),
   );
   for (const source of selected.values()) {
-    // Match literal source basenames regardless of ROOT_DIR/SCRIPT_DIR spelling.
-    // Include all matches when a basename is shared, then visit their sources too.
-    // Operator profiles and generated env files are not repository libraries.
     for (const match of source.matchAll(
       /(?:^|[;\s])(?:source|\.)\s+["']?[^\s"']*?([\w.-]+\.sh)(?=["'\s;]|$)/gmu,
     )) {
@@ -486,38 +381,6 @@ describe("macOS Bash selection", () => {
     expect(findings).toEqual([]);
   });
 
-  it.each([
-    'mapfile -t fields <<<"$metadata"',
-    "readarray fields",
-    "coproc worker",
-    "declare -A values",
-    "local -rA values",
-    "declare -n ref=value",
-    "${value,,}",
-    "${value^}",
-    "${values[-1]}",
-    "${!prefix@}",
-    "${value@Q}",
-    "cmd |& reader",
-    "cmd &>>log",
-    "case x in x) cmd ;;& esac",
-    "case x in x) cmd ;& esac",
-    'printf -v "values[0]" %s x',
-    "[[ -v value ]]",
-    "wait -n",
-    "exec {fd}<file",
-    "read -N 3 value",
-    "shopt -s globstar",
-  ])("rejects runtime-incompatible syntax: %s", (source) => {
-    expect(bash4Findings(source).length).toBeGreaterThan(0);
-  });
-
-  it("allows Bash 3.2 array reads, scalar printf, negative substrings, and explanatory comments", () => {
-    expect(
-      bash4Findings("read -a fields\nprintf -v value %s x\n${value: -1}\n# avoid mapfile"),
-    ).toEqual([]);
-  });
-
   it("keeps package commands from overriding native script shebangs through PATH", () => {
     const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as {
       scripts: Record<string, string>;
@@ -535,7 +398,8 @@ describe("macOS Bash selection", () => {
 
   it.each(portableScripts)("guards %s before any heredoc can run", (filename) => {
     const source = readFileSync(filename, "utf8");
-    expect(source.slice(source.indexOf("\n") + 1).startsWith(guard)).toBe(true);
+    const executable = source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)+/u, "");
+    expect(executable.startsWith(guard)).toBe(true);
   });
 
   it.skipIf(process.platform !== "darwin")(

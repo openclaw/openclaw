@@ -1,53 +1,76 @@
-import {
-  classifyReleaseTrain,
-  compareReleaseVersions,
-  parseReleaseVersion,
-} from "./release-version.mjs";
+import { compareReleaseVersions, parseReleaseVersion } from "./release-version.mjs";
 import catalog from "./upgrade-survivor-scenarios.json" with { type: "json" };
 
 const UPGRADE_SURVIVOR_SCENARIOS = Object.freeze(catalog.scenarios);
-// Frozen Codex allowlist recipes retain their assertion-only scenario.
 export const UPGRADE_SURVIVOR_ASSERTION_SCENARIOS = Object.freeze([
   ...UPGRADE_SURVIVOR_SCENARIOS,
   ...catalog.assertionOnlyScenarios,
 ]);
 
-// Oldest release line supported by the operator-state upgrade regression gate.
-export const OLDEST_SUPPORTED_UPGRADE_SURVIVOR_BASELINE = "2026.6.34";
 export const MINIMUM_UPGRADE_SURVIVOR_BASELINE = "2026.6.1";
 export const CUSTOM_PLUGIN_SIBLINGS_BASELINE = "openclaw@2026.9.4";
 
+const PACKAGE_RECOVERY_BASELINES = ["openclaw@2026.9.8", "openclaw@2026.9.9"];
+export function isPackageRecoveryScenario(scenario) {
+  return (
+    scenario === "package-publication-recovery" ||
+    scenario === "package-verification-recovery" ||
+    scenario === "package-stranded-first-hop"
+  );
+}
+export function packageRecoveryBaselines(scenario) {
+  return scenario === "package-stranded-first-hop"
+    ? ["openclaw@2026.9.7"]
+    : PACKAGE_RECOVERY_BASELINES;
+}
+
+export function usesStructuredToolSearchAtBaseline(baselineVersion) {
+  const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.9.7");
+  return comparison !== null && comparison >= 0;
+}
+
+export function usesCronOwnerAtBaseline(baselineVersion) {
+  const comparison = compareReleaseVersions(baselineVersion ?? "", "2026.7.1");
+  return comparison !== null && comparison >= 0;
+}
+
 const scenarioMinimumBaselines = new Map([
   ["custom-plugin-siblings", CUSTOM_PLUGIN_SIBLINGS_BASELINE],
-  ["legacy-operator-state", `openclaw@${OLDEST_SUPPORTED_UPGRADE_SURVIVOR_BASELINE}`],
+  ["legacy-operator-state", "openclaw@2026.6.34"],
   ["mobile-pairing-reconnect", "openclaw@2026.7.1"],
   ["watchos-direct-node", "openclaw@2026.8.1"],
 ]);
 
-// These black-box scenarios are implemented entirely by the current trusted
-// release harness and treat the selected tree only as the package under test.
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
+  "git-release",
+  "pnpm-first-hop",
+  "release-update",
   "mobile-pairing-reconnect",
   "abandoned-update",
+  "boot-plugin-convergence",
   "projects-doctor",
   "channel-owner-policy",
   "projects-startup-migration",
   "workshop-doctor-recovery",
   "update-report-recovery",
   "dreaming-cron-doctor",
+  "cron-owner-doctor",
+  "cron-requester-admission",
 ]);
 
 export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
   return TRUSTED_HARNESS_OWNED_SCENARIOS.has(scenario);
 }
 
-// Registry proof needs its artifact contract; versioned auth fixtures exercise
-// legacy import rather than native state from every baseline in a broad sweep.
-// Platform pairing probes run only through explicit or dedicated scheduled
-// qualification until their runtime cost justifies aggregate release coverage.
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
+    scenario !== "boot-plugin-convergence" &&
+    scenario !== "git-release" &&
+    scenario !== "pnpm-first-hop" &&
+    scenario !== "release-update" &&
+    scenario !== "backup-schedule" &&
+    scenario !== "session-share" &&
     scenario !== "missing-configured-plugin-migration" &&
     scenario !== "missing-load-path" &&
     scenario !== "projects-doctor" &&
@@ -56,6 +79,8 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "workshop-doctor-recovery" &&
     scenario !== "update-report-recovery" &&
     scenario !== "dreaming-cron-doctor" &&
+    scenario !== "cron-owner-doctor" &&
+    scenario !== "cron-requester-admission" &&
     scenario !== "mobile-pairing-reconnect" &&
     scenario !== "watchos-direct-node" &&
     scenario !== "prerelease-plugin-registry" &&
@@ -66,6 +91,50 @@ const scenarioAliases = new Map([
   ["reported-issues", aggregateScenarios.filter((scenario) => scenario !== "sqlite-volume")],
   ["far-reaching", aggregateScenarios],
 ]);
+
+export function readUpgradeSurvivorScenarioCatalog(text, { includeAssertionOnly = true } = {}) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const hasBaseline = Object.hasOwn(value, "oldestSupportedBaseline");
+  if (
+    Object.keys(value).length !== (hasBaseline ? 3 : 2) ||
+    !Array.isArray(value.scenarios) ||
+    value.scenarios.length === 0 ||
+    !Array.isArray(value.assertionOnlyScenarios)
+  ) {
+    return undefined;
+  }
+  if (hasBaseline && value.oldestSupportedBaseline !== null) {
+    if (typeof value.oldestSupportedBaseline !== "string") {
+      return undefined;
+    }
+    const baseline = parseReleaseVersion(value.oldestSupportedBaseline);
+    if (
+      !baseline ||
+      baseline.channel !== "stable" ||
+      baseline.version !== value.oldestSupportedBaseline
+    ) {
+      return undefined;
+    }
+  }
+  const scenarios = [...value.scenarios, ...value.assertionOnlyScenarios];
+  if (
+    !scenarios.every(
+      (scenario) => typeof scenario === "string" && /^[a-z0-9][a-z0-9-]*$/u.test(scenario),
+    ) ||
+    new Set(scenarios).size !== scenarios.length
+  ) {
+    return undefined;
+  }
+  return includeAssertionOnly ? scenarios : value.scenarios;
+}
 
 export function normalizeUpgradeSurvivorBaselineSpec(raw) {
   const value = raw?.trim() ?? "";
@@ -101,7 +170,6 @@ export function parseUpgradeSurvivorBaselineSpecs(raw) {
   ];
 }
 
-// Historical receipts retain syntax-only parsing; active harnesses enforce the floor.
 export function assertSupportedUpgradeSurvivorBaselineSpec(spec) {
   if (!spec || /^openclaw@(alpha|beta|latest)$/u.test(spec)) {
     return;
@@ -166,24 +234,49 @@ function comparePublishedReleaseVersion(a, b) {
 }
 
 export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec) {
+  if (scenario === "git-release") {
+    return ["openclaw@2026.11.12", "openclaw@2026.11.13", "openclaw@2026.12.1-beta.2"].includes(
+      baselineSpec,
+    );
+  }
+  if (scenario === "pnpm-first-hop") {
+    return [
+      "openclaw@2026.11.5",
+      "openclaw@2026.11.12",
+      "openclaw@2026.11.13",
+      "openclaw@2026.12.1-beta.2",
+    ].includes(baselineSpec);
+  }
+  if (isPackageRecoveryScenario(scenario)) {
+    return packageRecoveryBaselines(scenario).includes(baselineSpec);
+  }
+  if (scenario === "backup-schedule") {
+    return baselineSpec === "openclaw@2026.9.7";
+  }
+  if (scenario === "session-share") {
+    return baselineSpec === "openclaw@2026.10.7";
+  }
   if (scenario === "missing-load-path") {
     const release = parseReleaseVersion((baselineSpec ?? "").replace(/^openclaw@/u, ""));
-    // Floating tags are checked again against the installed baseline before seeding.
     if (!release) {
       return true;
     }
-    // #113324 first shipped in beta.5; July's frozen line retained the older CLI guard.
-    const train = classifyReleaseTrain(release);
-    const frozenJuly =
-      release.year === 2026 &&
-      release.month === 7 &&
-      (train === "extended-stable" || train === "unsupported-extended-stable-correction");
     const comparison = compareReleaseVersions(release.version, "2026.7.2-beta.5");
-    return !frozenJuly && comparison !== null && comparison >= 0;
+    return comparison !== null && comparison >= 0;
   }
   const version = parsePublishedReleaseVersion(baselineSpec);
   if (scenario === "dreaming-cron-doctor") {
     return baselineSpec === "openclaw@2026.9.6";
+  }
+  if (scenario === "cron-requester-admission") {
+    return (
+      baselineSpec === "openclaw@2026.11.5" ||
+      baselineSpec === "openclaw@2026.12.7" ||
+      baselineSpec === "openclaw@2026.12.8"
+    );
+  }
+  if (scenario === "cron-owner-doctor") {
+    return baselineSpec === "openclaw@2026.9.4" || baselineSpec === "openclaw@2026.9.7";
   }
   if (
     scenario === "projects-doctor" ||

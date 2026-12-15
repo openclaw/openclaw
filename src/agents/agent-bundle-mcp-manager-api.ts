@@ -1,13 +1,15 @@
-/** Module-level session MCP runtime manager entry APIs. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import { logWarn } from "../logger.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
+import {
+  peekSessionMcpRuntimeManager,
+  releaseSessionMcpRuntime,
+} from "./agent-bundle-mcp-manager-cleanup.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "./agent-bundle-mcp-runtime-shared.js";
 import type {
-  McpToolCatalog,
   RequesterScopedMcpRuntimeHandle,
   SessionMcpConfigReload,
   SessionMcpRuntime,
@@ -15,6 +17,7 @@ import type {
   SessionMcpRuntimeManager,
 } from "./agent-bundle-mcp-types.js";
 import { resetMcpStartupBackoff } from "./mcp-startup-backoff.js";
+export { captureSessionMcpRuntimeRetirement } from "./agent-bundle-mcp-manager-cleanup.js";
 
 function getSessionMcpRuntimeManager() {
   const manager = peekSessionMcpRuntimeManager();
@@ -28,17 +31,6 @@ export function setSessionMcpRuntimeScheduler(scheduler: GatewayScheduler): Prom
   return resolveGlobalSingleton(SESSION_MCP_RUNTIME_MANAGER_KEY, () =>
     createSessionMcpRuntimeManager({ scheduler }),
   ).setScheduler(scheduler);
-}
-
-function peekSessionMcpRuntimeManager():
-  | ReturnType<typeof createSessionMcpRuntimeManager>
-  | undefined {
-  const globalStore = globalThis as Record<PropertyKey, unknown>;
-  return Object.hasOwn(globalStore, SESSION_MCP_RUNTIME_MANAGER_KEY)
-    ? (globalStore[SESSION_MCP_RUNTIME_MANAGER_KEY] as ReturnType<
-        typeof createSessionMcpRuntimeManager
-      >)
-    : undefined;
 }
 
 async function acquireManagedRuntime<T extends SessionMcpRuntimeLease | undefined>(
@@ -70,10 +62,6 @@ export function acquireSessionMcpRuntime(
   return acquireManagedRuntime((manager) => manager.acquire(params));
 }
 
-/**
- * Requester-scoped MCP runtime only (no static partition).
- * Shared-thread harnesses use this so static MCP stays harness-native.
- */
 export function acquireRequesterScopedMcpRuntime(
   params: Parameters<SessionMcpRuntimeManager["acquireRequesterScoped"]>[0],
 ): Promise<RequesterScopedMcpRuntimeHandle | undefined> {
@@ -91,7 +79,6 @@ export function getAdvertisedScopedMcpCatalog(sessionId: string): McpToolCatalog
   return peekSessionMcpRuntimeManager()?.getAdvertisedScopedCatalog(sessionId) ?? null;
 }
 
-/** Looks up an existing session MCP runtime without creating it or connecting transports. */
 export function peekSessionMcpRuntime(params: {
   sessionId?: string | null;
   sessionKey?: string | null;
@@ -124,7 +111,6 @@ export async function retireSessionMcpRuntime(params: {
       params.preserveActiveLeases === true &&
       manager.deferRetirement(sessionId, { retainAcrossReuse: params.retainAcrossReuse })
     ) {
-      // The lifecycle owner checks every partition and preserves required retirement.
       await manager.completeDeferredRetirement(sessionId);
     } else {
       await manager.disposeSession(sessionId);
@@ -134,39 +120,6 @@ export async function retireSessionMcpRuntime(params: {
     params.onError?.(error, sessionId, params.reason);
     return false;
   }
-}
-
-/** Releases an acquisition after its consumer has taken ownership, or after failure. */
-export async function releaseSessionMcpRuntime(
-  lease: Pick<SessionMcpRuntimeLease, "runtime" | "retireUnusedServers"> & {
-    releaseLease?: () => void;
-  },
-  retainedServerNames?: ReadonlySet<string>,
-): Promise<void> {
-  lease.releaseLease?.();
-  try {
-    if (retainedServerNames) {
-      await lease.retireUnusedServers?.(retainedServerNames);
-    }
-  } catch (error) {
-    logWarn(`bundle-mcp: unused server cleanup failed: ${String(error)}`);
-  } finally {
-    await completeDeferredSessionMcpRuntimeRetirement(lease.runtime).catch((error: unknown) => {
-      logWarn(`bundle-mcp: deferred runtime cleanup failed: ${String(error)}`);
-    });
-  }
-}
-
-/** Completes deferred retirement after its final run, view, or request lease releases. */
-export async function completeDeferredSessionMcpRuntimeRetirement(
-  runtime: SessionMcpRuntime,
-): Promise<boolean> {
-  return (
-    (await peekSessionMcpRuntimeManager()?.completeDeferredRetirement(
-      runtime.sessionId,
-      runtime,
-    )) ?? false
-  );
 }
 
 export async function retireSessionMcpRuntimeForSessionKey(params: {
@@ -204,8 +157,4 @@ export async function disposeAllSessionMcpRuntimes(): Promise<void> {
   } else {
     resetMcpStartupBackoff();
   }
-}
-
-export function getSessionMcpRuntimeManagerForTesting(): SessionMcpRuntimeManager {
-  return getSessionMcpRuntimeManager();
 }

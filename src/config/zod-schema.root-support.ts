@@ -1,5 +1,7 @@
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { findEdgeAuthIssue } from "../shared/gateway-edge-auth-headers.js";
 import { McpServerSchema } from "./zod-schema.mcp-server.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
@@ -122,63 +124,37 @@ export const ResponsesEndpointUrlFetchShape = {
 };
 
 export const SkillEntrySchema = z.strictObject({
-  /** Disable a discovered skill without removing it from disk. */
   enabled: z.boolean().optional(),
-  /** Optional secret made available to the skill runtime through skill env handling. */
   apiKey: SecretInputSchema.optional().register(sensitive),
-  /** Plain environment overrides applied when the skill runs. */
   env: z.record(z.string(), z.string()).optional(),
-  /** Skill-specific structured config consumed by the skill runtime. */
   config: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const PluginEntrySchema = z.strictObject({
   enabled: z.boolean().optional(),
+  allowMetrics: z.boolean().optional(),
+  memoryBackend: z.boolean().optional(),
   hooks: z
     .strictObject({
-      /** Controls prompt mutation via before_prompt_build. */
-      allowPromptInjection: z.boolean().optional(),
-      /**
-       * Controls access to raw conversation content from conversation hooks including
-       * before_agent_run, before_model_resolve, before_agent_reply, llm_input, llm_output,
-       * before_agent_finalize, and agent_end.
-       * Non-bundled plugins must opt in explicitly; bundled plugins stay allowed unless disabled.
-       */
+      allowPromptModification: z.boolean().optional(),
       allowConversationAccess: z.boolean().optional(),
-      /** Default timeout in milliseconds for this plugin's typed hooks. */
+      allowModelRequest: z.boolean().optional(),
       timeoutMs: z.number().int().positive().max(600_000).optional(),
-      /** Per typed-hook timeout overrides in milliseconds. */
       timeouts: z.record(z.string(), z.number().int().positive().max(600_000)).optional(),
     })
     .optional(),
   subagent: z
     .strictObject({
-      /** Explicitly allow this plugin to request per-run provider/model overrides for subagent runs. */
       allowModelOverride: z.boolean().optional(),
-      /**
-       * Allowed override targets as canonical provider/model refs.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedModels: z.array(z.string()).optional(),
     })
     .optional(),
   llm: z
     .strictObject({
-      /** Explicitly allow this plugin to request a model override for api.runtime.llm.complete. */
       allowModelOverride: z.boolean().optional(),
-      /**
-       * Allowed override targets as canonical provider/model refs.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedModels: z.array(z.string()).optional(),
-      /**
-       * Allowed models for every completion, including host-resolved defaults and overrides.
-       * Use "*" to explicitly allow any model for this plugin.
-       */
       allowedCompletionModels: z.array(z.string()).optional(),
-      /** Allow explicit auth-profile selection for isolated agent-runtime completions. */
       allowAuthProfileOverride: z.boolean().optional(),
-      /** Explicitly allow this plugin to run completions against a non-default agent id. */
       allowAgentIdOverride: z.boolean().optional(),
     })
     .optional(),
@@ -198,7 +174,7 @@ function validateTalkProviderSelection(
 ): void {
   const provider = normalizeLowercaseStringOrEmpty(value.provider ?? "");
   const providers = value.providers ? Object.keys(value.providers) : [];
-  if (provider && providers.length > 0 && !Object.hasOwn(value.providers!, provider)) {
+  if (provider && providers.length > 0 && !findNormalizedProviderKey(value.providers, provider)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["provider"],
@@ -217,7 +193,19 @@ function validateTalkProviderSelection(
 const TalkRealtimeSchema = z
   .strictObject({
     provider: z.string().optional(),
-    providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
+    providers: z
+      .record(
+        z.string(),
+        TalkProviderEntrySchema.extend({
+          inputTranscriptionModel: z
+            .string()
+            .optional()
+            .describe(
+              "Input transcription model or deployment name. Omit to keep the provider default.",
+            ),
+        }),
+      )
+      .optional(),
     model: z.string().optional(),
     speakerVoice: z.string().optional(),
     speakerVoiceId: z.string().optional(),
@@ -239,9 +227,8 @@ export const TalkSchema = z
     provider: z.string().optional(),
     providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
     realtime: TalkRealtimeSchema.optional(),
-    consultThinkingLevel: z
-      .enum(["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"])
-      .optional(),
+    transcription: z.strictObject({ provider: z.string().trim().min(1).optional() }).optional(),
+    consultThinkingLevel: z.enum(ALL_THINKING_LEVELS).optional(),
     consultFastMode: z.boolean().optional(),
     speechLocale: z.string().optional(),
     interruptOnSpeech: z.boolean().optional(),
@@ -264,8 +251,6 @@ export const NodeHostMcpServerNameSchema = McpServerNameSchema.refine(
 function createMcpServersSchema(serverNameSchema: z.ZodType<string>) {
   return z.preprocess(
     (value, ctx) => {
-      // Plain assignment treats "__proto__" as a setter, so one unhardened map builder
-      // can silently drop the server. Reject the name at the config boundary instead.
       if (
         value !== null &&
         typeof value === "object" &&

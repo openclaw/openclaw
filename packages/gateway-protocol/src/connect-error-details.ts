@@ -1,16 +1,66 @@
-/**
- * Shared gateway connect-error detail helpers.
- *
- * These details cross client/server boundaries, so readers normalize untrusted
- * payloads before using them in reconnect decisions or user-facing messages.
- */
+import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   isProtocolRecord,
   normalizeOptionalProtocolString,
 } from "./protocol-value-normalization.js";
 
-/** Structured connect-error codes carried in gateway error `details.code`. */
+const accessCauses = {
+  "access-record-inactive": false,
+  "profile-invalidated": false,
+  "plugin-lifetime-retired": true,
+  "policy-unavailable": true,
+  "policy-set-changed": true,
+  "policy-check-failed": false,
+  "grant-revoked": false,
+} as const;
+
+export type GatewayOperatorAccessCause = keyof typeof accessCauses;
+
+export function readGatewayOperatorAccessCause(value: unknown): GatewayOperatorAccessCause | null {
+  return typeof value === "string" && Object.hasOwn(accessCauses, value)
+    ? (value as GatewayOperatorAccessCause) // SAFETY: the own-key check restricts value to this closed table.
+    : null;
+}
+
+export function gatewayOperatorAccessError(cause: GatewayOperatorAccessCause) {
+  return accessError(
+    cause,
+    `Gateway access stopped [access-cause=${cause}]; ${accessCauses[cause] ? "retry after policy refresh." : "ask an administrator to restore access."}`,
+  );
+}
+
+function accessError(cause: GatewayOperatorAccessCause, message: string) {
+  const retryable = accessCauses[cause];
+  return {
+    code: "FORBIDDEN",
+    message,
+    details: { code: ConnectErrorDetailCodes.OPERATOR_ACCESS_DENIED, accessCause: cause },
+    retryable,
+    retryAfterMs: retryable ? 30_000 : undefined,
+  };
+}
+
+export function isGatewayOperatorAccessRetryable(details: unknown): boolean {
+  const cause = isProtocolRecord(details)
+    ? readGatewayOperatorAccessCause(details.accessCause)
+    : null;
+  return cause !== null && accessCauses[cause];
+}
+
+export function readGatewayOperatorAccessClose(code: number, reason: string) {
+  if (code !== 4001) {
+    return null;
+  }
+  const match =
+    /^Gateway access (?:stopped \[access-cause=([a-z-]+)\]; |is not active for this account;)/.exec(
+      reason,
+    );
+  return match
+    ? accessError(readGatewayOperatorAccessCause(match[1]) ?? "policy-check-failed", reason)
+    : null;
+}
+
 export const ConnectErrorDetailCodes = {
   AUTH_REQUIRED: "AUTH_REQUIRED",
   AUTH_UNAUTHORIZED: "AUTH_UNAUTHORIZED",
@@ -22,6 +72,8 @@ export const ConnectErrorDetailCodes = {
   AUTH_PASSWORD_NOT_CONFIGURED: "AUTH_PASSWORD_NOT_CONFIGURED", // pragma: allowlist secret
   AUTH_BOOTSTRAP_TOKEN_INVALID: "AUTH_BOOTSTRAP_TOKEN_INVALID",
   AUTH_DEVICE_TOKEN_MISMATCH: "AUTH_DEVICE_TOKEN_MISMATCH",
+  AUTH_DEVICE_TOKEN_STALE: "AUTH_DEVICE_TOKEN_STALE",
+  AUTH_DEVICE_TOKEN_LEGACY: "AUTH_DEVICE_TOKEN_LEGACY",
   AUTH_SCOPE_MISMATCH: "AUTH_SCOPE_MISMATCH",
   AUTH_RATE_LIMITED: "AUTH_RATE_LIMITED",
   AUTH_TAILSCALE_IDENTITY_MISSING: "AUTH_TAILSCALE_IDENTITY_MISSING",
@@ -45,38 +97,30 @@ export const ConnectErrorDetailCodes = {
   DEVICE_AUTH_SIGNATURE_INVALID: "DEVICE_AUTH_SIGNATURE_INVALID",
   DEVICE_AUTH_PUBLIC_KEY_INVALID: "DEVICE_AUTH_PUBLIC_KEY_INVALID",
   PAIRING_REQUIRED: "PAIRING_REQUIRED",
+  PAIRING_REJECTED: "PAIRING_REJECTED",
+  PAIRING_EXPIRED: "PAIRING_EXPIRED",
   CLIENT_VERSION_MISMATCH: "CLIENT_VERSION_MISMATCH",
 } as const;
 
 type ConnectErrorDetailCode =
   (typeof ConnectErrorDetailCodes)[keyof typeof ConnectErrorDetailCodes];
 
-/** Pairing-specific reasons clients can display and use for reconnect policy. */
-const ConnectPairingRequiredReasons = {
-  NOT_PAIRED: "not-paired",
-  ROLE_UPGRADE: "role-upgrade",
-  SCOPE_UPGRADE: "scope-upgrade",
-  METADATA_UPGRADE: "metadata-upgrade",
-} as const;
+export type ConnectPairingRequiredReason = keyof typeof PAIRING_CONNECT_REASON_METADATA;
 
-export type ConnectPairingRequiredReason =
-  (typeof ConnectPairingRequiredReasons)[keyof typeof ConnectPairingRequiredReasons];
+const CONNECT_RECOVERY_NEXT_STEP_VALUES = [
+  "retry_with_device_token",
+  "update_auth_configuration",
+  "update_auth_credentials",
+  "wait_then_retry",
+  "review_auth_configuration",
+] as const;
+type ConnectRecoveryNextStep = (typeof CONNECT_RECOVERY_NEXT_STEP_VALUES)[number];
 
-/** Suggested client-side recovery action for structured connect errors. */
-type ConnectRecoveryNextStep =
-  | "retry_with_device_token"
-  | "update_auth_configuration"
-  | "update_auth_credentials"
-  | "wait_then_retry"
-  | "review_auth_configuration";
-
-/** Optional retry guidance extracted from gateway connect-error details. */
 type ConnectErrorRecoveryAdvice = {
   canRetryWithDeviceToken?: boolean;
   recommendedNextStep?: ConnectRecoveryNextStep;
 };
 
-/** Full structured details for pairing-required connect failures. */
 type PairingConnectErrorDetails = {
   code: typeof ConnectErrorDetailCodes.PAIRING_REQUIRED;
   reason?: ConnectPairingRequiredReason;
@@ -85,6 +129,8 @@ type PairingConnectErrorDetails = {
   recommendedNextStep?: ConnectRecoveryNextStep;
   retryable?: boolean;
   pauseReconnect?: boolean;
+  waitForResolution?: boolean;
+  tickIntervalMs?: number;
   deviceId?: string;
   requestedRole?: string;
   requestedScopes?: string[];
@@ -92,65 +138,39 @@ type PairingConnectErrorDetails = {
   approvedScopes?: string[];
 };
 
-/** Compact pairing-required subset used by reconnect/status surfaces. */
 export type ConnectPairingRequiredDetails = Pick<
   PairingConnectErrorDetails,
   "reason" | "requestId"
 >;
 
-const CONNECT_RECOVERY_NEXT_STEP_VALUES: ReadonlySet<ConnectRecoveryNextStep> = new Set([
-  "retry_with_device_token",
-  "update_auth_configuration",
-  "update_auth_credentials",
-  "wait_then_retry",
-  "review_auth_configuration",
-]);
-
-const CONNECT_PAIRING_REQUIRED_REASON_VALUES: ReadonlySet<ConnectPairingRequiredReason> = new Set(
-  Object.values(ConnectPairingRequiredReasons),
-);
 const PAIRING_CONNECT_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-const PAIRING_CONNECT_REASON_METADATA: Readonly<
-  Record<
-    ConnectPairingRequiredReason,
-    {
-      requirement: string;
-      remediationHint: string;
-      recoveryTitle: string;
-    }
-  >
-> = {
+const PAIRING_CONNECT_REASON_METADATA = {
   "not-paired": {
+    message: "device pairing required",
     requirement: "device is not approved yet",
     remediationHint: "Approve this device from the pending pairing requests.",
     recoveryTitle: "Gateway pairing approval required.",
   },
   "role-upgrade": {
+    message: "role upgrade pending approval",
     requirement: "device is asking for a higher role than currently approved",
     remediationHint: "Review the requested role upgrade, then approve the pending request.",
     recoveryTitle: "Gateway role upgrade approval required.",
   },
   "scope-upgrade": {
+    message: "scope upgrade pending approval",
     requirement: "device is asking for more scopes than currently approved",
     remediationHint: "Review the requested scopes, then approve the pending upgrade.",
     recoveryTitle: "Gateway scope upgrade approval required.",
   },
   "metadata-upgrade": {
+    message: "device metadata change pending approval",
     requirement: "device identity changed and must be re-approved",
     remediationHint: "Review the refreshed device details, then approve the pending request.",
     recoveryTitle: "Gateway device refresh approval required.",
   },
-};
-
-const CONNECT_PAIRING_REQUIRED_MESSAGE_BY_REASON: Readonly<
-  Record<ConnectPairingRequiredReason, string>
-> = {
-  "not-paired": "device pairing required",
-  "role-upgrade": "role upgrade pending approval",
-  "scope-upgrade": "scope upgrade pending approval",
-  "metadata-upgrade": "device metadata change pending approval",
-};
+} as const;
 
 const AUTH_CONNECT_ERROR_CODES = new Map<string | undefined, ConnectErrorDetailCode>([
   ["token_missing", ConnectErrorDetailCodes.AUTH_TOKEN_MISSING],
@@ -166,6 +186,8 @@ const AUTH_CONNECT_ERROR_CODES = new Map<string | undefined, ConnectErrorDetailC
   ["tailscale_user_mismatch", ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISMATCH],
   ["rate_limited", ConnectErrorDetailCodes.AUTH_RATE_LIMITED],
   ["device_token_mismatch", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH],
+  ["issuer-generation-stale", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE],
+  ["legacy-browser-token", ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY],
   ["scope_mismatch", ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH],
   [undefined, ConnectErrorDetailCodes.AUTH_REQUIRED],
 ]);
@@ -179,7 +201,6 @@ const DEVICE_AUTH_CONNECT_ERROR_CODES = new Map<string | undefined, ConnectError
   ["device-public-key", ConnectErrorDetailCodes.DEVICE_AUTH_PUBLIC_KEY_INVALID],
 ]);
 
-/** Maps internal auth failure reasons to public connect-error detail codes. */
 export function resolveAuthConnectErrorDetailCode(
   reason: string | undefined,
 ): ConnectErrorDetailCode {
@@ -189,14 +210,12 @@ export function resolveAuthConnectErrorDetailCode(
   return AUTH_CONNECT_ERROR_CODES.get(reason) ?? ConnectErrorDetailCodes.AUTH_UNAUTHORIZED;
 }
 
-/** Maps device-auth verifier reasons to public connect-error detail codes. */
 export function resolveDeviceAuthConnectErrorDetailCode(
   reason: string | undefined,
 ): ConnectErrorDetailCode {
   return DEVICE_AUTH_CONNECT_ERROR_CODES.get(reason) ?? ConnectErrorDetailCodes.DEVICE_AUTH_INVALID;
 }
 
-/** Reads a non-empty detail code from an untrusted error details payload. */
 export function readConnectErrorDetailCode(details: unknown): string | null {
   if (!isProtocolRecord(details)) {
     return null;
@@ -204,7 +223,6 @@ export function readConnectErrorDetailCode(details: unknown): string | null {
   return normalizeOptionalProtocolString(details.code) ?? null;
 }
 
-/** Read the exact target artifact from an untrusted reload-required rejection. */
 export function readControlUiBuildMismatchId(details: unknown): string | null {
   const code = readConnectErrorDetailCode(details);
   if (
@@ -221,7 +239,6 @@ export function readControlUiBuildMismatchId(details: unknown): string | null {
   return gatewayBuildId;
 }
 
-/** Extracts normalized retry advice from untrusted connect-error details. */
 export function readConnectErrorRecoveryAdvice(details: unknown): ConnectErrorRecoveryAdvice {
   if (!isProtocolRecord(details)) {
     return {};
@@ -238,19 +255,16 @@ export function readConnectErrorRecoveryAdvice(details: unknown): ConnectErrorRe
 
 function normalizeConnectRecoveryNextStep(value: unknown): ConnectRecoveryNextStep | undefined {
   const normalized = normalizeOptionalProtocolString(value) ?? "";
-  return CONNECT_RECOVERY_NEXT_STEP_VALUES.has(normalized as ConnectRecoveryNextStep)
-    ? (normalized as ConnectRecoveryNextStep)
-    : undefined;
+  return CONNECT_RECOVERY_NEXT_STEP_VALUES.find((candidate) => candidate === normalized);
 }
 
 function normalizePairingConnectReason(value: unknown): ConnectPairingRequiredReason | undefined {
   const normalized = normalizeOptionalProtocolString(value) ?? "";
-  return CONNECT_PAIRING_REQUIRED_REASON_VALUES.has(normalized as ConnectPairingRequiredReason)
+  return Object.hasOwn(PAIRING_CONNECT_REASON_METADATA, normalized)
     ? (normalized as ConnectPairingRequiredReason)
     : undefined;
 }
 
-/** Normalizes pairing request ids before echoing them in close reasons or UI text. */
 export function normalizePairingConnectRequestId(value: unknown): string | undefined {
   const normalized = normalizeOptionalProtocolString(value);
   return normalized && PAIRING_CONNECT_REQUEST_ID_PATTERN.test(normalized) ? normalized : undefined;
@@ -267,6 +281,10 @@ function createPairingConnectErrorDetails(
     ...(params.recommendedNextStep ? { recommendedNextStep: params.recommendedNextStep } : {}),
     ...(params.retryable !== undefined ? { retryable: params.retryable } : {}),
     ...(params.pauseReconnect !== undefined ? { pauseReconnect: params.pauseReconnect } : {}),
+    ...(params.waitForResolution !== undefined
+      ? { waitForResolution: params.waitForResolution }
+      : {}),
+    ...(params.tickIntervalMs !== undefined ? { tickIntervalMs: params.tickIntervalMs } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
     ...(params.requestedRole ? { requestedRole: params.requestedRole } : {}),
     ...(params.requestedScopes ? { requestedScopes: params.requestedScopes } : {}),
@@ -275,7 +293,6 @@ function createPairingConnectErrorDetails(
   };
 }
 
-/** Human-readable requirement summary for a pairing-required reason. */
 export function describePairingConnectRequirement(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -284,7 +301,6 @@ export function describePairingConnectRequirement(
     : "device approval is required";
 }
 
-/** Builds the gateway close/error message for a pairing-required connect failure. */
 export function buildPairingConnectErrorMessage(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -293,15 +309,6 @@ export function buildPairingConnectErrorMessage(
     : "pairing required";
 }
 
-function buildPairingConnectRemediationHint(
-  reason: ConnectPairingRequiredReason | undefined,
-): string {
-  return reason
-    ? PAIRING_CONNECT_REASON_METADATA[reason].remediationHint
-    : "Approve the pending device request before retrying.";
-}
-
-/** Short user-facing recovery title for pairing-required connect failures. */
 export function buildPairingConnectRecoveryTitle(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -310,7 +317,6 @@ export function buildPairingConnectRecoveryTitle(
     : "Gateway pairing approval required.";
 }
 
-/** Builds sanitized structured details for a pairing-required connect failure. */
 export function buildPairingConnectErrorDetails(
   params: Omit<PairingConnectErrorDetails, "code" | "reason"> & {
     reason: ConnectPairingRequiredReason | undefined;
@@ -322,6 +328,8 @@ export function buildPairingConnectErrorDetails(
     recommendedNextStep: params.recommendedNextStep,
     retryable: params.retryable,
     pauseReconnect: params.pauseReconnect,
+    waitForResolution: params.waitForResolution,
+    tickIntervalMs: params.tickIntervalMs,
   });
 }
 
@@ -333,7 +341,9 @@ function normalizePairingConnectMetadata(
     requestId: normalizePairingConnectRequestId(details.requestId),
     remediationHint:
       normalizeOptionalProtocolString(details.remediationHint) ??
-      buildPairingConnectRemediationHint(reason),
+      (reason
+        ? PAIRING_CONNECT_REASON_METADATA[reason].remediationHint
+        : "Approve the pending device request before retrying."),
     deviceId: normalizeOptionalProtocolString(details.deviceId),
     requestedRole: normalizeOptionalProtocolString(details.requestedRole),
     requestedScopes: normalizeOptionalTrimmedStringList(details.requestedScopes),
@@ -342,7 +352,6 @@ function normalizePairingConnectMetadata(
   };
 }
 
-/** Builds a sanitized close reason string for WebSocket pairing rejections. */
 export function buildPairingConnectCloseReason(params: {
   reason: ConnectPairingRequiredReason | undefined;
   requestId?: string;
@@ -352,7 +361,6 @@ export function buildPairingConnectCloseReason(params: {
   return requestId ? `${message} (requestId: ${requestId})` : message;
 }
 
-/** Reads and backfills pairing-required details from an untrusted details object. */
 export function readPairingConnectErrorDetails(
   details: unknown,
 ): PairingConnectErrorDetails | null {
@@ -370,10 +378,17 @@ export function readPairingConnectErrorDetails(
     retryable: typeof details.retryable === "boolean" ? details.retryable : undefined,
     pauseReconnect:
       typeof details.pauseReconnect === "boolean" ? details.pauseReconnect : undefined,
+    waitForResolution:
+      typeof details.waitForResolution === "boolean" ? details.waitForResolution : undefined,
+    tickIntervalMs:
+      typeof details.tickIntervalMs === "number" &&
+      Number.isSafeInteger(details.tickIntervalMs) &&
+      details.tickIntervalMs > 0
+        ? details.tickIntervalMs
+        : undefined,
   });
 }
 
-/** Parses legacy/string-only pairing-required messages into structured details. */
 export function readConnectPairingRequiredMessage(
   message: string | null | undefined,
 ): ConnectPairingRequiredDetails | null {
@@ -381,18 +396,18 @@ export function readConnectPairingRequiredMessage(
   if (!normalizedMessage) {
     return null;
   }
-  const normalized = normalizedMessage.trim().toLowerCase();
+  const normalized = normalizedMessage.toLowerCase();
   let reason: ConnectPairingRequiredReason | undefined;
-  for (const [candidate, prefix] of Object.entries(
-    CONNECT_PAIRING_REQUIRED_MESSAGE_BY_REASON,
-  ) as Array<[ConnectPairingRequiredReason, string]>) {
-    if (normalized.includes(prefix)) {
+  for (const [candidate, metadata] of Object.entries(PAIRING_CONNECT_REASON_METADATA) as Array<
+    [ConnectPairingRequiredReason, { message: string }]
+  >) {
+    if (normalized.includes(metadata.message)) {
       reason = candidate;
       break;
     }
   }
   if (!reason && normalized.includes("pairing required")) {
-    reason = ConnectPairingRequiredReasons.NOT_PAIRED;
+    reason = "not-paired";
   }
   if (!reason) {
     return null;
@@ -407,11 +422,14 @@ export function readConnectPairingRequiredMessage(
 }
 
 const PAIRING_APPROVAL_REMEDIATION =
-  "Run `openclaw devices approve --latest` to preview the pending request, then rerun the printed " +
-  "`openclaw devices approve <requestId>` command and reconnect (pass the same --url and " +
-  "--token/--password flags if you connected with explicit credentials).";
+  "Approve this request from the Gateway host: run " +
+  "`openclaw devices approve --latest` there to preview the pending request, then run the printed " +
+  "`openclaw devices approve <requestId>` command (add --url and --token/--password if that " +
+  "CLI needs them to reach the Gateway), or approve it in the Gateway's Control UI " +
+  "(Settings -> Devices). Then reconnect.";
 const DEVICE_TOKEN_REMEDIATION =
-  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
+  "Rotate the paired-device token with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect. " +
+  "If it doesn’t reconnect on its own, pair it again.";
 const SHARED_TOKEN_REMEDIATION =
   "Verify `gateway.remote.token` matches `gateway.auth.token`. If a paired-device token is stale, " +
   "rotate it with `openclaw devices rotate --device <deviceId> --role operator`, then reconnect.";
@@ -439,18 +457,12 @@ function readIdentityProxyRejection(details: unknown): { cloudflareAccess: boole
     return null;
   }
   const location = normalizeOptionalProtocolString(details.location);
-  if (!location) {
-    return { cloudflareAccess: false };
-  }
-  try {
-    const hostname = new URL(location).hostname.toLowerCase().replace(/\.+$/u, "");
-    return { cloudflareAccess: hostname.endsWith(".cloudflareaccess.com") };
-  } catch {
-    return { cloudflareAccess: false };
-  }
+  const hostname = URL.parse(location ?? "")
+    ?.hostname.toLowerCase()
+    .replace(/\.+$/u, "");
+  return { cloudflareAccess: hostname?.endsWith(".cloudflareaccess.com") ?? false };
 }
 
-/** Classifies Gateway connect failures from structured details, with one legacy text fallback. */
 export function classifyGatewayConnectFailure(input: {
   details?: unknown;
   reason?: string | null;
@@ -475,6 +487,16 @@ export function classifyGatewayConnectFailure(input: {
           ? formatConnectPairingRequiredMessage(input.details)
           : (userMessage ?? "device pairing required"),
       remediation: PAIRING_APPROVAL_REMEDIATION,
+    };
+  }
+  if (
+    code === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+    code === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY
+  ) {
+    return {
+      kind: "auth-rejected" as const,
+      userMessage: userMessage ?? "Pair this browser again.",
+      remediation: "Pair this browser again.",
     };
   }
   const identityProxy = readIdentityProxyRejection(input.details);
@@ -536,22 +558,18 @@ export function classifyGatewayConnectFailure(input: {
   };
 }
 
-/** Formats pairing-required details into the canonical user-facing message. */
 export function formatConnectPairingRequiredMessage(details: unknown): string {
   const pairing = readPairingConnectErrorDetails(details);
-  const base =
-    CONNECT_PAIRING_REQUIRED_MESSAGE_BY_REASON[
-      pairing?.reason ?? ConnectPairingRequiredReasons.NOT_PAIRED
-    ];
+  const base = PAIRING_CONNECT_REASON_METADATA[pairing?.reason ?? "not-paired"].message;
   return pairing?.requestId ? `${base} (requestId: ${pairing.requestId})` : base;
 }
 
-/** Formats connect errors using structured details before falling back to raw messages. */
 export function formatConnectErrorMessage(params: { message?: string; details?: unknown }): string {
-  if (readConnectErrorDetailCode(params.details) === ConnectErrorDetailCodes.PAIRING_REQUIRED) {
+  const code = readConnectErrorDetailCode(params.details);
+  if (code === ConnectErrorDetailCodes.PAIRING_REQUIRED) {
     return formatConnectPairingRequiredMessage(params.details);
   }
-  if (readConnectErrorDetailCode(params.details) === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {
+  if (code === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {
     return formatProtocolMismatchMessage(params.message, params.details);
   }
   return normalizeOptionalProtocolString(params.message) ?? "gateway request failed";
@@ -564,28 +582,22 @@ function formatProtocolMismatchMessage(message: string | undefined, details: unk
     expectedProtocol?: unknown;
     minimumProbeProtocol?: unknown;
   };
-  const clientMin = normalizeProtocolNumber(raw.clientMinProtocol);
-  const clientMax = normalizeProtocolNumber(raw.clientMaxProtocol);
-  const expected = normalizeProtocolNumber(raw.expectedProtocol);
-  const probeMin = normalizeProtocolNumber(raw.minimumProbeProtocol);
+  const clientMin = asPositiveInteger(raw.clientMinProtocol);
+  const clientMax = asPositiveInteger(raw.clientMaxProtocol);
+  const expected = asPositiveInteger(raw.expectedProtocol);
+  const probeMin = asPositiveInteger(raw.minimumProbeProtocol);
   const parts: string[] = [];
   if (clientMin !== undefined && clientMax !== undefined) {
     parts.push(
-      clientMin === clientMax
-        ? `Control UI v${clientMin}`
-        : `Control UI v${clientMin}-v${clientMax}`,
+      clientMin === clientMax ? `Web app v${clientMin}` : `Web app v${clientMin}-v${clientMax}`,
     );
   }
   if (expected !== undefined) {
     parts.push(`Gateway v${expected}`);
   }
   if (probeMin !== undefined) {
-    parts.push(`probe min v${probeMin}`);
+    parts.push(`connection check min v${probeMin}`);
   }
   const normalized = normalizeOptionalProtocolString(message) ?? "protocol mismatch";
   return parts.length > 0 ? `${normalized}: ${parts.join(", ")}` : normalized;
-}
-
-function normalizeProtocolNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
 }

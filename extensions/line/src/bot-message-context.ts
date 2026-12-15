@@ -1,11 +1,10 @@
 import type { webhook } from "@line/bot-sdk";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildChannelInboundEventContext,
   formatInboundMediaUnavailableText,
   formatInboundEnvelope,
   formatLocationText,
-  resolveInboundSessionEnvelopeContext,
+  resolveInboundSessionEnvelopeContextAsync,
   toInboundMediaFactsWithMetadata,
   toLocationContext,
   type BuildChannelInboundEventContextParams,
@@ -27,6 +26,7 @@ import {
   resolvePinnedMainDmOwnerFromAllowlist,
   resolveConfiguredBindingRoute,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
   parseAgentSessionKey,
@@ -34,17 +34,17 @@ import {
   resolveInboundLastRouteSessionKey,
   type ResolvedAgentRoute,
 } from "openclaw/plugin-sdk/routing";
-import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   normalizeOptionalString,
   normalizeStringEntries,
   readNonEmptyStringPreservingWhitespace,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeLineAllowEntry } from "./bot-access.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { resolveLineMentionStrippedText } from "./mentions.js";
 import { readLineQuoteToken, recordLineQuoteToken } from "./quote-tokens.js";
+import { getLineRuntime } from "./runtime.js";
 import { getLineGroupName, getUserProfile } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 
@@ -63,7 +63,6 @@ interface BuildLineMessageContextParams {
   event: MessageEvent;
   allMedia: MediaRef[];
   mediaUnavailable?: boolean;
-  /** Parts LINE announced for this send but never delivered. */
   missingParts?: number;
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
@@ -74,7 +73,6 @@ interface BuildLineMessageContextParams {
   ) => Promise<ResolvedChannelMessageIngress>;
   inboundHistory?: HistoryEntry[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }
 
 type LineSourceInfo = {
@@ -98,34 +96,14 @@ export function getLineSourceInfo(source: EventSource): LineSourceInfo {
     return { userId: undefined, groupId: undefined, roomId: undefined, isGroup: false };
   }
   const userId =
-    source.type === "user"
+    source.type === "user" || source.type === "group" || source.type === "room"
       ? source.userId
-      : source.type === "group"
-        ? source.userId
-        : source.type === "room"
-          ? source.userId
-          : undefined;
+      : undefined;
   const groupId = source.type === "group" ? source.groupId : undefined;
   const roomId = source.type === "room" ? source.roomId : undefined;
   const isGroup = source.type === "group" || source.type === "room";
 
   return { userId, groupId, roomId, isGroup };
-}
-
-function buildPeerId(source: EventSource): string {
-  if (!source) {
-    return "unknown";
-  }
-  const groupKey =
-    normalizeOptionalString(source.type === "group" ? source.groupId : undefined) ??
-    normalizeOptionalString(source.type === "room" ? source.roomId : undefined);
-  if (groupKey) {
-    return groupKey;
-  }
-  if (source.type === "user" && source.userId) {
-    return source.userId;
-  }
-  return "unknown";
 }
 
 export async function prepareLineInboundRoute(params: {
@@ -134,7 +112,8 @@ export async function prepareLineInboundRoute(params: {
   account: ResolvedLineAccount;
 }): Promise<PreparedLineInboundRoute> {
   const { userId, groupId, roomId, isGroup } = getLineSourceInfo(params.source);
-  const peerId = buildPeerId(params.source);
+  const peerId =
+    normalizeOptionalString(groupId ?? roomId) ?? (!isGroup && userId ? userId : "unknown");
   const routeInput = {
     channel: "line",
     accountId: params.account.accountId,
@@ -155,7 +134,6 @@ export async function prepareLineInboundRoute(params: {
       "LINE conversation binding owner is temporarily unavailable; retry the message.",
     );
   }
-  // Use the binding owner before consulting ordinary agent selection or channel bindings.
   const resolveScopeRoute = (agentId?: string) =>
     resolveAgentRoute({
       ...routeInput,
@@ -218,11 +196,6 @@ async function resolveLineInboundRoute(params: {
       undefined,
       runtimeRoute.bindingRecord.conversation,
     );
-    logVerbose(
-      runtimeRoute.boundSessionKey
-        ? `line: routed via bound conversation ${peerId} -> ${runtimeRoute.boundSessionKey}`
-        : `line: plugin-bound conversation ${peerId}`,
-    );
   }
 
   if (configuredBinding) {
@@ -236,23 +209,12 @@ async function resolveLineInboundRoute(params: {
       );
       throw new Error(`Configured ACP binding unavailable: ${ensured.error}`);
     }
-    logVerbose(
-      `line: using configured ACP binding for ${peerId} -> ${configuredBindingSessionKey}`,
-    );
   }
 
   return prepared;
 }
 
-/**
- * Describe a sticker from what its webhook actually carries: LINE sends up to
- * 15 keywords for the sticker, and a message sticker also carries the sender's
- * own text. The package name is not among those facts and cannot be derived
- * from the package id, so it is not part of the description.
- */
 function describeLineSticker(sticker: StickerEventMessage): string {
-  // Sender-authored text is authoritative; LINE's experimental keywords are a
-  // random selection and only describe stickers that carry no sender text.
   const description =
     readNonEmptyStringPreservingWhitespace(sticker.text) ??
     normalizeStringEntries(sticker.keywords ?? [])
@@ -263,8 +225,6 @@ function describeLineSticker(sticker: StickerEventMessage): string {
 
 export function readLineTextMessageBody(message: webhook.TextMessageContent): string {
   let text = message.text;
-  // LINE can send an empty "()" alternative; retain meaningful alternatives.
-  // Replace from the end so LINE's UTF-16 offsets survive earlier replacements.
   for (const { index, length } of (message.emojis ?? []).toSorted((a, b) => b.index - a.index)) {
     if (index >= 0 && length === 2 && text.slice(index, index + length) === "()") {
       text = `${text.slice(0, index)}[emoji]${text.slice(index + length)}`;
@@ -322,23 +282,24 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
   commandBody?: string;
   messageSid: string;
   commandAuthorized: boolean;
-  channelIngress?: ResolvedChannelMessageIngress;
+  resolveChannelIngress?: BuildLineMessageContextParams["resolveChannelIngress"];
   media: readonly ChannelInboundMediaInput[];
   locationContext?: ReturnType<typeof toLocationContext>;
-  verboseLog: { kind: "inbound" | "postback"; mediaCount?: number };
   inboundHistory?: Pick<HistoryEntry, "sender" | "body" | "timestamp">[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
+  const channelIngress = await params.resolveChannelIngress?.({
+    agentId: params.route.agentId,
+    sessionKey: params.route.sessionKey,
+    messageId: params.messageSid,
+    inboundEventKind: "user_request",
+  });
   const senderId = params.source.userId ?? "unknown";
   const clientOpts = {
     cfg: params.cfg,
     accountId: params.account.accountId,
     channelAccessToken: params.account.channelAccessToken,
   };
-  // A LINE webhook carries no display name and no group name, so both are
-  // separate lookups. They are cached, they run in parallel, and either one
-  // failing degrades to the raw id rather than failing the turn.
   const [senderName, groupName] = await Promise.all([
     params.source.userId
       ? getUserProfile(params.source.userId, {
@@ -372,11 +333,12 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
       })
     : undefined;
 
-  const { storePath, envelopeOptions, previousTimestamp } = resolveInboundSessionEnvelopeContext({
-    cfg: params.cfg,
-    agentId: params.route.agentId,
-    sessionKey: params.route.sessionKey,
-  });
+  const { storePath, envelopeOptions, previousTimestamp } =
+    await resolveInboundSessionEnvelopeContextAsync({
+      cfg: params.cfg,
+      agentId: params.route.agentId,
+      sessionKey: params.route.sessionKey,
+    });
 
   const agentBody = params.agentBody ?? params.rawBody;
   const media =
@@ -395,8 +357,8 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     envelope: envelopeOptions,
   });
 
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
-    channelIngress: params.channelIngress,
+  const ctxPayload = getLineRuntime().channel.inbound.buildContext({
+    channelIngress,
     channel: "line",
     accountId: params.route.accountId,
     messageId: params.messageSid,
@@ -442,17 +404,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     route: params.route,
     sessionKey: params.route.sessionKey,
   });
-  if (shouldLogVerbose()) {
-    const preview = truncateUtf16Safe(body, 200).replace(/\n/g, "\\n");
-    const mediaInfo =
-      params.verboseLog.kind === "inbound" && (params.verboseLog.mediaCount ?? 0) > 1
-        ? ` mediaCount=${params.verboseLog.mediaCount}`
-        : "";
-    const label = params.verboseLog.kind === "inbound" ? "line inbound" : "line postback";
-    logVerbose(
-      `${label}: from=${ctxPayload.From} len=${body.length}${mediaInfo} preview="${preview}"`,
-    );
-  }
 
   return {
     ctxPayload,
@@ -464,7 +415,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     route: params.route,
     replyToken: params.event.replyToken,
     accountId: params.account.accountId,
-    // A group's configured skill scope belongs to the turn that answers it.
     skillFilter: groupConfig?.skills,
     turn: {
       storePath,
@@ -524,12 +474,18 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
   const nativeMediaKind = extractNativeMediaKind(message);
   const mediaFacts: ChannelInboundMediaInput[] =
     allMedia.length > 0
-      ? allMedia.map((media) => ({ ...media, kind: nativeMediaKind }))
+      ? allMedia.map(({ path, contentType, fileName }) => ({
+          path,
+          contentType,
+          fileName,
+          kind:
+            nativeMediaKind === "document" && contentType?.startsWith("image/")
+              ? "image"
+              : nativeMediaKind,
+        }))
       : nativeMediaKind
         ? [{ kind: nativeMediaKind }]
         : [];
-  // The turn answers what arrived. Saying so keeps the agent from describing a
-  // short set as the whole send.
   const shortfallNotice = params.missingParts
     ? `[line: ${params.missingParts === 1 ? "1 more image in this send was" : `${params.missingParts} more images in this send were`} not delivered]`
     : undefined;
@@ -547,8 +503,6 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     return null;
   }
 
-  // Quoting a message back needs the token that arrived with it, and only a
-  // message the agent is given can later be named as the one being answered.
   recordLineQuoteToken({
     accountId: account.accountId,
     chatId: peerId,
@@ -574,23 +528,13 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     source,
     rawBody,
     agentBody,
-    // The agent still reads the message as sent; only command parsing drops the
-    // mention, which LINE requires before a group message reaches the bot.
     commandBody: resolveLineMentionStrippedText(message) || rawBody,
     mentions: params.mentions,
     messageSid: messageId,
     commandAuthorized,
-    // Conversation bindings can replace the base route; bind only to the final route.
-    channelIngress: await params.resolveChannelIngress?.({
-      agentId: route.agentId,
-      sessionKey: route.sessionKey,
-      messageId,
-      inboundEventKind: "user_request",
-    }),
-    buildContext: params.buildContext,
+    resolveChannelIngress: params.resolveChannelIngress,
     media: mediaFacts,
     locationContext,
-    verboseLog: { kind: "inbound", mediaCount: allMedia.length },
     inboundHistory,
   });
 }
@@ -603,7 +547,6 @@ export async function buildLinePostbackContext(params: {
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   const { event, cfg, account, commandAuthorized } = params;
 
@@ -618,15 +561,13 @@ export async function buildLinePostbackContext(params: {
   if (!rawBody) {
     return null;
   }
-  let agentBody = rawBody;
-  if (rawBody.includes("line.action=")) {
+  let agentBody = agentControlText(rawBody) ?? rawBody;
+  if (agentBody === rawBody && rawBody.includes("line.action=")) {
     const searchParams = new URLSearchParams(rawBody);
     const action = searchParams.get("line.action") ?? "";
     const device = searchParams.get("line.device");
     agentBody = device ? `line action ${action} device ${device}` : `line action ${action}`;
   }
-  // LINE returns picker and rich-menu choices separately from callback data.
-  // Sort them for stable prompt bytes, but keep rawBody unchanged for command auth.
   for (const [key, value] of Object.entries(event.postback.params ?? {}).toSorted(
     ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
   )) {
@@ -647,15 +588,8 @@ export async function buildLinePostbackContext(params: {
     agentBody,
     messageSid,
     commandAuthorized,
-    channelIngress: await params.resolveChannelIngress?.({
-      agentId: route.agentId,
-      sessionKey: route.sessionKey,
-      messageId: messageSid,
-      inboundEventKind: "user_request",
-    }),
-    buildContext: params.buildContext,
+    resolveChannelIngress: params.resolveChannelIngress,
     media: [],
-    verboseLog: { kind: "postback" },
   });
 }
 

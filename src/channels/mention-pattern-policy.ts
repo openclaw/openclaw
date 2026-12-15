@@ -3,9 +3,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { MentionPatternsMode, MentionPatternsPolicyConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/**
- * Inputs for resolving whether mention-pattern matching is enabled in a conversation.
- */
 export type ResolveMentionPatternPolicyParams = {
   cfg?: OpenClawConfig;
   provider?: string;
@@ -14,9 +11,6 @@ export type ResolveMentionPatternPolicyParams = {
   agentId?: string;
 };
 
-/**
- * Effective mention-pattern policy after provider and conversation allow/deny rules.
- */
 export type ResolvedMentionPatternPolicy = {
   effectiveMode: MentionPatternsMode;
   allowMatched: boolean;
@@ -36,9 +30,6 @@ function resolveProviderMentionPatternsPolicy(
   return isRecord(policy) ? policy : undefined;
 }
 
-/**
- * Resolves provider-scoped mention-pattern policy for a single conversation.
- */
 export function resolveMentionPatternPolicy(
   params: ResolveMentionPatternPolicyParams,
 ): ResolvedMentionPatternPolicy {
@@ -59,8 +50,6 @@ export function resolveMentionPatternPolicy(
     (providerPolicy?.denyIn ?? []).some(
       (value) => normalizeOptionalString(value) === conversationId,
     );
-  // Deny always wins. In allow mode everything is enabled except explicit denies; in deny mode
-  // only explicitly allowed conversations are enabled.
   const enabled = effectiveMode === "allow" ? !denyMatched : allowMatched && !denyMatched;
 
   return { effectiveMode, allowMatched, denyMatched, enabled };

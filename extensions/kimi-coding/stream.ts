@@ -1,8 +1,14 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple, type ToolCall } from "openclaw/plugin-sdk/llm";
+import {
+  resolveOpenAIRequestReasoning,
+  streamSimple,
+  type AssistantMessage,
+  type ToolCall,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeOpenAICompatibleReasoningReplay,
+  mapAssistantMessageStream,
   streamWithPayloadPatch,
   transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -12,7 +18,11 @@ import {
   isRecord,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isKimiK3ModelId } from "./provider-policy-api.js";
+import {
+  isKimiCodeEnabledOnlyModelId,
+  isKimiK3ModelId,
+  KIMI_K3_THINKING_EFFORTS,
+} from "./provider-policy-api.js";
 
 const TOOL_CALLS_SECTION_BEGIN = "<|tool_calls_section_begin|>";
 const TOOL_CALLS_SECTION_END = "<|tool_calls_section_end|>";
@@ -21,7 +31,6 @@ const TOOL_CALL_ARGUMENT_BEGIN = "<|tool_call_argument_begin|>";
 const TOOL_CALL_END = "<|tool_call_end|>";
 
 type KimiThinkingType = "enabled" | "disabled";
-type KimiK3ThinkingEffort = "low" | "high" | "max";
 type KimiThinkingConfig = {
   type: KimiThinkingType;
   budget_tokens?: number;
@@ -39,15 +48,6 @@ const KIMI_ANTHROPIC_THINKING_BUDGETS: Record<Exclude<KimiThinkingLevel, "off">,
 };
 const KIMI_ANTHROPIC_VISIBLE_OUTPUT_RESERVE_TOKENS = 1024;
 const KIMI_ANTHROPIC_MIN_OUTPUT_TOKENS = 16000;
-const KIMI_K3_THINKING_EFFORTS: Record<Exclude<KimiThinkingLevel, "off">, KimiK3ThinkingEffort> = {
-  minimal: "low",
-  low: "low",
-  medium: "high",
-  high: "high",
-  adaptive: "high",
-  xhigh: "max",
-  max: "max",
-};
 
 function ensureKimiAnthropicMaxTokens(
   payloadObj: Record<string, unknown>,
@@ -115,7 +115,6 @@ function resolveKimiThinkingConfig(
 
 function parseKimiTaggedToolCalls(text: string): ToolCall[] | null {
   const trimmed = text.trim();
-  // Kimi emits tagged tool-call sections as standalone text blocks on this path.
   if (!trimmed.startsWith(TOOL_CALLS_SECTION_BEGIN) || !trimmed.endsWith(TOOL_CALLS_SECTION_END)) {
     return null;
   }
@@ -181,20 +180,11 @@ function parseKimiTaggedToolCalls(text: string): ToolCall[] | null {
   return toolCalls.length > 0 ? toolCalls : null;
 }
 
-function rewriteKimiTaggedToolCallsInMessage(message: unknown): void {
-  const record = asOptionalObjectRecord(message);
-  if (!record || !Array.isArray(record.content)) {
-    return;
-  }
-
+function rewriteKimiTaggedToolCallsInMessage(message: AssistantMessage): void {
   let changed = false;
-  const nextContent: unknown[] = [];
-  for (const block of record.content) {
-    const typedBlock = asOptionalObjectRecord(block);
-    const parsed =
-      typedBlock?.type === "text" && typeof typedBlock.text === "string"
-        ? parseKimiTaggedToolCalls(typedBlock.text)
-        : null;
+  const nextContent: AssistantMessage["content"] = [];
+  for (const block of message.content) {
+    const parsed = block.type === "text" ? parseKimiTaggedToolCalls(block.text) : null;
     if (!parsed) {
       nextContent.push(block);
       continue;
@@ -208,36 +198,40 @@ function rewriteKimiTaggedToolCallsInMessage(message: unknown): void {
     return;
   }
 
-  record.content = nextContent;
-  if (record.stopReason === "stop") {
-    record.stopReason = "toolUse";
+  message.content = nextContent;
+  if (message.stopReason === "stop") {
+    message.stopReason = "toolUse";
   }
-}
-
-function createKimiToolCallMarkupWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
-  const underlying = baseStreamFn ?? streamSimple;
-  return (model, context, options) => {
-    const maybeStream = underlying(model, context, options);
-    if (maybeStream && typeof maybeStream === "object" && "then" in maybeStream) {
-      return Promise.resolve(maybeStream).then((stream) =>
-        transformProviderStreamMessages(stream, rewriteKimiTaggedToolCallsInMessage),
-      );
-    }
-    return transformProviderStreamMessages(maybeStream, rewriteKimiTaggedToolCallsInMessage);
-  };
 }
 
 export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const configured = normalizeKimiThinkingConfig(ctx.extraParams?.thinking);
+  const extraBody = asOptionalObjectRecord(
+    ctx.extraParams?.extra_body ?? ctx.extraParams?.extraBody,
+  );
+  const templateKwargs = asOptionalObjectRecord(
+    extraBody?.chat_template_kwargs ??
+      ctx.extraParams?.chat_template_kwargs ??
+      ctx.extraParams?.chatTemplateKwargs,
+  );
   const underlying = ctx.streamFn ?? streamSimple;
-  return createKimiToolCallMarkupWrapper((model, context, options) => {
-    const anthropic = (ctx.sourceApi ?? model.api) === "anthropic-messages";
+  return (model, context, options) => {
+    const api = ctx.sourceApi ?? model.api;
+    const anthropic = api === "anthropic-messages";
     const k3 = anthropic && isKimiK3ModelId(model.id);
-    const thinkingLevel = options?.reasoning ?? ctx.thinkingLevel ?? (k3 ? "high" : undefined);
+    const openaiK3 = api === "openai-completions" && isKimiK3ModelId(model.id);
+    const requestedLevel = options?.reasoning ?? ctx.thinkingLevel ?? (k3 ? "high" : undefined);
+    const thinkingLevel =
+      anthropic &&
+      isKimiCodeEnabledOnlyModelId(model.id) &&
+      (!requestedLevel || requestedLevel === "off")
+        ? k3
+          ? "high"
+          : "low"
+        : requestedLevel;
     const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
     const enabledLevel =
-      thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 ? "high" : "low";
-    // Replay needs scalar effort; legacy adaptive keeps its resolved thinking budget.
+      thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
     const nativeLevel = enabledLevel === "adaptive" ? "high" : enabledLevel;
     const reasoning =
       thinkingConfig.type === "disabled"
@@ -247,8 +241,10 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           : nativeLevel;
     const runtimeModel = k3
       ? { ...model, compat: { ...model.compat, allowEmptySignature: true } }
-      : model;
-    return streamWithPayloadPatch(
+      : openaiK3
+        ? { ...model, thinkingLevelMap: { ...KIMI_K3_THINKING_EFFORTS, ...model.thinkingLevelMap } }
+        : model;
+    const stream = streamWithPayloadPatch(
       underlying,
       runtimeModel,
       context,
@@ -267,7 +263,6 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
             payloadObj.thinking = { type: "disabled" };
             delete outputConfig.effort;
           } else {
-            // K3 always uses adaptive thinking; the selected level controls its supported effort.
             payloadObj.thinking = { type: "adaptive", display: "summarized" };
             outputConfig.effort = reasoning;
           }
@@ -283,6 +278,12 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         if (anthropic) {
           ensureKimiAnthropicMaxTokens(payloadObj, thinkingConfig);
         } else {
+          if (openaiK3 && reasoning !== "off" && templateKwargs?.reasoning_effort === undefined) {
+            const { effort } = resolveOpenAIRequestReasoning(runtimeModel, reasoning);
+            if (effort !== undefined) {
+              payloadObj.reasoning_effort = effort;
+            }
+          }
           normalizeOpenAICompatibleReasoningReplay(payloadObj, {
             thinkingEnabled: thinkingConfig.type === "enabled",
             shouldBackfillAssistantMessage: (message) =>
@@ -291,7 +292,10 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         }
       },
     );
-  });
+    return mapAssistantMessageStream(stream, (resolved) =>
+      transformProviderStreamMessages(resolved, rewriteKimiTaggedToolCallsInMessage),
+    );
+  };
 }
 
 function stripContentArrayCacheControl(value: unknown): void {

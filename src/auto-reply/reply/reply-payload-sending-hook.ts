@@ -1,13 +1,16 @@
-// Runs plugin hooks before outbound reply payloads are sent.
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type {
   PluginHookReplyPayloadSendingContext,
   PluginHookReplyUsageState,
 } from "../../plugins/hook-types.js";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 
-/** Runs plugin hooks that may rewrite or cancel an outbound reply payload. */
 export async function runReplyPayloadSendingHook(
   params: {
     payload: ReplyPayload;
@@ -24,6 +27,7 @@ export async function runReplyPayloadSendingHook(
     return params.payload;
   }
 
+  const originalText = params.payload.text;
   const result = await hookRunner.runReplyPayloadSending(
     {
       payload: params.payload,
@@ -39,6 +43,16 @@ export async function runReplyPayloadSendingHook(
   if (result?.cancel) {
     return null;
   }
-  const payload = result?.payload ?? params.payload;
-  return copyReplyPayloadMetadata(params.payload, payload);
+  const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
+  const metadata = getReplyPayloadMetadata(params.payload);
+  if (
+    params.kind === "final" &&
+    params.runId &&
+    (metadata?.runFailureReply || metadata?.terminalProviderError) &&
+    payload.text?.trim() &&
+    payload.text !== originalText
+  ) {
+    setReplyPayloadMetadata(payload, { rewrittenFailure: { runId: params.runId, originalText } });
+  }
+  return payload;
 }

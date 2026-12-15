@@ -1,39 +1,53 @@
 import {
   normalizeJsonSchemaForTypeBox,
   normalizeTypeBoxValidationErrors,
+  prepareJsonSchemaFormats,
+  type JsonSchemaRefinement,
   type TypeBoxValidationError,
 } from "@openclaw/normalization-core/json-schema";
+import { createJsonSchemaValidator } from "@openclaw/normalization-core/json-schema-validator";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-// Compiles plugin manifest schemas for validation without runtime loading.
+import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { Format } from "typebox/format";
-import { Compile, Pointer, type Validator as TypeBoxValidator } from "typebox/schema";
+import {
+  Check,
+  Compile,
+  HasUnevaluated,
+  Pointer,
+  type Validator as TypeBoxValidator,
+} from "typebox/schema";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { getRuntimeExecutionProfile } from "../../standalone-runtime-profile.mjs";
 import { appendAllowedValuesHint, summarizeAllowedValues } from "../config/allowed-values.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
   applyJsonSchemaDefaults,
   findJsonSchemaShapeError,
 } from "../shared/json-schema-defaults.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
-import { PluginLruCache } from "./plugin-lru-cache.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+
+type SchemaValidator = {
+  Check(value: unknown): boolean;
+  Errors(value: unknown): [boolean, TypeBoxValidationError[]];
+};
 
 type CachedValidator = {
   hasDefaults: boolean;
-  validate: TypeBoxValidator;
+  validate: SchemaValidator;
+  validationSchema: JsonSchemaValue;
   schema: JsonSchemaValue;
-  schemaFingerprint: string;
 };
 
-/**
- * JSON Schema document accepted by plugin config and SDK runtime validation.
- * Boolean schemas are valid draft-style schemas and must remain accepted here.
- */
 export type JsonSchemaValue = JsonSchemaObject | boolean;
 
-const schemaCache = new PluginLruCache<CachedValidator>(512);
-const annotationOnlyFormats = [
+const schemaCache = new LruCache<CachedValidator>(512);
+const immutableSchemaValidators = new WeakMap<object, CachedValidator>();
+const annotationOnlyFormats = new Set([
   "date-time",
   "date",
   "duration",
@@ -54,24 +68,35 @@ const annotationOnlyFormats = [
   "uri-template",
   "url",
   "uuid",
-] as const;
+]);
+
+function createPluginFormatPolicy(): ReadonlyMap<string, JsonSchemaRefinement> {
+  const formats = new Map<string, JsonSchemaRefinement>();
+  for (const [name, check] of Format.Entries()) {
+    if (!annotationOnlyFormats.has(name)) {
+      formats.set(name, {
+        check: (value) => typeof value !== "string" || check(value),
+        error: () => `must match format "${name}"`,
+      });
+    }
+  }
+  formats.set("uri", {
+    check: (value) => typeof value !== "string" || URL.canParse(value),
+    error: () => 'must match format "uri"',
+  });
+  return formats;
+}
 
 function schemaHasDefaults(schema: unknown): boolean {
   if (!schema || typeof schema !== "object") {
     return false;
   }
   if (Array.isArray(schema)) {
-    return schema.some((item) => schemaHasDefaults(item));
+    return schema.some(schemaHasDefaults);
   }
-  const record = schema as Record<string, unknown>;
-  if (Object.hasOwn(record, "default")) {
-    return true;
-  }
-  return Object.values(record).some((value) => schemaHasDefaults(value));
+  return Object.hasOwn(schema, "default") || Object.values(schema).some(schemaHasDefaults);
 }
 
-// Transfer only defaults selected by the source; re-evaluating branches on resolved
-// strings changes their meaning. Never restore a reference removed by runtime isolation.
 function applyValidatedSourceDefaults(
   value: unknown,
   source: unknown,
@@ -96,87 +121,55 @@ function applyValidatedSourceDefaults(
   return value;
 }
 
-function compileSchema(schema: JsonSchemaValue): TypeBoxValidator {
-  return withPluginFormatSemantics(() => Compile(normalizeJsonSchemaForTypeBox(schema) as never));
+function createSchemaValidator(schema: JsonSchemaValue): SchemaValidator {
+  const normalized = normalizeJsonSchemaForTypeBox(schema);
+  if (getRuntimeExecutionProfile() !== "embedded-aot") {
+    const validate: TypeBoxValidator = Compile(normalized);
+    if (validate.IsAccelerated() || !HasUnevaluated({}, normalized)) {
+      return validate;
+    }
+  }
+  const validate = createJsonSchemaValidator(normalized);
+  return {
+    Check: validate.check,
+    Errors: (value) => [false, validate.errors(value)],
+  };
 }
 
 function relaxConditionalRequiredKeywords(
   schema: JsonSchemaValue,
   insideConditionalBranch = false,
 ): JsonSchemaValue {
-  if (Array.isArray(schema)) {
-    return schema.map((entry) =>
-      relaxConditionalRequiredKeywords(entry as JsonSchemaValue, insideConditionalBranch),
-    ) as never;
-  }
-  if (!schema || typeof schema !== "object") {
+  if (typeof schema === "boolean") {
     return schema;
   }
   return Object.fromEntries(
     Object.entries(schema)
       .filter(([key]) => !(insideConditionalBranch && key === "required"))
-      .map(([key, value]) => [
-        key,
-        typeof value === "boolean" || (value && typeof value === "object")
-          ? relaxConditionalRequiredKeywords(
-              value as JsonSchemaValue,
-              insideConditionalBranch || key === "then" || key === "else",
-            )
-          : value,
-      ]),
-  ) as JsonSchemaValue;
+      .map(([key, value]) => {
+        const inBranch = insideConditionalBranch || key === "then" || key === "else";
+        const relaxValue = (entry: unknown): unknown => {
+          if (Array.isArray(entry)) {
+            return entry.map(relaxValue);
+          }
+          const object = asOptionalObjectRecord(entry);
+          return object ? relaxConditionalRequiredKeywords(object, inBranch) : entry;
+        };
+        return [key, relaxValue(value)];
+      }),
+  );
 }
 
-function withPluginFormatSemantics<T>(callback: () => T): T {
-  const previousFormats = Format.Entries();
-  // Compiled checks capture format functions; interpreted errors read the global registry.
-  // Scope both paths without changing other TypeBox consumers.
-  Format.Set("uri", (value) => URL.canParse(value));
-  for (const format of annotationOnlyFormats) {
-    Format.Set(format, () => true);
-  }
-  try {
-    return callback();
-  } finally {
-    Format.Clear();
-    for (const [format, check] of previousFormats) {
-      Format.Set(format, check);
-    }
-  }
-}
-
-function checkSchemaWithCurrentFormats(
-  validate: TypeBoxValidator,
-  value: unknown,
-): TypeBoxValidationError[] | null {
+function checkSchema(validate: SchemaValidator, value: unknown): TypeBoxValidationError[] | null {
   if (validate.Check(value)) {
     return null;
   }
-  // The schema-only compiler returns [valid, errors], without loading value codecs.
   return normalizeTypeBoxValidationErrors(validate.Errors(value)[1]);
 }
 
-function isDefaultActivatedConditionalFailure(params: {
-  schema: JsonSchemaValue;
-  validate: TypeBoxValidator;
-  originalValue: unknown;
-  defaultedValue: unknown;
-}): boolean {
-  const relaxedConditionalValidator = compileSchema(
-    relaxConditionalRequiredKeywords(params.schema),
-  );
-  if (checkSchemaWithCurrentFormats(relaxedConditionalValidator, params.defaultedValue)) {
-    return false;
-  }
-  return checkSchemaWithCurrentFormats(params.validate, params.originalValue) === null;
-}
-
-/**
- * Sanitized validation error surfaced to config diagnostics, gateway hooks, and SDK callers.
- * `path`/`message` stay raw for programmatic handling; `text` is terminal-safe display text.
- */
 export type JsonSchemaValidationError = {
   path: string;
+  valuePath?: readonly string[];
   message: string;
   text: string;
   additionalProperty?: string;
@@ -193,10 +186,8 @@ export function parseJsonSchemaIssuePath(
   return path.split(".").map((segment) => parseConfigPathArrayIndex(segment) ?? segment);
 }
 
-function normalizeErrorPath(instancePath: string | undefined): string {
-  const path = Pointer.Indices(instancePath ?? "")
-    .join(".")
-    .replace(/\//g, ".");
+function normalizeErrorPath(valuePath: readonly string[]): string {
+  const path = valuePath.join(".").replace(/\//g, ".");
   return path || "<root>";
 }
 
@@ -211,19 +202,6 @@ function appendPathSegment(path: string, segment: string): string {
   return `${path}.${trimmed}`;
 }
 
-function firstStringParam(value: unknown): string | null {
-  if (typeof value === "string" && value.trim()) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    const first = value.find(
-      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
-    );
-    return first ?? null;
-  }
-  return null;
-}
-
 function resolveMissingProperties(error: TypeBoxValidationError): string[] {
   const properties =
     error.keyword === "required"
@@ -231,8 +209,6 @@ function resolveMissingProperties(error: TypeBoxValidationError): string[] {
       : error.keyword === "dependentRequired" || error.keyword === "dependencies"
         ? error.params?.dependencies
         : undefined;
-  // Dependency lists include present fields. Only a failed single-key condition
-  // identifies a missing property; larger conditions retain their native message.
   if (!Array.isArray(properties) || (error.keyword !== "required" && properties.length !== 1)) {
     return [];
   }
@@ -262,7 +238,10 @@ function resolveAdditionalProperty(error: TypeBoxValidationError): string | unde
   if (error.keyword !== "additionalProperties") {
     return undefined;
   }
-  return firstStringParam(error.params?.additionalProperty) ?? undefined;
+  const value = error.params?.additionalProperty;
+  return Array.isArray(value)
+    ? value.find((entry): entry is string => readNonBlankString(entry) !== undefined)
+    : readNonBlankString(value);
 }
 
 function resolveAdditionalProperties(error: TypeBoxValidationError): string[] {
@@ -295,7 +274,6 @@ function formatValidationErrors(
   const seenDependencyConditions = new Set<string>();
   return errors.flatMap((error) => {
     if (error.keyword === "dependentRequired" || error.keyword === "dependencies") {
-      // TypeBox can repeat the same dependency condition once per absent member.
       const condition = JSON.stringify([
         error.keyword,
         error.schemaPath,
@@ -311,8 +289,9 @@ function formatValidationErrors(
     const missingProperties = resolveMissingProperties(error);
     const allowedValuesSummary = getAllowedValuesSummary(error);
     const additionalProperty = resolveAdditionalProperty(error);
+    const baseValuePath = Pointer.Indices(error.instancePath ?? "");
+    const basePath = normalizeErrorPath(baseValuePath);
     return (missingProperties.length ? missingProperties : [undefined]).map((missingProperty) => {
-      const basePath = normalizeErrorPath(error.instancePath);
       const path =
         missingProperty === undefined ? basePath : appendPathSegment(basePath, missingProperty);
       const baseMessage =
@@ -326,6 +305,8 @@ function formatValidationErrors(
       const safeMessage = sanitizeTerminalText(message);
       const formattedError: JsonSchemaValidationError = {
         path,
+        valuePath:
+          missingProperty === undefined ? baseValuePath : [...baseValuePath, missingProperty],
         message,
         text: `${safePath}: ${safeMessage}`,
       };
@@ -341,116 +322,168 @@ function formatValidationErrors(
   });
 }
 
-/**
- * Result of validating manifest-sourced input. `schemaError` on the failure branch tells
- * callers whether the schema itself is unusable (true) versus the value failing a
- * well-formed schema's constraints (false) — callers that report "config missing" vs.
- * "config invalid" need this to avoid telling an operator to fill in config that no
- * value could ever satisfy.
- */
 type PluginSchemaValidationResult =
   | { ok: true; value: unknown }
   | { ok: false; errors: JsonSchemaValidationError[]; schemaError: boolean };
 
-/**
- * Validate a value against a schema supplied by a plugin manifest.
- * External manifest schemas are third-party input, so every failure mode becomes
- * a validation result. Bundled schemas stay on the throwing path because a malformed
- * repository-owned schema is a programming error and must stay loud.
- */
 export function validatePluginSchemaValue(
   params: Parameters<typeof validateJsonSchemaValue>[0] & { origin: PluginOrigin },
 ): PluginSchemaValidationResult {
   const { origin, ...validationParams } = params;
-  if (origin === "bundled") {
-    const result = validateJsonSchemaValue(validationParams);
-    return result.ok ? result : { ...result, schemaError: false };
-  }
   try {
     const result = validateJsonSchemaValue(validationParams);
     return result.ok ? result : { ...result, schemaError: false };
   } catch (error) {
-    // The thrown text can embed raw manifest content (TypeBox echoes a bad regex
-    // pattern), and callers log it, so it is sanitized like every other error path.
+    if (origin === "bundled") {
+      throw error;
+    }
     const text = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
     return { ok: false, errors: [{ path: "<root>", message: text, text }], schemaError: true };
   }
 }
 
-/**
- * Validate a plugin-owned value against a JSON Schema, optionally hydrating schema defaults.
- * Callers can supply a stable cache key; otherwise the schema fingerprint owns cache identity.
- */
 export function validateJsonSchemaValue(params: {
   schema: JsonSchemaValue;
   cacheKey?: string;
   value: unknown;
-  /** Persisted input paired with this runtime value, before secret resolution. */
   sourceValue?: unknown;
   applyDefaults?: boolean;
   cache?: boolean;
 }): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
-  const schemaKey = params.cacheKey ?? JSON.stringify(params.schema);
-  const cacheKey = params.applyDefaults ? `${schemaKey}::defaults` : schemaKey;
-  let cached = params.cache === false ? undefined : schemaCache.get(cacheKey);
-  if (!cached || cached.schema !== params.schema) {
-    const schemaError = findJsonSchemaShapeError(params.schema);
-    if (schemaError) {
-      throw new Error(sanitizeTerminalText(`invalid schema: ${schemaError}`));
+  const schemaObject =
+    params.cache !== false && typeof params.schema === "object" ? params.schema : undefined;
+  let cached = schemaObject ? immutableSchemaValidators.get(schemaObject) : undefined;
+  if (!cached) {
+    let cacheKey: string;
+    try {
+      cacheKey = JSON.stringify(params.schema);
+    } catch (error) {
+      const schemaError = findJsonSchemaShapeError(params.schema);
+      throw schemaError ? new Error(sanitizeTerminalText(`invalid schema: ${schemaError}`)) : error;
     }
-  }
-  const schemaFingerprint =
-    !cached || cached.schema !== params.schema ? JSON.stringify(params.schema) : undefined;
-  if (
-    !cached ||
-    (cached.schema !== params.schema && cached.schemaFingerprint !== schemaFingerprint)
-  ) {
-    const validate = compileSchema(params.schema);
-    cached = {
-      hasDefaults: params.applyDefaults ? schemaHasDefaults(params.schema) : false,
-      validate,
-      schema: params.schema,
-      schemaFingerprint: schemaFingerprint ?? JSON.stringify(params.schema),
-    };
-    if (params.cache !== false) {
-      schemaCache.set(cacheKey, cached);
+    cached = params.cache === false ? undefined : schemaCache.get(cacheKey);
+    if (!cached || cached.schema !== params.schema) {
+      const schemaError = findJsonSchemaShapeError(params.schema);
+      if (schemaError) {
+        throw new Error(sanitizeTerminalText(`invalid schema: ${schemaError}`));
+      }
     }
-  } else if (cached.schema !== params.schema) {
-    cached.schema = params.schema;
+    if (!cached) {
+      const validationSchema = prepareJsonSchemaFormats(params.schema, createPluginFormatPolicy());
+      cached = {
+        hasDefaults: schemaHasDefaults(params.schema),
+        validate: createSchemaValidator(validationSchema),
+        validationSchema,
+        schema: params.schema,
+      };
+      if (params.cache !== false) {
+        schemaCache.set(cacheKey, cached);
+      }
+    } else if (cached.schema !== params.schema) {
+      cached.schema = params.schema;
+    }
+    if (schemaObject && isDeeplyFrozenPlainData(schemaObject)) {
+      immutableSchemaValidators.set(schemaObject, { ...cached, schema: schemaObject });
+    }
   }
 
-  return withPluginFormatSemantics(() => {
-    const originalValue = params.sourceValue === undefined ? params.value : params.sourceValue;
-    const value =
-      params.applyDefaults && cached.hasDefaults
-        ? applyJsonSchemaDefaults(params.schema, structuredClone(originalValue))
-        : originalValue;
-    const errors = checkSchemaWithCurrentFormats(cached.validate, value);
-    // Defaults may activate a required-only conditional failure in otherwise valid source.
+  const originalValue = params.sourceValue === undefined ? params.value : params.sourceValue;
+  const value =
+    params.applyDefaults && cached.hasDefaults
+      ? applyJsonSchemaDefaults(cached.validationSchema, structuredClone(originalValue))
+      : originalValue;
+  const errors = checkSchema(cached.validate, value);
+  if (
+    errors &&
+    !(
+      params.applyDefaults &&
+      value !== originalValue &&
+      Check(
+        normalizeJsonSchemaForTypeBox(relaxConditionalRequiredKeywords(cached.validationSchema)),
+        value,
+      ) &&
+      cached.validate.Check(originalValue)
+    )
+  ) {
+    return { ok: false, errors: formatValidationErrors(errors) };
+  }
+  if (originalValue === params.value) {
+    return { ok: true, value };
+  }
+  return {
+    ok: true,
+    value:
+      value === originalValue
+        ? params.value
+        : applyValidatedSourceDefaults(structuredClone(params.value), originalValue, value),
+  };
+}
+
+export function validatePluginConfig(params: {
+  origin: PluginOrigin;
+  schema?: Record<string, unknown>;
+  cacheKey?: string;
+  value?: unknown;
+  sourceValue?: unknown;
+}): Result<Record<string, unknown> | undefined, string[]> {
+  const { schema, value } = params;
+  if (!schema) {
+    return ok(value as Record<string, unknown> | undefined);
+  }
+  if (params.sourceValue === undefined && isEmptyPluginConfigJsonSchema(schema)) {
     if (
-      errors &&
-      !(
-        params.applyDefaults &&
-        value !== originalValue &&
-        isDefaultActivatedConditionalFailure({
-          schema: params.schema,
-          validate: cached.validate,
-          originalValue,
-          defaultedValue: value,
-        })
-      )
+      value === undefined ||
+      (value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.keys(value).length === 0)
     ) {
-      return { ok: false, errors: formatValidationErrors(errors) };
+      return ok({});
     }
-    if (originalValue === params.value) {
-      return { ok: true, value };
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return resultError(["<root>: must be object"]);
     }
-    return {
-      ok: true,
-      value:
-        value === originalValue
-          ? params.value
-          : applyValidatedSourceDefaults(structuredClone(params.value), originalValue, value),
-    };
+    return resultError(["<root>: config must be empty"]);
+  }
+  const result = validatePluginSchemaValue({
+    origin: params.origin,
+    schema,
+    cacheKey: params.cacheKey,
+    value: value ?? {},
+    sourceValue: params.sourceValue,
+    applyDefaults: true,
   });
+  return result.ok
+    ? ok(result.value as Record<string, unknown> | undefined)
+    : resultError(result.errors.map((error) => error.text));
+}
+
+const EMPTY_PLUGIN_CONFIG_SHORTCUT_KEYWORDS = new Set([
+  "type",
+  "additionalProperties",
+  "properties",
+  "title",
+  "description",
+  "$schema",
+  "$id",
+  "$comment",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+]);
+
+function isEmptyPluginConfigJsonSchema(schema: Record<string, unknown>): boolean {
+  if (schema.type !== "object" || schema.additionalProperties !== false) {
+    return false;
+  }
+  const properties = schema.properties;
+  if (
+    !properties ||
+    typeof properties !== "object" ||
+    Array.isArray(properties) ||
+    Object.keys(properties).length > 0
+  ) {
+    return false;
+  }
+  return Object.keys(schema).every((keyword) => EMPTY_PLUGIN_CONFIG_SHORTCUT_KEYWORDS.has(keyword));
 }

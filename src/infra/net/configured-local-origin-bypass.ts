@@ -1,28 +1,22 @@
-// Configured local-origin bypass logic decides when managed proxy routing may
-// skip proxying a known loopback provider origin.
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { normalizeHostname } from "./hostname.js";
 import { getActiveManagedProxyLoopbackMode } from "./proxy/active-proxy-state.js";
-import { SsrFBlockedError } from "./ssrf.js";
+import { withTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
+import { SsrFBlockedError, type SsrFPolicy } from "./ssrf.js";
 
-// Configured local-origin bypass allows managed proxy calls to skip proxying
-// only when config, DNS, and active loopback policy all prove a loopback target.
 export type ConfiguredLocalOriginManagedProxyBypass = {
   kind: "configured-local-origin";
   baseUrl: string;
+  allowPodmanHostGatewayLinkLocal?: boolean;
 };
 
 function parseHttpUrl(value: string): URL | undefined {
-  try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return undefined;
-    }
-    parsed.hostname = parsed.hostname.replace(/\.+$/, "");
-    return parsed;
-  } catch {
+  const parsed = URL.parse(value.trim());
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     return undefined;
   }
+  parsed.hostname = parsed.hostname.replace(/\.+$/, "");
+  return parsed;
 }
 
 function isLoopbackManagedProxyBypassHost(hostname: string): boolean {
@@ -30,7 +24,6 @@ function isLoopbackManagedProxyBypassHost(hostname: string): boolean {
   return normalized === "localhost" || isLoopbackIpAddress(normalized);
 }
 
-/** Return whether proving a configured local-origin bypass requires target DNS. */
 export function shouldResolveConfiguredLocalOriginManagedProxyBypass(params: {
   url: URL;
   managedProxyBypass: ConfiguredLocalOriginManagedProxyBypass | undefined;
@@ -45,7 +38,6 @@ export function shouldResolveConfiguredLocalOriginManagedProxyBypass(params: {
   return parseHttpUrl(params.url.toString())?.origin.toLowerCase() === baseUrl.origin.toLowerCase();
 }
 
-/** Return whether a configured local provider origin may bypass the managed proxy. */
 export function shouldUseConfiguredLocalOriginManagedProxyBypass(params: {
   url: URL;
   managedProxyBypass: ConfiguredLocalOriginManagedProxyBypass | undefined;
@@ -67,4 +59,23 @@ export function shouldUseConfiguredLocalOriginManagedProxyBypass(params: {
     params.resolvedAddresses.length > 0 &&
     params.resolvedAddresses.every((address) => isLoopbackIpAddress(address))
   );
+}
+
+export function resolveConfiguredLocalOriginLinkLocalHopPolicy(params: {
+  url: URL;
+  policy: SsrFPolicy | undefined;
+  managedProxyBypass: ConfiguredLocalOriginManagedProxyBypass | undefined;
+}): SsrFPolicy | undefined {
+  const { policy, managedProxyBypass } = params;
+  if (!policy || managedProxyBypass?.allowPodmanHostGatewayLinkLocal !== true) {
+    return policy;
+  }
+  const baseUrl = parseHttpUrl(managedProxyBypass.baseUrl);
+  if (
+    baseUrl?.hostname !== "host.containers.internal" ||
+    parseHttpUrl(params.url.href)?.origin !== baseUrl.origin
+  ) {
+    return policy;
+  }
+  return withTrustedHostPodmanGatewayLinkLocalExemption(policy);
 }

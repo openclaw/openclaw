@@ -1,239 +1,197 @@
-import path from "node:path";
+// oxfmt-ignore
+import {
+  createFixture,
+  agentResult,
+  accessor,
+  replacementSession,
+  readRecipeTarget,
+} from "./service.pr-automation.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
-import { beforeEach, expect, it, vi } from "vitest";
-import {
-  ciAutomationJobSpec,
-  type CiAutomationOption,
-  type CiAutomationTarget,
-} from "../../ui/src/lib/session-pr-automation-spec.js";
-import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
-import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { cronHandlers } from "../gateway/server-methods/cron.js";
-import {
-  SESSION,
-  SESSION_ID,
-  stateDir,
-  createCronFixture,
-  installRequesterCronAuthorityTestHooks,
-} from "../gateway/server-methods/requester-cron-authority.test-support.js";
+import { createGitHubPublicationCoordinator } from "../gateway/github-publication.js";
+import { SESSION_ID } from "../gateway/server-methods/requester-cron-authority.test-support.js";
 import { sessionMutationHandlers } from "../gateway/server-methods/sessions-mutations.js";
-import { createSyntheticPluginRuntimeClient } from "../gateway/server-plugin-runtime-client.js";
+import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  createGatewaySchedulerClock,
-  createTestGatewayScheduler,
-} from "../test-utils/gateway-scheduler-clock.js";
-import {
-  ensureAgentWorkspaceMock,
-  loadRunCronIsolatedAgentTurn,
-  loadSessionEntryMock,
-  mockRunCronFallbackPassthrough,
-  patchSessionEntryMock,
-  resetRunCronIsolatedAgentTurnHarness,
-  resolveCronDeliveryPlanMock,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./isolated-agent/run.test-harness.js";
-import { CronService, type CronEvent } from "./service.js";
-import { createNoopLogger } from "./service.test-harness.js";
-import { resolveCronSessionTargetSessionKey } from "./session-target.js";
+import { runEmbeddedAgentMock } from "./isolated-agent/run.test-harness.js";
+const patchSession = expectDefined(sessionMutationHandlers["sessions.patch"], "sessions.patch");
 
-const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
-const session = await vi.importActual<typeof import("./isolated-agent/session.js")>(
-  "./isolated-agent/session.js",
-);
-const accessor = await vi.importActual<typeof import("../config/sessions/session-accessor.js")>(
-  "../config/sessions/session-accessor.js",
-);
-installRequesterCronAuthorityTestHooks();
-beforeEach(() => {
-  resetRunCronIsolatedAgentTurnHarness();
-  vi.stubEnv("OPENCLAW_TEST_FAST", "1");
-  resolveCronSessionMock.mockImplementation(session.prepareCronSession);
-  loadSessionEntryMock.mockImplementation(session.loadCronSessionEntryLatest);
-  patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
-  ensureAgentWorkspaceMock.mockImplementation(async ({ dir }: { dir: string }) => ({ dir }));
-  resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
-  mockRunCronFallbackPassthrough();
+it("native read-only edit retains the linked-account refusal for a source-less scheduled bound PR", async () => {
+  await using fixture = await createFixture("autoFix", false);
+  fixture.creator.context.githubPublicationService = createGitHubPublicationCoordinator({
+    placements: createWorkerSessionPlacementStore(),
+    getCommittedRuntimeConfig: fixture.creator.context.getRuntimeConfig,
+  });
+  await fixture.execution.update(fixture.selected.id, {
+    trigger: { script: "return { fire: true };" },
+    enabled: true,
+  });
+  runEmbeddedAgentMock.mockImplementation((params) =>
+    fixture.modelTools(params, async ({ publication }) => {
+      await expect(publication.execute("read-only-control", { action: "edit" })).rejects.toThrow(
+        "This channel cannot confirm who you are",
+      );
+      return agentResult();
+    }),
+  );
+  const event = await fixture.tick();
+  expect(event, JSON.stringify(event)).toMatchObject({ status: "ok", error: undefined });
+  expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(fixture.reads).not.toContain("graphql");
 });
 
-// This synthetic model consumes only the serialized recipe target. It does not
-// evaluate prose, reviews, CI, or GitHub authority and cannot prove autonomous merging.
-function readRecipeTarget(prompt: string) {
-  const line = expectDefined(
-    prompt.split("\n").find((value) => value.includes("for this exact target: ")),
-    "recipe target line",
-  );
-  const start = line.indexOf("{");
-  const end = line.lastIndexOf("}");
-  const target = asRecord(JSON.parse(line.slice(start, end + 1)));
-  if (
-    typeof target.owner !== "string" ||
-    typeof target.repo !== "string" ||
-    typeof target.number !== "number" ||
-    typeof target.sessionKey !== "string"
-  ) {
-    throw new Error("Scheduled recipe lost its PR target");
-  }
-  return {
-    owner: target.owner,
-    repo: target.repo,
-    number: target.number,
-    sessionKey: target.sessionKey,
-    sessionId: typeof target.sessionId === "string" ? target.sessionId : undefined,
-  };
-}
-
-async function createFixture(option: CiAutomationOption) {
-  const config = {
-    agents: {
-      defaults: { skipBootstrap: true, workspace: stateDir },
-      list: [{ id: "main", workspace: stateDir }],
-    },
-    plugins: { enabled: false },
-  };
-  setRuntimeConfigSnapshot(config);
-  const seed = async (sessionId: string) =>
-    await accessor.replaceSessionEntry(
-      { agentId: "main", sessionKey: SESSION },
-      {
-        sessionId,
-        updatedAt: Date.now(),
-        sessionStartedAt: Date.now(),
-        lastInteractionAt: Date.now(),
-      },
-    );
-  await seed(SESSION_ID);
-  const creator = createCronFixture(undefined, config);
-  const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
-  const target: CiAutomationTarget = {
-    agentId: "main",
-    sessionKey: SESSION,
-    sessionId: SESSION_ID,
-    owner: "fixture-org",
-    repo: "fixture-repo",
-    number: 41,
-  };
-  const add = async (selected: CiAutomationTarget) => {
-    const definition = { ...ciAutomationJobSpec(selected, option), enabled: false };
-    const respond = vi.fn();
-    await expectDefined(
-      cronHandlers["cron.add"],
-      "cron.add",
-    )({
-      req: { type: "req", id: "recipe-create", method: "cron.add", params: definition },
-      params: definition,
-      respond,
-      context: creator.context,
-      client,
-      isWebchatConnect: () => false,
-    });
-    expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
-    return expectDefined(
-      (await creator.read()).find((job) => job.declarationKey === definition.declarationKey),
-      "persisted recipe",
-    );
-  };
-  const selected = await add(target);
-  const other = await add({ ...target, number: 42 });
-  expect(other.id).not.toBe(selected.id);
-  const clock = createGatewaySchedulerClock(Date.now());
-  let finished = createDeferredCore<CronEvent>();
-  const execution = new CronService({
-    scheduler: createTestGatewayScheduler(clock.clock),
-    nowMs: clock.clock.now,
-    storePath: path.join(stateDir, "cron", "jobs.json"),
-    cronEnabled: true,
-    defaultAgentId: "main",
-    log: createNoopLogger(),
-    enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
-    onEvent: (event) => {
-      if (event.action === "finished") {
-        finished.resolve(event);
-      }
-    },
-    runIsolatedAgentJob: (request) =>
-      runCronIsolatedAgentTurn({
-        ...request,
-        cfg: config,
-        deps: {},
-        agentId: "main",
-        sessionKey:
-          resolveCronSessionTargetSessionKey(request.job.sessionTarget) ?? `cron:${request.job.id}`,
-      }),
-  });
-  // Reload through a distinct scheduler owner rather than reuse cron.add's memory.
-  await execution.start();
-  expect((await execution.list({ includeDisabled: true })).map((job) => job.id).toSorted()).toEqual(
-    [selected.id, other.id].toSorted(),
-  );
-  const tick = async () => {
-    finished = createDeferredCore<CronEvent>();
-    await clock.advanceBy(300_000);
-    return await finished.promise;
-  };
-  return { creator, client, target, add, selected, other, execution, seed, tick };
-}
-
-it.each(["autoFix", "autoMerge"] as const)(
-  "transports %s for only the selected PR across session replacement and disables future effects",
-  async (option) => {
-    const fixture = await createFixture(option);
-    const finalEffect =
-      vi.fn<(target: { owner: string; repo: string; number: number }, sessionId: string) => void>();
-    runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
-      const admitted = await expectDefined(
-        params.preparedRunAdmission,
-        "scheduled admission",
-      ).admit("gateway", params.runId);
-      expectDefined(resolveAdmittedRunActiveAssertion(admitted), "active admission assertion")();
-      const target = readRecipeTarget(params.prompt);
-      finalEffect(
-        { owner: target.owner, repo: target.repo, number: target.number },
-        params.sessionId,
-      );
-      return { payloads: [{ text: "Synthetic endpoint accepted" }], meta: { agentMeta: {} } };
-    });
-    try {
-      await fixture.execution.update(fixture.selected.id, { enabled: true });
-      expect(await fixture.tick()).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
-      expect(finalEffect.mock.calls).toEqual([
-        [{ owner: "fixture-org", repo: "fixture-repo", number: 41 }, SESSION_ID],
-      ]);
-      await fixture.seed("replacement-session");
-      expect(await fixture.tick()).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
-      expect(finalEffect.mock.calls[1]).toEqual([
-        { owner: "fixture-org", repo: "fixture-repo", number: 41 },
-        "replacement-session",
-      ]);
-      await fixture.execution.update(fixture.selected.id, { enabled: false });
-      await fixture.execution.update(fixture.other.id, { enabled: true });
-      // The second job supplies a real completed scheduler turn, not a sleep used
-      // to infer that the disabled job probably did not run.
-      expect(await fixture.tick()).toMatchObject({ jobId: fixture.other.id, status: "ok" });
-      expect(finalEffect.mock.calls).toEqual([
-        [{ owner: "fixture-org", repo: "fixture-repo", number: 41 }, SESSION_ID],
-        [{ owner: "fixture-org", repo: "fixture-repo", number: 41 }, "replacement-session"],
-        [{ owner: "fixture-org", repo: "fixture-repo", number: 42 }, "replacement-session"],
-      ]);
-      expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
-      expect((await fixture.add({ ...fixture.target, sessionId: "replacement-session" })).id).toBe(
-        fixture.selected.id,
-      );
-    } finally {
-      fixture.execution.stop();
+it.each([false, true])(
+  "direct UI enable retains authority after reload (source-less legacy=%s)",
+  async (legacy) => {
+    await using fixture = await createFixture("autoFix", true, legacy, true);
+    const original = fixture.selected;
+    if (legacy) {
+      expect(fixture.execution.getJob(original.id)?.operatorSource).toBeUndefined();
+      await fixture.updateFromUi(false);
+      expect(
+        (await fixture.creator.read()).find((job) => job.id === original.id)?.operatorSource,
+      ).toBeUndefined();
     }
+    await fixture.updateFromUi(true);
+    const persisted = (await fixture.creator.read()).find((job) => job.id === original.id);
+    expect(persisted).toMatchObject({ id: original.id, payload: original.payload });
+    expect(persisted?.operatorSource?.source).toMatchObject({
+      kind: "gateway",
+      snapshot: { sourceIngress: "control-ui" },
+    });
+    runEmbeddedAgentMock.mockImplementation((params) =>
+      fixture.modelTools(params, async () => agentResult()),
+    );
+    const event = await fixture.tick();
+    expect(event, JSON.stringify(event)).toMatchObject({ status: "ok" });
+    expect(fixture.reads).toContain("graphql");
+    expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(runEmbeddedAgentMock.mock.calls[0]![0].prompt).toContain(
+      `@reviewer: ${fixture.finding.body}`,
+    );
+    fixture.finding.updatedAt = "2026-11-10T14:00:00Z";
+    fixture.revokeDevice();
+    expect(await fixture.tick()).toMatchObject({ status: "error" });
+    expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
   },
 );
+
+it.each(["closed", "merged"])(
+  "removes only the exact current job for a %s PR, retrying a no-op cleanup",
+  async (terminal) => {
+    await using fixture = await createFixture("autoFix", true, false, true);
+    fixture.pr.state = "closed";
+    fixture.pr.merged = terminal === "merged";
+    await fixture.execution.update(fixture.selected.id, { enabled: true });
+    const remove = fixture.execution.remove.bind(fixture.execution);
+    const cleanup = vi
+      .spyOn(fixture.execution, "remove")
+      .mockResolvedValueOnce({ ok: true, removed: false });
+    onTestFinished(() => cleanup.mockRestore());
+    expect(await fixture.tick()).toMatchObject({ status: "error" });
+    expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(true);
+    cleanup.mockImplementation(remove);
+    await fixture.tick();
+    expect(fixture.execution.getJob(fixture.selected.id)).toBeUndefined();
+    expect(fixture.execution.getJob(fixture.other.id)).toMatchObject({ enabled: false });
+    expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+  },
+);
+
+it("cancellation during the native read starts no model and commits no observation", async () => {
+  await using fixture = await createFixture("autoFix");
+  const read = expectDefined(fixture.nativeRead.getMockImplementation(), "native transport");
+  fixture.nativeRead.mockImplementation(async (...args) => {
+    const result = await read(...args);
+    if (args[0].includes("graphql")) {
+      await fixture.execution.update(fixture.selected.id, { enabled: false });
+    }
+    return result;
+  });
+  await fixture.execution.update(fixture.selected.id, { enabled: true });
+  expect(await fixture.tick()).toMatchObject({ status: "error" });
+  expect(fixture.reads).toContain("graphql");
+  expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+  expect(fixture.triggerState()).toBeUndefined();
+  expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
+});
+
+it("keeps autoMerge on its independently authorized model route", async () => {
+  await using fixture = await createFixture("autoMerge");
+  runEmbeddedAgentMock.mockImplementation((params) =>
+    fixture.modelTools(params, async () => {
+      expect(params.prompt).toContain("Only when every required gate is satisfied");
+      return agentResult();
+    }),
+  );
+  await fixture.execution.update(fixture.selected.id, { enabled: true });
+  expect(await fixture.tick()).toMatchObject({ status: "ok" });
+  expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(fixture.reads).not.toContain("graphql");
+  expect(fixture.triggerState()).toBeUndefined();
+});
+
+it("transports direct UI autoFix for only the selected PR across session replacement and disables future effects", async () => {
+  await using fixture = await createFixture("autoFix", true, false, true);
+  const effectTarget = (number: number) => ({ owner: "fixture-org", repo: "fixture-repo", number });
+  const effect41 = effectTarget(41);
+  const finalEffect =
+    vi.fn<(target: { owner: string; repo: string; number: number }, sessionId: string) => void>();
+  runEmbeddedAgentMock.mockImplementation((params) =>
+    fixture.modelTools(params, async () => {
+      const { owner, repo, number } = readRecipeTarget(params.prompt);
+      finalEffect({ owner, repo, number }, params.sessionId);
+      return agentResult();
+    }),
+  );
+  await fixture.execution.update(fixture.selected.id, { enabled: true });
+  expect(await fixture.tick()).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
+  expect(finalEffect.mock.calls).toEqual([[effect41, SESSION_ID]]);
+  await fixture.seed(replacementSession);
+  fixture.finding.body = "New feedback after conversation replacement";
+  fixture.finding.updatedAt = "2026-11-10T12:00:00Z";
+  const replacementEvent = await fixture.tick();
+  expect(replacementEvent, JSON.stringify(replacementEvent)).toMatchObject({
+    jobId: fixture.selected.id,
+    status: "ok",
+  });
+  expect(finalEffect.mock.calls[1]).toEqual([effect41, replacementSession]);
+  await fixture.execution.update(fixture.selected.id, { enabled: false });
+  await fixture.execution.update(fixture.other.id, { enabled: true });
+  expect(await fixture.tick()).toMatchObject({
+    jobId: fixture.other.id,
+    status: "error",
+    error: expect.stringContaining("not this session"),
+  });
+  expect(finalEffect.mock.calls).toEqual([
+    [effect41, SESSION_ID],
+    [effect41, replacementSession],
+  ]);
+  expect(fixture.execution.getJob(fixture.selected.id)?.enabled).toBe(false);
+  expect((await fixture.add({ ...fixture.target, sessionId: replacementSession })).id).toBe(
+    fixture.selected.id,
+  );
+});
 
 it.each([false, true])(
   "existing archive API checks the scheduled recipe's exact identity (replaced=%s)",
   async (replaced) => {
-    const fixture = await createFixture("autoArchive");
+    const fixture = await createFixture("autoArchive", false);
     const respond = vi.fn();
+    const releaseCore = createDeferredCore();
+    const releaseArchiveEffects = createDeferredCore();
+    const cron = fixture.creator.context.cron;
+    const updateWithPrecondition = cron.updateWithPrecondition.bind(cron);
+    const archiveUpdate = !replaced
+      ? vi.spyOn(cron, "updateWithPrecondition").mockImplementation(async (...args) => {
+          const result = await updateWithPrecondition(...args);
+          await releaseArchiveEffects.promise;
+          return result;
+        })
+      : undefined;
+    let archiveRequest: Promise<void> | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
       const target = readRecipeTarget(params.prompt);
       const patch = {
@@ -241,30 +199,22 @@ it.each([false, true])(
         expectedSessionId: expectDefined(target.sessionId, "archive incarnation"),
         archived: true,
       };
-      // Synthetic model decision; the native archive handler and its exact-ID
-      // precondition are real. No GitHub lookup or merge is performed.
-      await expectDefined(
-        sessionMutationHandlers["sessions.patch"],
-        "sessions.patch",
-      )({
-        req: { type: "req", id: "recipe-archive", method: "sessions.patch", params: patch },
-        params: patch,
-        respond,
-        context: fixture.creator.context,
-        client: fixture.client,
-        isWebchatConnect: () => false,
-      });
-      return { payloads: [{ text: "Synthetic archive request settled" }], meta: { agentMeta: {} } };
+      archiveRequest = Promise.resolve(
+        patchSession({ ...fixture.rpc("sessions.patch", patch), respond }),
+      );
+      await archiveRequest;
+      if (!replaced) {
+        await releaseCore.promise;
+      }
+      return agentResult();
     });
     try {
       if (replaced) {
-        await fixture.seed("replacement-session");
+        await fixture.seed(replacementSession);
       }
       await fixture.execution.update(fixture.selected.id, { enabled: true });
-      const event = await fixture.tick();
-      // Successful archive disables bound jobs through the native cleanup owner,
-      // cancelling this occurrence after the archive commits. A scheduler
-      // cancellation is not evidence that the archive failed.
+      const event = await fixture.tick(false);
+      releaseArchiveEffects.resolve();
       expect(event).toMatchObject({
         jobId: fixture.selected.id,
         ...(replaced
@@ -272,22 +222,32 @@ it.each([false, true])(
           : { status: "error", error: "Cron job disabled by operator." }),
       });
       expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
-      const stored = accessor.loadSessionEntry({ agentId: "main", sessionKey: SESSION });
+      await expectDefined(archiveRequest, "archive request");
+      const stored = accessor.loadSessionEntry(fixture.sessionRef);
       if (replaced) {
         expect(respond).toHaveBeenCalledWith(
           false,
           undefined,
           expect.objectContaining({ details: { reason: "session-changed" } }),
         );
-        expect(stored).toMatchObject({ sessionId: "replacement-session" });
+        expect(stored).toMatchObject({ sessionId: replacementSession });
         expect(stored?.archivedAt).toBeUndefined();
       } else {
         expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
         expect(stored).toMatchObject({ sessionId: SESSION_ID, archivedAt: expect.any(Number) });
+        const stopped = vi.fn();
+        const teardown = fixture.stop().then(stopped);
         expect((await fixture.creator.read()).every((job) => !job.enabled)).toBe(true);
+        expect(stopped).not.toHaveBeenCalled();
+        releaseCore.resolve();
+        await teardown;
+        expect(stopped).toHaveBeenCalledOnce();
       }
     } finally {
-      fixture.execution.stop();
+      releaseArchiveEffects.resolve();
+      releaseCore.resolve();
+      await fixture.stop();
+      archiveUpdate?.mockRestore();
     }
   },
 );

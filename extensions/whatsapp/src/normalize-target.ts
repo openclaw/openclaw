@@ -1,9 +1,7 @@
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
 import { formatNormalizedAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
-import {
-  normalizeLowercaseStringOrEmpty,
-  uniqueStrings,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeWhatsAppIngressPhone } from "./phone-identity.js";
 
 const WHATSAPP_USER_JID_RE = /^(\d+)(?::\d+)?@s\.whatsapp\.net$/i;
 const WHATSAPP_LEGACY_USER_JID_RE = /^(\d+)@c\.us$/i;
@@ -22,23 +20,13 @@ function stripWhatsAppTargetPrefixes(value: string): string {
   }
 }
 
-function normalizeWhatsAppGroupJid(value: string): string | null {
-  const candidate = stripWhatsAppTargetPrefixes(value)
-    .replace(/^group:/i, "")
-    .trim();
-  const lower = normalizeLowercaseStringOrEmpty(candidate);
-  if (!lower.endsWith("@g.us")) {
-    return null;
-  }
-  const localPart = candidate.slice(0, candidate.length - "@g.us".length);
-  if (!localPart || localPart.includes("@")) {
-    return null;
-  }
-  return /^[0-9]+(-[0-9]+)*$/.test(localPart) ? `${localPart}@g.us` : null;
+function normalizeWhatsAppGroupJid(candidate: string): string | null {
+  const match = /^(\d+(?:-\d+)*)@g\.us$/i.exec(candidate.replace(/^group:/i, "").trim());
+  return match ? `${match[1]}@g.us` : null;
 }
 
 export function isWhatsAppGroupJid(value: string): boolean {
-  return normalizeWhatsAppGroupJid(value) !== null;
+  return normalizeWhatsAppGroupJid(stripWhatsAppTargetPrefixes(value)) !== null;
 }
 
 export function isWhatsAppNewsletterJid(value: string): boolean {
@@ -108,6 +96,16 @@ export function normalizeWhatsAppAllowFromEntry(entry: string): string | null {
     return null;
   }
   return normalized.startsWith("+") ? normalized.slice(1) : normalized;
+}
+
+export function resolveWhatsAppCommandOwnerKey(value: string): string | undefined {
+  const target = stripWhatsAppTargetPrefixes(value);
+  const phone =
+    target.match(WHATSAPP_USER_JID_RE)?.[1] ??
+    target.match(WHATSAPP_LEGACY_USER_JID_RE)?.[1] ??
+    (/^\+?[\d .()-]+$/.test(target) ? target : undefined);
+  const normalized = phone && normalizeWhatsAppIngressPhone(phone);
+  return normalized ? `phone:${normalized}` : undefined;
 }
 
 export function looksLikeWhatsAppTargetId(raw: string): boolean {

@@ -1,23 +1,19 @@
-/**
- * Discovers implicit model-provider config from plugin provider catalogs and
- * static catalogs. It merges discovered provider models with explicit config
- * while preserving user-controlled provider fields.
- */
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isUnresolvedSecretInputError } from "../config/types.secrets.js";
-import { formatErrorMessage } from "../infra/errors.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
-  recordProviderCatalogModels,
   withProviderCatalogExpiry,
+  withProviderCatalogDiscoveryBudget,
 } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
-import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import {
   groupPluginDiscoveryProvidersByOrder,
   normalizePluginDiscoveryResult,
@@ -29,10 +25,12 @@ import {
 } from "../plugins/provider-discovery.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import { prepareProviderExternalAuthWithPlugin } from "../plugins/provider-runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
+import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { resolveManifestSyntheticAuthProviderRefState } from "../plugins/synthetic-auth.runtime.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
-import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
@@ -56,10 +54,11 @@ import {
   createProviderAuthResolver,
   resolveMissingProviderApiKey,
 } from "./models-config.providers.secrets.js";
-
-const log = createSubsystemLogger("agents/model-providers");
-
-const PLUGIN_DISCOVERY_ORDERS = ["simple", "profile", "paired", "late"] as const;
+import {
+  isRequestWideFailure,
+  runProviderIsolated,
+  skipFailedProvider,
+} from "./provider-failure-isolation.js";
 
 type ImplicitProviderParams = {
   agentDir: string;
@@ -79,10 +78,11 @@ type ImplicitProviderParams = {
   providerDiscoveryEntriesOnly?: boolean;
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
   sourceModelFields?: SourceModelFields;
+  discoveredProviderPluginIds?: Map<string, string>;
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
-  authStore: ReturnType<typeof ensureAuthProfileStore>;
+  authStore: AuthProfileStore;
   env: NodeJS.ProcessEnv;
   providerDiscoveryScope?: ProviderDiscoveryScope;
   resolveProviderApiKey: ProviderApiKeyResolver;
@@ -102,22 +102,6 @@ function resolveLiveProviderCatalogTimeoutMs(env: NodeJS.ProcessEnv): number | n
   }
   const parsed = Number(raw);
   return /^[+]?\d+$/.test(raw) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 15_000;
-}
-
-function mergeImplicitProviderConfig(params: {
-  providerId: string;
-  existing: ProviderConfig | undefined;
-  implicit: ProviderConfig;
-  sourceModelFields?: SourceModelFields;
-}): ProviderConfig {
-  const { providerId, existing, implicit } = params;
-  if (!existing || providerId === "ollama") {
-    return implicit;
-  }
-  return mergeProviderModels(implicit, existing, {
-    providerId,
-    sourceModelFields: params.sourceModelFields,
-  });
 }
 
 function resolveExistingImplicitProviderFromContext(params: {
@@ -147,14 +131,13 @@ function hasRuntimeProviderCatalog(
 async function resolvePluginImplicitProviders(
   ctx: ImplicitProviderContext,
   providers: import("../plugins/types.js").ProviderPlugin[],
-  order: import("../plugins/types.js").ProviderCatalogOrder,
-  preparedStaticResults?: ReadonlyMap<
-    import("../plugins/types.js").ProviderPlugin,
-    PreparedProviderStaticCatalog["entries"][number]["result"]
+  preparedStaticConfigs?: ReadonlyMap<
+    string,
+    Pick<PreparedProviderStaticCatalog["entries"][number], "providerConfigs" | "failed">
   >,
-): Promise<Record<string, ProviderConfig> | undefined> {
+): Promise<Record<string, ProviderConfig>> {
   const byOrder = groupPluginDiscoveryProvidersByOrder(providers);
-  const discovered: Record<string, ProviderConfig> = {};
+  const merged: Record<string, ProviderConfig> = {};
   const selectedProviderIds = ctx.providerDiscoveryScope
     ? new Set([...ctx.providerDiscoveryScope.values()].flat())
     : undefined;
@@ -166,139 +149,160 @@ async function resolvePluginImplicitProviders(
     const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
     catalogCountsByPluginId.set(pluginId, (catalogCountsByPluginId.get(pluginId) ?? 0) + 1);
   }
-  for (const provider of byOrder[order]) {
-    const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
-    const ownerProviderIds = ctx.providerDiscoveryScope?.get(pluginId);
-    const manifest = ctx.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
-      (plugin) => plugin.id === pluginId,
-    );
-    const includeProvider = (providerId: string) =>
-      isProviderCatalogSourceAllowed({
-        provider: providerId,
-        config: ctx.config,
-        plugin: manifest,
-      });
-    const scopedProviderIds =
-      ctx.providerDiscoveryScope === undefined
-        ? undefined
-        : catalogCountsByPluginId.get(pluginId) === 1
-          ? (ownerProviderIds ?? [])
-          : (ownerProviderIds ?? []).filter((id) => matchesProviderPluginRef(provider, id));
-    const providerIds = scopedProviderIds?.filter(includeProvider);
-    const catalogProviderRefs = [
-      provider.id,
-      ...(provider.aliases ?? []),
-      ...(provider.hookAliases ?? []),
-      ...(catalogCountsByPluginId.get(pluginId) === 1 ? (manifest?.providers ?? []) : []),
-    ];
-    if (
-      providerIds?.length === 0 ||
-      (providerIds === undefined && !catalogProviderRefs.some(includeProvider))
-    ) {
-      continue;
-    }
-    const catalogConfig = buildPluginCatalogConfig(ctx, provider);
-    const resolveCatalogProviderApiKey = (providerId?: string) => {
-      const resolvedProviderId = providerId?.trim() || provider.id;
-      const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
-      if (resolved.apiKey) {
-        return resolved;
-      }
-
-      if (
-        !findNormalizedProviderValue(
-          {
-            [provider.id]: true,
-            ...Object.fromEntries((provider.aliases ?? []).map((alias) => [alias, true])),
-            ...Object.fromEntries((provider.hookAliases ?? []).map((alias) => [alias, true])),
-          },
-          resolvedProviderId,
-        )
-      ) {
-        return resolved;
-      }
-
-      const synthetic = provider.resolveSyntheticAuth?.({
-        config: catalogConfig,
-        provider: resolvedProviderId,
-        providerConfig: catalogConfig.models?.providers?.[resolvedProviderId],
-      });
-      const syntheticApiKey = synthetic?.apiKey?.trim();
-      if (!syntheticApiKey) {
-        return resolved;
-      }
-
-      return {
-        apiKey: isNonSecretApiKeyMarker(syntheticApiKey)
-          ? syntheticApiKey
-          : resolveNonEnvSecretRefApiKeyMarker("file"),
-        discoveryApiKey: undefined,
-      };
-    };
-
-    if (ctx.providerDiscoveryEntriesOnly === true && !provider.staticCatalog) {
-      // Mandatory startup accepts only provider facts that do not execute live discovery.
-      continue;
-    }
-    const useStaticCatalog =
-      Boolean(provider.staticCatalog) &&
-      (ctx.providerDiscoveryEntriesOnly === true || !hasRuntimeProviderCatalog(provider));
-    // Static catalogs are preferred for entries-only discovery and as a fallback
-    // when runtime discovery produces no usable provider config.
-    const hasPreparedStaticResult = preparedStaticResults?.has(provider) === true;
-    let acceptedRuntimeCatalog = false;
-    const normalizedResult = await withProviderCatalogExpiry(
-      async () => {
-        let result;
-        if (useStaticCatalog) {
-          result = hasPreparedStaticResult
-            ? preparedStaticResults.get(provider)
-            : await runProviderStaticCatalog({ provider });
-        } else {
-          result = await runProviderCatalogWithTimeout({
-            provider,
-            normalizeProviderForScope: ctx.normalizeProviderForScope,
-            authStore: ctx.authStore,
-            ...(providerIds !== undefined ? { providerIds } : {}),
-            config: catalogConfig,
-            agentDir: ctx.agentDir,
-            workspaceDir: ctx.workspaceDir,
-            env: ctx.env,
-            resolveProviderApiKey: resolveCatalogProviderApiKey,
-            resolveProviderAuth: (providerId, options) =>
-              ctx.resolveProviderAuth(providerId?.trim() || provider.id, options),
-            reportCatalogOutcome: ctx.onProviderCatalogOutcome,
-            timeoutMs:
-              ctx.providerDiscoveryTimeoutMs ?? resolveLiveProviderCatalogTimeoutMs(ctx.env),
+  for (const group of Object.values(byOrder)) {
+    const discovered: Record<string, ProviderConfig> = {};
+    const { results, hasError, firstError } = await runTasksWithConcurrency({
+      limit: 4,
+      errorMode: "stop",
+      tasks: group.map((provider) => async () => {
+        const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
+        const ownerProviderIds = ctx.providerDiscoveryScope?.get(pluginId);
+        const manifest = ctx.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
+          (plugin) => plugin.id === pluginId,
+        );
+        const useRuntimeCatalog =
+          ctx.providerDiscoveryEntriesOnly !== true && hasRuntimeProviderCatalog(provider);
+        const useStaticCatalog = Boolean(provider.staticCatalog) && !useRuntimeCatalog;
+        const includeProvider = (providerId: string, sourceBaseUrl?: unknown) =>
+          isProviderCatalogSourceAllowed({
+            provider: providerId,
+            config: ctx.config,
+            plugin: manifest,
+            sourceBaseUrl,
           });
-          acceptedRuntimeCatalog = Boolean(result);
+        const canDiscoverProvider = (providerId: string) =>
+          includeProvider(
+            providerId,
+            useRuntimeCatalog
+              ? resolveConfiguredProviderCatalogBaseUrl(ctx.config, providerId)
+              : undefined,
+          );
+        const scopedProviderIds =
+          ctx.providerDiscoveryScope === undefined
+            ? undefined
+            : catalogCountsByPluginId.get(pluginId) === 1
+              ? (ownerProviderIds ?? [])
+              : (ownerProviderIds ?? []).filter((id) => matchesProviderPluginRef(provider, id));
+        const providerIds = scopedProviderIds?.filter(canDiscoverProvider);
+        const catalogProviderRefs = [
+          provider.id,
+          ...(provider.aliases ?? []),
+          ...(provider.hookAliases ?? []),
+          ...(catalogCountsByPluginId.get(pluginId) === 1 ? (manifest?.providers ?? []) : []),
+        ];
+        if (
+          providerIds?.length === 0 ||
+          (providerIds === undefined && !catalogProviderRefs.some(canDiscoverProvider))
+        ) {
+          return undefined;
         }
-        if (!result && !useStaticCatalog && provider.staticCatalog) {
-          result = await runProviderStaticCatalog({ provider });
+        const catalogConfig = buildPluginCatalogConfig(ctx, provider);
+        const resolveCatalogProviderApiKey = (providerId?: string) => {
+          const resolvedProviderId = providerId?.trim() || provider.id;
+          const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
+          if (resolved.apiKey) {
+            return resolved;
+          }
+
+          if (!matchesProviderPluginRef(provider, resolvedProviderId)) {
+            return resolved;
+          }
+
+          const synthetic = provider.resolveSyntheticAuth?.({
+            config: catalogConfig,
+            provider: resolvedProviderId,
+            providerConfig: catalogConfig.models?.providers?.[resolvedProviderId],
+          });
+          const syntheticApiKey = synthetic?.apiKey?.trim();
+          if (!syntheticApiKey) {
+            return resolved;
+          }
+
+          return {
+            apiKey: isNonSecretApiKeyMarker(syntheticApiKey)
+              ? syntheticApiKey
+              : resolveNonEnvSecretRefApiKeyMarker("file"),
+            discoveryApiKey: undefined,
+          };
+        };
+
+        if (ctx.providerDiscoveryEntriesOnly === true && !provider.staticCatalog) {
+          return undefined;
         }
-        return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
-      },
-      (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
-    );
-    if (!normalizedResult) {
-      continue;
+        const preparedStatic = preparedStaticConfigs?.get(
+          `${provider.pluginId ?? ""}\0${normalizeProviderId(provider.id)}`,
+        );
+        const outcomes: ProviderCatalogOutcome[] = [];
+        const normalizedResult = await withProviderCatalogExpiry(
+          async () => {
+            let result;
+            if (!useStaticCatalog) {
+              result = await runProviderCatalogWithTimeout({
+                provider,
+                normalizeProviderForScope: ctx.normalizeProviderForScope,
+                authStore: ctx.authStore,
+                ...(providerIds !== undefined ? { providerIds } : {}),
+                config: catalogConfig,
+                agentDir: ctx.agentDir,
+                workspaceDir: ctx.workspaceDir,
+                env: ctx.env,
+                resolveProviderApiKey: resolveCatalogProviderApiKey,
+                resolveProviderAuth: (providerId, options) =>
+                  ctx.resolveProviderAuth(providerId?.trim() || provider.id, options),
+                reportCatalogOutcome: (outcome) => outcomes.push(outcome),
+                timeoutMs:
+                  ctx.providerDiscoveryTimeoutMs ?? resolveLiveProviderCatalogTimeoutMs(ctx.env),
+              });
+            }
+            if (useStaticCatalog || (!result && provider.staticCatalog)) {
+              if (preparedStatic && !preparedStatic.failed) {
+                return preparedStatic.providerConfigs;
+              }
+              const unavailable = providerIds ?? [provider.id];
+              if (preparedStatic) {
+                outcomes.push(
+                  ...unavailable.map((id) => ({ provider: id, status: "unavailable" as const })),
+                );
+                return undefined;
+              }
+              result = await runProviderIsolated(
+                {
+                  providerIds: unavailable,
+                  stage: "static catalog",
+                  reportCatalogOutcome: (outcome) => outcomes.push(outcome),
+                },
+                async () => await runProviderStaticCatalog({ provider }),
+              );
+            }
+            return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
+          },
+          (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
+        );
+        return { provider, normalizedResult, includeProvider, outcomes };
+      }),
+    });
+    if (hasError) {
+      throw firstError;
     }
-    for (const [providerId, implicitProvider] of Object.entries(normalizedResult)) {
-      if (
-        !includeProvider(providerId) ||
-        (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
-      ) {
+    for (const result of results) {
+      if (!result) {
         continue;
       }
-      if (acceptedRuntimeCatalog) {
-        recordProviderCatalogModels(
-          providerId,
-          implicitProvider.models.map(({ id }) => id),
-        );
+      const { provider, normalizedResult, includeProvider, outcomes } = result;
+      for (const outcome of outcomes) {
+        ctx.onProviderCatalogOutcome?.(outcome);
       }
-      const mergedProvider = mergeImplicitProviderConfig({
-        providerId,
-        existing:
+      if (!normalizedResult) {
+        continue;
+      }
+      for (const [providerId, implicitProvider] of Object.entries(normalizedResult)) {
+        if (
+          !includeProvider(providerId, implicitProvider.baseUrl) ||
+          (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
+        ) {
+          continue;
+        }
+        const existing =
           discovered[providerId] ??
           resolveExistingImplicitProviderFromContext({
             ctx,
@@ -308,19 +312,28 @@ async function resolvePluginImplicitProviders(
               ...(provider.aliases ?? []),
               ...(provider.hookAliases ?? []),
             ],
-          }),
-        implicit: implicitProvider,
-        sourceModelFields: ctx.sourceModelFields,
-      });
-      discovered[providerId] = resolveMissingProviderApiKey({
-        providerKey: providerId,
-        provider: mergedProvider,
-        env: ctx.env,
-        profileApiKey: undefined,
-      });
+          });
+        const mergedProvider =
+          !existing || providerId === "ollama"
+            ? implicitProvider
+            : mergeProviderModels(implicitProvider, existing, {
+                providerId,
+                sourceModelFields: ctx.sourceModelFields,
+              });
+        discovered[providerId] = resolveMissingProviderApiKey({
+          providerKey: providerId,
+          provider: mergedProvider,
+          env: ctx.env,
+          profileApiKey: undefined,
+        });
+        if (provider.pluginId) {
+          ctx.discoveredProviderPluginIds?.set(normalizeProviderId(providerId), provider.pluginId);
+        }
+      }
     }
+    Object.assign(merged, discovered);
   }
-  return Object.keys(discovered).length > 0 ? discovered : undefined;
+  return merged;
 }
 
 export async function runProviderCatalogWithTimeout(
@@ -330,8 +343,7 @@ export async function runProviderCatalogWithTimeout(
     timeoutMs: number | null;
   },
 ): Promise<Awaited<ReturnType<typeof runProviderCatalog>> | undefined> {
-  const timeoutMs = params.timeoutMs ?? undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutMs = params.timeoutMs;
   let active = true;
   const catalogParams = {
     ...params,
@@ -354,47 +366,47 @@ export async function runProviderCatalogWithTimeout(
     return prepared.finalizeCatalogResult ? prepared.finalizeCatalogResult(result) : result;
   };
   try {
+    const providerTimeouts = Object.fromEntries(
+      Object.entries(params.config?.models?.providers ?? {})
+        .flatMap(([id, config]): [string, number][] =>
+          config.timeoutSeconds === undefined
+            ? []
+            : [[normalizeProviderId(id), config.timeoutSeconds * 1_000]],
+        )
+        .toSorted(([left], [right]) => left.localeCompare(right)),
+    );
+    const catalogRun = withProviderCatalogDiscoveryBudget(
+      timeoutMs || null,
+      runCatalog,
+      providerTimeouts,
+    );
     if (!timeoutMs) {
-      return await runCatalog();
+      return await catalogRun;
     }
-    const catalogRun = runCatalog();
-    // Live discovery should not hang startup; a timeout skips this provider while
-    // preserving the rest of the prepared catalog.
-    return await Promise.race([
+    return await raceWithTimeout(
       catalogRun,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          active = false;
-          reject(
-            new Error(`provider catalog timed out after ${timeoutMs}ms: ${params.provider.id}`),
-          );
-        }, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
+      timeoutMs,
+      () => {
+        active = false;
+        throw new Error(`provider catalog timed out after ${timeoutMs}ms: ${params.provider.id}`);
+      },
+      { ref: false },
+    );
   } catch (error) {
-    if (isUnresolvedSecretInputError(error)) {
-      throw error;
-    }
-    if (await reportProviderCatalogSecretFailure(error, params)) {
+    if (!isRequestWideFailure(error) && (await reportProviderCatalogSecretFailure(error, params))) {
       return undefined;
     }
-    // A failing hook owns only its selected providers, not the healthy siblings in this batch.
-    for (const provider of params.providerIds ?? [params.provider.id]) {
-      params.reportCatalogOutcome?.({ provider, status: "unavailable" });
-    }
-    log.warn(`${formatErrorMessage(error)}; skipping provider discovery`);
+    skipFailedProvider(error, {
+      providerIds: params.providerIds ?? [params.provider.id],
+      stage: "provider discovery",
+      reportCatalogOutcome: params.reportCatalogOutcome,
+    });
     return undefined;
   } finally {
-    // A timed-out hook can still finish; its late reports no longer own this publication.
     active = false;
-    if (timer) {
-      clearTimeout(timer);
-    }
   }
 }
 
-/** Prepares sterile provider catalog results for one workspace/config generation. */
 export async function prepareImplicitProviderStaticCatalog(
   params: Pick<
     ImplicitProviderParams,
@@ -409,6 +421,8 @@ export async function prepareImplicitProviderStaticCatalog(
   params.signal?.throwIfAborted();
   const env = params.env ?? process.env;
   const discoveryScope = resolveImplicitProviderDiscoveryScope(params);
+  const registry = getPluginRuntimeGenerationRegistry();
+  const loadContext = getPluginRuntimeLoadContextState(registry);
   const providers = await resolveRuntimePluginDiscoveryProviders({
     config: params.config,
     workspaceDir: params.workspaceDir,
@@ -417,7 +431,7 @@ export async function prepareImplicitProviderStaticCatalog(
     ...(params.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
       : {}),
-    discoveryEntriesOnly: !getPluginRuntimeGenerationRegistry(),
+    discoveryEntriesOnly: !registry,
     includeSyntheticAuthProviders: true,
   });
   const staticCatalogProviderIds = params.staticCatalogProviderIds
@@ -441,7 +455,6 @@ export async function prepareImplicitProviderStaticCatalog(
       ...(provider.hookAliases ?? []),
       ...(soleStaticCatalog ? (plugin?.providers ?? []) : []),
     ];
-    // A shared static hook can still serve an eligible selected sibling identity.
     return providerRefs.some(
       (providerRef) =>
         (soleStaticCatalog || matchesProviderPluginRef(provider, providerRef)) &&
@@ -450,6 +463,7 @@ export async function prepareImplicitProviderStaticCatalog(
   });
   const prepared = await prepareProviderStaticCatalog({
     signal: params.signal,
+    ...(staticCatalogProviderIds ? { providerIds: [...staticCatalogProviderIds] } : {}),
     providers: staticCatalogProviderIds
       ? eligibleProviders.filter((provider) => {
           if ([...staticCatalogProviderIds].some((id) => matchesProviderPluginRef(provider, id))) {
@@ -458,7 +472,6 @@ export async function prepareImplicitProviderStaticCatalog(
           const ownerProviderIds = provider.pluginId
             ? discoveryScope?.get(provider.pluginId)
             : undefined;
-          // A family can publish several identities from one static hook without aliases.
           return (
             ownerProviderIds?.some((id) => staticCatalogProviderIds.has(id)) === true &&
             providers.filter(
@@ -468,11 +481,16 @@ export async function prepareImplicitProviderStaticCatalog(
         })
       : eligibleProviders,
   });
-  // Synthetic auth consumes the complete configured provider entrypoint set. Static results may
-  // be narrower because startup only executes hooks for unresolved configured model refs.
   return Object.freeze({
     providers: Object.freeze(providers),
-    // Record excluded hooks as empty so later static consumers cannot execute them again.
+    ...(registry && loadContext
+      ? {
+          runtimeProvenance: Object.freeze({
+            registry: new WeakRef(registry),
+            loadContext: new WeakRef(loadContext),
+          }),
+        }
+      : {}),
     entries: Object.freeze([
       ...prepared.entries.map((entry) => {
         const plugin = params.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
@@ -488,78 +506,51 @@ export async function prepareImplicitProviderStaticCatalog(
         const providerConfigs = Object.fromEntries(eligible);
         return {
           provider: entry.provider,
-          result: { providers: providerConfigs },
           providerConfigs,
         };
       }),
       ...providers
         .filter((provider) => provider.staticCatalog && !eligibleProviders.includes(provider))
-        .map((provider) => ({ provider, result: { providers: {} }, providerConfigs: {} })),
+        .map((provider) => ({ provider, providerConfigs: {} })),
     ]),
   });
 }
 
-/** Resolve all implicit provider configs contributed by runtime plugin discovery. */
 export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<NonNullable<OpenClawConfig["models"]>["providers"]> {
-  const providers: Record<string, ProviderConfig> = {};
   const env = params.env ?? process.env;
-  let authStore = params.authStore;
-  const getAuthStore = () =>
-    (authStore ??= ensureAuthProfileStore(params.agentDir, {
-      allowKeychainPrompt: false,
-      externalCliProviderIds: params.providerDiscoveryProviderIds,
-    }));
   const discoveryScope = resolveImplicitProviderDiscoveryScope(params);
   const discoveryPluginIds = discoveryScope ? [...discoveryScope.keys()] : undefined;
-  // The runtime config has already resolved SecretRefs at its owning boundary.
-  // Re-resolving source refs here would execute unrelated file/exec providers on catalog reads.
   const discoveryAuthConfig = params.discoveryAuthConfig ?? params.config;
   const discoveryAuthEnv = params.discoveryAuthEnv ?? env;
   const sourceConfigForSecrets = params.providerDiscoveryEntriesOnly
     ? undefined
     : (params.sourceConfigForSecrets ?? params.config);
-  const authInputs = [
-    env,
-    getAuthStore,
-    discoveryAuthConfig,
-    sourceConfigForSecrets,
-    params.workspaceDir,
-    discoveryAuthEnv,
-  ] as const;
-  const metadata = params.pluginMetadataSnapshot;
-  const context: ImplicitProviderContext = {
-    ...params,
-    normalizeProviderForScope:
-      discoveryScope && metadata
-        ? createPreparedModelCatalogProviderNormalizer(
-            { ...metadata, plugins: metadata.manifestRegistry.plugins },
-            params.config ?? {},
-            env,
-          )
-        : normalizeProviderId,
-    get authStore() {
-      return getAuthStore();
-    },
-    env,
-    ...(discoveryScope ? { providerDiscoveryScope: discoveryScope } : {}),
-    resolveProviderApiKey: createProviderApiKeyResolver(...authInputs),
-    resolveProviderAuth: createProviderAuthResolver(...authInputs),
-  };
+  const inDiscoveryScope = (provider: { pluginId?: string }) =>
+    discoveryPluginIds === undefined ||
+    (provider.pluginId !== undefined && discoveryPluginIds.includes(provider.pluginId));
   const preparedStaticEntries = params.preparedStaticProviderCatalog
-    ? params.preparedStaticProviderCatalog.entries.filter(
-        ({ provider }) =>
-          discoveryPluginIds === undefined ||
-          (provider.pluginId !== undefined && discoveryPluginIds.includes(provider.pluginId)),
+    ? params.preparedStaticProviderCatalog.entries.filter(({ provider }) =>
+        inDiscoveryScope(provider),
       )
     : undefined;
+  const provenance = params.preparedStaticProviderCatalog?.runtimeProvenance;
+  const registry = getPluginRuntimeGenerationRegistry();
+  const loadContext = getPluginRuntimeLoadContextState(registry);
+  const reuseRuntimeProviders =
+    registry !== undefined &&
+    loadContext !== undefined &&
+    provenance?.registry.deref() === registry &&
+    provenance.loadContext.deref() === loadContext;
   const preparedProviders =
-    params.providerDiscoveryEntriesOnly === true && params.preparedStaticProviderCatalog?.providers
+    (params.providerDiscoveryEntriesOnly === true || reuseRuntimeProviders) &&
+    params.preparedStaticProviderCatalog?.providers
       ? params.preparedStaticProviderCatalog.providers.filter(
           (provider) =>
-            discoveryPluginIds === undefined ||
-            (provider.pluginId !== undefined && discoveryPluginIds.includes(provider.pluginId)),
+            inDiscoveryScope(provider) &&
+            (params.providerDiscoveryEntriesOnly === true ||
+              (provider.catalog ?? provider.staticCatalog)),
         )
       : [];
   const preparedPluginIds = new Set(
@@ -608,8 +599,6 @@ export async function resolveImplicitProviders(
       : [],
   );
   const scopedRefs = discoveryScope ? new Set([...discoveryScope.values()].flat()) : undefined;
-  // Prepare declared native refs and their configured API aliases without reopening
-  // unrelated discovery. Already-resolved descriptors retain hook-alias matching.
   for (const provider of new Set([...syntheticRefs, ...configuredSyntheticRefs])) {
     if (scopedRefs && !scopedRefs.has(provider)) {
       continue;
@@ -629,39 +618,50 @@ export async function resolveImplicitProviders(
       },
     });
   }
+  const authStore =
+    params.authStore ??
+    (discoveryProviders.length > 0
+      ? await ensureAuthProfileStoreAsync(params.agentDir, {
+          allowKeychainPrompt: false,
+          externalCliProviderIds: params.providerDiscoveryProviderIds,
+        })
+      : { version: 1, profiles: {} });
+  const authInputs = [
+    env,
+    authStore,
+    discoveryAuthConfig,
+    sourceConfigForSecrets,
+    params.workspaceDir,
+    discoveryAuthEnv,
+  ] as const;
+  const metadata = params.pluginMetadataSnapshot;
+  const context: ImplicitProviderContext = {
+    ...params,
+    normalizeProviderForScope:
+      discoveryScope && metadata
+        ? createPreparedModelCatalogProviderNormalizer(
+            { ...metadata, plugins: metadata.manifestRegistry.plugins },
+            params.config ?? {},
+            env,
+          )
+        : normalizeProviderId,
+    authStore,
+    env,
+    ...(discoveryScope ? { providerDiscoveryScope: discoveryScope } : {}),
+    resolveProviderApiKey: createProviderApiKeyResolver(...authInputs),
+    resolveProviderAuth: createProviderAuthResolver(...authInputs),
+  };
   const hasLiveCatalog = discoveryProviders.some(hasRuntimeProviderCatalog);
   if (params.providerDiscoveryEntriesOnly !== true && hasLiveCatalog) {
     const { prepareProviderDiscoveryAuth } =
       await import("./models-config.providers.discovery-auth.runtime.js");
     Object.assign(context, await prepareProviderDiscoveryAuth(context, discoveryAuthConfig));
   }
-  const preparedStaticResultsByProvider = new Map(
-    preparedStaticEntries?.map(({ provider, result }) => [
+  const preparedStaticConfigs = new Map(
+    preparedStaticEntries?.map(({ provider, providerConfigs, failed }) => [
       `${provider.pluginId ?? ""}\0${normalizeProviderId(provider.id)}`,
-      result,
+      { providerConfigs, failed },
     ]) ?? [],
   );
-  const preparedStaticResults = params.preparedStaticProviderCatalog
-    ? new Map(
-        discoveryProviders.flatMap((provider) => {
-          const key = `${provider.pluginId ?? ""}\0${normalizeProviderId(provider.id)}`;
-          return preparedStaticResultsByProvider.has(key)
-            ? [[provider, preparedStaticResultsByProvider.get(key)] as const]
-            : [];
-        }),
-      )
-    : undefined;
-  for (const order of PLUGIN_DISCOVERY_ORDERS) {
-    Object.assign(
-      providers,
-      await resolvePluginImplicitProviders(
-        context,
-        discoveryProviders,
-        order,
-        preparedStaticResults,
-      ),
-    );
-  }
-
-  return providers;
+  return resolvePluginImplicitProviders(context, discoveryProviders, preparedStaticConfigs);
 }

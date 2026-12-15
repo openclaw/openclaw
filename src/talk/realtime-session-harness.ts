@@ -1,3 +1,4 @@
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import {
   type RealtimeVoiceAgentTalkbackQueue,
   createRealtimeVoiceAgentTalkbackQueue,
@@ -56,7 +57,6 @@ const harnessResponseOwners = new WeakMap<
   RealtimeVoiceHarnessResponseOwner
 >();
 
-/** Core-only adapter for direct provider bridges that cannot use createBridge(). */
 export function handleRealtimeVoiceHarnessBridgeEvent(
   harness: RealtimeVoiceSessionHarness,
   event: RealtimeVoiceBridgeEvent,
@@ -93,15 +93,9 @@ type RealtimeVoiceSessionHarnessHealth = ReturnType<typeof getRealtimeVoiceTrans
     lastInputBytes: number;
     lastOutputBytes: number;
     suppressedInputBytes: number;
-    recentTalkEvents: Array<{
-      id: string;
-      type: TalkEvent["type"];
-      sessionId: string;
-      turnId?: string;
-      seq: number;
-      timestamp: string;
-      final?: boolean;
-    }>;
+    recentTalkEvents: Array<
+      Pick<TalkEvent, "id" | "type" | "sessionId" | "turnId" | "seq" | "timestamp" | "final">
+    >;
   };
 
 export type RealtimeVoiceSessionHarness<TForcedConsultContext = unknown> = {
@@ -185,23 +179,8 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
     return turnId;
   };
 
-  const rememberSettledResponse = (responseId: string | undefined): void => {
-    if (!responseId || settledResponseIds.has(responseId)) {
-      return;
-    }
-    settledResponseIds.add(responseId);
-    if (settledResponseIds.size > MAX_SETTLED_RESPONSE_IDS) {
-      const oldest = settledResponseIds.values().next().value;
-      if (oldest) {
-        settledResponseIds.delete(oldest);
-      }
-    }
-  };
-
   const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
     if (event.direction === "client" && event.type === "response.create") {
-      // A rejected request has no response.created event. Admit its turn now while
-      // retaining the previous response's terminal fencing until the server accepts it.
       responseOwnerTurnId = ensureTurn();
       return;
     }
@@ -215,7 +194,7 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
 
   const finishResponse = (
     outcome: RealtimeVoiceResponseOutcome,
-    source: "typed" | "legacy" | "manual",
+    source: "typed" | "legacy",
   ): TalkTurnResult => {
     if (outcome.responseId && settledResponseIds.has(outcome.responseId)) {
       return { ok: false, reason: "no_active_turn" };
@@ -248,10 +227,10 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
         ? talk.cancelTurn({ turnId, payload })
         : talk.endTurn({ turnId, payload });
     if (result.ok) {
-      rememberSettledResponse(outcome.responseId);
+      if (outcome.responseId) {
+        rememberBoundedKey(settledResponseIds, outcome.responseId, MAX_SETTLED_RESPONSE_IDS);
+      }
       if (!outcome.responseId && source === "typed") {
-        // Current typed providers emit the legacy bridge event in the same dispatch.
-        // Suppress that unkeyed twin without treating arbitrary later events as typed.
         suppressNextUnkeyedLegacyTerminal = true;
       }
       if (!responseOwnerId || !outcome.responseId || responseOwnerId === outcome.responseId) {
@@ -299,9 +278,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
     talkback,
     transcript,
     close() {
-      if (closed) {
-        return;
-      }
       closed = true;
       talkback?.close();
       forcedConsults.clear();
@@ -433,8 +409,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       if (closed) {
         return;
       }
-      const flushGeneration = outputFlushGeneration;
-      // Record admitted audio before observers can clear it and its echo window.
       let audioMs = activity.audioMs;
       if (params.echoSuppression) {
         const suppression = extendRealtimeVoiceOutputEchoSuppression({
@@ -456,16 +430,10 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       });
       lastOutputAt = new Date().toISOString();
       const turnId = ensureTurn();
-      if (closed || flushGeneration !== outputFlushGeneration) {
-        return;
-      }
       talk.startOutputAudio({
         turnId,
         payload: params.talkPayloads.outputAudioStarted(),
       });
-      if (closed || flushGeneration !== outputFlushGeneration) {
-        return;
-      }
       harness.emit({
         type: "output.audio.delta",
         turnId,

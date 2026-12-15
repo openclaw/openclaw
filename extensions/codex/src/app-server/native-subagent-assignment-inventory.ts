@@ -1,6 +1,7 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
+import { assertHistoryOwnerMatchesRegistration } from "./native-subagent-history-owner.js";
 import type {
   ChildState,
   ParentOwner,
@@ -13,15 +14,16 @@ import {
 } from "./native-subagent-pending-assignments.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
 
-/** Pending locators live with the existing binding, not in a parallel task ledger. */
 export class CodexNativeSubagentAssignmentInventory {
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, string>();
+  private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
     private readonly dependencies: {
       assertCurrent: (state: ParentState) => void;
       isCurrent: (state: ParentState) => boolean;
+      isNativeChildThread: (threadId: string) => Promise<boolean>;
       readHistory: (
         assignment: CodexNativeSubagentPendingAssignment,
       ) => Promise<ThreadRecovery | undefined>;
@@ -45,7 +47,6 @@ export class CodexNativeSubagentAssignmentInventory {
     }
   }
 
-  /** New inference authority may escape only after its exact locator commits. */
   recordExecution(
     state: ParentState,
     assignment: CodexNativeSubagentPendingAssignment,
@@ -100,7 +101,8 @@ export class CodexNativeSubagentAssignmentInventory {
     if (
       !assignment ||
       !state.assignmentStore ||
-      child.nativeCompletionDelivered ||
+      child.completionDelivery?.isConsumed() ||
+      child.completionDelivery?.isRetiring() ||
       child.subscriptionClosed
     ) {
       return;
@@ -127,12 +129,12 @@ export class CodexNativeSubagentAssignmentInventory {
 
   settle(state: ParentState, child: ChildState): void {
     const assignment = this.fact(child);
-    // Disconnection, interrupted execution, and an exhausted delivery retry do
-    // not acknowledge the result. Leave their durable locators for registration.
     if (
       !assignment ||
       !state.assignmentStore ||
-      (!child.nativeCompletionDelivered && (!child.subscriptionClosed || child.pendingCompletion))
+      this.acknowledged.has(child) ||
+      (!child.completionDelivery?.isConsumed() &&
+        (!child.subscriptionClosed || child.pendingCompletion))
     ) {
       return;
     }
@@ -143,30 +145,108 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
+  abandon(state: ParentState, child: ChildState, assertCurrent: () => void): Promise<void> {
+    return this.enqueue(state, async () => {
+      const assignment = this.fact(child);
+      if (!assignment || !state.assignmentStore || !child.pendingCompletion) {
+        return;
+      }
+      if (
+        !(await state.assignmentStore.consume(
+          assignment,
+          () => {
+            this.dependencies.assertCurrent(state);
+            assertCurrent();
+          },
+          { status: child.pendingCompletion.status },
+        ))
+      ) {
+        throw new Error("Undeliverable native assignment was not retired.");
+      }
+    });
+  }
+
+  async settleNestedCompletion(
+    state: ParentState,
+    child: ChildState,
+    assertCurrent: () => void,
+  ): Promise<boolean> {
+    const owner = child.historyOwner;
+    if (
+      !owner ||
+      owner.parentThreadId === child.nativeParentThreadId ||
+      !(await this.dependencies.isNativeChildThread(child.nativeParentThreadId))
+    ) {
+      return false;
+    }
+    await this.acknowledge(state, child, () => {
+      assertCurrent();
+      assertHistoryOwnerMatchesRegistration(owner, state.historyOwner, owner.parentThreadId, true);
+    });
+    child.completionDelivery?.consume();
+    child.pendingCompletion = undefined;
+    return true;
+  }
+
+  acknowledge(state: ParentState, child: ChildState, assertCurrent: () => void): Promise<void> {
+    return this.enqueue(state, async () => {
+      const assertAdmission = () => {
+        this.dependencies.assertCurrent(state);
+        assertCurrent();
+      };
+      assertAdmission();
+      const assignment = this.fact(child);
+      if (!assignment || !state.assignmentStore || this.acknowledged.has(child)) {
+        return;
+      }
+      if (!(await state.assignmentStore.consume(assignment, assertAdmission))) {
+        throw new Error("Native assignment was not acknowledged.");
+      }
+      this.acknowledged.add(child);
+      assertAdmission();
+    });
+  }
+
   async restore(state: ParentState, owner: ParentOwner): Promise<void> {
     const store = state.assignmentStore;
     const current = state.historyOwner;
-    // Matching IDs identify history, not permission to resume delivery. Capture
-    // a fresh host-issued capability at registration before any asynchronous read.
     if (!store || !current || !owner.completionCustody?.isCurrent()) {
       return;
     }
     const custody = owner.completionCustody.retain();
     try {
-      store.assertCurrent();
-      for (const assignment of store.read()) {
+      await this.drain(state);
+      const assignments = await store.read();
+      if (!this.dependencies.isCurrent(state) || !custody.isCurrent()) {
+        return;
+      }
+      for (const assignment of assignments) {
         if (!matchesNativeAssignmentLifecycle(assignment.owner, current)) {
           continue;
         }
         const recovery = await this.dependencies.readHistory(assignment);
+        const pending = await store.read();
         if (!this.dependencies.isCurrent(state) || !custody.isCurrent()) {
           return;
         }
-        store.assertCurrent();
         if (!recovery || recovery.parentThreadId !== assignment.nativeParentThreadId) {
           continue;
         }
-        await this.dependencies.restore(state, assignment, recovery, custody);
+        const surviving = pending.find(
+          (entry) =>
+            entry.childThreadId === assignment.childThreadId &&
+            entry.nativeParentThreadId === assignment.nativeParentThreadId &&
+            matchesNativeAssignmentLifecycle(entry.owner, assignment.owner) &&
+            ((entry.nativeTurnId === assignment.nativeTurnId &&
+              (entry.nativeTurnId !== undefined || entry.runId === assignment.runId)) ||
+              (recovery.nativeTurnId !== undefined &&
+                entry.nativeTurnId === recovery.nativeTurnId &&
+                (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
+        );
+        if (surviving) {
+          await this.dependencies.restore(state, surviving, recovery, custody);
+          await this.drain(state);
+        }
       }
     } catch (error) {
       embeddedAgentLog.warn("Native pending assignments remain for reconciliation", {
@@ -203,8 +283,6 @@ export class CodexNativeSubagentAssignmentInventory {
       }
       this.dependencies.onSettled(state);
     });
-    // Observation keeps its warning/settlement path; execution admission awaits
-    // the original acknowledgment, so the queue's catch cannot grant authority.
     return recorded;
   }
 }

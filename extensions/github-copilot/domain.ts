@@ -1,10 +1,5 @@
-// GitHub Copilot data-residency domain resolution.
-//
-// The allowlist and env/config precedence are provider policy. Deprecated SDK
-// facades keep their dated compatibility copy until its removal window closes.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
-/** Public GitHub Copilot host used when no data-residency domain is configured. */
 export const PUBLIC_GITHUB_COPILOT_DOMAIN = "github.com";
 const GHE_DATA_RESIDENCY_HOST = /^[a-z0-9-]+\.ghe\.com$/;
 
@@ -26,9 +21,7 @@ export function normalizeGithubCopilotDomain(raw: string | undefined | null): st
     : PUBLIC_GITHUB_COPILOT_DOMAIN;
 }
 
-/** Normalize legacy OAuth URL/domain spellings without accepting unsupported tenants. */
 export function normalizeGithubCopilotOAuthScope(raw: string | undefined): string | undefined {
-  // Match credential formatting: absent/empty is public; whitespace-only is invalid.
   if (!raw) {
     return PUBLIC_GITHUB_COPILOT_DOMAIN;
   }
@@ -36,28 +29,17 @@ export function normalizeGithubCopilotOAuthScope(raw: string | undefined): strin
   if (!trimmed) {
     return undefined;
   }
-  try {
-    const hostname = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`).hostname;
-    return isSupportedGithubCopilotDomain(hostname) && hostname
-      ? normalizeGithubCopilotDomain(hostname)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  const hostname = URL.parse(trimmed.includes("://") ? trimmed : `https://${trimmed}`)?.hostname;
+  return hostname && isSupportedGithubCopilotDomain(hostname)
+    ? normalizeGithubCopilotDomain(hostname)
+    : undefined;
 }
 
 function readConfiguredGithubCopilotDomain(config?: OpenClawConfig): string | undefined {
-  const params = config?.models?.providers?.["github-copilot"]?.params;
-  const value = params && typeof params === "object" ? params.githubDomain : undefined;
+  const value = config?.models?.providers?.["github-copilot"]?.params?.githubDomain;
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-/**
- * Resolve the GitHub Copilot host for this provider from (in priority order) the
- * `COPILOT_GITHUB_DOMAIN` env override, the persisted
- * `models.providers.github-copilot.params.githubDomain` config, then public
- * `github.com`. The provider allowlist rejects unsafe values.
- */
 export function resolveGithubCopilotDomain(params?: {
   env?: NodeJS.ProcessEnv;
   explicit?: string;

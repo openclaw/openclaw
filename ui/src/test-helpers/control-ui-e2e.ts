@@ -1,56 +1,68 @@
-// Control UI test helper supports control ui e2e setup.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { cp, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HelloOk, MessageReactionSummary } from "@openclaw/gateway-protocol";
-import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { Locator, Page } from "playwright";
 import type { InlineConfig, Plugin, PreviewServer, ViteDevServer } from "vite";
-import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
+import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.ts";
+import type { SessionsProcessesListResult } from "../../../packages/gateway-protocol/src/schema/session-processes.ts";
+import type {
+  SessionsCompanionResetResult,
+  SessionsDiffResult,
+} from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
-import { controlUiPluginAssetRoot } from "../../../src/gateway/control-ui-plugin-assets-contract.js";
-import type {
-  AgentsListResult,
-  ModelCatalogEntry,
-  UpdateAvailable,
-  UpdateScheduleState,
-} from "../api/types.ts";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
 import type { ControlUiBuildInfo } from "../build-info.ts";
 import { createControlUiAttachmentFacts } from "./control-ui-attachment-fixtures.ts";
-import { createControlUiE2eBuildPublication } from "./control-ui-e2e-build-publication.ts";
+import { buildControlUiMockBootstrapConfig } from "./control-ui-bootstrap-fixture.ts";
+import {
+  createControlUiE2eBuildPublication,
+  controlUiE2eBuildPlugins,
+  type ControlUiE2eBuildOptions,
+} from "./control-ui-e2e-build-publication.ts";
 import type {
   ControlUiMockGateway,
-  ControlUiMockPresenceUser,
+  ControlUiMockGatewayInstallOptions,
   ControlUiMockRequestHandler,
   MockGatewayControls,
   MockGatewayRequest,
   MockGatewayWindow,
 } from "./control-ui-e2e-contract.ts";
-import { createMockGatewayControls } from "./control-ui-e2e-controls.ts";
-import {
-  defaultControlUiFeatureMethods,
-  createControlUiDefaultResponses,
-} from "./control-ui-e2e-defaults.ts";
+import { createMockGatewayControls, installMockGatewayScript } from "./control-ui-e2e-controls.ts";
 import {
   installControlUiE2ePageDiagnosticRing,
   installControlUiE2eUnhandledRejectionRing,
 } from "./control-ui-e2e-diagnostics.ts";
 import { resolveAvailableLoopbackPort } from "./control-ui-e2e-port.ts";
 import {
+  installControlUiRosterNavigationWait,
   controlUiE2eWaitTimeoutMs,
-  waitForControlUiInitialRoster,
+  extendControlUiE2eWaitTimeoutForSourceServer,
 } from "./control-ui-e2e-readiness.ts";
 import { getSharedControlUiE2ePreview } from "./control-ui-e2e-shared-preview.ts";
+import { createControlUiMockDeferredRequests } from "./control-ui-mock-deferred-requests.ts";
+import {
+  createControlUiMockPreferences,
+  type ControlUiMockPreferenceScope,
+} from "./control-ui-mock-preferences.ts";
 import { createControlUiMockPresence } from "./control-ui-mock-presence.ts";
 import { createControlUiMockReactions } from "./control-ui-mock-reactions.ts";
+import {
+  createControlUiMockMethodDelays,
+  shouldWaitForControlUiMockRoster,
+} from "./control-ui-mock-request-gates.ts";
 import { createControlUiMockResponses } from "./control-ui-mock-responses.ts";
+import {
+  normalizeScenario,
+  type ControlUiMockGatewayScenario,
+  type NormalizedControlUiMockGatewayScenario,
+} from "./control-ui-mock-scenario.ts";
 import { createControlUiMockSessionSubscriptions } from "./control-ui-mock-session-subscriptions.ts";
-import type { NativeControlUiPluginFixture } from "./control-ui-plugin-fixture.ts";
+import { parseControlUiMockRequestFrame } from "./control-ui-mock-wire.ts";
+import { createControlUiPaneRuntimeTestAdapterScript } from "./control-ui-pane-runtime.test-support.ts";
 import {
   createControlUiSessionFixtures,
   type ControlUiSessionFixture,
@@ -69,209 +81,19 @@ export {
   installControlUiRpcDiagnostics,
 } from "./control-ui-e2e-diagnostics.ts";
 export { controlUiE2eWaitTimeoutMs, waitForConfirmModal } from "./control-ui-e2e-readiness.ts";
-
-export function controlUiSessionPath(
-  sessionKey: string,
-  basePath = "",
-  namespace: "chat" | "dashboard" = "chat",
-): string {
-  const pathname = buildControlUiSessionPath({
-    namespace,
-    sessionKey,
-    fallbackAgentId: sessionKey.split(":")[1] || "main",
-    basePath,
-    shortIdLength: 32,
-  });
-  return pathname ?? `${basePath}/chat`;
-}
-
-export function controlUiSessionUrl(
-  baseUrl: string,
-  sessionKey: string,
-  namespace: "chat" | "dashboard" = "chat",
-): string {
-  const url = new URL(baseUrl);
-  // Cold fixture navigation knows the exact key; it must not depend on a warm
-  // short-reference cache or a separately mocked sessions.resolve response.
-  url.pathname =
-    buildControlUiSessionPath({
-      namespace,
-      sessionKey,
-      basePath: url.pathname,
-      fallbackAgentId: sessionKey.split(":")[1] || "main",
-      exactKey: true,
-    }) ?? controlUiSessionPath(sessionKey, url.pathname, namespace);
-  url.search = "";
-  url.hash = "";
-  return url.toString();
-}
-
-export async function assertSessionSectionCountAlignment(
-  page: Page,
-  sectionIds: readonly string[],
-) {
-  const sections = sectionIds.map((sectionId) =>
-    page.locator(`[data-session-section="${sectionId}"]`),
-  );
-  for (const section of sections) {
-    const toggle = section.locator(".sidebar-session-group-toggle");
-    if ((await toggle.getAttribute("aria-expanded")) !== "false") {
-      await toggle.click();
-    }
-  }
-  const rightEdges = await Promise.all(
-    sections.map(async (section) => {
-      const bounds = await section.locator(".sidebar-session-group-count").boundingBox();
-      if (!bounds) {
-        throw new Error("Expected visible collapsed section count");
-      }
-      return bounds.x + bounds.width;
-    }),
-  );
-  const expected = rightEdges[0];
-  if (expected === undefined || rightEdges.some((edge) => Math.abs(edge - expected) > 0.1)) {
-    throw new Error(`Expected aligned section count edges, received ${rightEdges.join(", ")}`);
-  }
-  for (const section of sections) {
-    await section.locator(".sidebar-session-group-count").click();
-    const toggle = section.locator(".sidebar-session-group-toggle");
-    await page.waitForFunction(
-      (id) =>
-        document
-          .querySelector(`[data-session-section="${id}"] .sidebar-session-group-toggle`)
-          ?.getAttribute("aria-expanded") === "true",
-      await section.getAttribute("data-session-section"),
-    );
-    await toggle.click();
-  }
-  for (const [index, sectionId] of sectionIds.entries()) {
-    const section = sections[index];
-    if (!section || !sectionId.startsWith("catalog:")) {
-      continue;
-    }
-    const header = section.locator(":scope > .sidebar-recent-sessions__head");
-    await header.hover();
-    const count = header.locator(".sidebar-session-group-count");
-    const countBox = await count.boundingBox();
-    const countOpacity = await count.evaluate((element) => getComputedStyle(element).opacity);
-    if (!countBox || Number.parseFloat(countOpacity) <= 0) {
-      throw new Error("Expected visible catalog count on hover");
-    }
-    const actionBoxes: Array<{ x: number; y: number; width: number; height: number }> = [];
-    for (const action of await header.locator(".sidebar-session-group-actions").all()) {
-      const actionBox = await action.boundingBox();
-      if (!actionBox || actionBox.x + actionBox.width > countBox.x) {
-        throw new Error("Expected catalog hover actions to stay left of the count");
-      }
-      actionBoxes.push(actionBox);
-    }
-    actionBoxes.sort((left, right) => left.x - right.x);
-    if (
-      actionBoxes.some((box, actionIndex) => {
-        const previous = actionBoxes[actionIndex - 1];
-        return previous ? box.x < previous.x + previous.width : false;
-      })
-    ) {
-      throw new Error("Expected catalog hover actions not to overlap");
-    }
-    const contentBoxes = await Promise.all(
-      (
-        await header
-          .locator(
-            ".sidebar-recent-sessions__label-text, .session-run-spinner, .session-unread-dot",
-          )
-          .all()
-      ).map((element) => element.boundingBox()),
-    );
-    const contentRight = Math.max(...contentBoxes.map((box) => (box ? box.x + box.width : 0)));
-    if (contentRight > (actionBoxes[0]?.x ?? Number.POSITIVE_INFINITY)) {
-      throw new Error("Expected catalog content to stay left of hover actions");
-    }
-    const groupingAction = header.locator("[data-session-catalog-view-menu]");
-    await groupingAction.click();
-    await page.waitForFunction(
-      (id) =>
-        document
-          .querySelector(`[data-session-section="${id}"] [data-session-catalog-view-menu]`)
-          ?.getAttribute("aria-expanded") === "true",
-      sectionId,
-    );
-    await page.mouse.move(0, 0);
-    const persistentOpacity = await groupingAction.evaluate(
-      (element) => getComputedStyle(element).opacity,
-    );
-    if (Number.parseFloat(persistentOpacity) <= 0) {
-      throw new Error("Expected an open catalog action to remain visible without hover");
-    }
-    await page.keyboard.press("Escape");
-    await section.locator(".sidebar-session-group-toggle").click();
-    for (const nestedCount of await section
-      .locator(".sidebar-session-catalog-host__count, .sidebar-session-catalog-project__count")
-      .all()) {
-      const nestedBounds = await nestedCount.boundingBox();
-      const textAlign = await nestedCount.evaluate(
-        (element) => getComputedStyle(element).textAlign,
-      );
-      if (
-        !nestedBounds ||
-        textAlign !== "right" ||
-        Math.abs(nestedBounds.x + nestedBounds.width - expected) > 0.1
-      ) {
-        throw new Error("Expected expanded catalog counts to share the section count edge");
-      }
-    }
-    await section.locator(".sidebar-session-group-toggle").click();
-  }
-}
-
-export async function navigateToControlUiSession(page: Page, sessionKey: string): Promise<void> {
-  const expectedPathname = await page.evaluate((sessionPath) => {
-    const app = document.querySelector("openclaw-app") as HTMLElement & {
-      runtime?: {
-        context: {
-          basePath: string;
-          navigate: (routeId: string, options: { pathname: string }) => void;
-        };
-      };
-    };
-    if (!app.runtime) {
-      throw new Error("OpenClaw application runtime is unavailable");
-    }
-    const pathname = `${app.runtime.context.basePath}${sessionPath}`;
-    const url = new URL(window.location.href);
-    url.pathname = pathname;
-    app.runtime.context.navigate("chat", { pathname });
-    return url.pathname;
-  }, controlUiSessionPath(sessionKey));
-  await page.waitForURL((url) => url.pathname === expectedPathname);
-  await page.waitForFunction(
-    (targetSessionKey) =>
-      [...document.querySelectorAll<HTMLElement>("openclaw-chat-pane")].some(
-        (pane) =>
-          pane.classList.contains("chat-pane-cache__pane--visible") &&
-          (pane as HTMLElement & { sessionKey?: string }).sessionKey === targetSessionKey,
-      ),
-    sessionKey,
-  );
-}
-
-export function controlUiBundledGatewayUrl(baseUrl: string): string {
-  const url = new URL(baseUrl);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.origin;
-}
-
-export function controlUiBundledSettingsStorageKey(baseUrl: string): string {
-  return `openclaw.control.settings.v1:${controlUiBundledGatewayUrl(baseUrl)}`;
-}
+export {
+  controlUiBundledGatewayUrl,
+  controlUiBundledSettingsStorageKey,
+  controlUiSessionPath,
+  controlUiSessionUrl,
+  navigateToControlUiSession,
+} from "./control-ui-e2e-session-urls.ts";
 
 export function createControlUiMockSameOriginGatewayScript(): string {
   return `;(${installControlUiMockSameOriginGateway.toString()})();`;
 }
 
 function installControlUiMockSameOriginGateway() {
-  // Standalone mock pages emulate Gateway-served UI so same-origin security
-  // checks exercise package assets instead of falling back to initials.
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   (
     window as Window & {
@@ -290,43 +112,22 @@ type ControlUiRouteTarget = {
   search?: string;
 };
 
-// Cold Vite route chunks can monopolize Chromium on loaded CI hosts. Keep the
-// wait browser-local, but allow enough time for the router to finish committing.
 const CONTROL_UI_ROUTE_TIMEOUT_MS = 60_000;
 
-/**
- * Wait for the browser router to commit a route, not merely update the URL.
- * Browser-local polling keeps readiness independent of host-side CDP scheduling.
- */
 export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTarget) {
   try {
     const handle = await page.waitForFunction(
       (expected) => {
-        const app = document.querySelector<
-          HTMLElement & {
-            runtime?: {
-              router: {
-                getState: () => {
-                  status: string;
-                  resolvedLocation: { pathname: string } | null;
-                  matches: { routeId: string }[];
-                  pendingMatches: unknown[];
-                };
-              };
-            };
-          }
-        >("openclaw-app");
-        // Native popup events can arrive before the app element is parsed.
-        const state = app?.runtime?.router.getState();
+        const snapshot = window.openclawControlUi?.snapshot();
+        const state = snapshot?.route;
         const pathname = window.location.pathname;
-        // Router paths retain literal characters that browser history percent-encodes.
-        // Serialize as a pathname; decoding would alias encoded delimiters and percent data.
         const browserPathname = (value: string) => {
           const url = new URL(window.location.href);
           url.pathname = value;
           return url.pathname;
         };
         return (
+          snapshot?.routeReady === true &&
           state?.status === "success" &&
           state.matches[0]?.routeId === expected.routeId &&
           state.resolvedLocation !== null &&
@@ -345,19 +146,10 @@ export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTa
     await handle.dispose();
   } catch (error) {
     const state = await page.evaluate(() => {
-      const app = document.querySelector<
-        HTMLElement & {
-          runtime?: {
-            router: {
-              getState: () => unknown;
-            };
-          };
-        }
-      >("openclaw-app");
       return {
         hash: window.location.hash,
         pathname: window.location.pathname,
-        router: app?.runtime?.router.getState() ?? null,
+        router: window.openclawControlUi?.snapshot().route ?? null,
         search: window.location.search,
       };
     });
@@ -373,10 +165,9 @@ export async function waitForControlUiSettingsTakeover(
   pathname = "/settings/appearance",
 ): Promise<{ search: Locator; sidebar: Locator }> {
   await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
-  const appSidebar = page.locator("openclaw-app-sidebar");
   const sidebar = page.locator(".settings-sidebar");
   const search = sidebar.getByRole("searchbox", { name: "Search settings" });
-  await appSidebar.waitFor({ state: "detached" });
+  await page.locator(".sidebar-shell").waitFor({ state: "hidden" });
   await search.waitFor({ state: "visible" });
   return { search, sidebar };
 }
@@ -385,131 +176,10 @@ const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
 const json5BrowserSource = readFileSync(require.resolve("json5/dist/index.min.js"), "utf8");
 
+export { installControlUiMockBootstrapDocument } from "./control-ui-bootstrap-fixture.ts";
 export { defaultControlUiFeatureMethods } from "./control-ui-e2e-defaults.ts";
 
-export type ControlUiMockGatewayScenario = {
-  /** Auto-wait for sidebar rosters unless startup is held or connect fails; true overrides those skips, false disables the wait. */
-  awaitInitialRoster?: boolean;
-  nativePlugins?: readonly NativeControlUiPluginFixture[];
-  pluginAssetsRequireAuth?: boolean;
-  attachmentMaxBytes?: number;
-  agentModel?: string | null;
-  assistantAgentId?: string;
-  assistantName?: string;
-  automaticallyFetchFavicons?: boolean;
-  communityInvite?: boolean;
-  /** Only invitation behavior tests opt into a fresh visitor; visual proofs keep it dismissed. */
-  communityInviteDismissed?: boolean;
-  basePath?: string;
-  controlUiTabs?: Array<{
-    group?: string;
-    icon?: string;
-    id: string;
-    label: string;
-    path?: string;
-    placement?: string;
-    pluginId: string;
-    slug?: string;
-  }>;
-  controlUiLinkReaders?: unknown[];
-  controlUiWidgetKinds?: Array<{
-    kind: string;
-    label: string;
-    pluginId: string;
-  }>;
-  allowedSessionVisibilities?: Array<"shared" | "read-only" | "suggest" | "draft">;
-  hasMultipleSessionSharingIdentities?: boolean;
-  featureCapabilities?: string[];
-  connectCapabilities?: string[];
-  defaultAgentId?: string;
-  deferredMethods?: string[];
-  /** Hold every request until resolveDeferred/rejectDeferred releases the method. */
-  heldMethods?: string[];
-  /** Non-release gateway checkout branch surfaced in the sidebar footer. */
-  devGitBranch?: string;
-  /** Exact immutable Control UI artifact served by the mocked Gateway. */
-  serverBuildId?: string;
-  /** Exact Gateway lifecycle generation served in hello. */
-  gatewayBootId?: string;
-  gatewaySuspensionPhase?: "accepting" | "preparing" | "draining" | "prepared";
-  /** Optional startup update snapshot for rich local mock fixtures. */
-  updateAvailable?: UpdateAvailable | null;
-  /** Optional automatic-update campaign snapshot for rich local mock fixtures. */
-  updateSchedule?: UpdateScheduleState | null;
-  controlUiBuildSource?: "bundled" | "configured";
-  serverVersion?: string;
-  deviceToken?: string;
-  authMethod?: HelloOk["auth"]["method"];
-  authMode?: HelloOk["snapshot"]["authMode"] | null;
-  featureMethods?: string[];
-  /** Simulate a legacy Gateway that predates the advertised method catalog. */
-  omitFeatureMethods?: boolean;
-  historyMessages?: unknown[];
-  sessionReactions?: Record<string, Record<string, MessageReactionSummary[]>>;
-  /** Canonical per-session transcripts, shared by history and startup reads. */
-  sessionTranscripts?: Record<
-    string,
-    {
-      messages: unknown[];
-      thinkingLevel?: string | null;
-      inFlightRun?: ControlUiMockGatewayScenario["inFlightRun"];
-    }
-  >;
-  maxPayload?: number;
-  /** Static payloads, parameter-matched cases, or call-ordered sequences. */
-  methodResponses?: Record<string, unknown>;
-  /** URL prefixes that retain the browser's real WebSocket transport. */
-  webSocketPassthroughPrefixes?: string[];
-  /** Replayed in-flight run snapshot served by chat.history and chat.startup. */
-  inFlightRun?: {
-    runId: string;
-    text?: string;
-    startedAt?: number;
-    events?: unknown[];
-    plan?: unknown;
-  } | null;
-  /** Online users included in the connect snapshot's presence list. The entry
-   * flagged `self` adopts the connecting client's instanceId so presence
-   * surfaces (footer facepile, who's-online roster) resolve "you". */
-  presenceUsers?: ControlUiMockPresenceUser[];
-  /** Subscription-scoped Gateway events replayed on a fixed browser-side cycle. */
-  repeatingSessionEvents?: {
-    events: Array<{ event: "agent" | "session.observer" | "session.tool"; payload: unknown }>;
-    intervalMs?: number;
-  };
-  /** Explicit history-only row override, for example a stale run-state projection. */
-  sessionInfo?: Record<string, unknown> | null;
-  /** Canonical fixture rows, independent of case/sequence/deferred wire overrides. */
-  sessions?: ControlUiSessionFixture[];
-  /** Partition sessions.list fixtures by archived state after applying patches. */
-  sessionArchiveFiltering?: boolean;
-  models?: ModelCatalogEntry[];
-  /** Simulate a legacy Gateway whose connect hello predates the auth projection. */
-  omitConnectHelloAuth?: boolean;
-  /** Operator scopes returned by the mocked connect handshake. */
-  operatorScopes?: string[];
-  /** Selected fixture and event default; use controlUiSessionUrl to select it in the UI. */
-  sessionKey?: string;
-  sessionScope?: AgentsListResult["scope"];
-  mainSessionKey?: string;
-  /** Initial gateway-owned custom group catalog (sessions.groups.*), in order. */
-  sessionGroups?: string[];
-  /** Optional New Session defaults keyed by custom group name. */
-  sessionGroupDefaults?: Record<string, { cwd?: string; worktree?: boolean }>;
-  terminalEnabled?: boolean;
-  cliAgentsEnabled?: boolean;
-  workspace?: string;
-  workspaceGit?: boolean;
-};
-
-type NormalizedControlUiMockGatewayScenario = Required<
-  Omit<ControlUiMockGatewayScenario, "nativePlugins" | "awaitInitialRoster">
->;
-
-const DEFAULT_MOCK_MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
-const DEFAULT_MOCK_ATTACHMENT_MAX_BYTES = Math.floor(
-  ((DEFAULT_MOCK_MAX_PAYLOAD_BYTES - 256 * 1024) * 3) / 4,
-);
+export type { ControlUiMockGatewayScenario } from "./control-ui-mock-scenario.ts";
 
 export type ControlUiE2eServer = {
   baseUrl: string;
@@ -548,10 +218,7 @@ export async function reconnectMockGateway(
   await gateway.setOnline(false);
   await page.waitForFunction(
     () => {
-      const app = document.querySelector("openclaw-app") as HTMLElement & {
-        runtime?: { context: { gateway: { snapshot: { phase: string } } } };
-      };
-      return app.runtime?.context.gateway.snapshot.phase === "reconnecting";
+      return window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting";
     },
     undefined,
     { timeout: controlUiE2eWaitTimeoutMs },
@@ -566,61 +233,24 @@ export async function reconnectMockGateway(
   await gateway.setOnline(true);
   await page.waitForFunction(
     () => {
-      const app = document.querySelector("openclaw-app") as HTMLElement & {
-        runtime?: { context: { gateway: { snapshot: { phase: string } } } };
-      };
-      return app.runtime?.context.gateway.snapshot.phase === "connected";
+      return window.openclawControlUi?.snapshot().gatewayPhase === "connected";
     },
     undefined,
     { timeout: controlUiE2eWaitTimeoutMs },
   );
 }
 
-const chromiumExecutableOverrideEnvKey = "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH";
-export const systemChromiumExecutableCandidates = [
-  "/snap/bin/chromium",
-  "/usr/bin/chromium-browser",
-  "/usr/bin/chromium",
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-] as const;
-
 function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "../../..");
 }
 
-export function resolvePlaywrightChromiumExecutablePath(
-  defaultExecutablePath: string,
-  env: NodeJS.ProcessEnv = process.env,
-  canRun: (chromiumExecutablePath: string) => boolean = canRunPlaywrightChromium,
-): string {
-  const executableOverride = env[chromiumExecutableOverrideEnvKey]?.trim();
-  if (executableOverride) {
-    return executableOverride;
-  }
-  if (canRun(defaultExecutablePath)) {
-    return defaultExecutablePath;
-  }
-  return (
-    systemChromiumExecutableCandidates.find((candidate) => canRun(candidate)) ??
-    defaultExecutablePath
-  );
-}
+export {
+  canRunPlaywrightChromium,
+  resolvePlaywrightChromiumExecutablePath,
+  systemChromiumExecutableCandidates,
+} from "./playwright-chromium.ts";
 
-export function canRunPlaywrightChromium(chromiumExecutablePath: string): boolean {
-  if (!existsSync(chromiumExecutablePath)) {
-    return false;
-  }
-  return spawnSync(chromiumExecutablePath, ["--version"], { stdio: "ignore" }).status === 0;
-}
-
-// Pause an installed virtual clock slightly ahead of its current time so
-// elapsed time advances only through clock.runFor/fastForward. Without this,
-// page.clock.install() keeps ticking at real-time rate, and slow runners break
-// assertions that a virtual deadline has or has not elapsed yet (#115187). The
-// headroom keeps the pauseAt target ahead of the still-ticking clock between
-// the Date.now() read and the pause; jumping to it fires nothing relevant.
 export async function pauseVirtualClock(page: Page): Promise<void> {
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
 }
@@ -629,8 +259,6 @@ export async function startControlUiE2eServer(
   buildInfo?: ControlUiBuildInfo,
   options: ControlUiE2eServerOptions = {},
 ): Promise<ControlUiE2eServer> {
-  // Ordinary E2E files exercise the shipped bundle. Source-module and custom
-  // build-info tests retain a private Vite server through the same lease API.
   const sharedPreview = getSharedControlUiE2ePreview();
   if (sharedPreview && buildInfo === undefined && options.source !== true) {
     return {
@@ -638,17 +266,18 @@ export async function startControlUiE2eServer(
       close: async () => {},
     };
   }
+  extendControlUiE2eWaitTimeoutForSourceServer();
   const resolvedBuildInfo = normalizeControlUiBuildInfo(
     buildInfo ?? DEFAULT_CONTROL_UI_E2E_BUILD_INFO,
   );
-  // Shared browser fixtures import this helper; load filesystem-bound Vite
-  // configuration only when its Node-owned development server actually starts.
   const [
     { createServer },
     { controlUiLocaleModulesPlugin },
+    { controlUiSolidPlugin },
+    { controlUiPluginDistributionsPlugin },
     {
       commonJsOptimizeDeps,
-      controlUiBrowserOnlySharedModuleAliases,
+      controlUiRuntimeDefines,
       resolveExternalPackageAliasesForVite,
       resolveSourcePackageAliasesForVite,
       resolveTsconfigPathAliasesForVite,
@@ -656,6 +285,8 @@ export async function startControlUiE2eServer(
   ] = await Promise.all([
     import("vite"),
     import("../../config/control-ui-locales.ts"),
+    import("../../config/control-ui-solid.ts"),
+    import("../../config/control-ui-plugin-distributions.ts"),
     import("../../vite.config.ts"),
   ]);
   const repoRoot = resolveRepoRoot();
@@ -666,15 +297,17 @@ export async function startControlUiE2eServer(
     cacheDir: path.join(repoRoot, ".artifacts", "control-ui-e2e-vite"),
     clearScreen: false,
     configFile: false,
-    define: {
-      "globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO": JSON.stringify(resolvedBuildInfo),
-    },
+    define: controlUiRuntimeDefines("serve", resolvedBuildInfo),
     logLevel: "error",
     optimizeDeps: {
-      include: ["ipaddr.js", "lit/directives/repeat.js", ...commonJsOptimizeDeps],
+      include: ["ipaddr.js", "@solidjs/testing-library", ...commonJsOptimizeDeps],
     },
     publicDir: path.join(uiRoot, "public"),
-    plugins: [controlUiLocaleModulesPlugin(), controlUiBrowserOnlySharedModuleAliases()],
+    plugins: [
+      controlUiSolidPlugin(),
+      controlUiLocaleModulesPlugin(),
+      controlUiPluginDistributionsPlugin(repoRoot, new Set()),
+    ],
     resolve: {
       alias: [
         { find: "json5", replacement: json5EsmPath },
@@ -697,21 +330,29 @@ export async function startControlUiE2eServer(
   };
 }
 
-// Mirror the Gateway's depth-insensitive asset resolution
-// (src/gateway/control-ui.ts): any "/assets/" segment serves the bundled
-// asset. The built index.html uses portable relative asset URLs, so a
-// document reloaded on a deep link like /chat/research requests
-// /chat/assets/*.js; without this contract Vite's SPA fallback answers with
-// index.html and the module never executes, bricking the page.
-function controlUiE2eGatewayAssetPathPlugin(): Plugin {
+function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
+  const assetRoot = `${path.resolve(outDir, "assets")}${path.sep}`;
   return {
     name: "control-ui-e2e-gateway-asset-paths",
     configurePreviewServer(server) {
-      server.middlewares.use((req, _res, next) => {
+      server.middlewares.use((req, res, next) => {
         const url = req.url ?? "";
         const assetsIndex = url.indexOf("/assets/");
         if (assetsIndex > 0) {
           req.url = url.slice(assetsIndex);
+        }
+        const assetPath = path.resolve(outDir, `.${(req.url ?? "").split("?")[0]}`);
+        if (assetPath.startsWith(assetRoot)) {
+          void stat(assetPath).then(
+            (file) => {
+              if (file.isFile()) {
+                res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+              }
+              next();
+            },
+            () => next(),
+          );
+          return;
         }
         next();
       });
@@ -739,29 +380,37 @@ function controlUiE2ePreviewConfigPlugin(
 }
 
 function createBundledControlUiE2eConfig(
-  controlUiViteConfig: (options: { outDir?: string }) => InlineConfig,
+  controlUiViteConfig: (options: {
+    outDir?: string;
+    buildInfo?: ControlUiBuildInfo;
+  }) => InlineConfig,
   outDir: string,
 ): InlineConfig {
-  const config = controlUiViteConfig({ outDir });
+  const config = controlUiViteConfig({ outDir, buildInfo: DEFAULT_CONTROL_UI_E2E_BUILD_INFO });
   const uiRoot = path.join(resolveRepoRoot(), "ui");
   return {
     ...config,
     base: "/",
     configFile: false,
-    define: {
-      ...config.define,
-      "globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO": JSON.stringify(
-        DEFAULT_CONTROL_UI_E2E_BUILD_INFO,
-      ),
-    },
     logLevel: "error" as const,
     root: uiRoot,
   };
 }
 
-export async function buildProductionControlUiE2e(outDir: string, buildId: string): Promise<void> {
-  // Keep the production config outside Vitest, but write directly to the
-  // caller-owned output so concurrent E2E builds cannot replace its worker.
+export async function buildProductionControlUiE2e(
+  outDir: string,
+  buildId: string,
+  options: ControlUiE2eBuildOptions = {},
+): Promise<void> {
+  await buildControlUiE2e(outDir, buildId, options, "--production-build");
+}
+
+async function buildControlUiE2e(
+  outDir: string,
+  buildId: string,
+  options: ControlUiE2eBuildOptions,
+  command: "--production-build" | "--production-preview-build" | "--bundled-build",
+): Promise<void> {
   const repoRoot = resolveRepoRoot();
   const uiRoot = path.join(repoRoot, "ui");
   const env: NodeJS.ProcessEnv = {
@@ -776,12 +425,21 @@ export async function buildProductionControlUiE2e(outDir: string, buildId: strin
   }
   const result = spawnSync(
     process.execPath,
-    ["--import", "tsx", fileURLToPath(import.meta.url), "--production-build", outDir],
+    [
+      "--import",
+      "tsx",
+      fileURLToPath(import.meta.url),
+      command,
+      outDir,
+      ...(options.includeBootGroups === false ? ["--individual-boot-modules"] : []),
+      ...(options.protocolVersion === undefined
+        ? []
+        : [`--protocol-version=${options.protocolVersion}`]),
+    ],
     {
       cwd: uiRoot,
       encoding: "utf8",
       env,
-      // Forward build activity while spawnSync waits; retain stderr for failures.
       stdio: ["ignore", "inherit", "pipe"],
       maxBuffer: 10 * 1024 * 1024,
     },
@@ -793,13 +451,71 @@ export async function buildProductionControlUiE2e(outDir: string, buildId: strin
   }
 }
 
-async function runProductionControlUiBuild(outDir: string): Promise<void> {
+export async function refreshProductionControlUiE2e(
+  outDir: string,
+  buildId: string,
+): Promise<void> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "production",
+    OPENCLAW_CONTROL_UI_BUILD_ID: buildId,
+  };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("VITEST")) {
+      delete env[key];
+    }
+  }
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--eval",
+      `const { refreshControlUiBuildOutput, resolveControlUiBuildInfo } =
+await import(process.argv[1]);
+await refreshControlUiBuildOutput(process.argv[2], resolveControlUiBuildInfo());`,
+      new URL("../../vite.config.ts", import.meta.url).href,
+      outDir,
+    ],
+    {
+      cwd: path.join(resolveRepoRoot(), "ui"),
+      encoding: "utf8",
+      env,
+      stdio: ["ignore", "inherit", "pipe"],
+      maxBuffer: 10 * 1024 * 1024,
+    },
+  );
+  if (result.status !== 0) {
+    throw new Error(
+      `Production Control UI identity refresh failed (exit ${result.status ?? "unknown"}):\n${result.stderr || result.error?.message || "See streamed build output above."}`,
+    );
+  }
+}
+
+async function runProductionControlUiBuild(
+  outDir: string,
+  options: ControlUiE2eBuildOptions = {},
+  buildKind: "production" | "production-preview" | "bundled" = "production",
+): Promise<void> {
   const [{ build }, { default: controlUiViteConfig }] = await Promise.all([
     import("vite"),
     import("../../vite.config.ts"),
   ]);
+  const config =
+    buildKind === "bundled"
+      ? createBundledControlUiE2eConfig(controlUiViteConfig, outDir)
+      : controlUiViteConfig({ outDir });
+  const plugins =
+    buildKind === "production"
+      ? config.plugins
+      : config.plugins?.filter(
+          (plugin) =>
+            !(plugin && "name" in plugin && plugin.name === "control-ui-precompressed-assets"),
+        );
   await build({
-    ...controlUiViteConfig({ outDir }),
+    ...config,
+    plugins: [plugins, ...(await controlUiE2eBuildPlugins(options))],
     configFile: false,
     logLevel: "info",
     root: path.join(resolveRepoRoot(), "ui"),
@@ -809,12 +525,12 @@ async function runProductionControlUiBuild(outDir: string): Promise<void> {
 export async function startBuiltControlUiE2eServer(
   outDir: string,
   bootstrapConfig?: Record<string, unknown>,
+  port?: number,
 ): Promise<ControlUiE2eProductionServer> {
   const [{ preview }, { default: controlUiViteConfig }] = await Promise.all([
     import("vite"),
     import("../../vite.config.ts"),
   ]);
-  const port = await resolveAvailableLoopbackPort();
   const sharedConfig = createBundledControlUiE2eConfig(controlUiViteConfig, outDir);
   const publication = createControlUiE2eBuildPublication(outDir);
   const server = await preview({
@@ -822,12 +538,12 @@ export async function startBuiltControlUiE2eServer(
     plugins: [
       publication.plugin,
       ...(sharedConfig.plugins ?? []),
-      controlUiE2eGatewayAssetPathPlugin(),
+      controlUiE2eGatewayAssetPathPlugin(outDir),
       controlUiE2ePreviewConfigPlugin(bootstrapConfig),
     ],
     preview: {
       host: "127.0.0.1",
-      port,
+      port: port ?? (await resolveAvailableLoopbackPort()),
       strictPort: true,
     },
   });
@@ -844,14 +560,7 @@ export async function startBuiltControlUiE2eServer(
 }
 
 export async function startBundledControlUiE2eServer(outDir: string): Promise<ControlUiE2eServer> {
-  const [{ build }, { default: controlUiViteConfig }] = await Promise.all([
-    import("vite"),
-    import("../../vite.config.ts"),
-  ]);
-  await build({
-    ...createBundledControlUiE2eConfig(controlUiViteConfig, outDir),
-    logLevel: "info",
-  });
+  await buildControlUiE2e(outDir, DEFAULT_CONTROL_UI_E2E_BUILD_INFO.buildId, {}, "--bundled-build");
   return startBuiltControlUiE2eServer(outDir);
 }
 
@@ -859,8 +568,20 @@ export async function startProductionControlUiE2eServer(
   outDir: string,
   buildId: string,
   bootstrapConfig?: Record<string, unknown>,
+  options: ControlUiE2eBuildOptions = {},
 ): Promise<ControlUiE2eProductionServer> {
-  await buildProductionControlUiE2e(outDir, buildId);
+  await buildControlUiE2e(outDir, buildId, options, "--production-preview-build");
+  return startBuiltControlUiE2eServer(outDir, bootstrapConfig);
+}
+
+export async function startCopiedProductionControlUiE2eServer(
+  sourceRoot: string,
+  outDir: string,
+  buildId: string,
+  bootstrapConfig?: Record<string, unknown>,
+): Promise<ControlUiE2eProductionServer> {
+  await cp(sourceRoot, outDir, { recursive: true, dereference: true });
+  await refreshProductionControlUiE2e(outDir, buildId);
   return startBuiltControlUiE2eServer(outDir, bootstrapConfig);
 }
 
@@ -872,158 +593,24 @@ function resolveServerBaseUrl(server: ViteDevServer | PreviewServer): string {
   return `http://127.0.0.1:${address.port}/`;
 }
 
-function normalizeScenario(
-  scenario: ControlUiMockGatewayScenario,
-): NormalizedControlUiMockGatewayScenario {
-  const sharedBuildInfo = getSharedControlUiE2ePreview()?.buildInfo;
-  const defaultAgentId = normalizeAgentId(scenario.defaultAgentId);
-  const mainSessionKey =
-    scenario.mainSessionKey?.trim() ||
-    (scenario.sessionScope === "global" ? "global" : `agent:${defaultAgentId}:main`);
-  const sessionKey = scenario.sessionKey?.trim() || mainSessionKey;
-  const staticList = scenario.methodResponses?.["sessions.list"] as
-    | { sessions?: ControlUiSessionFixture[] }
-    | undefined;
-  const basePathValue = scenario.basePath?.trim() ?? "";
-  const basePathWithSlash = basePathValue
-    ? basePathValue.startsWith("/")
-      ? basePathValue
-      : `/${basePathValue}`
-    : "";
-  const basePath =
-    basePathWithSlash.length > 1 && basePathWithSlash.endsWith("/")
-      ? basePathWithSlash.slice(0, -1)
-      : basePathWithSlash;
-  return {
-    pluginAssetsRequireAuth: scenario.pluginAssetsRequireAuth ?? true,
-    attachmentMaxBytes: scenario.attachmentMaxBytes ?? DEFAULT_MOCK_ATTACHMENT_MAX_BYTES,
-    automaticallyFetchFavicons: scenario.automaticallyFetchFavicons ?? false,
-    communityInvite: scenario.communityInvite ?? true,
-    communityInviteDismissed: scenario.communityInviteDismissed ?? true,
-    agentModel:
-      scenario.agentModel === undefined ? "openai/gpt-5.5" : scenario.agentModel?.trim() || null,
-    assistantAgentId: scenario.assistantAgentId?.trim() || defaultAgentId,
-    assistantName: scenario.assistantName?.trim() || "OpenClaw",
-    basePath,
-    controlUiTabs: scenario.controlUiTabs ?? [],
-    controlUiWidgetKinds: scenario.controlUiWidgetKinds ?? [],
-    controlUiLinkReaders: scenario.controlUiLinkReaders ?? [],
-    allowedSessionVisibilities: scenario.allowedSessionVisibilities ?? [
-      "shared",
-      "read-only",
-      "suggest",
-      "draft",
-    ],
-    hasMultipleSessionSharingIdentities: scenario.hasMultipleSessionSharingIdentities ?? false,
-    featureCapabilities: scenario.featureCapabilities ?? [],
-    connectCapabilities: scenario.connectCapabilities ?? [
-      GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
-    ],
-    defaultAgentId,
-    deferredMethods: scenario.deferredMethods ?? [],
-    heldMethods: scenario.heldMethods ?? [],
-    devGitBranch: scenario.devGitBranch?.trim() || "",
-    serverBuildId: scenario.serverBuildId?.trim() || sharedBuildInfo?.buildId || "e2e",
-    gatewayBootId: scenario.gatewayBootId?.trim() || "e2e-gateway-boot",
-    gatewaySuspensionPhase: scenario.gatewaySuspensionPhase ?? "accepting",
-    updateAvailable: scenario.updateAvailable ?? null,
-    updateSchedule: scenario.updateSchedule ?? null,
-    controlUiBuildSource: scenario.controlUiBuildSource ?? "bundled",
-    serverVersion: scenario.serverVersion?.trim() || sharedBuildInfo?.version || "e2e",
-    deviceToken: scenario.deviceToken?.trim() || "e2e-device-token",
-    authMethod: scenario.authMethod ?? "token",
-    authMode: scenario.authMode ?? null,
-    // Baseline scenarios represent a current Gateway. Tests for unsupported or
-    // mixed-version methods provide an explicit narrower catalog.
-    featureMethods: scenario.featureMethods ?? [...defaultControlUiFeatureMethods],
-    omitFeatureMethods: scenario.omitFeatureMethods ?? false,
-    historyMessages: scenario.historyMessages ?? [],
-    sessionReactions: scenario.sessionReactions ?? {},
-    sessionTranscripts: scenario.sessionTranscripts ?? {},
-    maxPayload: scenario.maxPayload ?? DEFAULT_MOCK_MAX_PAYLOAD_BYTES,
-    mainSessionKey,
-    methodResponses: { ...createControlUiDefaultResponses(scenario), ...scenario.methodResponses },
-    webSocketPassthroughPrefixes: scenario.webSocketPassthroughPrefixes ?? [],
-    inFlightRun: scenario.inFlightRun ?? null,
-    presenceUsers: scenario.presenceUsers ?? [],
-    models: scenario.models ?? [{ id: "gpt-5.5", name: "gpt-5.5", provider: "openai" }],
-    omitConnectHelloAuth: scenario.omitConnectHelloAuth ?? false,
-    operatorScopes: scenario.operatorScopes ?? [
-      "operator.admin",
-      "operator.read",
-      "operator.write",
-      "operator.approvals",
-      "operator.pairing",
-    ],
-    repeatingSessionEvents: scenario.repeatingSessionEvents ?? { events: [] },
-    sessionInfo: scenario.sessionInfo ?? null,
-    sessions:
-      scenario.sessions ??
-      staticList?.sessions ??
-      (staticList
-        ? []
-        : [
-            {
-              key: sessionKey === "main" ? mainSessionKey : sessionKey,
-              label: "Main",
-              kind:
-                (sessionKey === "main" ? mainSessionKey : sessionKey) === "global"
-                  ? "global"
-                  : "direct",
-              updatedAt: Date.now(),
-            },
-          ]),
-    sessionArchiveFiltering: scenario.sessionArchiveFiltering ?? false,
-    sessionKey,
-    sessionScope: scenario.sessionScope ?? "per-sender",
-    sessionGroups: scenario.sessionGroups ?? [],
-    sessionGroupDefaults: scenario.sessionGroupDefaults ?? {},
-    terminalEnabled: scenario.terminalEnabled ?? false,
-    cliAgentsEnabled: scenario.cliAgentsEnabled ?? false,
-    workspace: scenario.workspace ?? "",
-    workspaceGit: scenario.workspaceGit ?? false,
-  };
-}
-
 export function createControlUiMockBootstrapConfig(scenario: ControlUiMockGatewayScenario = {}) {
-  const normalizedScenario = normalizeScenario(scenario);
-  const nativeCatalog = normalizedScenario.methodResponses["plugins.controlUi.list"] as
-    | { plugins?: { pluginId: string }[] }
-    | undefined;
-  return {
-    pluginAssetsRequireAuth: normalizedScenario.pluginAssetsRequireAuth,
-    pluginFrameGrants: (normalizedScenario.pluginAssetsRequireAuth
-      ? (nativeCatalog?.plugins ?? [])
-      : []
-    ).map(({ pluginId }) => ({
-      pluginId,
-      path: `/__openclaw__/plugins/control-ui/${encodeURIComponent(pluginId)}/`,
-      match: "prefix",
-    })),
-    allowExternalEmbedUrls: false,
-    automaticallyFetchFavicons: normalizedScenario.automaticallyFetchFavicons,
-    communityInvite: normalizedScenario.communityInvite,
-    assistantAgentId: normalizedScenario.assistantAgentId,
-    assistantAvatar: "",
-    assistantName: normalizedScenario.assistantName,
-    basePath: normalizedScenario.basePath,
-    devGitBranch: normalizedScenario.devGitBranch || undefined,
-    embedSandbox: "scripts",
-    serverVersion: normalizedScenario.serverVersion,
-    serverBuildId: normalizedScenario.serverBuildId,
-    terminalEnabled: normalizedScenario.terminalEnabled,
-    cliAgentsEnabled: normalizedScenario.cliAgentsEnabled,
-  };
+  return buildControlUiMockBootstrapConfig(normalizeScenario(scenario));
 }
 
 export function createControlUiMockGatewayInitScript(
   scenario: ControlUiMockGatewayScenario = {},
 ): string {
+  return serializeControlUiMockGatewayInitScript(normalizeScenario(scenario));
+}
+
+function serializeControlUiMockGatewayInitScript(
+  scenario: NormalizedControlUiMockGatewayScenario,
+): string {
   const input = {
     protocolVersion: PROTOCOL_VERSION,
-    scenario: normalizeScenario(scenario),
+    scenario,
   };
-  return `${json5BrowserSource}\n;(() => { const __name = (target) => target; (${installControlUiMockGateway.toString()})(${JSON.stringify(input)}, globalThis.JSON5.parse, ${createControlUiSessionFixtures.toString()}, ${createControlUiAttachmentFacts.toString()}, ${createControlUiMockResponses.toString()}, ${createControlUiMockSessionSubscriptions.toString()}, ${createControlUiMockPresence.toString()}, ${createControlUiMockReactions.toString()}); })();`;
+  return `${createControlUiPaneRuntimeTestAdapterScript()}\n${json5BrowserSource}\n;(() => { const __name = (target) => target; (${installControlUiMockGateway.toString()})(${JSON.stringify(input)}, globalThis.JSON5.parse, ${createControlUiSessionFixtures.toString()}, ${createControlUiAttachmentFacts.toString()}, ${createControlUiMockResponses.toString()}, ${createControlUiMockDeferredRequests.toString()}, ${createControlUiMockSessionSubscriptions.toString()}, ${createControlUiMockPresence.toString()}, ${createControlUiMockReactions.toString()}, ${createControlUiMockPreferences.toString()}, ${parseControlUiMockRequestFrame.toString()}, ${createControlUiMockMethodDelays.toString()}); })();`;
 }
 
 function installControlUiMockGateway(
@@ -1035,26 +622,19 @@ function installControlUiMockGateway(
   createSessions: typeof createControlUiSessionFixtures,
   createAttachmentFacts: typeof createControlUiAttachmentFacts,
   createResponses: typeof createControlUiMockResponses,
+  createDeferredRequests: typeof createControlUiMockDeferredRequests,
   createSubscriptions: typeof createControlUiMockSessionSubscriptions,
   createPresence: typeof createControlUiMockPresence,
   createReactions: typeof createControlUiMockReactions,
+  createPreferences: typeof createControlUiMockPreferences,
+  parseFrame: typeof parseControlUiMockRequestFrame,
+  createMethodDelays: typeof createControlUiMockMethodDelays,
 ) {
   const NativeWebSocket = window.WebSocket;
-  type BrowserFrame = {
-    id?: unknown;
-    method?: unknown;
-    params?: unknown;
-    type?: unknown;
-  };
   type DeferredResponse = {
-    id: string;
     method: string;
     params?: unknown;
-    socket: MockWebSocket;
-  };
-  type DeferredMethod = {
-    method: string;
-    match?: Record<string, unknown>;
+    respond: (response: unknown, defaultResponse?: boolean) => void;
   };
   type MockTerminalSession = {
     sessionId: string;
@@ -1070,17 +650,6 @@ function installControlUiMockGateway(
   };
 
   const scenario = input.scenario;
-  if (scenario.communityInviteDismissed) {
-    try {
-      // Same persisted preference as community-invite-state.ts, before the first sidebar render.
-      window.localStorage.setItem(
-        "openclaw:control-ui:community-invite",
-        JSON.stringify({ dismissedAtMs: 1770000000000 }),
-      );
-    } catch {
-      // The product already suppresses the invitation when storage is unavailable.
-    }
-  }
   const serverBuildIdStateKey = "openclaw.control-ui-e2e.serverBuildId";
   let serverBuildId = scenario.serverBuildId;
   let gatewayBootId =
@@ -1088,9 +657,7 @@ function installControlUiMockGateway(
     scenario.gatewayBootId;
   try {
     serverBuildId = window.sessionStorage.getItem(serverBuildIdStateKey)?.trim() || serverBuildId;
-  } catch {
-    // The scenario value remains authoritative when browser storage is unavailable.
-  }
+  } catch {}
   (window as MockGatewayWindow)["__OPENCLAW_CONTROL_UI_BASE_PATH__"] = scenario.basePath;
   const protocolVersion = input.protocolVersion;
   const methodResponseOverridesStorageKey = "openclaw.control-ui-e2e.method-responses.v1";
@@ -1103,14 +670,10 @@ function installControlUiMockGateway(
       Object.assign(methodResponseOverrides, parsedOverrides);
       Object.assign(scenario.methodResponses, parsedOverrides);
     }
-  } catch {
-    // Opaque initial documents may not expose storage; the target page will.
-  }
-  const deferredMethods: DeferredMethod[] = scenario.deferredMethods.map((method) => ({ method }));
-  const heldMethods = new Set(scenario.heldMethods);
-  const deferredResponses: DeferredResponse[] = [];
+  } catch {}
   const requests: MockGatewayRequest[] = [];
   const requestHandlers = new Map<string, ControlUiMockRequestHandler>();
+  const methodDelays = createMethodDelays(scenario.methodDelays);
   const pendingApprovals = new Map<string, Map<string, Record<string, unknown>>>();
   let canonicalSessionRows = scenario.sessions;
   let hasCanonicalSessionsOverride = false;
@@ -1123,37 +686,56 @@ function installControlUiMockGateway(
       canonicalSessionRows = parsedCanonicalSessions as ControlUiSessionFixture[];
       hasCanonicalSessionsOverride = true;
     }
-  } catch {
-    // The scenario remains authoritative when browser storage is unavailable.
-  }
+  } catch {}
   const sessions = createSessions(
     {
       rows: canonicalSessionRows,
       mainKey: scenario.mainSessionKey,
+      models: scenario.models,
+      hasMessages: (row) => {
+        if (typeof row.key !== "string") {
+          return undefined;
+        }
+        for (const method of ["chat.startup", "chat.history"]) {
+          const { value } = responseFixtures.select(method, { sessionKey: row.key }, false);
+          if (isRecord(value) && Array.isArray(value.messages)) {
+            return value.messages.length > 0 || value.hasMore === true;
+          }
+        }
+        return chatHistoryMessages(row.key).length > 0;
+      },
     },
     isRecord,
   );
   if (hasCanonicalSessionsOverride) {
-    // Persisted explicit snapshots bypass scenario-default enrichment so reload
-    // preserves the same exact owner rows used by CAS, describe, and startup.
     sessions.replaceCanonicalList(canonicalSessionRows);
+  }
+  function persistCanonicalSessions(rows: unknown[]): void {
+    hasCanonicalSessionsOverride = true;
+    try {
+      window.sessionStorage.setItem(canonicalSessionsStorageKey, JSON.stringify(rows));
+    } catch {}
   }
   const subscriptionRouting = createSubscriptions(scenario, isRecord);
   const terminalSessions = new Map<string, MockTerminalSession>();
   let terminalSessionSequence = 0;
   const sockets: Array<{
-    readonly readyState: number;
     readonly url: string;
-    close: (code?: number, reason?: string) => void;
-    openConnection: () => void;
+    socket?: MockWebSocket;
   }> = [];
+  const preferenceFixtures = createPreferences(
+    {
+      seed: scenario.bootstrapPreferences,
+      methodResponses: scenario.methodResponses,
+      hasRequestHandler: (method) => requestHandlers.has(method),
+      connections: () => sockets.flatMap(({ socket }) => (socket ? [socket] : [])),
+      publish: (socket, payload) => emitGatewayEvent(socket, "users.prefs.changed", payload),
+    },
+    isRecord,
+  );
   let sessionMessageEventIndex = 0;
   let sessionMessageEventTimer: number | null = null;
   const offlineStateKey = "openclaw.control-ui-e2e.gatewayOffline";
-  // Gateway-owned custom group catalog (sessions.groups.*). Persisted in
-  // sessionStorage so a page reload keeps the catalog the way the real
-  // gateway's SQLite store does; renames replay onto static sessions.list
-  // fixtures because the real gateway rewrites member categories server-side.
   const groupsStateKey = "openclaw.control-ui-e2e.sessionGroups";
   let groupsState: {
     names: string[];
@@ -1170,17 +752,22 @@ function installControlUiMockGateway(
     {
       methodResponses: scenario.methodResponses,
       defaultAgentId: scenario.defaultAgentId,
+      agentModel: scenario.agentModel,
+      startupPendingResponses: scenario.startupPendingResponses,
       sessions,
       groupRenames: () => groupsState.renames,
     },
     isRecord,
   );
+  const deferredRequests = createDeferredRequests<DeferredResponse>(
+    scenario,
+    responseFixtures.matches,
+    responseFixtures.matchesExact,
+  );
   let online = true;
   try {
     online = window.sessionStorage.getItem(offlineStateKey) !== "1";
-  } catch {
-    // Storage-disabled browser contexts still get the in-memory mock default.
-  }
+  } catch {}
   try {
     const rawGroups = window.sessionStorage.getItem(groupsStateKey);
     if (rawGroups) {
@@ -1188,14 +775,8 @@ function installControlUiMockGateway(
       groupsState.sectionOrder ??= [];
       groupsState.defaults ??= {};
     }
-  } catch {
-    // Storage-disabled browser contexts still get the scenario catalog.
-  }
+  } catch {}
   let seq = 0;
-  // Stateful config store: config.set/config.apply persist the submitted raw
-  // and advance the hash so autosave -> reload flows round-trip edits the way
-  // the real gateway does. Active only when the scenario ships a config.get
-  // fixture with a raw string; persisted in sessionStorage like groupsState.
   const configStateKey = "openclaw.control-ui-e2e.configState";
   const baseConfigResponse: Record<string, unknown> | null = (() => {
     const configured = scenario.methodResponses["config.get"];
@@ -1239,24 +820,18 @@ function installControlUiMockGateway(
         };
       }
     }
-  } catch {
-    // Storage-disabled browser contexts still get the scenario fixture.
-  }
+  } catch {}
 
   function persistConfigState(): void {
     try {
       window.sessionStorage.setItem(configStateKey, JSON.stringify(configState));
-    } catch {
-      // In-memory config still serves the current page.
-    }
+    } catch {}
   }
 
   function persistGroupsState(): void {
     try {
       window.sessionStorage.setItem(groupsStateKey, JSON.stringify(groupsState));
-    } catch {
-      // In-memory catalog still serves the current page.
-    }
+    } catch {}
   }
 
   function groupsPayload(): {
@@ -1291,37 +866,12 @@ function installControlUiMockGateway(
     return names;
   }
 
-  // This function is serialized with installControlUiMockGateway.toString().
-  // Keep the guard local so the generated script captures no module imports.
   function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
   }
 
   function hasOwn(record: Record<string, unknown>, key: string): boolean {
     return Object.hasOwn(record, key);
-  }
-
-  function applyScenarioAgentModel(method: string, value: unknown): unknown {
-    if (!scenario.agentModel || !isRecord(value)) {
-      return value;
-    }
-    const applyAgentsList = (agentsList: unknown): unknown => {
-      if (!isRecord(agentsList) || !Array.isArray(agentsList.agents)) {
-        return agentsList;
-      }
-      return {
-        ...agentsList,
-        agents: agentsList.agents.map((agent) =>
-          isRecord(agent) && !hasOwn(agent, "model")
-            ? { ...agent, model: { primary: scenario.agentModel } }
-            : agent,
-        ),
-      };
-    };
-    if (method === "agents.list") {
-      return applyAgentsList(value);
-    }
-    return value;
   }
 
   type CommittedChatInput = {
@@ -1337,9 +887,7 @@ function installControlUiMockGateway(
     if (stored) {
       committedChatInputs = JSON.parse(stored) as CommittedChatInput[];
     }
-  } catch {
-    // The current page's mock still works without persistent browser storage.
-  }
+  } catch {}
 
   function sourceIdempotencyKey(message: unknown): unknown {
     if (!isRecord(message) || message.role !== "user") {
@@ -1423,8 +971,6 @@ function installControlUiMockGateway(
     };
     committedChatInputs.push(source);
     if (media.length) {
-      // Attachment turns ACK before their source receipt; publish actual source
-      // consumption as a separate event after the response reaches the browser.
       window.queueMicrotask(() => {
         const currentSession = sessions.read(row.key);
         if (currentSession.sessionId !== source.sessionId) {
@@ -1446,37 +992,8 @@ function installControlUiMockGateway(
     }
     try {
       window.sessionStorage.setItem(chatInputsStorageKey, JSON.stringify(committedChatInputs));
-    } catch {
-      // Committed fixture source remains available in the current page.
-    }
+    } catch {}
     return source;
-  }
-
-  /** Transcript fields a scenario configured on chat.history, replayed onto the
-   * chat.startup payload so both bootstrap paths serve the same conversation. */
-  function configuredHistoryTranscript(): Record<string, unknown> {
-    const configured = scenario.methodResponses["chat.history"];
-    if (
-      !isRecord(configured) ||
-      responseFixtures.cases(configured) ||
-      responseFixtures.sequence(configured)
-    ) {
-      return {};
-    }
-    const transcript: Record<string, unknown> = {};
-    for (const field of [
-      "messages",
-      "activity",
-      "sessionId",
-      "sessionInfo",
-      "inFlightRun",
-      "thinkingLevel",
-    ]) {
-      if (hasOwn(configured, field)) {
-        transcript[field] = configured[field];
-      }
-    }
-    return transcript;
   }
 
   function recordSessionsPatchMany(params: unknown, response: unknown): unknown {
@@ -1497,8 +1014,6 @@ function installControlUiMockGateway(
           return outcome;
         }
         const result = sessions.patch(target.key, patch);
-        // Explicit outcomes remain wire injections; generated outcomes report the
-        // same validation that decides whether the canonical row was committed.
         return (
           outcome ?? {
             key: target.key,
@@ -1525,12 +1040,19 @@ function installControlUiMockGateway(
     isRecord,
   );
 
-  // Immediate and explicitly resolved deferred replies share one commit point.
-  // Wire errors and rejected deferrals must leave canonical fixture state untouched.
-  function commitFixtureResponse(method: string, params: unknown, response: unknown): unknown {
-    if (isRecord(response) && (response["__mockError"] || response.ok === false)) {
-      return response;
+  function commitFixtureResponse(
+    method: string,
+    params: unknown,
+    inputResponse: unknown,
+    socket?: MockWebSocket,
+    preferenceScope: ControlUiMockPreferenceScope | null = socket?.preferenceScope ?? null,
+  ): unknown {
+    if (isRecord(inputResponse) && (inputResponse["__mockError"] || inputResponse.ok === false)) {
+      return inputResponse;
     }
+    const response = socket
+      ? preferenceFixtures.commit(socket, preferenceScope, method, params, inputResponse)
+      : inputResponse;
     if (method === "session.reactions.set" && isRecord(params)) {
       return reactionFixtures.set(params);
     }
@@ -1630,9 +1152,7 @@ function installControlUiMockGateway(
     if (method === "sessions.patchMany") {
       return recordSessionsPatchMany(params, response);
     }
-    if (method === "sessions.create" || method === "sessions.catalog.continue") {
-      recordMaterializedSession(params, response);
-    }
+    sessions.materializeResponse(method, params, response);
     return response;
   }
 
@@ -1665,8 +1185,6 @@ function installControlUiMockGateway(
     }
     const approval = /^(exec|plugin|openclaw)\.approval\.(requested|resolved)$/u.exec(event);
     if (approval && isRecord(payload) && typeof payload.id === "string") {
-      // The Gateway registers pending state before publishing its event. A later
-      // bootstrap/reconnect list must describe the same approval as the live stream.
       const method = `${approval[1]}.approval.list`;
       const queue = pendingApprovals.get(method) ?? new Map<string, Record<string, unknown>>();
       if (approval[2] === "requested") {
@@ -1679,30 +1197,7 @@ function installControlUiMockGateway(
     if (socket && !socket.sessionMessageSubscriptions.allows(event, payload)) {
       return;
     }
-    socket?.deliver({ event, payload, seq: ++seq, type: "event" });
-  }
-
-  function recordMaterializedSession(params: unknown, response: unknown): void {
-    if (!isRecord(response)) {
-      return;
-    }
-    const key =
-      typeof response.key === "string"
-        ? response.key
-        : typeof response.sessionKey === "string"
-          ? response.sessionKey
-          : "";
-    if (!key.trim()) {
-      return;
-    }
-    const label = isRecord(params) && typeof params.label === "string" ? params.label.trim() : "";
-    sessions.materialize(key, {
-      ...(isRecord(response.entry) ? response.entry : {}),
-      ...(typeof response.sessionId === "string" ? { sessionId: response.sessionId } : {}),
-      ...(label ? { displayName: label, label } : {}),
-      hasActiveRun: response.runStarted === true,
-      status: response.runStarted === true ? "running" : "done",
-    });
+    socket?.deliver(presence.eventFrame(socket.sessionMessageSubscriptions, event, payload, ++seq));
   }
 
   function stopRepeatingSessionEvents(): void {
@@ -1734,30 +1229,10 @@ function installControlUiMockGateway(
     sessionMessageEventTimer = window.setInterval(emitRepeatingSessionEvent, intervalMs);
   }
 
-  function updateSessionMessageSubscription(
-    socket: MockWebSocket,
-    method: string,
-    params: unknown,
-  ): void {
-    if (socket.readyState !== MockWebSocket.OPEN) {
-      return;
-    }
-    socket.sessionMessageSubscriptions.recordRequest(method, params);
-    if (method === "sessions.messages.subscribe") {
-      startRepeatingSessionEvents();
-    } else if (
-      method === "sessions.messages.unsubscribe" &&
-      socket.sessionMessageSubscriptions.size === 0
-    ) {
-      stopRepeatingSessionEvents();
-    }
-  }
-
   function parseMockConfig(raw: string, fallback: unknown): { value: unknown; parsed: boolean } {
     try {
       return { value: parseJson5(raw), parsed: true };
     } catch {
-      // Invalid raw keeps the caller's last valid fixture object.
       return { value: fallback, parsed: false };
     }
   }
@@ -1783,6 +1258,10 @@ function installControlUiMockGateway(
   }
 
   function buildResponse(method: string, params: unknown): unknown {
+    const pending = responseFixtures.startupPending(method);
+    if (pending) {
+      return pending;
+    }
     if (configState && baseConfigResponse) {
       if (method === "config.get") {
         const configured = responseFixtures.select(method, params);
@@ -1812,8 +1291,6 @@ function installControlUiMockGateway(
         };
       }
       if (method === "config.set" || method === "config.apply") {
-        // Enforce the production CAS contract: stale base hashes are rejected
-        // (same code/message as the gateway) so conflict recovery is testable.
         const baseHash = isRecord(params) ? params.baseHash : undefined;
         if (baseHash !== configState.hash) {
           return {
@@ -1840,7 +1317,6 @@ function installControlUiMockGateway(
         }
         const configured = responseFixtures.select(method, params);
         const configuredAck = isRecord(configured.value) ? configured.value : {};
-        // Like the real gateway, return the persisted config and its new hash.
         return {
           ...configuredAck,
           ok: true,
@@ -1852,7 +1328,7 @@ function installControlUiMockGateway(
     }
     const configured = responseFixtures.select(method, params);
     if (configured.found) {
-      const configuredValue = applyScenarioAgentModel(method, configured.value);
+      const configuredValue = responseFixtures.applyAgentModel(method, configured.value);
       return method === "sessions.list"
         ? sessions.listResponse(configuredValue, params, {
             renames: groupsState.renames,
@@ -1860,7 +1336,14 @@ function installControlUiMockGateway(
           })
         : configuredValue;
     }
+    const sessionResponse = sessions.readResponse(method, params, scenario);
+    if (sessionResponse !== undefined) {
+      return sessionResponse;
+    }
     switch (method) {
+      case "users.prefs.get":
+      case "users.prefs.set":
+        return preferenceFixtures.usesDefault(method) ? { status: "ok" } : {};
       case "session.reactions.list":
         return reactionFixtures.list(params);
       case "session.reactions.set":
@@ -1881,29 +1364,28 @@ function installControlUiMockGateway(
             ? {}
             : {
                 auth: {
-                  deviceToken: connectedDeviceToken,
+                  deviceToken: connectedDeviceToken ?? undefined,
                   method: scenario.authMethod,
                   recoveryMigrationAllowed: true as const,
                   recoveryScope: "e2e-recovery-scope",
                   role: "operator",
                   scopes: scenario.operatorScopes,
+                  ...scenario.operatorRolePolicy,
                 },
               }),
           features: {
             capabilities: scenario.featureCapabilities,
-            events: [],
+            events: scenario.featureEvents,
             ...(scenario.omitFeatureMethods ? {} : { methods: scenario.featureMethods }),
           },
-          controlUiTabs: scenario.controlUiTabs,
-          controlUiLinkReaders: scenario.controlUiLinkReaders ?? [],
-          controlUiWidgetKinds: scenario.controlUiWidgetKinds,
+          ...scenario.controlUiPluginHello,
           protocol: protocolVersion,
           server: {
             buildId: serverBuildId,
             bootId: gatewayBootId,
             controlUiBuildSource: scenario.controlUiBuildSource,
             connId: "control-ui-e2e",
-            version: scenario.serverVersion,
+            ...scenario.serverRelease,
           },
           policy: {
             maxPayload: scenario.maxPayload,
@@ -2017,16 +1499,16 @@ function installControlUiMockGateway(
       case "agent.identity.get":
         return {
           agentId: scenario.assistantAgentId,
-          avatar: "",
-          avatarStatus: "none",
+          avatar: scenario.assistantAvatar,
+          avatarStatus: scenario.assistantAvatarStatus,
           name: scenario.assistantName,
         };
       case "agents.list":
-        return {
+        return responseFixtures.applySessionPlacement(params, {
           agents: [
             {
               id: scenario.defaultAgentId,
-              identity: { name: scenario.assistantName },
+              identity: { name: scenario.assistantName, avatar: scenario.assistantAvatar },
               ...(scenario.agentModel ? { model: { primary: scenario.agentModel } } : {}),
               name: scenario.assistantName,
               ...(scenario.workspace ? { workspace: scenario.workspace } : {}),
@@ -2036,7 +1518,7 @@ function installControlUiMockGateway(
           defaultId: scenario.defaultAgentId,
           mainKey: "main",
           scope: scenario.sessionScope,
-        };
+        });
       case "agents.files.list":
         return {
           agentId:
@@ -2065,10 +1547,6 @@ function installControlUiMockGateway(
         return { artifacts: [] };
       case "artifacts.download":
         return null;
-      case "sessions.resolve":
-      case "sessions.describe":
-      case "session.members.listEvidence":
-        return sessions.readResponse(method, params, scenario);
       case "chat.history":
       case "chat.startup": {
         const resolution =
@@ -2103,7 +1581,6 @@ function installControlUiMockGateway(
         return {
           ...(resolution ? { resolution } : {}),
           sessionId: row.sessionId,
-          // Committed lifecycle writes, such as Stop, outrank the static scenario row.
           ...(info || override
             ? { sessionInfo: sessions.list([{ ...info, ...override }])[0] }
             : {}),
@@ -2114,8 +1591,7 @@ function installControlUiMockGateway(
           ...(method === "chat.startup"
             ? {
                 metadata: { models: scenario.models },
-                // Static transcript overrides intentionally replay on startup too.
-                ...configuredHistoryTranscript(),
+                ...responseFixtures.historyTranscript(),
               }
             : {}),
         };
@@ -2135,8 +1611,6 @@ function installControlUiMockGateway(
           realtime: { ready: true, providers: [] },
         };
       case "chat.send": {
-        // The default fixture starts execution. Its original source is canonical
-        // before ACK; explicit responses and held requests model other outcomes.
         const source = commitDefaultChatInput(params);
         return {
           runId:
@@ -2155,15 +1629,31 @@ function installControlUiMockGateway(
             : {}),
         };
       }
+      case "sessions.abort": {
+        const key =
+          isRecord(params) && typeof params.key === "string" ? params.key : scenario.sessionKey;
+        const row = sessions.read(key);
+        const abortedRunId =
+          isRecord(params) && typeof params.runId === "string"
+            ? params.runId
+            : Array.isArray(row.activeRunIds)
+              ? (row.activeRunIds[0] ?? null)
+              : null;
+        return {
+          ok: true,
+          status:
+            abortedRunId || row.hasActiveRun || row.hasActiveSubagentRun
+              ? "aborted"
+              : "no-active-run",
+          abortedRunId,
+        };
+      }
       case "chat.abort":
         return { aborted: true };
-      case "skills.proposals.list":
-        return {
-          schema: "openclaw.skill-workshop.proposals-manifest.v1",
-          updatedAt: new Date().toISOString(),
-          proposals: [],
-          installedSkills: [],
-        };
+      case "skills.workshop.list":
+        return { agentId: "main", mode: "auto", root: "/tmp/workshop", skills: [], archived: [] };
+      case "skills.workshop.changes":
+        return { changes: [] };
       case "skills.status":
         return {
           workspaceDir: "/tmp/control-ui-mock/workspace",
@@ -2186,6 +1676,15 @@ function installControlUiMockGateway(
         return { commands: [] };
       case "plugins.list":
         return { plugins: [] };
+      case "migrations.memory.plan":
+        return {
+          agentId:
+            isRecord(params) && typeof params.agentId === "string"
+              ? params.agentId
+              : scenario.defaultAgentId,
+          workspace: scenario.workspace || "/tmp/control-ui-mock/workspace",
+          providers: [],
+        } satisfies MigrationsMemoryPlanResult;
       case "health":
         return {
           agents: [],
@@ -2217,6 +1716,38 @@ function installControlUiMockGateway(
           renames: groupsState.renames,
           archiveFiltering: scenario.sessionArchiveFiltering,
         });
+      case "sessions.companion.reset":
+        return { ok: true } satisfies SessionsCompanionResetResult;
+      case "sessions.diff": {
+        const key =
+          isRecord(params) && typeof params.sessionKey === "string"
+            ? params.sessionKey
+            : scenario.sessionKey;
+        return {
+          sessionKey: sessions.read(key).key,
+          files: [],
+          additions: 0,
+          deletions: 0,
+        } satisfies SessionsDiffResult;
+      }
+      case "sessions.processes.list": {
+        const key =
+          isRecord(params) && typeof params.key === "string" ? params.key : scenario.sessionKey;
+        const sessionId = sessions.read(key).sessionId;
+        if (!sessionId) {
+          return {
+            __mockError: {
+              code: "INVALID_REQUEST",
+              message: "Session identity is unavailable; refresh the conversation.",
+            },
+          };
+        }
+        return {
+          sessionId,
+          processes: [],
+          truncated: false,
+        } satisfies SessionsProcessesListResult;
+      }
       case "sessions.search":
         return { results: [] };
       case "sessions.patchMany":
@@ -2225,6 +1756,14 @@ function installControlUiMockGateway(
         return groupsPayload();
       case "sessions.groups.defaults":
         return groupDefaultsPayload();
+      case "sessions.groups.create": {
+        groupsState.names = normalizedGroupNames([
+          ...groupsState.names,
+          isRecord(params) ? params.name : undefined,
+        ]);
+        persistGroupsState();
+        return { ok: true, ...groupsPayload() };
+      }
       case "sessions.groups.put": {
         groupsState.names = normalizedGroupNames(isRecord(params) ? params.names : undefined);
         if (isRecord(params) && Array.isArray(params.sectionOrder)) {
@@ -2240,7 +1779,6 @@ function installControlUiMockGateway(
           const sourceIndex = groupsState.names.indexOf(from);
           const names = groupsState.names.filter((name) => name !== from);
           if (!names.includes(to)) {
-            // Renames keep the source position, like the real catalog.
             names.splice(sourceIndex < 0 ? names.length : sourceIndex, 0, to);
           }
           groupsState.names = names;
@@ -2391,50 +1929,51 @@ function installControlUiMockGateway(
     });
   }
 
-  function shouldDefer(method: string, params: unknown): boolean {
-    if (heldMethods.has(method)) {
-      return true;
-    }
-    const index = deferredMethods.findIndex(
-      (candidate) =>
-        candidate.method === method && responseFixtures.matches(params, candidate.match),
-    );
-    if (index < 0) {
-      return false;
-    }
-    deferredMethods.splice(index, 1);
-    return true;
-  }
-
-  function takeDeferredResponses(method: string): DeferredResponse[] {
-    const index = deferredResponses.findIndex((response) => response.method === method);
-    if (index < 0) {
-      throw new Error(`No deferred mock Gateway response for ${method}`);
-    }
-    if (!heldMethods.delete(method)) {
-      return deferredResponses.splice(index, 1);
-    }
-    // Startup can replace a request when connection scope settles. A held
-    // catalog releases every admitted request, not only its retired predecessor.
-    const responses = deferredResponses.filter((response) => response.method === method);
-    for (let i = deferredResponses.length - 1; i >= 0; i -= 1) {
-      if (deferredResponses[i]?.method === method) {
-        deferredResponses.splice(i, 1);
+  function prepareResponse(
+    method: string,
+    params: unknown,
+    socket: MockWebSocket,
+    respond: (response: unknown, deferred?: boolean) => void,
+  ): (() => void) | undefined {
+    const complete = (response: unknown, deferred = false, defaultResponse = false) => {
+      if (
+        defaultResponse &&
+        method === "sessions.messages.subscribe" &&
+        !hasOwn(scenario.methodResponses, method) &&
+        subscriptionRouting.completeInitialHistory(
+          params,
+          response,
+          (historyParams, reply) =>
+            prepareResponse("chat.startup", historyParams, socket, (history, historyDeferred) =>
+              reply(commitFixtureResponse("chat.startup", historyParams, history), historyDeferred),
+            )?.(),
+          (payload, historyDeferred) => respond(payload, deferred || historyDeferred),
+        )
+      ) {
+        return;
       }
+      respond(response, deferred);
+    };
+    if (deferredRequests.shouldDefer(method, params)) {
+      deferredRequests.responses.push({
+        method,
+        params,
+        respond: (response, defaultResponse) => complete(response, true, defaultResponse),
+      });
+      return undefined;
     }
-    return responses;
-  }
-
-  function parseFrame(raw: string | ArrayBufferLike | Blob | ArrayBufferView): BrowserFrame | null {
-    if (typeof raw !== "string") {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(raw) as BrowserFrame;
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch {
-      return null;
-    }
+    return () => {
+      const handler = requestHandlers.get(method);
+      if (handler) {
+        handler({
+          params,
+          respond: complete,
+          emit: (event, payload) => emitGatewayEvent(socket, event, payload),
+        });
+      } else {
+        complete(buildResponse(method, params), false, true);
+      }
+    };
   }
 
   class MockWebSocket extends EventTarget {
@@ -2454,14 +1993,21 @@ function installControlUiMockGateway(
     readonly protocol = "";
     readyState = MockWebSocket.CONNECTING;
     readonly url: string;
+    preferenceScope: ControlUiMockPreferenceScope | null = null;
+    private readonly record: { readonly url: string; socket?: MockWebSocket };
     private tickTimer: number | null = null;
-    readonly sessionMessageSubscriptions = subscriptionRouting.createClient();
+    readonly sessionMessageSubscriptions = subscriptionRouting.createClient({
+      isOpen: () => this.readyState === MockWebSocket.OPEN,
+      startRepeatingEvents: startRepeatingSessionEvents,
+      stopRepeatingEvents: stopRepeatingSessionEvents,
+    });
 
     constructor(url: string | URL) {
       super();
       this.url = String(url);
+      this.record = { url: this.url, socket: this };
       MockWebSocket.latest = this;
-      sockets.push(this);
+      sockets.push(this.record);
       window.setTimeout(() => {
         this.openConnection();
       }, 0);
@@ -2477,7 +2023,7 @@ function installControlUiMockGateway(
         event: "connect.challenge",
         payload: {
           nonce: "control-ui-e2e-nonce",
-          ts: Date.now(),
+          ts: Math.trunc(Date.now()),
           capabilities: scenario.connectCapabilities,
         },
         type: "event",
@@ -2509,6 +2055,7 @@ function installControlUiMockGateway(
       }
       this.sessionMessageSubscriptions.clear();
       stopRepeatingSessionEvents();
+      delete this.record.socket;
       this.dispatchEvent(new CloseEvent("close", { code, reason }));
     }
 
@@ -2523,40 +2070,49 @@ function installControlUiMockGateway(
         return;
       }
       requests.push({ id, method, params: frame.params });
-      if (shouldDefer(method, frame.params)) {
-        deferredResponses.push({ id, method, params: frame.params, socket: this });
-        return;
-      }
-      const respond = (response: unknown) => {
-        const payload = commitFixtureResponse(method, frame.params, response);
-        const mockError =
-          isRecord(payload) && isRecord(payload["__mockError"]) ? payload["__mockError"] : null;
-        if (!mockError) {
-          updateSessionMessageSubscription(this, method, frame.params);
-        }
-        this.deliver(
-          mockError
-            ? { id, ok: false, error: mockError, type: "res" }
-            : { id, ok: true, payload, type: "res" },
+      const preferenceScope = this.preferenceScope;
+      const respond = (response: unknown, deferred = false) => {
+        const payload = commitFixtureResponse(
+          method,
+          frame.params,
+          response,
+          this,
+          preferenceScope,
+        );
+        const mockError = responseFixtures.deliver(
+          { id, method, params: frame.params },
+          payload,
+          this,
+          MockWebSocket.OPEN,
         );
         if (!mockError) {
           emitTerminalOutput(this, method, frame.params, payload);
+          preferenceFixtures.publish(this, method, frame.params, payload);
+        }
+        if (deferred) {
+          return;
         }
         if (!mockError && method === "connect" && this.readyState === MockWebSocket.OPEN) {
           this.tickTimer = window.setInterval(() => {
             this.deliver({ event: "tick", payload: {}, seq: ++seq, type: "event" });
           }, 30_000);
         }
+        if (mockError || !isRecord(frame.params) || !isRecord(payload)) {
+          return;
+        }
+        const sessionAbort = method === "sessions.abort" && payload.status === "aborted";
+        const sessionKey = sessionAbort ? frame.params.key : frame.params.sessionKey;
         if (
-          !mockError &&
-          method === "chat.abort" &&
-          isRecord(frame.params) &&
-          typeof frame.params.sessionKey === "string" &&
-          isRecord(payload) &&
-          payload.aborted === true
+          typeof sessionKey === "string" &&
+          (sessionAbort || (method === "chat.abort" && payload.aborted === true))
         ) {
-          const sessionKey = frame.params.sessionKey;
-          const runIds = Array.isArray(payload.runIds) ? payload.runIds : [];
+          const runIds = sessionAbort
+            ? payload.abortedRunId
+              ? [payload.abortedRunId]
+              : []
+            : Array.isArray(payload.runIds)
+              ? payload.runIds
+              : [];
           for (const runId of runIds) {
             emitGatewayEvent(this, "chat", { runId, sessionKey, state: "aborted" });
           }
@@ -2570,20 +2126,14 @@ function installControlUiMockGateway(
           });
         }
       };
-      window.setTimeout(() => {
-        const handler = requestHandlers.get(method);
-        if (handler) {
-          // Delayed fixtures retain this request and socket, even when another
-          // request for the same method finishes first.
-          handler({
-            params: frame.params,
-            respond,
-            emit: (event, payload) => emitGatewayEvent(this, event, payload),
-          });
-        } else {
-          respond(buildResponse(method, frame.params));
-        }
-      }, 0);
+      const dispatch = prepareResponse(method, frame.params, this, respond);
+      if (dispatch) {
+        methodDelays.schedule(method, () => {
+          if (this.readyState === MockWebSocket.OPEN) {
+            dispatch();
+          }
+        });
+      }
     }
 
     suspend(): void {
@@ -2597,84 +2147,57 @@ function installControlUiMockGateway(
       if (this.readyState !== MockWebSocket.OPEN) {
         return;
       }
-      if (isRecord(frame) && frame.type === "res" && frame.ok === true) {
-        const request = requests.findLast((candidate) => candidate.id === frame.id);
-        if (
-          request?.method === "sessions.list" &&
-          isRecord(request.params) &&
-          request.params.includeGlobal === true &&
-          !request.params.spawnedBy
-        ) {
-          exposed.initialRosterDelivered = true;
-        }
-      }
       this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
+      presence.afterHello(frame, (payload) => emitGatewayEvent(this, "presence", payload));
     }
   }
 
   const exposed: ControlUiMockGateway = {
+    get sessionListResponseFacts() {
+      return responseFixtures.sessionListResponseFacts;
+    },
     get online() {
       return online;
     },
-    initialRosterDelivered: false,
     closeLatest(code, reason) {
       MockWebSocket.latest?.close(code ?? 1006, reason ?? "mock close");
     },
     deliverLatest(frame) {
       MockWebSocket.latest?.deliver(frame);
     },
-    deferNext(method, match) {
-      deferredMethods.push({ method, match });
+    deferNext(method, match, options) {
+      deferredRequests.defer({ method, match, exactParams: options?.exactParams });
+      return exposed.findRequests(method, match, options).length;
     },
     emit(event, payload) {
       emitGatewayEvent(MockWebSocket.latest, event, payload);
     },
-    findRequests(method, match) {
-      // Capture and deferral must select the same RPC scope; child lists share the roster method.
-      return requests.filter(
+    findRequests: (method, match, options) =>
+      requests.filter(
         (request) =>
-          (!method || request.method === method) && responseFixtures.matches(request.params, match),
-      );
-    },
-    rejectDeferred(method, error) {
-      for (const response of takeDeferredResponses(method)) {
-        response.socket.deliver({
-          error: {
+          (!method || request.method === method) &&
+          deferredRequests.matches(request.params, { match, exactParams: options?.exactParams }),
+      ),
+    rejectDeferred(method, error, options) {
+      for (const response of deferredRequests.take(method, options)) {
+        response.respond({
+          __mockError: {
             code: error?.code ?? "INVALID_REQUEST",
             message: error?.message ?? "mock Gateway rejected request",
             ...(error?.details ? { details: error.details } : {}),
             ...(error?.retryable ? { retryable: true } : {}),
           },
-          id: response.id,
-          ok: false,
-          type: "res",
         });
       }
     },
     requests,
-    resolveDeferred(method, payload) {
-      for (const response of takeDeferredResponses(method)) {
-        const resolvedPayload = commitFixtureResponse(
-          response.method,
-          response.params,
-          applyScenarioAgentModel(
-            response.method,
-            payload ?? buildResponse(response.method, response.params),
-          ),
+    resolveDeferred(method, payload, options) {
+      for (const response of deferredRequests.take(method, options)) {
+        const responsePayload = payload ?? buildResponse(response.method, response.params);
+        response.respond(
+          responseFixtures.applyAgentModel(response.method, responsePayload),
+          payload == null && !requestHandlers.has(method),
         );
-        const mockError = isRecord(resolvedPayload) ? resolvedPayload["__mockError"] : undefined;
-        if (!mockError) {
-          updateSessionMessageSubscription(response.socket, response.method, response.params);
-        }
-        response.socket.deliver({
-          id: response.id,
-          ok: !mockError,
-          ...(mockError ? { error: mockError } : { payload: resolvedPayload }),
-          type: "res",
-        });
-        if (!mockError) {
-          emitTerminalOutput(response.socket, response.method, response.params, resolvedPayload);
-        }
       }
     },
     suspendLatest() {
@@ -2688,19 +2211,14 @@ function installControlUiMockGateway(
         } else {
           window.sessionStorage.setItem(offlineStateKey, "1");
         }
-      } catch {
-        // The current document can still toggle the in-memory mock.
-      }
+      } catch {}
+      const transitionSockets = sockets.flatMap(({ socket }) => (socket ? [socket] : []));
       if (!online) {
-        // Close handlers can synchronously construct replacements. Snapshot the
-        // transition members so an offline replacement stays ready for recovery.
-        const transitionSockets = sockets.slice();
         for (const socket of transitionSockets) {
           socket.close(1006, "mock offline");
         }
         return;
       }
-      const transitionSockets = sockets.slice();
       for (const socket of transitionSockets) {
         socket.openConnection();
       }
@@ -2712,23 +2230,17 @@ function installControlUiMockGateway(
       serverBuildId = nextBuildId;
       try {
         window.sessionStorage.setItem(serverBuildIdStateKey, nextBuildId);
-      } catch {
-        // The current document still observes the new identity.
-      }
+      } catch {}
     },
     setOperatorScopes(scopes) {
       scenario.operatorScopes = [...scopes];
     },
-    getSessionRow(key) {
-      const row = sessions.sessionInfo(key);
-      if (!row) {
-        throw new Error(`Mock Gateway did not return session ${key}`);
-      }
-      return row;
-    },
+    getSessionRow: sessions.requireSessionInfo,
+    setSessionRow: sessions.replaceCanonicalRow,
     setRequestHandler(method, handler) {
       requestHandlers.set(method, handler);
     },
+    setMethodDelay: methodDelays.set,
     setMethodResponse(method, payload) {
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
@@ -2741,24 +2253,21 @@ function installControlUiMockGateway(
           methodResponseOverridesStorageKey,
           JSON.stringify(methodResponseOverrides),
         );
-      } catch {
-        // Current-document responses still work if browser storage is unavailable.
-      }
+      } catch {}
     },
     setSessionsListResponse(payload) {
-      // Generic method responses may be stale or delayed. Only this explicit
-      // owner transition advances the canonical rows used by mutation CAS.
       sessions.replaceCanonicalList(payload.sessions);
-      hasCanonicalSessionsOverride = true;
-      try {
-        window.sessionStorage.setItem(
-          canonicalSessionsStorageKey,
-          JSON.stringify(payload.sessions),
-        );
-      } catch {
-        // The current document still observes the canonical replacement.
-      }
+      persistCanonicalSessions(payload.sessions);
       this.setMethodResponse("sessions.list", responseFixtures.sessionList(payload));
+    },
+    setSessionVisibility(key, expectedSessionId, visibility) {
+      const result = sessions.setVisibility(key, expectedSessionId, visibility);
+      if (!("__mockError" in result)) {
+        const rows = sessions.list();
+        persistCanonicalSessions(rows);
+        this.setMethodResponse("sessions.list", responseFixtures.sessionList({ sessions: rows }));
+      }
+      return result;
     },
     setSessionSharingPolicy(policy) {
       scenario.allowedSessionVisibilities = policy.allowedSessionVisibilities;
@@ -2767,26 +2276,28 @@ function installControlUiMockGateway(
     setHistoryMessages(messages) {
       historyMessagesOverridden = true;
       scenario.historyMessages = Array.isArray(messages) ? messages : [];
-      const configuredHistory = scenario.methodResponses["chat.history"];
-      if (isRecord(configuredHistory) && !responseFixtures.cases(configuredHistory)) {
-        configuredHistory.messages = scenario.historyMessages;
+      for (const method of ["chat.startup", "chat.history"]) {
+        const configuredHistory = scenario.methodResponses[method];
+        if (isRecord(configuredHistory) && !responseFixtures.cases(configuredHistory)) {
+          configuredHistory.messages = scenario.historyMessages;
+        }
       }
     },
     socketCount() {
       return sockets.length;
     },
     socketStates() {
-      return sockets.map((socket) => ({
-        readyState: socket.readyState,
+      return sockets.map(({ socket, url }) => ({
+        readyState: socket?.readyState ?? MockWebSocket.CLOSED,
         state:
-          socket.readyState === MockWebSocket.CONNECTING
+          socket?.readyState === MockWebSocket.CONNECTING
             ? "connecting"
-            : socket.readyState === MockWebSocket.OPEN
+            : socket?.readyState === MockWebSocket.OPEN
               ? "open"
-              : socket.readyState === MockWebSocket.CLOSING
+              : socket?.readyState === MockWebSocket.CLOSING
                 ? "closing"
                 : "closed",
-        url: socket.url,
+        url,
       }));
     },
     socketUrls() {
@@ -2797,9 +2308,6 @@ function installControlUiMockGateway(
   (window as MockGatewayWindow).openclawControlUiE2eGateway = exposed;
   const RoutedWebSocket = function (url: string | URL, protocols?: string | string[]) {
     const resolvedUrl = String(url);
-    // Vite's dev client must keep its real socket: the mock would fake the
-    // open handshake, and a later setOnline(false) close would make the client
-    // believe the dev server restarted and reload the page mid-test.
     const isViteHmr = Array.isArray(protocols)
       ? protocols.includes("vite-hmr")
       : protocols === "vite-hmr";
@@ -2807,9 +2315,7 @@ function installControlUiMockGateway(
       isViteHmr ||
       scenario.webSocketPassthroughPrefixes.some((prefix) => resolvedUrl.startsWith(prefix))
     ) {
-      return protocols === undefined
-        ? new NativeWebSocket(resolvedUrl)
-        : new NativeWebSocket(resolvedUrl, protocols);
+      return new NativeWebSocket(resolvedUrl, protocols);
     }
     return new MockWebSocket(resolvedUrl);
   };
@@ -2827,90 +2333,28 @@ function installControlUiMockGateway(
   });
 }
 
-export async function prepareControlUiMockGatewayScenario(
-  scenario: ControlUiMockGatewayScenario = {},
-) {
-  const { prepareNativeControlUiPluginFixtures } = await import("./control-ui-plugin-fixture.ts");
-  const { catalog, assets } = await prepareNativeControlUiPluginFixtures(
-    scenario.nativePlugins ?? [],
-  );
-  const preparedScenario = catalog.plugins.length
-    ? {
-        ...scenario,
-        featureMethods: [
-          ...new Set([
-            ...(scenario.featureMethods ?? defaultControlUiFeatureMethods),
-            "plugins.controlUi.list",
-            "plugins.controlUi.report",
-          ]),
-        ],
-        methodResponses: {
-          ...scenario.methodResponses,
-          "plugins.controlUi.list": catalog,
-          "plugins.controlUi.report": { ok: true },
-        },
-      }
-    : scenario;
-  return { scenario: preparedScenario, assets };
-}
-
 export async function installMockGateway(
   page: Page,
   scenario: ControlUiMockGatewayScenario = {},
+  options: ControlUiMockGatewayInstallOptions = {},
 ): Promise<MockGatewayControls> {
-  const prepared = await prepareControlUiMockGatewayScenario(scenario);
-  if (prepared.assets.size) {
-    await page.route(`**${controlUiPluginAssetRoot()}**`, async (route) => {
-      const asset = prepared.assets.get(new URL(route.request().url()).pathname);
-      await route.fulfill(asset ? { status: 200, ...asset } : { status: 404 });
-    });
-  }
-  const normalizedScenario = normalizeScenario(prepared.scenario);
+  const normalizedScenario = normalizeScenario(scenario);
   const diagnosticEvents = installControlUiE2ePageDiagnosticRing(page);
   await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, (route) =>
     route.fulfill({
-      body: JSON.stringify(createControlUiMockBootstrapConfig(normalizedScenario)),
+      body: JSON.stringify(buildControlUiMockBootstrapConfig(normalizedScenario)),
       contentType: "application/json",
       status: 200,
     }),
   );
   await installControlUiE2eUnhandledRejectionRing(page);
-  await page.addInitScript({ content: createControlUiMockGatewayInitScript(normalizedScenario) });
-  const rosterGates = new Set([
-    "connect",
-    "agents.list",
-    "sessions.resolve",
-    "chat.startup",
-    "chat.history",
-    "sessions.list",
-    "sessions.messages.subscribe",
-  ]);
-  const connectResponse = normalizedScenario.methodResponses.connect;
-  const connectFails =
-    connectResponse !== null &&
-    typeof connectResponse === "object" &&
-    "__mockError" in connectResponse;
-  if (
-    scenario.awaitInitialRoster ??
-    (!connectFails &&
-      ![...normalizedScenario.heldMethods, ...normalizedScenario.deferredMethods].some((method) =>
-        rosterGates.has(method),
-      ))
-  ) {
-    // Startup renders the selected descriptor before releasing the automatic roster.
-    // Keep navigation's Response, but give ordinary scenarios the fully rendered roster.
-    const goto = page.goto.bind(page);
-    const reload = page.reload.bind(page);
-    page.goto = async (...args) => {
-      const response = await goto(...args);
-      await waitForControlUiInitialRoster(page);
-      return response;
-    };
-    page.reload = async (...args) => {
-      const response = await reload(...args);
-      await waitForControlUiInitialRoster(page);
-      return response;
-    };
+  await installMockGatewayScript(
+    page,
+    serializeControlUiMockGatewayInitScript(normalizedScenario),
+    options,
+  );
+  if (shouldWaitForControlUiMockRoster(normalizedScenario, scenario.awaitInitialRoster)) {
+    installControlUiRosterNavigationWait(page);
   }
   return createMockGatewayControls(
     page,
@@ -2921,10 +2365,32 @@ export async function installMockGateway(
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [command, outDir] = process.argv.slice(2);
-  if (command !== "--production-build" || !outDir) {
-    throw new Error("Usage: control-ui-e2e.ts --production-build <out-dir>");
+  const [command, outDir, ...flags] = process.argv.slice(2);
+  const protocolFlag = flags.find((flag) => flag.startsWith("--protocol-version="));
+  if (
+    (command !== "--production-build" &&
+      command !== "--production-preview-build" &&
+      command !== "--bundled-build") ||
+    !outDir ||
+    flags.some(
+      (flag) =>
+        flag !== "--individual-boot-modules" && !/^--protocol-version=[1-9]\d*$/u.test(flag),
+    )
+  ) {
+    throw new Error(
+      "Usage: control-ui-e2e.ts <--production-build|--production-preview-build|--bundled-build> <out-dir> [--individual-boot-modules] [--protocol-version=N]",
+    );
   }
-  await runProductionControlUiBuild(outDir);
+  await runProductionControlUiBuild(
+    outDir,
+    {
+      includeBootGroups: !flags.includes("--individual-boot-modules"),
+      protocolVersion: protocolFlag ? Number(protocolFlag.split("=")[1]) : undefined,
+    },
+    command === "--bundled-build"
+      ? "bundled"
+      : command === "--production-preview-build"
+        ? "production-preview"
+        : "production",
+  );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

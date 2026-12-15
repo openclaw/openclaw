@@ -22,30 +22,22 @@ export function intersectNodePermissionSurface(params: {
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-/** Normalize capability/command lists for node approval-surface comparison. */
 export function normalizeNodeApprovalSurfaceList(value: readonly string[] | undefined): string[] {
   return normalizeArrayBackedTrimmedStringList(value) ?? [];
 }
 
-/** Compare capability/command surfaces as normalized sets, ignoring order and duplicates. */
 export function sameNodeApprovalSurfaceSet(
   left: readonly string[] | undefined,
   right: readonly string[] | undefined,
 ): boolean {
   const normalizedLeft = new Set(normalizeNodeApprovalSurfaceList(left));
   const normalizedRight = new Set(normalizeNodeApprovalSurfaceList(right));
-  if (normalizedLeft.size !== normalizedRight.size) {
-    return false;
-  }
-  for (const entry of normalizedLeft) {
-    if (!normalizedRight.has(entry)) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    normalizedLeft.size === normalizedRight.size &&
+    [...normalizedLeft].every((entry) => normalizedRight.has(entry))
+  );
 }
 
-/** Compare node permission maps deterministically so key order cannot trigger repairs. */
 export function sameNodePermissionSurface(
   left: Record<string, boolean> | undefined,
   right: Record<string, boolean> | undefined,

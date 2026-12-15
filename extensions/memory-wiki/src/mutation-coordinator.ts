@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 
 type ActiveVaultMutation = { active: boolean };
@@ -40,8 +41,6 @@ export async function resolveMemoryWikiVaultMutationKey(vaultPath: string): Prom
     return await cached;
   }
 
-  // Vault config is process-stable. Resolve physical aliases once, then keep
-  // the cache bounded so request-time mutations never freshness-poll paths.
   const canonical = resolveCanonicalVaultKey(resolvedPath);
   if (canonicalVaultKeys.size >= MAX_CACHED_VAULT_KEYS) {
     const oldest = canonicalVaultKeys.keys().next().value;
@@ -53,10 +52,6 @@ export async function resolveMemoryWikiVaultMutationKey(vaultPath: string): Prom
   return await canonical;
 }
 
-/**
- * Keep coordinated vault read-modify-write transactions isolated from concurrent work in this process.
- * Nested compile calls re-enter; different agent vaults remain parallel.
- */
 export async function withMemoryWikiVaultMutation<T>(
   vaultPath: string,
   mutation: () => Promise<T>,
@@ -70,13 +65,21 @@ export async function withMemoryWikiVaultMutation<T>(
   const lease = { active: true };
   const nextActive = new Map(active ?? []);
   nextActive.set(key, lease);
-  return await vaultMutationQueue.enqueue(key, async () => {
-    try {
-      return await activeVaultMutations.run(nextActive, mutation);
-    } finally {
-      // Detached children inherit this object. Mark it inactive when the
-      // owner exits so later work queues instead of bypassing serialization.
-      lease.active = false;
-    }
-  });
+  return await vaultMutationQueue.enqueue(key, () =>
+    withFileLock(
+      path.join(key, ".openclaw-wiki", "mutation"),
+      {
+        retries: { retries: 600, factor: 1, minTimeout: 500, maxTimeout: 500 },
+        stale: 60_000,
+        staleRecovery: "remove-if-definitely-stale",
+      },
+      async () => {
+        try {
+          return await activeVaultMutations.run(nextActive, mutation);
+        } finally {
+          lease.active = false;
+        }
+      },
+    ),
+  );
 }

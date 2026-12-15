@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveRuntimeStoreKey } from "./mutation-lineage.js";
 
-/** Secret-free proof that one exact provider/model transport completed with usable auth. */
 export type RuntimeAuthMaterialization = Readonly<{
   provider: string;
   modelId: string;
@@ -14,33 +13,19 @@ export type RuntimeAuthMaterialization = Readonly<{
   authProfileId?: string;
 }>;
 
-type RuntimeAuthMaterializationMutationListener = (event: {
-  agentDir?: string;
-  affectsInheritedStores: boolean;
-}) => void;
-
 const MAX_RUNTIME_AUTH_MATERIALIZATIONS_PER_OWNER = 64;
 const materializations = new Map<string, RuntimeAuthMaterialization[]>();
-const listeners = new Set<RuntimeAuthMaterializationMutationListener>();
+export const runtimeAuthMaterializationChanges: {
+  onChange?: (event: { agentDir?: string; affectsInheritedStores: boolean }) => void;
+} = {};
 
 function notify(agentDir?: string): void {
-  const event = {
+  runtimeAuthMaterializationChanges.onChange?.({
     ...(agentDir ? { agentDir } : {}),
     affectsInheritedStores: agentDir === undefined,
-  };
-  for (const listener of listeners) {
-    listener(event);
-  }
+  });
 }
 
-export function registerRuntimeAuthMaterializationMutationListener(
-  listener: RuntimeAuthMaterializationMutationListener,
-): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** Records successful auth at the boundary that proved one exact runtime route. */
 export function recordRuntimeAuthMaterialization(
   params: RuntimeAuthMaterialization & { agentDir?: string },
 ): boolean {
@@ -71,7 +56,6 @@ export function recordRuntimeAuthMaterialization(
   return true;
 }
 
-/** Revokes all facts backed by one runtime owner after a classified auth failure. */
 export function revokeRuntimeAuthMaterializations(params: {
   agentDir?: string;
   provider: string;
@@ -105,7 +89,6 @@ export function getPreparedRuntimeAuthMaterializations(
   return materializations.get(resolveRuntimeStoreKey(agentDir)) ?? [];
 }
 
-/** Clears materializations for an already resolved canonical auth database owner. */
 export function clearRuntimeAuthMaterializationsAtDatabasePath(databasePath: string): void {
   materializations.delete(databasePath);
 }

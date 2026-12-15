@@ -2,15 +2,18 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
+  readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeBoundedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { isRecoverableOAuthRefreshFailure } from "../../shared/oauth-refresh-outcome.js";
 import { formatProviderLoginCommand } from "../../shared/provider-login-command.js";
-import { formatRedactedOAuthRefreshError } from "./oauth-refresh-error-format.js";
 import type { AuthProfileFailureReason, AuthProfileStore, OAuthCredential } from "./types.js";
 
 export type OAuthRefreshFailureReason =
@@ -38,9 +41,51 @@ type OAuthRefreshFailurePresentation = {
   summary?: string;
 };
 
+function formatRawErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    let formatted = error.message || error.name || "Error";
+    let cause: unknown = error.cause;
+    const seen = new Set<unknown>([error]);
+    while (cause && !seen.has(cause)) {
+      seen.add(cause);
+      if (cause instanceof Error) {
+        if (cause.message) {
+          formatted += ` | ${cause.message}`;
+        }
+        cause = cause.cause;
+      } else if (typeof cause === "string") {
+        formatted += ` | ${cause}`;
+        break;
+      } else {
+        break;
+      }
+    }
+    return formatted;
+  }
+  if (
+    typeof error === "string" ||
+    typeof error === "number" ||
+    typeof error === "boolean" ||
+    typeof error === "bigint"
+  ) {
+    return String(error);
+  }
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return Object.prototype.toString.call(error);
+  }
+}
+
+function formatRedactedOAuthRefreshError(error: unknown, secrets: string[]): string {
+  let redacted = formatRawErrorMessage(error);
+  for (const secret of secrets) {
+    redacted = redacted.split(secret).join("[redacted]");
+  }
+  return redactSensitiveText(redacted);
+}
+
 const oauthRefreshCleanupAggregates = new WeakSet<AggregateError>();
-// Duplicated module graphs share provenance without mutating provider-owned errors.
-// Weak keys keep each receipt bound to the lifetime of its owner-created wrapper.
 const settledRefreshFailures = resolveGlobalSingleton(
   Symbol.for("openclaw.settledOAuthRefreshFailures"),
   () => new WeakMap<Error, Error>(),
@@ -86,12 +131,14 @@ function readOAuthRefreshInitiatingError(error: unknown): unknown {
 const OAUTH_REFRESH_FAILURE_ERROR_TYPE_MAX_CHARS = 100;
 const OAUTH_REFRESH_FAILURE_SUMMARY_MAX_CHARS = 500;
 
-/** The refresh owner records failed external work only after its durable cleanup settles. */
 export function markOAuthRefreshFailureSettled(error: Error, initiatingError: Error = error): void {
+  materializeErrorStack(error);
+  if (initiatingError !== error) {
+    materializeErrorStack(initiatingError);
+  }
   settledRefreshFailures.set(error, initiatingError);
 }
 
-/** Internal provenance survives transformed module graphs without trusting provider metadata. */
 export function isSettledOAuthRefreshFailure(error: unknown): error is Error {
   return error instanceof Error && settledRefreshFailures.has(error);
 }
@@ -131,14 +178,8 @@ function readProviderOAuthRefreshFailure(error: unknown): OAuthRefreshFailurePre
   };
 }
 
-type StructuredClaudeCliAuthFailure = {
-  provider?: unknown;
-  rawError?: unknown;
-  reason?: unknown;
-  status?: unknown;
-};
+export const isTransientOAuthRefreshFailure = isRecoverableOAuthRefreshFailure;
 
-/** Error type that carries provider and classified OAuth refresh failure reason. */
 export class OAuthRefreshFailureError extends Error {
   readonly errorType?: string;
   readonly provider: string;
@@ -146,6 +187,7 @@ export class OAuthRefreshFailureError extends Error {
   readonly reason: OAuthRefreshFailureReason | null;
   readonly status?: number;
   readonly summary?: string;
+  readonly retryable?: boolean;
 
   constructor(params: {
     provider: string;
@@ -156,6 +198,7 @@ export class OAuthRefreshFailureError extends Error {
     reason?: OAuthRefreshFailureReason | null;
     status?: number;
     summary?: string;
+    retryable?: boolean;
   }) {
     super(params.message, { cause: params.cause });
     const inherited =
@@ -163,6 +206,9 @@ export class OAuthRefreshFailureError extends Error {
         ? params.cause
         : readProviderOAuthRefreshFailure(params.cause);
     this.name = "OAuthRefreshFailureError";
+    this.retryable =
+      params.retryable ??
+      (params.cause instanceof OAuthRefreshFailureError ? params.cause.retryable : undefined);
     this.errorType = normalizeBoundedOptionalString(
       params.errorType ?? inherited?.errorType,
       OAUTH_REFRESH_FAILURE_ERROR_TYPE_MAX_CHARS,
@@ -181,15 +227,15 @@ export class OAuthRefreshFailureError extends Error {
   }
 }
 
+export class OAuthRefreshOwnerError extends OAuthRefreshFailureError {}
+
 function createOAuthRefreshUserFacingCause(cause: unknown): unknown {
   if (cause instanceof Error && "code" in cause && cause.code === "refresh_contention") {
-    // The structured error retains diagnostics; public cause traversal must not expose lock paths.
     return new Error(cause.message);
   }
   return cause;
 }
 
-/** Refresh failure with a redacted public cause and private refreshed store. */
 export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
   override readonly profileId: string;
   readonly code?: string;
@@ -201,6 +247,7 @@ export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
     attemptedCredentials?: OAuthCredential[];
     profileId: string;
     refreshedStore: AuthProfileStore;
+    retryable?: boolean;
     cause: unknown;
   }) {
     const initiatingCause = readOAuthRefreshInitiatingError(params.cause);
@@ -222,6 +269,11 @@ export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
       profileId: params.profileId,
       message: `OAuth token refresh failed for ${params.credential.provider}: ${causeMessage}`,
       cause: createRedactedOAuthRefreshCause(params.cause, secrets),
+      retryable:
+        params.retryable ??
+        (initiatingCause instanceof OAuthRefreshFailureError
+          ? initiatingCause.retryable
+          : undefined),
       errorType: presentation?.errorType,
       reason: presentation?.reason,
       status: presentation?.status,
@@ -236,17 +288,10 @@ export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
       markOAuthRefreshFailureSettled(this);
     }
     if (structuredCause) {
-      this.code = typeof structuredCause.code === "string" ? structuredCause.code : undefined;
-      if (typeof structuredCause.lockPath === "string") {
-        this.lockPath = structuredCause.lockPath;
-      } else if (
-        typeof structuredCause.cause === "object" &&
-        structuredCause.cause !== null &&
-        "lockPath" in structuredCause.cause &&
-        typeof structuredCause.cause.lockPath === "string"
-      ) {
-        this.lockPath = structuredCause.cause.lockPath;
-      }
+      this.code = readStringField(structuredCause, "code");
+      this.lockPath =
+        readStringField(structuredCause, "lockPath") ??
+        readStringField(asOptionalObjectRecord(structuredCause.cause), "lockPath");
     }
   }
 
@@ -269,7 +314,13 @@ function collectOAuthCredentialSecrets(
 ): string[] {
   const secrets = new Set<string>();
   for (const credential of credentials) {
-    for (const secret of [credential?.access, credential?.refresh, credential?.idToken]) {
+    for (const secret of [
+      credential?.access,
+      credential?.refresh,
+      credential?.idToken,
+      credential?.dpop?.jwk.d,
+      credential?.dpop ? JSON.stringify(credential.dpop.jwk) : undefined,
+    ]) {
       if (secret) {
         secrets.add(secret);
       }
@@ -301,12 +352,6 @@ function createRedactedOAuthRefreshCause(value: unknown, secrets: string[]): Err
 
 const OAUTH_REFRESH_FAILURE_PROVIDER_RE = /OAuth token refresh failed for ([^:]+):/i;
 const SAFE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
-// Matches the error surfaced via FailoverError when the `claude` subprocess
-// has an expired/invalid OAuth token.  The message always includes the
-// "claude-cli" provider prefix (injected by the failover layer) and the
-// literal 401 status plus Anthropic's "Invalid authentication credentials"
-// phrase, so the pattern is narrow enough to avoid false-positives from
-// unrelated provider 401 failures.
 const CLAUDE_CLI_AUTH_FAILURE_RE =
   /\bclaude-cli\b.+?\b(failed to authenticate|401\s+invalid authentication credentials)\b/is;
 
@@ -314,27 +359,16 @@ function isClaudeCliExpiredOAuthMessage(message: string): boolean {
   return CLAUDE_CLI_AUTH_FAILURE_RE.test(message);
 }
 
-function readStructuredClaudeCliAuthFailure(err: unknown): StructuredClaudeCliAuthFailure | null {
-  if (!err || typeof err !== "object") {
-    return null;
-  }
-  const candidate = err as StructuredClaudeCliAuthFailure & { name?: unknown };
-  if (
-    candidate.name !== "FailoverError" ||
-    candidate.provider !== "claude-cli" ||
-    candidate.reason !== "auth" ||
-    candidate.status !== 401
-  ) {
-    return null;
-  }
-  return candidate;
-}
-
 function classifyStructuredClaudeCliOAuthFailureReason(
   err: unknown,
 ): OAuthRefreshFailureReason | null {
-  const failure = readStructuredClaudeCliAuthFailure(err);
-  if (!failure) {
+  const failure = asOptionalObjectRecord(err);
+  if (
+    failure?.name !== "FailoverError" ||
+    failure.provider !== "claude-cli" ||
+    failure.reason !== "auth" ||
+    failure.status !== 401
+  ) {
     return null;
   }
   const rawError = typeof failure.rawError === "string" ? failure.rawError : "";
@@ -362,8 +396,6 @@ function isOAuthRefreshFailureMessage(message: string): boolean {
 
 function extractOAuthRefreshFailureProvider(message: string): string | null {
   if (isClaudeCliExpiredOAuthMessage(message)) {
-    // The message was produced by the claude-cli subprocess; the provider is
-    // statically known — no need to parse it from the error text.
     return "claude-cli";
   }
   const provider = message.match(OAUTH_REFRESH_FAILURE_PROVIDER_RE)?.[1]?.trim();
@@ -371,7 +403,6 @@ function extractOAuthRefreshFailureProvider(message: string): string | null {
 }
 
 function sanitizeOAuthRefreshFailureProvider(provider: string | null | undefined): string | null {
-  // Only return normalized provider ids that are safe to embed in shell guidance.
   const sanitized = provider ? sanitizeForLog(provider).replaceAll("`", "").trim() : "";
   const normalized = normalizeProviderId(sanitized);
   return normalized && SAFE_PROVIDER_ID_RE.test(normalized) ? normalized : null;
@@ -388,12 +419,6 @@ function quoteShellArg(value: string): string {
   return `'${escaped}'`;
 }
 
-/** Wrap a rendered login command in a Markdown code span that survives embedded backticks. */
-export function formatOAuthRefreshFailureLoginCommandMarkdown(command: string): string {
-  return formatInlineCodeSpan(command);
-}
-
-/** Classify a raw OAuth refresh failure message into a stable reason code. */
 export function classifyOAuthRefreshFailureReason(
   message: string,
 ): OAuthRefreshFailureReason | null {
@@ -405,7 +430,6 @@ export function classifyOAuthRefreshFailureReason(
   );
 }
 
-// Specific provider codes take precedence over generic recovery guidance in the same message.
 const OAUTH_REFRESH_REASON_SIGNALS: ReadonlyArray<
   readonly [OAuthRefreshFailureReason, readonly string[]]
 > = [
@@ -418,7 +442,6 @@ const OAUTH_REFRESH_REASON_SIGNALS: ReadonlyArray<
   ["revoked", ["revoked"]],
 ];
 
-/** Classify provider/reason from a user-facing OAuth refresh failure message. */
 export function classifyOAuthRefreshFailure(message: string): OAuthRefreshFailure | null {
   if (!isOAuthRefreshFailureMessage(message)) {
     return null;
@@ -429,7 +452,6 @@ export function classifyOAuthRefreshFailure(message: string): OAuthRefreshFailur
   };
 }
 
-/** Classify provider/reason from the structured OAuth refresh failure error. */
 export function classifyOAuthRefreshFailureError(err: unknown): OAuthRefreshFailure | null {
   const seen = new Set<object>();
   let rawFallback: OAuthRefreshFailure | null = null;
@@ -474,7 +496,6 @@ export function classifyOAuthRefreshFailureError(err: unknown): OAuthRefreshFail
   return rawFallback;
 }
 
-/** Build the login command operators should run after OAuth refresh failure. */
 export function buildOAuthRefreshFailureLoginCommand(
   provider: string | null | undefined,
   options?: { profileId?: string | null; agentId?: string; surface?: "cli" | "chat" },
@@ -491,7 +512,6 @@ export function buildOAuthRefreshFailureLoginCommand(
   const profileOption = sanitizedProfileId
     ? ` --profile-id ${quoteShellArg(sanitizedProfileId)}`
     : "";
-  // Claude CLI refreshes its session before OpenClaw registers the Anthropic CLI method.
   const providerOption =
     sanitizedProvider === "claude-cli"
       ? " --provider anthropic --method cli"
@@ -506,7 +526,6 @@ export function buildOAuthRefreshFailureLoginCommand(
     : command;
 }
 
-/** Build operator guidance for an active profile cooldown or disable window. */
 export function buildAuthProfileUnusableHint(params: {
   kind: "cooldown" | "disabled";
   reason?: AuthProfileFailureReason;
@@ -519,15 +538,13 @@ export function buildAuthProfileUnusableHint(params: {
     params.reason === "session_expired"
   ) {
     if (params.provider === "google-gemini-cli") {
-      // The legacy runtime has no auth method of its own. Recovery creates a
-      // supported Google API-key profile and then selects it for that runtime.
       const command = formatCliCommand("openclaw models auth login --provider google");
-      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with an AI Studio API key using ${formatOAuthRefreshFailureLoginCommandMarkdown(command)}, then select that Google profile for the Gemini CLI runtime.`;
+      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with a Gemini API key using ${formatInlineCodeSpan(command)}, then select that Google profile for the Gemini CLI runtime.`;
     }
     const command = buildOAuthRefreshFailureLoginCommand(params.provider, {
       profileId: params.profileId,
     });
-    return `Re-authenticate with ${formatOAuthRefreshFailureLoginCommandMarkdown(command)}.`;
+    return `Re-authenticate with ${formatInlineCodeSpan(command)}.`;
   }
   if (params.kind === "disabled" && params.reason === "billing") {
     return "Top up credits (provider billing) or switch provider.";

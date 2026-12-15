@@ -2,13 +2,13 @@ import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import { generateSecureUuid } from "../secure-random.js";
 
-/** Atomically transfer a stable pending producer intent to one platform sender. */
 export async function claimDeliveryPlatformSendAttempt(
   id: string,
   stateDir?: string,
   reconciledPlatformSendStartedAt?: number,
   reconciledPlatformSendAttemptId?: string,
   context?: DeliveryQueueStateContext,
+  allowUnknownSendReplay?: true,
 ): Promise<string | undefined> {
   return executeDeliveryQueueOperation(context, stateDir, {
     type: "deliveryQueue.claimPlatformSend",
@@ -17,11 +17,11 @@ export async function claimDeliveryPlatformSendAttempt(
       claimId: generateSecureUuid(),
       ...(reconciledPlatformSendStartedAt !== undefined ? { reconciledPlatformSendStartedAt } : {}),
       ...(reconciledPlatformSendAttemptId !== undefined ? { reconciledPlatformSendAttemptId } : {}),
+      ...(allowUnknownSendReplay ? { allowUnknownSendReplay } : {}),
     },
   });
 }
 
-/** Claim and atomically upgrade a live reusable producer to renewable ownership. */
 export async function claimReusableDeliveryPlatformSendAttempt(
   id: string,
   stateDir?: string,
@@ -37,7 +37,6 @@ export async function claimReusableDeliveryPlatformSendAttempt(
   });
 }
 
-/** Extend the exact active producer lease without changing ownership. */
 export async function renewDeliveryPlatformSendLease(
   id: string,
   stateDir: string | undefined,

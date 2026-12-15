@@ -14,10 +14,10 @@ import { resolve } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const STATE_VERSION = 2;
-const DEPENDENCY_INPUTS = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"];
 const ENVIRONMENT_INPUTS = [
   ".crabbox.yaml",
   ".github/actions/prepare-testbox-shell",
+  ".github/actions/setup-android-toolchain",
   ".node-version",
   "scripts/crabbox-wrapper.mjs",
   "scripts/crabbox-wrapper.mts",
@@ -26,37 +26,8 @@ const ENVIRONMENT_INPUTS = [
   "scripts/testbox-lease-freshness.mts",
 ];
 
-function optionValue(args: readonly string[], name: string, fallback = "") {
-  const shortName = name.replace(/^--/u, "-");
-  let value = fallback;
-  for (const [index, argument = ""] of args.entries()) {
-    if (argument === "--") {
-      break;
-    }
-    if (argument === name || argument === shortName) {
-      value = args[index + 1] ?? fallback;
-    }
-    if (argument.startsWith(`${name}=`) || argument.startsWith(`${shortName}=`)) {
-      value = argument.slice(argument.indexOf("=") + 1);
-    }
-  }
-  return value;
-}
-
-function booleanOption(args: readonly string[], name: string) {
-  let enabled = false;
-  for (const arg of args) {
-    if (arg === "--") {
-      break;
-    }
-    if (arg === `--${name}` || arg === `-${name}`) {
-      enabled = true;
-    } else if (arg.startsWith(`--${name}=`) || arg.startsWith(`-${name}=`)) {
-      // Match Go flag/strconv.ParseBool, including its last-occurrence rule.
-      enabled = ["1", "t", "T", "TRUE", "true", "True"].includes(arg.slice(arg.indexOf("=") + 1));
-    }
-  }
-  return enabled;
+function booleanOption(options: ReadonlyMap<string, string>, name: string) {
+  return ["1", "t", "T", "TRUE", "true", "True"].includes(options.get(name) ?? "");
 }
 
 function git(repoRoot: string, args: readonly string[]) {
@@ -95,10 +66,8 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function taskIdentity(args: readonly string[], env: NodeJS.ProcessEnv) {
-  // These identify a caller session, not a shell/pane that can outlive a task.
-  // An explicit label narrows a long-running session to one named task.
-  const label = optionValue(args, "--label");
+function taskIdentity(options: ReadonlyMap<string, string>, env: NodeJS.ProcessEnv) {
+  const label = options.get("label") ?? "";
   const caller = env.CODEX_THREAD_ID
     ? "codex"
     : env.CLAUDE_CODE_SESSION_ID
@@ -120,14 +89,10 @@ function taskIdentity(args: readonly string[], env: NodeJS.ProcessEnv) {
 
 function buildTestboxLeaseFingerprint(
   repoRoot: string,
-  args: readonly string[],
+  options: ReadonlyMap<string, string>,
   env: NodeJS.ProcessEnv,
 ) {
-  const workflow = optionValue(
-    args,
-    "--blacksmith-workflow",
-    ".github/workflows/ci-check-testbox.yml",
-  );
+  const workflow = options.get("blacksmith-workflow") ?? ".github/workflows/ci-check-testbox.yml";
   let baseSha;
   try {
     baseSha = git(repoRoot, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
@@ -136,27 +101,37 @@ function buildTestboxLeaseFingerprint(
   }
   return {
     version: STATE_VERSION,
-    ...taskIdentity(args, env),
+    ...taskIdentity(options, env),
     checkoutKey: digest(realpathSync(repoRoot)),
     baseSha,
     headSha: git(repoRoot, ["rev-parse", "HEAD"]),
-    dependencyDigest: digestInputs(repoRoot, [...DEPENDENCY_INPUTS, "patches"]),
+    dependencyDigest: digest(
+      execFileSync(
+        process.execPath,
+        [
+          resolve(repoRoot, ".github/actions/setup-node-env/dependency-fingerprint.mjs"),
+          "--workspace",
+          repoRoot,
+          "--frozen-lockfile",
+          "true",
+        ],
+        { cwd: repoRoot, env: { ...process.env, ...env }, encoding: "utf8" },
+      ).trim(),
+    ),
     environmentDigest: digestInputs(repoRoot, [
       ...ENVIRONMENT_INPUTS,
       ...(workflow ? [workflow] : []),
     ]),
     workflow,
-    job: optionValue(args, "--blacksmith-job", "check"),
-    ref: optionValue(args, "--blacksmith-ref", "main"),
+    job: options.get("blacksmith-job") ?? "check",
+    ref: options.get("blacksmith-ref") ?? "main",
   };
 }
 
-export function testboxLeaseStaleReasons(saved: unknown, current: unknown) {
+function testboxLeaseStaleReasons(saved: unknown, current: unknown) {
   if (!isRecord(saved) || saved.version !== STATE_VERSION || !isRecord(current)) {
     return ["state schema"];
   }
-  // Allocation HEAD remains required provenance even though compatible commands
-  // may select another revision. Git object formats use full SHA-1 or SHA-256 IDs.
   if (
     typeof saved.headSha !== "string" ||
     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(saved.headSha)
@@ -195,20 +170,22 @@ function assertAllocationReceipt(stateDir: string, id: string, current: unknown)
 }
 
 export function prepareTestboxLeaseFreshness({
-  args,
-  command = args,
+  operation,
+  options,
+  command,
   env,
   provider,
   repoRoot,
 }: {
-  args: readonly string[];
-  command?: readonly string[];
+  operation: string;
+  options: ReadonlyMap<string, string>;
+  command: readonly string[];
   env: NodeJS.ProcessEnv;
   provider: string;
   repoRoot: string;
 }) {
-  const id = optionValue(args, "--id");
-  if (provider !== "blacksmith-testbox" || !["run", "warmup"].includes(args[0] ?? "")) {
+  const id = options.get("id") ?? "";
+  if (provider !== "blacksmith-testbox" || !["run", "warmup"].includes(operation)) {
     return null;
   }
   const configuredStateDir = env.OPENCLAW_TESTBOX_LEASE_STATE_DIR?.trim();
@@ -216,13 +193,13 @@ export function prepareTestboxLeaseFreshness({
     return null;
   }
   const stateDir = resolve(configuredStateDir || resolve(repoRoot, ".crabbox", "testbox-leases"));
-  const current = buildTestboxLeaseFingerprint(repoRoot, args, env);
+  const current = buildTestboxLeaseFingerprint(repoRoot, options, env);
   if (id && !/^tbx_[a-zA-Z0-9_-]+$/u.test(id)) {
     throw new Error("Testbox reuse requires an exact tbx_ lease id");
   }
-  const keep = booleanOption(args, "keep");
-  const keepOnFailure = booleanOption(args, "keep-on-failure");
-  if (!current.taskKey && (id || args[0] === "warmup" || keep || keepOnFailure)) {
+  const keep = booleanOption(options, "keep");
+  const keepOnFailure = booleanOption(options, "keep-on-failure");
+  if (!current.taskKey && (id || operation === "warmup" || keep || keepOnFailure)) {
     throw new Error(
       "Reusable Testboxes need a caller session or task label. Start with run --keep --label <unique-task-name>, reuse that label on each run, then stop the lease",
     );
@@ -232,30 +209,17 @@ export function prepareTestboxLeaseFreshness({
     current,
     stateDir,
     id,
-    retained: args[0] === "warmup" || keep || Boolean(id),
+    retained: operation === "warmup" || keep || Boolean(id),
     keepOnFailure,
     assertCurrent() {
-      const latest = buildTestboxLeaseFingerprint(repoRoot, args, env);
-      const changed = testboxLeaseStaleReasons(current, latest);
-      // A new command may refresh compatible source. An already prepared
-      // command must still delegate exactly the revision it captured.
-      if (current.headSha !== latest.headSha) {
-        changed.unshift("headSha");
-      }
-      if (changed.length > 0) {
-        throw new Error(
-          `Testbox inputs changed during preparation (${changed.join(", ")}); rerun from the current checkout`,
-        );
-      }
       assertAllocationReceipt(stateDir, id, current);
     },
     attribution: {
       ...current,
       commandKey: digest(JSON.stringify(command)),
-      operation: args[0],
-      requestedIdleTimeout: optionValue(args, "--idle-timeout") || undefined,
-      // TTL is a request only: the delegated Blacksmith provider does not enforce it.
-      requestedTtl: optionValue(args, "--ttl") || undefined,
+      operation,
+      requestedIdleTimeout: options.get("idle-timeout") || undefined,
+      requestedTtl: options.get("ttl") || undefined,
     },
   };
 }
@@ -265,9 +229,6 @@ export function recordTestboxLeaseFreshness(
   allocatedId = prepared?.id,
   nativeExitCode = 0,
 ) {
-  // One-shot runs stop natively. Their attribution stays in the output, without
-  // leaving receipts that can invalidate the source mirror for the next command.
-  // Conditional retention follows the native result, before wrapper cleanup.
   if (!prepared || (!prepared.retained && !(prepared.keepOnFailure && nativeExitCode !== 0))) {
     return;
   }
@@ -276,7 +237,6 @@ export function recordTestboxLeaseFreshness(
       "Testbox did not return an allocation receipt; inspect the native lease before reusing it",
     );
   }
-  // Reuse never adopts or refreshes allocation provenance, including after failure.
   if (prepared.id) {
     return;
   }

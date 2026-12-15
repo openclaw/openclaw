@@ -39,6 +39,7 @@ export async function completeCopilotAttempt(params: {
   promptError: Error | undefined;
   releaseError: Error | undefined;
   resumeFailureRecovered: boolean;
+  runtimeArtifact?: AgentHarnessAttemptResult["runtimeArtifact"];
   sdkSessionId: string | undefined;
   sentTurnStarted: boolean;
   settledFinalizationAssistantCompleted: boolean;
@@ -81,8 +82,6 @@ export async function completeCopilotAttempt(params: {
   const assistantTexts = bridge?.finalizeAssistantTexts() ?? [];
   const lastAssistant = bridge?.buildAssistantMessage({ modelRef, now });
   const transcript = transcriptJournal?.snapshot();
-  // Pre-journal failures keep the prepared input snapshot. Reconstructing a
-  // user/assistant mirror here would restore the deleted dual-write owner.
   const recorder = input.userTurnTranscriptRecorder;
   const currentRunUserKey = `${input.runId}:user`;
   const messagesSnapshot =
@@ -96,6 +95,7 @@ export async function completeCopilotAttempt(params: {
           currentRunUserKey,
         ));
   const result = createResult(input, {
+    runtimeArtifact: params.runtimeArtifact,
     acceptedSessionSpawns,
     aborted,
     assistantTexts,
@@ -132,7 +132,7 @@ export async function completeCopilotAttempt(params: {
     sdkSessionId,
     timedOut,
     timedOutDuringCompaction,
-    toolMetas: snap ? [...snap.toolMetas] : [],
+    toolMetas: snap?.toolMetas ?? [],
     usage: snap?.usage,
     yieldDetected,
     yieldAcknowledgment,

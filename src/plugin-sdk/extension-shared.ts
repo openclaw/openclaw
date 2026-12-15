@@ -1,10 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Extension shared helpers expose cross-plugin runtime utilities that remain SDK-safe.
-import { createAmbientNodeProxyAgent, hasAmbientNodeProxyConfigured } from "@openclaw/proxyline";
 import type { z } from "zod";
 import { resolveActiveManagedProxyTlsOptions } from "../infra/net/proxy/managed-proxy-undici.js";
+import { loadProxyline } from "../infra/net/proxyline-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { runPassiveAccountLifecycle } from "./channel-lifecycle.core.js";
 import { createLoggerBackedRuntime } from "./runtime-logger.internal.js";
 export { safeParseJsonWithSchema, safeParseWithSchema } from "../utils/zod-parse.js";
 export { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
@@ -24,10 +22,6 @@ type TrafficStatusSnapshot = {
   lastOutboundAt?: number | null;
 };
 
-type StoppableMonitor = {
-  stop: () => void;
-};
-
 type RequireOpenAllowFromFn = (params: {
   policy?: string;
   allowFrom?: Array<string | number>;
@@ -36,11 +30,6 @@ type RequireOpenAllowFromFn = (params: {
   message: string;
 }) => void;
 
-/**
- * Builds the standard passive-channel status object used by plugin status surfaces.
- * Missing lifecycle fields are normalized to stable defaults so callers can merge
- * plugin-specific extras without leaking `undefined` into status responses.
- */
 export function buildPassiveChannelStatusSummary<TExtra extends object>(
   snapshot: PassiveChannelStatusSnapshot,
   extra?: TExtra,
@@ -55,7 +44,6 @@ export function buildPassiveChannelStatusSummary<TExtra extends object>(
   };
 }
 
-/** Adds probe state to the standard passive-channel status summary. */
 export function buildPassiveProbedChannelStatusSummary<TExtra extends object>(
   snapshot: PassiveChannelStatusSnapshot,
   extra?: TExtra,
@@ -67,7 +55,6 @@ export function buildPassiveProbedChannelStatusSummary<TExtra extends object>(
   };
 }
 
-/** Normalizes optional traffic timestamps for channel status payloads. */
 export function buildTrafficStatusSummary(snapshot?: TrafficStatusSnapshot | null) {
   return {
     lastInboundAt: snapshot?.lastInboundAt ?? null,
@@ -75,27 +62,6 @@ export function buildTrafficStatusSummary(snapshot?: TrafficStatusSnapshot | nul
   };
 }
 
-/**
- * Runs a passive monitor until the supplied abort signal fires, then calls `stop()`.
- * This adapts simple plugin monitors to the shared passive account lifecycle.
- */
-export async function runStoppablePassiveMonitor<TMonitor extends StoppableMonitor>(params: {
-  abortSignal: AbortSignal;
-  start: () => Promise<TMonitor>;
-}): Promise<void> {
-  await runPassiveAccountLifecycle({
-    abortSignal: params.abortSignal,
-    start: params.start,
-    stop: async (monitor) => {
-      monitor.stop();
-    },
-  });
-}
-
-/**
- * Returns the provided runtime or creates a logger-backed fallback for monitor-only paths.
- * The fallback cannot exit the process, so command/runtime callers should inject a real runtime.
- */
 export function resolveLoggerBackedRuntime<TRuntime>(
   runtime: TRuntime | undefined,
   logger: Parameters<typeof createLoggerBackedRuntime>[0]["logger"],
@@ -109,7 +75,6 @@ export function resolveLoggerBackedRuntime<TRuntime>(
   );
 }
 
-/** Applies the shared validation rule for open DM policies that require wildcard allowlists. */
 export function requireChannelOpenAllowFrom(params: {
   channel: string;
   policy?: string;
@@ -126,7 +91,6 @@ export function requireChannelOpenAllowFrom(params: {
   });
 }
 
-/** Extracts a fixed set of fields from unknown status issue payloads without trusting shape. */
 export function readStatusIssueFields<TField extends string>(
   value: unknown,
   fields: readonly TField[],
@@ -142,12 +106,10 @@ export function readStatusIssueFields<TField extends string>(
   return result;
 }
 
-/** Converts string or numeric account identifiers from status issue payloads to strings. */
 export function coerceStatusIssueAccountId(value: unknown): string | undefined {
   return typeof value === "string" ? value : typeof value === "number" ? String(value) : undefined;
 }
 
-/** Creates a promise with externally controlled resolve/reject hooks for async handoff code. */
 export function createDeferred<T>() {
   return createDeferredCore<T>();
 }
@@ -173,7 +135,6 @@ type PluginConfigIssueMessageOptions = {
   rootInvalidTypeMessage?: string;
 };
 
-/** Formats Zod plugin-config issues into stable user-facing status messages. */
 export function formatPluginConfigIssue(
   issue: z.ZodIssue | undefined,
   options?: PluginConfigIssueMessageOptions,
@@ -193,7 +154,6 @@ export function formatPluginConfigIssue(
   return issue.message;
 }
 
-/** Keeps only string/number path segments so config issue paths stay JSON-safe. */
 export function normalizePluginConfigIssuePath(
   path: readonly unknown[],
 ): PluginConfigIssuePathSegment[] {
@@ -203,7 +163,6 @@ export function normalizePluginConfigIssuePath(
   });
 }
 
-/** Converts raw Zod issues into the plugin status issue shape used by bundled channels. */
 export function mapPluginConfigIssues(
   issues: readonly z.ZodIssue[],
   options?: PluginConfigIssueMessageOptions,
@@ -214,7 +173,6 @@ export function mapPluginConfigIssues(
   }));
 }
 
-/** Reads plugin package versions across source, bundled, and test layouts with a fallback. */
 export function readPluginPackageVersion(params: {
   require: PackageJsonRequire;
   candidates?: readonly string[];
@@ -226,24 +184,18 @@ export function readPluginPackageVersion(params: {
       if (typeof version === "string" && version.trim().length > 0) {
         return version;
       }
-    } catch {
-      // Ignore missing candidate paths across source and bundled layouts.
-    }
+    } catch {}
   }
   return params.fallback ?? "unknown";
 }
 
-/**
- * Builds an ambient Node proxy agent when proxy env/config is active.
- * Managed proxy CA trust is attached when available; creation errors are reported
- * through `onError` and otherwise degrade to no agent.
- */
 export async function resolveAmbientNodeProxyAgent<TAgent>(params?: {
   onError?: (error: unknown) => void;
   onUsingProxy?: () => void;
   protocol?: "http" | "https";
 }): Promise<TAgent | undefined> {
   const protocol = params?.protocol ?? "https";
+  const { createAmbientNodeProxyAgent, hasAmbientNodeProxyConfigured } = loadProxyline();
   if (!hasAmbientNodeProxyConfigured({ protocol })) {
     return undefined;
   }

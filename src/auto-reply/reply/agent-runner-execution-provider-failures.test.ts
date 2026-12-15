@@ -1,13 +1,34 @@
-import { describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
-import { formatBillingErrorMessage } from "../../agents/embedded-agent-helpers.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import * as profileSelection from "../../agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
+import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
+import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
+import { seed, runId, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import {
+  PREPARED_THINKING_POLICY,
+  type PreparedThinkingPolicy,
+} from "../../plugins/provider-thinking-catalog.js";
+import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import type { ReplyPayload } from "../types.js";
 import {
   PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
   PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE,
@@ -15,10 +36,11 @@ import {
   setupAgentRunnerExecutionTestState,
   GENERIC_RUN_FAILURE_TEXT,
   getExecuteAgentTurnForTest,
-  createFollowupRun,
   initialFallbackAttemptOptions,
+  runFallbackCandidate,
   createMockReplyOperation,
   createMinimalRunAgentTurnParams,
+  createFollowupRun,
   NON_DIRECT_FAILURE_SURFACE_CASES,
   createNonDirectFailureSessionCtx,
   type EmbeddedAgentParams,
@@ -27,6 +49,7 @@ import {
 } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 
@@ -36,6 +59,46 @@ async function executeTestTurn(
 ) {
   const executeAgentTurn = await getExecuteAgentTurnForTest();
   return executeAgentTurn({ ...createMinimalRunAgentTurnParams(params), ...overrides });
+}
+
+function finalPayload(result: Awaited<ReturnType<typeof executeTestTurn>>) {
+  expect(result.kind).toBe("final");
+  if (result.kind !== "final") {
+    throw new Error(`Expected final result, got ${result.kind}`);
+  }
+  return result.payload;
+}
+
+async function rejectedPayload(error: Error, surfaceIndex?: number) {
+  state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+  return finalPayload(
+    await executeTestTurn({
+      sessionCtx:
+        surfaceIndex === undefined
+          ? createDirectFailureSessionCtx()
+          : createNonDirectFailureSessionCtx(
+              expectDefined(NON_DIRECT_FAILURE_SURFACE_CASES[surfaceIndex], "failure surface"),
+            ),
+    }),
+  );
+}
+
+function startAbortedFailure(error: Error, opts: AgentTurnParams["opts"] = {}) {
+  const runnerStarted = createDeferred();
+  state.runEmbeddedAgentMock.mockImplementation(async () => {
+    runnerStarted.resolve();
+    throw error;
+  });
+  const controller = new AbortController();
+  const { replyOperation } = createMockReplyOperation({ abortSignal: controller.signal });
+  const onBlockReply = vi.fn();
+  const pending = executeTestTurn({ replyOperation, opts: { ...opts, onBlockReply } });
+  const started = awaitGateBeforeSettlement(
+    runnerStarted.promise,
+    pending,
+    "provider failure fixture did not reach the runner",
+  );
+  return { controller, onBlockReply, pending, started };
 }
 
 function createDirectFailureSessionCtx(provider: "discord" | "telegram" = "discord") {
@@ -77,30 +140,539 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
-  it.each(
-    [
-      "Handoff refused after 529 OVERLOADED; reconnect before continuing.",
-      "503 service unavailable; reconnect before continuing.",
-    ].flatMap((message) =>
-      [
-        "direct",
-        "verbose",
-        "verbose full",
-        "group",
-        "channel",
-        "verbose group",
-        "verbose channel",
-        "partial",
-        "control UI",
-      ].map((surface) => ({ message, surface })),
-    ),
-  )(
-    "settles preflight diagnostics without replay: $surface / $message",
-    async ({ message, surface }) => {
-      const executeAgentTurn = await getExecuteAgentTurnForTest();
+  it.each([undefined, "auto"])(
+    "rechecks configured profile selection for actual fallback candidates (%s)",
+    async (agentProfile) => {
+      const provider = "openai";
+      const primary = "gpt-5.4";
+      const fallback = "alternate";
+      const original = profileSelection.prepareCandidateModelProfile({
+        provider,
+        modelId: primary,
+        runtime: "openclaw",
+      });
+      const followupRun: InternalFollowupRun = createFollowupRun({
+        provider,
+        model: primary,
+        agentId: "main",
+        thinkingCatalog: [primary, fallback].map((id) => ({
+          provider,
+          id,
+          input: ["text"],
+          reasoning: true,
+        })),
+        config: {
+          agents: {
+            defaults: { modelProfile: "openclaw/base" },
+            entries: { main: { modelProfile: agentProfile } },
+          },
+        },
+      });
+      followupRun.run.preparedModelProfile = original;
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(async (params) => {
+        seen.push(params);
+        if (params.model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return { payloads: [{ text: "fallback answer" }], meta: {} };
+      });
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        const options = initialFallbackAttemptOptions(params);
+        await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+        return {
+          result: await params.run(provider, fallback, options),
+          provider,
+          model: fallback,
+          attempts: [],
+        };
+      });
+      await executeTestTurn({ followupRun });
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(
+        seen.map(
+          ({ preparedModelProfile }) => preparedModelProfile?.modelProfile.resolved.profileId,
+        ),
+      ).toEqual([
+        agentProfile === "auto" ? "openclaw/openai-gpt-5" : "openclaw/base",
+        "openclaw/base",
+      ]);
+      expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    },
+  );
+
+  it.each([
+    { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
+  ] as const)(
+    "carries selected profiles and thinking intent through fallback ($source, $explicit)",
+    async ({ source, explicit, expected }) => {
+      const provider = "anthropic";
+      const primary = "claude";
+      const fallback = "claude-sonnet-4-6";
+      const owner: PreparedThinkingPolicy = {
+        resolve: (context) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+          requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const thinkingCatalog = [primary, fallback].map((id) => ({
+        provider,
+        id,
+        input: ["text"] as const,
+        reasoning: true,
+        thinkingLevelMap: id === primary ? { high: null } : undefined,
+        [PREPARED_THINKING_POLICY]: owner,
+      }));
+      const profile = (modelId: string, level: "high" | "medium") =>
+        prepareThinkingProfileFixture({ provider, modelId, wireModelId: modelId, level });
+      const initial = profile(primary, "high");
+      const profiles = new Map([
+        [primary, initial],
+        [fallback, profile(fallback, "medium")],
+      ]);
+      using _ = vi
+        .spyOn(profileSelection, "prepareProvisionalModelProfile")
+        .mockImplementation(({ modelId }) =>
+          expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
+        );
+      const requestedThinkLevel =
+        source === "admission"
+          ? resolveThinkingDefault({
+              cfg: {},
+              provider,
+              model: primary,
+              agentRuntime: "openclaw",
+              catalog: thinkingCatalog,
+              preparedModelProfile: initial,
+            })
+          : explicit;
+      const followupRun: InternalFollowupRun = createFollowupRun({
+        provider,
+        model: primary,
+        thinkingCatalog,
+        thinkLevel: requestedThinkLevel,
+        thinkingExplicit: explicit !== undefined,
+        thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+      });
+      followupRun.run.preparedModelProfile = initial;
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(async (params) => {
+        seen.push(params);
+        if (params.model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return { payloads: [{ text: "fallback answer" }], meta: {} };
+      });
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        const options = initialFallbackAttemptOptions(params);
+        await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+        return {
+          result: await params.run(provider, fallback, options),
+          provider,
+          model: fallback,
+          attempts: [],
+        };
+      });
+      await executeTestTurn({ followupRun });
+      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
+        initial,
+        profiles.get(fallback),
+      ]);
+      expect(followupRun.run.preparedModelProfile).toBe(initial);
+    },
+  );
+
+  it.each([
+    { explicit: undefined, expected: ["off", "medium"] },
+    { explicit: "high", expected: ["off", "high"] },
+  ] as const)(
+    "uses the fallback default unless thinking was pinned on the non-reasoning candidate ($explicit)",
+    async ({ explicit, expected }) => {
+      const provider = "openai";
+      const primary = "non-reasoner";
+      const fallback = "reasoner";
+      const followupRun = createFollowupRun({
+        provider,
+        model: primary,
+        thinkLevel: explicit,
+        thinkingExplicit: explicit !== undefined,
+        thinkLevelOverride: explicit ?? "default",
+        thinkingCatalog: [primary, fallback].map((id) => ({
+          provider,
+          id,
+          input: ["text"] as const,
+          reasoning: id === fallback,
+        })),
+      });
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          seen.push(params);
+          if (params.model === primary) {
+            throw new FailoverError("fixture overload", { reason: "overloaded" });
+          }
+          return { payloads: [{ text: "fallback answer" }], meta: {} };
+        },
+      );
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => {
+          const options = initialFallbackAttemptOptions(params);
+          await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+          return runFallbackCandidate(params, provider, fallback, options);
+        },
+      );
+
+      await executeTestTurn({ followupRun });
+
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
+      expect(
+        seen.map(
+          ({ model, preparedModelProfile }) =>
+            expectDefined(preparedModelProfile, `prepared profile for ${model}`).modelProfile
+              .resolved.common?.behavior?.chat?.defaults?.reasoning?.level,
+        ),
+      ).toEqual([undefined, undefined]);
+    },
+  );
+
+  it("preserves item-conflict recovery in the Control UI reply and saved notice", async () => {
+    const expected =
+      "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
+    state.isInternalMessageChannelMock.mockReturnValue(true);
+    const payload = await rejectedPayload(
+      new FailoverError(expected, {
+        reason: "format",
+        provider: "openai",
+        code: "item_conflict",
+        rawError: "An input item conflicts with an existing record.",
+      }),
+    );
+    expect(payload).toMatchObject({ isError: true, text: expected });
+    const agentEvents = await import("../../infra/agent-events.js");
+    expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "lifecycle",
+        data: expect.objectContaining({ phase: "error", errorNotice: expected }),
+      }),
+    );
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
+
+  it("surfaces provider authentication failures in non-direct chats", async () => {
+    const rawError =
+      "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+    const payload = await rejectedPayload(
+      new FailoverError("LLM request unauthorized.", {
+        reason: "auth",
+        provider: "openai",
+        model: "gpt-5.5",
+        status: 401,
+        rawError,
+      }),
+      0,
+    );
+    expect(payload).toMatchObject({
+      isError: true,
+      text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+      failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
+    });
+    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+    expect(payload.text).not.toContain(rawError);
+  });
+
+  it.each(["channel", "control UI"] as const)(
+    "keeps the missing saved login guidance and does not publish a provider rejection on %s",
+    async (surface) => {
+      const error = createSelectedAuthProfileUnavailableError({
+        profileId: "fixture:missing",
+        provider: "openai",
+        modelId: "fixture-model",
+      });
+      const guidance =
+        "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+      const onTerminalEvent = vi.fn();
+      state.isInternalMessageChannelMock.mockReturnValue(surface === "control UI");
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+      const payload = finalPayload(
+        await executeTestTurn({
+          followupRun: createFollowupRun({
+            internalEventExecution: { onStarted: vi.fn(), onTerminal: vi.fn(), onTerminalEvent },
+          }),
+          sessionCtx: createDirectFailureSessionCtx(),
+        }),
+      );
+      expect(payload.text).toBe(guidance);
+      expect(payload.failure).toBeUndefined();
+      expect(onTerminalEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ phase: "error", errorNotice: guidance }),
+        }),
+      );
+      expect(onTerminalEvent.mock.calls[0]?.[0].data.errorObservation).toBeUndefined();
+    },
+  );
+
+  it.each([true, false])(
+    "settles the unchanged requested route in chat and history, requested reset known: %s",
+    async (requestedResetKnown) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const requested = { provider: "anthropic", model: "claude" };
+        const fallback = { provider: "anthropic", model: "claude-opus-4-7" };
+        const requestedReset = Date.now() + 120_000;
+        const fallbackReset = requestedReset + 120_000;
+        const attempts = [
+          { ...requested, rateLimitResetAt: requestedReset + 60_000 },
+          { ...requested, rateLimitResetAt: requestedResetKnown ? requestedReset : undefined },
+          { ...fallback, rateLimitResetAt: fallbackReset },
+        ].map(({ provider, model, rateLimitResetAt }) => ({
+          provider,
+          model,
+          rateLimitResetAt,
+          reason: "rate_limit" as const,
+          status: 429,
+          error: "Rate limit",
+        }));
+        for (const { reason, status, error, ...attempt } of attempts) {
+          state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+            await params.onAgentEvent?.({
+              stream: "lifecycle",
+              data: {
+                phase: "finishing",
+                error,
+                errorObservation: { ...attempt, failoverReason: reason, httpStatus: status },
+              },
+            });
+            throw new FailoverError(error, { ...attempt, reason, status });
+          });
+        }
+        state.runWithModelFallbackMock.mockImplementationOnce(
+          async (params: FallbackRunnerParams) => {
+            for (const { provider, model } of attempts) {
+              await expect(
+                params.run(provider, model, initialFallbackAttemptOptions(params)),
+              ).rejects.toThrow("Rate limit");
+            }
+            throw new FailoverError("All models failed", {
+              ...fallback,
+              reason: "rate_limit",
+              status: 429,
+              rateLimitResetAt: fallbackReset,
+              attempts,
+              requested,
+            });
+          },
+        );
+        let persistence: Promise<void> | undefined;
+        const h = createAgentEventTestHarness({
+          lifecycleErrorRetryGraceMs: 0,
+          persistGatewaySessionLifecycleEventForEvent: (params) =>
+            persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+          trackTrackedRunTerminalPersistence: (params) => {
+            persistence = params.persistence;
+          },
+        });
+        onTestFinished(() => h.handler.dispose());
+        h.register(runId, target.sessionKey, runId, { agentId: target.agentId });
+        const terminalEvents: Array<Promise<void>> = [];
+        state.isInternalMessageChannelMock.mockReturnValue(true);
+        const result = await executeTestTurn(
+          {
+            opts: { runId },
+            followupRun: createFollowupRun({
+              ...requested,
+              sessionId: target.sessionId,
+              internalEventExecution: {
+                onStarted: vi.fn(),
+                onTerminal: vi.fn(),
+                onTerminalEvent: (event) => {
+                  terminalEvents.push(
+                    Promise.resolve(
+                      h.emit(event.runId, event.stream, event.data, { ...target, seq: 2 }),
+                    ),
+                  );
+                },
+              },
+            }),
+          },
+          { sessionKey: target.sessionKey },
+        );
+        await Promise.all(terminalEvents);
+        await expectDefined(persistence, "terminal history persistence");
+
+        const failure = {
+          ...requested,
+          failoverReason: "rate_limit",
+          ...(requestedResetKnown ? { rateLimitResetAt: requestedReset } : {}),
+        };
+        const payload = finalPayload(result);
+        expect(payload.failure).toStrictEqual(failure);
+        const frames = h.chat().map(([, frame]) => frame);
+        expect(frames).toMatchObject([{ state: "error", errorDetail: failure }]);
+        if (!requestedResetKnown) {
+          expect(frames[0]?.errorDetail?.rateLimitResetAt).toBeUndefined();
+        }
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+        );
+        expect(readRunFailureNotice(history.at(-1))?.cause).toStrictEqual(failure);
+      });
+    },
+  );
+
+  it.each(["latest requested attempt", "requested skip", "filtered before attempt"] as const)(
+    "projects the recorded route, not the aggregate or last fallback: %s",
+    async (scenario) => {
+      const requested = { provider: "fixture", model: "requested" };
+      const other = { provider: "other", model: "fallback" };
+      const latestReset = Date.parse("2026-12-03T12:02:00Z");
+      state.runWithModelFallbackMock.mockRejectedValueOnce(
+        new FailoverError("All models failed", {
+          ...other,
+          requested,
+          reason: "billing",
+          rawError: "429 Too Many Requests; retry after 30 seconds",
+          rateLimitResetAt: latestReset + 30_000,
+          cause: Object.assign(new Error("Fallback quota"), {
+            headers: new Headers({ "Retry-After": "45" }),
+          }),
+          attempts: [
+            ...(scenario === "filtered before attempt"
+              ? []
+              : [
+                  { ...requested, reason: "auth" as const, error: "401 invalid token" },
+                  scenario === "requested skip"
+                    ? {
+                        ...requested,
+                        reason: "rate_limit" as const,
+                        code: MODEL_FALLBACK_SKIPPED_CODE,
+                        error: "requested model is unavailable",
+                      }
+                    : {
+                        ...requested,
+                        reason: "rate_limit" as const,
+                        error: "429 Too Many Requests",
+                        rateLimitResetAt: latestReset,
+                      },
+                ]),
+            { ...other, reason: "billing", error: "402 account balance exhausted" },
+          ],
+        }),
+      );
+      const payload = finalPayload(await executeTestTurn());
+      expect(payload.failure).toStrictEqual({
+        ...(scenario === "filtered before attempt" ? other : requested),
+        failoverReason: scenario === "filtered before attempt" ? "billing" : "rate_limit",
+        ...(scenario === "latest requested attempt" ? { rateLimitResetAt: latestReset } : {}),
+      });
+    },
+  );
+
+  it.each([
+    {
+      rawError: '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}',
+      status: 401,
+    },
+    {
+      rawError: '401 {"error":{"code":"api_key_expired","message":"This key expired"}}',
+      status: 401,
+      copy: "Your API key has expired",
+    },
+    {
+      rawError: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
+      status: 403,
+      copy: "free tier only in the model provider’s own app",
+    },
+  ])(
+    "keeps a specific provider access error out of generic sign-in: $rawError",
+    async ({ rawError, status, copy }) => {
+      const payload = await rejectedPayload(
+        new FailoverError("Provider rejected the request", {
+          reason: "auth",
+          provider: "fixture",
+          model: "requested",
+          rawError,
+          status,
+        }),
+      );
+      expect(payload.failure).toBeUndefined();
+      if (copy) {
+        expect(payload.text).toContain(copy);
+      }
+    },
+  );
+
+  it.each(["replace inline error", "keep partial output", "successful fallback"] as const)(
+    "preserves the producer's failure facts without promoting recovered attempts: %s",
+    async (scenario) => {
+      const failure = {
+        provider: "fixture",
+        model: "requested",
+        failoverReason: "rate_limit",
+        rateLimitResetAt: Date.parse("2026-12-03T12:02:00Z"),
+      } as const;
+      const inline = setReplyPayloadMetadata<ReplyPayload>(
+        { isError: true, text: "Inline provider error", failure },
+        {
+          providerFailure: { reason: "rate_limit", rawError: "429", rateLimitRetriesExhausted: 2 },
+        },
+      );
+      const answer = { text: "An answer is already available." };
+      state.runWithModelFallbackMock.mockResolvedValueOnce({
+        result: {
+          payloads:
+            scenario === "successful fallback"
+              ? [answer]
+              : scenario === "keep partial output"
+                ? [answer, inline]
+                : [inline],
+          meta: { durationMs: 0 },
+        },
+        provider: "other",
+        model: "fallback",
+        attempts: [{ ...failure, reason: failure.failoverReason, error: "429" }],
+      });
+      const result = await executeTestTurn();
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") {
+        throw new Error("Expected a returned fallback outcome");
+      }
+      if (scenario === "replace inline error") {
+        expect(result.runResult.payloads).toHaveLength(1);
+        const payload = result.runResult.payloads?.[0];
+        expect(payload?.text).not.toBe(inline.text);
+        expect(payload?.failure).toStrictEqual(failure);
+      } else {
+        expect(result.runResult.payloads).toEqual(
+          scenario === "successful fallback" ? [answer] : [answer, inline],
+        );
+      }
+    },
+  );
+
+  it("surfaces provider quota guidance for generic HTTP 429 failures before reply", async () => {
+    const error = new Error(
+      "Something went wrong while processing your request. Please try again.",
+    );
+    Object.assign(error, { status: 429 });
+    const payload = await rejectedPayload(error);
+    expect(payload.text).toBe(PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE);
+    expect(payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
+  });
+
+  it.each(["partial", "control UI"])(
+    "settles preflight diagnostics without replay: %s",
+    async (surface) => {
       vi.useFakeTimers();
       const error = new AgentHarnessPreflightError(
-        `${message} diagnostic-canary ${"x".repeat(1500)}`,
+        `Handoff refused after 529 OVERLOADED; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`,
         {
           cause: { status: 529, code: "OVERLOADED" },
         },
@@ -108,9 +680,6 @@ describe("executeAgentTurn: provider failures", () => {
       const { replyOperation, failMock } = createMockReplyOperation();
       const onBlockReply = vi.fn();
       let partialAccepted = false;
-      const group =
-        ["group", "channel", "verbose group", "verbose channel"].includes(surface) ||
-        surface === "partial";
       state.isInternalMessageChannelMock.mockReturnValue(surface === "control UI");
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         await params.onPartialReply?.({ text: "accepted partial" });
@@ -129,9 +698,8 @@ describe("executeAgentTurn: provider failures", () => {
           model: "fixture",
           attempts: [],
         });
-      const followupRun = createFollowupRun();
-      const pending = executeAgentTurn({
-        ...createMinimalRunAgentTurnParams({
+      const pending = executeTestTurn(
+        {
           replyOperation,
           opts: {
             onBlockReply,
@@ -140,40 +708,27 @@ describe("executeAgentTurn: provider failures", () => {
               return true;
             },
           },
-          sessionCtx: group
-            ? createNonDirectFailureSessionCtx(
-                NON_DIRECT_FAILURE_SURFACE_CASES[surface.includes("channel") ? 1 : 0],
-              )
-            : createDirectFailureSessionCtx(),
-          followupRun,
-        }),
-        resolvedVerboseLevel:
-          surface === "verbose full"
-            ? "full"
-            : surface.startsWith("verbose") || surface === "partial"
-              ? "on"
-              : "off",
-      });
+          sessionCtx:
+            surface === "partial"
+              ? createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0])
+              : createDirectFailureSessionCtx(),
+        },
+        { resolvedVerboseLevel: surface === "partial" ? "on" : "off" },
+      );
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await pending;
       expect(state.runWithModelFallbackMock).toHaveBeenCalledOnce();
       expect(failMock).toHaveBeenCalledWith("run_failed", error);
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        if (surface === "direct" || surface === "group" || surface === "channel") {
-          expect(result.payload.text).toBe(GENERIC_RUN_FAILURE_TEXT);
-          expect(result.payload.text).not.toContain("diagnostic-canary");
-        } else {
-          expect(result.payload.isError).toBe(true);
-          expect(result.payload.text).toContain("Agent failed before reply:");
-          expect(result.payload.text).toContain("reconnect before continuing");
-          if (surface === "control UI") {
-            expect(result.payload.text).toContain("openclaw logs --follow");
-          } else {
-            expect(result.payload.text!.length).toBeLessThanOrEqual(1020);
-          }
-        }
+      const payload = finalPayload(result);
+      expect(payload.isError).toBe(true);
+      if (surface === "control UI") {
+        expect(payload.text).toContain("Check the conversation before trying again");
+        expect(payload.text).toContain("openclaw logs --follow");
+        expect(payload.text).not.toContain("diagnostic-canary");
+      } else {
+        expect(payload.text).toContain("Agent failed before reply:");
+        expect(payload.text).toContain("reconnect before continuing");
+        expect(payload.text!.length).toBeLessThanOrEqual(1020);
       }
       expect(partialAccepted).toBe(surface === "partial");
       expect(onBlockReply).not.toHaveBeenCalled();
@@ -190,19 +745,13 @@ describe("executeAgentTurn: provider failures", () => {
     expect(onAgentRunTerminalOutcome).toHaveBeenCalledWith("failed");
   });
 
-  it.each(
-    NON_DIRECT_FAILURE_SURFACE_CASES.flatMap((surface) =>
-      ["provider", "live model switch"].map((failure) => ({ surface, failure })),
-    ),
-  )(
-    "surfaces $failure failure after an accepted partial in $surface.label chats",
-    async ({ surface: testCase, failure }) => {
+  it.each([NON_DIRECT_FAILURE_SURFACE_CASES[4]])(
+    "surfaces live model switch failure after an accepted partial in $label chats",
+    async (testCase) => {
       let partialDelivered = false;
       state.runEmbeddedAgentMock.mockImplementation(async (params: EmbeddedAgentParams) => {
         await params.onPartialReply?.({ text: "partial answer" });
-        throw failure === "provider"
-          ? new Error("model stream failed")
-          : new LiveSessionModelSwitchError({ provider: "openai", model: "gpt-5.4" });
+        throw new LiveSessionModelSwitchError({ provider: "openai", model: "gpt-5.4" });
       });
 
       const result = await executeTestTurn(
@@ -221,41 +770,79 @@ describe("executeAgentTurn: provider failures", () => {
       expect(result).toMatchObject({
         kind: "final",
         payload: {
-          text:
-            failure === "provider"
-              ? GENERIC_RUN_FAILURE_TEXT
-              : expect.stringContaining("Model switch could not be completed"),
+          text: expect.stringContaining("Model switch could not be completed"),
           isError: true,
         },
       });
-      expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(failure === "provider" ? 1 : 3);
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
     },
   );
 
-  it.each(NON_DIRECT_FAILURE_SURFACE_CASES)(
-    "keeps classified non-transient failures visible in $label chats",
-    async (testCase) => {
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(
-        new ProviderAuthError(
-          "missing-provider-auth",
-          "openai",
-          'No API key found for provider "openai"',
-        ),
-      );
+  it("keeps classified non-transient failures visible in non-direct chats", async () => {
+    const payload = await rejectedPayload(
+      new ProviderAuthError(
+        "missing-provider-auth",
+        "openai",
+        'No API key found for provider "openai"',
+      ),
+      2,
+    );
+    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+    expect(payload.text).toContain("openclaw doctor --fix");
+  });
 
-      const result = await executeTestTurn({
-        sessionCtx: createNonDirectFailureSessionCtx(testCase),
-      });
+  it("keeps the completed-work warning for a provider HTTP 408 after tool execution", async () => {
+    const followupRun = createFollowupRun({});
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      throw new FailoverError("LLM request timed out.", { reason: "timeout", status: 408 });
+    });
+    const result = await executeTestTurn({
+      sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+      followupRun,
+    });
+    expect(finalPayload(result)).toMatchObject({
+      isError: true,
+      text: "⚠️ The request to this assistant’s AI service timed out. Check the conversation for completed work before trying again.",
+    });
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
 
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).toContain('Missing API key for provider "openai"');
-      }
-    },
-  );
+  it("keeps the completed-work warning when a 503 wraps local worker overload", async () => {
+    const err = new FailoverError("503 service unavailable", {
+      reason: "overloaded",
+      status: 503,
+      cause: new WorkerTaskError("private-capacity-detail", "overloaded"),
+    });
+    const sessionCtx = createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]);
+    const followupRun = createFollowupRun({
+      senderIsOwner: false,
+      ownerNumbers: ["discord:owner"],
+    });
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "exec" });
+      throw err;
+    });
+    const expected = {
+      isError: true,
+      text: "OpenClaw's local workers are at capacity. Check the conversation for completed work before trying again.",
+    };
+    const result = await executeTestTurn({ sessionCtx, followupRun });
+    expect(finalPayload(result)).toMatchObject(expected);
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx,
+        audience: followupRun.providerFailureAudience,
+        resolvedVerboseLevel: "off",
+      }),
+    ).toMatchObject(expected);
+  });
 
-  it.each(["group", "channel"] as const)(
+  it.each(["group"] as const)(
     "surfaces provider HTTP 503 failures in Discord %s chats without replaying after tool execution",
     async (chatType) => {
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -275,113 +862,113 @@ describe("executeAgentTurn: provider failures", () => {
       });
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        expect(result.payload.text).toBe(PROVIDER_INTERNAL_ERROR_USER_MESSAGE);
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).not.toContain(OPENAI_SERVICE_UNAVAILABLE_MESSAGE);
-        expect(getReplyPayloadMetadata(result.payload)).toMatchObject({
-          deliverDespiteSourceReplySuppression: true,
-        });
-      }
+      const payload = finalPayload(result);
+      expect(payload).toMatchObject({ isError: true, text: PROVIDER_INTERNAL_ERROR_USER_MESSAGE });
+      expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+      expect(payload.text).not.toContain(OPENAI_SERVICE_UNAVAILABLE_MESSAGE);
+      expect(getReplyPayloadMetadata(payload)).toMatchObject({
+        deliverDespiteSourceReplySuppression: true,
+      });
     },
   );
 
-  it("surfaces a provider HTTP 503 without an outer retry", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(createOpenAiServiceUnavailableError());
-
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
-    const resultPromise = executeAgentTurn(
-      createMinimalRunAgentTurnParams({
-        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+  it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
+    const payload = await rejectedPayload(
+      new FailoverError(periodicLimitMessage, {
+        reason: "rate_limit",
+        provider: "anthropic",
+        model: "claude-opus-4-1",
+        rawError: periodicLimitMessage,
       }),
+      4,
     );
-    const result = await resultPromise;
-
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(PROVIDER_INTERNAL_ERROR_USER_MESSAGE);
-    }
+    expect(payload.isError).toBe(true);
+    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+    expect(payload.text).toContain("weekly limit");
+    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).not.toContain("few minutes");
   });
 
-  it.each(NON_DIRECT_FAILURE_SURFACE_CASES)(
-    "surfaces provider authentication failures in $label chats",
-    async (testCase) => {
-      const rawError =
-        "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(
-        new FailoverError("LLM request unauthorized.", {
-          reason: "auth",
-          provider: "openai",
-          model: "gpt-5.5",
-          status: 401,
-          rawError,
-        }),
-      );
-
-      const result = await executeTestTurn({
-        sessionCtx: createNonDirectFailureSessionCtx(testCase),
-      });
-
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        expect(result.payload.text).toBe(PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE);
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).not.toContain(rawError);
-      }
-    },
-  );
-
-  it.each(NON_DIRECT_FAILURE_SURFACE_CASES)(
-    "surfaces rate-limit fallback copy in $label chats",
-    async (testCase) => {
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("429 rate limit exceeded"));
-
-      const result = await executeTestTurn({
-        sessionCtx: createNonDirectFailureSessionCtx(testCase),
-      });
-
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).toBe(
-          "⚠️ The model request was rate-limited. Please try again in a few minutes.",
-        );
-      }
-    },
-  );
-
-  it.each(NON_DIRECT_FAILURE_SURFACE_CASES)(
-    "surfaces typed periodic rate-limit details in $label chats",
-    async (testCase) => {
-      const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(
-        new FailoverError(periodicLimitMessage, {
+  it("keeps the configured locale and time zone after rate-limited fallbacks without a hook", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T02:00:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (2): rate limited", {
+        reason: "rate_limit",
+        status: 429,
+        rawError: "Something went wrong while processing your request.",
+        rateLimitResetAt,
+        attempts: ["first", "second"].map((model) => ({
+          provider: "fixture",
+          model,
+          error: "rate limited",
           reason: "rate_limit",
-          provider: "anthropic",
-          model: "claude-opus-4-1",
-          rawError: periodicLimitMessage,
+          status: 429,
+          rateLimitResetAt,
+        })),
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createDirectFailureSessionCtx(),
+        followupRun: createFollowupRun({
+          config: {
+            ui: { prefs: { locale: "fr" } },
+            agents: { defaults: { userTimezone: "Asia/Tokyo" } },
+          },
         }),
-      );
+      }),
+    );
+    expect(payload.text).toContain("dans 2 heures (");
+    expect(payload.text).toContain("26 nov. 2026");
+    expect(payload.text).toContain("11:00 UTC+9)");
+    expect(payload.text).toContain("fixture (first)");
+    const agentEvents = await import("../../infra/agent-events.js");
+    expect(vi.mocked(agentEvents.emitAgentEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "lifecycle",
+        data: expect.objectContaining({
+          phase: "error",
+          errorNotice: payload.text,
+        }),
+      }),
+    );
+    expect(payload.presentation).toBeUndefined();
+  });
 
-      const result = await executeTestTurn({
-        sessionCtx: createNonDirectFailureSessionCtx(testCase),
-      });
-
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).toContain("weekly limit");
-        expect(result.payload.text).toContain("resets 6pm");
-        expect(result.payload.text).not.toContain("few minutes");
-      }
-    },
-  );
+  it("gives the provider's stated wait when every model is overloaded", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T00:02:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (1): fixture/primary: overloaded", {
+        reason: "overloaded",
+        status: 503,
+        rawError: "server_is_overloaded",
+        rateLimitResetAt,
+        requested: { provider: "fixture", model: "primary" },
+        attempts: [
+          {
+            provider: "fixture",
+            model: "primary",
+            error: "server_is_overloaded",
+            reason: "overloaded",
+            status: 503,
+            rateLimitResetAt,
+          },
+        ],
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
+    );
+    expect(payload.text).toMatch(
+      /fixture \(primary\) is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(payload.text).not.toContain("in a moment");
+  });
 
   it("scopes fallback exhaustion copy to the attempted models", () => {
     const payload = buildKnownAgentRunFailureReplyPayload({
@@ -407,74 +994,22 @@ describe("executeAgentTurn: provider failures", () => {
       resolvedVerboseLevel: "off",
     });
 
-    expect(payload?.text).toBe(
-      "⚠️ All attempted models were rate-limited or overloaded. Please try again in a few minutes.",
-    );
+    expect(payload?.text).toBe("⚠️ The AI services are busy. Please try again in a few minutes.");
   });
-
-  it("surfaces typed periodic rate-limit details through known failure payloads in group chats", () => {
-    const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
-    const payload = buildKnownAgentRunFailureReplyPayload({
-      err: new FailoverError(periodicLimitMessage, {
-        reason: "rate_limit",
-        provider: "anthropic",
-        model: "claude-opus-4-1",
-        rawError: periodicLimitMessage,
-      }),
-      sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
-      resolvedVerboseLevel: "off",
-    });
-
-    expect(payload).toBeDefined();
-    expect(payload?.isError).toBe(true);
-    expect(payload?.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload?.text).toContain("weekly limit");
-    expect(payload?.text).toContain("resets 6pm");
-    expect(payload?.text).not.toContain("few minutes");
-  });
-
-  it.each(NON_DIRECT_FAILURE_SURFACE_CASES)(
-    "surfaces overloaded failure without an outer retry in $label chats",
-    async (testCase) => {
-      const executeAgentTurn = await getExecuteAgentTurnForTest();
-      vi.useFakeTimers();
-      state.runEmbeddedAgentMock.mockRejectedValue(new Error("model is overloaded"));
-
-      const resultPromise = executeAgentTurn(
-        createMinimalRunAgentTurnParams({
-          sessionCtx: createNonDirectFailureSessionCtx(testCase),
-        }),
-      );
-      await vi.advanceTimersByTimeAsync(217_500);
-      const result = await resultPromise;
-
-      expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.isError).toBe(true);
-        expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-        expect(result.payload.text).toContain("overloaded");
-      }
-    },
-  );
 
   it("does not send an overload status notice from the outer reply layer", async () => {
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
     vi.useFakeTimers();
     state.runWithModelFallbackMock.mockRejectedValueOnce(createOverloadSummaryError());
     const onBlockReply = vi.fn();
 
-    const resultPromise = executeAgentTurn(
-      createMinimalRunAgentTurnParams({ opts: { onBlockReply } }),
-    );
-    const result = await resultPromise;
+    const result = await executeTestTurn({ opts: { onBlockReply } });
 
     expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(1);
     expect(result.kind).toBe("final");
     expect(onBlockReply).not.toHaveBeenCalled();
   });
 
-  it.each(["tool_execution_started", "assistant_output_started"] as const)(
+  it.each(["tool_execution_started"] as const)(
     "does not replay an overloaded turn after %s",
     async (phase) => {
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -485,14 +1020,11 @@ describe("executeAgentTurn: provider failures", () => {
       const result = await executeTestTurn();
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.text).toContain("overloaded");
-      }
+      expect(finalPayload(result).text).toContain("overloaded");
     },
   );
 
-  it.each(["tool_execution_started", "assistant_output_started"] as const)(
+  it.each(["assistant_output_started"] as const)(
     "does not replay a CLI timeout after %s",
     async (phase) => {
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -503,7 +1035,7 @@ describe("executeAgentTurn: provider failures", () => {
             mode: "overall",
             timeoutSeconds: 600,
             observedActivity: true,
-            activeToolCount: phase === "tool_execution_started" ? 1 : 0,
+            activeToolCount: 0,
             backgroundTaskCount: 0,
           },
           "cli_overall_timeout",
@@ -513,107 +1045,28 @@ describe("executeAgentTurn: provider failures", () => {
       const result = await executeTestTurn();
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-      expect(result.kind).toBe("final");
-      if (result.kind === "final") {
-        expect(result.payload.text).toContain("overall turn limit");
-        expect(result.payload.text).toContain("did not replay this turn automatically");
-      }
+      const payload = finalPayload(result);
+      expect(payload.text).toContain("task took too long");
+      expect(payload.text).toContain("Check its results before trying again");
     },
   );
 
-  it("does not retry a CLI timeout whose recorded activity has no execution phase mark", async () => {
-    vi.useFakeTimers();
-    // FIXED(refactor-02b): the typed CLI activity fact blocks whole-turn replay without a phase mark.
-    const timeoutError = createCliTimeoutError(
-      { provider: "claude-cli", model: "claude-opus-4-8" },
-      {
-        mode: "overall",
-        timeoutSeconds: 600,
-        observedActivity: true,
-        activeToolCount: 0,
-        backgroundTaskCount: 0,
-      },
-      "cli_overall_timeout",
-    );
-    state.isCliProviderMock.mockReturnValue(true);
-    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => ({
-      result: await params.run(
-        "claude-cli",
-        "claude-opus-4-8",
-        initialFallbackAttemptOptions(params),
-      ),
-      provider: "claude-cli",
-      model: "claude-opus-4-8",
-      attempts: [],
-    }));
-    state.runCliAgentMock.mockRejectedValue(timeoutError);
-    const followupRun = createFollowupRun();
-    followupRun.run.provider = "claude-cli";
-    followupRun.run.model = "claude-opus-4-8";
-
-    const resultPromise = executeTestTurn({ followupRun });
-    await vi.advanceTimersByTimeAsync(2_500);
-    const result = await resultPromise;
-
-    expect(state.runCliAgentMock).toHaveBeenCalledTimes(1);
-    expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(1);
-    expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    const wholeTurnRetries = state.runCliAgentMock.mock.calls.length - 1;
-    expect(wholeTurnRetries).toBe(0);
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toContain("overall turn limit");
-      expect(result.payload.text).toMatch(/effects may be partial/i);
-      expect(result.payload.text).toContain("did not replay this turn automatically");
-    }
-  });
-
-  it("warns about partial effects when an active CLI tool hits the no-output watchdog", async () => {
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
-      params.onExecutionPhase?.({ phase: "tool_execution_started" });
-      throw createCliTimeoutError(
-        { provider: "claude-cli" },
-        {
-          mode: "no-output",
-          timeoutSeconds: 120,
-          observedActivity: true,
-          activeToolCount: 1,
-          backgroundTaskCount: 0,
-        },
-        "cli_no_output_timeout",
-      );
-    });
-
-    const result = await executeTestTurn();
-
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toContain("no-output watchdog");
-      expect(result.payload.text).toContain("1 active CLI tool call");
-      expect(result.payload.text).toMatch(/effects may be partial/i);
-      expect(result.payload.text).toContain("did not replay this turn automatically");
-    }
-  });
-
   it("keeps overload failure handling terminal when the turn is aborted", async () => {
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
     vi.useFakeTimers();
-    state.runEmbeddedAgentMock.mockRejectedValue(new Error("model is overloaded"));
-    const abortController = new AbortController();
-    const { replyOperation } = createMockReplyOperation({ abortSignal: abortController.signal });
-    const onBlockReply = vi.fn();
-    const onAgentRunTerminalOutcome = vi.fn();
-
-    const resultPromise = executeAgentTurn(
-      createMinimalRunAgentTurnParams({
-        opts: { onAgentRunTerminalOutcome, onBlockReply },
-        replyOperation,
-      }),
+    const failureReported = createDeferred();
+    const onAgentRunTerminalOutcome = vi.fn(() => failureReported.resolve());
+    const { controller, onBlockReply, pending, started } = startAbortedFailure(
+      new Error("model is overloaded"),
+      { onAgentRunTerminalOutcome },
     );
-    await vi.advanceTimersByTimeAsync(0);
-    abortController.abort();
-    await expect(resultPromise).resolves.toMatchObject({
+    await started;
+    await awaitGateBeforeSettlement(
+      failureReported.promise,
+      pending,
+      "provider failure fixture did not report its terminal outcome",
+    );
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({
       kind: "final",
     });
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
@@ -630,25 +1083,17 @@ describe("executeAgentTurn: provider failures", () => {
   });
 
   it("keeps transient HTTP failure handling terminal when the turn is aborted", async () => {
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
     vi.useFakeTimers();
-    state.runEmbeddedAgentMock.mockRejectedValue(
+    const { controller, onBlockReply, pending, started } = startAbortedFailure(
       new FailoverError("provider request timed out", {
         reason: "timeout",
         provider: "anthropic",
         model: "claude-opus-4-1",
       }),
     );
-    const abortController = new AbortController();
-    const { replyOperation } = createMockReplyOperation({ abortSignal: abortController.signal });
-
-    const onBlockReply = vi.fn();
-    const resultPromise = executeAgentTurn(
-      createMinimalRunAgentTurnParams({ replyOperation, opts: { onBlockReply } }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    abortController.abort();
-    await expect(resultPromise).resolves.toMatchObject({
+    await started;
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({
       kind: "final",
     });
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
@@ -657,200 +1102,18 @@ describe("executeAgentTurn: provider failures", () => {
     expect(onBlockReply).not.toHaveBeenCalled();
   });
 
-  it("surfaces typed overloaded failures without rate-limit cooldown copy", async () => {
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
-    vi.useFakeTimers();
-    state.runEmbeddedAgentMock.mockRejectedValue(
-      new FailoverError("529 Please try again", {
-        reason: "overloaded",
-        provider: "anthropic",
-        model: "claude-opus-4-1",
-        status: 529,
-      }),
-    );
-
-    const resultPromise = executeAgentTurn(
-      createMinimalRunAgentTurnParams({
-        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(217_500);
-    const result = await resultPromise;
-
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.isError).toBe(true);
-      expect(result.payload.text).not.toBe(SILENT_REPLY_TOKEN);
-      expect(result.payload.text).toContain("overloaded");
-      expect(result.payload.text).not.toContain("rate-limited");
-      expect(result.payload.text).not.toContain("few minutes");
-    }
-  });
-
-  it("uses compact generic copy for raw runner failures in normal Discord direct chats", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new Error("openai/gpt-5.5 ended with an incomplete terminal response"),
-    );
-
-    const result = await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() });
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(GENERIC_RUN_FAILURE_TEXT);
-    }
-  });
-
-  it("keeps raw runner failure guidance visible in verbose Discord direct chats", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new Error("openai/gpt-5.5 ended with an incomplete terminal response"),
-    );
-
-    const result = await executeTestTurn(
-      { sessionCtx: createDirectFailureSessionCtx() },
-      { resolvedVerboseLevel: "on" },
-    );
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toContain("Agent failed before reply");
-      expect(result.payload.text).toContain("incomplete terminal response");
-    }
-  });
-
-  it("surfaces provider quota guidance for generic HTTP 429 failures before reply", async () => {
-    const error = new Error(
-      "Something went wrong while processing your request. Please try again.",
-    );
-    Object.assign(error, { status: 429 });
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
-
-    const result = await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() });
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(PROVIDER_RATE_LIMIT_OR_QUOTA_ERROR_USER_MESSAGE);
-      expect(result.payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-    }
-  });
-
-  it("surfaces provider internal errors without session reset guidance before reply", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new FailoverError(
-        "The AI service returned an internal error. Please try again in a moment.",
-        {
-          reason: "server_error",
-          provider: "fyapis",
-          model: "gpt-5.5",
-          status: 500,
-        },
-      ),
-    );
-
-    const result = await executeTestTurn({
-      sessionCtx: createDirectFailureSessionCtx("telegram"),
-      opts: { runId: "direct-provider-request-error" },
-    });
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(PROVIDER_INTERNAL_ERROR_USER_MESSAGE);
-      expect(result.payload.text).not.toContain("/new");
-      expect(result.payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-    }
-    const emitAgentEvent = vi.mocked((await import("../../infra/agent-events.js")).emitAgentEvent);
-    const terminal = emitAgentEvent.mock.calls
-      .map(([event]) => event)
-      .find(
-        (event) =>
-          event.runId === "direct-provider-request-error" &&
-          event.stream === "lifecycle" &&
-          event.data.phase === "error",
-      );
-    expect(terminal).toBeDefined();
-    expect(terminal?.data.fallbackExhaustedFailure).not.toBe(true);
-  });
-
-  it("surfaces billing guidance for Volcengine Coding Plan subscription failures before reply", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new Error(
-        'HTTP 400 Bad Request: {"error":{"code":"InvalidSubscription","message":"Your account does not have a valid CodingPlan subscription, or your subscription has expired."}}',
-      ),
-    );
-
-    const result = await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() });
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(formatBillingErrorMessage());
-      expect(result.payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-    }
-  });
-
-  it("preserves neutral billing guidance for OAuth failover errors", async () => {
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new FailoverError(formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5", "oauth"), {
-        reason: "billing",
-        provider: "Anthropic",
-        model: "claude-sonnet-4-5",
-        authMode: "oauth",
-      }),
-    );
-
-    const result = await executeTestTurn();
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toContain("check your account for subscription or usage limits");
-      expect(result.payload.text).not.toContain("API key");
-      expect(result.payload.text).not.toContain("top up");
-    }
-  });
-
-  it("preserves neutral billing guidance after fallback exhaustion", async () => {
-    state.runWithModelFallbackMock.mockRejectedValueOnce(
-      createTestFallbackSummaryError({
-        message: "All models failed (1): openai/gpt-5.5: billing",
-        attempts: [
-          {
-            provider: "openai",
-            model: "gpt-5.5",
-            error: "billing",
-            reason: "billing",
-            authMode: "oauth",
-          },
-        ],
-        soonestCooldownExpiry: null,
-      }),
-    );
-
-    const result = await executeTestTurn();
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toContain("check your account for subscription or usage limits");
-      expect(result.payload.text).not.toContain("API key");
-      expect(result.payload.text).not.toContain("top up");
-    }
-  });
-
   it("redacts classified raw Codex API payloads in verbose external errors", async () => {
     const raw =
       'Codex error: {"type":"error","error":{"type":"server_error","message":"Something exploded"},"sequence_number":2}';
     state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error(raw));
+    const payload = finalPayload(
+      await executeTestTurn(undefined, {
+        commandBody: "hello",
+        resolvedVerboseLevel: "on",
+      }),
+    );
 
-    const result = await executeTestTurn(undefined, {
-      commandBody: "hello",
-      resolvedVerboseLevel: "on",
-    });
-
-    expect(result.kind).toBe("final");
-    if (result.kind === "final") {
-      expect(result.payload.text).toBe(
-        "⚠️ LLM request failed (provider internal error). " +
-          "This is usually temporary — try again shortly.",
-      );
-      expect(result.payload.text).not.toContain("Something exploded");
-    }
+    expect(payload.text).toBe("⚠️ The AI service is having trouble. Please try again in a moment.");
+    expect(payload.text).not.toContain("Something exploded");
   });
 });

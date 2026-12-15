@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -9,25 +10,43 @@ import type {
   TestSpecification,
   Vitest,
 } from "vitest/node";
+import { createCiTestObservationCapture } from "./ci-test-observation-capture.mts";
+import { readProcessCgroupV2Snapshot, readProcessMemoryCapacity } from "./process-memory.mts";
+import { resolveRepoRoot } from "./repo-root.mjs";
 import { detectVitestHostInfo } from "./vitest-local-scheduling.mts";
 
 function writeReceipt(kind: string, value: unknown) {
   process.stdout.write(`[vitest:${kind}] ${JSON.stringify(value)}\n`);
 }
 
-// Collection replaces the queued module object; its id is a 32-bit hash.
-// Correlate the native project/module/pool identity across those callbacks.
+function readHostCpuSnapshot() {
+  let aggregateTicks: string | null = null;
+  if (process.platform === "linux") {
+    try {
+      aggregateTicks = readFileSync("/proc/stat", "utf8").split("\n", 1)[0] ?? null;
+    } catch {}
+  }
+  return {
+    cpus: os.cpus().map(({ model, speed }) => ({ model, speedMhz: speed })),
+    aggregateTicks,
+  };
+}
+
 function moduleKey(spec: TestSpecification) {
   return JSON.stringify([spec.project.name, spec.moduleId, spec.pool]);
 }
 
-// Opt in through Vitest's existing --reporter option. Observe the resolved
-// process and native events without changing test selection or pool policy.
 export default class VitestResourceReporter implements Reporter {
+  private observations: ReturnType<typeof createCiTestObservationCapture>;
+  private invocation = "";
+  private readonly repositoryRoot = resolveRepoRoot(import.meta.url);
+  private dependencyRoot = "";
   private started = 0;
+  private resourceStarted = 0;
   private cpu = process.cpuUsage();
   private queued = new Map<string, number>();
   private diagnosticPath: string | undefined;
+  private diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
   private active = new Map<
     string,
     {
@@ -39,14 +58,22 @@ export default class VitestResourceReporter implements Reporter {
     }
   >();
 
+  private queueDiagnostic() {
+    if (!this.diagnosticPath || this.diagnosticTimer) {
+      return;
+    }
+    this.diagnosticTimer = setTimeout(() => this.writeDiagnostic(), 1_000);
+    this.diagnosticTimer.unref();
+  }
+
   private writeDiagnostic(reason = "running") {
+    clearTimeout(this.diagnosticTimer);
+    this.diagnosticTimer = undefined;
     if (!this.diagnosticPath) {
       return;
     }
     try {
       const temporary = `${this.diagnosticPath}.tmp`;
-      // Only native source identities and phases belong in the public artifact;
-      // parameterized titles, errors, logs, and test values can contain secrets.
       writeFileSync(
         temporary,
         JSON.stringify({
@@ -65,6 +92,78 @@ export default class VitestResourceReporter implements Reporter {
   }
 
   onInit(ctx: Vitest) {
+    this.observations = createCiTestObservationCapture({
+      repositoryRoot: this.repositoryRoot,
+      cacheDirectory: ctx.vite.config.cacheDir,
+      configFiles: [ctx.vite.config.configFile, ...ctx.vite.config.configFileDependencies].filter(
+        (file): file is string => typeof file === "string",
+      ),
+      configuration: {
+        include: ctx.config.include,
+        exclude: ctx.config.exclude,
+        pool: ctx.config.pool,
+        isolate: ctx.config.isolate,
+        maxWorkers: ctx.config.maxWorkers,
+        testTimeout: ctx.config.testTimeout,
+        hookTimeout: ctx.config.hookTimeout,
+        retry: ctx.config.retry,
+      },
+      graphConfiguration:
+        ctx.config.name === "unit-fast" &&
+        ctx.vite.config.configFile ===
+          path.join(this.repositoryRoot, "test/vitest/vitest.unit-fast.config.ts")
+          ? {
+              files: [
+                ctx.vite.config.configFile,
+                ...ctx.vite.config.configFileDependencies,
+                ...ctx.config.setupFiles,
+                ...[ctx.config.globalSetup].flat(),
+              ],
+              settings: {
+                exclude: ctx.config.exclude,
+                pool: ctx.config.pool,
+                isolate: ctx.config.isolate,
+                maxWorkers: ctx.config.maxWorkers,
+                maxConcurrency: ctx.config.maxConcurrency,
+                testTimeout: ctx.config.testTimeout,
+                hookTimeout: ctx.config.hookTimeout,
+                retry: ctx.config.retry,
+                environment: ctx.config.environment,
+                environmentOptions: ctx.config.environmentOptions,
+                setupFiles: ctx.config.setupFiles,
+                globalSetup: ctx.config.globalSetup,
+                runner: ctx.config.runner,
+                execArgv: ctx.config.execArgv,
+                globals: ctx.config.globals,
+                env: ctx.config.env,
+                clearMocks: ctx.config.clearMocks,
+                mockReset: ctx.config.mockReset,
+                restoreMocks: ctx.config.restoreMocks,
+                unstubGlobals: ctx.config.unstubGlobals,
+                unstubEnvs: ctx.config.unstubEnvs,
+                sequence: {
+                  hooks: ctx.config.sequence.hooks,
+                  setupFiles: ctx.config.sequence.setupFiles,
+                  shuffle: ctx.config.sequence.shuffle,
+                  concurrent: ctx.config.sequence.concurrent,
+                  seed: ctx.config.sequence.shuffle ? ctx.config.sequence.seed : null,
+                },
+                resolve: ctx.vite.config.resolve,
+                define: ctx.vite.config.define,
+                esbuild: ctx.vite.config.esbuild,
+                plugins: ctx.vite.config.plugins.map((plugin) => plugin.name),
+              },
+            }
+          : undefined,
+    });
+    this.dependencyRoot = path
+      .relative(this.repositoryRoot, ctx.config.root)
+      .split(path.sep)
+      .join("/");
+    clearTimeout(this.diagnosticTimer);
+    this.diagnosticTimer = undefined;
+    this.diagnosticPath = undefined;
+    this.resourceStarted = performance.now();
     writeReceipt("resources", {
       pid: process.pid,
       node: process.version,
@@ -73,15 +172,33 @@ export default class VitestResourceReporter implements Reporter {
       arch: process.arch,
       ...detectVitestHostInfo(),
       osLogicalCpuCount: os.cpus().length,
+      hostCpu: readHostCpuSnapshot(),
       rootMaxWorkers: ctx.config.maxWorkers ?? null,
+      memoryCapacity: readProcessMemoryCapacity({}),
+      cgroup: readProcessCgroupV2Snapshot(),
     });
   }
 
   onTestRunStart(specs: readonly TestSpecification[]) {
+    this.invocation = randomUUID();
     this.started = performance.now();
     this.cpu = process.cpuUsage();
     this.queued.clear();
     this.active.clear();
+    this.writeObservation("inventory", {
+      version: 1,
+      dependencyRoot: this.dependencyRoot,
+      invocation: this.invocation,
+      runtime: process.versions.bun ? "bun" : "node",
+      runtimeVersion: process.versions.bun ?? process.version,
+      platform: process.platform,
+      arch: process.arch,
+      files: specs.map((spec) => ({
+        project: spec.project.name,
+        pool: spec.pool,
+        file: path.relative(this.repositoryRoot, spec.moduleId).split(path.sep).join("/"),
+      })),
+    });
     this.diagnosticPath = undefined;
     const diagnosticParent = process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR?.trim();
     if (diagnosticParent) {
@@ -106,7 +223,6 @@ export default class VitestResourceReporter implements Reporter {
         name: project.name,
         files,
         configuredPool: config.pool,
-        // V5 resolves fileParallelism into the effective worker limit.
         maxWorkers: config.maxWorkers ?? project.vitest.config.maxWorkers ?? null,
         isolate: config.isolate,
         browser: {
@@ -153,17 +269,25 @@ export default class VitestResourceReporter implements Reporter {
 
   onTestCaseReady(test: TestCase) {
     const active = this.active.get(moduleKey(test.module.toTestSpecification()));
-    if (active?.pool === "browser") {
+    if (active) {
       active.cases.push({ id: test.id, location: test.location });
-      this.writeDiagnostic();
+      if (active.pool === "browser") {
+        this.writeDiagnostic();
+      } else {
+        this.queueDiagnostic();
+      }
     }
   }
 
   onTestCaseResult(test: TestCase) {
     const active = this.active.get(moduleKey(test.module.toTestSpecification()));
-    if (active?.pool === "browser") {
+    if (active) {
       active.cases = active.cases.filter((entry) => entry.id !== test.id);
-      this.writeDiagnostic();
+      if (active.pool === "browser" || test.result().state === "failed") {
+        this.writeDiagnostic();
+      } else {
+        this.queueDiagnostic();
+      }
     }
   }
 
@@ -171,15 +295,25 @@ export default class VitestResourceReporter implements Reporter {
     const spec = module.toTestSpecification();
     const key = moduleKey(spec);
     const { importDurations: _imports, ...diagnostic } = module.diagnostic();
-    writeReceipt("module", {
+    const cases = { passed: 0, failed: 0, skipped: 0, pending: 0 };
+    for (const test of module.children.allTests()) {
+      const state = test.result().state;
+      if (state === "passed" || state === "failed" || state === "skipped") {
+        cases[state]++;
+      } else {
+        cases.pending++;
+      }
+    }
+    this.writeObservation("module", {
+      invocation: this.invocation,
+      observationFile: path.relative(this.repositoryRoot, spec.moduleId).split(path.sep).join("/"),
       project: module.project.name,
       pool: spec.pool,
       file: module.relativeModuleId,
       state: module.state(),
+      cases,
       queuedEventAtMs: this.queued.get(key) ?? null,
       endEventAtMs: performance.now() - this.started,
-      // Native environment/prepare values can repeat for reused workers;
-      // retain the separate fields rather than summing them into wall time.
       diagnostic,
     });
     this.queued.delete(key);
@@ -189,13 +323,21 @@ export default class VitestResourceReporter implements Reporter {
 
   onTestRunEnd(modules: readonly TestModule[], errors: readonly unknown[], reason: string) {
     this.writeDiagnostic(reason);
-    writeReceipt("run", {
+    this.writeObservation("run", {
+      invocation: this.invocation,
       reason,
       files: modules.length,
       unhandledErrors: errors.length,
       elapsedMs: performance.now() - this.started,
-      // This process includes Node worker threads, not Chromium child CPU.
       processCpuMicros: process.cpuUsage(this.cpu),
+      cgroupElapsedMs: performance.now() - this.resourceStarted,
+      hostCpu: readHostCpuSnapshot(),
+      cgroup: readProcessCgroupV2Snapshot(),
     });
+  }
+
+  private writeObservation(kind: string, value: unknown) {
+    writeReceipt(kind, value);
+    this.observations?.record(kind, value);
   }
 }

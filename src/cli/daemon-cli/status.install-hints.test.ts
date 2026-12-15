@@ -1,3 +1,4 @@
+import "../../test-utils/prepare-compiled-subprocesses.js";
 import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -91,8 +92,6 @@ async function withStatusFixture(
   run: (accountHome: string, print: StatusPrinter) => Promise<void>,
 ): Promise<void> {
   await withTestDir({ prefix: "openclaw-status-install-hints-" }, async (accountHome) => {
-    // The OS account stays fixed when the invocation changes HOME; following HOME
-    // here would make a relocated installation falsely look canonical.
     vi.spyOn(os, "homedir").mockReturnValue(accountHome);
     vi.spyOn(os, "userInfo").mockImplementation(() => ({
       uid: 1000,
@@ -124,8 +123,6 @@ async function withStatusFixture(
         ...overrides(accountHome),
       },
       async () => {
-        // Import under the private home, keeping the real printer, hints, and
-        // policy owners together without invoking status gathering or a manager.
         const { printDaemonStatus } = await import("./status.print.js");
         await run(accountHome, printDaemonStatus);
       },
@@ -188,8 +185,6 @@ async function createStatus(surface: StatusSurface, accountHome: string): Promis
       environment: { OPENCLAW_GATEWAY_TOKEN: SYNTHETIC_TOKEN },
     };
     status.service.command = command;
-    // The embedded-token finding is platform-independent. Windows avoids native
-    // unit/plist inspection and PATH/runtime probes for this non-runtime binary.
     status.service.configAudit = await auditGatewayServiceConfig({
       platform: "win32",
       command,
@@ -216,7 +211,6 @@ function expectProblemAndLogs(output: string, fact: string): void {
 }
 
 beforeEach(() => {
-  // Cached-label fixtures model launchd, regardless of the test runner's host.
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   spyRuntimeLogs(defaultRuntime);
   spyRuntimeErrors(defaultRuntime);
@@ -253,6 +247,58 @@ it.each(
 );
 
 describe("eligible status recovery", () => {
+  it.each([false, true])(
+    "keeps host warnings separate from unit repair (repairable=%s)",
+    async (repairable) => {
+      await withStatusFixture(
+        () => ({}),
+        async (accountHome, print) => {
+          const status = await createStatus("config-audit", accountHome);
+          const host = {
+            code: "systemd-user-manager-stop-timeout",
+            message: "Host shutdown limits the Gateway drain to 5s",
+            repair: "host" as const,
+          };
+          status.service.configAudit = {
+            ok: false,
+            issues: [...(repairable ? status.service.configAudit!.issues : []), host],
+          };
+          print(status, { json: false });
+          expect(humanOutput()).toContain(host.message);
+          expect(humanOutput().includes("openclaw gateway install --force")).toBe(repairable);
+        },
+      );
+    },
+  );
+
+  it("reports incomplete definition inspection without recommending a reinstall", async () => {
+    await withStatusFixture(
+      () => ({}),
+      async (_accountHome, print) => {
+        const diagnostic = "Backup inspection failed; check /fixture/gateway.service.bak.";
+        const status: DaemonStatus = {
+          service: {
+            label: "systemd",
+            loaded: true,
+            loadState: { status: "loaded" },
+            loadedText: "enabled",
+            notLoadedText: "disabled",
+            runtime: { status: "running", pid: 4242 },
+            configAudit: { ok: true, issues: [], definitionDriftError: diagnostic },
+          },
+          extraServices: [],
+        };
+
+        print(status, { json: false });
+
+        const output = humanOutput();
+        expect(output).toContain(`Service definition inspection incomplete: ${diagnostic}`);
+        expect(output).not.toContain("Service config looks out of date or non-standard.");
+        expect(output).not.toMatch(/\bgateway\s+install\b/);
+      },
+    );
+  });
+
   it("directs version-manager runtime findings to Doctor before reinstall", async () => {
     await withStatusFixture(
       () => ({}),
@@ -313,10 +359,10 @@ describe("eligible status recovery", () => {
         await runDaemonStatus({ rpc: {}, probe: true, requireRpc: false, json: false });
 
         const output = humanOutput();
-        expect(output).toContain("Connectivity probe: failed");
+        expect(output).toContain("Connectivity check: failed");
         expect(defaultRuntime.log).toHaveBeenCalledWith(
           expect.stringContaining(
-            "Native service is not installed; diagnostic only, not the probe target.",
+            "Native service is not installed; diagnostic only, not the check target.",
           ),
         );
         expect(output).not.toContain("Service unit not found");

@@ -15,7 +15,6 @@ export type MSTeamsInboundMedia = {
   path?: string;
   contentType?: string;
   kind: Extract<import("openclaw/plugin-sdk/media-runtime").MediaKind, "image" | "document">;
-  /** Transport resource identity used only to align fallback downloads. */
   sourceId?: string;
 };
 
@@ -25,7 +24,6 @@ export type MSTeamsHtmlAttachmentSummary = {
   dataImages: number;
   cidImages: number;
   srcHosts: string[];
-  attachmentTags: number;
   attachmentIds: string[];
 };
 
@@ -35,6 +33,5 @@ export type MSTeamsGraphMediaResult = {
   attachmentCount?: number;
   hostedStatus?: number;
   attachmentStatus?: number;
-  messageUrl?: string;
   tokenError?: boolean;
 };

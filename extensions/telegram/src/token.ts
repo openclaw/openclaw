@@ -12,6 +12,7 @@ import {
   resolveSecretInputString,
 } from "openclaw/plugin-sdk/secret-input";
 import { canResolveEnvSecretRefInReadOnlyPath } from "openclaw/plugin-sdk/secret-ref-readonly";
+import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
 
 type CredentialUnavailableDiagnostic = Extract<
@@ -26,6 +27,28 @@ export type TelegramTokenResolution = BaseTokenResolution & {
   credentialDiagnostics?: CredentialUnavailableDiagnostic[];
 };
 
+export function readTelegramTokenFile(
+  tokenFile: string,
+  configPath: string,
+  logMissingFile?: (message: string) => void,
+): TelegramTokenResolution & { source: "tokenFile" } {
+  const result = tryReadSecretFileSync(
+    tokenFile,
+    "Telegram bot token",
+    { rejectSymlink: true },
+    { configPath },
+  );
+  if (result.status === "available") {
+    return { token: result.value, source: "tokenFile" };
+  }
+  logMissingFile?.(`${configPath} is configured but unavailable`);
+  return {
+    token: "",
+    source: "tokenFile",
+    credentialDiagnostics: [result.diagnostic],
+  };
+}
+
 type RuntimeTokenValueResolution =
   | { status: "available"; value: string }
   | { status: "configured_unavailable" }
@@ -36,7 +59,6 @@ function resolveEnvSecretRefValue(params: {
   provider: string;
   id: string;
 }): string | undefined {
-  // Share admission with inspection while retaining strict diagnostics below.
   if (canResolveEnvSecretRefInReadOnlyPath(params)) {
     return normalizeSecretInputString(process.env[params.id]);
   }
@@ -67,14 +89,8 @@ function resolveRuntimeTokenValue(params: {
     defaults: params.cfg?.secrets?.defaults,
     mode: "inspect",
   });
-  if (resolved.status === "available") {
-    return {
-      status: "available",
-      value: resolved.value,
-    };
-  }
-  if (resolved.status === "missing") {
-    return { status: "missing" };
+  if (resolved.status === "available" || resolved.status === "missing") {
+    return resolved;
   }
   if (resolved.ref.source === "env") {
     const envValue = resolveEnvSecretRefValue({
@@ -82,15 +98,10 @@ function resolveRuntimeTokenValue(params: {
       provider: resolved.ref.provider,
       id: resolved.ref.id,
     });
-    if (envValue) {
-      return {
-        status: "available",
-        value: envValue,
-      };
-    }
-    return { status: "configured_unavailable" };
+    return envValue
+      ? { status: "available", value: envValue }
+      : { status: "configured_unavailable" };
   }
-  // Runtime resolution stays strict for non-env SecretRefs.
   resolveSecretInputString({
     value: params.value,
     path: params.path,
@@ -115,35 +126,19 @@ export function resolveTelegramToken(
     requestedAccountId ?? (cfg ? resolveDefaultTelegramAccountId(cfg) : DEFAULT_ACCOUNT_ID);
   const telegramCfg = cfg?.channels?.telegram;
 
-  // Account IDs are normalized for routing (e.g. lowercased). Config keys may not
-  // be normalized, so resolve per-account config by matching normalized IDs.
   const accountCfg = Array.isArray(telegramCfg?.accounts)
     ? undefined
     : resolveNormalizedAccountEntry(telegramCfg?.accounts, accountId, normalizeAccountId);
 
-  // When a non-default accountId is explicitly specified but not found in config,
-  // decide whether to fall through to channel-level defaults based on whether
-  // the config has an explicit accounts section (multi-bot setup).
-  //
-  // Multi-bot: accounts section exists with entries → block fallthrough to prevent
-  // routing via the wrong bot's token.
-  //
-  // Single-bot: no accounts section (or empty) → allow fallthrough so that
-  // binding-created accountIds inherit the channel-level token.
-  // See: https://github.com/openclaw/openclaw/issues/53876
-  if (accountId !== DEFAULT_ACCOUNT_ID && !accountCfg) {
-    const accounts = telegramCfg?.accounts;
-    const hasConfiguredAccounts =
-      Boolean(accounts) &&
-      typeof accounts === "object" &&
-      !Array.isArray(accounts) &&
-      Object.keys(accounts).length > 0;
-    if (hasConfiguredAccounts) {
-      opts.logMissingFile?.(
-        `channels.telegram.accounts: unknown accountId "${accountId}" — not found in config, refusing channel-level fallback`,
-      );
-      return { token: "", source: "none" };
-    }
+  if (
+    accountId !== DEFAULT_ACCOUNT_ID &&
+    !accountCfg &&
+    Object.keys(asNonArrayRecord(telegramCfg?.accounts)).length > 0
+  ) {
+    opts.logMissingFile?.(
+      `channels.telegram.accounts: unknown accountId "${accountId}" — not found in config, refusing channel-level fallback`,
+    );
+    return { token: "", source: "none" };
   }
 
   for (const { config, path } of [
@@ -152,21 +147,7 @@ export function resolveTelegramToken(
   ]) {
     const tokenFile = config?.tokenFile?.trim();
     if (tokenFile) {
-      const result = tryReadSecretFileSync(
-        tokenFile,
-        "Telegram bot token",
-        { rejectSymlink: true },
-        { configPath: `${path}.tokenFile` },
-      );
-      if (result.status === "available") {
-        return { token: result.value, source: "tokenFile" };
-      }
-      opts.logMissingFile?.(`${path}.tokenFile is configured but unavailable`);
-      return {
-        token: "",
-        source: "tokenFile",
-        credentialDiagnostics: [result.diagnostic],
-      };
+      return readTelegramTokenFile(tokenFile, `${path}.tokenFile`, opts.logMissingFile);
     }
     const token = resolveRuntimeTokenValue({
       cfg,

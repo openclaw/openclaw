@@ -4,11 +4,7 @@ import OpenClawProtocol
 func gatewayErrorDetails(_ error: ErrorShape?) -> [String: OpenClawProtocol.AnyCodable] {
     var details = error?.details?.value as? [String: OpenClawProtocol.AnyCodable] ?? [:]
     if let error {
-        if details["code"] == nil {
-            details["code"] = OpenClawProtocol.AnyCodable(error.code)
-        } else {
-            details["errorCode"] = OpenClawProtocol.AnyCodable(error.code)
-        }
+        details[details["code"] == nil ? "code" : "errorCode"] = OpenClawProtocol.AnyCodable(error.code)
         details["message"] = OpenClawProtocol.AnyCodable(error.message)
         if let retryable = error.retryable {
             details["retryable"] = OpenClawProtocol.AnyCodable(retryable)
@@ -20,10 +16,12 @@ func gatewayErrorDetails(_ error: ErrorShape?) -> [String: OpenClawProtocol.AnyC
     return details
 }
 
-/// A route lease became stale before its request touched the channel. Unlike
-/// a socket cancellation, this proves the payload was never dispatched.
 public enum GatewayNodeSessionRequestError: Error, Sendable {
     case routeChangedBeforeDispatch
+}
+
+public struct GatewayRequestSocketLost: LocalizedError, Sendable {
+    public let errorDescription: String? = "Gateway connection lost before the response arrived."
 }
 
 public enum GatewayConnectAuthDetailCode: String, Sendable {
@@ -32,6 +30,8 @@ public enum GatewayConnectAuthDetailCode: String, Sendable {
     case authTokenMismatch = "AUTH_TOKEN_MISMATCH"
     case authBootstrapTokenInvalid = "AUTH_BOOTSTRAP_TOKEN_INVALID"
     case authDeviceTokenMismatch = "AUTH_DEVICE_TOKEN_MISMATCH"
+    case authDeviceTokenStale = "AUTH_DEVICE_TOKEN_STALE"
+    case authDeviceTokenLegacy = "AUTH_DEVICE_TOKEN_LEGACY"
     case authScopeMismatch = "AUTH_SCOPE_MISMATCH"
     case authTokenMissing = "AUTH_TOKEN_MISSING"
     case authTokenNotConfigured = "AUTH_TOKEN_NOT_CONFIGURED"
@@ -65,12 +65,11 @@ public enum GatewayConnectRecoveryNextStep: String, Sendable {
     case reviewAuthConfiguration = "review_auth_configuration"
 }
 
-/// Structured websocket connect-auth rejection surfaced before the channel is usable.
 public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let message: String
     public let detailCodeRaw: String?
     public let recommendedNextStepRaw: String?
-    public let canRetryWithDeviceToken: Bool
+    public internal(set) var canRetryWithDeviceToken: Bool
     public let requestId: String?
     public let detailsReason: String?
     public let ownerRaw: String?
@@ -85,47 +84,6 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let clientMaxProtocol: Int?
     public let expectedProtocol: Int?
     public let minimumProbeProtocol: Int?
-
-    public init(
-        message: String,
-        detailCodeRaw: String?,
-        canRetryWithDeviceToken: Bool,
-        recommendedNextStepRaw: String? = nil,
-        requestId: String? = nil,
-        detailsReason: String? = nil,
-        ownerRaw: String? = nil,
-        titleOverride: String? = nil,
-        userMessageOverride: String? = nil,
-        actionLabel: String? = nil,
-        actionCommand: String? = nil,
-        docsURLString: String? = nil,
-        retryableOverride: Bool? = nil,
-        pauseReconnectOverride: Bool? = nil,
-        clientMinProtocol: Int? = nil,
-        clientMaxProtocol: Int? = nil,
-        expectedProtocol: Int? = nil,
-        minimumProbeProtocol: Int? = nil)
-    {
-        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.message = trimmedMessage.isEmpty ? "gateway connect failed" : trimmedMessage
-        self.detailCodeRaw = detailCodeRaw?.trimmedNonEmpty
-        self.canRetryWithDeviceToken = canRetryWithDeviceToken
-        self.recommendedNextStepRaw = recommendedNextStepRaw?.trimmedNonEmpty
-        self.requestId = requestId?.trimmedNonEmpty
-        self.detailsReason = detailsReason?.trimmedNonEmpty
-        self.ownerRaw = ownerRaw?.trimmedNonEmpty
-        self.titleOverride = titleOverride?.trimmedNonEmpty
-        self.userMessageOverride = userMessageOverride?.trimmedNonEmpty
-        self.actionLabel = actionLabel?.trimmedNonEmpty
-        self.actionCommand = actionCommand?.trimmedNonEmpty
-        self.docsURLString = docsURLString?.trimmedNonEmpty
-        self.retryableOverride = retryableOverride
-        self.pauseReconnectOverride = pauseReconnectOverride
-        self.clientMinProtocol = clientMinProtocol
-        self.clientMaxProtocol = clientMaxProtocol
-        self.expectedProtocol = expectedProtocol
-        self.minimumProbeProtocol = minimumProbeProtocol
-    }
 
     public init(
         message: String,
@@ -147,25 +105,25 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
         expectedProtocol: Int? = nil,
         minimumProbeProtocol: Int? = nil)
     {
-        self.init(
-            message: message,
-            detailCodeRaw: detailCode,
-            canRetryWithDeviceToken: canRetryWithDeviceToken,
-            recommendedNextStepRaw: recommendedNextStep,
-            requestId: requestId,
-            detailsReason: detailsReason,
-            ownerRaw: ownerRaw,
-            titleOverride: titleOverride,
-            userMessageOverride: userMessageOverride,
-            actionLabel: actionLabel,
-            actionCommand: actionCommand,
-            docsURLString: docsURLString,
-            retryableOverride: retryableOverride,
-            pauseReconnectOverride: pauseReconnectOverride,
-            clientMinProtocol: clientMinProtocol,
-            clientMaxProtocol: clientMaxProtocol,
-            expectedProtocol: expectedProtocol,
-            minimumProbeProtocol: minimumProbeProtocol)
+        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = trimmedMessage.isEmpty ? "gateway connect failed" : trimmedMessage
+        self.detailCodeRaw = detailCode?.trimmedNonEmpty
+        self.canRetryWithDeviceToken = canRetryWithDeviceToken
+        self.recommendedNextStepRaw = recommendedNextStep?.trimmedNonEmpty
+        self.requestId = requestId?.trimmedNonEmpty
+        self.detailsReason = detailsReason?.trimmedNonEmpty
+        self.ownerRaw = ownerRaw?.trimmedNonEmpty
+        self.titleOverride = titleOverride?.trimmedNonEmpty
+        self.userMessageOverride = userMessageOverride?.trimmedNonEmpty
+        self.actionLabel = actionLabel?.trimmedNonEmpty
+        self.actionCommand = actionCommand?.trimmedNonEmpty
+        self.docsURLString = docsURLString?.trimmedNonEmpty
+        self.retryableOverride = retryableOverride
+        self.pauseReconnectOverride = pauseReconnectOverride
+        self.clientMinProtocol = clientMinProtocol
+        self.clientMaxProtocol = clientMaxProtocol
+        self.expectedProtocol = expectedProtocol
+        self.minimumProbeProtocol = minimumProbeProtocol
     }
 
     public var detailCode: String? {
@@ -177,13 +135,11 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 
     public var detail: GatewayConnectAuthDetailCode? {
-        guard let detailCodeRaw else { return nil }
-        return GatewayConnectAuthDetailCode(rawValue: detailCodeRaw)
+        self.detailCodeRaw.flatMap(GatewayConnectAuthDetailCode.init(rawValue:))
     }
 
     public var recommendedNextStep: GatewayConnectRecoveryNextStep? {
-        guard let recommendedNextStepRaw else { return nil }
-        return GatewayConnectRecoveryNextStep(rawValue: recommendedNextStepRaw)
+        self.recommendedNextStepRaw.flatMap(GatewayConnectRecoveryNextStep.init(rawValue:))
     }
 
     public var errorDescription: String? {
@@ -191,8 +147,6 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 
     public func isProtocolMismatch(supportedProtocols: ClosedRange<Int>) -> Bool {
-        // Published protocol-3 gateways only send INVALID_REQUEST + expectedProtocol.
-        // Compare the advertised role range: node clients still accept protocol 3.
         self.detail == .protocolMismatch ||
             (self.detailCode == "INVALID_REQUEST" &&
                 self.expectedProtocol.map { !supportedProtocols.contains($0) } == true)
@@ -200,6 +154,8 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
 
     public var isNonRecoverable: Bool {
         switch self.detail {
+        case .authTokenMismatch:
+            !self.canRetryWithDeviceToken
         case .authTokenMissing,
              .authBootstrapTokenInvalid,
              .authTokenNotConfigured,
@@ -208,6 +164,8 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
              .authPasswordNotConfigured,
              .authRateLimited,
              .authScopeMismatch,
+             .authDeviceTokenStale,
+             .authDeviceTokenLegacy,
              .authVerifiedUserRequired,
              .pairingRequired,
              .protocolMismatch,
@@ -220,7 +178,6 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 }
 
-/// Structured error surfaced when the gateway responds with `{ ok: false }`.
 public struct GatewayMissingScopeErrorDetails: Equatable, Sendable {
     public let missingScope: String
     public let requiredScopes: [String]
@@ -236,16 +193,29 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
     public let code: String
     public let message: String
     public let details: [String: AnyCodable]
+    public let retryable: Bool?
 
-    public init(method: String, code: String?, message: String?, details: [String: AnyCodable]?) {
+    public init(
+        method: String,
+        code: String?,
+        message: String?,
+        details: [String: AnyCodable]?,
+        retryable: Bool? = nil)
+    {
         self.method = method
         self.code = code?.trimmedNonEmpty ?? "GATEWAY_ERROR"
         self.message = message?.trimmedNonEmpty ?? "gateway error"
         self.details = details ?? [:]
+        self.retryable = retryable
     }
 
     public var detailsReason: String? {
         self.details["reason"]?.stringValue?.trimmedNonEmpty
+    }
+
+    public var isRetryableStartupAdmissionRefusal: Bool {
+        self.method == "chat.send" && self.code == "UNAVAILABLE" && self.retryable == true &&
+            self.detailsReason == "startup-sidecars" && self.details["method"]?.stringValue == self.method
     }
 
     public var missingScopeDetails: GatewayMissingScopeErrorDetails? {
@@ -262,7 +232,6 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
             requiredScopes: requiredScopes)
     }
 
-    /// Structured missing scope with a fallback for gateways predating error details.
     public var missingScope: String? {
         if let structured = self.missingScopeDetails { return structured.missingScope }
         guard self.code == "FORBIDDEN" || self.code == "INVALID_REQUEST" else { return nil }
@@ -282,6 +251,24 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
     public var errorDescription: String? {
         if self.code == "GATEWAY_ERROR" { return "\(self.method): \(self.message)" }
         return "\(self.method): [\(self.code)] \(self.message)"
+    }
+}
+
+public func withGatewayStartupAdmission<T>(
+    method: String,
+    isolation _: isolated (any Actor)? = #isolation,
+    operation: () async throws -> T) async throws -> T
+{
+    while true {
+        try Task.checkCancellation()
+        do {
+            return try await operation()
+        } catch let error as GatewayResponseError {
+            guard error.method == method, error.isRetryableStartupAdmissionRefusal else { throw error }
+            let hint = error.details["retryAfterMs"]?.doubleValue ?? 500
+            let delay = min(max(hint.isFinite ? hint : 500, 100), 2000)
+            try await Task.sleep(for: .milliseconds(delay))
+        }
     }
 }
 

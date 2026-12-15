@@ -9,7 +9,6 @@ import {
   TOKEN_SHARING_RESOURCE,
 } from "./token-sharing.js";
 
-/** Credential storage mode and the endpoint it authorizes are independent. */
 export function resolveModelAuthPolicy(
   ctx: ProviderModelAuthPolicyContext,
 ): ProviderModelAuthPolicy | undefined {
@@ -26,9 +25,6 @@ export function resolveModelAuthPolicy(
     };
   }
   if (ctx.mode === "oauth" && ctx.authFlow === TOKEN_SHARING_AUTH_FLOW) {
-    // The SIWC grant covers Responses inference, not the separate media APIs
-    // or Codex-hosted tools. Filter before refresh/selection so a mixed store
-    // can still use its independently authorized media credential.
     if (ctx.capability) {
       return {
         authRequirement: "api-key",
@@ -49,9 +45,10 @@ export function resolveModelAuthPolicy(
   const subscription = ctx.mode === "oauth" || ctx.mode === "token";
   const apiKey = ctx.mode === "api-key" || ctx.mode === "api_key";
   const codex = api === "openai-chatgpt-responses";
-  // Custom embedding servers own their bearer-token contract.
   const requiresApiKey =
-    ctx.capability === "embedding" && classifyOpenAIBaseUrl(ctx.baseUrl) !== "custom";
+    ctx.capability === "embedding" &&
+    ctx.mode !== "oauth" &&
+    classifyOpenAIBaseUrl(ctx.baseUrl) !== "custom";
   return {
     authRequirement: subscription
       ? "subscription"

@@ -6,10 +6,6 @@ const SIGNATURE_HEADER = "x-nextcloud-talk-signature";
 const RANDOM_HEADER = "x-nextcloud-talk-random";
 const BACKEND_HEADER = "x-nextcloud-talk-backend";
 
-/**
- * Verify the HMAC-SHA256 signature of an incoming webhook request.
- * Signature is calculated as: HMAC-SHA256(random + body, secret)
- */
 export function verifyNextcloudTalkSignature(params: {
   signature: string;
   random: string;
@@ -47,9 +43,6 @@ export function extractNextcloudTalkHeaders(
   return { signature, random, backend };
 }
 
-/**
- * Generate signature headers for an outbound request to Nextcloud Talk.
- */
 export function generateNextcloudTalkSignature(params: { body: string; secret: string }): {
   random: string;
   signature: string;

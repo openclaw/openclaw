@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
-// Verifies built plugin control-plane artifacts through Node's native require(esm) path.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { resolveNodeRuntimeExecutable } from "../src/infra/node-runtime-executable.ts";
 import { collectSourceCheckoutPluginBuildEntries } from "./lib/bundled-plugin-build-entries.mjs";
 import {
@@ -45,14 +44,6 @@ const LEGACY_SETUP_PROPERTIES = new Map<string, string>([
 ]);
 const PROBE_RESULT_MARKER = "__OPENCLAW_PLUGIN_CONTROL_PLANE_PROBE__";
 const DEFAULT_TIMEOUT_MS = 120_000;
-// Doctor enumeration cold-loads every declaring plugin's contract closure, so a
-// doctor artifact must never reach the process-spawn graph. Requiring the artifact
-// cannot prove this: plain Node resolves the whole graph fine, and the cost and the
-// ESM-only transitive deps (execa -> npm-run-path -> unicorn-magic, which has no
-// `require` condition) only surface on source-run hosts whose CJS-flavored resolver
-// rejects them. `doctor-contract-closure-guard.test.ts` owns the same invariant over
-// sources; bundling can merge runtime code into the artifact behind its back, so the
-// built closure is checked here.
 const FORBIDDEN_DOCTOR_CONTRACT_DEPENDENCIES = ["execa"];
 const REQUIRE_PROBE_SOURCE = String.raw`
 const { createRequire } = require("node:module");
@@ -104,7 +95,6 @@ function listLegacySetupModuleSpecifiers(setupEntryPath: string, parser: NativeT
   return specifiers;
 }
 
-/** Lists exact built doctor, contract, and channel legacy migration artifacts. */
 export function listBuiltPluginControlPlaneModules(
   params: Pick<ProbeParams, "rootDir" | "env"> = {},
 ) {
@@ -127,8 +117,6 @@ export function listBuiltPluginControlPlaneModules(
     .toSorted((left, right) => left.name.localeCompare(right.name))) {
     const pluginId = entry.name;
     const pluginDir = path.join(extensionsDir, pluginId);
-    // Packaged core artifacts use ESM; isolated source-checkout plugins use
-    // the same selected format as their builder and generated metadata.
     const extension = sourceEntries.get(pluginId)?.runtimeExtension ?? ".js";
     for (const entryName of DIRECT_CONTRACT_ENTRIES) {
       const fileName = `${entryName}${extension}`;
@@ -161,7 +149,6 @@ export function listBuiltPluginControlPlaneModules(
   );
 }
 
-/** Loads every selected artifact in one timeout-bounded native-require child. */
 export function probeBuiltPluginControlPlaneModules(
   modules: BuiltPluginControlPlaneModule[],
   params: ProbeParams = {},
@@ -208,8 +195,6 @@ export function probeBuiltPluginControlPlaneModules(
   );
 }
 
-// Follow ESM declarations and eager CJS require calls emitted by isolated builds.
-// Dynamic imports and requires inside functions are lazy, not enumeration costs.
 function parseStaticModuleSpecifiers(sourceFile: ts.SourceFile): string[] {
   const specifiers: string[] = [];
   const visit = (node: ts.Node): void => {
@@ -235,11 +220,9 @@ function parseStaticModuleSpecifiers(sourceFile: ts.SourceFile): string[] {
 
 function resolveBuiltChunkPath(importerPath: string, specifier: string): string | undefined {
   const target = path.resolve(path.dirname(importerPath), specifier);
-  // Generated chunk edges carry their exact output suffix, including CJS.
   return fs.existsSync(target) && fs.statSync(target).isFile() ? target : undefined;
 }
 
-/** Collects the bare dependencies a built artifact reaches through static imports. */
 function collectBuiltModuleStaticDependencies(
   entryPath: string,
   parser: NativeTypeScriptParser,
@@ -281,7 +264,6 @@ function collectBuiltModuleStaticDependencies(
   return dependencies;
 }
 
-/** Fails when a built doctor artifact statically reaches a forbidden runtime dependency. */
 export function collectBuiltDoctorContractClosureViolations(
   modules: BuiltPluginControlPlaneModule[],
   params: { rootDir?: string } = {},
@@ -289,7 +271,6 @@ export function collectBuiltDoctorContractClosureViolations(
   const rootDir = path.resolve(params.rootDir ?? ROOT);
   using parser = createNativeTypeScriptParser({ cwd: rootDir });
   const violations: BuiltDoctorContractClosureViolation[] = [];
-  // Shared chunks are parsed once per check; each contract retains its own traversal and attribution.
   const moduleSpecifiers = new Map<string, string[]>();
   for (const module of modules.filter((candidate) => candidate.kind === "doctor-contract")) {
     const dependencies = collectBuiltModuleStaticDependencies(
@@ -311,7 +292,6 @@ export function collectBuiltDoctorContractClosureViolations(
   return violations;
 }
 
-/** Fails the build when a generated plugin control-plane module cannot be required natively. */
 export function verifyBuiltPluginControlPlaneModules(params: ProbeParams = {}) {
   const modules = listBuiltPluginControlPlaneModules(params);
   const failures = probeBuiltPluginControlPlaneModules(modules, params);

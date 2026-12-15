@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// Builds config recipes for upgrade-survivor E2E scenarios.
-import { spawnSync } from "node:child_process";
+import {
+  spawnSync,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  classifyReleaseTrain,
   compareReleaseVersions,
   parsePinnedReleaseVersion,
-  parseReleaseVersion,
 } from "../../../lib/release-version.mjs";
+import { usesStructuredToolSearchAtBaseline } from "../../../lib/upgrade-survivor-policy.mjs";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../../../windows-cmd-helpers.mjs";
 
 const args = process.argv.slice(2);
@@ -30,26 +32,11 @@ type UpgradeSurvivorCommandParams = {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
 };
-type ConfigCommandResult = {
-  error?: Error & { code?: unknown };
-  signal: NodeJS.Signals | null;
-  status: number | null;
-  stderr: string;
-  stdout: string;
-};
 type SpawnSyncCommand = (
   command: string,
   args: string[],
-  options: {
-    encoding: BufferEncoding;
-    env: NodeJS.ProcessEnv;
-    killSignal: NodeJS.Signals;
-    maxBuffer: number;
-    shell: boolean;
-    timeout: number;
-    windowsVerbatimArguments?: boolean;
-  },
-) => ConfigCommandResult;
+  options: SpawnSyncOptionsWithStringEncoding,
+) => Pick<SpawnSyncReturns<string>, "error" | "signal" | "status" | "stderr" | "stdout">;
 type ConfigCommandParams = {
   maxBufferBytes?: number;
   spawnSyncCommand?: SpawnSyncCommand;
@@ -103,8 +90,6 @@ const representativeConfigSteps: ConfigStep[] = [
   configSetJsonFile("models-openai", "models", "models.providers.openai"),
   configSetJsonFile("models-anthropic", "models-anthropic", "models.providers.anthropic"),
   configSetJsonFile("models-google", "models-google", "models.providers.google"),
-  // Keep the migration specimen idle while baseline and candidate services run:
-  // a heartbeat refreshes its skills snapshot before inference, even when auth fails.
   configSetJsonFile("agents", "agents", "agents"),
   configSetJsonFile("skills", "skills", "skills"),
   configSetJsonFile("plugins", "plugins", "plugins"),
@@ -129,9 +114,18 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
     "base",
     [
       {
+        id: "tools-allow-skill-workshop",
+        intent: "skill-library-split",
+        argv: ["config", "set", "tools.allow", '["read","skill_workshop"]', "--strict-json"],
+      },
+      {
+        id: "workspace-only-read",
+        intent: "workspace-only-read",
+        argv: ["config", "set", "tools.fs.workspaceOnly", "true", "--strict-json"],
+      },
+      {
         id: "logging-file",
         intent: "logging",
-        // Raw debug output stays in the isolated home, outside uploaded artifact roots.
         argv: ["config", "set", "logging.file", "~/openclaw-upgrade-survivor/gateway.jsonl"],
       },
       {
@@ -150,7 +144,6 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
           "acpx-openclaw-tools-bridge",
           "plugins",
         ),
-        // The candidate externalizes this runtime even when the baseline bundles it.
         prepublishPluginPackages: ["@openclaw/acpx"],
       },
     ],
@@ -201,19 +194,19 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
   ],
 ]);
 
-export function resolveScenarioConfigSteps(scenario: string): ConfigStep[] {
+function resolveScenarioConfigSteps(scenario: string): ConfigStep[] {
   return scenarioConfigSteps.get(scenario) ?? [];
 }
 
 const sharedRecipe: ConfigStep[] = [
   configSetJsonFile("gateway", "gateway", "gateway"),
   ...representativeConfigSteps,
-  {
-    id: "validate",
-    intent: "validate",
-    argv: ["config", "validate"],
-  },
 ];
+const validateStep: ConfigStep = {
+  id: "validate",
+  intent: "validate",
+  argv: ["config", "validate"],
+};
 
 const connectionOnlySharedIntents = new Set(["gateway"]);
 const connectionOnlyScenarios = new Set(["mobile-pairing-reconnect", "watchos-direct-node"]);
@@ -222,7 +215,6 @@ export function resolveUpgradeSurvivorConfigSteps(
   scenario = "base",
   configuredUpdateChannel = process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_CHANNEL,
 ): ConfigStep[] {
-  const validateStep = sharedRecipe.at(-1);
   const updateChannel =
     configuredUpdateChannel || (scenario === "prerelease-plugin-registry" ? "beta" : "stable");
   if (updateChannel !== "stable" && updateChannel !== "beta") {
@@ -234,7 +226,6 @@ export function resolveUpgradeSurvivorConfigSteps(
     throw new Error(`invalid selected Tool Search recipe: ${toolSearchRecipe}`);
   }
   const sharedSteps = sharedRecipe
-    .slice(0, -1)
     .filter((step) => step.intent !== "tool-search" || toolSearchRecipe === "current")
     .filter(
       (step) =>
@@ -251,8 +242,6 @@ export function resolveUpgradeSurvivorConfigSteps(
       if (agentsJson === undefined) {
         throw new Error(`config recipe step ${step.id} is missing its JSON value`);
       }
-      // Extend the canonical roster before the baseline adapter chooses entries or legacy list.
-      // A second agents.list write bypasses that version contract and can lose ownership defaults.
       const agents = JSON.parse(agentsJson);
       agents.entries["recovery-clean"] = { workspace: "~/workspace/recovery-clean" };
       agents.entries["recovery-protected"] = { workspace: "~/workspace/recovery-protected" };
@@ -267,66 +256,68 @@ export function resolveUpgradeSurvivorConfigSteps(
     },
     ...sharedSteps,
     ...resolveScenarioConfigSteps(scenario),
-    ...(validateStep ? [validateStep] : []),
+    ...(scenario === "base" &&
+    process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth"
+      ? [
+          {
+            id: "restart-auth-dm-scope",
+            intent: "restart-auth-dm-scope",
+            argv: ["config", "set", "session.dmScope", "per-channel-peer"],
+          },
+        ]
+      : []),
+    validateStep,
   ];
 }
 
 function adaptStepForBaseline(step: ConfigStep, baselineVersion: string | null): ConfigStep {
-  if (step.id === "agents") {
-    const agentsJson = step.argv[3];
-    if (agentsJson === undefined) {
-      throw new Error(`config recipe step ${step.id} is missing its JSON value`);
-    }
-    const agents = JSON.parse(agentsJson);
-    // Keyed rosters shipped before explicit ownership; those baselines still
-    // require the legacy default marker.
-    if (compareReleaseVersions(baselineVersion ?? "", "2026.8.1-beta.2") === -1) {
-      agents.entries.main.default = true;
-      delete agents.ownership;
-    }
-    // July's extended-stable line branched before keyed rosters shipped.
-    const baselineRelease = parseReleaseVersion(baselineVersion ?? "");
-    if (
-      (baselineRelease?.year === 2026 &&
-        baselineRelease.month === 7 &&
-        classifyReleaseTrain(baselineRelease) === "extended-stable") ||
-      compareReleaseVersions(baselineVersion ?? "", "2026.7.2-beta.4") === -1
-    ) {
-      agents.list = Object.entries<Record<string, unknown>>(agents.entries).map(([id, entry]) =>
-        Object.assign(entry, { id }),
-      );
-      delete agents.entries;
-    }
+  if (step.id === "tools-tool-search" && usesStructuredToolSearchAtBaseline(baselineVersion)) {
     return {
       ...step,
-      argv: [...step.argv.slice(0, 3), JSON.stringify(agents), ...step.argv.slice(4)],
+      argv: [...step.argv.slice(0, 3), JSON.stringify({ mode: "tools" }), ...step.argv.slice(4)],
     };
   }
   if (
-    step.id === "channels-discord" &&
-    compareReleaseVersions(baselineVersion ?? "", "2026.7.2-beta.4") === -1
+    step.id !== "agents" &&
+    (step.id !== "channels-discord" ||
+      compareReleaseVersions(baselineVersion ?? "", "2026.7.2-beta.4") !== -1)
   ) {
-    const discordJson = step.argv[3];
-    if (discordJson === undefined) {
-      throw new Error(`config recipe step ${step.id} is missing its JSON value`);
-    }
-    // beta.4 retired nested DM policy. Older baselines retain the shipped
-    // specimen so candidate Doctor must migrate it without changing access.
-    const { dmPolicy, allowFrom, ...discord } = JSON.parse(discordJson);
-    discord.dm = { policy: dmPolicy, allowFrom };
-    return {
-      ...step,
-      argv: [...step.argv.slice(0, 3), JSON.stringify(discord), ...step.argv.slice(4)],
-    };
+    return step;
   }
-  return step;
+  const json = step.argv[3];
+  if (json === undefined) {
+    throw new Error(`config recipe step ${step.id} is missing its JSON value`);
+  }
+  let value = JSON.parse(json);
+  if (step.id === "agents") {
+    if ((compareReleaseVersions(baselineVersion ?? "", "2026.11.5-beta.1") ?? -1) >= 0) {
+      delete value.defaults.heartbeat;
+    }
+    if (compareReleaseVersions(baselineVersion ?? "", "2026.8.1-beta.2") === -1) {
+      value.entries.main.default = true;
+      delete value.ownership;
+    }
+    if (compareReleaseVersions(baselineVersion ?? "", "2026.7.2-beta.4") === -1) {
+      value.list = Object.entries<Record<string, unknown>>(value.entries).map(([id, entry]) =>
+        Object.assign(entry, { id }),
+      );
+      delete value.entries;
+    }
+  } else {
+    const { dmPolicy, allowFrom, ...discord } = value;
+    value = { ...discord, dm: { policy: dmPolicy, allowFrom } };
+  }
+  return {
+    ...step,
+    argv: [...step.argv.slice(0, 3), JSON.stringify(value), ...step.argv.slice(4)],
+  };
 }
 
 function* adaptRecipeForBaseline(
   steps: ConfigStep[],
   baselineVersion: string | null,
+  scenario: string,
 ): Generator<ConfigStep> {
-  // Older and suffixed releases retain their existing command and receipt contract.
   const pinnedVersion = parsePinnedReleaseVersion(baselineVersion ?? "");
   const comparison = pinnedVersion ? compareReleaseVersions(pinnedVersion, "2026.6.34") : null;
   const batchChannels = comparison !== null && comparison >= 0;
@@ -334,6 +325,27 @@ function* adaptRecipeForBaseline(
   for (const [index, step] of steps.entries()) {
     if (index <= batchedThrough) {
       continue;
+    }
+    if (scenario === "base" && pinnedVersion === "2026.9.7" && step.id === "validate") {
+      yield {
+        id: "silent-reply-internal-retirement",
+        intent: "silent-reply-internal-retirement",
+        argv: [
+          "config",
+          "set",
+          "--batch-json",
+          JSON.stringify([
+            {
+              path: "agents.defaults.silentReply",
+              value: { group: "allow", internal: "allow" },
+            },
+            {
+              path: "surfaces.discord.silentReply",
+              value: { group: "disallow", internal: "disallow" },
+            },
+          ]),
+        ],
+      };
     }
     if (
       batchChannels &&
@@ -366,7 +378,49 @@ function* adaptRecipeForBaseline(
       batchedThrough = index + 2;
       continue;
     }
+    if (
+      step.id === "validate" &&
+      pinnedVersion &&
+      (compareReleaseVersions(pinnedVersion, "2026.10.5") ?? -1) >= 0 &&
+      steps.some((entry) => entry.id === "skills")
+    ) {
+      const workshopPath =
+        (compareReleaseVersions(pinnedVersion, "2026.11.10") ?? -1) >= 0
+          ? "plugins.entries.skill-workshop.config"
+          : "skills.workshop";
+      yield {
+        id: "skill-workshop-settings",
+        intent: "skill-workshop-settings",
+        argv: [
+          "config",
+          "set",
+          workshopPath,
+          JSON.stringify({ autonomous: { mode: "off" }, maxSkillBytes: 8000 }),
+          "--strict-json",
+        ],
+      };
+    }
     yield adaptStepForBaseline(step, baselineVersion);
+    if (
+      scenario === "plugin-deps-cleanup" &&
+      step.id === "agents" &&
+      (compareReleaseVersions(pinnedVersion ?? "", "2026.9.1") ?? -1) >= 0
+    ) {
+      yield {
+        id: "retired-openai-image-models",
+        intent: "retired-openai-image-models",
+        argv: [
+          "config",
+          "set",
+          "agents.defaults.mediaModels.image",
+          JSON.stringify({
+            primary: "openai/gpt-image-1",
+            fallbacks: ["other/image", "openai/gpt-image-1-mini@openai:work"],
+          }),
+          "--strict-json",
+        ],
+      };
+    }
   }
 }
 
@@ -374,7 +428,13 @@ export function resolveUpgradeSurvivorConfigStepsForBaseline(
   scenario = "base",
   baselineVersion: string | null = null,
 ): ConfigStep[] {
-  return [...adaptRecipeForBaseline(resolveUpgradeSurvivorConfigSteps(scenario), baselineVersion)];
+  return [
+    ...adaptRecipeForBaseline(
+      resolveUpgradeSurvivorConfigSteps(scenario),
+      baselineVersion,
+      scenario,
+    ),
+  ];
 }
 
 export function resolveUpgradeSurvivorOpenClawCommand(
@@ -382,21 +442,15 @@ export function resolveUpgradeSurvivorOpenClawCommand(
   params: UpgradeSurvivorCommandParams = {},
 ) {
   const platform = params.platform ?? process.platform;
-  if (platform === "win32") {
-    const comSpec = params.comSpec ?? resolveWindowsCmdExePath(params.env ?? process.env);
-    return {
-      command: comSpec,
-      args: ["/d", "/s", "/c", buildCmdExeCommandLine("openclaw.cmd", argv)],
-      commandLabel: ["openclaw", ...argv].join(" "),
-      shell: false,
-      windowsVerbatimArguments: true,
-    };
-  }
+  const windows = platform === "win32";
   return {
-    command: "openclaw",
-    args: argv,
+    command: windows
+      ? (params.comSpec ?? resolveWindowsCmdExePath(params.env ?? process.env))
+      : "openclaw",
+    args: windows ? ["/d", "/s", "/c", buildCmdExeCommandLine("openclaw.cmd", argv)] : argv,
     commandLabel: ["openclaw", ...argv].join(" "),
     shell: false,
+    ...(windows ? { windowsVerbatimArguments: true } : {}),
   };
 }
 
@@ -445,6 +499,7 @@ function applyRecipe() {
     baselineVersion: string | null;
     scenario: string;
     acceptedIntents: string[];
+    baselineSkillLibraryToolSplit?: boolean;
     steps: ReturnType<typeof runUpgradeSurvivorOpenClawStep>[];
   } = {
     source: "baseline-cli-command-recipe",
@@ -455,7 +510,7 @@ function applyRecipe() {
     steps: [],
   };
 
-  for (const step of adaptRecipeForBaseline(recipeSteps, baselineVersion)) {
+  for (const step of adaptRecipeForBaseline(recipeSteps, baselineVersion, scenario)) {
     const outcome = runUpgradeSurvivorOpenClawStep(step);
     summary.steps.push(outcome);
     if (outcome.ok) {
@@ -470,6 +525,15 @@ function applyRecipe() {
       const detail = outcome.errorCode ?? outcome.signal ?? outcome.status ?? "unknown";
       throw new Error(`baseline config recipe failed at ${step.id}: ${detail}`);
     }
+  }
+  if (summary.acceptedIntents.includes("skill-library-split")) {
+    const configPath = process.env.OPENCLAW_CONFIG_PATH;
+    if (!configPath) {
+      throw new Error("OPENCLAW_CONFIG_PATH is required to record baseline Skill Library policy");
+    }
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    summary.baselineSkillLibraryToolSplit = config.meta?.migrations?.skillLibraryToolSplit === true;
+    writeJson(summaryPath, summary);
   }
 }
 

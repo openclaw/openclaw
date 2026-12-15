@@ -1,14 +1,8 @@
-/**
- * Tool binary manager for agent-side helper commands.
- *
- * Locates or downloads pinned helper binaries such as fd and ripgrep.
- */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { join } from "node:path";
-import chalk from "chalk";
 import { extractArchive } from "../../infra/archive.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { type FileLockOptions, withFileLock } from "../../infra/file-lock.js";
@@ -33,7 +27,6 @@ const TOOL_INSTALL_STALE_MS =
 const toolInstallations = new Map<string, Promise<string>>();
 const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
   retries: {
-    // The minimum backoff total is about 234s, beyond the full 220s install bound.
     retries: 480,
     factor: 1.2,
     minTimeout: 25,
@@ -46,10 +39,10 @@ const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
 
 interface ToolConfig {
   name: string;
-  repo: string; // GitHub repo (e.g., "sharkdp/fd")
-  binaryName: string; // Name of the binary inside the archive
-  systemBinaryNames?: string[]; // Alternative system command names to try before downloading
-  tagPrefix: string; // Prefix for tags (e.g., "v" for v1.0.0, "" for 1.0.0)
+  repo: string;
+  binaryName: string;
+  systemBinaryNames?: string[];
+  tagPrefix: string;
 }
 
 const TOOLS: Record<"fd" | "rg", ToolConfig> = {
@@ -75,10 +68,6 @@ function commandExists(cmd: string): boolean {
       stdio: "pipe",
       timeout: 5_000,
     });
-    // Require a clean exit, not just a successful spawn. An installed-but-broken
-    // binary (e.g. GLIBC mismatch after a system upgrade, missing shared lib)
-    // spawns fine but exits non-zero; without the status check it would be
-    // misreported as available and block ensureTool's auto-install fallback.
     return !result.error && result.status === 0;
   } catch {
     return false;
@@ -164,7 +153,6 @@ async function downloadFile(url: string, destination: Root, assetName: string): 
 
     const body = response.body;
     async function* chunks() {
-      // Admit the destination before acquiring a reader; the fetch guard owns cancellation.
       yield* body.values({ preventCancel: true });
     }
     await destination.create(join(destination.rootReal, assetName), chunks(), {
@@ -175,30 +163,6 @@ async function downloadFile(url: string, destination: Root, assetName: string): 
     });
   } finally {
     await guarded.release();
-  }
-}
-
-async function extractArchiveSafe(
-  archivePath: string,
-  extractDir: string,
-  assetName: string,
-): Promise<void> {
-  try {
-    await extractArchive({
-      archivePath,
-      destDir: extractDir,
-      timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
-      limits: {
-        maxArchiveBytes: MAX_ARCHIVE_BYTES,
-        maxExtractedBytes: MAX_EXTRACTED_BYTES,
-        maxEntries: MAX_ARCHIVE_ENTRIES,
-      },
-    });
-  } catch (err) {
-    throw new Error(
-      `Failed to extract ${assetName}: ${err instanceof Error ? err.message : String(err)}`,
-      { cause: err },
-    );
   }
 }
 
@@ -225,13 +189,9 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
   }
   const assetName = `${config.name}-${config.tagPrefix}${version}-${archStr}-${target}`;
 
-  mkdirSync(toolsDir, { recursive: true });
-
   const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
   const binaryExt = plat === "win32" ? ".exe" : "";
   const binaryPath = join(toolsDir, config.binaryName + binaryExt);
-  // Keep every installation's archive and extracted files together so parallel
-  // processes cannot remove or overwrite another installation's staging files.
   const stagingDir = join(
     toolsDir,
     `install_tmp_${config.binaryName}_${process.pid}_${randomUUID()}`,
@@ -244,10 +204,17 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
     const stagingRoot = await fsRoot(stagingDir);
     await downloadFile(downloadUrl, stagingRoot, assetName);
 
-    await extractArchiveSafe(archivePath, extractDir, assetName);
+    await extractArchive({
+      archivePath,
+      destDir: extractDir,
+      timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
+      limits: {
+        maxArchiveBytes: MAX_ARCHIVE_BYTES,
+        maxExtractedBytes: MAX_EXTRACTED_BYTES,
+        maxEntries: MAX_ARCHIVE_ENTRIES,
+      },
+    });
 
-    // Find the binary in extracted files. Some archives contain files directly
-    // at root, others nest under a versioned subdirectory.
     const binaryFileName = config.binaryName + binaryExt;
     const extractedDir = join(extractDir, assetName.replace(/\.(tar\.gz|zip)$/, ""));
     const extractedBinaryCandidates = [
@@ -276,7 +243,6 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
       );
     }
 
-    // Make executable (Unix only)
     if (plat !== "win32") {
       chmodSync(binaryPath, 0o755);
     }
@@ -304,71 +270,20 @@ function installTool(tool: "fd" | "rg", toolsDir: string): Promise<string> {
   );
 }
 
-// Termux package names for tools
-const TERMUX_PACKAGES: Record<string, string> = {
-  fd: "fd",
-  rg: "ripgrep",
-};
-
-// Ensure a tool is available, downloading if necessary
-// Returns the path to the tool, or null if unavailable
-export async function ensureTool(tool: "fd" | "rg", silent = false): Promise<string | undefined> {
+export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined> {
   const toolsDir = getBinDir();
   const existingPath = getToolPath(tool, toolsDir);
   if (existingPath) {
     return existingPath;
   }
 
-  const config = TOOLS[tool];
-
-  if (!toolsDir) {
-    if (!silent) {
-      console.log(
-        chalk.yellow(
-          `${config.name} not found. Install it on PATH or select an agent owner before downloading.`,
-        ),
-      );
-    }
+  if (!toolsDir || isTruthyEnvValue(process.env.OPENCLAW_OFFLINE) || platform() === "android") {
     return undefined;
-  }
-
-  if (isTruthyEnvValue(process.env.OPENCLAW_OFFLINE)) {
-    if (!silent) {
-      console.log(
-        chalk.yellow(`${config.name} not found. Offline mode enabled, skipping download.`),
-      );
-    }
-    return undefined;
-  }
-
-  // On Android/Termux, Linux binaries don't work due to Bionic libc incompatibility.
-  // Users must install via pkg.
-  if (platform() === "android") {
-    const pkgName = TERMUX_PACKAGES[tool] ?? tool;
-    if (!silent) {
-      console.log(chalk.yellow(`${config.name} not found. Install with: pkg install ${pkgName}`));
-    }
-    return undefined;
-  }
-
-  if (!silent) {
-    console.log(chalk.dim(`${config.name} not found. Downloading...`));
   }
 
   try {
-    const path = await installTool(tool, toolsDir);
-    if (!silent) {
-      console.log(chalk.dim(`${config.name} installed to ${path}`));
-    }
-    return path;
-  } catch (e) {
-    if (!silent) {
-      console.log(
-        chalk.yellow(
-          `Failed to download ${config.name}: ${e instanceof Error ? e.message : String(e)}`,
-        ),
-      );
-    }
+    return await installTool(tool, toolsDir);
+  } catch {
     return undefined;
   }
 }

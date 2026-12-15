@@ -1,8 +1,11 @@
+import path from "node:path";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { OpenClawAgentDatabaseClaim } from "../../state/openclaw-agent-db-identity.js";
+import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-lifecycle.js";
+import { runOutsideOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { runExclusiveSqliteTranscriptArchiveWorker } from "./session-accessor.sqlite-archive.js";
 import {
   captureCanonicalValidationWorkerPool,
@@ -16,16 +19,59 @@ import type {
 } from "./session-accessor.sqlite-reclamation-worker.types.js";
 
 type DatabaseOptions = SqliteSessionReclamationPlan["databaseOptions"];
+const MAX_RETAINED_RECLAMATION_WORKERS = 4;
 type ReclamationWorkerSlot = {
   worker?: SqliteReclamationWorker;
   execution?: CanonicalWorkerPool;
   retain?: (worker: SqliteReclamationWorker) => void;
   retire?: (worker: SqliteReclamationWorker) => void;
+  alias?: string;
 };
 const retained = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionReclamationWorkers"),
   () => new Map<string, SqliteReclamationWorker>(),
 );
+const retainedAliases = resolveGlobalSingleton(
+  Symbol.for("openclaw.sessionReclamationWorkerAliases"),
+  () => new WeakMap<SqliteReclamationWorker, Map<string, () => void>>(),
+);
+
+function retainWorkerAlias(
+  worker: SqliteReclamationWorker,
+  options: DatabaseOptions,
+  requestedPath: string,
+): void {
+  const alias = path.resolve(requestedPath);
+  const aliases = retainedAliases.get(worker) ?? new Map<string, () => void>();
+  if (alias === options.path || aliases.has(alias)) {
+    return;
+  }
+  try {
+    const unregister = runOutsideOpenClawDatabaseMaintenanceScope(() =>
+      registerOpenClawAgentDatabaseAsyncResource({
+        agentId: options.agentId,
+        path: alias,
+        revoke: () => worker.revoke(),
+        close: () => worker.close(),
+      }),
+    );
+    aliases.set(alias, unregister);
+    retainedAliases.set(worker, aliases);
+  } catch (error) {
+    worker.revoke();
+    throw error;
+  }
+}
+
+function retireRetainedWorker(key: string, worker: SqliteReclamationWorker): void {
+  if (retained.get(key) === worker) {
+    retained.delete(key);
+  }
+  for (const unregister of retainedAliases.get(worker)?.values() ?? []) {
+    unregister();
+  }
+  retainedAliases.delete(worker);
+}
 
 export type ClaimedReclamationWorkerUse = <T>(
   options: DatabaseOptions,
@@ -35,13 +81,13 @@ export type ClaimedReclamationWorkerUse = <T>(
   signal?: AbortSignal,
 ) => Promise<T>;
 
-/** The global archive FIFO bounds ordinary reclamation's whole-buffer heaps. */
 export function withSqliteReclamationWorker<T>(
   options: DatabaseOptions,
   source: SqliteReclamationClaim | SqliteReclamationExistingSource,
   run: (worker: SqliteReclamationWorker) => Promise<T>,
   assertRequestCurrent: () => void,
   signal?: AbortSignal,
+  requestedPath?: string,
 ): Promise<T> {
   if (
     "key" in source &&
@@ -57,17 +103,25 @@ export function withSqliteReclamationWorker<T>(
       source.assertCurrent();
     }
   };
-  return runExclusiveSqliteTranscriptArchiveWorker(() => {
+  return runExclusiveSqliteTranscriptArchiveWorker(async () => {
     const key = sqliteReaderDatabasePathKey(options.path);
+    if (!retained.has(key)) {
+      while (retained.size >= MAX_RETAINED_RECLAMATION_WORKERS) {
+        assertRequestCurrent();
+        assertSourceCurrent();
+        const oldest = retained.values().next().value;
+        await oldest!.close();
+      }
+    }
     return useReclamationWorker(
       {
         worker: retained.get(key),
-        retain: (worker) => retained.set(key, worker),
-        retire: (worker) => {
-          if (retained.get(key) === worker) {
-            retained.delete(key);
-          }
+        retain: (worker) => {
+          retained.delete(key);
+          retained.set(key, worker);
         },
+        retire: retireRetainedWorker.bind(undefined, key),
+        alias: requestedPath,
       },
       options,
       expectedIdentity,
@@ -78,7 +132,6 @@ export function withSqliteReclamationWorker<T>(
   }, signal);
 }
 
-/** Startup bounds these scopes; each keeps one worker through certification and native close. */
 export async function withSqliteCanonicalValidationWorker<T>(
   run: (withWorker: ClaimedReclamationWorkerUse) => Promise<T>,
 ): Promise<T> {
@@ -99,7 +152,7 @@ export async function withSqliteCanonicalValidationWorker<T>(
   } finally {
     closed = true;
     await queue.enqueue("canonical-validation", async () => {
-      await slot.worker?.close("exclusive-handoff");
+      await slot.worker?.close();
     });
   }
 }
@@ -115,7 +168,7 @@ async function useReclamationWorker<T>(
   assertRequestCurrent();
   assertSourceCurrent();
   if (slot.worker && !slot.worker.matches(options, expectedIdentity)) {
-    await slot.worker.close("matches-mismatch");
+    await slot.worker.close();
     slot.worker = undefined;
   }
   assertRequestCurrent();
@@ -127,6 +180,9 @@ async function useReclamationWorker<T>(
   ));
   slot.retain?.(worker);
   try {
+    if (slot.alias !== undefined) {
+      retainWorkerAlias(worker, options, slot.alias);
+    }
     return await worker.use(() => run(worker));
   } catch (error) {
     let reusable = false;
@@ -134,15 +190,12 @@ async function useReclamationWorker<T>(
       assertSourceCurrent();
       worker.assertSourceCurrent(options, expectedIdentity);
       reusable = true;
-    } catch {
-      // Physical replacement, revocation and transport failures retire the connection.
-    }
+    } catch {}
     if (reusable) {
       throw error;
     }
-    // An uncertain mutation is never replayed; a replacement serves only a later request.
     try {
-      await worker.close("failure");
+      await worker.close();
       if (slot.worker === worker) {
         slot.worker = undefined;
       }

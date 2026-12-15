@@ -1,10 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
@@ -16,7 +12,7 @@ import {
   deleteExpiredSkillUploadUnlessLeasedInDatabase,
   readSkillUploadArchiveChunks,
   requireUploadMetadata,
-  selectSkillUploadMetadata,
+  requireUploadMetadataInDatabase,
   type SkillUploadDatabase,
   type SkillUploadMetadataRow,
 } from "./upload-store.sqlite.js";
@@ -80,8 +76,6 @@ export function commitSkillUploadInDatabase(
   try {
     archive = assembleArchive(readSkillUploadArchiveChunks(uploadId, options), row.size_bytes);
   } catch (err) {
-    // Another process may commit and delete chunks after our metadata read.
-    // The committed parent row is the idempotent authority in that race.
     const current = requireUploadMetadata(uploadId, options);
     if (current.committed === 1) {
       assertNotExpired(current, Date.now(), options);
@@ -100,13 +94,7 @@ export function commitSkillUploadInDatabase(
   const outcome = runOpenClawStateWriteTransaction(({ db }): CommitOutcome => {
     admit?.("transaction");
     const kysely = getNodeSqliteKysely<SkillUploadDatabase>(db);
-    const current = executeSqliteQueryTakeFirstSync(
-      db,
-      selectSkillUploadMetadata(kysely).where("upload_id", "=", uploadId),
-    );
-    if (!current) {
-      throw new SkillUploadRequestError(`upload not found: ${uploadId}`);
-    }
+    const current = requireUploadMetadataInDatabase(db, kysely, uploadId);
     const committedAt = Date.now();
     if (!isFutureDateTimestampMs(current.expires_at, { nowMs: committedAt })) {
       deleteExpiredSkillUploadUnlessLeasedInDatabase(db, { uploadId, nowMs: committedAt });
@@ -147,7 +135,6 @@ export function commitSkillUploadInDatabase(
       },
     };
   }, options);
-  // The expired-row cleanup must commit before the request error escapes.
   if (outcome.expired) {
     throw new SkillUploadRequestError("upload has expired");
   }

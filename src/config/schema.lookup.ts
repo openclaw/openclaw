@@ -1,4 +1,5 @@
 import type { ConfigSchemaLookupResult as ProtocolConfigSchemaLookupResult } from "../../packages/gateway-protocol/src/schema/config.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import type { ConfigUiHints } from "./schema.hints.js";
 import {
@@ -11,7 +12,6 @@ import {
 
 type JsonSchemaNode = Record<string, unknown>;
 
-const FORBIDDEN_LOOKUP_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 const LOOKUP_SCHEMA_STRING_KEYS = new Set([
   "$id",
   "$schema",
@@ -85,17 +85,24 @@ function resolveItemsSchema(schema: JsonSchemaObject, index?: number): JsonSchem
   return schema.items && typeof schema.items === "object" ? schema.items : null;
 }
 
-function resolveLookupChildSchema(
+export function resolveLookupChildSchema(
   schema: JsonSchemaObject,
   segment: string,
 ): JsonSchemaObject | null {
-  if (FORBIDDEN_LOOKUP_SEGMENTS.has(segment)) {
+  if (isBlockedObjectKey(segment)) {
     return null;
   }
 
   const properties = schema.properties;
   if (properties && Object.hasOwn(properties, segment)) {
     return asSchemaObject(properties[segment]);
+  }
+  for (const [pattern, child] of Object.entries(schema.patternProperties ?? {})) {
+    try {
+      if (new RegExp(pattern).test(segment)) {
+        return asSchemaObject(child);
+      }
+    } catch {}
   }
 
   const itemIndex = parseConfigPathArrayIndex(segment);
@@ -242,7 +249,6 @@ function propertyNameSchemaAllows(schema: unknown, value: string): boolean {
   return true;
 }
 
-/** Classify one already-parsed path segment without losing dots inside record keys. */
 export function classifyConfigSchemaPathSegment(
   response: ConfigSchemaResponse,
   parentParts: readonly string[],
@@ -316,6 +322,14 @@ function stripSchemaForLookup(schema: JsonSchemaObject, nestedFormDepth = 0): Js
     next.additionalProperties = stripSchemaForLookup(
       schema.additionalProperties,
       nestedFormDepth + 1,
+    );
+  }
+  if (schema.patternProperties) {
+    next.patternProperties = Object.fromEntries(
+      Object.entries(schema.patternProperties).map(([pattern, child]) => [
+        pattern,
+        stripSchemaForLookup(child, nestedFormDepth + 1),
+      ]),
     );
   }
   if (Array.isArray(schema.items)) {
@@ -401,7 +415,6 @@ export function lookupConfigSchema(
     return null;
   }
 
-  // Parent and child lookups share path parsing only for this response.
   const hintParts = new Map<string, string[]>();
   const splitHintPath = schemaHasChildren(current)
     ? (hintPath: string): string[] => {

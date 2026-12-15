@@ -12,11 +12,22 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { validateReviewArtifacts } from "../../scripts/pr-lib/review-artifacts.mjs";
 
 const scripts = resolve("scripts");
 const helper = join(scripts, "pr-lib/review-artifacts.mjs");
 const head = "b".repeat(40);
 const cli = (...args) => spawnSync(process.execPath, [helper, ...args], { encoding: "utf8" });
+
+function completeSimplification(review) {
+  review.simplification = {
+    performed: true,
+    head: review.pr.headSha,
+    summary: "The synthetic change has no unnecessary machinery.",
+    evidence: ["Inspected the complete fixture diff and its distinct regression boundaries."],
+  };
+}
 
 function fixture(t, runtime = false) {
   const root = mkdtempSync(join(tmpdir(), "pr-review-artifacts-"));
@@ -54,79 +65,164 @@ for (const runtime of [false, true]) {
   });
 }
 
-for (const [field, allowed, assign] of [
-  [
-    "recommendation",
-    "READY FOR /prepare-pr|NEEDS WORK|NEEDS DISCUSSION|NOT USEFUL (CLOSE)",
-    (review, value) => {
+test("READY requires completed simplification evidence for the current head", (t) => {
+  const f = fixture(t);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "not_applicable",
+    silentDropRisk: "none",
+  });
+  Object.assign(f.review.simplification, {
+    performed: true,
+    evidence: ["Inspected the complete diff."],
+  });
+  assert.equal(f.validate().status, 1, "No simplification result was authored.");
+  const completed = {
+    performed: true,
+    head,
+    summary: "No further reduction: the single documentation correction is the complete fix.",
+    evidence: ["Inspected the complete base-to-head diff; no unrelated hunks or added tests."],
+  };
+  for (const incomplete of [
+    undefined,
+    { ...completed, performed: false },
+    { ...completed, summary: " " },
+    { ...completed, evidence: [] },
+    { ...completed, evidence: [" "] },
+  ]) {
+    f.review.simplification = incomplete;
+    const rejected = f.validate();
+    assert.equal(rejected.status, 1, JSON.stringify(incomplete) ?? "missing simplification");
+    assert.match(rejected.stdout, /simplification/i);
+  }
+  f.review.simplification = completed;
+  assert.equal(f.validate().status, 0);
+  const rendered = cli("render", f.reviewPath);
+  assert.equal(rendered.status, 0);
+  assert.ok(rendered.stdout.includes(completed.summary));
+  assert.ok(rendered.stdout.includes(completed.evidence[0]));
+
+  const nextHead = "c".repeat(40);
+  f.review.pr.headSha = nextHead;
+  const meta = JSON.parse(readFileSync(f.metaPath, "utf8"));
+  meta.headRefOid = nextHead;
+  writeFileSync(f.metaPath, JSON.stringify(meta));
+  const stale = f.validate();
+  assert.equal(stale.status, 1);
+  assert.match(stale.stdout, /simplification/i);
+  f.review.simplification = {
+    ...completed,
+    head: nextHead,
+    summary: "Removed duplicate wording; the original correction remains.",
+    evidence: ["Re-inspected the changed paragraph and the complete final diff."],
+  };
+  assert.equal(f.validate().status, 0);
+});
+
+test("retained legacy READY evidence stays readable without approving a current assessment", (t) => {
+  const f = fixture(t);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "not_applicable",
+    silentDropRisk: "none",
+  });
+  delete f.review.simplification;
+  const bytes = JSON.stringify(f.review);
+  const prMeta = JSON.parse(readFileSync(f.metaPath, "utf8"));
+  assert.deepEqual(
+    validateReviewArtifacts({ review: f.review, prMeta, requireSimplification: false }),
+    [],
+  );
+  assert.equal(JSON.stringify(f.review), bytes);
+  assert.equal(f.validate().status, 1);
+  assert.match(f.validate().stdout, /simplification/i);
+  assert.notEqual(
+    validateReviewArtifacts({
+      review: f.review,
+      prMeta: { ...prMeta, headRefOid: "c".repeat(40) },
+      requireSimplification: false,
+    }).length,
+    0,
+  );
+});
+
+for (const { field, allowed, assign } of [
+  {
+    field: "recommendation",
+    allowed: "READY FOR /prepare-pr|NEEDS WORK|NEEDS DISCUSSION|NOT USEFUL (CLOSE)",
+    assign: (review, value) => {
       review.recommendation = value;
     },
-  ],
-  [
-    "findings[0].severity",
-    "BLOCKER|IMPORTANT|NIT",
-    (review, value) => {
+  },
+  {
+    field: "findings[0].severity",
+    allowed: "BLOCKER|IMPORTANT|NIT",
+    assign: (review, value) => {
       review.findings = [
         { id: "F1", severity: value, title: "Regression", area: "input", fix: "Handle input" },
       ];
     },
-  ],
-  [
-    "nitSweep.status",
-    "none|has_nits",
-    (review, value) => {
+  },
+  {
+    field: "nitSweep.status",
+    allowed: "none|has_nits",
+    assign: (review, value) => {
       review.nitSweep = { performed: true, status: value, summary: "No nits." };
     },
-  ],
-  [
-    "issueValidation.source",
-    "linked_issue|pr_body|both",
-    (review, value) => {
+  },
+  {
+    field: "issueValidation.source",
+    allowed: "linked_issue|pr_body|both",
+    assign: (review, value) => {
       review.issueValidation.source = value;
     },
-  ],
-  [
-    "issueValidation.status",
-    "valid|unclear|invalid|already_fixed_on_main",
-    (review, value) => {
+  },
+  {
+    field: "issueValidation.status",
+    allowed: "valid|unclear|invalid|already_fixed_on_main",
+    assign: (review, value) => {
       review.issueValidation.status = value;
     },
-  ],
-  [
-    "behavioralSweep.status",
-    "pass|needs_work|not_applicable",
-    (review, value) => {
+  },
+  {
+    field: "behavioralSweep.status",
+    allowed: "pass|needs_work|not_applicable",
+    assign: (review, value) => {
       review.behavioralSweep.status = value;
     },
-  ],
-  [
-    "behavioralSweep.silentDropRisk",
-    "none|present|unknown",
-    (review, value) => {
+  },
+  {
+    field: "behavioralSweep.silentDropRisk",
+    allowed: "none|present|unknown",
+    assign: (review, value) => {
       review.behavioralSweep.silentDropRisk = value;
     },
-  ],
-  [
-    "tests.result",
-    "pass|fail|not_run",
-    (review, value) => {
+  },
+  {
+    field: "tests.result",
+    allowed: "pass|fail|not_run",
+    assign: (review, value) => {
       review.tests.result = value;
     },
-  ],
-  [
-    "docs",
-    "up_to_date|missing|not_applicable",
-    (review, value) => {
+  },
+  {
+    field: "docs",
+    allowed: "up_to_date|missing|not_applicable",
+    assign: (review, value) => {
       review.docs = value;
     },
-  ],
-  [
-    "changelog",
-    "required|not_required",
-    (review, value) => {
+  },
+  {
+    field: "changelog",
+    allowed: "required|not_required",
+    assign: (review, value) => {
       review.changelog = value;
     },
-  ],
+  },
 ]) {
   test(`rejects an annotated enum with the exact field and accepted values: ${field}`, (t) => {
     const f = fixture(t);
@@ -141,6 +237,19 @@ for (const [field, allowed, assign] of [
     assert.match(result.stdout, /1 artifact violations/);
   });
 }
+
+test("a partial nit sweep on a fresh template names how to fix it", (t) => {
+  const f = fixture(t);
+  f.review.nitSweep = { performed: true, status: "none" };
+  const result = f.validate();
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stdout.trimEnd().split("\n"), [
+    'Invalid nit sweep summary in .local/review.json: nitSweep.summary must be a non-empty string describing the sweep result (for example "No nits."); remove nitSweep if no nit sweep was performed',
+    "1 artifact violations",
+  ]);
+  delete f.review.nitSweep;
+  assert.equal(f.validate().status, 0);
+});
 
 test("empty required summaries and missing finding severity remain invalid", (t) => {
   const f = fixture(t);
@@ -162,6 +271,7 @@ test("empty required summaries and missing finding severity remain invalid", (t)
 
 test("JSON owns rendering and optional nit evidence remains validated", (t) => {
   const f = fixture(t);
+  completeSimplification(f.review);
   f.review.recommendation = "READY FOR /prepare-pr";
   Object.assign(f.review.issueValidation, {
     performed: true,
@@ -189,6 +299,7 @@ test("JSON owns rendering and optional nit evidence remains validated", (t) => {
 
 test("substantive findings and runtime proof still gate READY", (t) => {
   const f = fixture(t, true);
+  completeSimplification(f.review);
   f.review.recommendation = "READY FOR /prepare-pr";
   Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
   Object.assign(f.review.behavioralSweep, {
@@ -212,6 +323,109 @@ test("substantive findings and runtime proof still gate READY", (t) => {
   assert.equal(f.validate().status, 1);
   f.review.tests.result = "fail";
   assert.match(f.validate().stdout, /passing tests/);
+});
+
+test("investigated local failures retain failed proof and gate READY on complete evidence", (t) => {
+  const f = fixture(t, true);
+  completeSimplification(f.review);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "pass",
+    silentDropRisk: "none",
+    branches: [{ path: "src/example.ts", decision: "empty input", outcome: "explicit error" }],
+  });
+  f.review.tests = {
+    result: "fail",
+    ran: ["original live command failed; one diagnostic replay passed"],
+    gaps: ["The original failure remains unexplained."],
+    investigatedLocalFailures: {
+      head,
+      failures: [
+        {
+          failure: "The unchanged live command returned an incomplete reply.",
+          reproductionAttempts: ["One same-head diagnostic replay returned the complete reply."],
+          evidence: ["Original failure log and replay trace in the PR."],
+          remainingUncertainty: "The replay did not establish a cause or prove a fix.",
+        },
+      ],
+    },
+  };
+  const accepted = f.validate();
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  const rendered = cli("render", f.reviewPath);
+  assert.equal(rendered.status, 0);
+  assert.match(rendered.stdout, /Tests: fail/);
+  assert.match(rendered.stdout, /Unresolved local test failures/);
+  assert.ok(rendered.stdout.includes(head));
+  const failure = f.review.tests.investigatedLocalFailures.failures[0];
+  for (const text of [
+    failure.failure,
+    ...failure.reproductionAttempts,
+    ...failure.evidence,
+    failure.remainingUncertainty,
+  ]) {
+    assert.ok(rendered.stdout.includes(text), rendered.stdout);
+  }
+
+  const valid = structuredClone(f.review);
+  for (const mutate of [
+    (review) => {
+      review.tests.result = "pass";
+    },
+    (review) => {
+      review.tests.result = "not_run";
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.head = "c".repeat(40);
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures = null;
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures = [];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures = [null];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].failure = " ";
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].reproductionAttempts = [];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].reproductionAttempts = [""];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].evidence = [];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].evidence = [""];
+    },
+    (review) => {
+      review.tests.investigatedLocalFailures.failures[0].remainingUncertainty = " ";
+    },
+  ]) {
+    Object.assign(f.review, structuredClone(valid));
+    mutate(f.review);
+    const rejected = f.validate();
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stdout, /Invalid investigated local failures/);
+  }
+  Object.assign(f.review, structuredClone(valid));
+  f.review.findings.push({
+    id: "F1",
+    severity: "IMPORTANT",
+    title: "Regression",
+    area: "input",
+    fix: "Handle input",
+  });
+  assert.match(f.validate().stdout, /cannot include BLOCKER or IMPORTANT findings/);
+  f.review.findings = [];
+  f.review.behavioralSweep.status = "needs_work";
+  assert.match(f.validate().stdout, /requires behavioralSweep.status/);
 });
 
 test(
@@ -347,7 +561,6 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
     execFileSync("git", args, { cwd: root, env, input, encoding: "utf8" });
   git(["init", "-q", "-b", "topic"]);
   git(["config", "commit.gpgSign", "false"]);
-  // Synthetic index-only names need not be representable on the host filesystem.
   git(["config", "core.protectNTFS", "false"]);
   git(["config", "core.hooksPath", process.platform === "win32" ? "NUL" : "/dev/null"]);
   mkdirSync(join(root, ".local"));
@@ -378,8 +591,6 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
       paths.map((path) => `100644 ${blob}\t${path}\0`).join(""),
     );
     git(["commit", "-qm", "correction"]);
-    // Let Git mark exact index names without host-specific path normalization.
-    // Only .gitignore is materialized; the synthetic paths stay in the index.
     git(["sparse-checkout", "set", "--no-cone", "/.gitignore"]);
   };
   const run = (command, envOverrides = {}) =>
@@ -399,6 +610,7 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
     const path = join(root, ".local/correction-review.json");
     const correction = JSON.parse(readFileSync(path, "utf8"));
     correction.recommendation = "READY FOR /prepare-pr";
+    completeSimplification(correction);
     correction.findings = [];
     Object.assign(correction.issueValidation, { performed: true, status: "valid" });
     Object.assign(correction.behavioralSweep, {
@@ -421,6 +633,73 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
   return { root, git, incoming, commitPaths, run, approve, assertIncomingUnchanged };
 }
 
+test("retained legacy proof authorization preserves bytes without authorizing new publication", (t) => {
+  const f = correctionFixture(t);
+  f.commitPaths(["docs/fix.md"]);
+  assert.equal(f.run("init").status, 0);
+  f.approve();
+  const reviewPath = join(f.root, ".local/correction-review.json");
+  const review = JSON.parse(readFileSync(reviewPath, "utf8"));
+  const candidate = review.pr.headSha;
+  delete review.simplification;
+  review.recommendation = "NEEDS WORK";
+  review.findings = [
+    {
+      id: "F1",
+      severity: "IMPORTANT",
+      title: "Published proof remains",
+      area: "docs/fix.md",
+      fix: "Exercise the published candidate",
+    },
+  ];
+  review.correction.resolvedFindings[0].resolution = "";
+  review.correction.proofPublication = {
+    version: 1,
+    kind: "published-candidate-proof",
+    headSha: candidate,
+    treeOid: f.git(["rev-parse", candidate + "^{tree}"]).trim(),
+    workflowSource: f.incoming,
+    workflowBinding: f.incoming,
+    expectedHostedHead: f.incoming,
+    pendingFindings: [{ id: "F1", evidence: "Published candidate proof is still required." }],
+  };
+  const bytes = JSON.stringify(review);
+  writeFileSync(reviewPath, bytes);
+  const jsonOid = f.git(["hash-object", "--no-filters", ".local/review.json"]).trim();
+  const params = {
+    review,
+    prMeta: { number: 42, headRefOid: candidate, files: [{ path: "docs/fix.md" }] },
+    findings: review.findings,
+    incoming: f.incoming,
+    head: candidate,
+    jsonOid,
+    incomingCopyOid: jsonOid,
+    forProof: true,
+    source: f.incoming,
+    workflowBinding: f.incoming,
+    reviewOid: f.git(["hash-object", "--no-filters", reviewPath]).trim(),
+  };
+  const owner = pathToFileURL(join(scripts, "pr-lib/correction-review-policy.mjs")).href;
+  const run = (options) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import {readFileSync} from "node:fs"; import {validateCorrectionReview} from ${JSON.stringify(owner)};
+validateCorrectionReview(JSON.parse(readFileSync(0, "utf8")));`,
+      ],
+      { cwd: f.root, input: JSON.stringify({ ...params, ...options }), encoding: "utf8" },
+    );
+  const retained = run({ requireSimplification: false });
+  assert.equal(retained.status, 0, retained.stdout + retained.stderr);
+  const current = run({});
+  assert.equal(current.status, 1);
+  assert.match(current.stderr, /simplification/i);
+  assert.equal(readFileSync(reviewPath, "utf8"), bytes);
+  assert.equal(f.git(["rev-parse", "HEAD"]).trim(), candidate);
+});
+
 test("correction review accepts Git path output above 1 MiB without dropping the final runtime path", (t) => {
   const f = correctionFixture(t);
   const directory = "d".repeat(80);
@@ -433,7 +712,6 @@ test("correction review accepts Git path output above 1 MiB without dropping the
   });
   const initialized = f.run("init");
   assert.equal(initialized.status, 0, initialized.stdout + initialized.stderr);
-  // A runtime path after the former capture ceiling still requires runtime proof.
   f.approve();
   const validated = f.run("validate");
   assert.equal(validated.status, 1, validated.stdout + validated.stderr);
@@ -475,10 +753,14 @@ test(
     writeFileSync(
       selectedGit,
       `#!/bin/sh
-if [ "$1" = diff ] && [ "$2" = --name-only ]; then
-  printf 'docs/partial.md\\0'
-  echo 'fixture changed-path failure' >&2
-  exit 73
+if [ "$1" = diff ]; then
+  for arg in "$@"; do
+    if [ "$arg" = --name-only ]; then
+      printf 'docs/partial.md\\0'
+      echo 'fixture changed-path failure' >&2
+      exit 73
+    fi
+  done
 fi
 exec git "$@"
 `,

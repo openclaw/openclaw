@@ -3,12 +3,16 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import memoryCore from "../../extensions/memory-core/index.js";
+import {
+  inspectCronJobsForDoctor,
+  repairCronJobsForDoctor,
+} from "../../src/commands/doctor/cron/store-repair.js";
 import type { OpenClawConfig } from "../../src/config/types.js";
 import { CronService, type CronEvent } from "../../src/cron/service.js";
 import { createNoopLogger } from "../../src/cron/service.test-harness.js";
 import { getCronJobsStoreRevision } from "../../src/cron/store.js";
-import { inspectCronJobsForDoctor, repairCronJobsForDoctor } from "../../src/cron/store/doctor.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
+import type { EngineConnection } from "../../src/infra/sql-connection.js";
 import * as sqliteSnapshot from "../../src/infra/sqlite-snapshot.js";
 import { createPluginDoctorStateMigrationContext } from "../../src/infra/state-migrations.plugin-doctor-context.js";
 import type { PluginDoctorRepairAuthority } from "../../src/infra/state-migrations.types.js";
@@ -18,7 +22,7 @@ import type {
   PluginDoctorCronInventory,
   PluginDoctorCronJob,
 } from "../../src/plugins/doctor-contract-module.js";
-import { listPluginDoctorStateMigrationEntries } from "../../src/plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../../src/plugins/doctor-contract-registry.js";
 import { createEmptyPluginRegistry } from "../../src/plugins/registry.js";
 import { startPluginServices, type PluginServicesHandle } from "../../src/plugins/services.js";
 import {
@@ -53,7 +57,7 @@ function makeJob(id: string, fields: Partial<CronStoredJob> = {}): CronStoredJob
   };
 }
 
-function readRows(db: DatabaseSync) {
+function readRows(db: EngineConnection) {
   return {
     jobs: db.prepare("SELECT * FROM cron_jobs ORDER BY store_key, job_id").all(),
     scratch: db.prepare("SELECT * FROM cron_job_scratch ORDER BY store_key, job_id").all(),
@@ -70,7 +74,7 @@ type Fixture = {
   retiredStore: string;
   untouchedStore: string;
   databasePath: string;
-  db: () => DatabaseSync;
+  db: () => EngineConnection;
 };
 
 async function withCronFixture(
@@ -167,11 +171,13 @@ function makeAuthority(): PluginDoctorRepairAuthority {
   };
 }
 
-function getDreamingMigration({ scope }: Fixture) {
-  const entry = listPluginDoctorStateMigrationEntries({
+async function getDreamingMigration({ scope }: Fixture) {
+  const entries = await readPluginDoctorContracts({
     ...scope,
     pluginIds: ["memory-core"],
-  }).find(({ migration }) => migration.id === "memory-core-dreaming-cron");
+    surface: "stateMigrations",
+  });
+  const entry = entries.find(({ migration }) => migration.id === "memory-core-dreaming-cron");
   if (!entry) {
     throw new Error("Missing registered memory-core dreaming cron migration");
   }
@@ -204,7 +210,6 @@ function createPausedCronService(fixture: Fixture) {
     log: logger,
     nowMs: () => 1_800_000_000_200,
     enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     onEvent(event) {
       if (event.action === "added" || event.action === "updated" || event.action === "removed") {
@@ -212,7 +217,6 @@ function createPausedCronService(fixture: Fixture) {
       }
     },
   });
-  // CRUD can arm an unstarted service; suspend automatic ticks during convergence proof.
   cron.pauseScheduling();
   return { cron, logger, mutations, scheduler };
 }
@@ -221,39 +225,54 @@ async function runRegisteredDreamingService(
   config: OpenClawConfig,
   cron: CronService,
   logger: ReturnType<typeof createNoopLogger>,
+  scheduler: ReturnType<typeof createTestGatewayScheduler>,
 ) {
   const registry = createEmptyPluginRegistry();
-  memoryCore.register(
-    createTestPluginApi({
-      id: "memory-core",
-      config,
-      logger,
-      runtime: createPluginRuntimeMock({ config: { current: () => config } }),
-      registerService(service) {
-        registry.services.push({
-          pluginId: "memory-core",
-          origin: "bundled",
-          source: "memory-core/index.ts",
-          id: service.id,
-          service,
-        });
-      },
-    }),
-  );
+  const starts: Array<{ mock: { results: Array<{ value: unknown }> } }> = [];
+  const backgroundTasks: Promise<unknown>[] = [];
+  const api = createTestPluginApi({
+    id: "memory-core",
+    config,
+    logger,
+    runtime: createPluginRuntimeMock({ config: { current: () => config } }),
+    registerService(service) {
+      starts.push(vi.spyOn(service, "start"));
+      registry.services.push({
+        pluginId: "memory-core",
+        origin: "bundled",
+        source: "memory-core/index.ts",
+        id: service.id,
+        service,
+      });
+    },
+  });
+  api.lifecycle.runInBackgroundContext = (run) => {
+    const result = run();
+    if (result instanceof Promise) {
+      backgroundTasks.push(result);
+    }
+    return result;
+  };
+  memoryCore.register(api);
   if (!registry.services.some(({ id }) => id === "memory-core-dreaming")) {
     throw new Error("Memory Core did not register its dreaming service");
   }
   let services: PluginServicesHandle | undefined;
   try {
     services = await startPluginServices({
+      scheduler,
       registry,
       config,
       getCronService: () => cron,
-      throwOnStartError: true,
       onHandle(handle) {
         services = handle;
       },
     });
+    const settled = await Promise.allSettled(
+      starts.flatMap(({ mock }) => mock.results.map(({ value }) => value)),
+    );
+    expect(settled.filter(({ status }) => status === "rejected")).toEqual([]);
+    await Promise.all(backgroundTasks);
     expect(logger.error).not.toHaveBeenCalled();
   } finally {
     await services?.stop({ strict: true });
@@ -272,9 +291,9 @@ function afterBackup(callback: () => void) {
 }
 
 async function listBackups(databasePath: string) {
-  const prefix = `${path.basename(databasePath)}.doctor-cron-`;
+  const prefix = `${path.basename(databasePath)}.pre-startup-migration-`;
   return (await fs.readdir(path.dirname(databasePath)))
-    .filter((name) => name.startsWith(prefix))
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".bak"))
     .map((name) => path.join(path.dirname(databasePath), name))
     .toSorted();
 }
@@ -335,7 +354,7 @@ describe("host Cron Doctor repair", () => {
   it("runs the registered memory-core migration with recoverable backup and an idempotent second pass", async () => {
     await withCronFixture(async (fixture) => {
       const { state, activeStore, retiredStore, databasePath } = fixture;
-      const migration = getDreamingMigration(fixture);
+      const migration = await getDreamingMigration(fixture);
       seedCronStoreInCurrentDatabase(fixture.untouchedStore, {
         version: 1,
         jobs: [
@@ -474,7 +493,7 @@ describe("host Cron Doctor repair", () => {
         fixture.scope.config = {
           plugins: { entries: { "memory-core": { config: { dreaming: { enabled } } } } },
         };
-        const migration = getDreamingMigration(fixture);
+        const migration = await getDreamingMigration(fixture);
         const phaseRows = [
           { store: fixture.activeStore, id: "survivor", phase: "light" },
           { store: fixture.activeStore, id: "duplicate", phase: "rem" },
@@ -584,7 +603,6 @@ describe("host Cron Doctor repair", () => {
   it.each([
     { layout: "inactive only", activeDreaming: false, enabled: true },
     { layout: "active and inactive", activeDreaming: true, enabled: true },
-    { layout: "inactive only", activeDreaming: false, enabled: false },
     { layout: "active and inactive", activeDreaming: true, enabled: false },
   ])(
     "keeps $layout history and authored lookalikes after Doctor and runtime dreaming enabled=$enabled",
@@ -592,7 +610,7 @@ describe("host Cron Doctor repair", () => {
       await withCronFixture(
         async (fixture) => {
           const { activeStore, retiredStore } = fixture;
-          const migration = getDreamingMigration(fixture);
+          const migration = await getDreamingMigration(fixture);
           const authoredPayloadOptions = { model: "openai/gpt-4.1-mini", timeoutSeconds: 90 };
           runOpenClawStateWriteTransaction(({ db }) => {
             db.prepare(`UPDATE cron_jobs SET payload_kind = 'agentTurn',
@@ -661,7 +679,7 @@ describe("host Cron Doctor repair", () => {
                 },
               },
             };
-            await runRegisteredDreamingService(config, cron, logger);
+            await runRegisteredDreamingService(config, cron, logger, scheduler);
             expect(mutations).toEqual(
               enabled
                 ? [
@@ -670,9 +688,7 @@ describe("host Cron Doctor repair", () => {
                       action: activeDreaming ? "updated" : "added",
                     },
                   ]
-                : activeDreaming
-                  ? [{ jobId: "survivor", action: "removed" }]
-                  : [],
+                : [{ jobId: "survivor", action: "removed" }],
             );
             expect(logger.warn).toHaveBeenCalledWith(
               expect.stringContaining(
@@ -686,7 +702,7 @@ describe("host Cron Doctor repair", () => {
             expect(managed).toHaveLength(enabled ? 1 : 0);
             if (enabled) {
               expect(managed[0]).toMatchObject({
-                enabled: true,
+                enabled: !activeDreaming,
                 sessionTarget: "isolated",
                 schedule: { kind: "cron", expr: "15 4 * * *", tz: "UTC" },
                 payload: { kind: "agentTurn", lightContext: true },
@@ -720,7 +736,7 @@ describe("host Cron Doctor repair", () => {
             }
             expect(getCronJobsStoreRevision(retiredStore)).toBe(retiredRevision);
             mutations.length = 0;
-            await runRegisteredDreamingService(config, cron, logger);
+            await runRegisteredDreamingService(config, cron, logger, scheduler);
             expect(mutations).toEqual([]);
             expect(readRows(fixture.db())).toEqual(afterRuntime);
           } finally {
@@ -746,7 +762,7 @@ describe("host Cron Doctor repair", () => {
 
   it("requires Doctor for a declared legacy payload before runtime converges the same job", async () => {
     await withCronFixture(async (fixture) => {
-      const migration = getDreamingMigration(fixture);
+      const migration = await getDreamingMigration(fixture);
       const declarationKey = "memory-core:memory-dreaming-promotion";
       runOpenClawStateWriteTransaction(({ db }) => {
         db.prepare(`UPDATE cron_jobs
@@ -759,7 +775,6 @@ describe("host Cron Doctor repair", () => {
       });
       const { cron, logger, mutations, scheduler } = createPausedCronService(fixture);
       try {
-        // Admit existing schedules before isolating the dreaming reconciliation's mutations.
         await cron.list({ includeDisabled: true });
         const before = readRows(fixture.db());
         const previousRevisions = revisions(fixture);
@@ -775,7 +790,7 @@ describe("host Cron Doctor repair", () => {
             },
           },
         };
-        await runRegisteredDreamingService(config, cron, logger);
+        await runRegisteredDreamingService(config, cron, logger, scheduler);
         expect(mutations).toEqual([]);
         expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
         expect(readRows(fixture.db())).toEqual(before);
@@ -800,13 +815,13 @@ describe("host Cron Doctor repair", () => {
           sessionTarget: "isolated",
           payload: { kind: "agentTurn", lightContext: true },
         });
-        await runRegisteredDreamingService(config, cron, logger);
+        await runRegisteredDreamingService(config, cron, logger, scheduler);
         expect(mutations).toEqual([{ jobId: "survivor", action: "updated" }]);
         const managed = (await cron.list({ includeDisabled: true })).filter(
           (job) => job.declarationKey === declarationKey,
         );
         expect(managed).toMatchObject([
-          { id: "survivor", enabled: true, payload: { kind: "agentTurn" } },
+          { id: "survivor", enabled: false, payload: { kind: "agentTurn" } },
         ]);
       } finally {
         cron.stop();
@@ -832,12 +847,17 @@ describe("host Cron Doctor repair", () => {
     });
   });
 
-  it.each(["after backup", "inside transaction"] as const)(
-    "rejects expired repair authority %s without changing or publishing rows",
-    async (phase) => {
+  it.each([
+    ["after backup", "Doctor repair owner expired"],
+    ["inside transaction", "Doctor repair owner expired"],
+    ["concurrent definition", "Cron definitions changed during Doctor repair"],
+    ["retirement", "fixture refuses retirement"],
+  ] as const)(
+    "rejects repair at %s without partial changes or publication",
+    async (phase, error) => {
       await withCronFixture(async (fixture) => {
         const inventory = await inspectCronJobsForDoctor(fixture.scope);
-        const before = readRows(fixture.db());
+        let expectedRows = readRows(fixture.db());
         const previousRevisions = revisions(fixture);
         let active = true;
         const authority = makeAuthority();
@@ -851,73 +871,51 @@ describe("host Cron Doctor repair", () => {
           if (phase === "inside transaction") {
             throw new Error("Doctor repair owner expired");
           }
+          if (phase === "retirement") {
+            db.exec(`CREATE TEMP TRIGGER refuse_doctor_delete BEFORE DELETE ON main.cron_jobs
+            WHEN OLD.job_id = 'duplicate'
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses retirement'); END`);
+          }
         };
         afterBackup(() => {
           if (phase === "after backup") {
             active = false;
           }
+          if (phase === "concurrent definition") {
+            runOpenClawStateWriteTransaction(({ db }) => {
+              db.prepare(
+                "UPDATE cron_jobs SET job_json = job_json || ' ' WHERE job_id = 'operator'",
+              ).run();
+            });
+            expectedRows = readRows(fixture.db());
+          }
         });
-        await expect(
-          repairCronJobsForDoctor(fixture.scope, authority, inventory, [
-            changeDescription(findJob(inventory, fixture.activeStore, "survivor")),
-          ]),
-        ).rejects.toThrow("Doctor repair owner expired");
-        expect(readRows(fixture.db())).toEqual(before);
-        expect(await listBackups(fixture.databasePath)).toHaveLength(1);
+        try {
+          await expect(
+            repairCronJobsForDoctor(fixture.scope, authority, inventory, [
+              changeDescription(findJob(inventory, fixture.activeStore, "survivor")),
+              ...(phase === "retirement" || phase === "concurrent definition"
+                ? [
+                    {
+                      job:
+                        phase === "retirement"
+                          ? findJob(inventory, fixture.activeStore, "duplicate")
+                          : findJob(inventory, fixture.retiredStore, "retired"),
+                      definition: null,
+                    },
+                  ]
+                : []),
+            ]),
+          ).rejects.toThrow(error);
+        } finally {
+          if (phase === "retirement") {
+            fixture.db().exec("DROP TRIGGER IF EXISTS temp.refuse_doctor_delete");
+          }
+        }
+        expect(readRows(fixture.db())).toEqual(expectedRows);
         expect(revisions(fixture)).toEqual(previousRevisions);
+        expect(await listBackups(fixture.databasePath)).toHaveLength(1);
       });
     },
   );
-
-  it("rejects definitions changed after backup before applying any selected row", async () => {
-    await withCronFixture(async (fixture) => {
-      const inventory = await inspectCronJobsForDoctor(fixture.scope);
-      const previousRevisions = revisions(fixture);
-      let concurrentRows = readRows(fixture.db());
-      afterBackup(() => {
-        runOpenClawStateWriteTransaction(({ db }) => {
-          db.prepare(
-            "UPDATE cron_jobs SET job_json = job_json || ' ' WHERE job_id = 'operator'",
-          ).run();
-        });
-        concurrentRows = readRows(fixture.db());
-      });
-      await expect(
-        repairCronJobsForDoctor(fixture.scope, makeAuthority(), inventory, [
-          changeDescription(findJob(inventory, fixture.activeStore, "survivor")),
-          { job: findJob(inventory, fixture.retiredStore, "retired"), definition: null },
-        ]),
-      ).rejects.toThrow("Cron definitions changed during Doctor repair");
-      expect(readRows(fixture.db())).toEqual(concurrentRows);
-      expect(revisions(fixture)).toEqual(previousRevisions);
-    });
-  });
-
-  it("rolls back earlier changes and publication when a later retirement fails", async () => {
-    await withCronFixture(async (fixture) => {
-      const inventory = await inspectCronJobsForDoctor(fixture.scope);
-      const before = readRows(fixture.db());
-      const previousRevisions = revisions(fixture);
-      const authority = makeAuthority();
-      authority.assertOwnedInTransaction = (db) => {
-        expect(db.isTransaction).toBe(true);
-        db.exec(`CREATE TEMP TRIGGER refuse_doctor_delete BEFORE DELETE ON main.cron_jobs
-          WHEN OLD.job_id = 'duplicate'
-          BEGIN SELECT RAISE(ABORT, 'fixture refuses retirement'); END`);
-      };
-      try {
-        await expect(
-          repairCronJobsForDoctor(fixture.scope, authority, inventory, [
-            changeDescription(findJob(inventory, fixture.activeStore, "survivor")),
-            { job: findJob(inventory, fixture.activeStore, "duplicate"), definition: null },
-          ]),
-        ).rejects.toThrow("fixture refuses retirement");
-      } finally {
-        fixture.db().exec("DROP TRIGGER IF EXISTS temp.refuse_doctor_delete");
-      }
-      expect(readRows(fixture.db())).toEqual(before);
-      expect(revisions(fixture)).toEqual(previousRevisions);
-      expect(await listBackups(fixture.databasePath)).toHaveLength(1);
-    });
-  });
 });

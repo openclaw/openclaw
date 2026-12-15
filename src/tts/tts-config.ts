@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   asNonArrayRecord,
@@ -13,13 +14,32 @@ import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode, TtsConfig, TtsMode, TtsProvider } from "../config/types.tts.js";
 import { mergeDeep } from "../infra/deep-merge.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeAccountId } from "../routing/session-key.js";
-import { readConfigMachineState } from "../state/config-machine-state.js";
 import { resolveConfigDir, resolveUserPath } from "../utils.js";
 import { normalizeTtsAutoMode } from "./tts-auto-mode.js";
+import type { PreparedTtsPreferences } from "./tts-preferences.js";
 export { normalizeTtsAutoMode } from "./tts-auto-mode.js";
 
-/** Routing context used to layer global, agent, channel, and account TTS config. */
+const TTS_CONFIG_RESERVED_KEYS = new Set([
+  "auto",
+  "enabled",
+  "maxTextLength",
+  "mode",
+  "modelOverrides",
+  "persona",
+  "personas",
+  "prefsPath",
+  "provider",
+  "providers",
+  "summaryModel",
+  "timeoutMs",
+]);
+
+export function isTtsConfigReservedKey(key: string): boolean {
+  return TTS_CONFIG_RESERVED_KEYS.has(key);
+}
+
 export type TtsConfigResolutionContext = {
   agentId?: string;
   channelId?: string;
@@ -47,27 +67,6 @@ function asTtsConfig(value: unknown): TtsConfig | undefined {
   return isPlainObject(value) ? (value as TtsConfig) : undefined;
 }
 
-function resolveChannelConfig(
-  cfg: OpenClawConfig,
-  channelId: string | undefined,
-): Record<string, unknown> | undefined {
-  if (!isPlainObject(cfg.channels)) {
-    return undefined;
-  }
-  const normalizedChannelId = normalizeOptionalString(channelId);
-  if (!normalizedChannelId) {
-    return undefined;
-  }
-  return asObjectRecord(
-    resolveRecordEntry(
-      cfg.channels as Record<string, unknown>,
-      normalizedChannelId,
-      normalizeLowercaseStringOrEmpty,
-    ),
-  );
-}
-
-/** Resolve effective TTS config after applying global, agent, channel, and account layers. */
 export function resolveEffectiveTtsConfig(
   cfg: OpenClawConfig,
   contextOrAgentId?: string | TtsConfigResolutionContext,
@@ -76,7 +75,11 @@ export function resolveEffectiveTtsConfig(
     typeof contextOrAgentId === "string" ? { agentId: contextOrAgentId } : (contextOrAgentId ?? {});
   const base = cfg.tts ?? {};
   const agentOverride = context.agentId ? resolveAgentConfig(cfg, context.agentId)?.tts : undefined;
-  const channelConfig = resolveChannelConfig(cfg, context.channelId);
+  const channelConfig = isPlainObject(cfg.channels)
+    ? asObjectRecord(
+        resolveRecordEntry(cfg.channels, context.channelId, normalizeLowercaseStringOrEmpty),
+      )
+    : undefined;
   const channelOverride = asTtsConfig(channelConfig?.tts);
   const accounts = isPlainObject(channelConfig?.accounts) ? channelConfig.accounts : undefined;
   const accountConfig = resolveRecordEntry(accounts, context.accountId, normalizeAccountId);
@@ -88,7 +91,6 @@ export function resolveEffectiveTtsConfig(
   return merged as TtsConfig;
 }
 
-/** Resolve the configured TTS mode, defaulting to final-answer synthesis. */
 export function resolveConfiguredTtsMode(
   cfg: OpenClawConfig,
   contextOrAgentId?: string | TtsConfigResolutionContext,
@@ -125,12 +127,39 @@ export type TtsUserPrefs = {
   };
 };
 
-export function readTtsPrefs(prefsPath: string): TtsUserPrefs {
+export function readTtsPrefs(prefsPath: string, options?: { forUpdate?: boolean }): TtsUserPrefs {
   try {
-    return asNonArrayRecord(JSON.parse(readFileSync(prefsPath, "utf8"))) as TtsUserPrefs;
-  } catch {
+    return parseTtsPrefs(readFileSync(prefsPath, "utf8"));
+  } catch (cause) {
+    return handlePrefsReadError(prefsPath, cause, options?.forUpdate);
+  }
+}
+
+export async function readTtsPrefsAsync(prefsPath: string): Promise<TtsUserPrefs> {
+  try {
+    return parseTtsPrefs(await readFile(prefsPath, "utf8"));
+  } catch (cause) {
+    return handlePrefsReadError(prefsPath, cause);
+  }
+}
+
+function parseTtsPrefs(contents: string): TtsUserPrefs {
+  return asNonArrayRecord(JSON.parse(contents)) as TtsUserPrefs;
+}
+
+function handlePrefsReadError(prefsPath: string, cause: unknown, forUpdate = false): TtsUserPrefs {
+  if (hasErrnoCode(cause, "ENOENT")) {
     return {};
   }
+  const error = new Error(
+    `Unable to read TTS preferences at ${prefsPath}. Repair the file or its permissions.`,
+    { cause },
+  );
+  if (forUpdate) {
+    throw error;
+  }
+  console.warn(`[tts] ${error.message} Using configured defaults.`);
+  return {};
 }
 
 export function resolveTtsAutoModeFromPrefs(prefs: TtsUserPrefs): TtsAutoMode | undefined {
@@ -144,42 +173,46 @@ export function resolveTtsAutoModeFromPrefs(prefs: TtsUserPrefs): TtsAutoMode | 
   return undefined;
 }
 
-/** Return whether this payload should attempt TTS based on session, prefs, and config. */
-export function shouldAttemptTtsPayload(params: {
+export async function shouldAttemptTtsPayload(params: {
   cfg: OpenClawConfig;
+  preparedTtsPreferences: PreparedTtsPreferences;
   ttsAuto?: string;
   agentId?: string;
   channelId?: string;
   accountId?: string;
-}): boolean {
+}): Promise<boolean> {
   const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
-  if (sessionAuto) {
-    return sessionAuto !== "off";
-  }
-
-  const raw = resolveEffectiveTtsConfig(params.cfg, params);
-  const scopedPrefsPath = (raw as TtsConfig & { prefsPath?: string }).prefsPath;
-  const machinePrefsPath = readConfigMachineState<string>("tts.prefsPath");
-  const prefsAuto = resolveTtsAutoModeFromPrefs(
-    readTtsPrefs(resolveTtsPrefsPathValue(scopedPrefsPath, () => machinePrefsPath)),
-  );
-  if (prefsAuto) {
-    return prefsAuto !== "off";
-  }
-
-  const configuredAuto = normalizeTtsAutoMode(raw?.auto);
-  if (configuredAuto) {
-    return configuredAuto !== "off";
-  }
-  return raw?.enabled === true;
+  return sessionAuto
+    ? sessionAuto !== "off"
+    : shouldAttemptConfiguredTtsPayload(params, resolveEffectiveTtsConfig(params.cfg, params));
 }
 
-/** Return whether TTS directive markup should be stripped from user-visible text. */
-export function shouldCleanTtsDirectiveText(
+async function shouldAttemptConfiguredTtsPayload(
   params: Parameters<typeof shouldAttemptTtsPayload>[0],
-): boolean {
-  if (!shouldAttemptTtsPayload(params)) {
+  raw: TtsConfig,
+): Promise<boolean> {
+  const scopedPrefsPath = (raw as TtsConfig & { prefsPath?: string }).prefsPath;
+  const prefsAuto = resolveTtsAutoModeFromPrefs(
+    await readTtsPrefsAsync(
+      resolveTtsPrefsPathValue(
+        scopedPrefsPath,
+        () => params.preparedTtsPreferences.machinePrefsPath,
+      ),
+    ),
+  );
+  return (prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off") !== "off";
+}
+
+export async function shouldCleanTtsDirectiveText(
+  params: Parameters<typeof shouldAttemptTtsPayload>[0],
+): Promise<boolean> {
+  const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
+  if (sessionAuto === "off") {
     return false;
   }
-  return resolveEffectiveTtsConfig(params.cfg, params).modelOverrides?.enabled !== false;
+  const raw = resolveEffectiveTtsConfig(params.cfg, params);
+  return (
+    (sessionAuto !== undefined || (await shouldAttemptConfiguredTtsPayload(params, raw))) &&
+    raw.modelOverrides?.enabled !== false
+  );
 }

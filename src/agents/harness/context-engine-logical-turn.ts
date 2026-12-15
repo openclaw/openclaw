@@ -9,13 +9,13 @@ import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
 import {
   hasSameContextEngineInstance,
   resolveLogicalTurnContextEngines,
+  type LogicalTurnContextEngineResolution,
 } from "../../context-engine/registry.js";
 import { disposeContextEngineSources } from "../../context-engine/registry.resources.js";
 import type { ContextEngine, ContextEngineOperation } from "../../context-engine/types.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { recordAgentCleanupFailure, runAgentCleanupStep } from "../run-cleanup-timeout.js";
 
-type LogicalTurnSelectionState = "unselected" | "selected" | "started" | "disposed";
+type LogicalTurnSelectionState = "unselected" | "selected" | "started" | "handed-over" | "disposed";
 
 type EffectiveContextEngineRef = Readonly<{
   engine: ContextEngine;
@@ -26,13 +26,13 @@ type EffectiveContextEngineRef = Readonly<{
 }>;
 
 export type ContextEngineLogicalTurnLease = {
-  /** Compatibility getter for internal callers while the single context object is threaded. */
   readonly engine: ContextEngine;
   readonly effectiveEngine: ContextEngine;
   readonly effectiveEngineId: string;
   readonly effectiveEnginePluginId?: string;
   readonly degraded: boolean;
   readonly degradedReason?: string;
+  readonly disposed: boolean;
   selectForHost: (params: {
     host: ContextEngineHostSupport;
     operation: ContextEngineOperation;
@@ -40,31 +40,15 @@ export type ContextEngineLogicalTurnLease = {
   }) => EffectiveContextEngineRef;
   degradeBeforeStart: (reason: string) => EffectiveContextEngineRef;
   begin: () => EffectiveContextEngineRef;
+  handOver: () => Promise<void>;
+  rebind: () => Promise<void>;
+  onDispose: (key: string, settle: () => Promise<void>) => void;
   deferDisposalUntil: (promise: Promise<unknown>) => void;
   dispose: () => Promise<void>;
 };
 
-export function selectContextEngineForTranscriptHost(params: {
-  lease: ContextEngineLogicalTurnLease;
-  host: ContextEngineHostSupport;
-  operation: ContextEngineOperation;
-  recorder: Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt" | "hasPersisted"> | undefined;
-}): EffectiveContextEngineRef {
-  const admission = params.recorder?.getAdmissionReceipt();
-  // Selection runs during turn preparation, before the user turn is written, so an admitted
-  // receipt does not exist yet on the paths that persist during the run. A receipt is only
-  // owed once the turn has actually been persisted: until then there is no admitted entry for
-  // the fence to anchor to, so there is nothing to degrade over.
-  if (params.recorder && !admission && params.recorder.hasPersisted()) {
-    return params.lease.degradeBeforeStart(
-      "current-turn transcript admission receipt is unavailable",
-    );
-  }
-  return params.lease.selectForHost({
-    host: params.host,
-    operation: params.operation,
-    requiresDurableCommit: params.recorder !== undefined,
-  });
+function getEffectiveEngineRef(resolution: LogicalTurnContextEngineResolution) {
+  return resolution.configuredFailure === undefined ? resolution.configured : resolution.fallback;
 }
 
 export async function createContextEngineLogicalTurnLease(params: {
@@ -72,37 +56,39 @@ export async function createContextEngineLogicalTurnLease(params: {
   config?: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
-  warn?: (message: string) => void;
+  awaitSessionDiffBaseline?: () => Promise<void>;
 }): Promise<ContextEngineLogicalTurnLease> {
   const { runId, sessionId } = params.identity;
-  const resolution = await resolveLogicalTurnContextEngines(params.config, {
-    initialize: ensureContextEnginesInitialized,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-    onCleanupFailure: recordAgentCleanupFailure,
-  });
+  const resolve = (configuredFailure?: string) =>
+    resolveLogicalTurnContextEngines(params.config, {
+      configuredFailure,
+      initialize: ensureContextEnginesInitialized,
+      agentDir: params.agentDir,
+      workspaceDir: params.workspaceDir,
+      beforeCustomEngine: params.awaitSessionDiffBaseline,
+      onCleanupFailure: recordAgentCleanupFailure,
+    });
+  let resolution = await resolve();
   let state: LogicalTurnSelectionState = "unselected";
-  let effective = resolution.configured;
-  let degradedReason = resolution.configuredFailure;
   let warned = false;
   const disposalHolds = new Set<Promise<unknown>>();
+  const settlements = new Map<string, () => Promise<void>>();
   const isBaselineEngineSelection =
     resolution.configuredFailure === undefined &&
     resolution.configured.registeredId === resolution.fallback.registeredId;
 
-  const asEffective = (): EffectiveContextEngineRef =>
-    Object.freeze({
-      ...effective,
-      mode: degradedReason ? "legacy-degraded" : "configured",
-      ...(degradedReason ? { reason: degradedReason } : {}),
-    });
+  const asEffective = (): EffectiveContextEngineRef => ({
+    ...getEffectiveEngineRef(resolution),
+    mode: resolution.configuredFailure ? "legacy-degraded" : "configured",
+    ...(resolution.configuredFailure ? { reason: resolution.configuredFailure } : {}),
+  });
 
   const warnOnce = (reason: string) => {
     if (warned) {
       return;
     }
     warned = true;
-    (params.warn ?? console.warn)(
+    console.warn(
       `[context-engine] Context engine "${sanitizeForLog(resolution.configuredId)}" degraded to "${sanitizeForLog(resolution.fallback.registeredId)}" for this logical turn: ${sanitizeForLog(reason)}. ` +
         `The "${sanitizeForLog(resolution.fallback.registeredId)}" engine will handle only this turn; configuration is unchanged, and "${sanitizeForLog(resolution.configuredId)}" will be retried next turn.`,
     );
@@ -119,12 +105,14 @@ export async function createContextEngineLogicalTurnLease(params: {
       return asEffective();
     }
     if (state === "started") {
+      if (resolution.configuredFailure !== undefined) {
+        return asEffective();
+      }
       throw new Error("context-engine logical turn selection is already pinned");
     }
-    degradedReason ??= reason;
-    effective = resolution.fallback;
+    resolution.configuredFailure ??= reason;
     state = "selected";
-    warnOnce(degradedReason);
+    warnOnce(resolution.configuredFailure);
     return asEffective();
   };
 
@@ -134,7 +122,7 @@ export async function createContextEngineLogicalTurnLease(params: {
     requiresDurableCommit: boolean;
   }): string | undefined => {
     const support = evaluateContextEngineHostSupport({
-      contextEngineInfo: effective.engine.info,
+      contextEngineInfo: getEffectiveEngineRef(resolution).engine.info,
       operation: selection.operation,
       host: selection.host,
     });
@@ -142,23 +130,18 @@ export async function createContextEngineLogicalTurnLease(params: {
       return `host "${selection.host.id}" is missing ${support.missingCapabilities.join(", ")}`;
     }
     if (isBaselineEngineSelection) {
-      // Legacy delegates durable transcript ownership to SessionManager, so only its
-      // actual host requirements apply to repeated logical-turn selection.
       return undefined;
     }
     if (
-      // A recorder-backed turn will be admitted during the run, so the declaration is required
-      // whether or not the receipt exists yet at selection time. Gating this on the receipt alone
-      // would let an engine that declares durable advancement but omits current-turn fencing run
-      // on fresh turns, which the documented contract sends to legacy.
       selection.requiresDurableCommit &&
-      effective.engine.info.transcriptSemantics?.currentTurnFence !== "before-current-turn-entry-v1"
+      getEffectiveEngineRef(resolution).engine.info.transcriptSemantics?.currentTurnFence !==
+        "before-current-turn-entry-v1"
     ) {
       return "current-turn transcript fencing is not declared";
     }
     if (
       selection.requiresDurableCommit &&
-      !supportsContextEngineDurableTurnAdvancement(effective.engine)
+      !supportsContextEngineDurableTurnAdvancement(getEffectiveEngineRef(resolution).engine)
     ) {
       return "atomic idempotent turn advancement is not declared";
     }
@@ -169,30 +152,58 @@ export async function createContextEngineLogicalTurnLease(params: {
     degradeBeforeStart(resolution.configuredFailure);
   }
 
+  const disposeEngines = async (resolved: typeof resolution) => {
+    const engines = [resolved.configured.engine, resolved.fallback.engine];
+    const distinctEngines = engines.filter((engine, index) =>
+      engines.slice(0, index).every((other) => !hasSameContextEngineInstance(engine, other)),
+    );
+    await Promise.allSettled(
+      distinctEngines.map((engine) =>
+        runAgentCleanupStep({
+          runId,
+          sessionId,
+          step: "context-engine-dispose",
+          log: { warn: console.warn },
+          cleanup: async () => {
+            const sources = new Set(
+              engines
+                .filter((other) => hasSameContextEngineInstance(engine, other))
+                .flatMap((other) => resolved.sourceResources?.get(other) ?? []),
+            );
+            await disposeContextEngineSources(engine, [...sources]);
+          },
+        }),
+      ),
+    );
+  };
+
   const lease: ContextEngineLogicalTurnLease = {
     get engine() {
-      return effective.engine;
+      return getEffectiveEngineRef(resolution).engine;
     },
     get effectiveEngine() {
-      return effective.engine;
+      return getEffectiveEngineRef(resolution).engine;
     },
     get effectiveEngineId() {
-      return effective.registeredId;
+      return getEffectiveEngineRef(resolution).registeredId;
     },
     get effectiveEnginePluginId() {
-      return effective.ownerPluginId;
+      return getEffectiveEngineRef(resolution).ownerPluginId;
     },
     get degraded() {
-      return degradedReason !== undefined;
+      return resolution.configuredFailure !== undefined;
     },
     get degradedReason() {
-      return degradedReason;
+      return resolution.configuredFailure;
+    },
+    get disposed() {
+      return state === "disposed";
     },
     selectForHost(selection) {
       if (state === "disposed") {
         throw new Error("context-engine logical turn lease is already disposed");
       }
-      if (degradedReason) {
+      if (resolution.configuredFailure !== undefined) {
         return asEffective();
       }
       const issue = resolveSelectionIssue(selection);
@@ -217,6 +228,34 @@ export async function createContextEngineLogicalTurnLease(params: {
       state = "started";
       return asEffective();
     },
+    async handOver() {
+      if (state !== "started") {
+        return;
+      }
+      state = "handed-over";
+      resolution.fallbackLifetime?.abort();
+      await disposeEngines(resolution);
+    },
+    async rebind() {
+      if (state !== "handed-over") {
+        return;
+      }
+      const next = await resolve(resolution.configuredFailure);
+      if (resolution.configuredFailure === undefined && next.configuredFailure !== undefined) {
+        await disposeEngines(next);
+        throw new Error(
+          `context engine "${resolution.configuredId}" is unavailable after plugin reload: ${next.configuredFailure}`,
+        );
+      }
+      resolution = next;
+      state = "started";
+    },
+    onDispose(key, settle) {
+      if (state === "disposed") {
+        throw new Error("context-engine logical turn lease is already disposed");
+      }
+      settlements.set(key, settle);
+    },
     deferDisposalUntil(promise) {
       if (state === "disposed") {
         throw new Error("context-engine logical turn lease is already disposed");
@@ -228,38 +267,29 @@ export async function createContextEngineLogicalTurnLease(params: {
       if (state === "disposed") {
         return;
       }
+      const ownsEngines = state !== "handed-over";
       state = "disposed";
-      const engines = [resolution.configured.engine, resolution.fallback.engine];
-      const distinctEngines = engines.filter((engine, index) =>
-        engines.slice(0, index).every((other) => !hasSameContextEngineInstance(engine, other)),
+      resolution.fallbackLifetime?.abort();
+      await Promise.all(
+        [...settlements.values()].map((cleanup) =>
+          runAgentCleanupStep({
+            runId,
+            sessionId,
+            step: "context-engine-turn-settlement",
+            log: { warn: console.warn },
+            cleanup,
+          }),
+        ),
       );
-      // Dispose instances in parallel so their deadlines do not stack. The
-      // shared helper records each failure before one-shot cleanup checks ownership.
-      const disposeEngines = async () => {
-        await Promise.allSettled(
-          distinctEngines.map((engine) =>
-            runAgentCleanupStep({
-              runId,
-              sessionId,
-              step: "context-engine-dispose",
-              log: { warn: params.warn ?? console.warn },
-              cleanup: async () => {
-                const sources = new Set(
-                  engines
-                    .filter((other) => hasSameContextEngineInstance(engine, other))
-                    .flatMap((other) => resolution.sourceResources?.get(other) ?? []),
-                );
-                await disposeContextEngineSources(engine, [...sources]);
-              },
-            }),
-          ),
-        );
-      };
-      if (disposalHolds.size > 0) {
-        void Promise.allSettled(disposalHolds).then(disposeEngines);
+      settlements.clear();
+      if (!ownsEngines) {
         return;
       }
-      await disposeEngines();
+      if (disposalHolds.size > 0) {
+        void Promise.allSettled(disposalHolds).then(() => disposeEngines(resolution));
+        return;
+      }
+      await disposeEngines(resolution);
     },
   };
   return lease;

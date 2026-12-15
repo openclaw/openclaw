@@ -1,10 +1,9 @@
-// Imessage plugin module verifies provider message ownership in the local Messages database.
 import type { SqliteWorkerStore } from "openclaw/plugin-sdk/sqlite-runtime";
 import { isIMessageEmailChatIdentifier, type IMessageChatContext } from "./chat-context.js";
 import { openIMessageChatDbReader, type IMessageChatDbOperations } from "./chat-db.js";
 import { resolveLocalIMessageChatDbPath } from "./cli-path.js";
 
-type IMessageResourceBinding = "match" | "mismatch" | "unavailable";
+type IMessageResourceBinding = "match" | "mismatch" | "missing" | "unavailable";
 
 export function normalizeIMessageMessageGuidForLookup(messageId: string): string {
   const trimmed = messageId.trim();
@@ -113,6 +112,9 @@ export async function checkIMessageResourceBinding(params: {
       return "unavailable";
     }
     const rows = await store.execute({ type: "messageChats", input: { messageGuid } });
+    if (rows.length === 0) {
+      return "missing";
+    }
     const matched = rows.some(
       (row) =>
         (!hasChatId || row.chatId === chatId) &&
@@ -129,8 +131,6 @@ export async function checkIMessageResourceBinding(params: {
   } finally {
     try {
       await store?.close();
-    } catch {
-      // Best-effort cleanup after a read-only authorization query.
-    }
+    } catch {}
   }
 }

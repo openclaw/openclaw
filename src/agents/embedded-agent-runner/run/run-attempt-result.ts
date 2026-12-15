@@ -6,8 +6,8 @@ import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js"
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function normalizeEmbeddedRunAttemptResult(
-  attempt: EmbeddedRunAttemptResult,
-): EmbeddedRunAttemptResult {
+  attempt: EmbeddedRunAttemptWithReceiptEvidence,
+): EmbeddedRunAttemptWithReceiptEvidence {
   const runtimeContinuationReplayMetadata =
     attempt.runtimeContinuationStarted === true
       ? { hadPotentialSideEffects: true, replaySafe: false }
@@ -31,7 +31,7 @@ export function normalizeEmbeddedRunAttemptResult(
     replayMetadata: runtimeContinuationReplayMetadata ??
       attempt.replayMetadata ?? { hadPotentialSideEffects: true, replaySafe: false },
     currentAttemptReplayMetadata:
-      runtimeContinuationReplayMetadata ?? attempt.currentAttemptReplayMetadata ?? undefined,
+      runtimeContinuationReplayMetadata ?? attempt.currentAttemptReplayMetadata,
   });
 }
 
@@ -59,8 +59,6 @@ export function buildTraceToolSummary(params: {
   return {
     calls: params.toolMetas.length,
     tools,
-    // Per-call error metadata is additive to the shipped harness result contract.
-    // Keep the prior any-failure signal for external harnesses that do not emit it yet.
     failures: failedToolCalls || Number(Boolean(params.lastToolError)),
     ...(params.lastToolError
       ? { unresolvedError: { toolName: params.lastToolError.toolName } }
@@ -71,12 +69,8 @@ export function buildTraceToolSummary(params: {
 export function resolveSuccessfulToolNames(
   attempt: Pick<EmbeddedRunAttemptWithReceiptEvidence, "toolMetas" | "successfulNestedToolNames">,
 ): string[] {
-  const successfulToolNames = normalizeUniqueTrimmedStringList(
-    attempt.toolMetas.filter((entry) => entry.isError === false).map((entry) => entry.toolName),
-  );
-  const missingNestedToolNames = normalizeUniqueTrimmedStringList(attempt.successfulNestedToolNames)
-    .filter((name) => !successfulToolNames.includes(name))
-    .toSorted();
-  successfulToolNames.push(...missingNestedToolNames);
-  return successfulToolNames;
+  return normalizeUniqueTrimmedStringList([
+    ...attempt.toolMetas.filter((entry) => entry.isError === false).map((entry) => entry.toolName),
+    ...normalizeUniqueTrimmedStringList(attempt.successfulNestedToolNames).toSorted(),
+  ]);
 }

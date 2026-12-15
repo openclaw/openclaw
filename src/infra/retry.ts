@@ -1,4 +1,3 @@
-// Adapts the dependency-free retry scheduler to core runtime facilities.
 import {
   createRetryRunner,
   resolveRetryConfig,
@@ -9,6 +8,7 @@ import {
 } from "../../packages/retry/src/index.js";
 import { getRetryAttemptErrors, recordRetryAttemptErrors } from "./retry-attempt-errors.js";
 import { generateSecureFraction } from "./secure-random.js";
+import { isStateDatabaseAdmissionClosedError } from "./sqlite-error-diagnostics.js";
 
 export { resolveRetryConfig, type RetryConfig, type RetryInfo, type RetryOptions };
 
@@ -19,15 +19,13 @@ function createRetryFailure(rawAttemptErrors: readonly unknown[]): Error {
     "Non-Error thrown",
   );
   if (attemptErrors.length > 1) {
-    // Preserve terminal-error identity while carrying all attempts into
-    // duplicate-send decisions outside the channel adapter.
     recordRetryAttemptErrors(failure, attemptErrors);
   }
   return failure;
 }
 
-/** Runs an async operation until it succeeds, policy stops, or attempts are exhausted. */
 export const retryAsync = createRetryRunner({
+  shouldRetry: (error) => !isStateDatabaseAdmissionClosedError(error),
   random: generateSecureFraction,
   createFailure: createRetryFailure,
 });

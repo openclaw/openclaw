@@ -1,8 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginManifestProviderRequestProvider } from "./manifest-types.js";
 
-/** Manifest parsing and prepared metadata use the same provider request policy. */
 export function normalizeManifestProviderRequestProvider(
   value: unknown,
 ): PluginManifestProviderRequestProvider | undefined {
@@ -20,7 +20,21 @@ export function normalizeManifestProviderRequestProvider(
   const providerRequest = {
     ...(family ? { family } : {}),
     ...(compatibilityFamily ? { compatibilityFamily } : {}),
+    ...(isRecord(value.modelParamsSchema) ? { modelParamsSchema: value.modelParamsSchema } : {}),
     ...(openAICompletions ? { openAICompletions } : {}),
   } satisfies PluginManifestProviderRequestProvider;
   return Object.keys(providerRequest).length > 0 ? providerRequest : undefined;
+}
+
+export function collectPluginProviderRequestOwners(plugins: readonly PluginManifestRecord[]) {
+  const owners = new Map<
+    string,
+    { plugin: PluginManifestRecord; policy: PluginManifestProviderRequestProvider }
+  >();
+  for (const plugin of plugins) {
+    for (const [provider, policy] of Object.entries(plugin.providerRequest?.providers ?? {})) {
+      owners.set(provider, { plugin, policy });
+    }
+  }
+  return owners;
 }

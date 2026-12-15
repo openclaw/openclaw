@@ -1,16 +1,14 @@
 import { buildControlUiResourcePath } from "../../../../src/gateway/control-ui-resource-routes.js";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { resolveControlUiAuthCandidates } from "../../app/control-ui-auth.ts";
 import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 
 const ALLOWED_PLUGIN_ICON_MIME_TYPES = new Set(["image/png", "image/svg+xml", "image/x-icon"]);
-type PluginIconAuthSource = Parameters<typeof resolveControlUiAuthCandidates>[0];
-
-function normalizeMimeType(contentType: string | null): string {
-  return contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-}
+export const SVG_ARTWORK_MIME_TYPES = new Set(["image/svg+xml"]);
+export const THEME_BACKGROUND_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 type FetchProxiedIconParams = {
-  auth: PluginIconAuthSource;
+  auth: Parameters<typeof resolveControlUiAuthCandidates>[0];
   authCandidates?: readonly string[];
   resourceBasePath: string;
   gatewayUrl: string;
@@ -21,8 +19,6 @@ export type PluginIconFetchContext = Omit<FetchProxiedIconParams, "signal">;
 
 function cancelUnreadResponseBody(response: Response): void {
   if (!response.bodyUsed) {
-    // Cancellation is best-effort cleanup; a stalled stream must not block
-    // auth fallback or completion of the rejected icon request.
     void response.body?.cancel().catch(() => undefined);
   }
 }
@@ -30,7 +26,7 @@ function cancelUnreadResponseBody(response: Response): void {
 export async function fetchProxiedIconBlobUrl(
   params: FetchProxiedIconParams,
   routeUrl: string,
-  svgOnly = false,
+  allowedTypes: ReadonlySet<string> = ALLOWED_PLUGIN_ICON_MIME_TYPES,
 ): Promise<string | null> {
   if (!hasSameOriginGatewayTransport(params.gatewayUrl)) {
     return null;
@@ -44,26 +40,22 @@ export async function fetchProxiedIconBlobUrl(
     if (candidate) {
       headers.Authorization = `Bearer ${candidate}`;
     }
-    const response = await fetch(routeUrl, {
+    const response = await fetchControlUiResource(routeUrl, {
       method: "GET",
       headers,
       credentials: "same-origin",
       signal: params.signal,
     });
     if (!response.ok) {
-      // Retry and rejection paths never consume the stream. Release it without
-      // delaying the auth fallback or the rejected icon result.
       cancelUnreadResponseBody(response);
       if (response.status === 401 || response.status === 403) {
         continue;
       }
       return null;
     }
-    const contentType = normalizeMimeType(response.headers.get("content-type"));
-    if (
-      !ALLOWED_PLUGIN_ICON_MIME_TYPES.has(contentType) ||
-      (svgOnly && contentType !== "image/svg+xml")
-    ) {
+    const contentType =
+      response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    if (!allowedTypes.has(contentType)) {
       cancelUnreadResponseBody(response);
       return null;
     }
@@ -80,12 +72,10 @@ export async function fetchProxiedIconBlobUrl(
 export function fetchPluginIconBlobUrl(
   params: FetchProxiedIconParams & { pluginId: string },
 ): Promise<string | null> {
-  const routeUrl = buildControlUiResourcePath(
-    "pluginIcon",
-    params.resourceBasePath,
-    params.pluginId,
+  return fetchProxiedIconBlobUrl(
+    params,
+    buildControlUiResourcePath("pluginIcon", params.resourceBasePath, params.pluginId),
   );
-  return fetchProxiedIconBlobUrl(params, routeUrl);
 }
 
 export function fetchPluginActivityIconBlobUrl(
@@ -97,32 +87,31 @@ export function fetchPluginActivityIconBlobUrl(
     params.pluginId,
   );
   const routeUrl = params.tool ? `${path}?tool=${encodeURIComponent(params.tool)}` : path;
-  return fetchProxiedIconBlobUrl(params, routeUrl, true);
+  return fetchProxiedIconBlobUrl(params, routeUrl, SVG_ARTWORK_MIME_TYPES);
 }
 
 export function fetchCatalogIconBlobUrl(
   params: FetchProxiedIconParams & { iconUrl: string },
 ): Promise<string | null> {
-  const routeUrl = buildControlUiResourcePath(
-    "catalogIcon",
-    params.resourceBasePath,
-    params.iconUrl,
+  return fetchProxiedIconBlobUrl(
+    params,
+    buildControlUiResourcePath("catalogIcon", params.resourceBasePath, params.iconUrl),
   );
-  return fetchProxiedIconBlobUrl(params, routeUrl);
 }
 
 export function fetchLinkFaviconBlobUrl(
   params: FetchProxiedIconParams & { hostname: string },
 ): Promise<string | null> {
-  const routeUrl = buildControlUiResourcePath(
-    "linkFavicon",
-    params.resourceBasePath,
-    params.hostname,
+  return fetchProxiedIconBlobUrl(
+    params,
+    buildControlUiResourcePath("linkFavicon", params.resourceBasePath, params.hostname),
   );
-  return fetchProxiedIconBlobUrl(params, routeUrl);
 }
 
-export type PluginThemeArtworkFetchParams = { url: string } & Partial<FetchProxiedIconParams>;
+export type PluginThemeArtworkFetchParams = {
+  url: string;
+  background?: boolean;
+} & Partial<FetchProxiedIconParams>;
 
 export function fetchPluginThemeArtworkBlobUrl(
   params: PluginThemeArtworkFetchParams,

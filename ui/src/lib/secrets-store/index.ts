@@ -1,5 +1,7 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type {
   SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
@@ -8,7 +10,10 @@ import { isSensitiveEnvName } from "../../../../src/secrets/secret-env-name.js";
 import { parseSecretStoreDotEnvText } from "../../../../src/secrets/store/dotenv.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSecretsStoreEnglish } from "../../i18n/locales/en-secrets-store.ts";
 import { formatUiError } from "../format-error.ts";
+
+registerSecretsStoreEnglish();
 
 export type SecretsStoreDraft = {
   name: string;
@@ -23,6 +28,7 @@ export type SecretsStoreState = {
   client: GatewayBrowserClient | null;
   connected: boolean;
   entries: SecretStoreEntry[];
+  ownerId: string | undefined;
   loaded: boolean;
   loading: boolean;
   busy: boolean;
@@ -36,6 +42,7 @@ export function createInitialSecretsStoreState(
     client: snapshot.client ?? null,
     connected: snapshot.connected ?? false,
     entries: [],
+    ownerId: undefined,
     loaded: false,
     loading: false,
     busy: false,
@@ -43,15 +50,22 @@ export function createInitialSecretsStoreState(
   };
 }
 
+const requestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+
 async function refreshSnapshot(
   state: SecretsStoreState,
   client: GatewayBrowserClient,
 ): Promise<boolean> {
-  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {});
+  const result = await client.request<SecretsStoreListResult>(
+    "secrets.store.list",
+    {},
+    requestDeadline,
+  );
   if (state.client !== client || !state.connected) {
     return false;
   }
   state.entries = result.entries;
+  state.ownerId = result.ownerId?.trim() || undefined;
   state.loaded = true;
   return true;
 }
@@ -62,6 +76,7 @@ export async function loadSecretsStore(state: SecretsStoreState): Promise<boolea
     return false;
   }
   state.loading = true;
+  state.ownerId = undefined;
   state.error = null;
   try {
     return await refreshSnapshot(state, client);
@@ -77,25 +92,61 @@ export async function loadSecretsStore(state: SecretsStoreState): Promise<boolea
   }
 }
 
+type SingleStoreMutation = (client: GatewayBrowserClient) => Promise<SecretsStoreMutationResult>;
+type BulkStoreMutation = { entries: readonly SecretsStoreBulkEntry[] };
+type BulkStoreResult = { saved: number; warningCount: number };
+
+function mutateAndReload(
+  state: SecretsStoreState,
+  mutation: SingleStoreMutation,
+): Promise<SecretsStoreMutationResult | null>;
+function mutateAndReload(
+  state: SecretsStoreState,
+  mutation: BulkStoreMutation,
+): Promise<BulkStoreResult | null>;
 async function mutateAndReload(
   state: SecretsStoreState,
-  mutate: (client: GatewayBrowserClient) => Promise<SecretsStoreMutationResult>,
-): Promise<SecretsStoreMutationResult | null> {
+  mutation: SingleStoreMutation | BulkStoreMutation,
+): Promise<SecretsStoreMutationResult | BulkStoreResult | null> {
   const client = state.client;
-  if (!client || !state.connected || state.busy) {
+  const bulk = typeof mutation !== "function";
+  if (!client || !state.connected || state.busy || (bulk && mutation.entries.length === 0)) {
     return null;
   }
   state.busy = true;
   state.error = null;
   let result: SecretsStoreMutationResult | null = null;
+  let saved = 0;
+  let warningCount = 0;
   let mutationError: unknown;
   try {
-    result = await mutate(client);
+    if (bulk) {
+      for (const entry of mutation.entries) {
+        const reply = await client.request<SecretsStoreMutationResult>("secrets.store.set", entry);
+        saved += 1;
+        state.loaded = false;
+        warningCount = Math.max(warningCount, reply.warningCount ?? 0);
+        await refreshSnapshot(state, client);
+      }
+    } else {
+      result = await mutation(client);
+      state.loaded = false;
+    }
   } catch (error) {
-    mutationError = error;
+    mutationError =
+      bulk && saved < mutation.entries.length
+        ? new Error(
+            `${t("secretsStore.partial", {
+              saved: String(saved),
+              total: String(mutation.entries.length),
+            })} ${t("secretsStore.partialFailure", { error: formatUiError(error) })}`,
+          )
+        : error;
   }
   try {
-    await refreshSnapshot(state, client);
+    if (!bulk || mutationError) {
+      await refreshSnapshot(state, client);
+    }
   } catch (error) {
     mutationError ??= error;
   } finally {
@@ -104,7 +155,7 @@ async function mutateAndReload(
       state.error = mutationError ? formatUiError(mutationError) : null;
     }
   }
-  return mutationError ? null : result;
+  return bulk ? (saved === mutation.entries.length ? { saved, warningCount } : null) : result;
 }
 
 export function setSecretsStoreEntry(
@@ -123,6 +174,23 @@ export function setSecretsStoreEntry(
         : {}),
     }),
   );
+}
+
+export function updateSecretsStoreAllowedHosts(
+  state: SecretsStoreState,
+  params: Omit<SecretsStoreAllowedHostsParams, "allowedHosts"> & { allowedHosts: string },
+): Promise<SecretsStoreMutationResult | null> {
+  return mutateAndReload(state, (client) => {
+    state.ownerId = undefined;
+    return client.request<SecretsStoreMutationResult>(
+      "secrets.store.allowedHosts",
+      {
+        ...params,
+        allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
+      },
+      requestDeadline,
+    );
+  });
 }
 
 export function deleteSecretsStoreEntry(
@@ -148,46 +216,9 @@ export function parseSecretsStoreBulkInput(
   return { entries, invalidNames };
 }
 
-export async function bulkSetSecretsStoreEntries(
+export function bulkSetSecretsStoreEntries(
   state: SecretsStoreState,
   entries: readonly SecretsStoreBulkEntry[],
 ): Promise<{ saved: number; warningCount: number } | null> {
-  const client = state.client;
-  if (!client || !state.connected || state.busy || entries.length === 0) {
-    return null;
-  }
-  state.busy = true;
-  state.error = null;
-  let saved = 0;
-  let warningCount = 0;
-  let mutationError: unknown;
-  try {
-    for (const entry of entries) {
-      const result = await client.request<SecretsStoreMutationResult>("secrets.store.set", entry);
-      saved += 1;
-      warningCount = Math.max(warningCount, result.warningCount ?? 0);
-      await refreshSnapshot(state, client);
-    }
-  } catch (error) {
-    mutationError = new Error(
-      t("secretsStore.partial", {
-        saved: String(saved),
-        total: String(entries.length),
-        error: formatUiError(error),
-      }),
-    );
-  }
-  try {
-    if (mutationError) {
-      await refreshSnapshot(state, client);
-    }
-  } catch (error) {
-    mutationError ??= error;
-  } finally {
-    if (state.client === client) {
-      state.busy = false;
-      state.error = mutationError ? formatUiError(mutationError) : null;
-    }
-  }
-  return mutationError ? null : { saved, warningCount };
+  return mutateAndReload(state, { entries });
 }

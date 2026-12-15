@@ -1,8 +1,5 @@
-import type { PluginManifestContracts } from "./manifest-types.js";
-
-const MANIFEST_CONTRACT_KEYS = [
+export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
   "codeModeExecutors",
-  "embeddedExtensionFactories",
   "agentToolResultMiddleware",
   "trustedToolPolicies",
   "externalAuthProviders",
@@ -10,6 +7,8 @@ const MANIFEST_CONTRACT_KEYS = [
   "embeddingProviders",
   "speechProviders",
   "realtimeTranscriptionProviders",
+  "selectDictationOnInstall",
+  "downloadDictationModelOnInstall",
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
@@ -21,18 +20,24 @@ const MANIFEST_CONTRACT_KEYS = [
   "webFetchProviders",
   "webSearchProviders",
   "workerProviders",
+  "workerProfileSuggestions",
+  "storageProviders",
   "usageProviders",
   "migrationProviders",
   "gatewayMethodDispatch",
+  "commandRuntimeCapabilities",
+  "sessionScheduledTurns",
+  "subagentProfiles",
+  "repositoryIntegrations",
+  "conversationAccess",
   "tools",
-] as const satisfies readonly (keyof PluginManifestContracts)[];
+] as const;
 
-type MissingManifestContractKeys = Exclude<
-  keyof PluginManifestContracts,
-  (typeof MANIFEST_CONTRACT_KEYS)[number]
->;
+export const CONVERSATION_ACCESS_SURFACE_ENTRY = "conversationAccess: read";
 
-// Parsing, catalog overlays, and capability consent must account for the same families.
-export const PLUGIN_MANIFEST_CONTRACT_KEYS: MissingManifestContractKeys extends never
-  ? typeof MANIFEST_CONTRACT_KEYS
-  : never = MANIFEST_CONTRACT_KEYS;
+export const TRANSCRIPT_SOURCE_LOCATOR_FIELDS = [
+  "accountId",
+  "guildId",
+  "channelId",
+  "meetingUrl",
+] as const;

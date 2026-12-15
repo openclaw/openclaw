@@ -1,4 +1,4 @@
-import { isChatStopCommandText } from "../gateway/chat-abort.js";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 
 export type TuiPendingSubmit =
   | { phase: "sending"; runId: string; draftText: string }
@@ -16,11 +16,15 @@ export type TuiChatSubmitAdmission =
 
 export type TuiChatSubmitBlock = Exclude<TuiChatSubmitAdmission, { status: "allowed" }>;
 
-/** Session-transition state captured when Enter reached the submit coalescer. */
 export type TuiChatSubmitSnapshot = {
   historyLoaded: boolean;
   sessionTransition: "new" | "reset" | null;
   sessionTransitionEpoch: number;
+};
+
+export type TuiEditorSubmit = {
+  snapshot?: TuiChatSubmitSnapshot;
+  restoreDraft: () => void;
 };
 
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };
@@ -91,13 +95,10 @@ export function reconcilePendingSubmitHistory(
   if (!runId || !reconciledRunIds.includes(runId)) {
     return false;
   }
-  // History proves the Gateway accepted this submit even if reconnect hid
-  // its registration event. Release the admission gate or the idle TUI stays blocked.
   state.pendingSubmit = null;
   return true;
 }
 
-/** History selection owns the target before session-dependent work can begin. */
 export function resolveTuiSessionActionAdmission(params: {
   isConnected: boolean;
   historyLoaded: boolean;
@@ -156,7 +157,7 @@ export function resolveTuiChatSubmitAdmission(params: {
     return sessionAdmission;
   }
   if (
-    isChatStopCommandText(params.message) &&
+    isAbortRequestText(params.message) &&
     (params.activeChatRunId || params.pendingSubmit?.phase === "accepted")
   ) {
     return { status: "allowed" };

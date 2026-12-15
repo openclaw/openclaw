@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -11,8 +12,6 @@ const requestSignals = resolveGlobalSingleton<AsyncLocalStorage<AbortSignal>>(
 export function getSessionMcpRequestSignal(): AbortSignal | undefined {
   const caller = requestSignals.getStore();
   const owner = getAsyncWorkSignal();
-  // Retiring a work owner must cancel MCP requests before joining their handlers;
-  // transport disposal happens later, after the handlers release their leases.
   return caller && owner ? AbortSignal.any([caller, owner]) : (caller ?? owner);
 }
 
@@ -21,4 +20,59 @@ export function runWithSessionMcpRequestSignal<T>(
   run: () => T,
 ): T {
   return signal ? requestSignals.run(signal, run) : run();
+}
+
+const CALL_AUTHORITY_KEY = Symbol.for("openclaw.sessionMcpToolCallAuthority");
+type CallAuthority = (() => void) | { delegated: () => void };
+const callAuthorities = resolveGlobalSingleton<AsyncLocalStorage<CallAuthority>>(
+  CALL_AUTHORITY_KEY,
+  () => new AsyncLocalStorage(),
+);
+
+function getSessionMcpToolCallAuthority(): (() => void) | undefined {
+  const current = callAuthorities.getStore();
+  return typeof current === "function" ? current : current?.delegated;
+}
+
+export function runWithSessionMcpToolCallAuthority<T>(
+  assertCurrent: (() => void) | undefined,
+  run: () => T,
+): T {
+  if (!assertCurrent) {
+    return run();
+  }
+  return typeof callAuthorities.getStore() === "object"
+    ? runWithDelegatedMcpToolCallAuthority(assertCurrent, run)
+    : callAuthorities.run(assertCurrent, run);
+}
+
+export function runWithDelegatedMcpToolCallAuthority<T>(
+  assertCurrent: () => void,
+  run: () => T,
+): T {
+  const outer = getSessionMcpToolCallAuthority();
+  const delegated =
+    !outer || outer === assertCurrent
+      ? assertCurrent
+      : () => {
+          outer();
+          assertCurrent();
+        };
+  return callAuthorities.run({ delegated }, run);
+}
+
+export function runOutsideSessionMcpToolCallAuthority<T>(run: () => T): T {
+  return callAuthorities.exit(run);
+}
+
+export function withSessionMcpCallerAuthority<A extends unknown[], T>(
+  request: (...args: A) => Promise<T>,
+): (...args: A) => Promise<T> {
+  const callerAuthority = getSessionMcpToolCallAuthority();
+  return callerAuthority
+    ? (...args) => {
+        callerAuthority();
+        return withGuardedFetchRequestAuthority(callerAuthority, () => request(...args));
+      }
+    : request;
 }

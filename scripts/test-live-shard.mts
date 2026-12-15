@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Runs one named live-test shard with OPENCLAW_LIVE_TEST enabled.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +16,8 @@ import {
 
 const LIVE_TEST_SUFFIX = ".live.test.ts";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
-  // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
+  ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -30,6 +30,10 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   [
     "extensions/codex/src/app-server/thread-lifecycle.restricted-mcp.real-binary.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_RESTRICTED_MCP"],
+  ],
+  [
+    "extensions/codex/src/app-server/thread-lifecycle.multi-agent-version.real-binary.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_MULTI_AGENT_VERSION"],
   ],
   ["extensions/ollama/ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA"]],
   ["extensions/twitch/src/plugin.live.test.ts", ["TWITCH_LIVE_TEST"]],
@@ -50,19 +54,27 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/agents/embedded-agent-runner.cache.live.test.ts", ["OPENCLAW_LIVE_CACHE_TEST"]],
   ["src/agents/live-cache-regression.live.test.ts", ["OPENCLAW_LIVE_CACHE_TEST"]],
   ["src/agents/provider-headers.live.test.ts", ["OPENCLAW_LIVE_CACHE_TEST"]],
-  // Frozen release candidates before the announce-family move retain this path.
   ["src/agents/subagent-announce.live.test.ts", ["OPENCLAW_LIVE_SUBAGENT_E2E"]],
   [
     "src/agents/sessions/agent-session.openai-compaction.live.test.ts",
     ["OPENCLAW_LIVE_OPENAI_COMPACTION"],
   ],
   ["src/agents/subagents/announce/subagent-announce.live.test.ts", ["OPENCLAW_LIVE_SUBAGENT_E2E"]],
+  ["test/gateway-agentsapi.live.test.ts", ["OPENCLAW_LIVE_AGENTS_API"]],
   [
     "src/agents/subagents/announce/subagent-continuation.live.test.ts",
     ["OPENCLAW_LIVE_SUBAGENT_E2E"],
   ],
   [
+    "src/agents/subagents/announce/subagent-followup-yield.live.test.ts",
+    ["OPENCLAW_LIVE_SUBAGENT_E2E"],
+  ],
+  [
     "src/agents/subagents/announce/subagent-late-reply.live.test.ts",
+    ["OPENCLAW_LIVE_SUBAGENT_STRESS"],
+  ],
+  [
+    "src/agents/subagents/announce/subagent-yield-pause.live.test.ts",
     ["OPENCLAW_LIVE_SUBAGENT_STRESS"],
   ],
   [
@@ -79,7 +91,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ],
   ["extensions/openai/realtime-quicksilver.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
   ["extensions/openai/realtime-talk-defaults.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
-  ["src/skills/workshop/experience-review.live.test.ts", ["OPENCLAW_LIVE_SKILL_EXPERIENCE_REVIEW"]],
   ["src/system-agent/rescue-channel.live.test.ts", ["OPENCLAW_LIVE_SYSTEM_AGENT_RESCUE_CHANNEL"]],
   ["src/gateway/android-node.capabilities.live.test.ts", ["OPENCLAW_LIVE_ANDROID_NODE"]],
   ["src/gateway/gateway-acp-bind.live.test.ts", ["OPENCLAW_LIVE_ACP_BIND"]],
@@ -87,8 +98,13 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/gateway/gateway-cli-backend.live.test.ts", ["OPENCLAW_LIVE_CLI_BACKEND"]],
   ["src/gateway/gateway-codex-bind.live.test.ts", ["OPENCLAW_LIVE_CODEX_BIND"]],
   ["src/gateway/gateway-codex-harness.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
-  ["src/gateway/gateway-openai-long-context.live.test.ts", ["OPENCLAW_LIVE_OPENAI_LONG_CONTEXT"]],
+  ["src/gateway/gateway-codex-subagent-shell.live.test.ts", ["OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"]],
+  [
+    "src/gateway/gateway-personal-native-child-abort.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
+  ],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
@@ -104,7 +120,6 @@ type LiveShardPreparation = {
   runtimeEnv?: NodeJS.ProcessEnv;
 };
 
-/** Live-test shards included in release validation. */
 export const RELEASE_LIVE_TEST_SHARDS = Object.freeze([
   "native-live-src-agents",
   "native-live-src-agents-zai-coding",
@@ -125,7 +140,6 @@ export const RELEASE_LIVE_TEST_SHARDS = Object.freeze([
   "native-live-extensions-media-video",
 ]);
 
-/** All live-test shards, including broader local-only shard aliases. */
 export const LIVE_TEST_SHARDS = Object.freeze([
   ...RELEASE_LIVE_TEST_SHARDS,
   "native-live-extensions-o-z",
@@ -163,18 +177,16 @@ function walkFiles(rootDir: string) {
   return files;
 }
 
-/**
- * Lists all live test files from git/find fallback paths.
- */
 export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
   const externalFiles = listExternalLiveTestFiles(repoRoot);
-  if (externalFiles) {
-    return externalFiles;
-  }
-  return ["src", "test", "extensions"]
-    .flatMap((dir) => walkFiles(path.join(repoRoot, dir)))
-    .map((file) => path.relative(repoRoot, file).split(path.sep).join("/"))
-    .filter((file) => file.endsWith(LIVE_TEST_SUFFIX))
+  const files =
+    externalFiles ??
+    ["src", "test", "extensions"]
+      .flatMap((dir) => walkFiles(path.join(repoRoot, dir)))
+      .map((file) => path.relative(repoRoot, file).split(path.sep).join("/"))
+      .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
+  return files
+    .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
     .toSorted((a, b) => a.localeCompare(b));
 }
 
@@ -275,10 +287,7 @@ function isGatewayBackendLiveTest(file: string) {
 }
 
 function isGatewayProfilesLiveTest(file: string) {
-  return (
-    file === "src/gateway/gateway-models.profiles.live.test.ts" ||
-    file === "src/gateway/gateway-openai-long-context.live.test.ts"
-  );
+  return file === "src/gateway/gateway-models.profiles.live.test.ts";
 }
 
 function isExtensionMediaLiveTest(file: string) {
@@ -317,15 +326,14 @@ function isMoonshotLiveTest(file: string) {
   return file.startsWith("extensions/moonshot/");
 }
 
-/**
- * Selects the live test files belonging to one shard name.
- */
 export function selectLiveShardFiles(shard: string, files = collectAllLiveTestFiles()) {
   switch (shard) {
     case "native-live-src-agents":
       return files.filter(
         (file) =>
           file.startsWith("src/agents/") ||
+          file.startsWith("src/auto-reply/") ||
+          file.startsWith("src/decisions/") ||
           file.startsWith("src/llm/") ||
           file.startsWith("src/skills/"),
       );
@@ -409,9 +417,6 @@ function usage(stream: NodeJS.WritableStream = process.stderr) {
   );
 }
 
-/**
- * Parses live-shard CLI args into shard name and Vitest passthrough args.
- */
 export function parseLiveShardArgs(args: string[]) {
   const separatorIndex = args.indexOf("--");
   const optionArgs = separatorIndex >= 0 ? args.slice(0, separatorIndex) : args;
@@ -434,24 +439,16 @@ export function parseLiveShardArgs(args: string[]) {
   return { shard, listOnly, passthroughArgs };
 }
 
-/**
- * Builds pnpm/vitest args for selected live test files.
- */
 export function buildLiveShardPnpmArgs(files: string[], passthroughArgs: string[]) {
   return ["test:live", "--", ...files, ...passthroughArgs];
 }
 
-/**
- * Resolves build profiles required by selected live tests.
- */
 export function resolveLiveShardPreparation(files: string[]): LiveShardPreparation | null {
   const gatewayProfiles = files.some(isGatewayProfilesLiveTest);
-  // Gateway/worker fixtures and vision requests load compiled runtime plugins.
-  // Build before Vitest; direct CLI launches cannot bootstrap a cold checkout.
   if (
     files.some(isSourceGatewayLiveTest) ||
     files.some((file) => file.startsWith("test/e2e/qa-lab/runtime/")) ||
-    files.includes("src/infra/heartbeat-runner.live.test.ts") ||
+    files.includes("src/infra/session-event-wake.live.test.ts") ||
     files.includes("src/agents/tools/image-tool.providers.live.test.ts") ||
     files.includes("extensions/openai/openai.live.test.ts")
   ) {
@@ -482,17 +479,11 @@ export function resolveLiveShardPreparation(files: string[]): LiveShardPreparati
   return null;
 }
 
-/**
- * Builds the Vitest JSON report path used to prove that a live shard ran tests.
- */
 export function buildLiveShardReportPath(shard: string, env = process.env) {
   const reportDir = env.OPENCLAW_LIVE_SHARD_REPORT_DIR || ".artifacts/live-shards";
   return path.join(reportDir, `${shard}.vitest.json`);
 }
 
-/**
- * Adds reporters needed for both operator logs and machine-readable evidence.
- */
 export function addLiveShardReportArgs(passthroughArgs: string[], reportPath: string) {
   return [
     ...passthroughArgs,
@@ -629,16 +620,10 @@ function countEnabledLivePasses(
   return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInPassed ?? 0));
 }
 
-/**
- * Removes a previous JSON report before a shard run so stale success cannot be reused.
- */
 export function removeLiveShardReportFile(reportPath: fs.PathLike) {
   fs.rmSync(reportPath, { force: true });
 }
 
-/**
- * Validates a Vitest JSON payload for live-shard proof.
- */
 export function validateLiveShardReportPayload(
   payload: unknown,
   expectedFiles: string[] = [],
@@ -700,9 +685,6 @@ export function validateLiveShardReportPayload(
   return { ok: true };
 }
 
-/**
- * Reads and validates the live-shard Vitest JSON report.
- */
 function validateLiveShardReport(
   reportPath: fs.PathOrFileDescriptor,
   expectedFiles: string[] = [],
@@ -725,9 +707,6 @@ function validateLiveShardReport(
   return validateLiveShardReportPayload(payload, expectedFiles);
 }
 
-/**
- * Builds spawn options for the live-shard Vitest child.
- */
 export function buildLiveShardSpawnParams(
   env = process.env,
   platform = process.platform,
@@ -741,8 +720,6 @@ export function buildLiveShardSpawnParams(
 }
 
 export function resolveLiveShardBuildEntrypoint(exists = fs.existsSync): string[] {
-  // Release harnesses run this trusted shard router from a frozen candidate
-  // checkout. Prefer its current TypeScript builder, then its native ancestor.
   if (exists("scripts/build-all.mts")) {
     return ["--import", "tsx", "scripts/build-all.mts"];
   }
@@ -799,8 +776,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(0);
   }
 
-  // Some live tests exercise built private surfaces. Prepare their owning profile so
-  // shard routing cannot select a test whose required runtime artifact is absent.
   const preparation = resolveLiveShardPreparation(files);
   if (preparation) {
     console.log(

@@ -1,4 +1,3 @@
-// Keeps fake-terminal test-only logs and opaque-session fixtures independently bounded.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +11,7 @@ import {
   waitForFixtureLogEntry,
   type FixtureLogEntry,
 } from "./tui-pty-harness-assertion-test-support.js";
+import { tuiFixtureReceipts, tuiFixtureRecordSource } from "./tui-pty-receipts-test-support.js";
 import {
   createTuiReconnectRelease,
   TUI_PTY_RECONNECT_FIXTURE,
@@ -30,8 +30,9 @@ import { startRuntimePty, type PtyRun } from "./tui-pty-test-support.js";
 
 export * from "./tui-pty-harness-assertion-test-support.js";
 
+export { tuiFixtureReceipts } from "./tui-pty-receipts-test-support.js";
+
 const activeRuns: PtyRun[] = [];
-const OUTPUT_TIMEOUT_MS = 2_000;
 const EXIT_TIMEOUT_MS = 4_000;
 
 export async function disposeActiveTuiFixtures(): Promise<void> {
@@ -65,13 +66,14 @@ export async function startTuiFixture(
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_THEME: "dark",
         OPENCLAW_TUI_PTY_LOG_PATH: logPath,
+        PI_PROGRAM_STATUS: "0",
         NO_COLOR: undefined,
         ...opts.env,
         ...startupRelease.env,
         ...reconnectRelease.env,
       },
       exitTimeoutMs: EXIT_TIMEOUT_MS,
-      outputTimeoutMs: OUTPUT_TIMEOUT_MS,
+      outputTimeoutMs: 2_000,
     },
   );
 
@@ -85,9 +87,13 @@ export async function startTuiFixture(
     releaseReconnect: reconnectRelease.releaseReconnect,
     waitForLogEntry: async (
       predicate: (entry: FixtureLogEntry, index: number) => boolean,
-      timeoutMs?: number,
+      signal: AbortSignal,
     ) =>
-      await waitForFixtureLogEntry(logPath, predicate, timeoutMs ?? OUTPUT_TIMEOUT_MS, run.output),
+      await waitForFixtureLogEntry(logPath, predicate, {
+        receipts: tuiFixtureReceipts,
+        run,
+        signal,
+      }),
     cleanup: async () => {
       await run.dispose();
       await rm(tempDir, { recursive: true, force: true });
@@ -98,7 +104,6 @@ export async function startTuiFixture(
 export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixtureOptions = {}) {
   const tuiUrl = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.tui);
   const prepared = tuiUrl.pathname.endsWith(".js");
-  // Direct source runs retain TSX; prepared runs compile this final generated fixture before launch.
   const scriptPath = path.join(dir, `run-tui-pty-fixture.${prepared ? "mjs" : "mts"}`);
   const tuiModuleUrl = tuiUrl.href;
   const payloadsModuleUrl = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.embeddedPayloads).href;
@@ -108,7 +113,8 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
   ).href;
   const tuiBackendTypeUrl = pathToFileURL(path.join(process.cwd(), "src/tui/tui-backend.ts")).href;
   const source = `
-      import { appendFileSync, existsSync, watch, watchFile, unwatchFile } from "node:fs";
+      ${tuiFixtureRecordSource()}
+      import { existsSync, watch, watchFile, unwatchFile } from "node:fs";
       import { dirname, join } from "node:path";
       import { DatabaseSync } from "node:sqlite";
       import { buildEmbeddedRunPayloads } from ${JSON.stringify(payloadsModuleUrl)};
@@ -117,7 +123,6 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
       import type { TuiBackend } from ${JSON.stringify(tuiBackendTypeUrl)};
       import { runTui } from ${JSON.stringify(tuiModuleUrl)};
 
-      const actionLogPath = process.env.OPENCLAW_TUI_PTY_LOG_PATH;
       const gatewayStatus = process.env.OPENCLAW_TUI_PTY_GATEWAY_STATUS ?? "fixture gateway ok";
       const startupDelayMs = Number(process.env.OPENCLAW_TUI_PTY_STARTUP_DELAY_MS ?? 0);
       ${TUI_PTY_STARTUP_SESSION_FIXTURE.variables(opts.failInitialHistory === true)}
@@ -172,13 +177,6 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
         : null;
       let pendingPluginApprovalRun: { runId: string; sessionKey: string } | null = null;
       ${TUI_PTY_TASK_FIXTURE.variables}
-
-      function record(method: string, payload?: unknown) {
-        if (!actionLogPath) {
-          return;
-        }
-        appendFileSync(actionLogPath, JSON.stringify({ method, payload }) + "\\n", "utf8");
-      }
 
       function sessionEntry(key = "main") {
         const isModeSource = key.endsWith(":mode-source");
@@ -598,6 +596,10 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
 
         async createSession(opts: Parameters<TuiBackend["createSession"]>[0]) {
           record("createSession", opts);
+          const releasePath = process.env.OPENCLAW_TUI_PTY_CREATE_RELEASE_PATH;
+          while (releasePath && !existsSync(releasePath)) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
           const key = "agent:main:" + opts.key;
           return { ok: true, key, entry: { ...sessionEntry(key), sessionId: "created-session" } };
         }
@@ -673,7 +675,7 @@ export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixt
           config: {
             agents: {
               defaults: { model: "fixture-provider/fixture-model" },
-              entries: { main: { default: true } },
+              entries: { main: {} },
             },
             session: { scope: "per-sender", mainKey: "main" },
           },

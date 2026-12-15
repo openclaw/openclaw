@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs/promises";
+import { resolveAuthProfileDatabasePath } from "../../agents/auth-profiles/sqlite.js";
+import { clearRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import { recordAgentCleanupFailure } from "../../agents/run-cleanup-timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -8,17 +11,32 @@ import {
   getAsyncWorkSignal,
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import { redactStatusSecrets } from "../status-all/format.js";
 
 const log = createSubsystemLogger("models/probe");
 
-/** Probe-owned files and locks follow actual work without extending run admission. */
+export async function disposeAuthProbeDirectory(
+  ownedDir: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<void> {
+  clearRuntimeAuthProfileStoreSnapshot(ownedDir);
+  try {
+    await disposeOpenClawAgentDatabaseByPath(resolveAuthProfileDatabasePath(ownedDir), { env });
+  } catch (cause) {
+    throw new Error(
+      `Auth probe database cleanup failed; retained ${ownedDir}: ${formatErrorMessage(cause)}`,
+      { cause },
+    );
+  }
+  await fs.rm(ownedDir, { recursive: true, force: true });
+}
+
 export async function createAuthProbeWork(signal?: AbortSignal) {
   const parent = captureAsyncWorkTracker();
   const parentSignal = getAsyncWorkSignal();
   const ready = createDeferredCore();
   const completion = createDeferredCore();
-  // Register before target setup: a sibling failure can end pMap while this probe still runs.
   void parent(() => {
     ready.resolve();
     return completion.promise;
@@ -39,6 +57,7 @@ export async function createAuthProbeWork(signal?: AbortSignal) {
     }
   }
   return {
+    settled: completion.promise.catch(() => {}),
     run<T>(operation: () => T | Promise<T>): Promise<T> {
       return work.track(operation);
     },
@@ -65,9 +84,8 @@ export async function createAuthProbeWork(signal?: AbortSignal) {
         await finish();
         return;
       }
-      // The reported probe can return while its caller still owns this physical cleanup.
       void finish().catch((error: unknown) => {
-        log.warn(`Auth probe cleanup failed: ${redactStatusSecrets(formatErrorMessage(error))}`);
+        log.warn(`Auth check cleanup failed: ${redactStatusSecrets(formatErrorMessage(error))}`);
       });
     },
   };

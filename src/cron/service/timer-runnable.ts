@@ -1,4 +1,5 @@
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type { CronJob } from "../types.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
@@ -8,33 +9,40 @@ import {
   isJobEnabled,
   isTimeScheduledJob,
   resolveJobErrorBackoffUntilMs,
+  resolveJobLastRunEndedAtMs,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
-import type { CronServiceState } from "./state.js";
-import { isScheduledTerminalOneShotRetry } from "./timer-trigger.js";
+import {
+  pendingOneShotFollowUpAtMs,
+  resolveForcePreservedOneShotAtMs,
+} from "./one-shot-schedule.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
-/**
- * Reports whether a cron job's last completed occurrence is older than its previous
- * effective slot, which is how restart catch-up detects a missed run once
- * nextRunAtMs has already advanced past it.
- */
 export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): boolean {
   const lastTriggerEvalAtMs = job.trigger ? job.state.lastTriggerEvalAtMs : undefined;
+  const lastRunStatus = resolveJobLastRunStatus(job);
+  const coveredThroughMs =
+    lastRunStatus === "ok" || lastRunStatus === "skipped"
+      ? resolveJobLastRunEndedAtMs(job)
+      : job.state.lastRunAtMs;
   const lastRunAtMs =
     lastTriggerEvalAtMs === undefined
-      ? job.state.lastRunAtMs
-      : Math.max(job.state.lastRunAtMs ?? lastTriggerEvalAtMs, lastTriggerEvalAtMs);
+      ? coveredThroughMs
+      : Math.max(coveredThroughMs ?? lastTriggerEvalAtMs, lastTriggerEvalAtMs);
   const nextRunAtMs = job.state.nextRunAtMs;
-  // Pacing supersedes intervening natural slots. Both startup admission and
-  // backoff repair must retain that occurrence instead of inventing a miss.
+  const rateLimitedSchedule =
+    lastRunStatus === "error" &&
+    job.state.lastErrorReason === "rate_limit" &&
+    (job.state.lastRunAtMs ?? 0) >= (job.state.scheduleActivatedAtMs ?? 0);
   if (
     typeof lastRunAtMs !== "number" ||
     !Number.isFinite(lastRunAtMs) ||
     hasPendingCronTriggerInterval(job, nowMs) ||
     (hasScheduledNextRunAtMs(nextRunAtMs) &&
-      job.state.pacedNextRunAtMs === nextRunAtMs &&
-      nowMs < nextRunAtMs)
+      nowMs < nextRunAtMs &&
+      (job.state.pacedNextRunAtMs === nextRunAtMs ||
+        job.state.forcePreservedNextRunAtMs === nextRunAtMs ||
+        rateLimitedSchedule))
   ) {
     return false;
   }
@@ -44,16 +52,9 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
   } catch {
     return false;
   }
-  if (
-    typeof previousRunAtMs !== "number" ||
-    !Number.isFinite(previousRunAtMs) ||
-    previousRunAtMs <= lastRunAtMs
-  ) {
+  if (previousRunAtMs === undefined || previousRunAtMs <= lastRunAtMs) {
     return false;
   }
-  // Slots computed from freshly edited scheduling inputs never existed before
-  // those inputs took effect, so they are not missed runs. lastRunAtMs belongs
-  // to the retired schedule and would otherwise stay stale forever (#91944).
   const activatedAtMs = job.state.scheduleActivatedAtMs;
   if (typeof activatedAtMs !== "number" || !Number.isFinite(activatedAtMs)) {
     return true;
@@ -64,6 +65,7 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
 export function isRunnableJob(params: {
   job: CronJob;
   nowMs: number;
+  forced?: boolean;
   skipAtIfAlreadyRan?: boolean;
   allowCronMissedRunByLastRun?: boolean;
   activeInProcess?: boolean;
@@ -72,15 +74,23 @@ export function isRunnableJob(params: {
   if (!job.state) {
     job.state = {};
   }
-  if (!isJobEnabled(job) || !isTimeScheduledJob(job)) {
+  if (
+    !hasCanonicalCronDeliveryMode(job.delivery) ||
+    hasActiveCronRun(job, params.activeInProcess)
+  ) {
     return false;
   }
-  if (hasActiveCronRun(job, params.activeInProcess)) {
+  if (params.forced) {
+    return true;
+  }
+  if (
+    !isJobEnabled(job) ||
+    !isTimeScheduledJob(job) ||
+    nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)
+  ) {
     return false;
   }
   const next = job.state.nextRunAtMs;
-  // A recorded startup deferral also owns the missed-slot path across restarts.
-  // Keep their dominant no-due path ahead of run-history normalization.
   if (
     hasScheduledNextRunAtMs(next) &&
     nowMs < next &&
@@ -90,15 +100,14 @@ export function isRunnableJob(params: {
   }
   const lastRunStatus = resolveJobLastRunStatus(job);
   if (params.skipAtIfAlreadyRan && job.schedule.kind === "at" && lastRunStatus) {
-    // The recovery owner recorded pending work after checking the exact task
-    // identity. Its scheduled slot remains due even when the old run started later.
-    if (hasScheduledNextRunAtMs(next) && job.state.startupCatchupAtMs === next) {
+    if (
+      hasScheduledNextRunAtMs(next) &&
+      (job.state.startupCatchupAtMs === next || resolveForcePreservedOneShotAtMs(job) === next)
+    ) {
       return nowMs >= next;
     }
     const lastRun = job.state.lastRunAtMs;
     const nextRun = job.state.nextRunAtMs;
-    // Terminal history belongs to the old occurrence. A matching newer
-    // one-shot still owns its scheduled catch-up after a restart.
     if (
       typeof lastRun === "number" &&
       typeof nextRun === "number" &&
@@ -107,25 +116,18 @@ export function isRunnableJob(params: {
     ) {
       return nowMs >= nextRun;
     }
-    // Other terminal one-shots stay consumed unless their owner explicitly
-    // scheduled a failed/skipped retry (#24355, #91775).
-    if (isScheduledTerminalOneShotRetry(job, lastRunStatus, lastRun, nextRun)) {
-      return typeof nextRun === "number" && nowMs >= nextRun;
-    }
-    return false;
+    const followUp = pendingOneShotFollowUpAtMs(job, lastRunStatus);
+    return followUp !== undefined && nowMs >= followUp;
   }
   if (isErrorBackoffPending(job, nowMs, lastRunStatus)) {
-    // Error retry windows are anchored at run end; persisted start-based
-    // retry timestamps from older state must not bypass active backoff.
     return false;
   }
   if (hasScheduledNextRunAtMs(next) && nowMs >= next) {
     const lastRunAtMs = job.state.lastRunAtMs;
-    // Startup loads persisted state before maintenance recompute. Suppress a
-    // completed stale slot, but still replay a newer slot due by restart time.
     const alreadyCompletedDueCronSlot =
       params.allowCronMissedRunByLastRun &&
       job.schedule.kind === "cron" &&
+      job.state.forcePreservedNextRunAtMs !== next &&
       (lastRunStatus === "ok" || lastRunStatus === "skipped") &&
       typeof lastRunAtMs === "number" &&
       Number.isFinite(lastRunAtMs) &&
@@ -139,7 +141,8 @@ export function isRunnableJob(params: {
     } catch {
       return false;
     }
-    return typeof latestRunAtMs === "number" && latestRunAtMs > lastRunAtMs;
+    const lastEndedAtMs = resolveJobLastRunEndedAtMs(job) ?? lastRunAtMs;
+    return latestRunAtMs !== undefined && latestRunAtMs > lastEndedAtMs;
   }
   if (!params.allowCronMissedRunByLastRun || job.schedule.kind !== "cron") {
     return false;
@@ -157,8 +160,4 @@ function isErrorBackoffPending(
   }
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
   return backoffUntilMs !== undefined && nowMs < backoffUntilMs;
-}
-
-export function collectRunnableJobs(state: CronServiceState, nowMs: number): CronJob[] {
-  return state.store?.jobs.filter((job) => isRunnableJob({ job, nowMs })) ?? [];
 }

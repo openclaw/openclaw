@@ -10,6 +10,8 @@ import {
   materializeUtilityModelSeparation,
   resolveUtilityModelSeparationError,
 } from "../../../config/utility-model-separation-migration.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
+import { runBestEffortCleanup } from "../../../infra/non-fatal-cleanup.js";
 import { enablePluginWithCapabilityConsent } from "../../../plugins/enable.js";
 import { resolvePreferredProviderForAuthChoice } from "../../../plugins/provider-auth-choice-preference.js";
 import { resolveManifestProviderAuthChoice } from "../../../plugins/provider-auth-choices.js";
@@ -25,7 +27,6 @@ import type {
   ProviderPlugin,
 } from "../../../plugins/types.js";
 import type { RuntimeEnv } from "../../../runtime.js";
-import { createLazyRuntimeNamedExport } from "../../../shared/lazy-runtime.js";
 import { createNonInteractiveLoggingPrompter } from "../../non-interactive-prompter.js";
 import {
   prepareAgentModelDefaults,
@@ -39,12 +40,6 @@ import {
   ensureModelSelectionRuntimePlugins,
 } from "../../runtime-plugin-install.js";
 
-const loadAuthChoicePluginProvidersRuntime = createLazyRuntimeNamedExport(
-  () => import("./auth-choice.plugin-providers.runtime.js"),
-  "authChoicePluginProvidersRuntime",
-);
-
-/** Applies a plugin-defined auth choice, or returns undefined when it is not plugin-backed. */
 export async function applyNonInteractivePluginProviderChoice(
   params: {
     nextConfig: OpenClawConfig;
@@ -62,7 +57,6 @@ export async function applyNonInteractivePluginProviderChoice(
   };
   let nextConfig = params.nextConfig;
   const prefixedProviderId = parseProviderPluginMethodChoice(params.authChoice)?.providerId;
-  // Prefixed choices bypass generic validation, so reject empty IDs before provider discovery.
   if (prefixedProviderId === "") {
     return reject(
       `Auth choice ${JSON.stringify(params.authChoice)} is missing a provider id. Use "${PROVIDER_PLUGIN_CHOICE_PREFIX}<provider-id>".`,
@@ -100,13 +94,11 @@ export async function applyNonInteractivePluginProviderChoice(
     }
     nextConfig = enabled.config;
   }
-  // Provider discovery is lazy so non-plugin auth choices do not pull plugin
-  // runtime code into the basic non-interactive setup path.
   const {
     resolveOwningPluginIdsForProviderRef,
     resolveProviderPluginChoice,
     resolvePluginProviders,
-  } = await loadAuthChoicePluginProvidersRuntime();
+  } = (await import("./auth-choice.plugin-providers.runtime.js")).authChoicePluginProvidersRuntime;
   const owningPluginIds = preferredProviderId
     ? resolveOwningPluginIdsForProviderRef({
         provider: preferredProviderId,
@@ -138,8 +130,6 @@ export async function applyNonInteractivePluginProviderChoice(
   });
   if (!providerChoice) {
     if (prefixedProviderId) {
-      // Explicit provider-plugin choices are user intent; fail closed if the
-      // target provider is unavailable rather than falling back to core auth.
       return reject(
         [
           `Auth choice "${params.authChoice}" was not matched to a trusted provider plugin.`,
@@ -147,7 +137,6 @@ export async function applyNonInteractivePluginProviderChoice(
         ].join("\n"),
       );
     }
-    // Keep mismatch diagnostics metadata-only so untrusted workspace plugins are not loaded.
     const untrustedOnlyManifestMatch =
       !trustedManifestMatch &&
       resolveManifestProviderAuthChoice(params.authChoice, {
@@ -156,8 +145,6 @@ export async function applyNonInteractivePluginProviderChoice(
         includeUntrustedWorkspacePlugins: true,
       });
     if (untrustedOnlyManifestMatch) {
-      // Manifest metadata can identify untrusted matches without loading the
-      // plugin implementation, preserving workspace trust boundaries.
       return reject(
         [
           `Auth choice "${params.authChoice}" matched a provider plugin that is not trusted or enabled for setup.`,
@@ -259,8 +246,6 @@ export async function applyNonInteractivePluginProviderChoice(
   const method = providerChoice.method;
   const modelTarget = providerChoice.wizard?.modelTarget;
   if (!method.runNonInteractive) {
-    // Interactive-only plugin setup methods may prompt, so non-interactive
-    // setup must reject them before entering plugin code.
     return reject(
       [
         `Auth choice "${params.authChoice}" requires interactive mode.`,
@@ -297,7 +282,7 @@ export async function applyNonInteractivePluginProviderChoice(
     await import("../../../system-agent/setup-inference-credentials.js");
   let result: OpenClawConfig | null;
   if (
-    isSetupCredentialReplacement({
+    await isSetupCredentialReplacement({
       provider: providerChoice.provider.id,
       baseConfig: params.baseConfig,
       agentDir,
@@ -305,10 +290,12 @@ export async function applyNonInteractivePluginProviderChoice(
   ) {
     const [
       { withAuthProfileStoreAgentDir, clearRuntimeAuthProfileStoreSnapshot },
-      { loadAuthProfileStoreWithoutExternalProfiles, saveAuthProfileStore },
+      { loadAuthProfileStoreWithoutExternalProfilesAsync, saveAuthProfileStore },
       { loadPersistedAuthProfileStore },
       { closeAuthProfileReadPool },
-      { closeOpenClawAgentDatabases },
+      { closeOpenClawAgentDatabasesAsync },
+      { closeOpenClawStateDatabaseByPathAsync },
+      { resolveOpenClawStateSqlitePath },
       { splitTrailingAuthProfile },
       { resolveSetupModel },
       { prepareCustomSetupCredentials },
@@ -318,13 +305,13 @@ export async function applyNonInteractivePluginProviderChoice(
       import("../../../agents/auth-profiles/persisted.js"),
       import("../../../agents/auth-profiles/sqlite.js"),
       import("../../../state/openclaw-agent-db.js"),
+      import("../../../state/openclaw-state-db.js"),
+      import("../../../state/openclaw-state-db.paths.js"),
       import("../../../agents/model-ref-profile.js"),
       import("../../../system-agent/setup-inference-core.js"),
       import("../../../system-agent/setup-inference-custom.js"),
     ]);
-    const realStore = loadAuthProfileStoreWithoutExternalProfiles(agentDir);
-    // This is preparation for the same owner, not a new agent. Preserve static
-    // metadata even when cross-agent copying is disabled; never clone refresh material.
+    const realStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
     const seeded = {
       version: realStore.version,
       ...(realStore.order ? { order: structuredClone(realStore.order) } : {}),
@@ -377,7 +364,7 @@ export async function applyNonInteractivePluginProviderChoice(
       if (profiles.length > 0) {
         const selected =
           modelTarget === "utility"
-            ? result.agents?.defaults?.utilityModel?.trim()
+            ? resolveAgentModelPrimaryValue(result.agents?.defaults?.utilityModel)
             : resolveAgentModelPrimaryValue(result.agents?.defaults?.model);
         const modelRef = resolveSetupModel({
           label: providerChoice.provider.label,
@@ -410,8 +397,18 @@ export async function applyNonInteractivePluginProviderChoice(
     } finally {
       clearRuntimeAuthProfileStoreSnapshot(stagingAgentDir);
       closeAuthProfileReadPool({ kind: "root", rootPath: stagingRoot });
-      closeOpenClawAgentDatabases(stagingRoot);
-      await fs.rm(stagingRoot, { recursive: true, force: true });
+      await closeOpenClawAgentDatabasesAsync(stagingRoot);
+      await closeOpenClawStateDatabaseByPathAsync(
+        resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: stagingRoot }),
+      );
+      await runBestEffortCleanup({
+        cleanup: () =>
+          fs.rm(stagingRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }),
+        onError: (error) =>
+          params.runtime.error(
+            `Warning: Could not remove setup credential staging directory ${stagingRoot}: ${formatErrorMessage(error)}. Remove it manually if it persists.`,
+          ),
+      });
     }
     if (savedProfileId) {
       return reject(
@@ -426,7 +423,7 @@ export async function applyNonInteractivePluginProviderChoice(
   }
   const selectedModel =
     modelTarget === "utility"
-      ? result.agents?.defaults?.utilityModel?.trim()
+      ? resolveAgentModelPrimaryValue(result.agents?.defaults?.utilityModel)
       : resolveAgentModelPrimaryValue(result.agents?.defaults?.model);
   if (modelTarget === "utility") {
     if (!selectedModel) {
@@ -445,8 +442,6 @@ export async function applyNonInteractivePluginProviderChoice(
   if (!selectedModel) {
     return projectProviderResult(result);
   }
-  // Model selection can imply a runtime plugin even when auth setup belonged to
-  // a provider plugin; install those runtimes before persisting the config.
   const runtimes = await ensureModelSelectionRuntimePlugins({
     cfg: result,
     model: selectedModel,
@@ -459,10 +454,6 @@ export async function applyNonInteractivePluginProviderChoice(
     return reject(runtimes.message);
   }
   if (runtimes.codexInstalled) {
-    // Non-interactive onboarding never auto-applies migration; emit a hint so
-    // the operator knows Codex CLI state is available to import deliberately.
-    // Gated on installed (not freshlyInstalled) so repair runs against an
-    // already-present harness still surface the hint.
     const { offerPostInstallMigrations } =
       await import("../../../wizard/setup.post-install-migration.js");
     await offerPostInstallMigrations({

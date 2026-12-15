@@ -79,6 +79,8 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     - an explicit `mentionPatterns: []` at the selected agent or global level suppresses identity-derived patterns; iMessage cannot enforce mention gating when no usable patterns remain
     - control commands from authorized senders bypass mention gating
 
+    If someone edits an unmentioned group message while a question is waiting, OpenClaw uses the correction when it receives the edit before submission. An edit alone doesn't start a reply or change input the agent has already accepted.
+
     To process every message from allowed senders in one group, set that chat's `requireMention` to `false`:
 
     ```json5
@@ -141,11 +143,14 @@ Who is admitted, how messages route to sessions, and which chats can write confi
 
   </Tab>
 
-  <Tab title="Sessions and deterministic replies">
+  <Tab title="Sessions and reply routing">
+    <a id="sessions-and-deterministic-replies" />
     - DMs use direct routing; groups use group routing.
     - With default `session.dmScope=main`, iMessage DMs collapse into the agent main session.
     - Group sessions are isolated (`agent:<agentId>:imessage:group:<chat_id>`).
     - Replies route back to iMessage using originating channel/target metadata.
+    - `chat_id`, `chat_guid`, and `chat_identifier` are delivery selectors, not group markers. Outbound session routing resolves the chat through the account's Messages chat list: one-to-one chats use the normalized handle's direct session, and groups use the numeric chat ID. An unresolved selector does not create a guessed session.
+    - Older versions may have created extra group sessions containing delivery mirrors for one-to-one chats. This fix prevents new misclassified mirrors; it preserves existing session history rather than automatically merging or deleting those rows.
 
     Group-ish thread behavior:
 
@@ -182,7 +187,6 @@ Example:
   agents: {
     entries: {
       codex: {
-        default: true,
         runtime: {
           type: "acp",
           acp: { agent: "codex", backend: "acpx", mode: "persistent" },

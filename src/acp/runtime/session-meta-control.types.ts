@@ -1,10 +1,17 @@
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
-import type {
-  AcpSessionControlBinding,
-  AcpSessionRuntimeLocator,
-} from "./session-control-owner.js";
-import type { AcpSessionReadInput } from "./session-meta-keys.js";
+import type { AcpSessionReadInput } from "./session-meta-read.types.js";
+
+export type AcpSessionRuntimeLocator = Readonly<
+  Pick<SessionAcpMeta, "backend" | "runtimeSessionName">
+>;
+
+export type AcpSessionControlBinding = Readonly<{
+  sessionId: string;
+  lifecycleRevision?: string;
+  sessionStartedAt?: number;
+  ownerKey: string;
+}>;
 
 export type AcpSessionSourceReadInput = {
   source: {
@@ -18,7 +25,6 @@ export type AcpSessionSourceReadInput = {
   expectedControlBinding?: AcpSessionControlBinding;
 };
 
-/** Declarative target constraints are rechecked inside the owning worker transaction. */
 export type AcpSessionControlConstraint = AcpSessionSourceReadInput & {
   sharedSource: { path: string; identity: DatabasePathIdentity };
   ownerKey: string | undefined;

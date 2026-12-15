@@ -1,20 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import {
-  buildChannelInboundEventContext,
-  createChannelInboundEnvelopeBuilder,
+  formatAgentEnvelope,
   formatInboundMediaUnavailableText,
-  resolveChannelInboundRouteEnvelope,
+  resolveEnvelopeFormatOptions,
   toInboundMediaFactsWithMetadata,
+  type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveNativeCommandSessionTargets } from "openclaw/plugin-sdk/command-auth-native";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { saveMediaBuffer, saveMediaSource } from "openclaw/plugin-sdk/media-store";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   sanitizeQaBusToolCallArguments,
   type QaBusToolCall,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
-import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   buildQaTarget,
@@ -37,7 +41,7 @@ function isHttpMediaUrl(value: string): boolean {
 }
 
 function normalizeBase64ForCompare(value: string): string {
-  return value.replace(/=+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
+  return value.replace(/[=]+$/u, "").replace(/-/gu, "+").replace(/_/gu, "/");
 }
 
 function decodeAttachmentBase64(value: string): Buffer | null {
@@ -107,15 +111,6 @@ async function resolveQaInboundMediaFacts(
   return { media: await toInboundMediaFactsWithMetadata(mediaList), unavailableCount };
 }
 
-function resolveQaGroupConfig(params: {
-  account: ResolvedQaChannelAccount;
-  conversationId: string;
-  target: string;
-}) {
-  const groups = params.account.config.groups;
-  return groups?.[params.conversationId] ?? groups?.[params.target] ?? groups?.["*"];
-}
-
 function formatQaErrorForLog(error: unknown): string {
   let escaped = "";
   const message = formatErrorMessage(error) || Object.prototype.toString.call(error);
@@ -129,48 +124,40 @@ function formatQaErrorForLog(error: unknown): string {
   return escaped;
 }
 
-function normalizeQaToolCallSnapshotValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(normalizeQaToolCallSnapshotValue);
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .map(([key, entry]) => [key, normalizeQaToolCallSnapshotValue(entry)]),
-    );
-  }
-  return value;
-}
-
-function serializeQaToolCallSnapshot(toolCalls: QaBusToolCall[]): string {
-  // Call order is chronological trace data; nested argument keys are the
-  // unordered surface that must be canonicalized before comparison.
-  return JSON.stringify(
-    toolCalls.map((toolCall) => ({
-      name: toolCall.name,
-      ...(toolCall.arguments
-        ? { arguments: normalizeQaToolCallSnapshotValue(toolCall.arguments) }
-        : {}),
-    })),
-  );
-}
-
-function createQaReplyPreview(params: {
-  config: CoreConfig;
+export async function handleQaInbound(params: {
+  channelId: string;
+  channelLabel: string;
   account: ResolvedQaChannelAccount;
-  inbound: QaBusMessage;
-  target: string;
-  toolCalls: QaBusToolCall[];
-  mediaLocalRoots: readonly string[];
+  config: CoreConfig;
+  message: QaBusMessage;
+  channelRuntime?: PluginRuntime["channel"];
+  turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
+  onFollowupQueued?: () => void;
 }) {
+  const channelRuntime = params.channelRuntime ?? getQaChannelRuntime().channel;
+  const inbound = params.message;
+  const target = buildQaTarget({
+    chatType: inbound.conversation.kind,
+    conversationId: inbound.conversation.id,
+  });
+  const toolCalls: QaBusToolCall[] = [];
+  const route = resolveAgentRoute({
+    cfg: params.config,
+    channel: params.channelId,
+    accountId: params.account.accountId,
+    peer: {
+      kind: inbound.conversation.kind,
+      id: target,
+    },
+  });
+  const config = params.config;
+  const account = params.account;
+  const mediaLocalRoots = getAgentScopedMediaLocalRoots(config, route.agentId);
   let messageId: string | null = null;
   let currentText = "";
   let previewStopped = false;
   let lastDurableText = "";
-  let lastDurableToolCallSnapshot = "[]";
-  // Partials run concurrently with delivery callbacks. Keep edits, deletion,
-  // and durable delivery in one queue without poisoning it after an error.
+  let lastDurableToolCalls: QaBusToolCall[] = [];
   const withPreviewLock = createAsyncLock();
 
   const write = async (text: string) => {
@@ -179,22 +166,22 @@ function createQaReplyPreview(params: {
     }
     if (messageId) {
       await editQaBusMessage({
-        baseUrl: params.account.baseUrl,
-        accountId: params.account.accountId,
+        baseUrl: account.baseUrl,
+        accountId: account.accountId,
         messageId,
         text,
       });
     } else {
       const response = await sendQaBusMessage({
-        baseUrl: params.account.baseUrl,
-        accountId: params.account.accountId,
-        to: params.target,
+        baseUrl: account.baseUrl,
+        accountId: account.accountId,
+        to: target,
         text,
-        senderId: params.account.botUserId,
-        senderName: params.account.botDisplayName,
-        threadId: params.inbound.threadId,
-        replyToId: params.inbound.id,
-        toolCalls: params.toolCalls,
+        senderId: account.botUserId,
+        senderName: account.botDisplayName,
+        threadId: inbound.threadId,
+        replyToId: inbound.id,
+        toolCalls,
       });
       messageId = response.message.id;
     }
@@ -206,8 +193,8 @@ function createQaReplyPreview(params: {
       return;
     }
     await deleteQaBusMessage({
-      baseUrl: params.account.baseUrl,
-      accountId: params.account.accountId,
+      baseUrl: account.baseUrl,
+      accountId: account.accountId,
       messageId,
     });
     messageId = null;
@@ -218,71 +205,60 @@ function createQaReplyPreview(params: {
     if (!text.trim() && mediaUrls.length === 0) {
       return;
     }
-    // Media loading can yield while new tools start. Record only the trace that
-    // accompanies this successful durable send, never later or failed work.
-    const toolCalls = [...params.toolCalls];
-    const toolCallSnapshot = serializeQaToolCallSnapshot(toolCalls);
+    const durableToolCalls = [...toolCalls];
     const message = {
-      cfg: params.config,
-      accountId: params.account.accountId,
-      to: params.target,
+      cfg: config,
+      accountId: account.accountId,
+      to: target,
       text,
       isError,
-      threadId: params.inbound.threadId,
-      replyToId: params.inbound.id,
-      toolCalls,
+      threadId: inbound.threadId,
+      replyToId: inbound.id,
+      toolCalls: durableToolCalls,
     };
     if (mediaUrls.length > 0) {
       await sendQaChannelMediaBatch({
         ...message,
         mediaUrls,
-        mediaLocalRoots: params.mediaLocalRoots,
+        mediaLocalRoots,
+        mediaAccess: resolveOutboundMediaAccessForConfig(config),
       });
     } else {
       await sendQaChannelText(message);
     }
     lastDurableText = text;
-    lastDurableToolCallSnapshot = toolCallSnapshot;
+    lastDurableToolCalls = durableToolCalls;
   };
 
-  return {
+  const preview = {
     clear: () => {
       previewStopped = true;
       return withPreviewLock(clear);
     },
     deliver: (text: string, kind: string, isError?: boolean, mediaUrls: string[] = []) => {
-      // Stop queued partials at final admission, not after an awaited send.
-      // Durable callbacks may still contain several final chunks or attachments.
       if (kind === "final") {
         previewStopped = true;
       }
       return withPreviewLock(async () => {
         if (mediaUrls.length > 0 || isError === true) {
-          // Preview edits cannot add attachments or a typed failure marker.
-          // Both need a durable send even when the text matches earlier output.
           await clear();
           await sendDurable(text, isError, mediaUrls);
           return;
         }
-        // Core may close a streamed block with an identical final payload.
-        // The block is already durable, so posting the final again duplicates the reply.
         if (
           kind === "final" &&
           text === lastDurableText &&
-          serializeQaToolCallSnapshot(params.toolCalls) === lastDurableToolCallSnapshot
+          isDeepStrictEqual(toolCalls, lastDurableToolCalls)
         ) {
-          // Count equality is not record equality: a same-count final with changed
-          // tool records must still be delivered.
           await clear();
           return;
         }
-        if (kind === "final" && messageId && params.toolCalls.length === 0) {
+        if (kind === "final" && messageId && toolCalls.length === 0) {
           await write(text);
-          // The edited message is now durable; preview cleanup no longer owns it.
           messageId = null;
           currentText = "";
           lastDurableText = text;
-          lastDurableToolCallSnapshot = "[]";
+          lastDurableToolCalls = [];
           return;
         }
         await clear();
@@ -296,50 +272,11 @@ function createQaReplyPreview(params: {
         }
       }),
   };
-}
-
-export async function handleQaInbound(params: {
-  channelId: string;
-  channelLabel: string;
-  account: ResolvedQaChannelAccount;
-  config: CoreConfig;
-  message: QaBusMessage;
-  buildContext?: typeof buildChannelInboundEventContext;
-  channelRuntime?: PluginRuntime["channel"];
-}) {
-  const channelRuntime = params.channelRuntime ?? getQaChannelRuntime().channel;
-  const inbound = params.message;
-  const target = buildQaTarget({
-    chatType: inbound.conversation.kind,
-    conversationId: inbound.conversation.id,
-  });
-  const toolCalls: QaBusToolCall[] = [];
-  const { route } = resolveChannelInboundRouteEnvelope({
-    cfg: params.config,
-    channel: params.channelId,
-    accountId: params.account.accountId,
-    peer: {
-      kind: inbound.conversation.kind,
-      id: target,
-    },
-  });
-  const preview = createQaReplyPreview({
-    config: params.config,
-    account: params.account,
-    inbound,
-    target,
-    toolCalls,
-    mediaLocalRoots: getAgentScopedMediaLocalRoots(params.config, route.agentId),
-  });
   const isGroup = inbound.conversation.kind !== "direct";
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey: route.sessionKey,
     threadId: inbound.threadId,
     parentSessionKey: isGroup ? route.sessionKey : undefined,
-  });
-  const buildEnvelope = createChannelInboundEnvelopeBuilder({
-    cfg: params.config,
-    route: { agentId: route.agentId, sessionKey: threadKeys.sessionKey },
   });
   const wasMentioned = isGroup
     ? channelRuntime.mentions.matchesMentionPatterns(
@@ -347,13 +284,8 @@ export async function handleQaInbound(params: {
         channelRuntime.mentions.buildMentionRegexes(params.config, route.agentId),
       )
     : undefined;
-  const groupConfig = isGroup
-    ? resolveQaGroupConfig({
-        account: params.account,
-        conversationId: inbound.conversation.id,
-        target,
-      })
-    : undefined;
+  const groups = isGroup ? params.account.config.groups : undefined;
+  const groupConfig = groups?.[inbound.conversation.id] ?? groups?.[target] ?? groups?.["*"];
   const nativeCommand = inbound.nativeCommand;
   const commandTargets = nativeCommand
     ? resolveNativeCommandSessionTargets({
@@ -416,13 +348,21 @@ export async function handleQaInbound(params: {
         notice: `[${unavailableCount} QA attachment${unavailableCount === 1 ? "" : "s"} unavailable]`,
       })
     : inbound.text;
-  const body = buildEnvelope({
+  const previousTimestamp = await channelRuntime.session.readSessionUpdatedAtAsync({
+    storePath: channelRuntime.session.resolveStorePath(config.session?.store, {
+      agentId: route.agentId,
+    }),
+    sessionKey: threadKeys.sessionKey,
+  });
+  const body = formatAgentEnvelope({
     channel: params.channelLabel,
     from: inbound.senderName || inbound.senderId,
     timestamp: inbound.timestamp,
+    previousTimestamp,
+    envelope: resolveEnvelopeFormatOptions(config),
     body: bodyForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = channelRuntime.inbound.buildContext({
     channel: params.channelId,
     accountId: route.accountId ?? params.account.accountId,
     messageId: inbound.id,
@@ -481,7 +421,23 @@ export async function handleQaInbound(params: {
       console.warn(`[qa-channel] failed to clear reply preview: ${formatQaErrorForLog(error)}`);
     });
 
+  const queuedDelivery = createDeferred<boolean>();
+  let queueDisposition:
+    | Parameters<NonNullable<GetReplyOptions["onFollowupQueueDisposition"]>>[0]
+    | undefined;
+  const turnAdoptionLifecycle = params.turnAdoptionLifecycle;
   const dispatch = channelRuntime.inbound.dispatch({
+    turnAdoptionLifecycle: turnAdoptionLifecycle
+      ? {
+          ...turnAdoptionLifecycle,
+          onAbandoned: () => {
+            if (!queueDisposition) {
+              return turnAdoptionLifecycle.onAbandoned?.();
+            }
+            return undefined;
+          },
+        }
+      : undefined,
     cfg: params.config,
     channel: params.channelId,
     accountId: params.account.accountId,
@@ -509,6 +465,21 @@ export async function handleQaInbound(params: {
       },
     },
     replyOptions: {
+      onFollowupQueueDisposition: (disposition) => {
+        queueDisposition = disposition;
+        queuedDelivery.resolve(false);
+      },
+      queuedDeliveryCorrelations: [
+        {
+          begin: () => (settlement) => {
+            if (settlement !== undefined) {
+              queuedDelivery.resolve(
+                settlement.completed === true && !settlement.failed && !settlement.transportPending,
+              );
+            }
+          },
+        },
+      ],
       allowToolLifecycleWhenProgressHidden: true,
       onPartialReply: async (payload) => {
         await preview.update(payload.text ?? "");
@@ -537,9 +508,52 @@ export async function handleQaInbound(params: {
       },
     },
   });
+  let dispatchFailed = false;
   try {
-    await dispatch;
+    const result = await dispatch;
+    if (!result.dispatched) {
+      return;
+    }
+    const { dispatchResult } = result;
+    if (dispatchResult.deferredToActiveRun === "followup") {
+      params.onFollowupQueued?.();
+      const delivered = await queuedDelivery.promise;
+      if (!delivered && !queueDisposition) {
+        throw new Error("QA queued reply did not complete delivery");
+      }
+    }
+    if (queueDisposition) {
+      await turnAdoptionLifecycle?.onAdopted();
+    } else if (dispatchResult.deferredToActiveRun === "followup") {
+      return;
+    }
+    const receipt = dispatchResult.settledReceipt;
+    if (receipt) {
+      const { final, block, tool } = receipt.counts;
+      const failedFinal = final.failedBeforeSend + final.failedAfterSend > 0;
+      const failedProgress =
+        block.failedBeforeSend +
+          block.failedAfterSend +
+          tool.failedBeforeSend +
+          tool.failedAfterSend >
+        0;
+      if (
+        receipt.hasPendingDelivery ||
+        (failedFinal &&
+          !(final.delivered > 0 && dispatchResult.noVisibleReplyFallbackDelivered === true)) ||
+        (failedProgress && final.delivered === 0)
+      ) {
+        throw new Error("QA reply did not complete delivery");
+      }
+    }
+  } catch (error) {
+    dispatchFailed = true;
+    throw error;
   } finally {
-    await clearPreview();
+    if (dispatchFailed) {
+      await clearPreview();
+    } else {
+      await preview.clear();
+    }
   }
 }

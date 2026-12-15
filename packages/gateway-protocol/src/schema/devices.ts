@@ -2,8 +2,8 @@ import type { Static, TSchema } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-// Feature handlers own authorization; schemas keep request and device identities explicit.
 export const DevicePairListParamsSchema = closedObject({});
 
 export const DevicePairApproveParamsSchema = closedObject({ requestId: NonEmptyString });
@@ -25,13 +25,6 @@ export const DeviceTokenRotateParamsSchema = closedObject({
   scopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-/**
- * Rotation outcome. `tokenDelivery` records how the replacement reached its owner so
- * clients report a fact instead of inferring one from the absent `token`: the gateway
- * echoes the bearer token only to a device rotating its own token, and never on a
- * shared/admin cross-device rotation (see `docs/cli/devices.md`). Optional because
- * gateways released before this field omit it entirely.
- */
 const withoutDeviceTokenRotateResultField = (field: "token" | "tokenDelivery"): TSchema =>
   ({ not: { required: [field] } }) as TSchema;
 
@@ -46,9 +39,6 @@ export const DeviceTokenRotateResultSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep one concrete object for generated clients while the wire schema
-    // rejects contradictory delivery facts. The third branch is the shipped
-    // pre-tokenDelivery response shape retained for older Gateways.
     allOf: [
       Type.Union([
         Type.Object({ token: NonEmptyString, tokenDelivery: Type.Literal("in-band") }),
@@ -117,7 +107,6 @@ export const DevicePairRequestedEventSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Opaque non-secret setup correlation id; never derived from the bearer setup code. */
 const SetupIdSchema = Type.String({ minLength: 1, maxLength: 128 });
 
 export const DevicePairResolvedEventSchema = closedObject({
@@ -127,34 +116,20 @@ export const DevicePairResolvedEventSchema = closedObject({
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/**
- * Terminal outcome of one setup credential, recorded when its exact bootstrap
- * handoff delivered credentials. Carries no bearer material and no
- * token-derived identifier.
- */
 export const DevicePairSetupCompletedEventSchema = closedObject({
   setupId: SetupIdSchema,
   deviceId: NonEmptyString,
   deviceName: Type.Optional(NonEmptyString),
-  access: Type.Union([Type.Literal("full"), Type.Literal("limited"), Type.Literal("node")]),
+  access: stringLiteralUnion(["full", "limited", "node"]),
   ts: Type.Integer({ minimum: 0 }),
 });
 
-/** Event emitted when the bearer was retired but response delivery could not be confirmed. */
 export const DevicePairSetupDeliveryUncertainEventSchema = DevicePairSetupCompletedEventSchema;
 
-/** Reconciles one setup credential the caller already holds a `setupId` for. */
 export const DevicePairSetupStatusParamsSchema = closedObject({
   setupId: SetupIdSchema,
 });
 
-/**
- * Authoritative answer to "what happened to this exact setup credential?".
- * `completion` means the credential-bearing response finished. `deliveryUncertain`
- * means the bearer was retired for replay safety but the client may not have
- * received its credential. When both are absent, the setup is outstanding,
- * expired, or already past retention.
- */
 export const DevicePairSetupStatusResultSchema = closedObject({
   completion: Type.Optional(DevicePairSetupCompletedEventSchema),
   deliveryUncertain: Type.Optional(DevicePairSetupDeliveryUncertainEventSchema),
@@ -165,16 +140,6 @@ const SetupCodeQrDataUrlSchema = Type.String({
   pattern: "^data:image/png;base64,",
 });
 
-/**
- * Generates a device-pairing setup code (and optional QR) so a mobile/companion
- * client can scan it and connect to this gateway. The embedded setup code mints
- * a short-lived bootstrap token that defaults to full native-mobile operator
- * access, so this method requires operator.admin
- * (enforced by the core method descriptor's method-scope policy, not the handler)
- * and is not advertised. `bootstrapProfile: "limited"` omits operator.admin;
- * `bootstrapProfile: "node"` narrows the handoff to a node role with no operator
- * scopes for companion devices such as watchOS.
- */
 export const DevicePairSetupCodeParamsSchema = closedObject({
   publicUrl: Type.Optional(NonEmptyString),
   preferRemoteUrl: Type.Optional(Type.Boolean()),
@@ -183,44 +148,50 @@ export const DevicePairSetupCodeParamsSchema = closedObject({
   joinUrl: Type.Optional(Type.Literal(true)),
 });
 
-/**
- * Setup code plus non-secret connection metadata. `setupId` is an opaque
- * correlation id independent from the embedded bearer, while `expiresAtMs`
- * is the authoritative setup expiry. `auth` is a label only ("token" |
- * "password" | "trusted-proxy"); the gateway credential itself is never returned.
- * `accessDowngraded` reports the plaintext-LAN safety fallback from full to
- * limited access so the presenting client can explain how to upgrade.
- */
 export const DevicePairSetupCodeResultSchema = closedObject({
-  // Optional on the wire so separately shipped native clients can still decode
-  // setup-code responses from older v4 gateways that predate lifecycle metadata.
   setupId: Type.Optional(SetupIdSchema),
   setupCode: NonEmptyString,
   joinUrl: Type.Optional(NonEmptyString),
+  command: Type.Optional(NonEmptyString),
+  serviceCommand: Type.Optional(NonEmptyString),
+  installedCommand: Type.Optional(NonEmptyString),
+  versionNote: Type.Optional(NonEmptyString),
   qrDataUrl: Type.Optional(SetupCodeQrDataUrlSchema),
   gatewayUrl: NonEmptyString,
   gatewayUrls: Type.Optional(
     Type.Array(NonEmptyString, { minItems: 2, maxItems: 8, uniqueItems: true }),
   ),
-  auth: Type.Union([
-    Type.Literal("token"),
-    Type.Literal("password"),
-    Type.Literal("trusted-proxy"),
-  ]),
+  auth: stringLiteralUnion(["token", "password", "trusted-proxy"]),
   urlSource: NonEmptyString,
-  access: Type.Optional(
-    Type.Union([Type.Literal("full"), Type.Literal("limited"), Type.Literal("node")]),
-  ),
+  access: Type.Optional(stringLiteralUnion(["full", "limited", "node"])),
   accessDowngraded: Type.Optional(Type.Boolean()),
   expiresAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
+export const DevicePairCodeParamsSchema = closedObject({
+  code: Type.String({ minLength: 8, maxLength: 16 }),
+  requestId: Type.Optional(NonEmptyString),
+  decision: Type.Optional(stringLiteralUnion(["approve", "reject"])),
+});
+
+export const DevicePairCodeResultSchema = closedObject({
+  status: stringLiteralUnion(["pending", "approved", "rejected"]),
+  requestId: NonEmptyString,
+  code: NonEmptyString,
+  deviceId: NonEmptyString,
+  remoteIp: Type.Optional(NonEmptyString),
+  userAgent: Type.Optional(NonEmptyString),
+  origin: Type.Optional(NonEmptyString),
+  createdAtMs: Type.Integer({ minimum: 0 }),
+  expiresAtMs: Type.Integer({ minimum: 0 }),
+});
+
 export type DevicePairListParams = Static<typeof DevicePairListParamsSchema>;
 export type DevicePairApproveParams = Static<typeof DevicePairApproveParamsSchema>;
 export type DevicePairRejectParams = Static<typeof DevicePairRejectParamsSchema>;
 export type DevicePairRemoveParams = Static<typeof DevicePairRemoveParamsSchema>;
+export type DevicePairCodeParams = Static<typeof DevicePairCodeParamsSchema>;
+export type DevicePairCodeResult = Static<typeof DevicePairCodeResultSchema>;
 export type DevicePairSetupCodeParams = Static<typeof DevicePairSetupCodeParamsSchema>;
 export type DevicePairSetupCodeResult = Static<typeof DevicePairSetupCodeResultSchema>;
 export type DevicePairSetupCompletedEvent = Static<typeof DevicePairSetupCompletedEventSchema>;

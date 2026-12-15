@@ -20,10 +20,10 @@ export const NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES = 128 * 1024;
 const OUTPUT_MAX_BYTES = 64 * 1024;
 const STDERR_MAX_BYTES = 16 * 1024;
 const ARGV_MAX_ITEMS = 128;
-// Workspace scripts are shipped through this private command and remain bounded by
-// REQUEST_MAX_BYTES; the canonical manifest script is larger than an ordinary argv item.
 const ARG_MAX_BYTES = 128 * 1024;
 const TIMEOUT_MAX_MS = 10 * 60 * 1000;
+export const NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND =
+  "openclaw-internal-workspace-validate-device-folder";
 export const NODE_WORKSPACE_DRAIN_COMMAND = "openclaw-internal-workspace-drain";
 export const NODE_WORKSPACE_QUIESCENCE_COMMAND = "openclaw-internal-workspace-quiescence";
 
@@ -72,6 +72,7 @@ const WorkspaceInput = workerProtocolObject({
   gatewayNamespace: WorkerGatewayNamespace,
   environmentId: identifier("environmentId"),
   sessionId: identifier("sessionId"),
+  deviceFolder: identifier("deviceFolder", 4_096).optional(),
   sessionKey: identifier("sessionKey", 1_024).optional(),
   preparationKey: z
     .custom<string>((value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value), {
@@ -88,10 +89,10 @@ const WorkspaceInput = workerProtocolObject({
         Array.isArray(value) &&
         value.length > 0 &&
         value.length <= ARGV_MAX_ITEMS &&
+        value[0] !== "" &&
         value.every(
           (arg) =>
             typeof arg === "string" &&
-            arg.length > 0 &&
             !arg.includes("\0") &&
             Buffer.byteLength(arg, "utf8") <= ARG_MAX_BYTES,
         ),
@@ -128,6 +129,34 @@ export type NodeWorkerWorkspaceExecResult = SpawnResult & {
   process?: NodeWorkerWorkspaceProcessResult;
 };
 
+export const DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED =
+  "Sessions that use an existing device folder accept only images, and only with a model that reads images. Remove other files, or choose a model with image input.";
+
+export function assertNodeWorkspaceDeviceFolderCommand(input: NodeWorkerWorkspaceExecInput): void {
+  if (
+    input.deviceFolder !== undefined &&
+    (input.preparationKey !== undefined ||
+      input.resetWorkspace !== undefined ||
+      input.transfer ||
+      input.seed ||
+      input.quiescence)
+  ) {
+    throw new Error(
+      "INVALID_REQUEST: device folders cannot be prepared, reset, transferred, seeded, or quiesced",
+    );
+  }
+  if (
+    input.argv[0] === NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND &&
+    (input.deviceFolder === undefined ||
+      input.argv.length !== 1 ||
+      input.input !== undefined ||
+      input.process ||
+      input.nativeProcessOwner)
+  ) {
+    throw new Error("INVALID_REQUEST: device folder validation owns its operation");
+  }
+}
+
 export function parseNodeWorkerWorkspaceExecInput(
   raw?: string | null,
 ): NodeWorkerWorkspaceExecInput {
@@ -159,6 +188,7 @@ export function parseNodeWorkerWorkspaceExecInput(
     );
   }
   const input = parsed.data;
+  assertNodeWorkspaceDeviceFolderCommand(input);
   if (input.quiescence || input.argv[0] === NODE_WORKSPACE_QUIESCENCE_COMMAND) {
     if (
       !input.quiescence ||

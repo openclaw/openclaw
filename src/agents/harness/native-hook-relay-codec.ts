@@ -1,12 +1,12 @@
 import { stableStringify } from "@openclaw/normalization-core";
+import { isPluginJsonValue } from "../../plugins/host-hook-json.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { codexNativeHookRelayResponseCodec } from "./native-hook-relay-response-codec.js";
+import { NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD } from "./native-hook-relay-constants.js";
+import type { NativeHookRelayRegistration } from "./native-hook-relay-contexts.js";
 import type {
   JsonValue,
   NativeHookRelayInvocation,
   NativeHookRelayInvocationMetadata,
-  NativeHookRelayProviderAdapter,
-  NativeHookRelayRegistration,
 } from "./native-hook-relay-types.js";
 import {
   isJsonObject,
@@ -15,34 +15,7 @@ import {
   shellQuoteArgs,
 } from "./native-hook-relay-utils.js";
 
-const CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES: Record<string, string> = {
-  exec_command: "exec",
-  write: "apply_patch",
-  edit: "apply_patch",
-  agent: "spawn_agent",
-};
-
-export const codexNativeHookRelayProviderAdapter: NativeHookRelayProviderAdapter = {
-  readToolInput: readCodexToolInput,
-  readToolResponse: readCodexToolResponse,
-  ...codexNativeHookRelayResponseCodec,
-  renderBeforeAgentFinalizeReviseResponse: (reason) => ({
-    stdout: `${JSON.stringify({
-      decision: "block",
-      reason,
-    })}\n`,
-    stderr: "",
-    exitCode: 0,
-  }),
-  renderBeforeAgentFinalizeStopResponse: (reason) => ({
-    stdout: `${JSON.stringify({
-      continue: false,
-      ...(reason?.trim() ? { stopReason: reason.trim() } : {}),
-    })}\n`,
-    stderr: "",
-    exitCode: 0,
-  }),
-};
+const CODEX_COMMAND_INPUT_HOOK_TOOLS = new Set(["Bash", "apply_patch"]);
 
 export function normalizeNativeHookInvocation(params: {
   registration: NativeHookRelayRegistration;
@@ -94,15 +67,14 @@ function normalizeCodexHookMetadata(rawPayload: JsonValue): NativeHookRelayInvoc
   return metadata;
 }
 
-function readCodexToolInput(rawPayload: JsonValue): Record<string, JsonValue> {
+export function readCodexToolInput(
+  rawPayload: JsonValue,
+  toolName: string,
+): Record<string, JsonValue> {
   const payload = isJsonObject(rawPayload) ? rawPayload : {};
   const toolInput = payload.tool_input;
   if (isJsonObject(toolInput)) {
-    const toolName = readOptionalNonEmptyString(payload.tool_name);
-    return normalizeCodexToolInput(
-      normalizeNativeHookToolName(toolName),
-      toolInput as Record<string, JsonValue>,
-    );
+    return normalizeCodexToolInput(toolName, toolInput as Record<string, JsonValue>);
   }
   if (toolInput === undefined) {
     return {};
@@ -144,7 +116,105 @@ export function nativeHookRelayParamsWereRewritten(
   return stableStringify(candidate) !== originalFingerprint;
 }
 
-function readCodexToolResponse(rawPayload: JsonValue): unknown {
+export function resolveCodexUpdatedToolInput(params: {
+  rawPayload: JsonValue;
+  originalToolInputFingerprint: string;
+  candidate: unknown;
+}): Record<string, JsonValue> | undefined {
+  const payload = isJsonObject(params.rawPayload) ? params.rawPayload : {};
+  const toolName = readOptionalNonEmptyString(payload.tool_name) ?? "";
+  if (!isJsonObject(payload.tool_input) || !isJsonObject(params.candidate)) {
+    return undefined;
+  }
+  if (toolName.startsWith("mcp__")) {
+    const outgoing = isPluginJsonValue(params.candidate)
+      ? snapshotJsonObject(params.candidate)
+      : undefined;
+    return outgoing &&
+      keepsOnlyExactNumbers({
+        inexactNumberPaths: payload[NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD],
+        originalToolInputFingerprint: params.originalToolInputFingerprint,
+        outgoing,
+      })
+      ? outgoing
+      : undefined;
+  }
+  if (!CODEX_COMMAND_INPUT_HOOK_TOOLS.has(toolName)) {
+    return undefined;
+  }
+  const { command } = params.candidate;
+  const original: unknown = JSON.parse(params.originalToolInputFingerprint);
+  return typeof command === "string" &&
+    command.trim() &&
+    isJsonObject(original) &&
+    typeof original.command === "string" &&
+    stableStringify({ ...params.candidate, command: original.command }) ===
+      params.originalToolInputFingerprint
+    ? { command }
+    : undefined;
+}
+
+function snapshotJsonObject(value: unknown): Record<string, JsonValue> | undefined {
+  try {
+    const serialized = JSON.stringify(value);
+    const snapshot: unknown = JSON.parse(serialized);
+    return isPluginJsonValue(snapshot) && isJsonObject(snapshot) ? snapshot : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function keepsOnlyExactNumbers(params: {
+  inexactNumberPaths: unknown;
+  originalToolInputFingerprint: string;
+  outgoing: Record<string, JsonValue>;
+}): boolean {
+  if (typeof params.inexactNumberPaths !== "string") {
+    return false;
+  }
+  const paths: unknown = JSON.parse(params.inexactNumberPaths);
+  if (!isJsonKeyPathList(paths)) {
+    return false;
+  }
+  if (paths.length === 0) {
+    return true;
+  }
+  const original: unknown = JSON.parse(params.originalToolInputFingerprint);
+  const inexactValues = new Set(paths.map((path) => readJsonPath(original, path)));
+  return !containsAnyValue(params.outgoing, inexactValues);
+}
+
+function isJsonKeyPathList(value: unknown): value is string[][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (path: unknown) =>
+        Array.isArray(path) && path.every((key: unknown) => typeof key === "string"),
+    )
+  );
+}
+
+function containsAnyValue(value: unknown, targets: ReadonlySet<unknown>): boolean {
+  return (
+    targets.has(value) ||
+    (typeof value === "object" &&
+      value !== null &&
+      Object.values(value).some((child) => containsAnyValue(child, targets)))
+  );
+}
+
+function readJsonPath(root: unknown, path: readonly string[]): unknown {
+  let current = root;
+  for (const key of path) {
+    if (current === null || typeof current !== "object" || !Object.hasOwn(current, key)) {
+      return undefined;
+    }
+    current = Reflect.get(current, key);
+  }
+  return current;
+}
+
+export function readCodexToolResponse(rawPayload: JsonValue): unknown {
   const payload = isJsonObject(rawPayload) ? rawPayload : {};
   return payload.tool_response;
 }
@@ -154,7 +224,12 @@ export function readNativeHookRelayApprovalMode(rawPayload: JsonValue): "report"
   return payload.openclaw_approval_mode === "report" ? "report" : undefined;
 }
 
-export function normalizeNativeHookToolName(toolName: string | undefined): string {
-  const normalized = normalizeToolPolicyName(toolName ?? "tool");
-  return CODEX_NATIVE_HOOK_TOOL_NAME_ALIASES[normalized] ?? normalized;
+export function resolveNativeHookToolName(
+  nativeToolNames: ReadonlyMap<string, string> | undefined,
+  toolName: string | undefined,
+): string {
+  return (
+    (toolName ? nativeToolNames?.get(toolName) : undefined) ??
+    normalizeToolPolicyName(toolName ?? "tool")
+  );
 }

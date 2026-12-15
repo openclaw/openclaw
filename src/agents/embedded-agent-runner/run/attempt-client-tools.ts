@@ -1,69 +1,78 @@
+import { getAgentToolAssistantTurnId } from "../../../../packages/agent-core/src/tool-execution-context.js";
+import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
+  classifyAgentToolSource,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
-import {
-  createClientToolNameConflictError,
-  findClientToolNameConflicts,
-  toClientToolDefinitions,
-  toToolDefinitions,
-} from "../../agent-tool-definition-adapter.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
+import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
-import { resolveToolLoopDetectionConfig } from "../../agent-tools.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
-import { addClientToolsToCodeModeCatalog } from "../../code-mode.js";
 import { isCoreToolResultMediaTrustedName } from "../../embedded-agent-tool-media.js";
+import type { ModelProfileToolSearchDefaults } from "../../model-profile.types.js";
 import type { AgentTool } from "../../runtime/index.js";
 import {
   createToolDefinitionFromAgentTool,
   wrapToolDefinition,
 } from "../../sessions/tools/tool-definition-wrapper.js";
+import { normalizeToolPolicyName } from "../../tool-policy-shared.js";
 import {
   collectReplaySafeToolNames,
   collectSideEffectToolOwners,
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
-import { addClientToolsToToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-search.js";
-import { log } from "../logger.js";
+import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
+import { resolveToolSearchConfig } from "../../tool-search-config.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchCatalogRef } from "../../tool-search.js";
+import { bindToolUsageIds } from "../../tool-usage-bindings.js";
+import { isToolUsageRecordingEnabled } from "../../tool-usage-recorder.js";
 import {
   AGENT_RESERVED_TOOL_NAMES,
-  collectCoreBuiltinToolNames,
+  CLIENT_TOOL_NAME_CONFLICT_PREFIX,
   collectRegisteredToolNames,
+  findClientToolNameConflicts,
   toSessionToolAllowlist,
 } from "../tool-name-allowlist.js";
 import type { EmbeddedAttemptClientToolCallSlot, EmbeddedRunAttemptParams } from "./types.js";
 
 export function prepareEmbeddedAttemptClientTools(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "config" | "sessionId" | "sessionKey" | "runId" | "onToolOutcome" | "allocateToolOutcomeOrdinal"
+  >;
   catalogToolHookContext: Parameters<typeof toToolDefinitions>[1];
   codeModeControlsEnabledForRun: boolean;
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
+  pinTools?: (tools: AgentTool[]) => AgentTool[];
+  readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
+  toolSearchConfig: ToolSearchConfig;
+  toolSearchProfileDefaults?: Readonly<Partial<ModelProfileToolSearchDefaults>>;
   toolSearchRuntimeConfig: EmbeddedRunAttemptParams["config"];
   uncompactedEffectiveTools: AgentTool[];
   clientTools: EmbeddedRunAttemptParams["clientTools"];
   getToolAbortSignal?: () => AbortSignal;
 }) {
-  // Reserve synchronously so parallel client-tool batches preserve assistant source order.
   const clientToolCallSlots: EmbeddedAttemptClientToolCallSlot[] = [];
   const clientToolCallSlotsById = new Map<string, EmbeddedAttemptClientToolCallSlot>();
+  const clientToolCallSlotKey = (toolCallId: string) =>
+    `${getAgentToolAssistantTurnId() ?? ""}\u0000${toolCallId}`;
   const reserveClientToolCallSlot = (toolCallId: string, toolName: string) => {
-    let slot = clientToolCallSlotsById.get(toolCallId);
+    const slotKey = clientToolCallSlotKey(toolCallId);
+    let slot = clientToolCallSlotsById.get(slotKey);
     if (!slot) {
       slot = { toolCallId, name: toolName, completed: false };
-      clientToolCallSlotsById.set(toolCallId, slot);
+      clientToolCallSlotsById.set(slotKey, slot);
       clientToolCallSlots.push(slot);
     }
     return slot;
   };
-  const clientToolLoopDetection = resolveToolLoopDetectionConfig({
-    cfg: params.attempt.config,
-    agentId: params.sessionAgentId,
-  });
   const sourceClientToolDefs = params.clientTools
     ? toClientToolDefinitions(
         params.clientTools,
@@ -76,7 +85,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
             slot.completed = true;
           },
           discard: (toolCallId) => {
-            const slot = clientToolCallSlotsById.get(toolCallId);
+            const slot = clientToolCallSlotsById.get(clientToolCallSlotKey(toolCallId));
             if (slot) {
               slot.completed = false;
               slot.params = undefined;
@@ -89,14 +98,13 @@ export function prepareEmbeddedAttemptClientTools(params: {
           config: params.toolSearchRuntimeConfig,
           sessionId: params.attempt.sessionId,
           runId: params.attempt.runId,
-          loopDetection: clientToolLoopDetection,
           onToolOutcome: params.attempt.onToolOutcome,
           allocateToolOutcomeOrdinal: params.attempt.allocateToolOutcomeOrdinal,
         },
       )
     : [];
-  const buildSurface = () => {
-    // Raw names gate trusted local media passthrough; normalized aliases are insufficient.
+  const buildSurface = (search: ToolSearchConfig) => {
+    let effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -113,10 +121,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
         trustedLocalMediaToolNames.add(name);
       }
     }
-    const coreBuiltinToolNames = collectCoreBuiltinToolNames(params.uncompactedEffectiveTools, {
-      isPluginTool: (tool) =>
-        Boolean(getPluginToolMeta(tool as Parameters<typeof getPluginToolMeta>[0])),
-    });
+    const coreBuiltinToolNames = collectRegisteredToolNames(
+      params.uncompactedEffectiveTools.filter((tool) => !getPluginToolMeta(tool)),
+    );
     const isReplaySafeTool = (tool: { name?: string }) =>
       isAgentToolReplaySafe(tool, params.replaySafetyOptions);
     const replaySafeTools = new Set(params.uncompactedEffectiveTools.filter(isReplaySafeTool));
@@ -124,11 +131,14 @@ export function prepareEmbeddedAttemptClientTools(params: {
       params.uncompactedEffectiveTools,
       params.replaySafetyOptions,
     );
-    // Only the marked Code Mode exec owns a resumable run; a plain shell exec of
-    // the same name must never be mistaken for one at tool completion. The marked
-    // controls exist only on the post-catalog `effectiveTools` surface.
     const codeModeExecToolNames = new Set(
-      params.effectiveTools.filter((tool) => isCodeModeExecTool(tool)).map((tool) => tool.name),
+      effectiveTools.filter((tool) => isCodeModeExecTool(tool)).map((tool) => tool.name),
+    );
+    const sourceReplyCapableToolNames = new Set(
+      params.uncompactedEffectiveTools
+        .filter((tool) => "canDeliverSourceReply" in tool && tool.canDeliverSourceReply === true)
+        .map((tool) => normalizeToolPolicyName(tool.name ?? ""))
+        .filter((name) => name.length > 0),
     );
     const clientConflictToolNames = params.deferredDirectoryToolsCallable
       ? builtinToolNames
@@ -138,7 +148,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
       existingToolNames: [...clientConflictToolNames, ...AGENT_RESERVED_TOOL_NAMES],
     });
     if (clientToolNameConflicts.length > 0) {
-      throw createClientToolNameConflictError(clientToolNameConflicts);
+      throw new Error(`${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${clientToolNameConflicts.join(", ")}`);
     }
 
     let clientToolDefs = sourceClientToolDefs.map((definition) =>
@@ -146,8 +156,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
     );
-    // Terminal observations are name-only, so ownership is valid only when one
-    // concrete OpenClaw or client tool owns the normalized name.
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
@@ -157,37 +165,71 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
-    const addClientToolsToCatalog = params.codeModeControlsEnabledForRun
-      ? addClientToolsToCodeModeCatalog
-      : addClientToolsToToolSearchCatalog;
-    const clientToolSearch = addClientToolsToCatalog({
+    const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
+    const clientToolSearch = addClientToolsToToolCatalog({
+      reservedMcpNames,
       tools: clientToolDefs,
-      // Activation was resolved for this attempt; only Tool Search still needs
-      // its runtime configuration to choose the catalog layout.
-      config: params.codeModeControlsEnabledForRun
-        ? params.attempt.config
-        : params.toolSearchRuntimeConfig,
-      sessionId: params.attempt.sessionId,
-      sessionKey: params.sandboxSessionKey,
-      agentId: params.sessionAgentId,
-      runId: params.attempt.runId,
+      enabled:
+        params.codeModeControlsEnabledForRun || (search.enabled && search.mode !== "directory"),
       catalogRef: params.toolSearchCatalogRef,
+      selection: params.codeModeControlsEnabledForRun ? undefined : search,
     });
     clientToolDefs = clientToolSearch.tools;
-    if (clientToolSearch.compacted) {
-      log.info(
-        params.codeModeControlsEnabledForRun
-          ? `code-mode: cataloged ${clientToolSearch.catalogToolCount} client tools behind exec/wait`
-          : `tool-search: cataloged ${clientToolSearch.catalogToolCount} client tools behind compact prompt surface`,
+    if (clientToolSearch.compacted && !clientToolSearch.catalogReused) {
+      emitTrustedDiagnosticEvent({
+        type: "tool.catalog",
+        source: "client",
+        mode: params.codeModeControlsEnabledForRun ? "code-mode" : "tool-search",
+        toolCount: clientToolSearch.catalogToolCount,
+      });
+    }
+
+    if (clientToolDefs.length > 0) {
+      const directClientNames = new Set(
+        clientToolDefs.map((tool) => normalizeToolPolicyName(tool.name)),
       );
+      const hostNames = new Set(Array.from(builtinToolNames, normalizeToolPolicyName));
+      effectiveTools = effectiveTools.filter((tool) => {
+        if (isAgentToolExecutionAvailable(tool)) {
+          return true;
+        }
+        const name = normalizeToolPolicyName(tool.name);
+        return !directClientNames.has(name) || hostNames.has(name);
+      });
+      const finalClientToolNameConflicts = findClientToolNameConflicts({
+        tools: (params.clientTools ?? []).filter((tool) =>
+          directClientNames.has(normalizeToolPolicyName(tool.function?.name ?? "")),
+        ),
+        existingToolNames: [
+          ...(reservedMcpNames ?? []),
+          ...effectiveTools
+            .filter(
+              (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
+            )
+            .map((tool) => tool.name),
+        ],
+      });
+      if (finalClientToolNameConflicts.length > 0) {
+        throw new Error(
+          `${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${finalClientToolNameConflicts.join(", ")}`,
+        );
+      }
     }
 
     const customTools = toToolDefinitions(
-      params.effectiveTools,
+      effectiveTools,
       params.catalogToolHookContext,
       params.getToolAbortSignal?.(),
     );
     const allCustomTools = [...customTools, ...clientToolDefs];
+    const toolUsageIdsByName = isToolUsageRecordingEnabled(params.attempt)
+      ? bindToolUsageIds(
+          params.toolSearchCatalogRef?.current || params.deferredDirectoryToolsCallable
+            ? params.uncompactedEffectiveTools
+            : effectiveTools,
+          clientToolDefs.map((tool) => tool.name),
+        )
+      : undefined;
     const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(allCustomTools));
     return {
       allCustomTools,
@@ -198,38 +240,47 @@ export function prepareEmbeddedAttemptClientTools(params: {
       replaySafeToolNames,
       replaySafeTools,
       codeModeExecToolNames,
+      sourceReplyCapableToolNames,
       sideEffectToolOwners,
+      toolUsageIdsByName,
       sessionToolAllowlist,
       trustedLocalMediaToolNames,
     };
   };
-  const current = buildSurface();
+  const current = buildSurface(params.toolSearchConfig);
   return {
     ...current,
     refreshTools: () => {
-      const next = buildSurface();
-      current.allCustomTools.splice(0, current.allCustomTools.length, ...next.allCustomTools);
-      current.clientToolDefs.splice(0, current.clientToolDefs.length, ...next.clientToolDefs);
-      current.sessionToolAllowlist.splice(
-        0,
-        current.sessionToolAllowlist.length,
-        ...next.sessionToolAllowlist,
+      const next = buildSurface(
+        resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
       );
+      const replaceItems = <T>(target: T[], source: T[]) =>
+        target.splice(0, target.length, ...source);
+      replaceItems(current.allCustomTools, next.allCustomTools);
+      replaceItems(current.clientToolDefs, next.clientToolDefs);
+      replaceItems(current.sessionToolAllowlist, next.sessionToolAllowlist);
+      const replaceSet = <T>(target: Set<T>, source: Set<T>) => {
+        target.clear();
+        for (const item of source) {
+          target.add(item);
+        }
+      };
       for (const key of [
         "builtinToolNames",
         "coreBuiltinToolNames",
         "replaySafeToolNames",
         "codeModeExecToolNames",
+        "sourceReplyCapableToolNames",
         "trustedLocalMediaToolNames",
       ] as const) {
-        current[key].clear();
-        for (const name of next[key]) {
-          current[key].add(name);
-        }
+        replaceSet(current[key], next[key]);
       }
-      current.replaySafeTools.clear();
-      for (const tool of next.replaySafeTools) {
-        current.replaySafeTools.add(tool);
+      replaceSet(current.replaySafeTools, next.replaySafeTools);
+      if (current.toolUsageIdsByName) {
+        current.toolUsageIdsByName.clear();
+        for (const [name, id] of next.toolUsageIdsByName ?? []) {
+          current.toolUsageIdsByName.set(name, id);
+        }
       }
       current.sideEffectToolOwners.clear();
       for (const [name, owner] of next.sideEffectToolOwners) {

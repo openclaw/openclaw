@@ -6,7 +6,7 @@ import {
   resolveChannelAccountConfigured,
   resolveChannelAccountEnabled,
 } from "../../channels/account-summary.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { asBoolean } from "../../utils/boolean.js";
@@ -26,8 +26,6 @@ export function buildNonSensitiveProbeFailure(
     return undefined;
   }
 
-  // Preserve the actionable Full Disk Access failure while stripping the local
-  // username path before health leaves the gateway.
   const error = record.error
     .trim()
     .replaceAll(/\/Users\/[^/\s]+\/Library\/Messages\/chat\.db/g, "~/Library/Messages/chat.db");
@@ -39,51 +37,6 @@ export function buildNonSensitiveProbeFailure(
     return undefined;
   }
   return { ok: false, error: PUBLIC_IMESSAGE_FULL_DISK_ACCESS_ERROR };
-}
-
-function resolveProbeAccountEnabled(params: {
-  plugin: ChannelPlugin;
-  cfg: OpenClawConfig;
-  accountId: string;
-  account: unknown;
-  diagnostics: string[];
-}): boolean {
-  const fallback = asBoolean(asNullableRecord(params.account)?.enabled) ?? true;
-  try {
-    return resolveChannelAccountEnabled({
-      plugin: params.plugin,
-      account: params.account,
-      cfg: params.cfg,
-    });
-  } catch (error) {
-    params.diagnostics.push(
-      `${params.plugin.id}:${params.accountId}: failed to evaluate enabled state (${formatErrorMessage(error)}).`,
-    );
-    return fallback;
-  }
-}
-
-async function resolveProbeAccountConfigured(params: {
-  plugin: ChannelPlugin;
-  cfg: OpenClawConfig;
-  accountId: string;
-  account: unknown;
-  diagnostics: string[];
-}): Promise<boolean> {
-  const fallback = asBoolean(asNullableRecord(params.account)?.configured) ?? true;
-  try {
-    return await resolveChannelAccountConfigured({
-      plugin: params.plugin,
-      account: params.account,
-      cfg: params.cfg,
-      readAccountConfiguredField: true,
-    });
-  } catch (error) {
-    params.diagnostics.push(
-      `${params.plugin.id}:${params.accountId}: failed to evaluate configured state (${formatErrorMessage(error)}).`,
-    );
-    return fallback;
-  }
 }
 
 export async function resolveHealthAccountContext(params: {
@@ -131,20 +84,26 @@ export async function resolveHealthAccountContext(params: {
     };
   }
 
-  const enabled = resolveProbeAccountEnabled({
-    plugin: params.plugin,
-    cfg: params.cfg,
-    accountId: params.accountId,
-    account,
-    diagnostics,
-  });
-  const configured = await resolveProbeAccountConfigured({
-    plugin: params.plugin,
-    cfg: params.cfg,
-    accountId: params.accountId,
-    account,
-    diagnostics,
-  });
+  let enabled = asBoolean(asNullableRecord(account)?.enabled) ?? true;
+  try {
+    enabled = resolveChannelAccountEnabled({ plugin: params.plugin, account, cfg: params.cfg });
+  } catch (error) {
+    diagnostics.push(
+      `${params.plugin.id}:${params.accountId}: failed to evaluate enabled state (${formatErrorMessage(error)}).`,
+    );
+  }
+  let configured = asBoolean(asNullableRecord(account)?.configured) ?? true;
+  try {
+    configured = await resolveChannelAccountConfigured({
+      plugin: params.plugin,
+      account,
+      cfg: params.cfg,
+    });
+  } catch (error) {
+    diagnostics.push(
+      `${params.plugin.id}:${params.accountId}: failed to evaluate configured state (${formatErrorMessage(error)}).`,
+    );
+  }
 
   return {
     probeAccount: account,

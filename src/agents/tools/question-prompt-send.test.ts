@@ -1,7 +1,3 @@
-/**
- * Gateway loopback question-prompt sender: construct only when a channel can
- * receive the prompt, and fail closed when durable delivery did not land.
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
@@ -13,7 +9,7 @@ vi.mock("../../channels/message/runtime.js", () => ({
     result.status === "sent" || result.status === "partial_failed",
 }));
 
-import { createChannelQuestionPromptDelivery } from "./question-prompt-send.js";
+import { createChannelQuestionPromptDelivery } from "./channel-question-prompt-delivery.js";
 
 const cfg = {} as OpenClawConfig;
 const receipt = {

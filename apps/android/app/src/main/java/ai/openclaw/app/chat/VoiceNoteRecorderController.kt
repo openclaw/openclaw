@@ -79,7 +79,7 @@ internal class VoiceNoteRecorderController(
   private var releaseAcquisition: (() -> Unit)? = null
 
   // Permission callbacks can outlive cancellation; only the current owner may start capture.
-  private var pendingStart: Any? = null
+  private var pendingStart: ComposerMicPermission? = null
 
   /** Retires this attempt's acquisition exactly once, including permission waits and refused starts. */
   suspend fun start(
@@ -93,11 +93,11 @@ internal class VoiceNoteRecorderController(
           return false
         }
         releaseAcquisition = onReleased
-        Any().also { pendingStart = it }
+        ComposerMicPermission().also { pendingStart = it }
       }
     val permitted =
       try {
-        requestPermission()
+        operation.await(requestPermission)
       } catch (error: Throwable) {
         synchronized(lock) { if (pendingStart === operation) resetLocked(_state.value) }
         throw error
@@ -220,6 +220,7 @@ internal class VoiceNoteRecorderController(
   }
 
   private fun resetLocked(nextState: VoiceNoteRecorderState) {
+    val pending = pendingStart
     pendingStart = null
     elapsedJob?.cancel()
     elapsedJob = null
@@ -234,6 +235,7 @@ internal class VoiceNoteRecorderController(
     val release = releaseAcquisition
     releaseAcquisition = null
     release?.invoke()
+    pending?.cancel()
   }
 
   private fun releaseMicLocked() {
@@ -259,7 +261,6 @@ internal fun normalizeM4aContainerBrand(file: File) {
 /** Android AAC/m4a engine kept behind [VoiceNoteRecordingEngine] for JVM tests. */
 internal class AndroidVoiceNoteRecordingEngine(
   private val context: Context,
-  private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
 ) : VoiceNoteRecordingEngine {
   private var recorder: MediaRecorder? = null
   private var startedAtElapsedMs = 0L
@@ -277,7 +278,7 @@ internal class AndroidVoiceNoteRecordingEngine(
       next.setOutputFile(outputFile.absolutePath)
       next.prepare()
       next.start()
-      startedAtElapsedMs = elapsedRealtime()
+      startedAtElapsedMs = SystemClock.elapsedRealtime()
       recorder = next
     } catch (error: Throwable) {
       next.release()
@@ -290,7 +291,7 @@ internal class AndroidVoiceNoteRecordingEngine(
     recorder = null
     return try {
       active.stop()
-      (elapsedRealtime() - startedAtElapsedMs).coerceAtLeast(0L)
+      (SystemClock.elapsedRealtime() - startedAtElapsedMs).coerceAtLeast(0L)
     } finally {
       active.release()
     }

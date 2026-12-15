@@ -1,4 +1,3 @@
-/** Loads bundled channel plugin runtime entries and setup metadata. */
 import path from "node:path";
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import {
@@ -12,12 +11,6 @@ import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 export { resolveBundledPluginGeneratedPath as resolveBundledChannelGeneratedPath };
 
-type BundledMetadataScope =
-  | { kind: "default" }
-  | { kind: "empty" }
-  | { kind: "env"; env: NodeJS.ProcessEnv };
-
-/** Bundled channel plugin metadata used by generators and runtime path resolvers. */
 export type BundledChannelPluginMetadata = {
   dirName: string;
   source: BundledPluginPathPair;
@@ -30,46 +23,13 @@ export type BundledChannelPluginMetadata = {
   rootDir: string;
 };
 
-function resolveBundledMetadataScope(params?: {
-  rootDir?: string;
-  scanDir?: string;
-}): BundledMetadataScope {
-  const overrideDir = params?.scanDir
-    ? path.resolve(params.scanDir)
-    : params?.rootDir
-      ? resolveBundledPluginsDirForRoot(params.rootDir)
-      : undefined;
-  if (!overrideDir) {
-    return params?.rootDir ? { kind: "empty" } : { kind: "default" };
-  }
-  if (!pluginCacheExistsSync(overrideDir)) {
-    return { kind: "empty" };
-  }
-  return {
-    kind: "env",
-    env: {
-      ...process.env,
-      OPENCLAW_BUNDLED_PLUGINS_DIR: overrideDir,
-      ...(isVitestRuntimeEnv() ? { OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" } : {}),
-    },
-  };
-}
-
-function resolveBundledPluginsDirForRoot(rootDir: string): string | undefined {
-  const candidates = [
-    path.join(rootDir, "extensions"),
-    path.join(rootDir, "dist-runtime", "extensions"),
-    path.join(rootDir, "dist", "extensions"),
-  ];
-  return candidates.find((candidate) => pluginCacheExistsSync(candidate));
+function hasBundledRuntime(record: PluginManifestRecord): boolean {
+  return record.origin === "bundled" && Boolean(record.source);
 }
 
 function toBundledChannelPluginMetadata(
   record: PluginManifestRecord,
-): BundledChannelPluginMetadata | null {
-  if (record.origin !== "bundled" || !record.source) {
-    return null;
-  }
+): BundledChannelPluginMetadata {
   return {
     dirName: path.basename(record.rootDir),
     source: { source: record.source, built: record.source },
@@ -85,18 +45,51 @@ function toBundledChannelPluginMetadata(
   };
 }
 
-/** Lists bundled channel plugin metadata from default or caller-provided scan roots. */
-export function listBundledChannelPluginMetadata(params?: {
+type BundledChannelMetadataRoots = {
   rootDir?: string;
   scanDir?: string;
-  includeChannelConfigs?: boolean;
-  includeSyntheticChannelConfigs?: boolean;
-}): readonly BundledChannelPluginMetadata[] {
-  const scope = resolveBundledMetadataScope(params);
-  if (scope.kind === "empty") {
+};
+
+function readBundledPluginRecords(params?: BundledChannelMetadataRoots) {
+  const rootDir = params?.rootDir;
+  const overrideDir = params?.scanDir
+    ? path.resolve(params.scanDir)
+    : rootDir
+      ? ["extensions", "dist-runtime/extensions", "dist/extensions"]
+          .map((relative) => path.join(rootDir, relative))
+          .find((candidate) => pluginCacheExistsSync(candidate))
+      : undefined;
+  if (overrideDir ? !pluginCacheExistsSync(overrideDir) : rootDir) {
     return [];
   }
   return resolvePluginMetadataSnapshot({
-    env: scope.kind === "env" ? scope.env : undefined,
-  }).plugins.flatMap((record) => toBundledChannelPluginMetadata(record) ?? []);
+    env: overrideDir
+      ? {
+          ...process.env,
+          OPENCLAW_BUNDLED_PLUGINS_DIR: overrideDir,
+          ...(isVitestRuntimeEnv() ? { OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" } : {}),
+        }
+      : undefined,
+  }).plugins;
+}
+
+export function listBundledChannelPluginMetadata(
+  params?: BundledChannelMetadataRoots,
+): readonly BundledChannelPluginMetadata[] {
+  return readBundledPluginRecords(params)
+    .filter(hasBundledRuntime)
+    .map(toBundledChannelPluginMetadata);
+}
+
+export function findBundledChannelPluginMetadata(
+  id: string,
+  params?: BundledChannelMetadataRoots,
+): BundledChannelPluginMetadata | undefined {
+  const match = readBundledPluginRecords(params).findLast(
+    (record) =>
+      record.channels.length > 0 &&
+      (record.id === id || record.channels.includes(id)) &&
+      hasBundledRuntime(record),
+  );
+  return match ? toBundledChannelPluginMetadata(match) : undefined;
 }

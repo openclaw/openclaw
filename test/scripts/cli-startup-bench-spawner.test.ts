@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,14 +15,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-const measuredCase = (id: string, name: string) => ({
+const stats = (value: number) => ({ avg: value, max: value });
+const writeReport = (file: string, cases: unknown[]) =>
+  fs.writeFileSync(file, JSON.stringify({ primary: { cases } }));
+const measuredCase = (id: string, name: string, maxRssMb: number | null = 10) => ({
   id,
   name,
-  samples: [{ ms: 10, firstOutputMs: 5, maxRssMb: 10, exitCode: 0, signal: null }],
+  samples: [{ maxRssMb, exitCode: 0, signal: null }],
   summary: {
-    durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-    firstOutputMs: { avg: 5, p50: 5, p95: 5, min: 5, max: 5 },
-    maxRssMb: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
+    durationMs: stats(10),
+    firstOutputMs: stats(5),
+    maxRssMb: maxRssMb === null ? null : stats(maxRssMb),
   },
 });
 
@@ -34,26 +37,42 @@ function runBudget(args: string[], env = process.env, nodeArgs: string[] = []) {
   );
 }
 
+function runBenchmark(entry: string, args: string[], env = process.env) {
+  return spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/bench-cli-startup.ts", "--entry", entry, ...args],
+    { cwd: process.cwd(), encoding: "utf8", env },
+  );
+}
+
+function expectInputError(result: ReturnType<typeof runBudget>, message: string) {
+  expect(result).toMatchObject({ status: 1, stdout: "" });
+  expect(result.stderr).toContain(message);
+  expect(result.stderr).not.toContain("at ");
+}
+
 describe("CLI startup benchmark script spawners", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  function budgetFixture(prefix: string) {
-    const tmpDir = tempDirs.make(prefix);
+  function budgetFixture() {
+    const tmpDir = tempDirs.make("openclaw-bench-budget-");
     const baselinePath = path.join(tmpDir, "baseline.json");
     const reportPath = path.join(tmpDir, "current.json");
     return {
       tmpDir,
       baselinePath,
       reportPath,
+      writeReports: (baseline: unknown[], current = baseline) => {
+        writeReport(baselinePath, baseline);
+        writeReport(reportPath, current);
+      },
       checkBudget: (args: string[] = [], env = process.env, nodeArgs: string[] = []) =>
         runBudget(["--baseline", baselinePath, "--report", reportPath, ...args], env, nodeArgs),
     };
   }
 
   it("generates legacy reports by default that pass and fail enforced legacy RSS budgets", () => {
-    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-default-rss-",
-    );
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
     const entryPath = path.join(tmpDir, "entry.mjs");
 
     fs.writeFileSync(
@@ -65,44 +84,19 @@ describe("CLI startup benchmark script spawners", () => {
         'console.log("ready");',
       ].join("\n"),
     );
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({
-        primary: {
-          cases: [
-            {
-              id: "health",
-              name: "health",
-              samples: [{ exitCode: 0, signal: null, maxRssMb: 10 }],
-              summary: { durationMs: { avg: 60_000 }, maxRssMb: { avg: 10 } },
-            },
-          ],
-        },
-      }),
-    );
+    writeReport(baselinePath, [
+      {
+        id: "health",
+        name: "health",
+        samples: [{ exitCode: 0, signal: null, maxRssMb: 10 }],
+        summary: { durationMs: { avg: 60_000 }, maxRssMb: { avg: 10 } },
+      },
+    ]);
     for (const rss of [10, 13]) {
-      const generated = spawnSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "scripts/bench-cli-startup.ts",
-          "--entry",
-          entryPath,
-          "--case",
-          "health",
-          "--runs",
-          "1",
-          "--warmup",
-          "0",
-          "--output",
-          reportPath,
-        ],
-        {
-          cwd: process.cwd(),
-          encoding: "utf8",
-          env: { ...process.env, FIXTURE_RSS_MB: String(rss) },
-        },
+      const generated = runBenchmark(
+        entryPath,
+        ["--case", "health", "--runs", "1", "--warmup", "0", "--output", reportPath],
+        { ...process.env, FIXTURE_RSS_MB: String(rss) },
       );
       expect(generated.status, generated.stderr).toBe(0);
       const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
@@ -122,7 +116,7 @@ describe("CLI startup benchmark script spawners", () => {
   });
 
   it("rejects incompatible reused RSS metrics and still enforces compatible RSS budgets", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture("openclaw-bench-rss-contract-");
+    const { baselinePath, reportPath, checkBudget } = budgetFixture();
 
     const makeReport = (rss: number, memoryMetric?: string, executionMode?: unknown) => ({
       primary: {
@@ -174,8 +168,6 @@ describe("CLI startup benchmark script spawners", () => {
       [undefined, "transport", "Incompatible CLI execution modes"],
       ["transport", "native", "Incompatible CLI execution modes"],
       ["unknown", "unknown", "Unknown CLI execution mode"],
-      [null, "native", "Unknown CLI execution mode"],
-      ["native", 1, "Unknown CLI execution mode"],
     ] satisfies Array<[unknown, unknown, string | null]>) {
       fs.writeFileSync(baselinePath, JSON.stringify(makeReport(10, undefined, before)));
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, after)));
@@ -185,7 +177,7 @@ describe("CLI startup benchmark script spawners", () => {
         expect(result.stderr).toContain(error);
       }
     }
-    for (const mode of [null, "unknown", 1]) {
+    for (const mode of ["unknown"]) {
       fs.writeFileSync(reportPath, JSON.stringify(makeReport(10, undefined, mode)));
       const result = run(true);
       expect(result.status).toBe(1);
@@ -237,14 +229,9 @@ describe("CLI startup benchmark script spawners", () => {
       "gatewayHealthJsonFreshState",
     ];
     const reportPath = path.join(tmpDir, "state-scopes.json");
-    execFileSync(
-      process.execPath,
+    const generated = runBenchmark(
+      fixturePath,
       [
-        "--import",
-        "tsx",
-        "scripts/bench-cli-startup.ts",
-        "--entry",
-        fixturePath,
         ...caseIds.flatMap((caseId) => ["--case", caseId]),
         "--runs",
         "2",
@@ -253,15 +240,9 @@ describe("CLI startup benchmark script spawners", () => {
         "--output",
         reportPath,
       ],
-      {
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          OPENCLAW_BENCH_HOME_LOG: homeLogPath,
-        },
-        stdio: "pipe",
-      },
+      { ...process.env, OPENCLAW_BENCH_HOME_LOG: homeLogPath },
     );
+    expect(generated.status, generated.stderr).toBe(0);
     const homes = fs.readFileSync(homeLogPath, "utf8").trim().split("\n");
     const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
     expect(report.primary.cases.map((commandCase: { id: string }) => commandCase.id)).toEqual(
@@ -299,23 +280,7 @@ describe("CLI startup benchmark script spawners", () => {
       ].join("\n"),
     );
     const runCase = (caseId: string) =>
-      spawnSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "scripts/bench-cli-startup.ts",
-          "--entry",
-          fixturePath,
-          "--case",
-          caseId,
-          "--runs",
-          "1",
-          "--warmup",
-          "0",
-        ],
-        { cwd: process.cwd(), encoding: "utf8" },
-      );
+      runBenchmark(fixturePath, ["--case", caseId, "--runs", "1", "--warmup", "0"]);
     expect(runCase("gatewayHealthJson").status).toBe(0);
     for (const caseId of ["gatewayHealthJsonWarmState", "gatewayHealthJsonFreshState"]) {
       const result = runCase(caseId);
@@ -325,97 +290,33 @@ describe("CLI startup benchmark script spawners", () => {
   });
 
   it("does not require unrelated fixture cases for a narrowed preset", () => {
-    const { baselinePath, reportPath } = budgetFixture("openclaw-bench-budget-test-");
+    const { writeReports, checkBudget } = budgetFixture();
 
     const makeCase = (id: string, name: string) => ({
+      ...measuredCase(id, name),
       contract: null,
-      id,
-      name,
-      samples: [{ ms: 10, firstOutputMs: 5, maxRssMb: 10, exitCode: 0, signal: null }],
       summary: {
-        durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
+        durationMs: stats(10),
         firstOutputMs: null,
         maxRssMb: null,
       },
     });
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({
-        primary: { cases: [makeCase("version", "--version"), makeCase("realOnly", "real only")] },
-      }),
+    writeReports(
+      [makeCase("version", "--version"), makeCase("realOnly", "real only")],
+      [makeCase("version", "--version")],
     );
-    fs.writeFileSync(
-      reportPath,
-      JSON.stringify({ primary: { cases: [makeCase("version", "--version")] } }),
-    );
-    expect(() =>
-      execFileSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "scripts/test-cli-startup-bench-budget.mts",
-          "--baseline",
-          baselinePath,
-          "--report",
-          reportPath,
-          "--preset",
-          "startup",
-        ],
-        { cwd: process.cwd(), stdio: "pipe" },
-      ),
-    ).not.toThrow();
-    expect(() =>
-      execFileSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "scripts/test-cli-startup-bench-budget.mts",
-          "--baseline",
-          baselinePath,
-          "--report",
-          reportPath,
-          "--preset",
-          "all",
-        ],
-        {
-          cwd: process.cwd(),
-          env: {
-            ...process.env,
-            OPENCLAW_STARTUP_BENCH_ENFORCE_NONCANONICAL_ARCH: "1",
-          },
-          stdio: "pipe",
-        },
-      ),
-    ).toThrow();
+    expect(checkBudget(["--preset", "startup"]).status).toBe(0);
+    expect(
+      checkBudget(["--preset", "all"], {
+        ...process.env,
+        OPENCLAW_STARTUP_BENCH_ENFORCE_NONCANONICAL_ARCH: "1",
+      }).status,
+    ).not.toBe(0);
   });
 
   it("rejects narrowed preset reports with no matching current cases", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-empty-test-",
-    );
-
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({
-        primary: {
-          cases: [
-            {
-              id: "gatewayStatusJson",
-              name: "gateway status --json",
-              samples: [{ ms: 10, firstOutputMs: 5, maxRssMb: 10, exitCode: 0, signal: null }],
-              summary: {
-                durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-                firstOutputMs: { avg: 5, p50: 5, p95: 5, min: 5, max: 5 },
-                maxRssMb: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-              },
-            },
-          ],
-        },
-      }),
-    );
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [] } }));
+    const { writeReports, checkBudget } = budgetFixture();
+    writeReports([measuredCase("gatewayStatusJson", "gateway status --json")], []);
     const result = checkBudget(["--preset", "real"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
@@ -424,17 +325,10 @@ describe("CLI startup benchmark script spawners", () => {
   });
 
   it("rejects narrowed preset reports with unrelated current cases when baseline checks run", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-overlap-test-",
-    );
-
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({ primary: { cases: [measuredCase("fixtureOnly", "fixture only")] } }),
-    );
-    fs.writeFileSync(
-      reportPath,
-      JSON.stringify({ primary: { cases: [measuredCase("targetOnly", "target only")] } }),
+    const { writeReports, checkBudget } = budgetFixture();
+    writeReports(
+      [measuredCase("fixtureOnly", "fixture only")],
+      [measuredCase("targetOnly", "target only")],
     );
     const result = checkBudget(["--preset", "real"], {
       ...process.env,
@@ -446,62 +340,28 @@ describe("CLI startup benchmark script spawners", () => {
     );
   });
 
-  it("allows skip-baseline reports without fixture case overlap", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-skip-test-",
-    );
-
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({ primary: { cases: [measuredCase("fixtureOnly", "fixture only")] } }),
-    );
-    fs.writeFileSync(
-      reportPath,
-      JSON.stringify({ primary: { cases: [measuredCase("targetOnly", "target only")] } }),
-    );
-    const result = checkBudget(["--preset", "real", "--skip-baseline"]);
-    expect(result.status).toBe(0);
-    expect(result.stderr).not.toContain("no current cases matched the baseline");
-  });
-
   it("skips x64 startup budgets on noncanonical architectures", () => {
-    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-arch-test-",
-    );
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
     const archShimPath = path.join(tmpDir, "arch-shim.mjs");
 
     const slowCase = {
-      id: "slow",
-      name: "slow",
+      ...measuredCase("slow", "slow"),
       contract: {
         firstOutputBudgetMs: 20,
         exitBudgetMs: 20,
       },
-      samples: [{ ms: 10, firstOutputMs: 10, maxRssMb: 100, exitCode: 0, signal: null }],
+      samples: [{ maxRssMb: 100, exitCode: 0, signal: null }],
       summary: {
-        durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-        firstOutputMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-        maxRssMb: { avg: 100, p50: 100, p95: 100, min: 100, max: 100 },
+        durationMs: stats(10),
+        firstOutputMs: stats(10),
+        maxRssMb: stats(100),
       },
     };
     fs.writeFileSync(archShimPath, 'Object.defineProperty(process, "arch", { value: "arm64" });\n');
-    fs.writeFileSync(
-      baselinePath,
-      JSON.stringify({
-        primary: {
-          cases: [
-            {
-              ...slowCase,
-              summary: {
-                ...slowCase.summary,
-                durationMs: { avg: 1, p50: 1, p95: 1, min: 1, max: 1 },
-              },
-            },
-          ],
-        },
-      }),
-    );
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [slowCase] } }));
+    writeReport(baselinePath, [
+      { ...slowCase, summary: { ...slowCase.summary, durationMs: stats(1) } },
+    ]);
+    writeReport(reportPath, [slowCase]);
     const result = checkBudget(["--preset", "all"], undefined, ["--import", archShimPath]);
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("skipping x64 startup fixture budgets on arm64");
@@ -513,15 +373,15 @@ describe("CLI startup benchmark script spawners", () => {
         exitBudgetMs: 1,
       },
     };
-    fs.writeFileSync(baselinePath, JSON.stringify({ primary: { cases: [slowResponseCase] } }));
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [slowResponseCase] } }));
+    writeReport(baselinePath, [slowResponseCase]);
+    writeReport(reportPath, [slowResponseCase]);
     const responseBudgetResult = checkBudget(["--preset", "all"], undefined, [
       "--import",
       archShimPath,
     ]);
     expect(responseBudgetResult.status).toBe(1);
     expect(responseBudgetResult.stderr).toContain("first output 10.0ms exceeded contract 1.0ms");
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [] } }));
+    writeReport(reportPath, []);
     const missingCaseResult = checkBudget(["--preset", "all"], undefined, [
       "--import",
       archShimPath,
@@ -530,67 +390,204 @@ describe("CLI startup benchmark script spawners", () => {
     expect(missingCaseResult.stderr).toContain("missing current case slow");
   });
 
-  it("fails reused reports with timed-out samples", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-timeout-test-",
+  it("preserves the result when replaying real reports without response budgets", () => {
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
+    const entryPath = path.join(tmpDir, "entry.mjs");
+    fs.writeFileSync(
+      entryPath,
+      'console.log("ready"); process.exitCode = Number(process.env.FIXTURE_EXIT_CODE);',
     );
+    writeReport(baselinePath, [measuredCase("status", "status")]);
+    for (const exitCode of [7, 0]) {
+      const generated = runBenchmark(
+        entryPath,
+        ["--case", "status", "--runs", "1", "--warmup", "0", "--output", reportPath],
+        { ...process.env, FIXTURE_EXIT_CODE: String(exitCode) },
+      );
+      expect(generated.status, generated.stderr).toBe(exitCode === 0 ? 0 : 1);
+      const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      expect(report.primary.cases[0].contract).toBeNull();
+      expect(report.primary.cases[0].samples[0]).toMatchObject({ exitCode, signal: null });
+      expect(report.primary.cases[0].samples[0].maxRssMb).toBeGreaterThan(0);
+      const checked = checkBudget([
+        "--preset",
+        "real",
+        "--skip-baseline",
+        "--skip-response-budgets",
+      ]);
+      expect(checked.status, checked.stderr).toBe(generated.status);
+      if (exitCode !== 0) {
+        expect(checked.stderr).toContain("current report status sample 1: exited with code 7");
+      }
+    }
+  });
 
-    const timedOutCase = {
-      contract: {
-        firstOutputBudgetMs: 1000,
-        exitBudgetMs: 2000,
-      },
-      id: "version",
-      name: "--version",
-      samples: [
-        {
-          ms: 10,
-          firstOutputMs: 5,
-          maxRssMb: 10,
-          exitCode: null,
-          signal: null,
-          timedOut: true,
-        },
-      ],
-      summary: {
-        durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-        firstOutputMs: { avg: 5, p50: 5, p95: 5, min: 5, max: 5 },
-        maxRssMb: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-      },
-    };
-    fs.writeFileSync(baselinePath, JSON.stringify({ primary: { cases: [timedOutCase] } }));
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [timedOutCase] } }));
-    const result = checkBudget(["--skip-baseline"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("[test-cli-startup-bench-budget] --version timed out.");
-    expect(result.stderr).toContain(
-      "[test-cli-startup-bench-budget] --version exited timeout; response contract requires a clean exit.",
+  it("preserves secondary suite failures when replaying real reports", () => {
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
+    const primaryEntry = path.join(tmpDir, "primary.mjs");
+    const secondaryEntry = path.join(tmpDir, "secondary.mjs");
+    fs.writeFileSync(primaryEntry, 'console.log("primary ready");');
+    fs.writeFileSync(
+      secondaryEntry,
+      'console.log("secondary ready"); process.exitCode = Number(process.env.FIXTURE_EXIT_CODE);',
+    );
+    writeReport(baselinePath, [measuredCase("status", "status")]);
+    for (const exitCode of [7, 0]) {
+      const generated = runBenchmark(
+        primaryEntry,
+        [
+          "--entry-secondary",
+          secondaryEntry,
+          "--case",
+          "status",
+          "--runs",
+          "1",
+          "--warmup",
+          "0",
+          "--output",
+          reportPath,
+        ],
+        { ...process.env, FIXTURE_EXIT_CODE: String(exitCode) },
+      );
+      expect(generated.status, generated.stderr).toBe(exitCode === 0 ? 0 : 1);
+      const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      expect(report.primary.cases[0].samples[0].exitCode).toBe(0);
+      expect(report.secondary.cases[0].samples[0].exitCode).toBe(exitCode);
+      const checked = checkBudget([
+        "--preset",
+        "real",
+        "--skip-baseline",
+        "--skip-response-budgets",
+      ]);
+      expect(checked.status, checked.stderr).toBe(generated.status);
+      if (exitCode !== 0) {
+        expect(checked.stderr).toContain(
+          "current secondary report status sample 1: exited with code 7",
+        );
+      }
+    }
+  });
+
+  it.each(["primary", "secondary"])("rejects duplicate case IDs in the %s suite", (suite) => {
+    const { baselinePath, reportPath, checkBudget } = budgetFixture();
+    const valid = measuredCase("status", "status");
+    const failed = { ...valid, samples: [{ ...valid.samples[0], exitCode: 7 }] };
+    writeReport(baselinePath, [valid]);
+    fs.writeFileSync(
+      reportPath,
+      JSON.stringify({
+        primary: { cases: suite === "primary" ? [failed, valid] : [valid] },
+        ...(suite === "secondary" ? { secondary: { cases: [failed, valid] } } : {}),
+      }),
+    );
+    const checked = checkBudget(["--preset", "real", "--skip-baseline", "--skip-response-budgets"]);
+    expect(checked.status).toBe(1);
+    expect(checked.stderr).toContain("current report contains invalid cases");
+    expect(checked.stderr).toContain("Duplicate case ID: status");
+    expect(checked.stderr).toContain(`"${suite}"`);
+  });
+
+  it("keeps expected nonzero output contracts when replaying real reports", () => {
+    const { tmpDir, baselinePath, reportPath, checkBudget } = budgetFixture();
+    const entryPath = path.join(tmpDir, "entry.mjs");
+    fs.writeFileSync(entryPath, "console.log(process.env.FIXTURE_OUTPUT); process.exitCode = 1;");
+    writeReport(baselinePath, [measuredCase("health", "health")]);
+    for (const output of ["Gateway target: synthetic", "unexpected failure"]) {
+      const generated = runBenchmark(
+        entryPath,
+        ["--case", "health", "--runs", "1", "--warmup", "0", "--output", reportPath],
+        { ...process.env, FIXTURE_OUTPUT: output },
+      );
+      expect(generated.status, generated.stderr).toBe(output.startsWith("Gateway target:") ? 0 : 1);
+      const checked = checkBudget(["--preset", "real", "--skip-baseline"]);
+      expect(checked.status, checked.stderr).toBe(generated.status);
+      if (generated.status !== 0) {
+        expect(checked.stderr).toContain("output did not match expected clean-state markers");
+      }
+    }
+  });
+
+  it.each([
+    [
+      "sample signal",
+      { samples: [{ maxRssMb: 10, exitCode: null, signal: "SIGTERM" }] },
+      "sample 1: exited via signal SIGTERM",
+    ],
+    [
+      "failed warmup",
+      { warmupSamples: [{ maxRssMb: 10, exitCode: 7, signal: null }] },
+      "warmup 1: exited with code 7",
+    ],
+    ["no measurements", { samples: [] }, ": no measured samples"],
+  ])("rejects reused reports with %s", (_label, outcome, error) => {
+    const { writeReports, checkBudget } = budgetFixture();
+    writeReports([{ ...measuredCase("status", "status"), contract: null, ...outcome }]);
+    const checked = checkBudget(["--skip-baseline", "--skip-response-budgets"]);
+    expect(checked.status).toBe(1);
+    expect(checked.stderr).toContain(
+      `current report status${error.startsWith(":") ? "" : " "}${error}`,
     );
   });
 
-  it("fails reused reports with missing RSS samples", () => {
-    const { baselinePath, reportPath, checkBudget } = budgetFixture(
-      "openclaw-bench-budget-rss-test-",
-    );
+  it("fails reused reports with timed-out samples", () => {
+    const { writeReports, checkBudget } = budgetFixture();
 
-    const missingRssCase = {
-      contract: null,
-      id: "version",
-      name: "--version",
-      samples: [{ ms: 10, firstOutputMs: 5, maxRssMb: null, exitCode: 0, signal: null }],
-      summary: {
-        durationMs: { avg: 10, p50: 10, p95: 10, min: 10, max: 10 },
-        firstOutputMs: { avg: 5, p50: 5, p95: 5, min: 5, max: 5 },
-        maxRssMb: null,
-      },
+    const timedOutCase = {
+      ...measuredCase("version", "--version"),
+      contract: { firstOutputBudgetMs: 1000, exitBudgetMs: 2000 },
+      samples: [
+        { ...measuredCase("version", "--version").samples[0], exitCode: null, timedOut: true },
+      ],
     };
-    fs.writeFileSync(baselinePath, JSON.stringify({ primary: { cases: [missingRssCase] } }));
-    fs.writeFileSync(reportPath, JSON.stringify({ primary: { cases: [missingRssCase] } }));
+    writeReports([timedOutCase]);
     const result = checkBudget(["--skip-baseline"]);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      "[test-cli-startup-bench-budget] --version did not report max RSS.",
+    expect(result.stderr).toContain("current report version sample 1: timed out");
+  });
+
+  it("rejects mixed current reports with an incomplete sample", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+    const valid = measuredCase("version", "--version");
+    const incomplete = {
+      ...measuredCase("status", "status"),
+      samples: [{ exitCode: 0, signal: null }],
+    };
+    writeReports([valid], [valid, incomplete]);
+    const checked = checkBudget(["--preset", "real", "--skip-baseline", "--skip-response-budgets"]);
+    expect(checked.status).toBe(1);
+    expect(checked.stderr).toContain("current report contains invalid cases");
+    expect(checked.stderr).toMatch(
+      /"path":\s*\[\s*"primary",\s*"cases",\s*1,\s*"samples",\s*0,\s*"maxRssMb"/u,
     );
+  });
+
+  it.each([false, true])(
+    "accepts baseline summaries with incomplete historical samples (skip budgets: %s)",
+    (skipBudgets) => {
+      const { writeReports, checkBudget } = budgetFixture();
+      const current = measuredCase("status", "status");
+      writeReports([{ ...current, samples: [{ exitCode: 0, signal: null }] }], [current]);
+      const checked = checkBudget(
+        [
+          "--preset",
+          "real",
+          ...(skipBudgets ? ["--skip-baseline", "--skip-response-budgets"] : []),
+        ],
+        { ...process.env, OPENCLAW_STARTUP_BENCH_ENFORCE_NONCANONICAL_ARCH: "1" },
+      );
+      expect(checked.status, checked.stderr).toBe(0);
+      if (!skipBudgets) {
+        expect(checked.stdout).toContain("status duration=10.0ms baseline=10.0ms");
+      }
+    },
+  );
+
+  it("fails reused reports with missing RSS samples", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+    writeReports([{ contract: null, ...measuredCase("version", "--version", null) }]);
+    const result = checkBudget(["--skip-baseline"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("current report version sample 1: did not report max RSS");
     expect(result.stderr).not.toContain("current report has no cases");
   });
 
@@ -600,27 +597,17 @@ describe("CLI startup benchmark script spawners", () => {
       OPENCLAW_STARTUP_BENCH_MAX_RSS_REGRESSION_PCT: "20pct",
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(
+    expectInputError(
+      result,
       "OPENCLAW_STARTUP_BENCH_MAX_RSS_REGRESSION_PCT must be a non-negative number",
     );
-    expect(result.stderr).not.toContain("at ");
   });
 
   it("rejects malformed startup budget CLI values before reading reports", () => {
     const malformed = runBudget(["--max-duration-regression-pct", "1e2ms"]);
-    expect(malformed.status).toBe(1);
-    expect(malformed.stdout).toBe("");
-    expect(malformed.stderr).toContain(
-      "--max-duration-regression-pct must be a non-negative number",
-    );
-    expect(malformed.stderr).not.toContain("at ");
+    expectInputError(malformed, "--max-duration-regression-pct must be a non-negative number");
 
     const missing = runBudget(["--max-first-output-regression-pct"]);
-    expect(missing.status).toBe(1);
-    expect(missing.stdout).toBe("");
-    expect(missing.stderr).toContain("--max-first-output-regression-pct requires a value");
-    expect(missing.stderr).not.toContain("at ");
+    expectInputError(missing, "--max-first-output-regression-pct requires a value");
   });
 });

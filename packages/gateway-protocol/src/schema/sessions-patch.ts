@@ -2,9 +2,15 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { SESSION_AGENT_ATTENTION_ICON_IDS } from "../session-agent-status.js";
 import { closedObject } from "./closed-object.js";
-import { ErrorShapeSchema } from "./frames.js";
+import { ErrorShapeSchema } from "./error-shape.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
-import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import { SessionCommunicationPatchSchema } from "./sessions-communication.js";
+import {
+  CyberAccessProgramSchema,
+  SessionPermissionModeSchema,
+  SessionToolOverridesSchema,
+} from "./sessions-row.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const SESSIONS_PATCH_MANY_MAX_TARGETS = 100;
 
@@ -17,15 +23,11 @@ const ExpectedMarkedUnreadAt = Type.Optional(
 
 const SessionsPatchMutationProperties = {
   label: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
-  /** Automatic device name, separate from explicit user renames; null clears it. */
   autoLabel: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   icon: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  /** Named sidebar tint from SESSION_COLOR_IDS; null clears it. */
   color: Type.Optional(Type.Union([Type.String(), Type.Null()])),
-  /** User-defined organization bucket ("category", not chat-group); null clears it. */
   category: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
-  boardFace: Type.Optional(Type.Union([Type.Literal("chat"), Type.Literal("dashboard")])),
-  /** Shared dashboard default; null restores the built-in split view. */
+  boardFace: Type.Optional(stringLiteralUnion(["chat", "dashboard"])),
   boardPresentation: Type.Optional(
     Type.Union([Type.Literal("split"), Type.Literal("expanded"), Type.Null()]),
   ),
@@ -39,12 +41,21 @@ const SessionsPatchMutationProperties = {
   ),
   ttlMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })),
   archived: Type.Optional(Type.Boolean()),
+  requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
+  sidebarRoot: Type.Optional(Type.Boolean()),
+  snoozedUntil: Type.Optional(
+    Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
+      description:
+        "Epoch ms wake time that hides the session from active lists until then; null wakes it.",
+    }),
+  ),
   unread: Type.Optional(
     Type.Boolean({ description: "Set true to mark unread; false records the session as read." }),
   ),
   contextWindow: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   thinkingLevel: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+  cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast"), Type.Null()]),
   ),
@@ -57,24 +68,20 @@ const SessionsPatchMutationProperties = {
       Type.Literal("off"),
       Type.Literal("tokens"),
       Type.Literal("full"),
-      // Backward compat with older clients/stores.
       Type.Literal("on"),
       Type.Null(),
     ]),
   ),
   elevatedLevel: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execHost: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  // Retired v4 fields stay wire-valid so the applier can explain their replacement.
-  // Remove them only with the next owner-approved protocol version bump.
   execSecurity: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execAsk: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   execNode: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   permissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
-  /** Null restores configured containment; required session isolation cannot be relaxed. */
+  communication: Type.Optional(Type.Union([SessionCommunicationPatchSchema, Type.Null()])),
   sandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   nativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   model: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  /** Explicit runtime for the selected model; null follows configured routing. */
   agentRuntime: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   completionOwnerSessionKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   inheritedToolPolicyVersion: Type.Optional(Type.Union([Type.Literal(1), Type.Null()])),
@@ -86,13 +93,39 @@ const SessionsPatchMutationProperties = {
   ),
 };
 
-/** Mutable per-session preferences and routing metadata. */
+const SessionSidebarAncestorExpectationSchema = closedObject({
+  key: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+  expectedSessionId: NonEmptyString,
+  expectedSidebarRoot: Type.Boolean(),
+  expectedCategory: Type.Union([SessionLabelString, Type.Null()]),
+});
+
+const SessionOrganizationExpectations = {
+  expectedSidebarRoot: Type.Optional(Type.Boolean()),
+  expectedCategory: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
+  expectedArchived: Type.Optional(Type.Boolean()),
+  expectedSidebarAncestors: Type.Optional(
+    Type.Array(SessionSidebarAncestorExpectationSchema, { maxItems: 128 }),
+  ),
+};
+
+export const SessionPermissionNarrowingPatchFields = [
+  "key",
+  "agentId",
+  "expectedSessionId",
+  "expectedLifecycleRevision",
+  "expectedPermissionMode",
+  "permissionMode",
+] as const satisfies readonly (keyof Static<typeof SessionsPatchParamsSchema>)[];
+
 export const SessionsPatchParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
-  /** Reject the mutation if the session was reset or replaced before it commits. */
+  archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -103,6 +136,7 @@ export const SessionsPatchParamsSchema = closedObject({
     }),
   ),
   expectedMarkedUnreadAt: ExpectedMarkedUnreadAt,
+  ...SessionOrganizationExpectations,
   ...SessionsPatchMutationProperties,
 });
 
@@ -113,9 +147,11 @@ export const SessionsPatchMutationSchema = Type.Object(SessionsPatchMutationProp
 
 export const SessionsPatchManyTargetSchema = closedObject({
   key: NonEmptyString,
+  expectedMarkedUnreadAt: ExpectedMarkedUnreadAt,
+  ...SessionOrganizationExpectations,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -139,6 +175,7 @@ export const SessionsPatchManyResultSchema = closedObject({
     Type.Union([
       closedObject({
         ok: Type.Literal(true),
+        archiveUndoToken: Type.Optional(NonEmptyString),
         ...SessionsPatchManyOutcomeIdentitySchema,
       }),
       closedObject({

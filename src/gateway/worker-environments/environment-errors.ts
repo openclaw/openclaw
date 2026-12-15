@@ -3,7 +3,38 @@ import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
 
+export type WorkerEnvironmentServiceErrorCode =
+  | "profile_not_found"
+  | "provider_not_found"
+  | "environment_not_found"
+  | "invalid_profile"
+  | "invalid_project"
+  | "capacity"
+  | "invalid_state"
+  | "desktop_app_not_found"
+  | "unsupported_platform"
+  | "launcher_failure"
+  | "provider_failure"
+  | "bootstrap_failure";
+
+export class WorkerEnvironmentServiceError extends Error {
+  constructor(
+    readonly code: WorkerEnvironmentServiceErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class WorkerEnvironmentReconcileInterruptedError extends Error {}
+
+export const workerEnvironmentServiceError = (
+  code: WorkerEnvironmentServiceErrorCode,
+  message: string,
+) => new WorkerEnvironmentServiceError(code, message);
+
 const FORCED_ABANDONMENT_DIAGNOSTIC_PREFIX = `${FORCED_WORKER_ABANDONMENT_ERROR}; `;
+export const CONVERSATION_CLEANUP_PARKED = "Conversation environment cleanup parked";
 
 export function hasForcedWorkerEnvironmentAbandonment(
   record: Pick<WorkerEnvironmentRecord, "destroyRequestedAtMs" | "lastError">,
@@ -20,7 +51,6 @@ export function createWorkerEnvironmentErrorRecorder(
 ) {
   return async (record: WorkerEnvironmentRecord, error: unknown, assertCurrent?: () => void) => {
     assertCurrent?.();
-    // Preserve the original terminal failure; forced discard can carry the latest cleanup error.
     if (record.teardownTerminalState === "failed" && record.lastError) {
       return record;
     }

@@ -1,10 +1,7 @@
-/**
- * Resolves configured provider secrets from env, profiles, and SecretRefs.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef } from "../config/types.secrets.js";
+import { parseSecretRef } from "../config/types.secrets.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
@@ -13,32 +10,20 @@ import { resolveEnvApiKey, type EnvApiKeyLookupOptions } from "./model-auth-env.
 import {
   isNonSecretApiKeyMarker,
   resolveEnvSecretRefHeaderValueMarker,
-  resolveNonEnvSecretRefHeaderValueMarker,
 } from "./model-auth-markers.js";
 import { resolveAwsSdkEnvVarName } from "./model-auth-runtime-shared.js";
 
-/**
- * Secret-aware provider config helpers.
- *
- * The exported helpers normalize user config, auth profiles, and environment
- * lookups into provider apiKey/header values while preserving non-printable
- * markers for secrets managed outside plain environment variables.
- */
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
-/** Provider config entry from the canonical OpenClaw models config. */
 export type ProviderConfig = NonNullable<ModelsConfig["providers"]>[string];
 
-/** Default secret reference sources applied when config omits an explicit source. */
 export type SecretDefaults = NonNullable<NonNullable<OpenClawConfig["secrets"]>["defaults"]>;
 
-/** Resolved API key value plus provenance for discovery and secret-marker handling. */
 type ProfileApiKeyResolution = {
   apiKey: string;
   source: "plaintext" | "env-ref" | "non-env-ref";
   discoveryApiKey?: string;
 };
 
-/** Resolves the provider API key value used by model discovery. */
 export type ProviderApiKeyResolver = (provider: string) => {
   apiKey: string | undefined;
   discoveryApiKey?: string;
@@ -46,33 +31,16 @@ export type ProviderApiKeyResolver = (provider: string) => {
   profileId?: string;
 };
 
-/** Resolves full provider auth state for callers that need mode and profile provenance. */
-export type ProviderAuthResolver = (
-  provider: string,
-  options?: {
-    oauthMarker?: string;
-    excludeProfileIds?: readonly string[];
-  },
-) => {
-  apiKey: string | undefined;
-  discoveryApiKey?: string;
-  mode: "api_key" | "aws-sdk" | "oauth" | "token" | "none";
-  source: "env" | "profile" | "none";
-  profileId?: string;
-  preparationFailed?: boolean;
-  authFlow?: string;
-};
+export type { ProviderAuthResolver } from "./provider-auth-resolver.types.js";
 
 const ENV_VAR_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
 
-/** Normalizes `${ENV_VAR}` config syntax to the raw environment variable name. */
 export function normalizeApiKeyConfig(value: string): string {
   const trimmed = value.trim();
   const match = /^\$\{([A-Z0-9_]+)\}$/.exec(trimmed);
   return match?.[1] ?? trimmed;
 }
 
-/** Returns a concrete key for discovery, omitting placeholder markers and blanks. */
 export function toDiscoveryApiKey(value: string | undefined): string | undefined {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed || isNonSecretApiKeyMarker(trimmed)) {
@@ -81,7 +49,6 @@ export function toDiscoveryApiKey(value: string | undefined): string | undefined
   return trimmed;
 }
 
-/** Resolves which environment variable supplies a provider API key. */
 export function resolveEnvApiKeyVarName(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -107,7 +74,6 @@ function resolveEnvAuthEvidenceApiKeyMarker(
   return apiKey;
 }
 
-/** Rewrites secret-backed provider headers to stable marker values. */
 export function normalizeHeaderValues(params: {
   headers: ProviderConfig["headers"] | undefined;
   secretDefaults: SecretDefaults | undefined;
@@ -139,17 +105,16 @@ export function normalizeHeaderValues(params: {
         : undefined;
     const resolvedRef = input
       ? resolveConfigSecretRef(input)
-      : coerceSecretRef(headerValue, params.secretDefaults);
+      : parseSecretRef(headerValue, params.secretDefaults);
     if (!resolvedRef || !resolvedRef.id.trim()) {
       nextHeaders[headerName] = headerValue;
       continue;
     }
     mutated = true;
-    // Header values can be logged by downstream clients; expose only source markers here.
     nextHeaders[headerName] =
       resolvedRef.source === "env"
         ? resolveEnvSecretRefHeaderValueMarker(resolvedRef.id)
-        : resolveNonEnvSecretRefHeaderValueMarker(resolvedRef.source);
+        : resolveNonEnvSecretRefApiKeyMarker(resolvedRef.source);
   }
   if (!mutated) {
     return { headers, mutated: false };
@@ -157,7 +122,6 @@ export function normalizeHeaderValues(params: {
   return { headers: nextHeaders, mutated: true };
 }
 
-/** Resolves an auth profile credential into provider apiKey/discovery values. */
 export function resolveApiKeyFromCredential(
   cred: AuthProfileStore["profiles"][string] | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -165,7 +129,7 @@ export function resolveApiKeyFromCredential(
   if (!cred || (cred.type !== "api_key" && cred.type !== "token")) {
     return undefined;
   }
-  const ref = coerceSecretRef(cred.type === "api_key" ? cred.keyRef : cred.tokenRef);
+  const ref = parseSecretRef(cred.type === "api_key" ? cred.keyRef : cred.tokenRef);
   if (ref && ref.id.trim()) {
     if (ref.source === "env") {
       const envVar = ref.id.trim();
@@ -186,7 +150,6 @@ export function resolveApiKeyFromCredential(
     : undefined;
 }
 
-/** Resolves the first usable API key from matching auth profiles. */
 export function resolveApiKeyFromProfiles(params: {
   provider: string;
   store: AuthProfileStore;
@@ -209,7 +172,6 @@ export function resolveApiKeyFromProfiles(params: {
   return undefined;
 }
 
-/** Normalizes configured provider apiKey values and records providers backed by secret refs. */
 export function normalizeConfiguredProviderApiKey(params: {
   providerKey: string;
   provider: ProviderConfig;
@@ -220,42 +182,27 @@ export function normalizeConfiguredProviderApiKey(params: {
   const configuredApiKey = params.sourceInput?.value ?? params.provider.apiKey;
   const configuredApiKeyRef = params.sourceInput
     ? resolveConfigSecretRef(params.sourceInput)
-    : coerceSecretRef(configuredApiKey, params.secretDefaults);
+    : parseSecretRef(configuredApiKey, params.secretDefaults);
 
+  let apiKey: string;
   if (configuredApiKeyRef && configuredApiKeyRef.id.trim()) {
-    // Non-env secret refs intentionally become markers; loaders can route without exposing values.
-    const marker =
+    apiKey =
       configuredApiKeyRef.source === "env"
         ? configuredApiKeyRef.id.trim()
         : resolveNonEnvSecretRefApiKeyMarker(configuredApiKeyRef.source);
     params.secretRefManagedProviders?.add(params.providerKey);
-    if (params.provider.apiKey === marker) {
+  } else {
+    if (typeof configuredApiKey !== "string") {
       return params.provider;
     }
-    return {
-      ...params.provider,
-      apiKey: marker,
-    };
+    apiKey = configuredApiKey.trim();
+    if (isNonSecretApiKeyMarker(apiKey)) {
+      params.secretRefManagedProviders?.add(params.providerKey);
+    }
   }
-
-  if (typeof configuredApiKey !== "string") {
-    return params.provider;
-  }
-
-  const normalizedConfiguredApiKey = configuredApiKey.trim();
-  if (isNonSecretApiKeyMarker(normalizedConfiguredApiKey)) {
-    params.secretRefManagedProviders?.add(params.providerKey);
-  }
-  if (normalizedConfiguredApiKey === params.provider.apiKey) {
-    return params.provider;
-  }
-  return {
-    ...params.provider,
-    apiKey: normalizedConfiguredApiKey,
-  };
+  return apiKey === params.provider.apiKey ? params.provider : { ...params.provider, apiKey };
 }
 
-/** Rewrites literal env-derived keys back to env variable names when provenance is clear. */
 export function normalizeResolvedEnvApiKey(params: {
   providerKey: string;
   provider: ProviderConfig;
@@ -282,7 +229,6 @@ export function normalizeResolvedEnvApiKey(params: {
   };
 }
 
-/** Fills missing provider apiKey values from env, auth profiles, or AWS SDK auth. */
 export function resolveMissingProviderApiKey(params: {
   providerKey: string;
   provider: ProviderConfig;
@@ -291,7 +237,7 @@ export function resolveMissingProviderApiKey(params: {
   secretRefManagedProviders?: Set<string>;
   providerApiKeyResolver?: (env: NodeJS.ProcessEnv) => string | undefined;
 }): ProviderConfig {
-  const hasModels = Array.isArray(params.provider.models) && params.provider.models.length > 0;
+  const hasModels = Boolean(params.provider.models?.length);
   if (!hasModels || params.provider.apiKey) {
     return params.provider;
   }

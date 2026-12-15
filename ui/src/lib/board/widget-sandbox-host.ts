@@ -1,9 +1,12 @@
+import { WIDGET_HTML_MAX_UTF8_BYTES } from "../../../../packages/gateway-protocol/src/canvas-limits.js";
 import { formatUiError } from "../format-error.ts";
-import { WidgetRenderTimeoutError, WidgetSandboxHost } from "../widget-sandbox-host.ts";
+import { listen } from "../reactive/listener.ts";
+import { readResponseTextWithLimit } from "../response-body.ts";
+import { WidgetSandboxHost } from "../widget-sandbox-host.ts";
 import type { BoardWidget } from "./types.ts";
 import type { BoardWidgetFrameUrl } from "./view-types.ts";
 import {
-  BoardWidgetBridgeController,
+  BoardWidgetBridgeOwner,
   type BoardWidgetBridgeGatewayClient,
   isBoardWidgetBridgeRequest,
 } from "./widget-bridge.ts";
@@ -12,45 +15,61 @@ type BoardWidgetSandboxHostOptions = {
   frame: HTMLIFrameElement;
   widget: BoardWidget;
   bridgeEnabled?: boolean;
+  connected?: boolean;
+  documentActive: boolean;
   sandboxOrigin: string;
   sandboxUrl: string;
   sourceOrigin: string;
   controlUiBaseUrl?: string;
   client?: BoardWidgetBridgeGatewayClient;
   resolveFrameUrl: BoardWidgetFrameUrl;
-  confirmPrompt: (text: string) => boolean;
+  confirmPrompt: (text: string) => boolean | Promise<boolean>;
   onFrameUrl: (url: string) => void;
   onLoadFailed: (widget: BoardWidget) => void;
   onUnauthorized: (widget: BoardWidget) => void;
   onReadyTimeout: () => void;
+  onPending?: () => void;
   onLoaded: () => void;
   onRendered?: () => void;
   onError: (error: unknown) => void;
+  onLinkResult?: (ok: boolean) => void;
 };
+
+const ACTIVATION_QUERY_TIMEOUT_MS = 250;
 
 class WidgetDocumentError extends Error {
   constructor(
-    readonly kind: "unauthorized" | "invalid-url",
+    readonly kind: "unauthorized" | "invalid-url" | "unavailable" | "rejected",
     message: string,
   ) {
     super(message);
   }
 }
 
-/** Owns one trusted outer sandbox frame and its ticket-bound inner widget bridge. */
+function retryableDocumentError(error: unknown): boolean {
+  return (
+    (error instanceof WidgetDocumentError && error.kind === "unavailable") ||
+    (error instanceof DOMException && error.name === "TimeoutError") ||
+    error instanceof TypeError
+  );
+}
+
 export class BoardWidgetSandboxHost {
   private active = true;
-  private bridgeController: BoardWidgetBridgeController | null = null;
+  private bridgeOwner: BoardWidgetBridgeOwner | null = null;
   private bridgeClient: BoardWidgetBridgeGatewayClient | undefined;
   private bridgePort: MessagePort | null = null;
   private adoptedTicket = "";
+  private retiredTicket = "";
   private offeredTicket = "";
   private readonly documentHost: WidgetSandboxHost;
   private requestGeneration = 0;
-  private readonly pendingRequests = new Map<string, number>();
+  private readonly pendingRequests = new Set<string>();
+  private readonly activationQueries = new Map<string, (active: boolean) => void>();
 
   constructor(private options: BoardWidgetSandboxHostOptions) {
     this.documentHost = new WidgetSandboxHost(this.documentOptions());
+    this.documentHost.setActive(options.documentActive);
   }
 
   get frame(): HTMLIFrameElement {
@@ -62,10 +81,11 @@ export class BoardWidgetSandboxHost {
       return;
     }
     this.active = active;
-    this.documentHost.setActive(active);
+    this.documentHost.setActive(active && this.options.documentActive);
     if (!active) {
       this.cancelPendingRequests("Widget inactive");
       this.requestGeneration += 1;
+      this.cancelActivationQueries();
       return;
     }
     this.postHostInit();
@@ -73,36 +93,39 @@ export class BoardWidgetSandboxHost {
 
   update(options: BoardWidgetSandboxHostOptions): void {
     const previousClient = this.options.client;
+    const connectionLost = this.options.connected !== false && options.connected === false;
     const previousDocumentKey = this.documentKey();
     const previousSandboxUrl = this.options.sandboxUrl;
     this.options = options;
     const documentChanged = previousDocumentKey !== this.documentKey();
     const sandboxChanged = previousSandboxUrl !== options.sandboxUrl;
     if (documentChanged || sandboxChanged) {
-      // A document revision is also an authorization revision. Invalidate both
-      // its pending responses and per-document bridge state before loading it.
       this.reset();
-      this.bridgeController = null;
+      this.bridgeOwner = null;
       this.bridgeClient = undefined;
     }
-    if (previousClient !== options.client) {
-      // A reconnect can swap authenticated Gateway identity without changing
-      // the widget document. Settle the wrapper promises without allowing a
-      // result from the prior authenticated client to cross the new boundary.
+    if (previousClient !== options.client || connectionLost) {
+      this.retiredTicket = this.adoptedTicket || options.widget.viewTicket || "";
       this.cancelPendingRequests("Gateway connection changed");
       this.requestGeneration += 1;
-      this.bridgeController = null;
+      this.cancelActivationQueries();
+      this.bridgeOwner = null;
       this.bridgeClient = undefined;
-      // A pending HTTP response also belongs to its initiating connection.
-      // Retain an already rendered document, but refetch unfinished work.
       if (!this.documentHost.loaded) {
         this.documentHost.reset();
       }
     }
+    const active = this.active && options.documentActive;
+    if (!active) {
+      this.documentHost.setActive(false);
+    }
     this.documentHost.update(this.documentOptions());
+    if (active) {
+      this.documentHost.setActive(true);
+    }
     if (options.widget.viewTicket && !documentChanged) {
       if (this.adoptedTicket) {
-        this.bridgeController?.updateIdentity(options.frame, this.adoptedTicket);
+        this.bridgeOwner?.updateIdentity(options.frame, this.adoptedTicket);
       }
       this.postHostInit();
     }
@@ -112,9 +135,11 @@ export class BoardWidgetSandboxHost {
     this.documentHost.reset();
     this.requestGeneration += 1;
     this.pendingRequests.clear();
+    this.cancelActivationQueries();
     this.bridgePort?.close();
     this.bridgePort = null;
     this.adoptedTicket = "";
+    this.retiredTicket = "";
     this.offeredTicket = "";
   }
 
@@ -122,7 +147,7 @@ export class BoardWidgetSandboxHost {
     this.active = false;
     this.reset();
     this.documentHost.dispose();
-    this.bridgeController = null;
+    this.bridgeOwner = null;
     this.bridgeClient = undefined;
   }
 
@@ -135,6 +160,11 @@ export class BoardWidgetSandboxHost {
       event.source !== this.options.frame.contentWindow ||
       event.origin !== this.options.sandboxOrigin
     ) {
+      return;
+    }
+    if (event.data?.method === "ui/notifications/sandbox-activation") {
+      const params = event.data.params;
+      this.activationQueries.get(params?.id)?.(params?.active === true);
       return;
     }
     this.documentHost.handleMessage(event);
@@ -155,7 +185,7 @@ export class BoardWidgetSandboxHost {
         return;
       }
       this.bridgePort = port;
-      port.addEventListener("message", (bridgeEvent) => {
+      listen(port, "message", (bridgeEvent) => {
         this.handleBridgeMessage(bridgeEvent.data);
       });
       port.start();
@@ -165,8 +195,6 @@ export class BoardWidgetSandboxHost {
     if (event.data?.type === "openclaw:widget-bridge-ready") {
       this.postHostInit();
     }
-    // Requests on the forgeable window channel never carry authority. The
-    // trusted outer proxy adopts only the wrapper's first private MessagePort.
   }
 
   private handleBridgeMessage(data: unknown): void {
@@ -183,12 +211,9 @@ export class BoardWidgetSandboxHost {
       if (ticket !== this.offeredTicket) {
         return;
       }
-      // The wrapper posts this acknowledgment before any request that uses the
-      // new ticket. MessagePort ordering therefore closes the renewal gap while
-      // allowing earlier requests to finish on the still-valid prior ticket.
       this.offeredTicket = "";
       this.adoptedTicket = ticket;
-      this.bridgeController?.updateIdentity(this.options.frame, ticket);
+      this.bridgeOwner?.updateIdentity(this.options.frame, ticket);
       this.postHostInit();
       return;
     }
@@ -207,62 +232,60 @@ export class BoardWidgetSandboxHost {
     }
     const client = this.options.client;
     const ticket = this.adoptedTicket;
-    if (!client || !ticket) {
+    if (!client || !ticket || ticket === this.retiredTicket || this.options.connected === false) {
       this.postResponse(data.id, false, undefined, "Gateway unavailable");
       return;
     }
-    if (!this.bridgeController || this.bridgeClient !== client) {
+    if (!this.bridgeOwner || this.bridgeClient !== client) {
       this.bridgeClient = client;
-      this.bridgeController = new BoardWidgetBridgeController({
+      this.bridgeOwner = new BoardWidgetBridgeOwner({
         frame: this.options.frame,
         ticket,
         client,
-        // The source path scopes equal-name widgets to their board session;
-        // view generation keeps delete/recreate isolated without splitting
-        // routine ticket renewals into fresh prompt budgets.
         rateKey: this.documentKey(),
         confirmPrompt: this.options.confirmPrompt,
+        widgetActivated: () => this.queryFrameActivation(),
       });
     } else {
-      this.bridgeController.updateIdentity(this.options.frame, ticket);
+      this.bridgeOwner.updateIdentity(this.options.frame, ticket);
     }
     const generation = this.requestGeneration;
     const frame = this.options.frame;
-    this.pendingRequests.set(data.id, generation);
-    void this.bridgeController
+    this.pendingRequests.add(data.id);
+    void this.bridgeOwner
       .handle(data, {
-        // Only the injected wrapper owns this port, and it posts prompt
-        // requests only while its inner-frame user activation is live.
         promptUserActivated: data.method === "prompt.send",
         isCurrent: () => generation === this.requestGeneration && frame === this.options.frame,
       })
       .then((result) => {
-        this.completeRequest(data.id, generation, true, result);
+        this.completeRequest(data, generation, true, result);
       })
       .catch((error: unknown) => {
-        this.completeRequest(data.id, generation, false, undefined, formatUiError(error));
+        this.completeRequest(data, generation, false, undefined, formatUiError(error));
       });
   }
 
   private completeRequest(
-    id: string,
+    request: { id: string; method: string },
     generation: number,
     ok: boolean,
     result?: unknown,
     error?: string,
   ): void {
-    if (generation !== this.requestGeneration || this.pendingRequests.get(id) !== generation) {
+    const { id } = request;
+    if (generation !== this.requestGeneration || !this.pendingRequests.has(id)) {
       return;
     }
     this.pendingRequests.delete(id);
+    if (request.method === "host.open") {
+      this.options.onLinkResult?.(ok);
+    }
     this.postResponse(id, ok, result, error);
   }
 
   private cancelPendingRequests(error: string): void {
-    for (const [id, generation] of this.pendingRequests) {
-      if (generation === this.requestGeneration) {
-        this.postResponse(id, false, undefined, error);
-      }
+    for (const id of this.pendingRequests) {
+      this.postResponse(id, false, undefined, error);
     }
     this.pendingRequests.clear();
   }
@@ -273,19 +296,45 @@ export class BoardWidgetSandboxHost {
       this.options.widget.revision,
     );
     const sourceIdentity = sourceUrl.split(/[?#]/u, 1)[0];
-    // Ticket renewal keeps the same generation, while delete/recreate gets a
-    // new one even if the name, source path, bytes, and revision are reused.
     const generation = this.options.widget.viewGeneration ?? this.options.widget.viewTicket ?? "";
-    // Switching between an interactive board and a passive preview must replace
-    // the wrapper document so no previously adopted bridge port crosses modes.
     const bridgeMode = this.options.bridgeEnabled === false ? "passive" : "interactive";
     return `${sourceIdentity}\0${this.options.widget.revision}\0${generation}\0${bridgeMode}`;
+  }
+
+  private cancelActivationQueries(): void {
+    for (const settle of this.activationQueries.values()) {
+      settle(false);
+    }
+  }
+
+  private queryFrameActivation(): Promise<boolean> {
+    const target = this.options.frame.contentWindow;
+    if (!target) {
+      return Promise.resolve(false);
+    }
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) =>
+      part.toString(36),
+    ).join("-");
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle(false), ACTIVATION_QUERY_TIMEOUT_MS);
+      const settle = (active: boolean) => {
+        clearTimeout(timer);
+        this.activationQueries.delete(id);
+        resolve(active);
+      };
+      this.activationQueries.set(id, settle);
+      target.postMessage(
+        { jsonrpc: "2.0", method: "ui/notifications/sandbox-activation-query", params: { id } },
+        this.options.sandboxOrigin,
+      );
+    });
   }
 
   private postHostInit(): void {
     const ticket = this.options.widget.viewTicket;
     if (
       this.options.bridgeEnabled === false ||
+      this.options.connected === false ||
       !this.documentHost.ready ||
       !this.active ||
       !this.bridgePort ||
@@ -314,23 +363,24 @@ export class BoardWidgetSandboxHost {
       frame: options.frame,
       sandboxOrigin: options.sandboxOrigin,
       sandboxUrl: options.sandboxUrl,
+      sandboxShellHtml: options.widget.sandboxShellHtml,
       documentKey: this.documentKey(),
+      documentUrl: options.resolveFrameUrl(options.widget.name, options.widget.revision),
       loadDocument: (signal) => this.fetchDocument(options, signal),
+      retryDocument: retryableDocumentError,
       onLoaded: () => {
         this.options.onLoaded();
         this.postHostInit();
       },
+      onPending: () => this.options.onPending?.(),
       onRendered: options.onRendered ? () => this.options.onRendered?.() : undefined,
       onError: (error) => {
         if (error instanceof WidgetDocumentError && error.kind === "unauthorized") {
           this.options.onUnauthorized(this.options.widget);
-        } else if (
-          error instanceof WidgetRenderTimeoutError ||
-          error instanceof WidgetDocumentError
-        ) {
-          this.options.onError(error);
-        } else {
+        } else if (retryableDocumentError(error)) {
           this.options.onLoadFailed(this.options.widget);
+        } else {
+          this.options.onError(error);
         }
       },
       onReadyTimeout: () => {
@@ -359,13 +409,20 @@ export class BoardWidgetSandboxHost {
     }
     options.onFrameUrl(sourceUrl.href);
     const response = await fetch(sourceUrl.href, { cache: "no-store", signal });
-    if (response.status === 401) {
-      throw new WidgetDocumentError("unauthorized", "widget content request failed (401)");
-    }
     if (!response.ok) {
-      throw new Error(`widget content request failed (${response.status})`);
+      void response.body?.cancel().catch(() => undefined);
+      if (response.status === 401) {
+        throw new WidgetDocumentError("unauthorized", "widget content request failed (401)");
+      }
+      throw new WidgetDocumentError(
+        response.status === 408 || response.status >= 500 ? "unavailable" : "rejected",
+        `widget content request failed (${response.status})`,
+      );
     }
-    return await response.text();
+    return await readResponseTextWithLimit(response, {
+      maxBytes: WIDGET_HTML_MAX_UTF8_BYTES,
+      tooLargeMessage: "widget HTML exceeds 10 MiB; regenerate a smaller widget",
+    });
   }
 
   private postResponse(id: string, ok: boolean, result?: unknown, error?: string): void {

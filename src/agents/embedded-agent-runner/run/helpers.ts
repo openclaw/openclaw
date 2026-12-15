@@ -1,6 +1,6 @@
 import { generateSecureToken } from "../../../infra/secure-random.js";
-import type { AssistantMessage } from "../../../llm/types.js";
-import { extractAssistantTextForPhase } from "../../../shared/chat-message-content.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
+import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { extractAssistantVisibleText } from "../../embedded-agent-utils.js";
 import {
   deriveContextPromptTokens,
@@ -11,9 +11,10 @@ import {
 } from "../../usage.js";
 import type { EmbeddedAgentMeta } from "../types.js";
 import { toNormalizedUsage, type UsageAccumulator } from "../usage-accumulator.js";
+import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 
 export type RuntimeAuthState = {
-  generation: number;
+  apiKey: string;
   sourceApiKey: string;
   authMode: string;
   profileId?: string;
@@ -29,7 +30,6 @@ export const RUNTIME_AUTH_REFRESH_MIN_DELAY_MS = 5 * 1000;
 const ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL = "ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL";
 const ANTHROPIC_MAGIC_STRING_REPLACEMENT = "[redacted]";
 
-/** Anthropic's transport interprets this marker even for native-owned attempts. */
 export function resolveEmbeddedAttemptBasePrompt(params: {
   provider: string;
   prompt: string;
@@ -37,7 +37,6 @@ export function resolveEmbeddedAttemptBasePrompt(params: {
   if (params.provider !== "anthropic") {
     return params.prompt;
   }
-  // Naming the refusal trigger in its replacement can itself prompt a refusal.
   return params.prompt.replaceAll(
     ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL,
     ANTHROPIC_MAGIC_STRING_REPLACEMENT,
@@ -53,7 +52,6 @@ const RUN_RETRY_ITERATIONS_PER_PROFILE = 8;
 const MIN_RUN_RETRY_ITERATIONS = 32;
 const MAX_RUN_RETRY_ITERATIONS = 160;
 
-// Defensive guard for the outer run loop across all retry branches.
 export function resolveMaxRunRetryIterations(profileCandidateCount: number): number {
   const scaled =
     BASE_RUN_RETRY_ITERATIONS +
@@ -92,13 +90,9 @@ export function resolveLatestCallUsage(params: {
   latest: NormalizedUsage | undefined;
 } {
   const currentAttempt = params.currentAttemptCandidates.find(hasNonzeroUsage);
-  const carriedUsage = hasNonzeroUsage(params.carriedUsage) ? params.carriedUsage : undefined;
-  const transcriptFallback = hasNonzeroUsage(params.transcriptFallback)
-    ? params.transcriptFallback
-    : undefined;
   return {
     currentAttempt,
-    latest: currentAttempt ?? carriedUsage ?? transcriptFallback,
+    latest: [currentAttempt, params.carriedUsage, params.transcriptFallback].find(hasNonzeroUsage),
   };
 }
 
@@ -124,11 +118,7 @@ export function buildUsageAgentMetaFields(params: {
 }): Pick<EmbeddedAgentMeta, "usage" | "lastCallUsage" | "promptTokens" | "costUsd"> {
   const usage = toNormalizedUsage(params.usageAccumulator);
   const latestUsage = normalizeUsage(params.latestUsage);
-  const lastCallUsage = hasNonzeroUsage(latestUsage)
-    ? latestUsage
-    : hasNonzeroUsage(params.lastRunPromptUsage)
-      ? params.lastRunPromptUsage
-      : undefined;
+  const lastCallUsage = [latestUsage, params.lastRunPromptUsage].find(hasNonzeroUsage);
   const promptTokens = deriveContextPromptTokens({
     lastCallUsage,
   });
@@ -140,7 +130,6 @@ export function buildUsageAgentMetaFields(params: {
   };
 }
 
-/** Error returns retain usage so the session does not keep an older context total. */
 export function buildErrorAgentMeta(params: {
   sessionId: string;
   sessionFile?: string;
@@ -148,6 +137,7 @@ export function buildErrorAgentMeta(params: {
   model: string;
   credentialSource?: EmbeddedAgentMeta["credentialSource"];
   contextTokens?: number;
+  contextTokensSource?: "resolved-v1";
   usageAccumulator: UsageAccumulator;
   lastRunPromptUsage: NormalizedUsage | undefined;
   currentAttemptAssistant?: { api?: string; usage?: unknown } | null;
@@ -164,7 +154,9 @@ export function buildErrorAgentMeta(params: {
     model: params.model,
     ...(params.credentialSource ? { credentialSource: params.credentialSource } : {}),
     ...(params.contextTokens ? { contextTokens: params.contextTokens } : {}),
-    ...(params.contextTokens ? { contextTokensSource: "resolved" as const } : {}),
+    ...(params.contextTokens
+      ? { contextTokensSource: params.contextTokensSource ?? ("resolved" as const) }
+      : {}),
     ...(usageMeta.usage ? { usage: usageMeta.usage } : {}),
     ...(usageMeta.lastCallUsage ? { lastCallUsage: usageMeta.lastCallUsage } : {}),
     ...(usageMeta.promptTokens ? { promptTokens: usageMeta.promptTokens } : {}),
@@ -173,22 +165,30 @@ export function buildErrorAgentMeta(params: {
 }
 
 export function resolveFinalAssistantVisibleText(
-  lastAssistant: AssistantMessage | undefined,
+  lastAssistant: AssistantHistoryMessage | undefined,
 ): string | undefined {
   if (!lastAssistant) {
     return undefined;
   }
-  const visibleText = extractAssistantVisibleText(lastAssistant).trim();
+  const visibleText = extractAssistantVisibleText(lastAssistant);
   return visibleText || undefined;
 }
 
-export function resolveFinalAssistantRawText(
-  lastAssistant: AssistantMessage | undefined,
+export function resolveFinalMessageRawText(
+  lastAssistant: AssistantHistoryMessage | undefined,
 ): string | undefined {
-  if (!lastAssistant) {
+  if (
+    !lastAssistant ||
+    lastAssistant.stopReason === "toolUse" ||
+    lastAssistant.content.some(isRunnerToolCallBlock)
+  ) {
     return undefined;
   }
-  const finalAnswerText = extractAssistantTextForPhase(lastAssistant, { phase: "final_answer" });
-  const rawText = (finalAnswerText ?? extractAssistantTextForPhase(lastAssistant) ?? "").trim();
-  return rawText || undefined;
+  return resolveFinalAssistantRawText(lastAssistant);
+}
+
+export function resolveFinalAssistantRawText(
+  lastAssistant: AssistantHistoryMessage | undefined,
+): string | undefined {
+  return lastAssistant ? resolveRawAssistantAnswerText(lastAssistant) || undefined : undefined;
 }

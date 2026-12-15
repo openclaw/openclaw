@@ -1,22 +1,57 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
 
+enum OpenClawPersonalPinError: LocalizedError {
+    case unsupportedGateway, placementChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedGateway: String(localized: "Update the Gateway to change personal session pins.")
+        case .placementChanged: String(localized: "Pin placement changed. Refresh the list and retry.")
+        }
+    }
+}
+
 public enum OpenClawChatTransportEvent: Sendable {
     case health(ok: Bool)
     case tick
-    case chatMetadataChanged
+    case chatMetadataChanged(modelCatalogChanged: Bool = true, agentID: String? = nil)
+    case personalPinsChanged
     case modelSelectionChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
     case chat(OpenClawChatEventPayload)
     case sessionMessage(OpenClawSessionMessageEventPayload)
+    case sessionReaction(OpenClawChatReactionEvent)
     case agent(OpenClawAgentEventPayload)
     case progressCardChanged(ProgressCardChangedEvent)
+    case sessionPullRequestsChanged(OpenClawSessionPullRequestsChangedEvent)
     case questionRequested(QuestionRecord)
     case questionResolved(OpenClawQuestionResolvedEvent)
+    /// The Gateway's presence roster changed; the raw `presence` event payload.
+    case presence(Data)
+    case sessionTyping(OpenClawSessionTypingEvent)
+    case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
+    case reconnected
     case seqGap
+
+    public func refreshesModelCatalog(forAgentID agentID: String?) -> Bool {
+        switch self {
+        case let .chatMetadataChanged(modelCatalogChanged, changedAgentID):
+            guard modelCatalogChanged else { return false }
+            guard let changedAgentID = ChatPayloadDecoding.trimmedNonEmptyString(changedAgentID),
+                  let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID) else { return true }
+            return changedAgentID.lowercased() == agentID.lowercased()
+        case .modelSelectionChanged:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 public struct OpenClawQuestionResolvedEvent: Codable, Sendable {
@@ -56,6 +91,13 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
     public let kind: String?
     public let text: String?
     public let swarmPhase: String?
+    // Decoded events are partial patches; constructed roster snapshots are authoritative.
+    private typealias SessionPayload = [String: AnyCodable]
+    private let sessionPayload: SessionPayload?
+    var sessionFields: Set<String>? {
+        self.sessionPayload.map { Set($0.keys) }
+    }
+
     let colorPresent: Bool
     let agentStatusPresent: Bool
     let observerDigestPresent: Bool
@@ -102,6 +144,7 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
         self.phase = phase
         self.runId = runId
         self.session = session
+        self.sessionPayload = nil
         self.updatedAt = updatedAt
         self.lastReadAt = lastReadAt
         self.color = colorPresent == true ? color : (color ?? session?.color)
@@ -127,7 +170,24 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.session = try container.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .session)
+        var session = try container.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .session)
+        var sessionPayload = try container.decodeIfPresent(SessionPayload.self, forKey: .session)
+        // The Gateway emits sidebar clearing receipts on the outer envelope. Carry their
+        // presence into the row patch so projection and replay do not restore stale values.
+        func overlay<T: Decodable>(
+            _ key: CodingKeys,
+            _ path: WritableKeyPath<OpenClawChatSessionEntry, T?>) throws
+        {
+            guard container.contains(key) else { return }
+            session?[keyPath: path] = try container.decodeIfPresent(T.self, forKey: key)
+            sessionPayload?[key.rawValue] = try container.decode(AnyCodable.self, forKey: key)
+        }
+        try overlay(.label, \.label)
+        try overlay(.icon, \.icon)
+        try overlay(.category, \.category)
+        try overlay(.snoozedUntil, \.snoozedUntil)
+        self.session = session
+        self.sessionPayload = sessionPayload
         let nested = try? container.nestedContainer(keyedBy: CodingKeys.self, forKey: .session)
 
         func decode<T: Decodable>(_ type: T.Type, forKey key: CodingKeys) throws -> T? {
@@ -184,7 +244,12 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
         try container.encodeIfPresent(self.reason, forKey: .reason)
         try container.encodeIfPresent(self.phase, forKey: .phase)
         try container.encodeIfPresent(self.runId, forKey: .runId)
-        try container.encodeIfPresent(self.session, forKey: .session)
+        if let sessionPayload = self.sessionPayload {
+            // Keep omitted fields and explicit nulls distinct across event replay.
+            try container.encode(sessionPayload, forKey: .session)
+        } else {
+            try container.encodeIfPresent(self.session, forKey: .session)
+        }
         try container.encodeIfPresent(self.updatedAt, forKey: .updatedAt)
         try container.encodeIfPresent(self.lastReadAt, forKey: .lastReadAt)
         if self.colorPresent {
@@ -207,6 +272,10 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case label
+        case icon
+        case category
+        case snoozedUntil
         case session
         case key
         case sessionKey
@@ -238,82 +307,115 @@ public struct OpenClawChatSessionsChangedEvent: Codable, Sendable, Equatable {
 /// transports bind both sends and confirmation reads to the same connection;
 /// a gateway switch then cancels the old work instead of retargeting it.
 public struct OpenClawChatTransportRouteLease: Sendable {
-    public typealias SendMessage = @Sendable (
+    public typealias SendTargetedMessage = @Sendable (
         _ sessionKey: String,
+        _ target: OpenClawChatSendTarget,
         _ message: String,
         _ thinking: String,
         _ idempotencyKey: String,
         _ attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    public typealias RequestHistory = @Sendable (String) async throws -> OpenClawChatHistoryPayload
-    public typealias SendTargetedMessageWithSettings = @Sendable (
+    public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
-        _ expectedSessionSettings: OpenClawChatSessionSettingsExpectation?,
-        _ message: String,
-        _ thinking: String,
-        _ idempotencyKey: String,
-        _ attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    public typealias RequestTargetedHistory = @Sendable (
-        _ sessionKey: String,
-        _ agentID: String?) async throws -> OpenClawChatHistoryPayload
+        _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
-    private let sendTargetedMessageImpl: SendTargetedMessageWithSettings
-    private let requestTargetedHistoryImpl: RequestTargetedHistory
-    public let sessionRoutingContract: String?
-    public let supportsSessionSettingsCAS: Bool
+    public typealias PrepareVideo = @Sendable (
+        OpenClawChatOutboxAttachment,
+        Int,
+        OpenClawChatOutboxCommand) async throws -> String
+    private let prepareVideo: PrepareVideo?
+    private let inlineLimit: Int?
 
-    public init(
-        sendMessage: @escaping SendMessage,
-        requestHistory: @escaping RequestHistory,
-        sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
-    {
-        self.sessionRoutingContract = sessionRoutingContract
-        self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
-        self.sendTargetedMessageImpl = { sessionKey, _, _, message, thinking, idempotencyKey, attachments in
-            try await sendMessage(sessionKey, message, thinking, idempotencyKey, attachments)
+    public func attachments(for command: OpenClawChatOutboxCommand) async throws -> [OpenClawChatAttachmentPayload] {
+        // A queued command can outlive a Gateway downgrade or a move to a WebSocket-only route.
+        if let inlineLimit {
+            var remaining = inlineLimit
+            for file in command.attachments where self.prepareVideo == nil || !file.mimeType.hasPrefix("video/") {
+                guard file.data.count <= remaining else { throw URLError(.dataLengthExceedsMaximum) }
+                remaining -= file.data.count
+            }
         }
-        self.requestTargetedHistoryImpl = { sessionKey, _ in
-            try await requestHistory(sessionKey)
+        var result: [OpenClawChatAttachmentPayload] = []
+        for (index, attachment) in command.attachments.enumerated() {
+            let uploadID: String? = if attachment.mimeType.hasPrefix("video/"), let prepareVideo {
+                try await prepareVideo(attachment, index, command)
+            } else {
+                nil
+            }
+            result.append(.init(
+                type: attachment.type,
+                mimeType: attachment.mimeType,
+                fileName: attachment.fileName,
+                content: uploadID == nil ? attachment.data.base64EncodedString() : "",
+                videoUploadID: uploadID))
         }
+        return result
     }
 
+    private let sendTargetedMessageImpl: SendTargetedMessage
+    private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
+    public let sessionRoutingContract: String?
+    public let supportsSessionSettingsCAS: Bool
+    public let supportsInputCustody: Bool
+
     public init(
-        sendTargetedMessageWithSettings: @escaping SendTargetedMessageWithSettings,
-        requestTargetedHistory: @escaping RequestTargetedHistory,
+        sendTargetedMessage: @escaping SendTargetedMessage,
+        requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
+        supportsSessionSettingsCAS: Bool = false,
+        supportsInputCustody: Bool = false,
+        inlineLimit: Int? = nil,
+        prepareVideo: PrepareVideo? = nil)
     {
+        self.sendTargetedMessageImpl = sendTargetedMessage
+        self.requestTargetedHistoryImpl = requestHistoryWithReceipts
+        self.inlineLimit = inlineLimit
+        self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
-        self.sendTargetedMessageImpl = sendTargetedMessageWithSettings
-        self.requestTargetedHistoryImpl = requestTargetedHistory
+        self.supportsInputCustody = supportsInputCustody
     }
 
     public func sendMessage(
         sessionKey: String,
         agentID: String? = nil,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
+        queueMode: OpenClawChatQueueMode? = nil,
         message: String,
         thinking: String,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
-        try await self.sendTargetedMessageImpl(
-            sessionKey,
-            agentID,
-            expectedSessionSettings,
-            message,
-            thinking,
-            idempotencyKey,
-            attachments)
+        try await self.sendMessage(
+            sessionKey: sessionKey,
+            target: OpenClawChatSendTarget(
+                agentID: agentID,
+                expectedSessionRoutingContract: self.sessionRoutingContract,
+                expectedSessionSettings: expectedSessionSettings,
+                queueMode: queueMode),
+            message: message,
+            thinking: thinking,
+            idempotencyKey: idempotencyKey,
+            attachments: attachments)
+    }
+
+    public func sendMessage(
+        sessionKey: String,
+        target: OpenClawChatSendTarget,
+        message: String,
+        thinking: String,
+        idempotencyKey: String,
+        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
+        try await self.sendTargetedMessageImpl(sessionKey, target, message, thinking, idempotencyKey, attachments)
     }
 
     public func requestHistory(
         sessionKey: String,
-        agentID: String? = nil) async throws -> OpenClawChatHistoryPayload
+        agentID: String? = nil,
+        inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
     }
 }
 
@@ -330,18 +432,10 @@ public struct OpenClawChatSessionSettingsRouteLease: Sendable {
         _ agentID: String?,
         _ patch: OpenClawChatSessionSettingsPatch) async throws -> OpenClawChatModelPatchResult?
 
-    private let patchSessionSettingsImpl: PatchSessionSettings
+    public let patchSessionSettings: PatchSessionSettings
 
     public init(patchSessionSettings: @escaping PatchSessionSettings) {
-        self.patchSessionSettingsImpl = patchSessionSettings
-    }
-
-    public func patchSessionSettings(
-        sessionKey: String,
-        agentID: String?,
-        patch: OpenClawChatSessionSettingsPatch) async throws -> OpenClawChatModelPatchResult?
-    {
-        try await self.patchSessionSettingsImpl(sessionKey, agentID, patch)
+        self.patchSessionSettings = patchSessionSettings
     }
 }
 
@@ -359,7 +453,9 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
         _ archived: Bool?,
         _ unread: Bool?) async throws -> Void
     public typealias DeleteSession = @Sendable (_ key: String) async throws -> Void
-    public typealias PatchTarget = @Sendable (
+    public typealias DeleteTarget = @Sendable (_ target: OpenClawChatSessionTarget) async throws -> Void
+
+    private typealias SnoozePatchTarget = @Sendable (
         _ target: OpenClawChatSessionTarget,
         _ expectedSessionID: String?,
         _ expectedMarkedUnreadAt: Double??,
@@ -368,10 +464,10 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
         _ color: String??,
         _ pinned: Bool?,
         _ archived: Bool?,
+        _ snoozedUntil: OpenClawChatSnoozePatch?,
         _ unread: Bool?) async throws -> OpenClawChatSessionPatchReceipt?
-    public typealias DeleteTarget = @Sendable (_ target: OpenClawChatSessionTarget) async throws -> Void
 
-    private let patchSessionImpl: PatchTarget
+    private let patchSessionImpl: SnoozePatchTarget
     private let deleteSessionImpl: DeleteTarget?
 
     public init(
@@ -380,8 +476,10 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
     {
         self
             .patchSessionImpl =
-            { target, expectedID, expectedUnreadAt, label, category, color, pinned, archived, unread in
-                guard target.agentID == nil else { throw OpenClawChatTransportSendError.notDispatched }
+            { target, expectedID, expectedUnreadAt, label, category, color, pinned, archived, snoozedUntil, unread in
+                guard target.agentID == nil, snoozedUntil == nil else {
+                    throw OpenClawChatTransportSendError.notDispatched
+                }
                 try await patchSession(
                     target.sessionKey, expectedID, expectedUnreadAt, label, category, color, pinned, archived, unread)
                 return nil
@@ -396,49 +494,46 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
         }
     }
 
-    public init(patchTarget: @escaping PatchTarget, deleteTarget: DeleteTarget?) {
-        self.patchSessionImpl = patchTarget
-        self.deleteSessionImpl = deleteTarget
-    }
-
     /// The caller binds requests to its captured connection. Resolve targets at
     /// invocation time because transport copies can share mutable agent routing.
     public init(
         sessionTarget: @escaping @Sendable (String) -> OpenClawChatSessionTarget,
         unreadAckContract: Bool?,
+        allowPinWrites: Bool = true,
         receivesPatchReceipts: Bool = false,
         request: @escaping @Sendable (OpenClawChatGatewayRequest) async throws -> Data)
     {
-        self.init(
-            patchTarget: { requested, expectedID, expectedUnreadAt, label, category, color, pinned, archived, unread in
-                guard unread != false || unreadAckContract != nil else {
-                    throw OpenClawChatTransportSendError.notDispatched
-                }
-                let target = requested.agentID == nil ? sessionTarget(requested.sessionKey) : requested
-                let data = try await request(OpenClawChatGatewayRequests.patchSession(
-                    sessionKey: target.sessionKey,
-                    agentID: target.agentID,
-                    expectedSessionID: expectedID,
-                    label: label,
-                    category: category,
-                    color: color,
-                    pinned: pinned,
-                    archived: archived,
-                    unreadPatch: .routed(
-                        unread: unread,
-                        expectedMarkedUnreadAt: expectedUnreadAt,
-                        supportsReadContract: unreadAckContract == true)))
-                guard receivesPatchReceipts else { return nil }
-                var receipt = try JSONDecoder().decode(OpenClawChatSessionPatchReceipt.self, from: data)
-                receipt.agentID = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
-                return receipt
-            },
-            deleteTarget: { requested in
-                let target = requested.agentID == nil ? sessionTarget(requested.sessionKey) : requested
-                _ = try await request(OpenClawChatGatewayRequests.deleteSession(
-                    sessionKey: target.sessionKey,
-                    agentID: target.agentID))
-            })
+        self.patchSessionImpl = { requested, id, unreadAt, label, category, color, pinned, archived, snooze, unread in
+            guard pinned == nil || allowPinWrites else { throw OpenClawPersonalPinError.unsupportedGateway }
+            guard unread != false || unreadAckContract != nil else {
+                throw OpenClawChatTransportSendError.notDispatched
+            }
+            let target = requested.agentID == nil ? sessionTarget(requested.sessionKey) : requested
+            let data = try await request(OpenClawChatGatewayRequests.patchSession(
+                sessionKey: target.sessionKey,
+                agentID: target.agentID,
+                expectedSessionID: id,
+                label: label,
+                category: category,
+                color: color,
+                pinned: pinned,
+                archived: archived,
+                snoozedUntil: snooze,
+                unreadPatch: .routed(
+                    unread: unread,
+                    expectedMarkedUnreadAt: unreadAt,
+                    supportsReadContract: unreadAckContract == true)))
+            guard receivesPatchReceipts else { return nil }
+            var receipt = try JSONDecoder().decode(OpenClawChatSessionPatchReceipt.self, from: data)
+            receipt.agentID = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
+            return receipt
+        }
+        self.deleteSessionImpl = { requested in
+            let target = requested.agentID == nil ? sessionTarget(requested.sessionKey) : requested
+            _ = try await request(OpenClawChatGatewayRequests.deleteSession(
+                sessionKey: target.sessionKey,
+                agentID: target.agentID))
+        }
     }
 
     @discardableResult
@@ -447,12 +542,13 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
         agentID: String? = nil,
         expectedSessionID: String? = nil,
         expectedMarkedUnreadAt: Double?? = nil,
-        label: String??,
-        category: String??,
+        label: String?? = nil,
+        category: String?? = nil,
         color: String?? = nil,
-        pinned: Bool?,
-        archived: Bool?,
-        unread: Bool?) async throws -> OpenClawChatSessionPatchReceipt?
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        snoozedUntil: OpenClawChatSnoozePatch? = nil,
+        unread: Bool? = nil) async throws -> OpenClawChatSessionPatchReceipt?
     {
         try await self.patchSessionImpl(
             OpenClawChatSessionTarget(sessionKey: key, agentID: agentID),
@@ -463,6 +559,7 @@ public struct OpenClawChatSessionMutationRouteLease: Sendable {
             color,
             pinned,
             archived,
+            snoozedUntil,
             unread)
     }
 
@@ -483,10 +580,10 @@ public struct OpenClawChatSessionGroupsRouteLease: Sendable {
     public typealias RenameGroup = @Sendable (String, String) async throws -> OpenClawChatSessionGroupsMutationResponse
     public typealias DeleteGroup = @Sendable (String) async throws -> OpenClawChatSessionGroupsMutationResponse
 
-    private let listGroupsImpl: ListGroups
-    private let putGroupsImpl: PutGroups
-    private let renameGroupImpl: RenameGroup
-    private let deleteGroupImpl: DeleteGroup
+    public let listGroups: ListGroups
+    public let putGroups: PutGroups
+    public let renameGroup: RenameGroup
+    public let deleteGroup: DeleteGroup
 
     public init(
         listGroups: @escaping ListGroups,
@@ -494,26 +591,10 @@ public struct OpenClawChatSessionGroupsRouteLease: Sendable {
         renameGroup: @escaping RenameGroup,
         deleteGroup: @escaping DeleteGroup)
     {
-        self.listGroupsImpl = listGroups
-        self.putGroupsImpl = putGroups
-        self.renameGroupImpl = renameGroup
-        self.deleteGroupImpl = deleteGroup
-    }
-
-    public func listGroups() async throws -> OpenClawChatSessionGroupsResponse? {
-        try await self.listGroupsImpl()
-    }
-
-    public func putGroups(names: [String]) async throws -> OpenClawChatSessionGroupsMutationResponse {
-        try await self.putGroupsImpl(names)
-    }
-
-    public func renameGroup(name: String, to: String) async throws -> OpenClawChatSessionGroupsMutationResponse {
-        try await self.renameGroupImpl(name, to)
-    }
-
-    public func deleteGroup(name: String) async throws -> OpenClawChatSessionGroupsMutationResponse {
-        try await self.deleteGroupImpl(name)
+        self.listGroups = listGroups
+        self.putGroups = putGroups
+        self.renameGroup = renameGroup
+        self.deleteGroup = deleteGroup
     }
 }
 
@@ -529,19 +610,15 @@ public struct OpenClawChatNewSessionRouteLease: Sendable {
         _ worktree: Bool?,
         _ worktreeBaseRef: String?) async throws -> OpenClawChatCreateSessionResponse
 
-    private let loadAgentsImpl: LoadAgents
+    public let loadAgents: LoadAgents
     private let createSessionImpl: CreateSession
 
     public init(
         loadAgents: @escaping LoadAgents,
         createSession: @escaping CreateSession)
     {
-        self.loadAgentsImpl = loadAgents
+        self.loadAgents = loadAgents
         self.createSessionImpl = createSession
-    }
-
-    public func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws {
-        try await self.loadAgentsImpl(onUpdate)
     }
 
     public func createSession(
@@ -568,6 +645,12 @@ public enum OpenClawChatTransportSendError: Error, Sendable {
     case notDispatched
 }
 
+struct OpenClawChatQueueModeUnsupportedError: LocalizedError, Sendable {
+    var errorDescription: String? {
+        String(localized: "This connection can’t send with Steer or Queue. Send normally or reconnect.")
+    }
+}
+
 public enum OpenClawChatProgressCardError: LocalizedError, Sendable {
     case ownerScopeUnavailable
 
@@ -578,9 +661,9 @@ public enum OpenClawChatProgressCardError: LocalizedError, Sendable {
 
 public enum OpenClawChatTransportUpgradeMessage {
     public static let progressCardAgentScope =
-        String(localized: "Update the gateway to load progress cards for this agent.")
+        String(localized: "Update OpenClaw to see plans for this agent.")
     public static let routingContract = String(
-        localized: "Update the gateway before sending queued messages. This version requires safe delivery routing.")
+        localized: "Update OpenClaw before sending queued messages.")
 }
 
 public enum OpenClawChatRunTerminalState: Sendable, Equatable {
@@ -677,10 +760,6 @@ public enum OpenClawChatRunObservation: Sendable, Equatable {
 public struct OpenClawChatMetadataCapabilities: Codable, Sendable, Equatable {
     public let swarmEnabled: Bool
 
-    private enum CodingKeys: String, CodingKey {
-        case swarmEnabled
-    }
-
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.swarmEnabled = if container.contains(.swarmEnabled) {
@@ -702,14 +781,6 @@ public struct OpenClawChatModelCatalogSnapshot: Sendable, Equatable {
     public let refreshFailed: Bool
     public let modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
 
-    public var message: String? {
-        if !self.availabilityIsSessionScoped {
-            return String(
-                localized: "Update your Gateway to use session model choices. Slash commands are still available.")
-        }
-        return nil
-    }
-
     public init(
         choices: [OpenClawChatModelChoice],
         availabilityIsSessionScoped: Bool,
@@ -728,6 +799,14 @@ public enum OpenClawChatMediaKind: String, Sendable {
     case audio
     case video
     case file
+
+    public var maximumDownloadBytes: Int {
+        switch self {
+        case .image: 12 * 1024 * 1024
+        case .audio, .video: 16 * 1024 * 1024
+        case .file: 100 * 1024 * 1024 // Gateway document limit (media-core/constants).
+        }
+    }
 
     public var acceptHeader: String {
         self == .file ? "*/*" : "\(rawValue)/*"
@@ -752,10 +831,12 @@ public enum OpenClawChatMediaKind: String, Sendable {
 public struct OpenClawChatMediaData: Sendable {
     public let data: Data
     public let mimeType: String
+    public let etag: String?
 
-    public init(data: Data, mimeType: String) {
+    public init(data: Data, mimeType: String, etag: String? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.etag = etag
     }
 }
 
@@ -781,27 +862,21 @@ public enum OpenClawChatLoadedMedia: Sendable {
 /// All pages use the captured route so a reconnect cannot combine two servers.
 public struct OpenClawChatSwarmRouteLease: Sendable {
     public typealias IsEnabled = @Sendable (_ sessionKey: String) async throws -> Bool
-    public typealias ListChildSessions = @Sendable (_ parentKey: String) async throws -> [OpenClawChatSessionEntry]
+    public typealias ListChildSessions = @Sendable (_ parentKey: String) async throws -> OpenClawChatChildSessionsResult
 
-    private let isEnabledImpl: IsEnabled
-    private let listChildSessionsImpl: ListChildSessions
+    public let isEnabled: IsEnabled
+    public let listChildSessions: ListChildSessions
 
     public init(
         isEnabled: @escaping IsEnabled,
         listChildSessions: @escaping ListChildSessions)
     {
-        self.isEnabledImpl = isEnabled
-        self.listChildSessionsImpl = listChildSessions
-    }
-
-    public func isEnabled(sessionKey: String) async throws -> Bool {
-        try await self.isEnabledImpl(sessionKey)
-    }
-
-    public func listChildSessions(parentKey: String) async throws -> [OpenClawChatSessionEntry] {
-        try await self.listChildSessionsImpl(parentKey)
+        self.isEnabled = isEnabled
+        self.listChildSessions = listChildSessions
     }
 }
+
+public typealias OpenClawChatOpeningPage = @Sendable () async -> OpenClawChatHistoryPayload?
 
 public protocol OpenClawChatTransport: Sendable {
     /// A fixed agent fallback sharing the same Gateway connection and route guards.
@@ -820,12 +895,25 @@ public protocol OpenClawChatTransport: Sendable {
         worktreeBaseRef: String?) async throws -> OpenClawChatCreateSessionResponse
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload
+    func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
     /// Tri-state hello-catalog negotiation: true/false when the connected
     /// gateway's advertised method set answers, nil when no catalog is known
     /// (disconnected, pre-catalog gateway, or non-gateway transport).
     func gatewayAdvertisesMethod(_ method: String) async -> Bool?
     func attachmentLimits() async -> GatewayAttachmentLimits?
     func fetchProgressCard(sessionKey: String, agentID: String?) async throws -> ProgressCard?
+    func clearProgressCard(sessionKey: String, agentID: String?, expectedRevision: Int) async throws
+    func refreshProgressCard(
+        sessionKey: String,
+        agentID: String?,
+        idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
+    func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease?
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease?
+    /// Tells the Gateway which chat this presentation shows, so other people see you in it.
+    /// Nil when it no longer shows one. Presentations of one connection share a declaration.
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage?
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice]
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext?
@@ -835,7 +923,8 @@ public protocol OpenClawChatTransport: Sendable {
     var supportsComposerCapabilities: Bool { get }
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft: Bool) async -> OpenClawChatComposerCapabilityCatalog
     func isSwarmEnabled(sessionKey: String) async throws -> Bool
     var supportsSlashCommandCatalog: Bool { get }
     func listCommands(sessionKey: String) async throws -> [OpenClawChatCommandChoice]
@@ -876,7 +965,10 @@ public protocol OpenClawChatTransport: Sendable {
         search: String?,
         archived: Bool,
         agentID: String?) async throws -> OpenClawChatSessionsListResponse
-    func listChildSessions(parentKey: String) async throws -> [OpenClawChatSessionEntry]
+    func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult
+    /// Watches these sessions' PRs on this connection, replacing the set it watched before. Nil: this
+    /// transport has no PR feed. Snapshots arrive as `.sessionPullRequestsChanged`.
+    func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool?
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease?
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease?
@@ -943,16 +1035,32 @@ public protocol OpenClawChatTransport: Sendable {
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
+    /// A bounded transcript preview. Never fall back to the original for this request.
+    func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
+
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadEmbedScriptsPermission() async -> Bool
+    func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
 
 extension OpenClawChatTransport {
+    public func requestHistory(sessionKey: String, cursor: String?, inputRunIDs _: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
+    }
+
+    public func requestHistory(sessionKey: String, cursor _: String) async throws -> OpenClawChatHistoryPayload {
+        try await self.requestHistory(sessionKey: sessionKey)
+    }
+
     private static func unsupportedOperation(_ description: String) -> NSError {
         NSError(
             domain: "OpenClawChatTransport",
@@ -964,7 +1072,11 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadEmbedScriptsPermission() async -> Bool {
+        false
+    }
+
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
 
@@ -978,7 +1090,8 @@ extension OpenClawChatTransport {
 
     public func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         OpenClawChatComposerCapabilityCatalog()
     }
@@ -992,6 +1105,32 @@ extension OpenClawChatTransport {
     }
 
     public func fetchProgressCard(sessionKey _: String, agentID _: String?) async throws -> ProgressCard? {
+        nil
+    }
+
+    public func clearProgressCard(sessionKey _: String, agentID _: String?, expectedRevision _: Int) async throws {
+        throw CancellationError()
+    }
+
+    public func refreshProgressCard(
+        sessionKey _: String,
+        agentID _: String?,
+        idempotencyKey _: String) async throws -> OpenClawChatProgressCardRefreshResult
+    {
+        throw CancellationError()
+    }
+
+    public func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
+        nil
+    }
+
+    public func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        nil
+    }
+
+    public func setViewedSession(_: OpenClawChatSessionTarget?, owner _: UUID) async {}
+
+    public func loadImageThumbnail(sessionKey _: String, artifactId _: String) async throws -> OpenClawChatMediaData? {
         nil
     }
 
@@ -1009,10 +1148,9 @@ extension OpenClawChatTransport {
     }
 
     public func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
-        let transport = self
-        return OpenClawChatSwarmRouteLease(
-            isEnabled: { try await transport.isSwarmEnabled(sessionKey: $0) },
-            listChildSessions: { try await transport.listChildSessions(parentKey: $0) })
+        OpenClawChatSwarmRouteLease(
+            isEnabled: self.isSwarmEnabled,
+            listChildSessions: self.listChildSessions)
     }
 
     public func listQuestions() async throws -> [QuestionRecord] {
@@ -1056,36 +1194,29 @@ extension OpenClawChatTransport {
     }
 
     public func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
-        let transport = self
-        return .available(OpenClawChatTransportRouteLease(
-            sendMessage: { sessionKey, message, thinking, idempotencyKey, attachments in
-                try await transport.sendMessage(
+        .available(OpenClawChatTransportRouteLease(
+            sendTargetedMessage: { sessionKey, target, message, thinking, idempotencyKey, attachments in
+                try await self.sendMessage(
                     sessionKey: sessionKey,
+                    target: target,
                     message: message,
                     thinking: thinking,
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistory: { sessionKey in
-                try await transport.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
             }))
     }
 
     public func acquireSessionSettingsRouteLease() async -> OpenClawChatSessionSettingsRouteLease? {
-        let transport = self
-        return OpenClawChatSessionSettingsRouteLease { sessionKey, agentID, patch in
-            try await transport.patchSessionSettings(
-                sessionKey: sessionKey,
-                agentID: agentID,
-                patch: patch)
-        }
+        OpenClawChatSessionSettingsRouteLease(patchSessionSettings: self.patchSessionSettings)
     }
 
     public func acquireSessionMutationRouteLease() async -> OpenClawChatSessionMutationRouteLease? {
-        let transport = self
-        return OpenClawChatSessionMutationRouteLease(
+        OpenClawChatSessionMutationRouteLease(
             patchSession: { key, expectedSessionID, _, label, category, color, pinned, archived, unread in
-                try await transport.patchSession(
+                try await self.patchSession(
                     key: key,
                     expectedSessionID: expectedSessionID,
                     label: label,
@@ -1095,33 +1226,21 @@ extension OpenClawChatTransport {
                     archived: archived,
                     unread: unread)
             },
-            deleteSession: { key in
-                try await transport.deleteSession(key: key)
-            })
+            deleteSession: self.deleteSession)
     }
 
     public func acquireSessionGroupsRouteLease() async -> OpenClawChatSessionGroupsRouteLease? {
-        let transport = self
-        return OpenClawChatSessionGroupsRouteLease(
-            listGroups: { try await transport.listSessionGroups() },
-            putGroups: { try await transport.putSessionGroups(names: $0) },
-            renameGroup: { try await transport.renameSessionGroup(name: $0, to: $1) },
-            deleteGroup: { try await transport.deleteSessionGroup(name: $0) })
+        OpenClawChatSessionGroupsRouteLease(
+            listGroups: self.listSessionGroups,
+            putGroups: self.putSessionGroups,
+            renameGroup: self.renameSessionGroup,
+            deleteGroup: self.deleteSessionGroup)
     }
 
     public func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease? {
-        let transport = self
-        return OpenClawChatNewSessionRouteLease(
-            loadAgents: { try await transport.loadAgents(onUpdate: $0) },
-            createSession: { key, label, agentID, parentSessionKey, worktree, worktreeBaseRef in
-                try await transport.createSession(
-                    key: key,
-                    label: label,
-                    agentID: agentID,
-                    parentSessionKey: parentSessionKey,
-                    worktree: worktree,
-                    worktreeBaseRef: worktreeBaseRef)
-            })
+        OpenClawChatNewSessionRouteLease(
+            loadAgents: self.loadAgents,
+            createSession: self.createSession)
     }
 
     public func sendMessage(
@@ -1149,7 +1268,8 @@ extension OpenClawChatTransport {
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
-        try await self.sendMessage(
+        guard target.queueMode == nil else { throw OpenClawChatQueueModeUnsupportedError() }
+        return try await self.sendMessage(
             sessionKey: sessionKey,
             agentID: target.agentID,
             expectedSessionRoutingContract: target.expectedSessionRoutingContract,
@@ -1188,6 +1308,11 @@ extension OpenClawChatTransport {
             worktree: worktree)
     }
 
+    public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
+    }
+
     public func setActiveSessionKey(_: String) async throws {}
     public func releaseActiveSessionSubscription() async {}
 
@@ -1215,8 +1340,12 @@ extension OpenClawChatTransport {
         throw Self.unsupportedOperation("sessions.list not supported by this transport")
     }
 
-    public func listChildSessions(parentKey _: String) async throws -> [OpenClawChatSessionEntry] {
-        []
+    public func watchSessionPullRequests(sessionKeys _: [String]) async throws -> Bool? {
+        nil
+    }
+
+    public func listChildSessions(parentKey _: String) async throws -> OpenClawChatChildSessionsResult {
+        OpenClawChatChildSessionsResult(rows: [], isComplete: true)
     }
 
     /// Existing custom transports retain their own roster scope until they adopt explicit agent routing.
@@ -1274,6 +1403,32 @@ extension OpenClawChatTransport {
         unread _: Bool?) async throws
     {
         throw Self.unsupportedOperation("sessions.patch not supported by this transport")
+    }
+
+    public func patchSession(
+        key: String,
+        expectedSessionID: String? = nil,
+        label: String?? = nil,
+        category: String?? = nil,
+        color: String?? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        snoozedUntil: OpenClawChatSnoozePatch?,
+        unread: Bool? = nil) async throws
+    {
+        guard let lease = await self.acquireSessionMutationRouteLease() else {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+        try await lease.patchSession(
+            key: key,
+            expectedSessionID: expectedSessionID,
+            label: label,
+            category: category,
+            color: color,
+            pinned: pinned,
+            archived: archived,
+            snoozedUntil: snoozedUntil,
+            unread: unread)
     }
 
     public func deleteSession(key _: String) async throws {
@@ -1407,7 +1562,7 @@ public enum OpenClawChatSessionRoutingContract {
         serverSupportsGuard: Bool) -> String?
     {
         guard serverSupportsGuard else { return nil }
-        return self.normalize(contract)
+        return contract?.trimmedNonEmpty?.lowercased()
     }
 
     public static func make(
@@ -1415,9 +1570,9 @@ public enum OpenClawChatSessionRoutingContract {
         mainKey: String?,
         defaultAgentID: String?) -> String?
     {
-        let normalizedScope = self.normalize(scope)
-        let normalizedMainKey = self.normalize(mainKey)
-        let normalizedDefaultAgentID = self.normalize(defaultAgentID)
+        let normalizedScope = scope?.trimmedNonEmpty?.lowercased()
+        let normalizedMainKey = mainKey?.trimmedNonEmpty?.lowercased()
+        let normalizedDefaultAgentID = defaultAgentID?.trimmedNonEmpty?.lowercased()
         guard let normalizedScope, let normalizedMainKey, let normalizedDefaultAgentID else { return nil }
         return "\(normalizedScope)|\(normalizedMainKey)|\(normalizedDefaultAgentID)"
     }
@@ -1425,7 +1580,7 @@ public enum OpenClawChatSessionRoutingContract {
     /// Scope and agent ids cannot contain `|`; parse from both ends so an
     /// older custom main key containing the delimiter still round-trips.
     public static func parse(_ contract: String?) -> Components? {
-        guard let normalized = normalize(contract),
+        guard let normalized = contract?.trimmedNonEmpty?.lowercased(),
               let firstSeparator = normalized.firstIndex(of: "|"),
               let lastSeparator = normalized.lastIndex(of: "|"),
               firstSeparator != lastSeparator
@@ -1435,11 +1590,6 @@ public enum OpenClawChatSessionRoutingContract {
         let defaultAgentID = String(normalized[normalized.index(after: lastSeparator)...])
         guard !scope.isEmpty, !mainKey.isEmpty, !defaultAgentID.isEmpty else { return nil }
         return Components(scope: scope, mainKey: mainKey, defaultAgentID: defaultAgentID)
-    }
-
-    private static func normalize(_ value: String?) -> String? {
-        let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized?.isEmpty == false ? normalized : nil
     }
 }
 

@@ -21,6 +21,9 @@
 }
 
 .option-card__question {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
   color: var(--text-strong);
   font-size: 16px;
   font-weight: 650;
@@ -62,13 +65,7 @@
 }
 
 .option-card__choice--recommended,
-.option-card__choice--selected {
-  border-color: var(--accent);
-  background: var(--accent-subtle);
-}
-
-/* Hover must not swap the accent tint for the neutral one; the mismatched
-   layers read as the card overlapping itself. */
+.option-card__choice--selected,
 .option-card__choice--recommended:hover:not(:disabled),
 .option-card__choice--selected:hover:not(:disabled) {
   border-color: var(--accent);

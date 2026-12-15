@@ -3,7 +3,6 @@ import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-ch
 import * as preparedModelRuntime from "../agents/prepared-model-runtime.js";
 import * as providerUsage from "../infra/provider-usage.load.js";
 
-/** Keep unrelated catalog and external usage acquisition outside session authorization proof. */
 export function mockSessionStatusModelDependencies() {
   const usage = vi
     .spyOn(providerUsage, "loadProviderUsageSummary")
@@ -16,10 +15,12 @@ export function mockSessionStatusModelDependencies() {
       return {
         snapshot,
         pluginGeneration: {
+          remoteCatalog: null,
           pluginMetadataSnapshot: snapshot.metadataSnapshot,
           inlineProviderModels: snapshot.inlineProviderModels,
           configuredCatalogEntries: snapshot.modelCatalog.entries,
         },
+        run: <T>(run: () => T): T => run(),
         async [Symbol.asyncDispose]() {},
       };
     });

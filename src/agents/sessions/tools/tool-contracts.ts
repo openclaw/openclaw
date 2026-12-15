@@ -15,8 +15,6 @@ import type {
 } from "./tool-schemas.js";
 import type { TruncationResult } from "./truncate.js";
 
-export { ReadToolContinuationSchema } from "./tool-schemas.js";
-
 export type BashToolInput = Static<typeof bashSchema>;
 
 export interface BashToolDetails {
@@ -32,7 +30,6 @@ export type EditToolInput = Static<typeof editSchema>;
 export type EditToolDetails = Static<typeof EditToolOutputSchema>;
 export type FindToolInput = Static<typeof findSchema>;
 
-// Keep one text payload; duplicate truncation content can exceed Code Mode value bounds.
 export interface FindToolDetails {
   content: string;
   truncation?: Omit<TruncationResult, "content">;

@@ -1,22 +1,12 @@
-/**
- * Canonical native conversation contract, mirrored by the macOS host.
- * Document-start globals: __OPENCLAW_NATIVE_EMBED__.surface = "conversation"
- * and __OPENCLAW_NATIVE_CONVERSATION__ = {contract:1}.
- * WebKit openclawConversation.postMessage receives the flat messages below and
- * replies with {ok:true} or {ok:false,error}. ready is always the first message.
- * The host probes __OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__ before adopting ready
- * and retires that binding on every committed navigation or process termination.
- * Commands arrive as openclaw:native-conversation-command CustomEvent.detail.
- * Every requestId receives one command-result; document mismatches fail closed.
- */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { z } from "zod";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
+import type { StoredSidebarSessionFacts } from "../lib/chat/outbox-store-projection.ts";
 import { anchorFromNavigationEvent, shouldHandleNavigationClick } from "../lib/navigation-click.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
-import { isSessionRunActive } from "../lib/session-run-state.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -29,7 +19,6 @@ import {
   CHAT_RUN_ACTIVITY_CHANGED_EVENT,
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
-import type { ChatPaneBase } from "../pages/chat/chat-pane-base.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
@@ -52,6 +41,21 @@ const commandIdentity = envelope.pick({ documentId: true, requestId: true });
 const navigatePayload = z.object({ agentId: identifier, sessionKey: identifier }).strict();
 const presentationPayload = z.object({ visible: z.boolean(), active: z.boolean() }).strict();
 const emptyPayload = z.object({}).strict();
+const sidebarIdentifier = identifier.refine(
+  (value) => new TextEncoder().encode(value).length <= 4096,
+);
+const sessionFactsPayload = z
+  .array(
+    z
+      .object({
+        agentId: sidebarIdentifier,
+        sessionKey: sidebarIdentifier,
+        hasComposerDraft: z.boolean(),
+        outboxAttentionCount: z.number().int().nonnegative().safe(),
+      })
+      .strict(),
+  )
+  .max(64);
 
 type Conversation = {
   context: { agentId: string; sessionKey: string };
@@ -73,6 +77,11 @@ type NativeConversationMessage = Binding &
       }
     | { type: "open-dashboard"; path: string; search?: string }
     | { type: "command-result"; requestId: string; ok: boolean; error?: string }
+    | {
+        type: "session-facts";
+        revision: number;
+        sessions: z.infer<typeof sessionFactsPayload> | null;
+      }
   );
 
 type NativeConversationWindow = Window & {
@@ -103,22 +112,34 @@ export function createNativeConversationBridge(
     return null;
   }
   const binding: Binding = { contract: 1, documentId: crypto.randomUUID() };
+  const features = ["session-facts-v1", "session-actions-v1"].filter(
+    (feature) => Array.isArray(capability.features) && capability.features.includes(feature),
+  );
   host["__OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__"] = binding;
   const postMessage = handler.postMessage;
   const post = postMessage.bind(handler);
+  const chatPanes = () => {
+    const outlet = context.routeOutlet;
+    const page = outlet?.renderedElement?.("openclaw-chat-page");
+    return (outlet?.renderedElements?.("openclaw-chat-pane") ?? []).filter((pane) =>
+      page?.contains(pane),
+    );
+  };
   let disposed = false;
   let presentation = { visible: true, active: true };
   let conversation: Conversation | undefined;
   let reportedRoute: Conversation["context"] | undefined;
   let lastState = "";
   let revision = 0;
+  let factsRevision = 0;
+  let lastFacts = "";
   let navigating = false;
   let commands = Promise.resolve();
   let outgoing = Promise.resolve<Delivery>("accepted");
   let stateDelivery = Promise.resolve<Delivery>("rejected");
   let stateDeliveryFailed = false;
   const requests = new Set<string>();
-  const listeners = new Set<() => void>();
+  let render: (() => void) | undefined;
   const pending = new Set<() => void>();
   const current = () =>
     !disposed &&
@@ -126,12 +147,13 @@ export function createNativeConversationBridge(
     host.webkit?.messageHandlers?.openclawConversation === handler &&
     handler.postMessage === postMessage;
   const bounded = <T>(
-    work: (active: () => boolean) => Promise<T>,
+    work: (active: () => boolean, signal: AbortSignal) => Promise<T>,
     timeout: T,
-    deadline = Date.now() + RESPONSE_TIMEOUT_MS,
+    deadline = performance.now() + RESPONSE_TIMEOUT_MS,
   ): Promise<T> =>
     new Promise((resolve) => {
       let settled = false;
+      const abort = new AbortController();
       const finish = (result: T) => {
         if (settled) {
           return;
@@ -139,12 +161,16 @@ export function createNativeConversationBridge(
         settled = true;
         clearTimeout(timer);
         pending.delete(expire);
+        abort.abort();
         resolve(result);
       };
       const expire = () => finish(timeout);
-      const timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
+      const timer = setTimeout(expire, Math.max(0, deadline - performance.now()));
       pending.add(expire);
-      void work(() => !settled && current() && Date.now() < deadline).then(finish, expire);
+      void work(() => !settled && current() && performance.now() < deadline, abort.signal).then(
+        finish,
+        expire,
+      );
     });
   const postToHost = async (message: NativeConversationMessage): Promise<Delivery> => {
     if (!current()) {
@@ -162,8 +188,6 @@ export function createNativeConversationBridge(
     deadline?: number,
     canSend = current,
   ): Promise<Delivery> => {
-    // Readiness adoption and state publication finish before later messages reach
-    // the host. Expired deliveries release the queue without retrying the message.
     const previous = outgoing;
     outgoing = bounded(
       async (active) => {
@@ -190,8 +214,6 @@ export function createNativeConversationBridge(
             : "offline";
     const snapshot = { ...conversation, connection };
     const serialized = JSON.stringify(snapshot);
-    // A fresh command can confirm a failed delivery; passive refresh stays
-    // change-only so a lost acknowledgement never creates a retry loop.
     if (serialized !== lastState || (active && stateDeliveryFailed)) {
       lastState = serialized;
       stateDeliveryFailed = false;
@@ -208,6 +230,27 @@ export function createNativeConversationBridge(
       });
     }
     return stateDelivery;
+  };
+  const publishSessionFacts = (sessions: readonly StoredSidebarSessionFacts[] | null) => {
+    if (!current() || !features.includes("session-facts-v1")) {
+      return;
+    }
+    const parsed = sessionFactsPayload.safeParse(sessions?.filter((row) => row.agentId));
+    const message: NativeConversationMessage = {
+      ...binding,
+      type: "session-facts",
+      revision: factsRevision + 1,
+      sessions: parsed.success ? parsed.data : null,
+    };
+    if (new TextEncoder().encode(JSON.stringify(message)).length > 64 * 1024) {
+      message.sessions = null;
+    }
+    const serialized = JSON.stringify(message.sessions);
+    if (serialized !== lastFacts) {
+      lastFacts = serialized;
+      factsRevision++;
+      void send(message);
+    }
   };
   const refreshConversation = () => {
     const route = context.router.getState();
@@ -235,9 +278,9 @@ export function createNativeConversationBridge(
           agentId,
         ),
       );
-      const pane = [
-        ...document.querySelectorAll<ChatPaneBase>("openclaw-chat-page openclaw-chat-pane"),
-      ].find((candidate) => areUiSessionKeysEquivalent(candidate.sessionKey, sessionKey));
+      const pane = chatPanes().find((candidate) =>
+        areUiSessionKeysEquivalent(candidate.sessionKey, sessionKey),
+      );
       const activity = pane?.runActivity;
       const paneActive =
         activity?.client === context.gateway.snapshot.client && activity?.agentId === agentId
@@ -246,11 +289,9 @@ export function createNativeConversationBridge(
       conversation = {
         context: { agentId, sessionKey },
         title: resolveSessionDisplayName(sessionKey, row),
-        run: { active: paneActive || (row ? isSessionRunActive(row) : false) },
+        run: { active: paneActive || (row ? context.sessions.isRunVisuallyActive(row) : false) },
       };
     }
-    // Keep the last settled owner through pending loaders so web navigation
-    // still reports its transition when the next conversation becomes ready.
     if (!navigating && conversation) {
       const next = conversation.context;
       if (
@@ -275,7 +316,7 @@ export function createNativeConversationBridge(
       ...(location.search ? { search: location.search } : {}),
     }).then((delivery) => {
       if (delivery !== "accepted" && current()) {
-        showToast({ message: t("nativeConversation.openDashboardFailed") });
+        showToast({ severity: "error", message: t("nativeConversation.openDashboardFailed") });
       }
     });
     return true;
@@ -284,6 +325,7 @@ export function createNativeConversationBridge(
     detail: unknown,
     active: () => boolean,
     deadline: number,
+    signal: AbortSignal,
   ): Promise<string | undefined> => {
     const parsed = envelope.safeParse(detail);
     if (!parsed.success) {
@@ -294,7 +336,15 @@ export function createNativeConversationBridge(
       return "stale-document";
     }
     switch (command.type) {
-      case "navigate": {
+      case "navigate":
+      case "open-session-actions": {
+        const openActions = command.type === "open-session-actions";
+        if (openActions && !features.includes("session-actions-v1")) {
+          return "unsupported";
+        }
+        if (openActions && (!presentation.visible || !presentation.active)) {
+          return "unavailable";
+        }
         const target = navigatePayload.safeParse(command.payload);
         if (!target.success) {
           return "invalid-command";
@@ -323,7 +373,7 @@ export function createNativeConversationBridge(
             route.matches[0]?.status === "success" &&
             isRecord(route.matches[0]?.data) &&
             route.matches[0].data.kind === "session" &&
-            conversation &&
+            conversation !== undefined &&
             uiConversationMatches(
               {
                 agentsList: context.agents.state.agentsList,
@@ -336,19 +386,39 @@ export function createNativeConversationBridge(
             )
           );
         };
-        // A fulfilled router promise can mean cancellation, a missing session,
-        // or superseding navigation. Only the settled target can acknowledge success.
         if (!targetSelected()) {
           return "navigate-rejected";
         }
-        // The host requested this settled route. Preserve later web selections
-        // independently, including while its state acknowledgement is pending.
         reportedRoute = conversation?.context;
         const published = await publishState(deadline, active);
         if (!active() || published === "timeout") {
           return "navigate-timeout";
         }
-        return published === "accepted" && targetSelected() ? undefined : "navigate-rejected";
+        if (published !== "accepted" || !targetSelected()) {
+          return "navigate-rejected";
+        }
+        if (openActions) {
+          const page = context.routeOutlet?.renderedElement?.("openclaw-chat-page");
+          await page?.updateComplete;
+          const pane = chatPanes().find((candidate) => candidate.active);
+          await pane?.updateComplete;
+          if (!active() || !targetSelected() || !pane) {
+            return "unavailable";
+          }
+          const { openNativeSessionMenu } =
+            await import("../pages/chat/components/native-session-menu.runtime.ts");
+          const opened = await openNativeSessionMenu({
+            pane,
+            signal,
+            isCurrent: () => active() && targetSelected(),
+            getMenu: () =>
+              context.routeOutlet
+                ?.renderedElements?.("openclaw-chat-header-session-menu")
+                .find((menu) => pane.contains(menu)),
+          });
+          return opened ? undefined : "unavailable";
+        }
+        return undefined;
       }
       case "presentation": {
         const next = presentationPayload.safeParse(command.payload);
@@ -356,20 +426,22 @@ export function createNativeConversationBridge(
           return "invalid-command";
         }
         presentation = next.data;
-        listeners.forEach((listener) => listener());
+        render?.();
         return undefined;
       }
       case "focus-composer": {
         if (!emptyPayload.safeParse(command.payload).success) {
           return "invalid-command";
         }
-        const composer = document.querySelector<HTMLTextAreaElement>(
-          "openclaw-chat-pane.chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
-        );
-        if (!presentation.visible || !presentation.active || !composer || composer.disabled) {
+        if (
+          !presentation.visible ||
+          !presentation.active ||
+          !chatPanes()
+            .find((pane) => pane.active)
+            ?.focusComposerInput()
+        ) {
           return "unavailable";
         }
-        composer.focus({ preventScroll: true });
         return undefined;
       }
       default:
@@ -380,7 +452,7 @@ export function createNativeConversationBridge(
     const detail: unknown = event instanceof CustomEvent ? event.detail : null;
     const identity = commandIdentity.safeParse(detail);
     if (!identity.success) {
-      return; // A result requires the originating document and request binding.
+      return;
     }
     const { documentId, requestId } = identity.data;
     const key = JSON.stringify([documentId, requestId]);
@@ -388,18 +460,16 @@ export function createNativeConversationBridge(
       return;
     }
     requests.add(key);
-    const deadline = Date.now() + RESPONSE_TIMEOUT_MS;
+    const deadline = performance.now() + RESPONSE_TIMEOUT_MS;
     const previous = commands;
-    // The receipt deadline includes queueing; expired continuations cannot publish
-    // state or take ownership from the next command after a late loader resolves.
     commands = bounded<string | undefined>(
-      async (active) => {
+      async (active, signal) => {
         await previous;
         if (!active()) {
           return "navigate-timeout";
         }
         try {
-          return await execute(detail, active, deadline);
+          return await execute(detail, active, deadline, signal);
         } catch {
           return "command-failed";
         }
@@ -410,14 +480,11 @@ export function createNativeConversationBridge(
       if (!current()) {
         return;
       }
-      // Success already awaits accepted state. Failure must reach the host even
-      // when an earlier host acknowledgement is stuck; ready was invoked first.
       void bounded(
         () =>
           postToHost({
             ...binding,
             type: "command-result",
-            // A stale rejection must never collide with a current document's request.
             documentId,
             requestId,
             ok: error === undefined,
@@ -453,40 +520,39 @@ export function createNativeConversationBridge(
       event.preventDefault();
     }
   };
-  window.addEventListener(COMMAND_EVENT, onCommand);
-  document.addEventListener("click", onClick);
+  const stops = [listen(window, COMMAND_EVENT, onCommand), listen(document, "click", onClick)];
   void send({
     ...binding,
     type: "ready",
     surface: "conversation",
-    capabilities: ["navigate", "presentation", "focus-composer"],
+    capabilities: ["navigate", "presentation", "focus-composer", ...features],
   });
-  document.addEventListener(CHAT_RUN_ACTIVITY_CHANGED_EVENT, refreshConversation);
-  document.addEventListener(CHAT_PANE_LIFECYCLE_CHANGED_EVENT, refreshConversation);
-  const stopGateway = context.gateway.subscribe(refreshConversation);
-  const stopRouter = context.router.subscribe(refreshConversation);
-  const stopSessions = context.sessions.subscribe(refreshConversation);
+  stops.push(
+    listen(document, CHAT_RUN_ACTIVITY_CHANGED_EVENT, refreshConversation),
+    listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, refreshConversation),
+    ...(["gateway", "router", "sessions"] as const).map((key) =>
+      context[key].subscribe(refreshConversation),
+    ),
+  );
   refreshConversation();
   return {
+    supportsSessionActions: features.includes("session-actions-v1"),
     get presentation() {
       return presentation;
     },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+    subscribe(listener: () => void) {
+      render = listener;
+      return () => {
+        render = undefined;
+      };
     },
     interceptNavigation,
+    publishSessionFacts,
     dispose() {
       disposed = true;
       pending.forEach((expire) => expire());
-      document.removeEventListener(CHAT_RUN_ACTIVITY_CHANGED_EVENT, refreshConversation);
-      document.removeEventListener(CHAT_PANE_LIFECYCLE_CHANGED_EVENT, refreshConversation);
-      stopGateway();
-      stopRouter();
-      stopSessions();
-      listeners.clear();
-      window.removeEventListener(COMMAND_EVENT, onCommand);
-      document.removeEventListener("click", onClick);
+      stops.forEach((stop) => stop());
+      render = undefined;
       if (host["__OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__"] === binding) {
         delete host["__OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__"];
       }

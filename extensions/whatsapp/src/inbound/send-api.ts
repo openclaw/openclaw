@@ -42,10 +42,6 @@ export function createWebSendApi(params: {
     jid: string;
     text: string;
   }) => Promise<WhatsAppOutboundMentionResolution> | WhatsAppOutboundMentionResolution;
-  // When provided, lets outbound resolve `{phone}@s.whatsapp.net` to `{lid}@lid`
-  // via Baileys' lid-mapping-{phone-digits}.json files in the auth dir, so
-  // proactive sends to LID-addressed contacts reach the recipient instead of
-  // ending up in a sender-only ghost chat (#67378). Defaults to PN-only.
   authDir?: string;
 }) {
   const resolveOutboundJid = (recipient: string): string =>
@@ -68,7 +64,6 @@ export function createWebSendApi(params: {
   ): Promise<WhatsAppSendResult> => {
     const results: WhatsAppSendResult[] = [];
     try {
-      // Baileys resolves only after relay acceptance; capture that fact before any later work.
       await send((result, sendKind) => {
         rememberWhatsAppAcceptedSend({
           accountId,
@@ -113,11 +108,11 @@ export function createWebSendApi(params: {
         ? { text, mentionedJids: [] }
         : await resolveMentions(jid, text);
       if (mediaBuffer && mediaType) {
+        const mediaFields = { caption: resolvedPayloadText.text || undefined, mimetype: mediaType };
         if (mediaType.startsWith("image/") && sendOptions?.asDocument !== true) {
           payload = await addWhatsAppImagePreviewFields({
             image: mediaBuffer,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
           });
         } else if (mediaType.startsWith("audio/")) {
           payload = { audio: mediaBuffer, ptt: true, mimetype: mediaType };
@@ -125,8 +120,7 @@ export function createWebSendApi(params: {
           const gifPlayback = sendOptions?.gifPlayback;
           payload = {
             video: mediaBuffer,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
             ...(gifPlayback ? { gifPlayback: true } : {}),
           };
         } else {
@@ -137,8 +131,7 @@ export function createWebSendApi(params: {
           payload = {
             document: mediaBuffer,
             fileName,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
           };
         }
       } else {
@@ -172,8 +165,8 @@ export function createWebSendApi(params: {
     sendPoll: async (
       to: string,
       poll: { question: string; options: string[]; maxSelections?: number },
-    ): Promise<WhatsAppSendResult> => {
-      return await sendStructuredMessage(
+    ) =>
+      await sendStructuredMessage(
         to,
         {
           poll: {
@@ -183,13 +176,9 @@ export function createWebSendApi(params: {
           },
         },
         "poll",
-      );
-    },
-    sendContact: async (
-      to: string,
-      contact: StructuredContactSend,
-    ): Promise<WhatsAppSendResult> => {
-      return await sendStructuredMessage(
+      ),
+    sendContact: async (to: string, contact: StructuredContactSend) =>
+      await sendStructuredMessage(
         to,
         {
           contacts: {
@@ -203,13 +192,9 @@ export function createWebSendApi(params: {
           },
         },
         "contact",
-      );
-    },
-    sendLocation: async (
-      to: string,
-      location: StructuredLocationSend,
-    ): Promise<WhatsAppSendResult> => {
-      return await sendStructuredMessage(
+      ),
+    sendLocation: async (to: string, location: StructuredLocationSend) =>
+      await sendStructuredMessage(
         to,
         {
           location: {
@@ -220,22 +205,20 @@ export function createWebSendApi(params: {
           },
         },
         "location",
-      );
-    },
+      ),
     sendSticker: async (
       to: string,
       stickerBuffer: Buffer,
       options?: StructuredStickerSendOptions,
-    ): Promise<WhatsAppSendResult> => {
-      return await sendStructuredMessage(
+    ) =>
+      await sendStructuredMessage(
         to,
         {
           sticker: stickerBuffer,
           mimetype: options?.mimetype ?? "image/webp",
         },
         "sticker",
-      );
-    },
+      ),
     sendReaction: async (
       chatJid: string,
       messageId: string,
@@ -243,8 +226,6 @@ export function createWebSendApi(params: {
       fromMe: boolean,
       participant?: string,
     ): Promise<WhatsAppSendResult> => {
-      // Resolve DM targets through the same LID-aware path as normal sends so
-      // reactions land on the delivered WhatsApp message key.
       const jid = resolveOutboundJid(chatJid);
       const result = await params.sock.sendMessage(jid, {
         react: {

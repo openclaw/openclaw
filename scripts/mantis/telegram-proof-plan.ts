@@ -3,7 +3,6 @@ import { z } from "zod";
 
 const text = z.string().min(1).max(4096);
 const offset = z.number().int().min(0).max(60_000);
-// These are recorder data, never the broader userbot command/config DSL.
 export const telegramProofPlanSchema = z
   .strictObject({
     claim: z.string().min(1).max(1024),
@@ -47,8 +46,6 @@ export const telegramProofPlanSchema = z
   });
 export type TelegramProofPlan = z.infer<typeof telegramProofPlanSchema>;
 
-// Shared wire canonicalization: recursive lexicographic object keys, array order
-// unchanged, JSON.stringify string/number encoding, UTF-8, no trailing newline.
 function canonicalPlan(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map(canonicalPlan).join(",")}]`;

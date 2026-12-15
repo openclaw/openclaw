@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { loadDotEnv, loadDotEnvAsync } from "../infra/dotenv.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { recordUpdateDoctorConfigWrite } from "../infra/update-doctor-result.js";
+import { recordUpdateDoctorConfigWrite } from "../infra/update-doctor-config-capture.js";
 import { createConfigRuntimeEnvBase, prepareConfigRuntimeEnvLoad } from "./config-env-vars.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "./gateway-env-selection.js";
 import { createConfigIO } from "./io.factory.js";
@@ -61,7 +61,7 @@ export async function finalizeCommittedConfigWrite(params: {
   let envAfterCanonicalRead: Record<string, string | undefined>;
   let canonicalReadFailure: ConfigRuntimeRefreshError | null = null;
   try {
-    let stableEnvGeneration = !deferRuntimeActivation;
+    let stableEnvPublication = !deferRuntimeActivation;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const baseline = resolveManagedRuntimeEnvBaseline();
       if (deferRuntimeActivation) {
@@ -83,9 +83,6 @@ export async function finalizeCommittedConfigWrite(params: {
           "canonical config snapshot hash",
         );
       } else {
-        // An invalid or vanished reread means a concurrent edit beat us to the
-        // file; runtime keeps the just-written config, but that divergence must
-        // be recorded or the on-disk config silently stops matching runtime.
         const issueSummary = formatConfigIssueSummary(freshSnapshot.issues);
         io.logger.warn(
           `Config (${io.configPath}): canonical reread after write was ${
@@ -95,13 +92,13 @@ export async function finalizeCommittedConfigWrite(params: {
       }
       if (
         !deferRuntimeActivation ||
-        resolveManagedRuntimeEnvBaseline().generation === baseline.generation
+        resolveManagedRuntimeEnvBaseline().publication === baseline.publication
       ) {
-        stableEnvGeneration = true;
+        stableEnvPublication = true;
         break;
       }
     }
-    if (!stableEnvGeneration) {
+    if (!stableEnvPublication) {
       canonicalReadFailure = new ConfigRuntimeRefreshError(
         "the active config environment changed during every canonical reread",
       );
@@ -120,6 +117,8 @@ export async function finalizeCommittedConfigWrite(params: {
       configPath: io.configPath,
       snapshot: expectDefined(canonicalRead, "canonical config reread").snapshot,
       sourceConfig: canonicalSourceConfig,
+      previousSourceConfig: baseSnapshot.sourceConfig,
+      writtenSourceConfig: params.nextCfg,
       runtimeConfig: canonicalRuntimeConfig,
       persistedHash: canonicalPersistedHash,
       deferRuntimeActivation,
@@ -160,14 +159,13 @@ export async function finalizeCommittedConfigWrite(params: {
         });
         try {
           if (isMainThread) {
-            await loadDotEnvAsync({ env: stage.env, quiet: true });
+            await loadDotEnvAsync({ env: stage.env });
           } else {
-            loadDotEnv({ env: stage.env, quiet: true });
+            loadDotEnv({ env: stage.env });
           }
         } finally {
           stage.captureDotEnvBaseline();
           assertCurrent();
-          // Ambient dotenv survives later config failure; config vars remain staged.
           stage.prepareFailure().publish().commit();
         }
         const config = await stagedIo.loadConfigAsync({ assertCurrent });
@@ -187,7 +185,7 @@ export async function finalizeCommittedConfigWrite(params: {
       configPath: io.configPath,
       cause: error,
       restoreFile: async () => rollback?.restoreFile(() => params.assertPostCommitCurrent?.()),
-      restoreEffects: () => {
+      restoreEffects: async () => {
         params.assertPostCommitCurrent?.();
         recordUpdateDoctorConfigWrite(
           io.configPath,
@@ -201,7 +199,7 @@ export async function finalizeCommittedConfigWrite(params: {
           before: envBeforeCanonicalRead,
           after: envAfterCanonicalRead,
         });
-        rollback?.restoreEffects(() => params.assertPostCommitCurrent?.());
+        await rollback?.restoreEffects(() => params.assertPostCommitCurrent?.());
       },
     });
   }

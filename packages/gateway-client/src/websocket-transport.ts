@@ -7,6 +7,7 @@ import {
   parseGatewayIpAddress,
   parseHostForAddressChecks,
 } from "./client-address-utils.js";
+import { parseUnixGatewayUrl, unixWebSocketOptions } from "./unix-target.js";
 import type { GatewayWebSocketClientOptions, GatewayWebSocketTargetOptions } from "./websocket.js";
 
 const PRIVATE_OR_LOOPBACK_IPV4_RANGES = new Set<string>([
@@ -54,30 +55,29 @@ function isTrustedPlaintextWebSocketHost(hostname: string): boolean {
 }
 
 function isSecureWebSocketUrl(rawUrl: string, options?: { allowPrivateWs?: boolean }): boolean {
-  try {
-    const url = new URL(rawUrl);
-    const protocol =
-      url.protocol === "https:" ? "wss:" : url.protocol === "http:" ? "ws:" : url.protocol;
-    if (protocol === "wss:") {
-      return true;
-    }
-    if (protocol !== "ws:") {
-      return false;
-    }
-    if (isTrustedPlaintextWebSocketHost(url.hostname)) {
-      return true;
-    }
-    if (options?.allowPrivateWs === true) {
-      const hostForIpCheck =
-        url.hostname.startsWith("[") && url.hostname.endsWith("]")
-          ? url.hostname.slice(1, -1)
-          : url.hostname;
-      return parseGatewayIpAddress(hostForIpCheck) === undefined;
-    }
-    return false;
-  } catch {
+  const url = URL.parse(rawUrl);
+  if (!url) {
     return false;
   }
+  const protocol =
+    url.protocol === "https:" ? "wss:" : url.protocol === "http:" ? "ws:" : url.protocol;
+  if (protocol === "wss:") {
+    return true;
+  }
+  if (protocol !== "ws:") {
+    return false;
+  }
+  if (isTrustedPlaintextWebSocketHost(url.hostname)) {
+    return true;
+  }
+  if (options?.allowPrivateWs === true) {
+    const hostForIpCheck =
+      url.hostname.startsWith("[") && url.hostname.endsWith("]")
+        ? url.hostname.slice(1, -1)
+        : url.hostname;
+    return parseGatewayIpAddress(hostForIpCheck) === undefined;
+  }
+  return false;
 }
 
 export class GatewayWebSocketTransportConfigurationError extends Error {}
@@ -94,6 +94,15 @@ export function resolveGatewayWebSocketTransport(
     normalizeTlsFingerprint?: (fingerprint: string | undefined) => string;
   },
 ): { options: GatewayWebSocketClientOptions } {
+  const unix = parseUnixGatewayUrl(params.url);
+  if (unix) {
+    if (params.tlsFingerprint || params.tlsServerName) {
+      throw new GatewayWebSocketTransportConfigurationError(
+        "Unix Gateway transport does not use TLS options",
+      );
+    }
+    return { options: { ...params.options, ...unixWebSocketOptions(unix.socketPath) } };
+  }
   const usesTls = isWssUrl(params.url);
   if (params.tlsFingerprint && !usesTls) {
     throw new GatewayWebSocketTransportConfigurationError(
@@ -102,17 +111,12 @@ export function resolveGatewayWebSocketTransport(
   }
   const allowPrivateWs = (params.env ?? process.env).OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1";
   if (!isSecureWebSocketUrl(params.url, { allowPrivateWs })) {
-    let displayHost = params.url;
-    try {
-      displayHost = new URL(params.url).hostname || params.url;
-    } catch {
-      // Use the raw URL when syntax is malformed.
-    }
+    const displayHost = URL.parse(params.url)?.hostname || params.url;
     throw new GatewayWebSocketTransportConfigurationError(
       `SECURITY ERROR: Cannot connect to "${displayHost}" over plaintext ws://. ` +
         "Both credentials and chat data would be exposed to network interception. " +
         "Use wss:// for remote URLs. Safe defaults: keep gateway.bind=loopback and connect via SSH tunnel " +
-        "(ssh -N -L 18789:127.0.0.1:18789 user@gateway-host), or use Tailscale Serve/Funnel. " +
+        "(ssh -N -L 18789:127.0.0.1:18789 user@gateway-host), or use Tailscale Serve. " +
         (allowPrivateWs
           ? ""
           : "Break-glass (trusted private networks only): set OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1. ") +
@@ -132,7 +136,6 @@ export function resolveGatewayWebSocketTransport(
   const options: GatewayWebSocketClientOptions = { ...params.options };
   if (usesTls && params.tlsServerName) {
     const peerName = params.tlsServerName;
-    // SNI accepts DNS names, while certificate identity also permits IP SANs.
     options.servername = isIP(peerName) ? "" : peerName;
     options.checkServerIdentity = (_hostname, certificate) =>
       checkServerIdentity(peerName, certificate);
@@ -143,7 +146,6 @@ export function resolveGatewayWebSocketTransport(
   return { options };
 }
 
-// The enrolled auxiliary streams share pin enforcement without inheriting URL policy.
 export function applyGatewayWebSocketTlsPin(
   options: Pick<GatewayWebSocketClientOptions, "headers" | "rejectUnauthorized" | "finishRequest">,
   expectedFingerprint: string,
@@ -180,7 +182,6 @@ export function applyGatewayWebSocketTlsPin(
           );
           return;
         }
-        // Validate pin before upgrade, including deferred Expect headers.
         for (const [key, value] of deferredHeaders) {
           if (value !== undefined) {
             request.setHeader(key, value);

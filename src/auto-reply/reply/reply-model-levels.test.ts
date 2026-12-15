@@ -1,8 +1,13 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import type { ThinkLevel } from "../thinking.js";
 import { createReplyModelLevelResolver } from "./reply-model-levels.js";
+
+type PreparedLevelDefault = Parameters<
+  typeof createReplyModelLevelResolver
+>[0]["modelState"]["resolvePreparedThinkingDefault"];
 
 const selection = {
   provider: "openai",
@@ -11,6 +16,36 @@ const selection = {
   reasoningLevel: "off" as const,
   reasoningExplicit: false,
 };
+
+it("keeps an inline status read from seeding the inferred profile default", async () => {
+  const resolveDefaultThinkingLevel = vi.fn(async (): Promise<ThinkLevel> => "medium");
+  const resolvePreparedThinkingDefault = vi.fn<PreparedLevelDefault>(
+    async (_selection, preparedModelProfile) => ({ level: "high", preparedModelProfile }),
+  );
+  const resolver = createReplyModelLevelResolver({
+    selection,
+    modelState: {
+      resolveDefaultThinkingLevel,
+      resolvePreparedThinkingDefault,
+      resolveDefaultReasoningLevel: async () => "off",
+    },
+  });
+  const preparedModelProfile = prepareThinkingProfileFixture({
+    provider: selection.provider,
+    modelId: selection.model,
+    level: "high",
+  });
+
+  await expect(resolver()).resolves.toMatchObject({ resolvedThinkLevel: "medium" });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({
+    resolvedThinkLevel: "high",
+  });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({
+    resolvedThinkLevel: "high",
+  });
+  expect(resolveDefaultThinkingLevel).toHaveBeenCalledOnce();
+  expect(resolvePreparedThinkingDefault).toHaveBeenCalledOnce();
+});
 
 describe("reply model level cancellation", () => {
   it.each(["thinking", "reasoning"] as const)(
@@ -29,7 +64,11 @@ describe("reply model level cancellation", () => {
         started.resolve();
         return catalog.promise;
       });
-      const modelState = { resolveDefaultThinkingLevel, resolveDefaultReasoningLevel };
+      const modelState = {
+        resolveDefaultThinkingLevel,
+        resolveDefaultReasoningLevel,
+        resolvePreparedThinkingDefault: vi.fn<PreparedLevelDefault>(),
+      };
       const controller = new AbortController();
       const resolver = createReplyModelLevelResolver({
         selection,
@@ -49,45 +88,46 @@ describe("reply model level cancellation", () => {
       await expect(survivor).resolves.toEqual({
         resolvedThinkLevel: "off",
         resolvedReasoningLevel: "off",
+        thinkingExplicit: false,
       });
       expect(continueReply).not.toHaveBeenCalled();
       expect(resolveDefaultReasoningLevel).toHaveBeenCalledTimes(stage === "thinking" ? 1 : 2);
     },
   );
 
-  it("does not start discovery for an already aborted reply", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const modelState = {
-      resolveDefaultThinkingLevel: vi.fn(async (): Promise<ThinkLevel> => "off"),
-      resolveDefaultReasoningLevel: vi.fn(async () => "on" as const),
-    };
-    const resolver = createReplyModelLevelResolver({
-      selection,
-      modelState,
-      abortSignal: controller.signal,
-    });
-    await expect(resolver()).rejects.toMatchObject({ name: "AbortError" });
-    expect(modelState.resolveDefaultThinkingLevel).not.toHaveBeenCalled();
-    expect(modelState.resolveDefaultReasoningLevel).not.toHaveBeenCalled();
-  });
-
-  it("rejects cached levels when the reply was aborted after a previous read", async () => {
-    const controller = new AbortController();
-    const resolver = createReplyModelLevelResolver({
-      selection,
-      modelState: {
-        resolveDefaultThinkingLevel: async () => "low",
-        resolveDefaultReasoningLevel: async () => "off",
-      },
-      abortSignal: controller.signal,
-    });
-    await expect(resolver()).resolves.toEqual({
-      resolvedThinkLevel: "low",
-      resolvedReasoningLevel: "off",
-    });
-    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
-    controller.abort();
-    await expect(resolver()).rejects.toMatchObject({ name: "AbortError" });
-  });
+  it.each([false, true])(
+    "rejects aborted reads without starting discovery (cached=%s)",
+    async (cached) => {
+      const controller = new AbortController();
+      const modelState = {
+        resolveDefaultThinkingLevel: vi.fn(async (): Promise<ThinkLevel> =>
+          cached ? "low" : "off",
+        ),
+        resolvePreparedThinkingDefault: vi.fn<PreparedLevelDefault>(),
+        resolveDefaultReasoningLevel: vi.fn(async () =>
+          cached ? ("off" as const) : ("on" as const),
+        ),
+      };
+      if (!cached) {
+        controller.abort();
+      }
+      const resolver = createReplyModelLevelResolver({
+        selection,
+        modelState,
+        abortSignal: controller.signal,
+      });
+      if (cached) {
+        await expect(resolver()).resolves.toEqual({
+          resolvedThinkLevel: "low",
+          resolvedReasoningLevel: "off",
+          thinkingExplicit: false,
+        });
+        expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+        controller.abort();
+      }
+      await expect(resolver()).rejects.toMatchObject({ name: "AbortError" });
+      expect(modelState.resolveDefaultThinkingLevel).toHaveBeenCalledTimes(cached ? 1 : 0);
+      expect(modelState.resolveDefaultReasoningLevel).not.toHaveBeenCalled();
+    },
+  );
 });

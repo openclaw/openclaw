@@ -1,16 +1,10 @@
-/**
- * Realtime voice activation-name matching for direct spoken address.
- *
- * The matcher accepts short names at the leading or trailing edge of a
- * transcript, strips the name before agent routing, and keeps fuzzy matching
- * conservative so ordinary dictation does not trigger Talk turns.
- */
+import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 
-export const REALTIME_VOICE_ACTIVATION_NAME_MAX_WORDS = 2;
+const REALTIME_VOICE_ACTIVATION_NAME_MAX_WORDS = 2;
 
-export type RealtimeVoiceActivationNameEdge = "leading" | "trailing";
-export type RealtimeVoiceActivationNameMatchKind = "exact" | "fuzzy";
+type RealtimeVoiceActivationNameEdge = "leading" | "trailing";
+type RealtimeVoiceActivationNameMatchKind = "exact" | "fuzzy";
 
 export type RealtimeVoiceActivationNameTranscriptResult =
   | {
@@ -36,17 +30,6 @@ type PreparedActivationName = {
   compact: string;
 };
 
-export function realtimeVoiceActivationNameWordCount(value: string): number {
-  return Array.from(value.matchAll(/[a-z0-9]+/gi)).length;
-}
-
-/** Normalize configured activation names while preserving word boundaries. */
-export function normalizeRealtimeVoiceActivationName(value: string): string | undefined {
-  const normalized = value.toLowerCase().replace(/\s+/g, " ").trim();
-  return normalized || undefined;
-}
-
-/** Extract the supported leading activation-name prefix from a longer phrase. */
 export function normalizeRealtimeVoiceActivationNamePrefix(
   value: string,
   maxWords = REALTIME_VOICE_ACTIVATION_NAME_MAX_WORDS,
@@ -62,7 +45,7 @@ export function isSupportedRealtimeVoiceActivationName(
   value: string,
   maxWords = REALTIME_VOICE_ACTIVATION_NAME_MAX_WORDS,
 ): boolean {
-  const wordCount = realtimeVoiceActivationNameWordCount(value);
+  const wordCount = Array.from(value.matchAll(/[a-z0-9]+/gi)).length;
   return wordCount >= 1 && wordCount <= maxWords;
 }
 
@@ -73,18 +56,16 @@ export function normalizeSupportedRealtimeVoiceActivationName(
   if (typeof value !== "string") {
     return undefined;
   }
-  const normalized = normalizeRealtimeVoiceActivationName(value);
+  const normalized = value.toLowerCase().replace(/\s+/g, " ").trim() || undefined;
   return normalized && isSupportedRealtimeVoiceActivationName(normalized, maxWords)
     ? normalized
     : undefined;
 }
 
-/** Prefer longer names first so nested names match the most specific option. */
 export function sortRealtimeVoiceActivationNames(names: string[]): string[] {
   return names.toSorted((left, right) => right.length - left.length || left.localeCompare(right));
 }
 
-/** Match and strip a configured activation name from either transcript edge. */
 export function matchRealtimeVoiceActivationName(
   text: string,
   activationNames: string[],
@@ -146,8 +127,6 @@ function leadingActivationNameCandidates(
   text: string,
   maxWords: number,
 ): EdgeActivationNameCandidate[] {
-  // Consider both the full opener and the text after "hey/ok" so "hey Molty"
-  // records a useful heardName without letting the opener become required.
   const opener = /^\s*(?:(?:hey|ok|okay)(?:\s*[-,:;]+\s*|\s+))?/i.exec(text);
   const nameStart = opener?.[0].length ?? 0;
   const candidates: EdgeActivationNameCandidate[] = [];
@@ -204,16 +183,14 @@ function trailingActivationNameCandidates(
     if (!startToken || !endToken?.[0]) {
       break;
     }
-    const startIndex = startToken.index ?? 0;
-    const endIndex = (endToken.index ?? 0) + endToken[0].length;
+    const startIndex = startToken.index;
+    const endIndex = endToken.index + endToken[0].length;
     if (!/^\s*(?:[,.:;!?-]+\s*)?$/.test(text.slice(endIndex))) {
       break;
     }
     if (!/(^|[\s,.:;!?-])$/.test(text.slice(0, startIndex))) {
       break;
     }
-    // Trailing fuzzy matches are only trusted when the speaker clearly used
-    // direct address as a question, e.g. "what changed, Molty?".
     const directAddressBoundary = /(^|[,.:;!?-]\s*)$/.test(text.slice(0, startIndex));
     const trailingQuestion = /\?\s*$/.test(text);
     if (wordCount > 1) {
@@ -264,18 +241,6 @@ function hasOnlyPhoneticSubstitutions(left: string, right: string): boolean {
   return substitutions > 0;
 }
 
-function commonPrefixLength(left: string, right: string): number {
-  const limit = Math.min(left.length, right.length);
-  for (let index = 0; index < limit; index += 1) {
-    if (left[index] !== right[index]) {
-      return index;
-    }
-  }
-  return limit;
-}
-
-// Fuzzy matching requires a strong punctuation/edge boundary and same first
-// letter, then applies stricter trailing-name rules to avoid dictation matches.
 function isFuzzyActivationNameMatch(
   candidate: EdgeActivationNameCandidate,
   heardCompact: string,

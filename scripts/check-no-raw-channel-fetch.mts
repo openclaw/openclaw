@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-// Blocks new raw fetch callsites in channel and plugin runtime sources.
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { bundledPluginCallsite } from "./lib/bundled-plugin-paths.mjs";
 import { runCallsiteGuard } from "./lib/callsite-guard.mts";
 import {
@@ -12,8 +11,6 @@ import {
 
 const sourceRoots = ["src/channels", "src/routing", "src/line", "extensions"];
 
-// Temporary allowlist for legacy callsites. New raw fetch callsites in channel/plugin runtime
-// code should be rejected and migrated to fetchWithSsrFGuard/shared channel helpers.
 const allowedRawFetchCallsites = new Set([
   bundledPluginCallsite("browser", "src/browser/cdp.helpers.ts", 268),
   bundledPluginCallsite("browser", "src/browser/client-fetch.ts", 192),
@@ -48,7 +45,6 @@ const allowedRawFetchCallsites = new Set([
   bundledPluginCallsite("qa-lab", "src/gateway-child.ts", 489),
   bundledPluginCallsite("qa-lab", "src/suite.ts", 330),
   bundledPluginCallsite("qa-lab", "src/suite.ts", 341),
-  // The QA dashboard calls its same-origin local API from the browser, where server SSRF helpers do not run.
   bundledPluginCallsite("qa-lab", "web/src/http.ts", 20),
   bundledPluginCallsite("qa-lab", "web/src/http.ts", 31),
   bundledPluginCallsite("signal", "src/install-signal-cli.ts", 224),
@@ -75,18 +71,12 @@ function isRawFetchCall(expression: ts.Expression) {
   return false;
 }
 
-/**
- * Finds raw `fetch(...)` and `globalThis.fetch(...)` call lines.
- */
 function findRawFetchCallLines(_content: string, _fileName: string, sourceFile: ts.SourceFile) {
   return collectCallExpressionLines(sourceFile, (node) =>
     isRawFetchCall(node.expression) ? node.expression : null,
   );
 }
 
-/**
- * Runs the raw channel/plugin fetch guard.
- */
 async function main() {
   await runCallsiteGuard({
     importMetaUrl: import.meta.url,

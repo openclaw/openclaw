@@ -52,11 +52,13 @@ export type EmbeddedAttemptExecutionPhaseInput = {
   >;
   setup: Pick<
     EmbeddedAttemptSetup,
+    | "effectiveCwd"
     | "effectiveFsWorkspaceOnly"
     | "effectiveWorkspace"
     | "emitPrepStageSummary"
     | "prepStages"
     | "sandbox"
+    | "sandboxRuntime"
     | "sandboxSessionKey"
     | "sessionAgentId"
   >;
@@ -75,6 +77,8 @@ export type EmbeddedAttemptExecutionPhaseInput = {
       yieldDetected: boolean;
       yieldMessage: string | null;
       yieldAcknowledgment?: string;
+      yieldMessageWaitRegistered?: boolean;
+      yieldExecWakeArmed?: boolean;
     };
     setToolSearchCatalogExecutor: (
       executor: ReturnType<typeof prepareEmbeddedAttemptStream>["toolSearchCatalogExecutor"],

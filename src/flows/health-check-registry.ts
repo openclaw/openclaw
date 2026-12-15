@@ -1,9 +1,7 @@
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
-// Process-local registry populated by core and plugin doctor checks.
 const REGISTRY = new Map<string, HealthCheck>();
 
-/** Raised when two checks claim the same stable health-check id. */
 class HealthCheckRegistrationError extends Error {
   readonly code = "OC_DOCTOR_DUPLICATE_CHECK";
   constructor(readonly checkId: string) {
@@ -12,7 +10,6 @@ class HealthCheckRegistrationError extends Error {
   }
 }
 
-/** Registers one health check for doctor lint/fix execution. */
 export function registerHealthCheck(check: HealthCheck): void {
   if (REGISTRY.has(check.id)) {
     throw new HealthCheckRegistrationError(check.id);
@@ -20,12 +17,10 @@ export function registerHealthCheck(check: HealthCheck): void {
   REGISTRY.set(check.id, check);
 }
 
-/** Returns registered checks in insertion order for deterministic doctor output. */
 export function listHealthChecks(): readonly HealthCheck[] {
   return [...REGISTRY.values()];
 }
 
-/** Returns registered extension checks after rejecting any reserved core doctor id claims. */
 export function listExtensionHealthChecksForDoctor(
   coreChecks: readonly Pick<HealthCheck, "id">[],
   unavailablePlugins: readonly HealthFinding[] = [],
@@ -45,8 +40,6 @@ export function listExtensionHealthChecksForDoctor(
     const unavailable = unavailablePlugins.find(
       (finding) => finding.source !== undefined && finding.source === check.source,
     );
-    // Preserve selection without executing stale callbacks from an unavailable owner.
-    // The registered check remains intact for a later, healthy invocation.
     checks.push(
       unavailable
         ? {
@@ -60,12 +53,10 @@ export function listExtensionHealthChecksForDoctor(
   return checks;
 }
 
-/** Looks up a registered health check by its stable id. */
 export function getHealthCheck(id: string): HealthCheck | undefined {
   return REGISTRY.get(id);
 }
 
-/** Clears the process-local registry for isolated tests. */
 export function clearHealthChecksForTest(): void {
   REGISTRY.clear();
 }

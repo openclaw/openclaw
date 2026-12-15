@@ -10,6 +10,14 @@ export function isGoogleGemini3FlashModel(modelId: string): boolean {
   return /(?:^|\/)gemini-(?:3(?:\.\d+)?-flash|flash(?:-lite)?-latest)(?:-|$)/.test(normalized);
 }
 
+export function isGoogleGemini4Model(modelId: string): boolean {
+  return /(?:^|\/)gemini-4(?:[-.]|$)/.test(normalizeLowercaseStringOrEmpty(modelId));
+}
+
 export function isGoogleGemini3ThinkingLevelModel(modelId: string): boolean {
-  return isGoogleGemini3ProModel(modelId) || isGoogleGemini3FlashModel(modelId);
+  return (
+    isGoogleGemini3ProModel(modelId) ||
+    isGoogleGemini3FlashModel(modelId) ||
+    isGoogleGemini4Model(modelId)
+  );
 }

@@ -3,26 +3,12 @@ import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-ent
 import {
   applyAnthropicEphemeralCacheControlMarkers,
   projectCopilotRequestFacts,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeCopilotReplayResponsePayload } from "./connection-bound-ids.js";
 import { stripCopilotAssistantThinkingMessages } from "./replay-policy.js";
 import { buildCopilotRuntimeHeaders } from "./runtime-identity.js";
-
-function patchOnPayloadResult(
-  result: unknown,
-  patchPayload: (payload: unknown) => unknown,
-  fallbackPayload?: unknown,
-): unknown {
-  if (result && typeof result === "object" && "then" in result) {
-    return Promise.resolve(result).then((next) => {
-      patchPayload(next === undefined ? fallbackPayload : next);
-      return next;
-    });
-  }
-  patchPayload(result === undefined ? fallbackPayload : result);
-  return result;
-}
 
 type CopilotAnthropicToolBlock = {
   record: Record<string, unknown>;
@@ -51,8 +37,6 @@ function normalizeCopilotAnthropicToolIds(messages: unknown[]): void {
     }
   }
 
-  // Reserve valid IDs globally so an earlier invalid call cannot steal the ID
-  // of a later native call; replaying this payload patch must also be stable.
   const validId = /^[a-zA-Z0-9_-]{1,64}$/;
   const reserved = new Set(
     blocks
@@ -99,8 +83,6 @@ function normalizeCopilotAnthropicToolIds(messages: unknown[]): void {
       continue;
     }
 
-    // Upstream projection can collapse distinct raw calls to the same string;
-    // consume occurrences in order so each result answers its own tool call.
     const pending = pendingByRawId.get(block.rawId);
     const wireId =
       pending?.shift() ?? lastResolvedByRawId.get(block.rawId) ?? allocate(block.rawId);
@@ -123,6 +105,23 @@ function patchCopilotAnthropicPayload(payload: unknown): void {
     normalizeCopilotAnthropicToolIds(messages);
   }
   applyAnthropicEphemeralCacheControlMarkers(record);
+}
+
+export function wrapCopilotSimpleCompletionStream(
+  ctx: ProviderWrapStreamFnContext,
+): StreamFn | undefined {
+  const stream = ctx.streamFn;
+  if (!stream) {
+    return undefined;
+  }
+  return (model, context, options) =>
+    stream(model, context, {
+      ...options,
+      headers: buildCopilotRuntimeHeaders({
+        config: ctx.config,
+        headers: { ...model.headers, ...options?.headers },
+      }),
+    });
 }
 
 export function wrapCopilotProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
@@ -158,14 +157,15 @@ export function wrapCopilotProviderStream(ctx: ProviderWrapStreamFnContext): Str
       }),
       ...(patchPayload
         ? {
-            onPayload: (payload: unknown, payloadModel: Parameters<StreamFn>[0]) => {
-              patchPayload(payload);
-              return patchOnPayloadResult(
+            onPayload: wrapProviderPayloadHook(
+              (payload, payloadModel) =>
                 originalOnPayload?.(payload, anthropic ? model : payloadModel),
-                patchPayload,
-                payload,
-              );
-            },
+              (payload, result) => {
+                patchPayload(result === undefined ? payload : result);
+                return result;
+              },
+              (payload) => patchPayload(payload),
+            ),
           }
         : {}),
     });

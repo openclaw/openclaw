@@ -1,18 +1,13 @@
-/**
- * Lazy public SDK facade for active memory search manager lifecycle operations.
- */
+import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { MemorySearchManager } from "../memory-host-sdk/host/types.js";
 
 type ActiveMemorySearchPurpose = "default" | "status";
 
-/** Active manager lookup result, including a soft error when memory is unavailable. */
 export type ActiveMemorySearchManagerResult = {
   manager: MemorySearchManager | null;
   error?: string;
 };
 
-/** Loads the active memory search manager for one agent and purpose. */
 export async function getActiveMemorySearchManager(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -22,17 +17,44 @@ export async function getActiveMemorySearchManager(params: {
   return await runtime.getActiveMemorySearchManager(params);
 }
 
-/** Closes every active memory search manager for the provided config. */
 export async function closeActiveMemorySearchManagers(cfg?: OpenClawConfig): Promise<void> {
   const runtime = await import("./memory-host-search.runtime.js");
   await runtime.closeActiveMemorySearchManagers(cfg);
 }
 
-/** Closes the active memory search manager for one agent. */
 export async function closeActiveMemorySearchManager(params: {
   cfg: OpenClawConfig;
   agentId: string;
 }): Promise<void> {
   const runtime = await import("./memory-host-search.runtime.js");
   await runtime.closeActiveMemorySearchManager(params);
+}
+
+export type {
+  MemoryReference,
+  MemoryCitation,
+  MemorySearchHit,
+  MemoryHealth,
+  MemoryStoreRequest,
+  MemoryStoreResult,
+} from "../plugins/memory-provider-runtime-types.js";
+export type {
+  ActiveMemoryProviderResult,
+  MemoryCallerAuthority,
+  MemoryCallerContext,
+} from "../plugins/memory-provider-types.js";
+
+export async function getActiveMemoryProvider(
+  params: import("../plugins/memory-provider-types.js").MemoryProviderOpenParams,
+): Promise<import("../plugins/memory-provider-types.js").ActiveMemoryProviderResult> {
+  const runtime = await import("./memory-host-search.runtime.js");
+  return await runtime.getActiveMemoryProvider(params);
+}
+
+export async function isActiveMemoryProviderNative(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+}): Promise<boolean> {
+  const runtime = await import("./memory-host-search.runtime.js");
+  return runtime.isActiveMemoryProviderNative(params);
 }

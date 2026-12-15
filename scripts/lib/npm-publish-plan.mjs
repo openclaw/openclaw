@@ -3,16 +3,32 @@ import {
   createBoundedResponseTooLargeError,
   readBoundedResponseBytes,
 } from "./bounded-response.mjs";
+import { isRecord } from "./record-shared.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
   parseReleaseVersion,
 } from "./release-version.mjs";
 
-// npm may accept a publish before its exact version becomes readable. Publication
-// callers keep their one-shot probes; only postpublish readback uses this budget.
+export function parsePublicationCliValues(command, argv) {
+  const values = {};
+  for (let index = 0; index < argv.length; index += 2) {
+    const key = argv[index];
+    const value = argv[index + 1];
+    if (!key?.startsWith("--") || value === undefined || value.startsWith("--")) {
+      throw new Error(`Invalid ${command} argument near ${key ?? "<missing>"}.`);
+    }
+    const name = key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
+    if (values[name] !== undefined) {
+      throw new Error(`Duplicate ${command} option: ${key}`);
+    }
+    values[name] = value;
+  }
+  return values;
+}
+
 export function npmRegistryReadbackDeadline() {
-  const timeoutMs = Number(process.env.OPENCLAW_NPM_READBACK_TIMEOUT_MS ?? 15 * 60_000);
+  const timeoutMs = Number(process.env.OPENCLAW_NPM_READBACK_TIMEOUT_MS ?? 60 * 60_000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
     throw new Error("OPENCLAW_NPM_READBACK_TIMEOUT_MS must be a positive integer <= 2147483647.");
   }
@@ -112,6 +128,8 @@ function retryAfterMilliseconds(response) {
  * @returns {Promise<{ status: number; ok: boolean; body: T | null }>}
  */
 async function fetchNpmRegistryWithRetry(params, reader) {
+  const endpoint = new URL(params.packageUrl);
+  const label = `${reader.label} (${endpoint.origin}${endpoint.pathname})`;
   const attempts = boundedReadLimit(params.attempts, 3, 5, "read attempts");
   const timeoutMs = boundedReadLimit(params.timeoutMs, 20_000, 60_000, "read timeout");
   const deadlineMs = Math.min(
@@ -133,7 +151,9 @@ async function fetchNpmRegistryWithRetry(params, reader) {
     let response;
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) {
-      throw new NpmRegistryUnavailableError(`${reader.label} deadline exceeded.`);
+      throw new NpmRegistryUnavailableError(
+        `${label} deadline exceeded. Retry readback, not publication.`,
+      );
     }
     try {
       const attemptSignal = createSignal(Math.min(timeoutMs, remainingMs));
@@ -147,7 +167,9 @@ async function fetchNpmRegistryWithRetry(params, reader) {
       });
       if (Date.now() >= deadlineMs) {
         await cancelNpmRegistryResponseBody(response);
-        throw new NpmRegistryUnavailableError(`${reader.label} deadline exceeded.`);
+        throw new NpmRegistryUnavailableError(
+          `${label} deadline exceeded. Retry readback, not publication.`,
+        );
       }
       if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
         await cancelNpmRegistryResponseBody(response);
@@ -163,19 +185,30 @@ async function fetchNpmRegistryWithRetry(params, reader) {
       const body = await reader.read(response, signal);
       params.signal?.throwIfAborted();
       if (Date.now() >= deadlineMs) {
-        throw new NpmRegistryUnavailableError(`${reader.label} deadline exceeded.`);
+        throw new NpmRegistryUnavailableError(
+          `${label} deadline exceeded. Retry readback, not publication.`,
+        );
       }
       return { status: response.status, ok: true, body };
     } catch (error) {
       if (response?.ok) {
         await cancelNpmRegistryResponseBody(response);
       }
-      // An owning collection's cancellation is not a transient attempt timeout.
       params.signal?.throwIfAborted();
       if (
         !(error instanceof RetryableNpmRegistryError) &&
-        !["AbortError", "TimeoutError", "TypeError"].includes(error?.name) &&
-        !["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET"].includes(error?.code)
+        !["AbortError", "TimeoutError"].includes(error?.name) &&
+        ![
+          "ECONNRESET",
+          "ECONNREFUSED",
+          "EPIPE",
+          "ETIMEDOUT",
+          "EAI_AGAIN",
+          "UND_ERR_SOCKET",
+          "UND_ERR_CONNECT_TIMEOUT",
+          "UND_ERR_HEADERS_TIMEOUT",
+          "UND_ERR_BODY_TIMEOUT",
+        ].some((code) => code === error?.code || code === error?.cause?.code)
       ) {
         throw error;
       }
@@ -185,7 +218,7 @@ async function fetchNpmRegistryWithRetry(params, reader) {
       const retryDelayMs = Math.max(attempt * 1000, lastError?.retryAfterMs ?? 0);
       if (retryDelayMs >= deadlineMs - Date.now()) {
         throw new NpmRegistryUnavailableError(
-          `${reader.label} deadline would be exceeded before the permitted retry.`,
+          `${label} deadline would be exceeded before the permitted retry. Retry readback, not publication.`,
           {
             cause: lastError,
           },
@@ -202,7 +235,7 @@ async function fetchNpmRegistryWithRetry(params, reader) {
 
   const message = lastError instanceof Error ? lastError.message : String(lastError);
   throw new NpmRegistryUnavailableError(
-    `${reader.label} did not return a stable response: ${message}.`,
+    `${label} did not return a stable response: ${message}. Retry readback, not publication.`,
     {
       cause: lastError,
     },
@@ -210,7 +243,7 @@ async function fetchNpmRegistryWithRetry(params, reader) {
 }
 
 /**
- * @param {NpmRegistryReadOptions & { maxBytes?: number; redirect?: RequestRedirect }} params
+ * @param {NpmRegistryReadOptions & { maxBytes?: number; redirect?: RequestRedirect; exactVersion?: string }} params
  * @returns {Promise<NpmRegistryPackumentResult>}
  */
 export async function fetchNpmRegistryPackumentWithRetry(params) {
@@ -240,13 +273,83 @@ export async function fetchNpmRegistryPackumentWithRetry(params) {
       try {
         return JSON.parse(body);
       } catch (error) {
-        throw new RetryableNpmRegistryError(
-          `${params.packageName}: npm publication-route probe returned invalid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+        throw new Error(
+          `${params.packageName}: npm publication-route probe returned invalid JSON.`,
+          { cause: error },
         );
       }
     },
   });
-  return { status: result.status, ok: result.ok, packument: result.body };
+  if (
+    !params.exactVersion ||
+    !result.ok ||
+    !isRecord(result.body) ||
+    !isRecord(result.body.versions) ||
+    Object.hasOwn(result.body.versions, params.exactVersion)
+  ) {
+    return { status: result.status, ok: result.ok, packument: result.body };
+  }
+
+  if (
+    !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/u.test(params.exactVersion) ||
+    params.exactVersion === ".."
+  ) {
+    throw new Error(`${params.packageName}: invalid exact npm version selector.`);
+  }
+  const exactUrl = new URL(params.packageUrl);
+  exactUrl.pathname = `${exactUrl.pathname.replace(/\/$/u, "")}/${params.exactVersion}`;
+  exactUrl.search = "";
+  exactUrl.hash = "";
+  const exact = await fetchNpmRegistryWithRetry(
+    { ...params, packageUrl: exactUrl.href },
+    {
+      label: `${params.packageName}@${params.exactVersion}: exact npm version probe`,
+      headers: { accept: "application/json" },
+      redirect: params.redirect,
+      read: async (response, signal) => {
+        const body = (
+          await readBoundedResponseBytes(
+            response,
+            `${params.packageName}@${params.exactVersion}: exact npm version`,
+            maxBytes ?? 1024 * 1024,
+            {
+              signal,
+              createTooLargeError: createBoundedResponseTooLargeError,
+            },
+          )
+        ).toString("utf8");
+        try {
+          return JSON.parse(body);
+        } catch (error) {
+          throw new Error(
+            `${params.packageName}@${params.exactVersion}: exact npm version probe returned invalid JSON.`,
+            { cause: error },
+          );
+        }
+      },
+    },
+  );
+  if (exact.status === 404) {
+    return { status: result.status, ok: result.ok, packument: result.body };
+  }
+  if (
+    !exact.ok ||
+    !isRecord(exact.body) ||
+    exact.body.name !== params.packageName ||
+    exact.body.version !== params.exactVersion
+  ) {
+    throw new Error(
+      `${params.packageName}@${params.exactVersion}: exact npm version probe returned HTTP ${exact.status} or mismatched package metadata.`,
+    );
+  }
+  return {
+    status: result.status,
+    ok: result.ok,
+    packument: {
+      ...result.body,
+      versions: { ...result.body.versions, [params.exactVersion]: exact.body },
+    },
+  };
 }
 
 /** @param {NpmRegistryReadOptions & { maxBytes: number }} params */
@@ -262,7 +365,6 @@ export async function fetchNpmRegistryTarballWithRetry(params) {
     { ...params, timeoutMs: params.timeoutMs ?? 60_000 },
     {
       label,
-      // Redirects cannot change the registry owner selected by the verified packument.
       redirect: "manual",
       read: (response, signal) =>
         readBoundedResponseBytes(response, label, maxBytes, {
@@ -381,7 +483,6 @@ export function resolveNpmVersionPublicationDecision(params) {
     return { route: "npm-readback", supersededBy: /** @type {string} */ (primaryVersion) };
   }
   if (!params.published) {
-    // Placeholder selectors (0.0.0) are expected before a first real publication.
     if (primaryState === "ahead") {
       throwUnsafeNpmDistTag(
         params.publishPlan.publishTag,

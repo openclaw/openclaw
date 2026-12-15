@@ -7,14 +7,15 @@ title: "Platforms"
 ---
 
 OpenClaw core is written in TypeScript. **Node is the primary, default, and
-recommended runtime**. Bun 1.4+ builds with WAL-reset-safe `node:sqlite` can run
+recommended runtime**. Bun 1.4.4+ builds with WAL-reset-safe `node:sqlite` can run
 the CLI, Gateway, and managed node host as an explicit opt-in; see
 [Bun](/install/bun).
 
 Companion apps exist for Linux, Windows Hub, macOS (menu bar app), and mobile
-nodes (iOS/Android). On Windows, choose Windows Hub for the desktop app, native
-PowerShell install for terminal-first use, or WSL2 for the most
-Linux-compatible Gateway runtime.
+nodes (iOS/Android). On Windows, the native [Windows Hub](/platforms/windows#recommended-windows-hub)
+is the recommended desktop app; the cross-platform [Tauri app](/platforms/windows#backup-tauri-desktop-app)
+is the backup. Choose the native PowerShell install for terminal-first use, or
+WSL2 for the most Linux-compatible Gateway runtime.
 
 ## Choose your OS
 
@@ -42,6 +43,7 @@ Linux-compatible Gateway runtime.
 - Install guide: [Getting Started](/start/getting-started)
 - Windows Hub: [Windows](/platforms/windows)
 - Gateway runbook: [Gateway](/gateway)
+- Mobile release evidence: [Mobile store release readiness](/platforms/mobile-store-release-readiness)
 - Gateway configuration: [Configuration](/gateway/configuration)
 - Service status: `openclaw gateway status`
 

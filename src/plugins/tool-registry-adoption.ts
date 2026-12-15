@@ -5,7 +5,6 @@ import { isPluginRecordActive, isPluginRegistryRetired } from "./registry-lifecy
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { getPluginRuntimeLoadContext } from "./runtime/load-context.js";
 
-/** Tools borrow the Gateway instance whose services prepared their runtime. */
 export function adoptRuntimeToolRegistrations(
   target: PluginRegistry,
   runtime: PluginRegistry,
@@ -34,8 +33,6 @@ export function adoptRuntimeToolRegistrations(
       continue;
     }
     const owned = groupByDeclaredIdentity(runtime.tools, pluginId);
-    // Repeated identities can be null-returning fallbacks: pair them one-to-one
-    // in registration order, or leave an ambiguous group on discovery.
     for (const [identity, locals] of groupByDeclaredIdentity(target.tools, pluginId)) {
       const donors = owned.get(identity);
       if (donors?.length !== locals.length) {
@@ -54,15 +51,17 @@ export function adoptRuntimeToolRegistrations(
     : { ...target, tools: target.tools.map((entry) => replacements.get(entry) ?? entry) };
 }
 
-/** Unnamed registrations have no comparable identity and stay with discovery. */
 function groupByDeclaredIdentity(
   tools: readonly PluginToolRegistration[],
   pluginId: string,
 ): Map<string, PluginToolRegistration[]> {
   const groups = new Map<string, PluginToolRegistration[]>();
   for (const entry of tools) {
+    if (entry.pluginId !== pluginId) {
+      continue;
+    }
     const names = [...new Set(entry.names)].toSorted();
-    if (entry.pluginId !== pluginId || names.length === 0) {
+    if (names.length === 0) {
       continue;
     }
     const identity = JSON.stringify([entry.optional, names]);

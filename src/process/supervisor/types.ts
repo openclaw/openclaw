@@ -1,18 +1,23 @@
 import type { WindowsJobExtinction } from "../../../scripts/lib/managed-windows-job.mts";
+import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
+import type { SpawnInitiation } from "../spawn-initiation.js";
 
-export type ProcessExtinctionResult = void | WindowsJobExtinction;
+export type ReleasedProcess = { pid: number; command?: string };
+
+export type ProcessRelease = { status: "released"; survivors: ReleasedProcess[] };
+
+export type ProcessExtinctionResult = void | WindowsJobExtinction | ProcessRelease;
 
 export type TerminationReason =
   | "manual-cancel"
   | "overall-timeout"
   | "no-output-timeout"
+  | "memory-limit"
   | "spawn-error"
   | "signal"
   | "exit";
 
-/** Producer-owned activity; a settled result does not establish descendant extinction. */
 export type ProcessRunActivity = {
-  /** Absolute deadline accepted when the supervisor armed the overall timeout. */
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
@@ -37,14 +42,14 @@ export type ManagedRun = {
   startedAtMs: number;
   stdin?: ManagedRunStdin;
   wait: () => Promise<RunExit>;
-  /** Join cleanup; unavailable Windows Job certification resolves with an uncertain outcome. */
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   cancel: (reason?: TerminationReason) => void;
-  /** Stop every decoded, raw, captured, and output-clock update for this run. */
+  releasesOnRootExit?: true;
   detachOutput?: () => void;
 };
 
 export type ManagedRunStdin = {
+  readonly terminalName?: string;
   write: (data: string | Buffer, cb?: (err?: Error | null) => void) => void;
   end: () => void;
   destroy?: () => void;
@@ -60,16 +65,18 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  onPendingLaunch?: (mayHaveStarted: () => boolean) => void;
+  sandboxTransport?: true;
+  executionIntent?: ProcessExecutionIntent;
+  executionScopeKey?: string;
   assertCurrent?: () => void;
-  /** Synchronous launch admission; never recheck after the target command starts. */
+  initiateSpawn?: SpawnInitiation;
   beforeSpawn?: () => void;
   abortSignal?: AbortSignal;
-  /** Publish resource cleanup before readiness or private-input delivery can fail. */
   onSpawnCleanup?: (cleanup: Promise<ProcessExtinctionResult>) => void;
 };
 
 export type AwaitedStdoutConsumer = {
-  /** Subscribe once; EOF, decoder flush, and every accepted chunk settle before resolution. */
   consumeStdout: (listener: (chunk: string) => void | Promise<void>) => Promise<void>;
 };
 
@@ -84,9 +91,9 @@ export type ProcessCleanupResult = {
 
 export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   pid?: number;
+  memoryRootPid?: number;
   stdin?: ManagedRunStdin;
   oomScoreWrapperSelected?: boolean;
-  /** Both output subscriptions observe bytes separately from decoded text. */
   supportsRawOutput: boolean;
   onStdout: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
   onStderr: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
@@ -96,23 +103,25 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   ) => void;
   wait: () => Promise<{ code: number | null; signal: WaitSignal }>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
+  release?: () => Promise<ReleasedProcess[] | undefined>;
   readonly cleanupResult?: ProcessCleanupResult;
   kill: (signal?: NodeJS.Signals) => void;
   dispose: () => void;
 };
 
-/** Observe output before joining startup and private-input delivery. */
 export type ProcessAdapterStartup<Adapter extends SpawnProcessAdapter> = {
   adapter: Adapter;
   ready: Promise<void>;
 };
 
 type SpawnBaseInput = {
-  /** The local subprocess transports execution owned outside its local process tree. */
+  workerMemoryBoundary?: "sandbox";
+  executionIntent?: ProcessExecutionIntent;
+  executionScopeKey?: string;
+  initiateSpawn?: SpawnInitiation;
   cleanupOwnership?: "external";
-  /** Revalidate the caller at deferred spawn and private-input delivery boundaries. */
   assertCurrent?: () => void;
-  /** Revalidate launch policy at admission and immediately before each native launch attempt. */
+  prepareSpawn?: () => void | Promise<void>;
   beforeSpawn?: () => void;
   runId?: string;
   scopeKey?: string;
@@ -121,58 +130,45 @@ type SpawnBaseInput = {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   noOutputTimeoutMs?: number;
-  /**
-   * When false, stdout/stderr are streamed via callbacks only and not retained in RunExit payload.
-   */
   captureOutput?: boolean;
-  /**
-   * Maximum retained stdout/stderr characters per stream when captureOutput is enabled.
-   * Streaming callbacks still receive full chunks.
-   */
   maxCapturedOutputChars?: number;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
-  /** Revoke caller-owned capabilities when cancellation starts, before native termination. */
   onCancel?: (reason: TerminationReason) => void;
 };
 
-type SpawnChildInput = SpawnBaseInput & {
-  mode: "child";
-  argv: string[];
-  /** Append invocation arguments after queued scope admission, immediately before child construction. */
-  resolveArgs?: () => string[];
-  /** Preserve a distinct invocation name while executing argv[0]. */
-  argv0?: string;
-  /** Preserve a caller-prepared environment without environment-mutating spawn wrappers. */
-  exactEnv?: true;
-  windowsVerbatimArguments?: boolean;
-  input?: string;
-  stdinMode?: "inherit" | "pipe-open" | "pipe-closed";
-  secretInput?: SpawnSecretInput;
-  onStdoutRaw?: (chunk: Buffer) => void;
-  onStderrRaw?: (chunk: Buffer) => void;
-};
+export type ChildStdinMode = "inherit" | "pipe-open" | "pipe-closed" | "overlapped";
 
-type SpawnPtyInput = SpawnBaseInput & {
-  mode: "pty";
-  argv: string[];
-};
+export type SpawnInput =
+  | (SpawnBaseInput & {
+      mode: "child";
+      argv: string[];
+      resolveArgs?: () => string[];
+      argv0?: string;
+      exactEnv?: true;
+      windowsVerbatimArguments?: boolean;
+      input?: string;
+      prepareInput?: () => void | Promise<void>;
+      onInputSubmitted?: () => void;
+      prepareTargetSpawn?: () => void | Promise<void>;
+      stdinMode?: ChildStdinMode;
+      secretInput?: SpawnSecretInput;
+      releaseOnRootExit?: true;
+      onStdoutRaw?: (chunk: Buffer) => void;
+      onStderrRaw?: (chunk: Buffer) => void;
+    })
+  | (SpawnBaseInput & {
+      mode: "pty";
+      argv: string[];
+    })
+  | (SpawnBaseInput & {
+      mode: "anchored-shell";
+      command: string;
+    });
 
-type SpawnAnchoredShellInput = SpawnBaseInput & {
-  mode: "anchored-shell";
-  command: string;
-};
-
-export type SpawnInput = SpawnChildInput | SpawnPtyInput | SpawnAnchoredShellInput;
-
-/**
- * required-all includes external execution; owned-only leaves explicit backend
- * lifetimes with that backend; transport-only makes no execution-tree claim.
- */
 export type ProcessScopeCleanupPolicy = "required-all" | "owned-only" | "transport-only";
 
 export interface ProcessSupervisor {
-  /** Register before spawning; close caller admission before joining this exact cleanup owner. */
   acquireScopeCleanup(
     scopeKey: string,
     options: { processTree: ProcessScopeCleanupPolicy },
@@ -180,4 +176,26 @@ export interface ProcessSupervisor {
   spawn(input: SpawnInput): Promise<ManagedRun>;
   cancel(runId: string, reason?: TerminationReason): void;
   cancelScope(scopeKey: string, reason?: TerminationReason): void;
+  release(runId: string): Promise<ReleasedProcess[] | undefined>;
 }
+
+export type OwnedRun = {
+  runId: string;
+  scopeKey?: string;
+  terminationReason?: TerminationReason;
+  cancel: (reason: TerminationReason) => void;
+  release?: () => Promise<ReleasedProcess[] | undefined>;
+  pending?: Promise<ManagedRun>;
+  waitForExtinction?: () => Promise<ProcessExtinctionResult>;
+  cleanupOwners: ScopeCleanupOwner[];
+};
+
+export type ScopeCleanupOwner = {
+  processTree: ProcessScopeCleanupPolicy;
+  failure?: { error: unknown };
+};
+
+export type StartingScope = {
+  runs: Set<Promise<ManagedRun>>;
+  replacement?: Promise<ManagedRun>;
+};

@@ -1,4 +1,3 @@
-/** Bounded source-conversation context for current-bound cron runs. */
 import type { SessionEntry } from "../../config/sessions.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
@@ -28,6 +27,7 @@ function truncateContextLine(role: "user" | "assistant", text: string): string {
 function formatCurrentConversationContext(messages: unknown[]): string | undefined {
   const lines = projectChatDisplayMessages(messages, {
     maxChars: CURRENT_CONTEXT_MAX_LINE_CHARS,
+    resolveCronJobName: () => undefined,
   })
     .flatMap((message) => {
       if (!message || typeof message !== "object" || Array.isArray(message)) {

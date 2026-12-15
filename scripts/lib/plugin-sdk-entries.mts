@@ -1,4 +1,3 @@
-// Derives plugin SDK entrypoint sets, package exports, and dist artifact paths.
 import deprecatedBarrelPluginSdkSubpathList from "./plugin-sdk-deprecated-barrel-subpaths.json" with { type: "json" };
 import deprecatedPublicPluginSdkSubpathList from "./plugin-sdk-deprecated-public-subpaths.json" with { type: "json" };
 import pluginSdkEntryList from "./plugin-sdk-entrypoints.json" with { type: "json" };
@@ -30,7 +29,6 @@ export const privateLocalOnlyPluginSdkEntrypoints = pluginSdkSubpaths.filter((en
   privateLocalOnlyPluginSdkSubpathSet.has(entry),
 );
 
-/** Typed public plugin SDK entrypoints. */
 export const publicPluginSdkEntrypoints = pluginSdkEntrypoints.filter(
   (entry) => !privateLocalOnlyPluginSdkSubpathSet.has(entry),
 );
@@ -41,7 +39,6 @@ export const publicPluginSdkEntrypoints = pluginSdkEntrypoints.filter(
  */
 export const publicPluginSdkSubpaths = publicPluginSdkEntrypoints;
 
-/** Facades emitted only for the trusted private QA harness, never package exports. */
 export const privateQaPluginSdkEntrypoints = [
   "qa-channel",
   "qa-channel-protocol",
@@ -49,14 +46,12 @@ export const privateQaPluginSdkEntrypoints = [
   "qa-runtime",
 ];
 
-// These local-only entries were already omitted from ordinary packaged builds
-// before bundled runtime facades moved behind the same private-local boundary.
 const nonProductionPluginSdkSubpathSet = new Set([
   "agent-runtime-test-contracts",
   "channel-contract-testing",
   "channel-ingress-test-runtime",
-  "channel-target-testing",
   "channel-test-helpers",
+  "compiled-subprocess-testing",
   "plugin-test-api",
   "plugin-test-contracts",
   "plugin-state-test-runtime",
@@ -76,14 +71,12 @@ const nonProductionPluginSdkSubpathSet = new Set([
   "test-state",
 ]);
 
-/** Plugin SDK entrypoints built in ordinary source and packaged runtime builds. */
 export const productionPluginSdkEntrypoints = pluginSdkEntrypoints.filter(
   (entry) => !nonProductionPluginSdkSubpathSet.has(entry),
 );
 
 const productionPluginSdkEntrypointSet = new Set(productionPluginSdkEntrypoints);
 
-/** Private runtime facades required by bundled or separately published official plugins. */
 export const packagedPrivatePluginSdkRuntimeEntrypoints =
   privateLocalOnlyPluginSdkEntrypoints.filter((entry) =>
     productionPluginSdkEntrypointSet.has(entry),
@@ -101,14 +94,13 @@ export const deprecatedPublicPluginSdkEntrypoints = publicPluginSdkSubpaths.filt
  * Deprecated barrel entrypoints that should not be expanded further.
  * @internal Shared repository-script contract.
  */
+const deprecatedBarrelPluginSdkSubpaths = new Set<string>(deprecatedBarrelPluginSdkSubpathList);
 export const deprecatedBarrelPluginSdkEntrypoints = pluginSdkSubpaths.filter((entry) =>
-  deprecatedBarrelPluginSdkSubpathList.includes(entry),
+  deprecatedBarrelPluginSdkSubpaths.has(entry),
 );
 
-/** Supported SDK facades backed by bundled plugins until generic contracts replace them. */
-export const supportedBundledFacadeSdkEntrypoints = ["discord", "telegram-account"] as const;
+export const supportedBundledFacadeSdkEntrypoints = [] as const;
 
-/** Plugin-owned surfaces intentionally public and documented for third-party plugins. */
 export const publicPluginOwnedSdkEntrypoints = ["memory-core-host-engine-foundation"] as const;
 
 /**
@@ -130,7 +122,6 @@ export function buildPluginSdkPackageExports() {
       if (!publicEntry && !packagedPrivatePluginSdkRuntimeEntrypoints.includes(entry)) {
         return [];
       }
-      // Official plugins use private host runtime exports without publishing declarations.
       return [
         [
           `./plugin-sdk/${entry}`,
@@ -144,7 +135,6 @@ export function buildPluginSdkPackageExports() {
   );
 }
 
-/** List private artifacts that must stay out of package output. */
 export function listUnpackagedPrivatePluginSdkDistArtifacts(
   entries: readonly string[] = pluginSdkEntrypoints,
   privateEntries: readonly string[] = privateLocalOnlyPluginSdkEntrypoints,

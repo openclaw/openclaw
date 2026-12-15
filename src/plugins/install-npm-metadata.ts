@@ -1,23 +1,18 @@
-import {
-  loadNpmPackageVersions,
-  resolveNpmSpecMetadata,
-  type NpmSpecResolution,
-} from "../infra/install-source-utils.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { loadNpmPackageVersions, resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import {
   isPrereleaseSemverVersion,
+  type NpmSpecResolution,
   type ParsedRegistryNpmSpec,
 } from "../infra/npm-registry-spec.js";
 import { comparePackageUpdateVersions } from "../infra/package-update-utils.js";
-import {
-  validateOpenClawPackageInstallCompatibility,
-  type PluginInstallRuntime,
-} from "./install-shared.js";
+import type { PluginInstallRuntime } from "./install-shared.js";
 import {
   PLUGIN_INSTALL_ERROR_CODE,
   type PluginInstallFailureResult,
   type PluginInstallLogger,
 } from "./install-types.js";
-import type { OpenClawPackageManifest } from "./manifest.js";
+import { validateOpenClawPackageInstallCompatibility } from "./package-compat.js";
 
 export function isNpmPackageNotFoundMessage(error: string): boolean {
   const normalized = error.trim();
@@ -27,10 +22,14 @@ export function isNpmPackageNotFoundMessage(error: string): boolean {
   return /E404|404 not found|not in this registry/i.test(normalized);
 }
 
-type TrustedOfficialPrereleaseResolution =
+export type TrustedOfficialPrereleaseResolution = {
+  resolvedPrereleaseVersion: string;
+  warning: string;
+} & (
   | { kind: "stable"; resolution: NpmSpecResolution }
   | { kind: "prerelease-only"; resolution: NpmSpecResolution }
-  | { kind: "allow-prerelease-only" };
+  | { kind: "allow-prerelease-only" }
+);
 
 export async function resolveTrustedOfficialPrereleaseResolution(params: {
   spec: ParsedRegistryNpmSpec;
@@ -38,7 +37,6 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
   killProcessTree?: boolean;
-  logger?: PluginInstallLogger;
 }): Promise<TrustedOfficialPrereleaseResolution | null> {
   if (!params.spec.name.startsWith("@openclaw/")) {
     return null;
@@ -58,18 +56,16 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
     .at(-1);
   let version = stableVersion;
   if (!stableVersion) {
-    const prereleaseVersion = semverVersions
-      .filter(isPrereleaseSemverVersion)
-      .toSorted(comparePackageUpdateVersions)
-      .at(-1);
-    if (!prereleaseVersion || !semverVersions.every(isPrereleaseSemverVersion)) {
+    const prereleaseVersion = semverVersions.toSorted(comparePackageUpdateVersions).at(-1);
+    if (!prereleaseVersion) {
       return null;
     }
     if (prereleaseVersion === params.resolvedPrereleaseVersion) {
-      params.logger?.warn?.(
-        `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; allowing it because this trusted official OpenClaw package has no stable npm versions yet.`,
-      );
-      return { kind: "allow-prerelease-only" };
+      return {
+        kind: "allow-prerelease-only",
+        resolvedPrereleaseVersion: params.resolvedPrereleaseVersion,
+        warning: `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; allowing it because this trusted official OpenClaw package has no stable npm versions yet.`,
+      };
     }
     version = prereleaseVersion;
   }
@@ -83,14 +79,13 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
   if (!metadataResult.ok) {
     return null;
   }
-  params.logger?.warn?.(
-    stableVersion
-      ? `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; falling back to stable ${spec} for this trusted official OpenClaw install.`
-      : `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; using newest prerelease ${spec} because this trusted official OpenClaw package has no stable npm versions yet.`,
-  );
   return {
     kind: stableVersion ? "stable" : "prerelease-only",
     resolution: metadataResult.metadata,
+    resolvedPrereleaseVersion: params.resolvedPrereleaseVersion,
+    warning: stableVersion
+      ? `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; falling back to stable ${spec} for this trusted official OpenClaw install.`
+      : `Resolved ${params.spec.raw} to prerelease version ${params.resolvedPrereleaseVersion}; using newest prerelease ${spec} because this trusted official OpenClaw package has no stable npm versions yet.`,
   };
 }
 
@@ -116,7 +111,7 @@ function shouldResolveCompatiblePrereleaseNpmVersion(params: {
   );
 }
 
-function resolvePrereleaseChannel(version: string): string | null {
+export function resolvePrereleaseChannel(version: string): string | null {
   if (!isPrereleaseSemverVersion(version)) {
     return null;
   }
@@ -138,9 +133,9 @@ export function validateNpmResolutionCompatibility(params: {
   resolution: NpmSpecResolution;
 }): PluginInstallFailureResult | null {
   return validateOpenClawPackageInstallCompatibility({
-    runtime: params.runtime,
+    currentHostVersion: params.runtime.resolveCompatibilityHostVersion(),
     pluginId: params.expectedPluginId ?? params.resolution.name ?? params.parsedSpec.name,
-    packageMetadata: params.resolution.packageOpenClaw as OpenClawPackageManifest | undefined,
+    packageMetadata: params.resolution.packageOpenClaw,
   });
 }
 
@@ -168,51 +163,74 @@ export async function resolveLatestCompatibleNpmResolution(params: {
     return null;
   }
 
-  const versions = await loadNpmPackageVersions({
+  const compatible = await findNewestCompatibleNpmResolution({
     packageName: params.parsedSpec.name,
+    belowVersion: currentVersion,
+    isCandidate: (version) =>
+      allowPrereleaseCandidates
+        ? resolvePrereleaseChannel(version) === prereleaseChannel
+        : !isPrereleaseSemverVersion(version),
+    isCompatible: (resolution) =>
+      !validateNpmResolutionCompatibility({
+        runtime: params.runtime,
+        parsedSpec: params.parsedSpec,
+        expectedPluginId: params.expectedPluginId,
+        resolution,
+      }),
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    onInspectFailure: (spec, error) =>
+      params.logger.warn?.(
+        terminalText`Could not inspect ${spec} while looking for a compatible plugin version: ${error}`,
+      ),
+  });
+  if (compatible) {
+    params.logger.warn?.(
+      terminalText`Resolved ${params.parsedSpec.raw} to ${params.currentResolution.resolvedSpec ?? currentVersion}, but that version is incompatible with this OpenClaw runtime; using newest compatible ${compatible.resolvedSpec ?? `${params.parsedSpec.name}@${compatible.version}`}.`,
+    );
+  }
+  return compatible;
+}
+
+export async function findNewestCompatibleNpmResolution(params: {
+  packageName: string;
+  belowVersion: string;
+  isCandidate: (version: string) => boolean;
+  isCompatible: (resolution: NpmSpecResolution) => boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onInspectFailure?: (spec: string, error: string, category?: "metadata-env") => void;
+  onListFailure?: () => void;
+}): Promise<NpmSpecResolution | null> {
+  const versions = await loadNpmPackageVersions({
+    packageName: params.packageName,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
     killProcessTree: true,
   });
   if (!versions) {
+    params.onListFailure?.();
     return null;
   }
-
   const candidates = versions
-    .filter((version) =>
-      allowPrereleaseCandidates
-        ? resolvePrereleaseChannel(version) === prereleaseChannel
-        : !isPrereleaseSemverVersion(version),
-    )
-    .filter((version) => comparePackageUpdateVersions(version, currentVersion) < 0)
+    .filter(params.isCandidate)
+    .filter((version) => comparePackageUpdateVersions(version, params.belowVersion) < 0)
     .toSorted(comparePackageUpdateVersions)
     .toReversed();
   for (const version of candidates) {
-    const spec = `${params.parsedSpec.name}@${version}`;
+    const spec = `${params.packageName}@${version}`;
     const metadataResult = await resolveNpmSpecMetadata({
       spec,
       timeoutMs: params.timeoutMs,
       signal: params.signal,
     });
     if (!metadataResult.ok) {
-      params.logger.warn?.(
-        `Could not inspect ${spec} while looking for a compatible plugin version: ${metadataResult.error}`,
-      );
+      params.onInspectFailure?.(spec, metadataResult.error, metadataResult.category);
       continue;
     }
-    const compatibilityError = validateNpmResolutionCompatibility({
-      runtime: params.runtime,
-      parsedSpec: params.parsedSpec,
-      expectedPluginId: params.expectedPluginId,
-      resolution: metadataResult.metadata,
-    });
-    if (!compatibilityError) {
-      params.logger.warn?.(
-        `Resolved ${params.parsedSpec.raw} to ${params.currentResolution.resolvedSpec ?? currentVersion}, but that version is incompatible with this OpenClaw runtime; using newest compatible ${metadataResult.metadata.resolvedSpec ?? spec}.`,
-      );
+    if (params.isCompatible(metadataResult.metadata)) {
       return metadataResult.metadata;
     }
   }
-
   return null;
 }

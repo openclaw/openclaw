@@ -10,12 +10,18 @@ import {
 import { listAgentIds, tryResolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
 import { listChannelPlugins } from "../channels/plugins/index.js";
 import {
+  getAuthoredConfigSecretRef,
+  getResolvedConfigEnvSecretRef,
+  hasUnresolvedConfigPath,
+} from "../config/resolution-facts.js";
+import {
   type PersistedSessionStoreOwner,
   resolvePersistedSessionStoreOwnerForKey,
 } from "../config/sessions/session-store-owner.js";
 import type { HookSessionMode } from "../config/types.hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readJsonBodyWithLimit, requestBodyErrorToText } from "../infra/http-body.js";
+import { setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
+import { DEFAULT_WEBHOOK_MAX_BODY_BYTES, readJsonBodyWithLimit } from "../infra/http-body.js";
 import {
   normalizeAgentId,
   normalizeAgentIdStrict,
@@ -24,7 +30,6 @@ import {
 import type { HookExternalContentSource } from "../security/external-content.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
-  commitHookTransformMappingReload,
   hasHookTemplateExpressions,
   type HookMappingResolved,
   normalizeHookMatchPath,
@@ -34,14 +39,14 @@ import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
 
 const DEFAULT_HOOKS_PATH = "/hooks";
-const DEFAULT_HOOKS_MAX_BODY_BYTES = 256 * 1024;
+const DEFAULT_HOOKS_MAX_BODY_BYTES = DEFAULT_WEBHOOK_MAX_BODY_BYTES;
 const MAX_HOOK_IDEMPOTENCY_KEY_LENGTH = 256;
 
 export type HooksConfigResolved = {
   basePath: string;
   token: string;
+  tokenEnvKey?: string;
   maxBodyBytes: number;
-  /** Producer-derived per-path body bounds (mapping-owned), keyed by normalized match path. */
   maxBodyBytesByPath: ReadonlyMap<string, number>;
   mappings: HookMappingResolved[];
   agentPolicy: HookAgentPolicyResolved;
@@ -63,6 +68,22 @@ type HookSessionPolicyResolved = {
 
 export type HookSessionKeySource = "request" | "mapping-static" | "mapping-templated";
 
+export class UnresolvedHooksTokenError extends Error {
+  constructor() {
+    super(
+      "hooks.token has an unresolved environment reference; supply the configured secret or disable hooks",
+    );
+    this.name = "UnresolvedHooksTokenError";
+  }
+}
+
+export function publishHooksTokenEnvKey(hooksConfig: HooksConfigResolved | null): void {
+  setGatewayCredentialEnvKeys(
+    "hooks.token",
+    hooksConfig?.tokenEnvKey ? [hooksConfig.tokenEnvKey] : [],
+  );
+}
+
 export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | null {
   if (cfg.hooks?.enabled !== true) {
     return null;
@@ -70,6 +91,12 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   const token = normalizeOptionalString(cfg.hooks?.token);
   if (!token) {
     throw new Error("hooks.enabled requires hooks.token");
+  }
+  if (
+    hasUnresolvedConfigPath(cfg, "hooks.token") ||
+    getAuthoredConfigSecretRef(cfg, "hooks.token")
+  ) {
+    throw new UnresolvedHooksTokenError();
   }
   const rawPath = normalizeOptionalString(cfg.hooks?.path) || DEFAULT_HOOKS_PATH;
   const withSlash = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
@@ -79,8 +106,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   }
   const mappings = resolveHookMappings(cfg.hooks);
   const defaultAgentId = tryResolveAgentOperationAgentId(cfg);
-  // Global hook runs write a literal shared row, whose durable owner must win
-  // over ambient hook defaults after migration sidecar state is gone.
   const globalSessionStoreOwner =
     cfg.session?.scope === "global"
       ? resolvePersistedSessionStoreOwnerForKey(cfg, "global")
@@ -115,9 +140,11 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
       "hooks.allowedSessionKeyPrefixes is required when a hook mapping sessionKey uses templates, even if hooks.allowRequestSessionKey=true",
     );
   }
+  const tokenEnvKey = getResolvedConfigEnvSecretRef(cfg, "hooks.token")?.id;
   return {
     basePath: trimmed,
     token,
+    ...(tokenEnvKey ? { tokenEnvKey } : {}),
     maxBodyBytes: DEFAULT_HOOKS_MAX_BODY_BYTES,
     maxBodyBytesByPath: resolveHookBodyLimitsByPath(mappings),
     mappings,
@@ -135,10 +162,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   };
 }
 
-export function commitHooksConfigReload(): void {
-  commitHookTransformMappingReload();
-}
-
 function resolveHookBodyLimitsByPath(mappings: HookMappingResolved[]): ReadonlyMap<string, number> {
   const byPath = new Map<string, number>();
   for (const mapping of mappings) {
@@ -151,7 +174,6 @@ function resolveHookBodyLimitsByPath(mappings: HookMappingResolved[]): ReadonlyM
   return byPath;
 }
 
-/** Resolve the body byte bound for one hook sub-path (mapping-derived, floored at the default). */
 export function resolveHookPathBodyLimit(
   hooksConfig: Pick<HooksConfigResolved, "maxBodyBytes" | "maxBodyBytesByPath">,
   subPath: string,
@@ -181,7 +203,6 @@ export function isSessionKeyAllowedByPrefix(sessionKey: string, prefixes: string
   return prefixes.some((prefix) => normalized.startsWith(prefix));
 }
 
-/** Extract the hook bearer token from Authorization or x-openclaw-token headers. */
 export function extractHookToken(req: IncomingMessage): string | undefined {
   const auth = normalizeOptionalString(req.headers.authorization) ?? "";
   if (normalizeLowercaseStringOrEmpty(auth).startsWith("bearer ")) {
@@ -196,9 +217,11 @@ export function extractHookToken(req: IncomingMessage): string | undefined {
 export async function readJsonBody(
   req: IncomingMessage,
   maxBytes: number,
+  timeoutMs?: number,
 ): Promise<Result<unknown, string>> {
   const result = await readJsonBodyWithLimit(req, {
     maxBytes,
+    timeoutMs,
     emptyObjectOnEmpty: true,
     destroyOnLimit: false,
   });
@@ -210,9 +233,6 @@ export async function readJsonBody(
   }
   if (result.code === "REQUEST_BODY_TIMEOUT") {
     return { ok: false, error: "request body timeout" };
-  }
-  if (result.code === "CONNECTION_CLOSED") {
-    return { ok: false, error: requestBodyErrorToText("CONNECTION_CLOSED") };
   }
   return { ok: false, error: result.error };
 }
@@ -240,17 +260,34 @@ function normalizeHookPayloadAgentId(raw: unknown): Result<string | undefined, s
     : { ok: false, error: "agentId must be a non-empty string" };
 }
 
+type HookWakeMode = "now" | "next-heartbeat";
+
+function normalizeHookWakeMode(raw: unknown, field: string): Result<HookWakeMode, string> {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: "now" };
+  }
+  const mode = typeof raw === "string" ? raw.trim().toLowerCase().replaceAll("_", "-") : undefined;
+  if (mode === "" || mode === "now") {
+    return { ok: true, value: "now" };
+  }
+  if (mode === "next-heartbeat") {
+    return { ok: true, value: "next-heartbeat" };
+  }
+  return { ok: false, error: `${field} must be now or next-heartbeat` };
+}
+
 export function normalizeWakePayload(
   payload: Record<string, unknown>,
-): Result<
-  { text: string; mode: "now" | "next-heartbeat"; agentId?: string; sessionKey?: string },
-  string
-> {
+): Result<{ text: string; mode: HookWakeMode; agentId?: string; sessionKey?: string }, string> {
   const normalizedText = normalizeOptionalString(payload.text) ?? "";
   if (!normalizedText) {
     return { ok: false, error: "text required" };
   }
-  const mode = payload.mode === "next-heartbeat" ? "next-heartbeat" : "now";
+  const wakeMode = normalizeHookWakeMode(payload.mode, "mode");
+  if (!wakeMode.ok) {
+    return wakeMode;
+  }
+  const mode = wakeMode.value;
   const agentId = normalizeHookPayloadAgentId(payload.agentId);
   if (!agentId.ok) {
     return agentId;
@@ -278,7 +315,7 @@ type HookAgentPayload = {
   name: string;
   agentId?: string;
   idempotencyKey?: string;
-  wakeMode: "now" | "next-heartbeat";
+  wakeMode: HookWakeMode;
   sessionKey?: string;
   sessionMode: HookSessionMode;
   deliver: boolean;
@@ -298,30 +335,21 @@ type HookAgentPayload = {
   timeoutSeconds?: number;
 };
 
-/** Normalized agent dispatch payload after hook policy/session resolution. */
 export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
   effectiveAgentId: string;
   sessionKey: string;
   sourcePath: string;
   allowUnsafeExternalContent?: boolean;
   externalContentSource?: HookExternalContentSource;
-  /** Configured ingress source attribution; never an authenticated principal. */
   mappingId?: string;
-  /**
-   * "background" admits without the start deadline: the run is never canceled
-   * for admitting slowly, and its eventual result feeds the replay cache.
-   * Fan-out items use it because their producer retries by redelivery — a
-   * fixed admission deadline would cancel every item of a slow cold batch,
-   * cache nothing, and turn each redelivery into the same cold burst forever.
-   */
   admissionMode?: "bounded" | "background";
+  replayKey?: string;
 };
 
 const listHookChannelValues = () => ["last", ...listChannelPlugins().map((plugin) => plugin.id)];
 
 export const getHookChannelError = () => `channel must be ${listHookChannelValues().join("|")}`;
 
-/** Resolve a raw hook channel value, defaulting omitted values to `last`. */
 export function resolveHookChannel(raw: unknown): HookMessageChannel | null {
   if (raw === undefined) {
     return "last";
@@ -340,7 +368,6 @@ export function resolveHookDeliver(raw: unknown): boolean {
   return raw !== false;
 }
 
-/** Normalize webhook delivery intent before any isolated cron work is scheduled. */
 function normalizeHookAgentDelivery(params: {
   deliver: unknown;
   channel: unknown;
@@ -372,46 +399,43 @@ function normalizeHookAgentDelivery(params: {
   const hasChannel = params.channel !== undefined;
   const hasTo = params.to !== undefined;
   const hasAccountId = params.accountId !== undefined;
-  if (!hasChannel && !hasTo && !hasAccountId) {
-    return {
-      ok: true,
-      value: {
-        deliver,
-        channel,
-        to,
-        accountId,
-        delivery: { mode: "none" },
-      },
-    };
-  }
-  if (hasTo && !to) {
-    return {
-      ok: false,
-      error: "to must be a non-empty string for hook delivery",
-    };
-  }
-  if (hasAccountId && !accountId) {
-    return {
-      ok: false,
-      error: "accountId must be a non-empty string for hook delivery",
-    };
-  }
-  if (hasAccountId && (!hasChannel || !to)) {
-    return {
-      ok: false,
-      error: "accountId requires channel and to for hook delivery",
-    };
-  }
-  if (!hasChannel || !to) {
-    return {
-      ok: false,
-      error: "channel and to must be set together for hook delivery",
-    };
-  }
-  if (channel === "last") {
-    return {
-      ok: false,
-      error: "channel must name a concrete channel for hook delivery",
+  let delivery: HookAgentPayload["delivery"] = { mode: "none" };
+  if (hasChannel || hasTo || hasAccountId) {
+    if (hasTo && !to) {
+      return {
+        ok: false,
+        error: "to must be a non-empty string for hook delivery",
+      };
+    }
+    if (hasAccountId && !accountId) {
+      return {
+        ok: false,
+        error: "accountId must be a non-empty string for hook delivery",
+      };
+    }
+    if (hasAccountId && (!hasChannel || !to)) {
+      return {
+        ok: false,
+        error: "accountId requires channel and to for hook delivery",
+      };
+    }
+    if (!hasChannel || !to) {
+      return {
+        ok: false,
+        error: "channel and to must be set together for hook delivery",
+      };
+    }
+    if (channel === "last") {
+      return {
+        ok: false,
+        error: "channel must name a concrete channel for hook delivery",
+      };
+    }
+    delivery = {
+      mode: "announce",
+      channel,
+      to,
+      ...(accountId ? { accountId } : {}),
     };
   }
   return {
@@ -421,12 +445,7 @@ function normalizeHookAgentDelivery(params: {
       channel,
       to,
       accountId,
-      delivery: {
-        mode: "announce",
-        channel,
-        to,
-        ...(accountId ? { accountId } : {}),
-      },
+      delivery,
     },
   };
 }
@@ -461,50 +480,30 @@ export type HookTargetAgentResolution =
     }
   | { ok: false; code: "owner-retired"; ownerAgentId: string; error: string };
 
-/** Resolve an optional config-mapped target to a known agent or the configured default. */
-function resolveHookTargetAgentId(
-  hooksConfig: HooksConfigResolved,
-  agentId: string | undefined,
-): string | undefined {
-  const raw = normalizeOptionalString(agentId);
-  if (!raw) {
-    return undefined;
-  }
-  const normalized = normalizeAgentId(raw);
-  return hooksConfig.agentPolicy.knownAgentIds.has(normalized)
-    ? normalized
-    : hooksConfig.agentPolicy.defaultAgentId;
-}
-
-/** Resolve request or config-mapped agent selection against durable session ownership. */
 export function resolveEffectiveHookTargetAgentId(
   hooksConfig: HooksConfigResolved,
   agentId: string | undefined,
   source: "request" | "mapping",
 ): HookTargetAgentResolution {
   const raw = normalizeOptionalString(agentId);
-  let selectedAgentId =
-    source === "mapping" ? resolveHookTargetAgentId(hooksConfig, agentId) : undefined;
-  if (source === "request" && raw) {
+  let selectedAgentId: string | undefined;
+  if (source === "mapping" && raw) {
+    const normalized = normalizeAgentId(raw);
+    selectedAgentId = hooksConfig.agentPolicy.knownAgentIds.has(normalized)
+      ? normalized
+      : hooksConfig.agentPolicy.defaultAgentId;
+  } else if (source === "request" && raw) {
     const normalized = normalizeAgentIdStrict(raw);
-    if (!normalized.ok) {
+    const requestedAgentId = normalized.ok ? normalized.value : raw;
+    if (!normalized.ok || !hooksConfig.agentPolicy.knownAgentIds.has(requestedAgentId)) {
       return {
         ok: false,
         code: "unknown-agent",
-        agentId: raw,
-        error: `unknown agentId "${raw}"`,
+        agentId: requestedAgentId,
+        error: `unknown agentId "${requestedAgentId}"`,
       };
     }
-    if (hooksConfig.agentPolicy.knownAgentIds.has(normalized.value)) {
-      selectedAgentId = normalized.value;
-    } else {
-      return {
-        ok: false,
-        code: "unknown-agent",
-        agentId: normalized.value,
-        error: `unknown agentId "${normalized.value}"`,
-      };
-    }
+    selectedAgentId = requestedAgentId;
   }
   const resolvedAgentId = selectedAgentId ?? hooksConfig.agentPolicy.defaultAgentId;
   const persistedOwner = hooksConfig.agentPolicy.globalSessionStoreOwner;
@@ -574,24 +573,19 @@ export function resolveHookSessionKey(params: {
     ) {
       return { ok: false, error: getHookSessionKeyRequestPolicyError() };
     }
-    const allowedPrefixes = params.hooksConfig.sessionPolicy.allowedSessionKeyPrefixes;
-    if (allowedPrefixes && !isSessionKeyAllowedByPrefix(requested, allowedPrefixes)) {
-      return { ok: false, error: getHookSessionKeyPrefixError(allowedPrefixes) };
+  } else {
+    const defaultSessionKey = params.hooksConfig.sessionPolicy.defaultSessionKey;
+    if (defaultSessionKey) {
+      return { ok: true, value: defaultSessionKey };
     }
-    return { ok: true, value: requested };
   }
 
-  const defaultSessionKey = params.hooksConfig.sessionPolicy.defaultSessionKey;
-  if (defaultSessionKey) {
-    return { ok: true, value: defaultSessionKey };
-  }
-
-  const generated = `hook:${(params.idFactory ?? randomUUID)()}`;
+  const sessionKey = requested ?? `hook:${(params.idFactory ?? randomUUID)()}`;
   const allowedPrefixes = params.hooksConfig.sessionPolicy.allowedSessionKeyPrefixes;
-  if (allowedPrefixes && !isSessionKeyAllowedByPrefix(generated, allowedPrefixes)) {
+  if (allowedPrefixes && !isSessionKeyAllowedByPrefix(sessionKey, allowedPrefixes)) {
     return { ok: false, error: getHookSessionKeyPrefixError(allowedPrefixes) };
   }
-  return { ok: true, value: generated };
+  return { ok: true, value: sessionKey };
 }
 
 function hasEffectiveTemplatedHookSessionKeyMapping(mappings: HookMappingResolved[]): boolean {
@@ -614,7 +608,6 @@ function hasEffectiveTemplatedHookSessionKeyMapping(mappings: HookMappingResolve
   return false;
 }
 
-/** Re-scope agent-prefixed hook session keys to the selected target agent. */
 export function normalizeHookDispatchSessionKey(params: {
   sessionKey: string;
   targetAgentId: string | undefined;
@@ -647,8 +640,14 @@ export function normalizeAgentPayload(
     payload.idempotencyKey,
     MAX_HOOK_IDEMPOTENCY_KEY_LENGTH,
   );
-  const wakeMode = payload.wakeMode === "next-heartbeat" ? "next-heartbeat" : "now";
+  const wakeMode = normalizeHookWakeMode(payload.wakeMode, "wakeMode");
+  if (!wakeMode.ok) {
+    return wakeMode;
+  }
   const sessionKey = normalizeOptionalString(payload.sessionKey);
+  if (payload.sessionKey !== undefined && !sessionKey) {
+    return { ok: false, error: "sessionKey must be a non-empty string" };
+  }
   const sessionModeRaw = payload.sessionMode;
   if (
     sessionModeRaw !== undefined &&
@@ -675,7 +674,7 @@ export function normalizeAgentPayload(
   const thinking = normalizeOptionalString(payload.thinking);
   const timeoutRaw = payload.timeoutSeconds;
   const timeoutSeconds =
-    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0
+    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw >= 1
       ? Math.floor(timeoutRaw)
       : undefined;
   return {
@@ -685,7 +684,7 @@ export function normalizeAgentPayload(
       name,
       agentId: agentId.value,
       idempotencyKey,
-      wakeMode,
+      wakeMode: wakeMode.value,
       sessionKey,
       sessionMode,
       ...delivery.value,

@@ -1,8 +1,3 @@
-/**
- * Tests effective OAuth credential selection.
- * Ensures external CLI bootstrap credentials are used only when local OAuth
- * state is unusable and identity-safe.
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveEffectiveOAuthCredential } from "./effective-oauth.js";
 import type { OAuthCredential } from "./types.js";
@@ -42,7 +37,6 @@ describe("resolveEffectiveOAuthCredential", () => {
 
     expect(
       resolveEffectiveOAuthCredential({
-        store: { version: 1, profiles: {} },
         profileId: "openai:default",
         credential: makeCredential(),
       }),
@@ -64,7 +58,6 @@ describe("resolveEffectiveOAuthCredential", () => {
 
     expect(
       resolveEffectiveOAuthCredential({
-        store: { version: 1, profiles: {} },
         profileId: "openai:default",
         credential: local,
       }),
@@ -82,7 +75,6 @@ describe("resolveEffectiveOAuthCredential", () => {
 
     expect(
       resolveEffectiveOAuthCredential({
-        store: { version: 1, profiles: {} },
         profileId: "openai:default",
         credential: local,
       }),

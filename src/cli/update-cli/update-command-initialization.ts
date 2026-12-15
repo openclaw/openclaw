@@ -1,25 +1,23 @@
 import fs from "node:fs/promises";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../../infra/sqlite-files.js";
-import { compareSemverStrings } from "../../infra/update-check.js";
+import type { UpdateCandidateAdmissionResult } from "../../infra/update-candidate-admission.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { isFailedUpdateStep } from "../../infra/update-run-step.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership.js";
+import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
 import {
   requestUpdateDowngradeConfirmation,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
-import type {
-  StagedUpdateCandidateAdmission,
-  UpdateInitializationAdmission,
-} from "./update-command-initialization-types.js";
+import type { UpdateInitializationAdmission } from "./update-command-initialization-types.js";
 import type { StagedPackageInstallUpdate } from "./update-command-package.js";
 import { runPackageUpdateDoctor } from "./update-command-package.js";
 import { UnreportedUpdateAdmissionOutcome } from "./update-command-result.js";
@@ -35,9 +33,12 @@ export type UpdateTargetSelection =
 export type InitializedUpdate = UpdateInitializationAdmission &
   UpdateTargetSelection & {
     executor: UpdateCommandExecutor;
-    registerRun: (run: NonNullable<UpdateCommandOptions["run"]>) => Promise<void>;
+    registerRun: (
+      run: NonNullable<UpdateCommandOptions["run"]>,
+      disposePresentation: () => void,
+    ) => Promise<void>;
     stagedPackage?: StagedPackageInstallUpdate;
-    candidateAdmission?: StagedUpdateCandidateAdmission;
+    candidateAdmission?: UpdateCandidateAdmissionResult;
     downgradeConfirmed?: boolean;
     callerLegacyConfigPlan?: LegacyConfigUpdatePlan;
   };
@@ -79,7 +80,6 @@ export async function confirmFreshUpdateDowngrade(params: {
   );
 }
 
-/** Keep the original outcome when its owned-state cleanup also fails. */
 export async function withUpdateInitializationCleanup<T>(
   operation: () => Promise<T>,
   cleanup: () => void | Promise<void>,
@@ -104,7 +104,6 @@ export async function withUpdateInitializationCleanup<T>(
   return result;
 }
 
-/** Missing state is not permission to recreate an interrupted database family. */
 export async function updateStateNeedsInitialization(env: NodeJS.ProcessEnv): Promise<boolean> {
   await assertUpdateRecoveryAdmission({ env });
   const databasePath = resolveOpenClawStateSqlitePath(env);
@@ -145,9 +144,6 @@ export function acquireLegacyUpdateInitializationFence(params: {
 }) {
   const databasePath = resolveOpenClawStateSqlitePath(params.env);
   const comparison = compareSemverStrings(params.targetVersion, "2026.7.1");
-  // Released schema-1 writers through 2026.7.1 do not acquire the current process
-  // owner. The parent retains it so modern startup/schema work cannot race the
-  // legacy child while that child initializes its own profile.
   if (params.targetSchemas.state !== 1 || comparison === null || comparison > 0) {
     return undefined;
   }
@@ -167,7 +163,6 @@ export function acquireLegacyUpdateInitializationFence(params: {
   };
 }
 
-/** The selected release owns bootstrap; the parent may only inspect its result. */
 export async function initializeUpdateStateFromTarget(
   params: Parameters<typeof runPackageUpdateDoctor>[0] & {
     env: NodeJS.ProcessEnv;
@@ -177,8 +172,6 @@ export async function initializeUpdateStateFromTarget(
 ): Promise<void> {
   await params.checkSchemas("before");
   params.assertCurrent();
-  // npm lifecycle hooks may already have created the database. The selected
-  // Doctor must still validate and migrate authored config before activation.
   await updateStateNeedsInitialization(params.env);
   params.assertCurrent();
   const result = await runPackageUpdateDoctor({ ...params, managedServiceEnv: params.env });

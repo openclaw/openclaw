@@ -1,13 +1,13 @@
-/** Detects when secrets runtime preparation can safely use a fast path. */
-import { existsSync } from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
+import { readAuthProfileDatabaseIdentity } from "../agents/auth-profiles/file-state.js";
 import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
 import {
   getRuntimeAuthProfileStoreCredentialsRevision,
   getRuntimeAuthProfileStoreSnapshotsRevision,
   prepareRuntimeAuthProfileStoreSnapshots,
+  recordRuntimeAuthProfilePersistedStore,
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -15,7 +15,6 @@ import { resolveLegacyInheritedAuthAgentDir } from "../agents/legacy-inherited-a
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { resolveUserPath } from "../utils.js";
 import { hasCredentialBearingObjectValue, hasSecretRefCandidate } from "./runtime-secret-scan.js";
 import type { SecretDefaults } from "./runtime-shared.js";
@@ -36,9 +35,6 @@ const RUNTIME_PATH_ENV_KEYS = [
   "OPENCLAW_AGENT_DIR",
 ] as const;
 
-/**
- * Merges caller env with process path env needed for config and agent-dir resolution.
- */
 export function mergeSecretsRuntimeEnv(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> | undefined,
 ): Record<string, string | undefined> {
@@ -47,7 +43,6 @@ export function mergeSecretsRuntimeEnv(
     if (merged[key] !== undefined) {
       continue;
     }
-    // Tests often pass narrow env objects; path resolution still needs host path variables.
     const processValue = process.env[key];
     if (processValue !== undefined) {
       merged[key] = processValue;
@@ -56,9 +51,6 @@ export function mergeSecretsRuntimeEnv(
   return merged;
 }
 
-/**
- * Collects default and named agent directories that may contain auth profile stores.
- */
 export function collectCandidateAgentDirs(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
@@ -72,9 +64,6 @@ export function collectCandidateAgentDirs(
   return [...dirs];
 }
 
-/**
- * Combines explicit refresh agent dirs with config-derived dirs for runtime refresh.
- */
 export function resolveRefreshAgentDirs(
   config: OpenClawConfig,
   context: SecretsRuntimeRefreshContext,
@@ -86,19 +75,6 @@ export function resolveRefreshAgentDirs(
   return uniqueStrings([...context.explicitAgentDirs, ...configDerived]);
 }
 
-function resolveCandidateAgentDirs(params: {
-  config: OpenClawConfig;
-  env: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  agentDirs?: string[];
-}): string[] {
-  return params.agentDirs?.length
-    ? uniqueStrings(params.agentDirs.map((entry) => resolveUserPath(entry, params.env)))
-    : collectCandidateAgentDirs(params.config, params.env);
-}
-
-/**
- * Creates empty web-tool metadata for snapshots that do not need secret resolution.
- */
 export function createEmptyRuntimeWebToolsMetadata(): RuntimeWebToolsMetadata {
   return {
     search: {
@@ -129,7 +105,7 @@ function hasActiveRuntimeWebFetchProviderSurface(
   return hasCredentialBearingObjectValue(fetch, defaults);
 }
 
-function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
+export function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
   const web = config.tools?.web;
   const defaults = config.secrets?.defaults;
   const fetchExplicitlyDisabled =
@@ -158,7 +134,6 @@ function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
   });
 }
 
-/** Returns whether current config/auth/plugin state allows skipping full secret preparation. */
 export function canUseSecretsRuntimeFastPath(params: {
   sourceConfig: OpenClawConfig;
   authStores: Array<{ agentDir: string; store: AuthProfileStore }>;
@@ -173,56 +148,37 @@ export function canUseSecretsRuntimeFastPath(params: {
   return !params.authStores.some((entry) => hasSecretRefCandidate(entry.store, defaults));
 }
 
-/**
- * Prepares a runtime snapshot without resolving refs when config and auth stores contain none.
- */
 export function prepareSecretsRuntimeFastPathSnapshot(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  agentDirs?: string[];
-  includeAuthStoreRefs?: boolean;
-  loadAuthStore?: (agentDir?: string) => AuthProfileStore;
-  loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): {
   snapshot: PreparedSecretsRuntimeSnapshot;
   refreshContext: SecretsRuntimeRefreshContext;
-  usesAuthStoreFallback: boolean;
 } | null {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
-  // Capture before store reads. A live mutation during preparation must advance past
-  // this watermark, or activation could overwrite it with the prepared candidate.
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
   const sourceConfig = cloneConfigWithResolutionFacts(params.config);
   const resolvedConfig = cloneConfigWithResolutionFacts(params.config);
-  const includeAuthStoreRefs = params.includeAuthStoreRefs ?? true;
-  const candidateDirs = resolveCandidateAgentDirs({
-    config: resolvedConfig,
-    env: runtimeEnv,
-    agentDirs: params.agentDirs,
-  });
-  let authStores: Array<{ agentDir: string; store: AuthProfileStore }> = [];
-  if (includeAuthStoreRefs) {
-    if (!params.loadAuthStore) {
-      if (
-        candidateDirs.some((agentDir) => existsSync(resolveAuthProfileDatabasePath(agentDir))) ||
-        existsSync(resolveSharedAuthStorePath(runtimeEnv))
-      ) {
-        return null;
-      }
-      authStores = candidateDirs.map((agentDir) => ({
-        agentDir,
-        store: { version: 1, profiles: {} },
-      }));
-    } else {
-      const loadAuthStore = params.loadAuthStore;
-      authStores = candidateDirs.map((agentDir) => ({
-        agentDir,
-        store: structuredClone(loadAuthStore(agentDir)),
-      }));
-    }
+  const candidateDirs = collectCandidateAgentDirs(resolvedConfig, runtimeEnv);
+  const databasePaths = uniqueStrings([
+    ...candidateDirs.map(resolveAuthProfileDatabasePath),
+    resolveSharedAuthStorePath(runtimeEnv),
+  ]);
+  if (
+    databasePaths.some(
+      (pathname) => !readAuthProfileDatabaseIdentity(pathname)?.key.startsWith("path:"),
+    )
+  ) {
+    return null;
   }
+  for (const pathname of databasePaths) {
+    recordRuntimeAuthProfilePersistedStore(pathname, null);
+  }
+  const authStores: Array<{ agentDir: string; store: AuthProfileStore }> = candidateDirs.map(
+    (agentDir) => ({ agentDir, store: { version: 1, profiles: {} } }),
+  );
   if (!canUseSecretsRuntimeFastPath({ sourceConfig, authStores })) {
     return null;
   }
@@ -239,14 +195,11 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
   };
   return {
     snapshot,
-    usesAuthStoreFallback: !params.loadAuthStore,
     refreshContext: {
       env: runtimeEnv,
-      explicitAgentDirs: params.agentDirs?.length ? [...candidateDirs] : null,
-      includeAuthStoreRefs,
-      loadablePluginOrigins: params.loadablePluginOrigins ?? new Map<string, PluginOrigin>(),
+      explicitAgentDirs: null,
+      includeAuthStoreRefs: true,
       ...(params.manifestRegistry ? { manifestRegistry: params.manifestRegistry } : {}),
-      ...(params.loadAuthStore ? { loadAuthStore: params.loadAuthStore } : {}),
     },
   };
 }

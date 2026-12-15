@@ -1,19 +1,15 @@
 import {
-  buildChannelInboundMediaPayload,
   formatInboundMediaUnavailableText,
   formatMediaPlaceholderText,
-  toInboundMediaFactsWithMetadata,
   type ChannelInboundMediaInput,
-  type ChannelInboundMediaPayload,
-  type InboundMediaFacts,
   type MediaPlaceholderTextFact,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
-import type { MediaKind, SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
-import {
-  asDateTimestampMs,
-  resolveExpiresAtMsFromDurationMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import type {
+  MediaKind,
+  SavedRemoteMedia,
+  saveRemoteMedia,
+} from "openclaw/plugin-sdk/media-runtime";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -32,13 +28,6 @@ type MattermostMediaInfo = Pick<ChannelInboundMediaInput, "contentType" | "fileN
   kind: MediaKind;
 };
 
-export async function buildMattermostInboundMediaPayload(
-  media: readonly MattermostMediaInfo[],
-): Promise<ChannelInboundMediaPayload & { media: InboundMediaFacts[] }> {
-  const facts = await toInboundMediaFactsWithMetadata(media);
-  return { ...buildChannelInboundMediaPayload(facts), media: facts };
-}
-
 export function formatMattermostPendingMediaText(params: {
   body: string;
   media: readonly MediaPlaceholderTextFact[];
@@ -48,7 +37,6 @@ export function formatMattermostPendingMediaText(params: {
 
 function sanitizeOptionalAttachmentName(fileName: string): string {
   const sanitized = sanitizeUntrustedFileName(fileName, "_");
-  // Distinguish an unusable name from a real filename matching the fallback.
   if (sanitized === "_" && sanitizeUntrustedFileName(fileName, "-") === "-") {
     return "";
   }
@@ -83,22 +71,14 @@ export function formatMattermostInboundMediaText(params: {
 
 const CHANNEL_CACHE_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 10 * 60_000;
-// Reaction side paths read a post's thread root; posts are immutable except for edits.
 const POST_CACHE_TTL_MS = 5 * 60_000;
 const MONITOR_RESOURCE_CACHE_MAX_ENTRIES = 1000;
-// Match Telegram/Tlon inbound media: header wait is independent of body idle.
 const MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
 const MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
 
-type SaveRemoteMedia = (params: {
-  url: string;
-  requestInit?: RequestInit;
-  filePathHint?: string;
-  maxBytes: number;
-  ssrfPolicy?: { allowedHostnames?: string[] };
-  responseHeaderTimeoutMs?: number;
-  readIdleTimeoutMs?: number;
-}) => Promise<Pick<SavedRemoteMedia, "contentType" | "fileName" | "path">>;
+type SaveRemoteMedia = (
+  params: Parameters<typeof saveRemoteMedia>[0],
+) => Promise<Pick<SavedRemoteMedia, "contentType" | "fileName" | "path">>;
 
 export function createMattermostMonitorResources(params: {
   accountId: string;
@@ -123,28 +103,19 @@ export function createMattermostMonitorResources(params: {
     ttlMs: number,
     fetchValue: (id: string) => Promise<T>,
   ): (id: string) => Promise<T | null> {
-    // Cache only resolved resources: failures must not hide a channel or sender for a TTL.
     const cache = new Map<string, { value: T; expiresAt: number }>();
     return async (id) => {
-      const rawNow = Date.now();
-      const now = asDateTimestampMs(rawNow);
+      const now = Date.now();
       const cached = cache.get(id);
-      if (cached && now !== undefined && cached.expiresAt > now) {
-        if (cached.value !== undefined) {
-          return cached.value;
-        }
-      } else {
-        cache.delete(id);
+      if (cached && cached.expiresAt > now) {
+        return cached.value;
       }
+      cache.delete(id);
       try {
         const value = await fetchValue(id);
-        const expiresAt = resolveExpiresAtMsFromDurationMs(ttlMs, { nowMs: rawNow });
-        if (expiresAt !== undefined) {
-          // Concurrent misses can resolve out of order; retain the most recently resolved values.
-          cache.delete(id);
-          cache.set(id, { value, expiresAt });
-          pruneMapToMaxSize(cache, MONITOR_RESOURCE_CACHE_MAX_ENTRIES);
-        }
+        cache.delete(id);
+        cache.set(id, { value, expiresAt: now + ttlMs });
+        pruneMapToMaxSize(cache, MONITOR_RESOURCE_CACHE_MAX_ENTRIES);
         return value;
       } catch (err) {
         logger.debug?.(`mattermost: ${label} lookup failed: ${String(err)}`);
@@ -167,8 +138,6 @@ export function createMattermostMonitorResources(params: {
         downloadUrl = buildMattermostApiUrl(client.baseUrl, `/files/${fileId}`);
       } catch (err) {
         logger.debug?.(`mattermost: failed to resolve file ${fileId}: ${String(err)}`);
-        // Keep the fact list aligned one-per-native-file so a rejected ID cannot
-        // shift later attachments' payload positions; no download is attempted.
         out.push({ kind: "unknown" });
         continue;
       }
@@ -183,12 +152,10 @@ export function createMattermostMonitorResources(params: {
           filePathHint: fileId,
           maxBytes: mediaMaxBytes,
           ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
-          // Without these, a Mattermost host that never returns headers can stall
-          // inbound preprocessing indefinitely (idle timeout never starts).
           responseHeaderTimeoutMs: MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
           readIdleTimeoutMs: MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS,
         });
-        const contentType = saved.contentType ?? undefined;
+        const contentType = saved.contentType;
         out.push({
           path: saved.path,
           contentType,
@@ -228,7 +195,6 @@ export function createMattermostMonitorResources(params: {
     fetchMattermostUser(client, userId),
   );
   const resolvePostInfo = createCachedLookup("post", POST_CACHE_TTL_MS, async (postId) => {
-    // A different id cannot be trusted for thread placement.
     const info = MattermostPostSchema.parse(
       await client.request<unknown>(`/posts/${encodeURIComponent(postId)}`),
     );

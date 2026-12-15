@@ -1,6 +1,3 @@
-// Selects safe user/assistant tails for in-log lifecycle boundaries.
-
-/** Tail kept so DM continuity survives silent session rotations. */
 const DEFAULT_REPLAY_MAX_MESSAGES = 6;
 
 type SessionRecord = {
@@ -38,14 +35,7 @@ function replayableTranscriptRole(record: SessionRecord | null): "user" | "assis
   return role === "user" || role === "assistant" ? role : undefined;
 }
 
-export function selectRecentUserAssistantReplayRecords(
-  records: readonly unknown[],
-  maxMessages = DEFAULT_REPLAY_MAX_MESSAGES,
-): unknown[] {
-  const max = Math.max(0, maxMessages);
-  if (max === 0) {
-    return [];
-  }
+export function selectRecentUserAssistantReplayRecords(records: readonly unknown[]): unknown[] {
   const kept: KeptParsedRecord[] = [];
   for (const record of records) {
     const role = replayableTranscriptRole(record as SessionRecord | null);
@@ -53,11 +43,10 @@ export function selectRecentUserAssistantReplayRecords(
       kept.push({ role, record });
     }
   }
-  let startIdx = Math.max(0, kept.length - max);
+  let startIdx = Math.max(0, kept.length - DEFAULT_REPLAY_MAX_MESSAGES);
   while (startIdx < kept.length && kept[startIdx]?.role === "assistant") {
     startIdx += 1;
   }
-  // Keep the newest record from each same-role run without changing its replay bytes.
   const tail: KeptParsedRecord[] = [];
   for (const entry of kept.slice(startIdx)) {
     const lastIdx = tail.length - 1;

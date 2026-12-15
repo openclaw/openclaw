@@ -1,20 +1,30 @@
-import type { DatabaseSync } from "node:sqlite";
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import type {
+  WorkerTurnAdmissionParams,
+  WorkerTurnAdmissionResult,
+} from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
+import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
+  captureAgentRunDelegatedSourceAssertion,
   claimAgentRunApprovalAuthority,
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
-import type { AssistantMessage } from "../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   type GatewayRootWorkAdmissionContinuationScope,
@@ -22,27 +32,17 @@ import {
 import { safeEqualSecret } from "../../security/secret-equal.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
-import type { WorkerConnectionIdentity } from "./connection-identity.js";
+import { notifyListeners } from "../../shared/listeners.js";
+import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { PlacementTurnClaimAuthority } from "./placement-turn-authority.js";
+import { signalTurnClaimRelease } from "./placement-turn-wait.js";
+import type { WorkerExecApprovalOwner } from "./worker-exec-approval-contract.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
-
-type TurnClaimReleaseWaiter = (error?: Error) => void;
-
-const turnClaimReleaseWaiters = resolveGlobalMap<string, Map<string, Set<TurnClaimReleaseWaiter>>>(
-  Symbol.for("openclaw.turnClaimReleaseWaiters"),
-  (waitersByPath) => {
-    const error = new Error("Gateway lifecycle ended while waiting for turn claim release");
-    for (const bySession of waitersByPath.values()) {
-      for (const waiters of bySession.values()) {
-        for (const reject of waiters) {
-          reject(error);
-        }
-      }
-    }
-    waitersByPath.clear();
-  },
-);
+import type { WorkerGitHubBindingGrant } from "./worker-github-binding-contract.js";
+import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
+import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
+import type { WorkerTurnPromptCacheContext } from "./worker-turn-prompt.types.js";
 
 const workerTurnClaimClosedHandlers = resolveGlobalMap<
   string,
@@ -57,11 +57,13 @@ export type WorkerTurnExecutionIdentity = Readonly<{
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   operationalRunInstance: OperationalRunInstanceRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Original presence reader, retained on the Gateway without a worker-writable claim. */
+  requesterOrigin?: RequesterOrigin;
   assertPresenceSourceCurrent?: () => void;
   receiptAuthority: () => void;
   sessionKey: string;
-  sessionTarget: Readonly<BoundAgentRunSessionTarget>;
+  sessionTarget: Readonly<
+    BoundAgentRunSessionTarget & ReturnType<typeof captureSessionTranscriptTargetBinding>
+  >;
   turnClaim: WorkerSessionTurnClaim;
 }>;
 
@@ -72,15 +74,11 @@ export type WorkerTurnTranscriptSource = Pick<
 
 export type WorkerTurnExecutionIdentityCapability = WorkerTurnTranscriptSource &
   Readonly<{
+    assertPresenceSourceCurrent?: () => void;
     run<T>(callback: (identity: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T>;
   }>;
 
 type WorkerTurnFinishingOutcome = { error?: string; replayInvalid?: true };
-
-export type WorkerTurnPromptCacheContext = Readonly<{
-  boundaryCount: number;
-  promptCacheKey?: string;
-}>;
 
 type BoundWorkerTurnOwner = {
   capability: WorkerTurnExecutionIdentityCapability;
@@ -88,6 +86,14 @@ type BoundWorkerTurnOwner = {
   runtime: {
     assertActive: () => void;
     toolSurface?: WorkerGatewayToolRuntime;
+    inference?: WorkerInferenceExecutor;
+    admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
+    execApproval?: WorkerExecApprovalOwner;
+    toolAdmission?: WorkerToolAdmissionOwner;
+    inputApproved?: boolean;
+    prepareReplyMedia?: WorkerReplyMediaPreparer;
+    githubGrant?: WorkerGitHubBindingGrant;
     delegatedAuthority: AgentRunDelegatedAuthority;
     approvalLifetime: AbortController;
     finishing?: {
@@ -103,6 +109,12 @@ type BoundWorkerTurnOwner = {
     stopWatchingAuthority?: () => void;
   };
 };
+
+type WorkerTurnAdmission = (
+  request: WorkerTurnAdmissionParams,
+  assertCurrent: () => void,
+  recordApproval: () => void,
+) => Promise<WorkerTurnAdmissionResult>;
 
 const workerTurnOwners = resolveGlobalMap<string, Map<string, BoundWorkerTurnOwner>>(
   Symbol.for("openclaw.workerTurnExecutionIdentities"),
@@ -134,7 +146,6 @@ function claimKey(claim: WorkerSessionTurnClaim): string {
   ]);
 }
 
-/** Bind every worker to its live run and original operator source when one exists. */
 export async function bindWorkerTurnOwner(
   store: WorkerTurnExecutionIdentityStore,
   requestedClaim: WorkerSessionTurnClaim,
@@ -146,6 +157,7 @@ export async function bindWorkerTurnOwner(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   assertPresenceSourceCurrent?: () => void,
   promptCacheContext?: WorkerTurnPromptCacheContext,
+  requesterOrigin?: RequesterOrigin,
 ): Promise<
   Readonly<{
     capability: WorkerTurnExecutionIdentityCapability;
@@ -153,7 +165,10 @@ export async function bindWorkerTurnOwner(
   }>
 > {
   let claim = structuredClone(requestedClaim);
-  const sessionTarget = Object.freeze({ ...requestedSource });
+  const preparedRequesterOrigin = requesterOrigin
+    ? captureRequesterOrigin({ requesterOrigin })
+    : undefined;
+  const sessionTarget = Object.freeze(captureSessionTranscriptTargetBinding(requestedSource));
   const preparedPromptCacheContext = promptCacheContext
     ? Object.freeze({ ...promptCacheContext })
     : undefined;
@@ -162,7 +177,7 @@ export async function bindWorkerTurnOwner(
   const runAuthority = getActiveAgentRunDelegatedAuthority(operationalRunInstance);
   if (!path || !runAuthority) {
     scope?.release();
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+    throw new Error(`Session ${claim.sessionId} run ended. Start a new turn.`);
   }
   let claimAuthority: PlacementTurnClaimAuthority | undefined;
   const approvalLifetime = new AbortController();
@@ -178,12 +193,10 @@ export async function bindWorkerTurnOwner(
         prepared.identity.agentId !== sessionTarget.agentId ||
         prepared.identity.sessionKey !== sessionTarget.sessionKey
       ) {
-        throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+        throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
       }
     };
-    assertPreparedCurrent();
     assertRunActive();
-    operatorAuthority?.assertCurrent();
     assertPreparedCurrent();
     delegatedAuthority = claimAgentRunApprovalAuthority(runAuthority, [approvalLifetime.signal]);
   } catch (error) {
@@ -195,29 +208,40 @@ export async function bindWorkerTurnOwner(
   const authority = claimAuthority;
   claim = authority.claim;
   const owners = workerTurnOwners.get(path) ?? new Map();
+  const refuseOwner: () => never = () => {
+    throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
+  };
+  const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
+  if (!delegatedSource) {
+    approvalLifetime.abort();
+    authority.release();
+    scope?.release();
+    refuseOwner();
+  }
   const assertOwnerCurrent = () => {
     if (
       owners.get(claim.sessionId) !== owner ||
       workerTurnOwners.get(path) !== owners ||
-      !authority.isCurrent() ||
-      !validateAgentRunDelegatedAuthority(delegatedAuthority)
+      !authority.isCurrent()
     ) {
-      throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+      refuseOwner();
     }
+    delegatedSource.assertBinding();
   };
-  const assertActive = () => {
-    // A closed claim must not consult its retired source. Callbacks can also revoke it.
-    assertOwnerCurrent();
-    assertRunActive();
-    operatorAuthority?.assertCurrent();
-    assertOwnerCurrent();
-  };
+  const assertActive = composeSessionSourceAssertion(
+    [delegatedSource.assertCurrent, assertRunActive],
+    (assertSources) => {
+      assertSources();
+      assertOwnerCurrent();
+    },
+  );
   const identity = Object.freeze({
     agentId: sessionTarget.agentId,
     delegatedAuthority,
     ...(token ? { executionIdentityToken: token } : {}),
     operationalRunInstance,
     ...(operatorAuthority ? { operatorAuthority } : {}),
+    ...(preparedRequesterOrigin ? { requesterOrigin: preparedRequesterOrigin } : {}),
     ...(assertPresenceSourceCurrent ? { assertPresenceSourceCurrent } : {}),
     receiptAuthority: assertActive,
     sessionKey: sessionTarget.sessionKey,
@@ -227,10 +251,10 @@ export async function bindWorkerTurnOwner(
   const capability = Object.freeze({
     sessionTarget,
     receiptAuthority: assertActive,
+    ...(assertPresenceSourceCurrent ? { assertPresenceSourceCurrent } : {}),
     async run<T>(callback: (current: WorkerTurnExecutionIdentity) => Promise<T> | T): Promise<T> {
       assertActive();
       const result = await callback(identity);
-      // Awaited policy, RPC, approval, and recovery work may close either owner.
       assertActive();
       return result;
     },
@@ -298,7 +322,6 @@ export function getWorkerTurnExecutionIdentityCapability(
     : undefined;
 }
 
-/** Retain this operational owner's claim incarnation across an approval's awaited work. */
 export function captureWorkerTurnClaimCurrentness(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
@@ -322,12 +345,11 @@ export function captureWorkerTurnClaimCurrentness(
     owners?.get(claim.sessionId) === bound &&
     bound.runtime.claimAuthority.isCurrent();
   return () =>
-    isBoundCurrent() &&
     validateAgentRunDelegatedAuthority(delegatedAuthority, bound.runtime.delegatedAuthority) &&
     isBoundCurrent();
 }
 
-function resolveWorkerTurnRuntime(
+function resolveBoundWorkerTurnRuntime(
   identity: Pick<
     WorkerConnectionIdentity,
     "turnClaim" | "sessionId" | "runId" | "environmentId" | "ownerEpoch"
@@ -356,30 +378,27 @@ function resolveWorkerTurnRuntime(
     }
     owner = candidate;
   }
-  const runtime = owner?.runtime;
-  if (
-    !owner ||
-    !runtime ||
-    !runtime.claimAuthority.isCurrent() ||
-    !validateAgentRunDelegatedAuthority(runtime.delegatedAuthority)
-  ) {
-    return undefined;
-  }
-  return runtime;
+  return owner?.runtime.claimAuthority.isCurrent() ? owner.runtime : undefined;
 }
 
-/** Cache identity follows the Gateway's admitted transcript, never worker-supplied history. */
+function resolveWorkerTurnRuntime(identity: Parameters<typeof resolveBoundWorkerTurnRuntime>[0]) {
+  const runtime = resolveBoundWorkerTurnRuntime(identity);
+  return runtime && validateAgentRunDelegatedAuthority(runtime.delegatedAuthority)
+    ? runtime
+    : undefined;
+}
+
 export function readWorkerTurnPromptCacheContext(
   identity: WorkerConnectionIdentity,
 ): WorkerTurnPromptCacheContext | undefined {
   return resolveWorkerTurnRuntime(identity)?.promptCacheContext;
 }
 
-export function bindWorkerTurnToolSurface(
+function requireOwnedTurnOwner(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
-  toolSurface: WorkerGatewayToolRuntime,
-): void {
+  message: string,
+): BoundWorkerTurnOwner {
   const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
   const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
   if (
@@ -388,17 +407,175 @@ export function bindWorkerTurnToolSurface(
     !owner.runtime.claimAuthority.isCurrent() ||
     !validateAgentRunDelegatedAuthority(owner.runtime.delegatedAuthority)
   ) {
-    throw new Error("Worker turn has no admitted tool surface owner");
+    throw new Error(message);
   }
+  return owner;
+}
+
+export function bindWorkerTurnCapabilities(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+  capabilities: {
+    toolSurface: WorkerGatewayToolRuntime;
+    prepareReplyMedia?: WorkerReplyMediaPreparer;
+    inference?: WorkerInferenceExecutor;
+    admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
+    execApproval?: WorkerExecApprovalOwner;
+    toolAdmission?: WorkerToolAdmissionOwner;
+  },
+): () => void {
+  const owner = requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker turn has no admitted tool surface owner",
+  );
   owner.runtime.toolSurface?.abort();
-  owner.runtime.toolSurface = toolSurface;
+  Object.assign(owner.runtime, capabilities);
+  owner.runtime.inputApproved = false;
+  return () => {
+    if (capabilities.admitTurn) {
+      assertWorkerTurnInputApproval(owner.runtime);
+    }
+  };
+}
+
+export function captureWorkerReplyMedia(identity: WorkerConnectionIdentity) {
+  return resolveWorkerTurnRuntime(identity)?.prepareReplyMedia;
 }
 
 export function getWorkerTurnToolSurface(identity: Parameters<typeof resolveWorkerTurnRuntime>[0]) {
   return resolveWorkerTurnRuntime(identity)?.toolSurface;
 }
 
-/** Capture before buffering; delayed events must never bind to a replacement owner. */
+export function getWorkerTurnExecApproval(identity: WorkerConnectionIdentity) {
+  return resolveWorkerTurnRuntime(identity)?.execApproval;
+}
+
+export function bindWorkerTurnToolAdmission(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+  toolAdmission: WorkerToolAdmissionOwner,
+): void {
+  requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker tool admission lost its admitted turn owner",
+  ).runtime.toolAdmission = toolAdmission;
+}
+
+export function getWorkerTurnToolAdmission(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.toolAdmission;
+}
+
+export function bindWorkerTurnGitHubGrant(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+  grant: WorkerGitHubBindingGrant,
+): void {
+  const owner = requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker GitHub grant lost its admitted turn owner",
+  );
+  if (owner.runtime.githubGrant) {
+    throw new Error("Worker GitHub grant lost its admitted turn owner");
+  }
+  owner.runtime.githubGrant = grant;
+}
+
+export function getWorkerTurnGitHubGrant(identity: WorkerConnectionIdentity) {
+  return resolveWorkerTurnRuntime(identity)?.githubGrant;
+}
+
+export function assertWorkerTurnGitHubGrantCurrent(
+  identity: WorkerConnectionIdentity,
+  expected: WorkerGitHubBindingGrant | undefined,
+): void {
+  if (getWorkerTurnGitHubGrant(identity) !== expected) {
+    throw new Error("Worker GitHub grant owner changed");
+  }
+  expected?.assertCurrent?.();
+}
+
+export function getWorkerTurnModelObserver(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.observeModel;
+}
+
+export function getAdmittedWorkerTurnModelObserver(
+  identity: WorkerConnectionIdentity,
+  stage: WorkerModelObservation["stage"],
+) {
+  return admittedWorkerTurnRuntime(identity, stage === "cancelled" ? "settlement" : "execution")
+    ?.observeModel;
+}
+
+export function getWorkerTurnInference(identity: WorkerConnectionIdentity) {
+  return resolveWorkerTurnRuntime(identity)?.inference;
+}
+
+function assertWorkerTurnInputApproval(runtime: BoundWorkerTurnOwner["runtime"] | undefined): void {
+  if (!runtime?.inputApproved) {
+    throw new Error("Worker turn input admission is required before persistence or inference");
+  }
+}
+
+function admittedWorkerTurnRuntime(
+  identity: WorkerConnectionIdentity,
+  phase: "execution" | "settlement",
+) {
+  const runtime =
+    phase === "settlement"
+      ? resolveBoundWorkerTurnRuntime(identity)
+      : resolveWorkerTurnRuntime(identity);
+  if (
+    runtime?.admitTurn ||
+    identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
+  ) {
+    assertWorkerTurnInputApproval(runtime);
+    if (phase === "execution") {
+      runtime?.assertActive();
+    }
+  }
+  return runtime;
+}
+
+export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
+  admittedWorkerTurnRuntime(identity, "execution");
+}
+
+export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
+  admittedWorkerTurnRuntime(identity, "settlement");
+}
+
+export async function admitWorkerTurnInput(
+  identity: WorkerConnectionIdentity,
+  request: WorkerTurnAdmissionParams,
+  validate: () => boolean,
+) {
+  const runtime = resolveWorkerTurnRuntime(identity);
+  if (!runtime?.admitTurn || !validate()) {
+    return { ok: false as const, closeReason: "placement-mismatch" as const };
+  }
+  const assertCurrent = () => {
+    if (!validate()) {
+      throw new Error("Worker turn placement changed during admission. Start a new turn.");
+    }
+    runtime.assertActive();
+  };
+  assertCurrent();
+  const result = await runtime.admitTurn(request, assertCurrent, () => {
+    assertCurrent();
+    runtime.inputApproved = true;
+  });
+  assertCurrent();
+  return { ok: true as const, result };
+}
+
 export function captureWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   request: WorkerLiveEventParams,
@@ -430,13 +607,10 @@ export function captureWorkerTurnFinishing(
     try {
       runtime.assertActive();
       runtime.finishing = finishing;
-    } catch {
-      // Cancellation still drains its ACK, but cannot revive a closed turn's failure.
-    }
+    } catch {}
   };
 }
 
-/** The durable ACK and its admission predicate belong to the same process turn. */
 export function acknowledgeWorkerTurnFinishing(
   identity: WorkerConnectionIdentity,
   ackedSeq: number,
@@ -454,11 +628,8 @@ export function acknowledgeWorkerTurnFinishing(
   }
   try {
     runtime.assertActive();
-    // Recheck at consumption too: credentials may rotate before the claim is released.
     finishing.isAckCurrent = isAckCurrent;
-  } catch {
-    // Retaining error detail cannot change cancellation or terminal ACK semantics.
-  }
+  } catch {}
 }
 
 export function runWorkerTurnAdmissionContinuation<T>(
@@ -468,11 +639,10 @@ export function runWorkerTurnAdmissionContinuation<T>(
   return resolveWorkerTurnRuntime(identity)?.scope?.run(run) ?? null;
 }
 
-/** Host-owned preparation runs at append time, after any awaited transcript admission. */
-export function prepareWorkerTurnTranscriptMessage(
+export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
-  message: AssistantMessage,
-): AssistantMessage {
+  message: T,
+): T {
   return (
     resolveWorkerTurnRuntime(identity)?.prepareAssistantTranscriptMessage?.(
       message,
@@ -483,54 +653,6 @@ export function prepareWorkerTurnTranscriptMessage(
 
 export function attachWorkerTurnExecutionIdentityStore(store: object, path: string): void {
   Object.defineProperty(store, WORKER_TURN_EXECUTION_IDENTITY_PATH, { value: path });
-}
-
-export function waitersFor(path: string, sessionId: string): Set<TurnClaimReleaseWaiter> {
-  let bySession = turnClaimReleaseWaiters.get(path);
-  if (!bySession) {
-    bySession = new Map();
-    turnClaimReleaseWaiters.set(path, bySession);
-  }
-  let waiters = bySession.get(sessionId);
-  if (!waiters) {
-    waiters = new Set();
-    bySession.set(sessionId, waiters);
-  }
-  return waiters;
-}
-
-function signalTurnClaimRelease(path: string, sessionId: string): void {
-  const bySession = turnClaimReleaseWaiters.get(path);
-  const waiters = bySession?.get(sessionId);
-  if (!bySession || !waiters) {
-    return;
-  }
-  bySession.delete(sessionId);
-  if (bySession.size === 0) {
-    turnClaimReleaseWaiters.delete(path);
-  }
-  for (const resolve of waiters) {
-    resolve();
-  }
-}
-
-export function removeTurnClaimReleaseWaiter(
-  path: string,
-  sessionId: string,
-  waiter: TurnClaimReleaseWaiter,
-): void {
-  const bySession = turnClaimReleaseWaiters.get(path);
-  const waiters = bySession?.get(sessionId);
-  if (!bySession || !waiters) {
-    return;
-  }
-  waiters.delete(waiter);
-  if (waiters.size === 0) {
-    bySession.delete(sessionId);
-  }
-  if (bySession.size === 0) {
-    turnClaimReleaseWaiters.delete(path);
-  }
 }
 
 export function registerWorkerTurnClaimClosedHandler(
@@ -549,6 +671,7 @@ export function registerWorkerTurnClaimClosedHandler(
 }
 
 function closeBoundOwner(owner: BoundWorkerTurnOwner): void {
+  void owner.runtime.githubGrant?.revoke();
   owner.runtime.toolSurface?.abort();
   owner.runtime.approvalLifetime.abort();
   owner.runtime.finishing = undefined;
@@ -576,13 +699,7 @@ function closeWorkerTurnClaim(
       workerTurnOwners.delete(path);
     }
   }
-  for (const handler of workerTurnClaimClosedHandlers.get(path) ?? []) {
-    try {
-      handler(claim);
-    } catch {
-      // Settlement observation cannot roll back the authoritative store transition.
-    }
-  }
+  notifyListeners(workerTurnClaimClosedHandlers.get(path) ?? [], claim);
 }
 
 export function prepareWorkerTurnClaimClosed(
@@ -595,17 +712,11 @@ export function prepareWorkerTurnClaimClosed(
 }
 
 export function deferWorkerTurnClaimClosed(
-  db: DatabaseSync,
+  db: EngineConnection,
   path: string,
   claim: WorkerSessionTurnClaim,
 ): void {
   if (!deferSqlitePostCommitPublication(db, prepareWorkerTurnClaimClosed(path, claim))) {
     throw new Error("Worker turn closure requires its owning transaction");
-  }
-}
-
-export function deferTurnClaimRelease(db: DatabaseSync, path: string, sessionId: string): void {
-  if (!deferSqlitePostCommitPublication(db, () => signalTurnClaimRelease(path, sessionId))) {
-    throw new Error("Worker turn release requires its owning transaction");
   }
 }

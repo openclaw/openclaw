@@ -8,6 +8,7 @@ import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { scheduledDiscordReadAccount } from "../../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -21,10 +22,10 @@ import {
   selectMessageActionRequesterIdentity,
   type MessageActionAuthorization,
 } from "../message-action-turn-capability.js";
-import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { captureAgentRuntimeTurnAssertion } from "./agent-runtime-authority.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 
-/** Redeem host-only message authority from a trusted local agent runtime. */
 export function resolveAgentRuntimeMessageActionAuthorization(
   client: GatewayClient | null,
 ): MessageActionAuthorization | undefined {
@@ -41,7 +42,6 @@ export function resolveAgentRuntimeMessageActionAuthorization(
     : undefined;
 }
 
-/** Resolve the admitted config only while the matching bound action is dispatched. */
 export function resolveAgentRuntimeMessageActionConfig(
   client: GatewayClient | null,
 ): OpenClawConfig | undefined {
@@ -51,17 +51,21 @@ export function resolveAgentRuntimeMessageActionConfig(
     : undefined;
 }
 
-/** Retain the live caller and scheduled source through this action's requests. */
+export type MessageActionCallerAuthority = {
+  authorize: () => boolean;
+};
+
 export function createMessageActionRuntimeAuthority(
   params: Pick<
     Parameters<GatewayRequestHandlers["message.action"]>[0],
-    "client" | "context" | "respond" | "sessionMutationCommitGuard"
+    "client" | "sessionMutationCommitGuard"
   > & {
-    request: Pick<MessageActionParams, "action" | "accountId" | "params">;
+    request: Pick<MessageActionParams, "action" | "accountId" | "params"> & { channel?: string };
     authorization?: MessageActionAuthorization;
     assertClientUploadAllowed?: () => void;
   },
 ) {
+  const assertTurnCurrent = captureAgentRuntimeTurnAssertion(params.client);
   const assertScheduledSourceCurrent =
     params.authorization?.scheduled?.assertSourceCurrent ??
     params.authorization?.scheduled?.assertCurrent;
@@ -75,35 +79,60 @@ export function createMessageActionRuntimeAuthority(
     assertReadCurrent ??
     assertScheduledWriteCurrent ??
     params.authorization?.scheduled?.assertCurrent;
+  const assertDeliveryCurrent = !isFencedProviderReadAction(params.request.action)
+    ? params.authorization?.deliveryAttempt?.assertCurrent
+    : undefined;
   const scheduledPolicy =
     assertReadCurrent || assertScheduledWriteCurrent
       ? params.authorization?.scheduled?.policy
       : undefined;
-  const agentRuntimeAuthority = createAgentRuntimeAuthorityGuard(
-    params.client,
-    params.context,
-    params.respond,
-    assertActionCurrent
+  const assertAdmissionCurrent =
+    assertTurnCurrent || assertActionCurrent || assertDeliveryCurrent
       ? () => {
+          assertTurnCurrent?.();
           params.sessionMutationCommitGuard?.();
-          assertActionCurrent();
+          assertActionCurrent?.();
+          assertDeliveryCurrent?.();
         }
-      : params.sessionMutationCommitGuard,
-  );
+      : params.sessionMutationCommitGuard;
   const assertDirectAdapterHandoff = params.assertClientUploadAllowed
     ? () => {
-        agentRuntimeAuthority.commitGuard?.();
+        assertAdmissionCurrent?.();
         params.assertClientUploadAllowed?.();
       }
-    : agentRuntimeAuthority.commitGuard;
+    : assertAdmissionCurrent;
+  const beforeDeliveryAttempt = () =>
+    isFencedProviderReadAction(params.request.action)
+      ? undefined
+      : params.authorization?.deliveryAttempt?.beforeAttempt();
   return {
+    authorize(): boolean {
+      try {
+        assertAdmissionCurrent?.();
+        return true;
+      } catch (error) {
+        if (error instanceof SessionMutationAuthorizationChangedError) {
+          throw error;
+        }
+        return false;
+      }
+    },
     assertReadCurrent,
     assertScheduledWriteCurrent,
+    beforeDeliveryAttempt,
+    onPlatformSendDispatch: assertDirectAdapterHandoff
+      ? async () => assertDirectAdapterHandoff()
+      : undefined,
     routeAccountId:
       normalizeOptionalString(params.request.accountId) ??
       normalizeOptionalString(params.request.params.accountId) ??
+      scheduledDiscordReadAccount(
+        params.authorization?.scheduled,
+        params.request.action,
+        params.request.channel,
+        params.request.params,
+      ) ??
       (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined),
-    agentRuntimeAuthority,
     assertDirectAdapterHandoff,
   };
 }
@@ -128,8 +157,6 @@ export function resolveTrustedMessageActionToolContext(params: {
       messageActionConfig?: OpenClawConfig;
     } & ReturnType<typeof selectMessageActionRequesterIdentity>)
   | { ok: false; error: ReturnType<typeof errorShape> } {
-  // Current-turn metadata can relax channel read policy. It must come from the
-  // signed host-issued turn context, never from message.action request fields.
   const identity = params.client?.internal?.agentRuntimeIdentity;
   const messageActionContext = identity?.messageActionContext;
   if (!identity || !messageActionContext) {

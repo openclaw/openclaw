@@ -1,33 +1,30 @@
-/**
- * Browser agent tool snapshot execution and inline page-state feedback.
- *
- * Owns the model-facing snapshot result shape (untrusted-content wrapping,
- * caps, dialog states) and attaches fresh page state to actions that changed
- * the page document so the model does not need a follow-up snapshot call.
- */
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
+import { imageResultFromFile } from "openclaw/plugin-sdk/channel-actions";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
 } from "openclaw/plugin-sdk/param-readers";
+import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   formatErrorMessage,
   truncateSanitizedExternalContent,
+  wrapExternalContent,
 } from "openclaw/plugin-sdk/security-runtime";
-import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "openclaw/plugin-sdk/text-utility-runtime";
-import { textResult } from "openclaw/plugin-sdk/tool-results";
-import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import {
-  DEFAULT_AI_SNAPSHOT_MAX_CHARS,
-  browserSnapshot,
-  getRuntimeConfig,
-  imageResultFromFile,
+  asRecord,
   normalizeOptionalString,
   readStringValue,
-  resolveRuntimeImageSanitization,
-  wrapExternalContent,
-} from "./browser-tool.runtime.js";
-import { DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./browser/constants.js";
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "openclaw/plugin-sdk/text-utility-runtime";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { resolveRuntimeImageSanitization } from "./browser-tool.runtime.js";
+import type { BrowserClientTarget } from "./browser/client-request.js";
+import { browserSnapshot } from "./browser/client.js";
+import {
+  DEFAULT_AI_SNAPSHOT_MAX_CHARS,
+  DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
+} from "./browser/constants.js";
 import { finalizeRoleSnapshot, findRoleSnapshotLineRef } from "./browser/pw-role-snapshot.js";
 import { neutralizeMediaDirectives } from "./browser/vision.js";
 
@@ -36,6 +33,7 @@ const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
   console: "\n[truncated — retry with a stricter level or targetId]",
   requests: "\n[truncated — retry with a narrower filter or smaller limit]",
   errors: "\n[truncated — retry with a smaller limit]",
+  judge: "\n[truncated judgment — inspect the page before acting]",
   tabs: "\n[truncated — retry with action=snapshot and a specific targetId]",
   act: "\n[truncated — inspect the affected targetId with action=snapshot]",
   download: "\n[truncated — retry with a specific targetId and download ref]",
@@ -43,12 +41,16 @@ const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
 
 type BrowserExternalJsonKind = keyof typeof BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS;
 
+export function wrapBrowserExternalContent(value: string, includeWarning: boolean): string {
+  return wrapExternalContent(neutralizeMediaDirectives(value), {
+    source: "browser",
+    includeWarning,
+  });
+}
+
 function truncateBrowserToolText(value: string, marker: string, maxChars: number) {
   const bounded = truncateSanitizedExternalContent(value, maxChars);
-  if (!bounded.truncated) {
-    return bounded;
-  }
-  if (marker.length > maxChars) {
+  if (!bounded.truncated || marker.length > maxChars) {
     return bounded;
   }
   const marked = truncateSanitizedExternalContent(value, Math.max(0, maxChars - marker.length));
@@ -58,7 +60,6 @@ function truncateBrowserToolText(value: string, marker: string, maxChars: number
   };
 }
 
-/** Bound and wrap browser-originated text before it reaches the model. */
 export function wrapBrowserExternalText(params: {
   value: string;
   marker: string;
@@ -91,7 +92,6 @@ export function wrapBrowserExternalText(params: {
   return { text: wrappedText, boundedText: bounded.text, truncated: bounded.truncated };
 }
 
-/** Wrap page-controlled JSON payloads as untrusted browser content. */
 export function wrapBrowserExternalJson(params: {
   kind: BrowserExternalJsonKind;
   payload: unknown;
@@ -104,8 +104,6 @@ export function wrapBrowserExternalJson(params: {
         typeof value === "string" ? neutralizeMediaDirectives(value) : value,
       2,
     ) ?? "null";
-  // Browser tabs, snapshots, and console output are page-controlled data. Keep
-  // text wrapped even when details carry the structured fields for callers.
   const wrapped = wrapBrowserExternalText({
     value: serialized,
     marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS[params.kind],
@@ -116,6 +114,7 @@ export function wrapBrowserExternalJson(params: {
     truncated: wrapped.truncated,
     safeDetails: {
       ok: true,
+      text: wrapped.text,
       externalContent: {
         untrusted: true,
         source: "browser",
@@ -126,7 +125,6 @@ export function wrapBrowserExternalJson(params: {
   };
 }
 
-/** Keep debug log counts aligned with complete records inside the output budget. */
 export function formatBrowserDebugLogResult(
   kind: "requests" | "errors",
   result: { ok: true; targetId: string; url?: string },
@@ -150,8 +148,6 @@ export function formatBrowserDebugLogResult(
       includeWarning: false,
     });
   let wrapped = wrap();
-  // Whole JSON records have independent serialized and sanitized lengths, so
-  // dropping older records can only reduce the space needed by the suffix.
   if (wrapped.truncated && records.length > 0) {
     const initialRecords = records;
     let lower = 1;
@@ -183,17 +179,17 @@ function isAriaRefsUnsupportedError(err: unknown): boolean {
   return msg.includes("refs=aria") && msg.includes("not support");
 }
 
-/** Execute and format browser snapshots for agent consumption. */
 export async function executeSnapshotAction(params: {
+  getConfig?: () => OpenClawConfig;
   input: Record<string, unknown>;
-  baseUrl?: string;
+  target: BrowserClientTarget;
   profile?: string;
-  proxyRequest: BrowserProxyRequest | null;
   signal?: AbortSignal;
   onTabActivity?: (targetId: string | undefined) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
-  const { input, baseUrl, profile, proxyRequest } = params;
-  const snapshotDefaults = getRuntimeConfig().browser?.snapshotDefaults;
+  const { input, target, profile } = params;
+  const getConfig = params.getConfig ?? getRuntimeConfig;
+  const snapshotDefaults = getConfig().browser?.snapshotDefaults;
   const format: "ai" | "aria" | undefined =
     input.snapshotFormat === "ai" ? "ai" : input.snapshotFormat === "aria" ? "aria" : undefined;
   const formatExplicit = format !== undefined;
@@ -226,8 +222,6 @@ export async function executeSnapshotAction(params: {
     : format === "ai" && mode !== "efficient"
       ? DEFAULT_AI_SNAPSHOT_MAX_CHARS
       : undefined;
-  // AI snapshots have a compact default cap; ARIA snapshots keep full structure
-  // unless maxChars is explicit, because agents often need complete node refs.
   const snapshotTimeoutMs =
     readPositiveIntegerParam(input, "timeoutMs", {
       message: "timeoutMs must be a positive integer.",
@@ -250,7 +244,7 @@ export async function executeSnapshotAction(params: {
   };
   let refsFallback: "role" | undefined;
   const readSnapshot = async (query: typeof snapshotQuery) =>
-    await browserSnapshot(proxyRequest ?? baseUrl, {
+    await browserSnapshot(target, {
       ...query,
       profile,
       signal: params.signal,
@@ -294,21 +288,21 @@ export async function executeSnapshotAction(params: {
     text: string,
     details: Record<string, unknown>,
   ): Promise<AgentToolResult<unknown>> => {
+    const resultDetails = { ...details, text };
     if (labels && snapshot.format === "ai" && snapshot.imagePath) {
       return await imageResultFromFile({
         label: "browser:snapshot",
         path: snapshot.imagePath,
         extraText: text,
-        // Keep model-only screenshots out of automatic channel delivery.
-        details: { ...details, media: { outbound: false } },
-        imageSanitization: resolveRuntimeImageSanitization(),
+        details: { ...resultDetails, media: { outbound: false } },
+        imageSanitization: resolveRuntimeImageSanitization(getConfig),
       });
     }
-    return textResult(text, details);
+    return textResult(text, resultDetails);
   };
   const query = normalizeOptionalString(input.query);
   if (query && !snapshot.blockedByDialog) {
-    const tokens = query.toLowerCase().split(/\s+/);
+    const tokens = query.toLowerCase().normalize("NFC").split(/\s+/);
     const source =
       snapshot.format === "ai"
         ? snapshot.snapshot
@@ -319,7 +313,7 @@ export async function executeSnapshotAction(params: {
             )
             .join("\n");
     const matches = source.split("\n").filter((line) => {
-      const lower = line.toLowerCase();
+      const lower = line.toLowerCase().normalize("NFC");
       return tokens.every((token) => lower.includes(token));
     });
     const matchedText = matches.join("\n");
@@ -357,21 +351,7 @@ export async function executeSnapshotAction(params: {
       externalContent,
     });
   }
-  if (snapshot.format === "ai") {
-    if (snapshot.blockedByDialog) {
-      const wrapped = wrapBrowserExternalJson({
-        kind: "snapshot",
-        payload: {
-          ...identity,
-          ...dialogState,
-        },
-      });
-      return textResult(wrapped.wrappedText, {
-        ...wrapped.safeDetails,
-        ...identity,
-        ...dialogState,
-      });
-    }
+  if (snapshot.format === "ai" && !snapshot.blockedByDialog) {
     const boundedSnapshot = wrapBrowserExternalText({
       value: snapshot.snapshot ?? "",
       marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS.snapshot,
@@ -389,58 +369,42 @@ export async function executeSnapshotAction(params: {
       externalContent,
     });
   }
-  {
-    const wrapped = wrapBrowserExternalJson({
-      kind: "snapshot",
-      payload: snapshot,
-    });
-    return textResult(wrapped.wrappedText, {
-      ...wrapped.safeDetails,
-      ...identity,
-      nodeCount: snapshot.nodes.length,
-      ...dialogState,
-      externalContent,
-    });
-  }
+  const wrapped = wrapBrowserExternalJson({
+    kind: "snapshot",
+    payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
+  });
+  return textResult(wrapped.wrappedText, {
+    ...wrapped.safeDetails,
+    ...identity,
+    ...(snapshot.format === "ai"
+      ? dialogState
+      : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
+  });
 }
 
-/**
- * Attach fresh page state to the result of an action that changed the page
- * document (navigate, act that navigated). The model can act on the new page
- * without a follow-up snapshot call. The inline state uses the efficient
- * interactive tier so the unsolicited payload stays bounded on every profile
- * (mode=efficient forces the capped ai format even where the profile default
- * would be an uncapped aria tree); a full snapshot stays one explicit call away.
- */
 export async function appendNavigatedPageState(params: {
+  getConfig?: () => OpenClawConfig;
   result: AgentToolResult<unknown>;
   targetId?: string;
-  baseUrl?: string;
+  target: BrowserClientTarget;
   profile?: string;
-  proxyRequest: BrowserProxyRequest | null;
   signal?: AbortSignal;
 }): Promise<AgentToolResult<unknown>> {
   let snapshot: AgentToolResult<unknown>;
   try {
     snapshot = await executeSnapshotAction({
+      getConfig: params.getConfig,
       input: { targetId: params.targetId, mode: "efficient" },
-      baseUrl: params.baseUrl,
+      target: params.target,
       profile: params.profile,
-      proxyRequest: params.proxyRequest,
       signal: params.signal,
     });
   } catch (err) {
-    // Cancellation must keep aborting the whole tool call; only genuine
-    // snapshot failures degrade, because page state is feedback on an
-    // already-successful mutation and must not fail the action.
     params.signal?.throwIfAborted();
     if (err instanceof Error && err.name === "AbortError") {
       throw err;
     }
-    const reason = wrapExternalContent(neutralizeMediaDirectives(formatErrorMessage(err)), {
-      source: "browser",
-      includeWarning: false,
-    });
+    const reason = wrapBrowserExternalContent(formatErrorMessage(err), false);
     return {
       ...params.result,
       content: [
@@ -452,12 +416,8 @@ export async function appendNavigatedPageState(params: {
       ],
     };
   }
-  const baseDetails =
-    params.result.details && typeof params.result.details === "object"
-      ? (params.result.details as Record<string, unknown>)
-      : {};
   return {
     content: [...params.result.content, ...snapshot.content],
-    details: { ...baseDetails, pageState: snapshot.details },
+    details: { ...asRecord(params.result.details), pageState: snapshot.details },
   };
 }

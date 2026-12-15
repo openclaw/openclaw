@@ -26,22 +26,13 @@ const entryViews = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginHttpRouteEntryOwners"),
   () => new WeakMap<PluginHttpRouteRegistration, { owner: RouteOwner; views: RouteViews }>(),
 );
-const routeChangeListeners = resolveGlobalSingleton(
+export const pluginHttpRouteChanges = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginHttpRouteChangeListeners"),
-  () => new Set<() => void>(),
+  (): { onChange?: () => void } => ({}),
 );
 
-export function onPluginHttpRoutesChanged(listener: () => void): () => void {
-  routeChangeListeners.add(listener);
-  return () => {
-    routeChangeListeners.delete(listener);
-  };
-}
-
 export function notifyPluginHttpRoutesChanged(): void {
-  for (const listener of routeChangeListeners) {
-    listener();
-  }
+  pluginHttpRouteChanges.onChange?.();
 }
 
 export function respondPluginHttpRouteHandoff(_req: IncomingMessage, res: ServerResponse): true {
@@ -68,14 +59,12 @@ function resolveEntryOwner(registry: PluginRegistry, entry: PluginHttpRouteRegis
     : resolveOwner(registry, entry.pluginId, pluginInstanceState.values.get(entry.handler));
 }
 
-/** Shared raw callbacks keep the exact owner captured when their route was registered. */
 export function runPluginHttpRoute<T>(
   registry: PluginRegistry,
   entry: PluginHttpRouteRegistration,
   value: object,
   run: () => T,
 ): T {
-  // Retry responses are host code; their retired owner remains only for route cleanup.
   if (entry.handoff) {
     return run();
   }
@@ -118,7 +107,6 @@ function liveViews(views: RouteViews): PluginRegistry[] {
   return registries;
 }
 
-/** A retained instance owns route mutations in both its published and prepared registries. */
 export function getPluginHttpRouteViews(
   registry: PluginRegistry,
   pluginId?: string,
@@ -132,7 +120,6 @@ export function isPluginHttpRouteVisible(entry: PluginHttpRouteRegistration): bo
   return views ? liveViews(views).some((view) => view.httpRoutes.includes(entry)) : false;
 }
 
-/** Exact records own routes even when registration fails before registry insertion. */
 export function projectPluginHttpRoutes(
   source: PluginRegistry,
   record: PluginRecord,
@@ -168,7 +155,6 @@ function removeRoute(entry: PluginHttpRouteRegistration, views: RouteViews) {
   }
 }
 
-/** Mutate at the owner so cleanup during drain also removes already projected routes. */
 export function replacePluginHttpRoutes(
   registry: PluginRegistry,
   entry: PluginHttpRouteRegistration,
@@ -176,14 +162,12 @@ export function replacePluginHttpRoutes(
   keepPosition = false,
 ): () => void {
   getPluginHttpRouteCanonicalPath(entry);
-  // Retry handlers are host code, but retain the original route's instance ownership.
   const owner = resolveEntryOwner(registry, entry.handoff ? (previous[0] ?? entry) : entry);
   const views = ownerViews(registry, owner);
   const placements = liveViews(views).map((view) => ({
     routes: view.httpRoutes,
     index: keepPosition && previous.length ? view.httpRoutes.indexOf(previous[0]!) : -1,
   }));
-  // Anonymous replacement may change managed owners. Remove the exact former entry from its views.
   for (const route of previous) {
     removeRoute(route, views);
   }
@@ -192,7 +176,6 @@ export function replacePluginHttpRoutes(
   }
   entryViews.set(entry, { owner, views });
   notifyPluginHttpRoutesChanged();
-  // Weak projections avoid retaining every retired registry through a long-lived cleanup handle.
   return () => {
     removeRoute(entry, views);
     notifyPluginHttpRoutesChanged();

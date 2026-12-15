@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -23,7 +24,6 @@ import {
 
 interface NostrProfileHttpContext {
   getConfigProfile: (accountId: string) => NostrProfile | undefined;
-  /** Update profile in config (after successful publish) */
   updateConfigProfile: (accountId: string, profile: NostrProfile) => Promise<void>;
   getAccountInfo: (accountId: string) => { pubkey: string; relays: string[] } | null;
   log?: {
@@ -44,13 +44,11 @@ const profileRateLimiter = createFixedWindowRateLimiter({
 
 const publishLocks = new KeyedAsyncQueue();
 
-// NIP-05 format: user@domain.com
 const nip05FormatSchema = z
   .string()
   .regex(/^[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Invalid NIP-05 format (user@domain.com)")
   .optional();
 
-// LUD-16 Lightning address format: user@domain.com
 const lud16FormatSchema = z
   .string()
   .regex(/^[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Invalid Lightning address format")
@@ -95,20 +93,10 @@ function restoreProfileUpdateUrlInputs(profile: NostrProfile, value: unknown): N
   };
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(body));
-}
-
-async function readJsonBody(
-  req: IncomingMessage,
-  maxBytes = 64 * 1024,
-  timeoutMs = 30_000,
-): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const result = await readJsonBodyWithLimit(req, {
-    maxBytes,
-    timeoutMs,
+    maxBytes: 64 * 1024,
+    timeoutMs: 30_000,
     emptyObjectOnEmpty: true,
   });
   if (result.ok) {
@@ -121,11 +109,6 @@ async function readJsonBody(
     throw new Error(requestBodyErrorToText(result.code));
   }
   throw new Error(result.code === "INVALID_JSON" ? "Invalid JSON" : result.error);
-}
-
-function parseAccountIdFromPath(pathname: string): string | null {
-  const match = pathname.match(/^\/api\/channels\/nostr\/([^/]+)\/profile/);
-  return match?.[1] ?? null;
 }
 
 function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
@@ -203,14 +186,11 @@ function hasNonLoopbackForwardedClient(req: IncomingMessage): boolean {
 }
 
 function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefined {
-  // Mutation endpoints are local-control-plane only.
   const remoteAddress = req.socket.remoteAddress;
   if (!isLoopbackRemoteAddress(remoteAddress)) {
     return `Rejected mutation from non-loopback remoteAddress=${String(remoteAddress)}`;
   }
 
-  // If a proxy exposes client-origin headers showing a non-loopback client,
-  // treat this as a remote request and deny mutation.
   if (hasNonLoopbackForwardedClient(req)) {
     return "Rejected mutation with non-loopback forwarded client headers";
   }
@@ -222,7 +202,6 @@ function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefi
     return "Rejected mutation with cross-site sec-fetch-site header";
   }
 
-  // CSRF guard: browsers send Origin/Referer on cross-site requests.
   const origin = firstHeaderValue(req.headers.origin);
   if (typeof origin === "string" && !isLoopbackOriginLike(origin)) {
     return `Rejected mutation with non-loopback origin=${origin}`;
@@ -261,7 +240,7 @@ export function createNostrProfileHttpHandler(
       return false;
     }
 
-    const accountId = parseAccountIdFromPath(url.pathname);
+    const accountId = url.pathname.match(/^\/api\/channels\/nostr\/([^/]+)\/profile/)?.[1];
     if (!accountId) {
       return false;
     }
@@ -275,7 +254,14 @@ export function createNostrProfileHttpHandler(
 
     try {
       if (req.method === "GET" && !isImport) {
-        return await handleGetProfile(accountId, ctx, res);
+        const configProfile = ctx.getConfigProfile(accountId);
+        const publishState = await getNostrProfileState(accountId);
+        sendJson(res, 200, {
+          ok: true,
+          profile: configProfile ?? null,
+          publishState: publishState ?? null,
+        });
+        return true;
       }
 
       if ((req.method === "PUT" && !isImport) || (req.method === "POST" && isImport)) {
@@ -307,22 +293,6 @@ export function createNostrProfileHttpHandler(
       return true;
     }
   };
-}
-
-async function handleGetProfile(
-  accountId: string,
-  ctx: NostrProfileHttpContext,
-  res: ServerResponse,
-): Promise<true> {
-  const configProfile = ctx.getConfigProfile(accountId);
-  const publishState = await getNostrProfileState(accountId);
-
-  sendJson(res, 200, {
-    ok: true,
-    profile: configProfile ?? null,
-    publishState: publishState ?? null,
-  });
-  return true;
 }
 
 async function handleUpdateProfile(
@@ -358,14 +328,16 @@ async function handleUpdateProfile(
     if (!url) {
       continue;
     }
-    const check = validateUrlSafety(url);
-    if (!check.ok) {
-      sendJson(res, 400, { ok: false, error: `${field}: ${check.error}` });
+    if (!validateUrlSafety(url).ok) {
+      sendJson(res, 400, {
+        ok: false,
+        error: "Validation failed",
+        details: [`${field}: Enter an HTTPS URL on a public host.`],
+      });
       return true;
     }
   }
 
-  // Merge with existing profile to preserve unknown fields
   const existingProfile = ctx.getConfigProfile(accountId) ?? {};
   const mergedProfile: NostrProfile = {
     ...existingProfile,
@@ -378,7 +350,6 @@ async function handleUpdateProfile(
       return await publishNostrProfile(accountId, mergedProfile);
     });
 
-    // Only persist if at least one relay succeeded
     if (result.successes.length > 0) {
       await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
       await ctx.updateConfigProfile(accountId, mergedProfile);
@@ -431,9 +402,7 @@ async function handleImportProfile(
     if (typeof body === "object" && body !== null) {
       autoMerge = (body as { autoMerge?: boolean }).autoMerge === true;
     }
-  } catch {
-    // Ignore body parse errors - use defaults
-  }
+  } catch {}
 
   await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
   ctx.log?.info(`[${accountId}] Importing profile for ${pubkey.slice(0, 8)}...`);
@@ -441,7 +410,6 @@ async function handleImportProfile(
   const result = await importProfileFromRelays({
     pubkey,
     relays,
-    timeoutMs: 10_000,
   });
 
   if (!result.ok) {

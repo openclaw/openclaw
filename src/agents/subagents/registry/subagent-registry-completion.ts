@@ -1,79 +1,73 @@
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-/**
- * Subagent run completion helpers.
- * Compares outcomes, maps them to lifecycle events, and emits completion hooks
- * exactly once per completed child run.
- */
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
-import { SUBAGENT_KILL_TASK_ERROR, type SubagentTerminalState } from "./subagent-control.types.js";
+import {
+  SUBAGENT_KILL_TASK_ERROR,
+  type SubagentKillTargetState,
+} from "./subagent-control.types.js";
 import {
   SUBAGENT_ENDED_OUTCOME_ERROR,
   SUBAGENT_ENDED_OUTCOME_OK,
   SUBAGENT_ENDED_OUTCOME_TIMEOUT,
   SUBAGENT_ENDED_REASON_KILLED,
   SUBAGENT_TARGET_KIND_SUBAGENT,
+  subagentWorkerOutcomeStatus,
   type SubagentLifecycleEndedOutcome,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 const log = createSubsystemLogger("agents/subagent-registry-completion");
 
-/** Classify execution independently of reply capture, including cancelled yielded runs. */
-function resolveSubagentTaskTerminalStatus(
+export function resolveSubagentKillTargetState(
   entry: SubagentRunRecord,
-): SubagentTerminalState["status"] | undefined {
-  const outcome = entry.execution.outcome;
-  if (
-    typeof entry.execution.endedAt !== "number" ||
-    !outcome ||
-    entry.pauseReason === "sessions_yield"
-  ) {
-    return undefined;
-  }
+): SubagentKillTargetState | undefined {
   if (
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
     entry.suppressAnnounceReason !== "steer-restart"
   ) {
-    return "cancelled";
+    const taskEndedAt = resolveKilledSubagentTaskEndedAt(entry);
+    return typeof taskEndedAt === "number"
+      ? {
+          state: "terminal",
+          task: {
+            status: "cancelled",
+            endedAt: taskEndedAt,
+            error: SUBAGENT_KILL_TASK_ERROR,
+          },
+        }
+      : undefined;
   }
-  return outcome.status === "ok"
-    ? "succeeded"
-    : outcome.status === "timeout"
-      ? "timed_out"
-      : "failed";
-}
-
-/** Returns terminal execution facts only after completion capture has settled. */
-export function resolveFinalizedSubagentTaskState(
-  entry: SubagentRunRecord,
-): SubagentTerminalState | undefined {
   const endedAt = entry.execution.endedAt;
   const outcome = entry.execution.outcome;
   const completion = entry.completion;
-  const status = resolveSubagentTaskTerminalStatus(entry);
-  if (
-    typeof endedAt !== "number" ||
-    status === undefined ||
-    (completion?.resultText === undefined && typeof completion?.capturedAt !== "number")
-  ) {
+  if (typeof endedAt !== "number" || isSubagentPausedByYield(entry)) {
     return undefined;
   }
+  if (
+    !outcome ||
+    (completion?.resultText === undefined && typeof completion?.capturedAt !== "number")
+  ) {
+    return { state: "finalizing" };
+  }
   return {
-    status,
-    endedAt,
-    error:
-      status === "cancelled"
-        ? SUBAGENT_KILL_TASK_ERROR
-        : outcome?.status === "error"
-          ? outcome.error
-          : undefined,
+    state: "terminal",
+    task: {
+      status:
+        outcome.status === "ok"
+          ? "succeeded"
+          : outcome.status === "timeout"
+            ? "timed_out"
+            : "failed",
+      endedAt,
+      error: outcome.status === "error" ? outcome.error : undefined,
+    },
   };
 }
 
-/** Preserves execution end time, except when a paused run was killed after its yield. */
 export function resolveKilledSubagentTaskEndedAt(entry: SubagentRunRecord): number | undefined {
   if (entry.killReconciliation) {
     return entry.killReconciliation.killedAt;
@@ -88,7 +82,6 @@ export function resolveKilledSubagentTaskEndedAt(entry: SubagentRunRecord): numb
     : endedAt;
 }
 
-/** Maps registry run outcome to lifecycle event outcome. */
 export function resolveLifecycleOutcomeFromRunOutcome(
   outcome: SubagentRunOutcome | undefined,
 ): SubagentLifecycleEndedOutcome {
@@ -101,14 +94,13 @@ export function resolveLifecycleOutcomeFromRunOutcome(
   return SUBAGENT_ENDED_OUTCOME_OK;
 }
 
-/** Emits the transient presentation event for a newly terminal child run. */
 export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_progress")) {
     return;
   }
   const outcome =
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
+    subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome) === "killed"
       ? "killed"
       : entry.execution.outcome
         ? resolveLifecycleOutcomeFromRunOutcome(entry.execution.outcome)
@@ -135,7 +127,6 @@ export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): P
   }
 }
 
-/** Emits the subagent_ended hook once per completed run. */
 export async function emitSubagentEndedHookOnce(params: {
   entry: SubagentRunRecord;
   reason: SubagentLifecycleEndedReason;
@@ -143,48 +134,39 @@ export async function emitSubagentEndedHookOnce(params: {
   accountId?: string;
   outcome?: SubagentLifecycleEndedOutcome;
   error?: string;
-  inFlightRunIds: Set<string>;
+  inFlightOwners: Set<object>;
   recordEmitted: () => void | Promise<void>;
 }) {
   const runId = params.entry.runId.trim();
-  if (!runId) {
-    return false;
-  }
-  if (params.entry.endedHookEmittedAt) {
-    return false;
-  }
-  if (params.inFlightRunIds.has(runId)) {
+  const owner = getSubagentRunRuntimeKey(params.entry);
+  if (!runId || params.entry.endedHookEmittedAt || params.inFlightOwners.has(owner)) {
     return false;
   }
 
-  // In-flight guard prevents concurrent completion paths from double-emitting
-  // the hook before endedHookEmittedAt is persisted.
-  params.inFlightRunIds.add(runId);
+  params.inFlightOwners.add(owner);
   try {
     const hookRunner = getGlobalHookRunner();
-    if (!hookRunner) {
+    if (!hookRunner?.hasHooks("subagent_ended")) {
       return false;
     }
-    if (hookRunner?.hasHooks("subagent_ended")) {
-      await hookRunner.runSubagentEnded(
-        {
-          targetSessionKey: params.entry.childSessionKey,
-          targetKind: SUBAGENT_TARGET_KIND_SUBAGENT,
-          reason: params.reason,
-          sendFarewell: params.sendFarewell,
-          accountId: params.accountId,
-          runId: params.entry.runId,
-          endedAt: params.entry.execution.endedAt,
-          outcome: params.outcome,
-          error: params.error,
-        },
-        {
-          runId: params.entry.runId,
-          childSessionKey: params.entry.childSessionKey,
-          requesterSessionKey: params.entry.requesterSessionKey,
-        },
-      );
-    }
+    await hookRunner.runSubagentEnded(
+      {
+        targetSessionKey: params.entry.childSessionKey,
+        targetKind: SUBAGENT_TARGET_KIND_SUBAGENT,
+        reason: params.reason,
+        sendFarewell: params.sendFarewell,
+        accountId: params.accountId,
+        runId: params.entry.runId,
+        endedAt: params.entry.execution.endedAt,
+        outcome: params.outcome,
+        error: params.error,
+      },
+      {
+        runId: params.entry.runId,
+        childSessionKey: params.entry.childSessionKey,
+        requesterSessionKey: params.entry.requesterSessionKey,
+      },
+    );
     await params.recordEmitted();
     return true;
   } catch (err) {
@@ -196,6 +178,6 @@ export async function emitSubagentEndedHookOnce(params: {
     );
     return false;
   } finally {
-    params.inFlightRunIds.delete(runId);
+    params.inFlightOwners.delete(owner);
   }
 }

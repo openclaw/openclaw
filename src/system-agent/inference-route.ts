@@ -11,8 +11,12 @@ import {
   resolveCliExecutionAuthProfileId,
 } from "../agents/cli-execution-auth.js";
 import { resolveConfiguredSetupModelForAgent } from "../agents/utility-model.js";
+import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { captureRuntimeConfigWithSource } from "../config/runtime-config-capture-state.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -20,7 +24,6 @@ import { SYSTEM_AGENT_ID } from "./agent-id.js";
 
 export type SystemAgentConfiguredRoute = {
   modelTarget?: "utility";
-  /** Unprojected input, kept separate from prepared execution credentials. */
   sourceConfig: OpenClawConfig;
   runConfig: OpenClawConfig;
   modelLabel: string;
@@ -38,18 +41,9 @@ export type SystemAgentConfiguredRoute = {
 );
 
 export type SystemAgentConfiguredRouteDeps = {
-  /** Explicit role selection for verifying a utility candidate alongside a working primary. */
-  modelTarget?: "utility";
-  readConfigFileSnapshot?: typeof import("../config/config.js").readConfigFileSnapshot;
-  loadAuthProfileStoreForRuntime?: typeof import("../agents/auth-profiles/store-runtime.js").loadAuthProfileStoreForRuntime;
+  modelTarget?: "primary" | "utility";
   pluginMetadataPlugins?: PluginMetadataSnapshot["plugins"];
 };
-type SystemAgentRouteProjectionDeps = Pick<
-  SystemAgentConfiguredRouteDeps,
-  "loadAuthProfileStoreForRuntime" | "pluginMetadataPlugins" | "modelTarget"
->;
-
-/** The canonical source and default-materialized view from one authoritative read. */
 export type SystemAgentConfigSnapshot = Pick<
   ConfigFileSnapshot,
   "sourceConfig" | "runtimeConfig" | "config"
@@ -59,9 +53,12 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 export type DefaultInferenceRouteProjection = {
   route: DistributiveOmit<SystemAgentConfiguredRoute, "runConfig" | "sourceConfig"> | null;
-  defaultSelection: { explicitIds: string[]; fallbackId?: string };
+  defaultSelection: { explicitIds: string[] };
   auth: unknown;
-  models: unknown;
+  models: {
+    mode: NonNullable<OpenClawConfig["models"]>["mode"];
+    providers: Record<string, ModelProviderConfig>;
+  };
   defaults: unknown;
   agent?: unknown;
   executionAgent?: unknown;
@@ -74,40 +71,39 @@ export type DefaultInferenceRouteProjection = {
 function projectSystemAgentExecutionConfig(
   config: OpenClawConfig,
   routeAgentId: string,
+  allowProspectiveAgent: boolean,
 ): OpenClawConfig {
   const agents = listAgentEntries(config);
   const routeAgent = agents.find((agent) => normalizeAgentId(agent.id) === routeAgentId);
   const retainedAgents = agents.filter((agent) => normalizeAgentId(agent.id) !== SYSTEM_AGENT_ID);
   const projectedAgents = [
     ...retainedAgents,
+    ...(allowProspectiveAgent && !routeAgent && routeAgentId !== SYSTEM_AGENT_ID
+      ? [{ id: routeAgentId }]
+      : []),
     {
       id: SYSTEM_AGENT_ID,
       ...(routeAgent?.params !== undefined ? { params: structuredClone(routeAgent.params) } : {}),
       ...(routeAgent?.tools !== undefined ? { tools: structuredClone(routeAgent.tools) } : {}),
     },
   ];
-  const { list: _legacyList, ...agentsConfig } = config.agents ?? {};
   const projected = {
     ...config,
     agents: {
-      ...agentsConfig,
+      ...config.agents,
       entries: toAgentEntriesRecord(projectedAgents),
     },
   };
   copyConfigResolutionFacts(config, projected);
-  return projected;
+  return captureRuntimeConfigWithSource(projected, projectConfigOntoRuntimeSourceSnapshot(config));
 }
 
 export async function resolveSystemAgentConfiguredRouteFromConfig(
   runConfig: OpenClawConfig,
   requestedAgentId?: string,
-  deps: SystemAgentRouteProjectionDeps = {},
+  deps: SystemAgentConfiguredRouteDeps = {},
   configSnapshot?: SystemAgentConfigSnapshot,
 ): Promise<SystemAgentConfiguredRoute | null> {
-  // Match before adding the reserved execution agent changes the source shape.
-  // Gateway publication owns the canonical source, not the default-materialized
-  // view. Only that exact view may use its paired source; a staged candidate must
-  // match on its own, even when its caller still holds the original snapshot.
   const source =
     configSnapshot && runConfig === (configSnapshot.runtimeConfig ?? configSnapshot.config)
       ? configSnapshot.sourceConfig
@@ -117,7 +113,7 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
   const [modelSelection, modelRuntimeAliases, simpleCompletion, harnessPolicy] = await Promise.all([
     import("../agents/model-selection.js"),
     import("../agents/model-runtime-aliases.js"),
-    import("../agents/simple-completion-runtime.js"),
+    import("../agents/simple-completion-selection.js"),
     import("../agents/harness/policy.js"),
   ]);
   const modelOwnerAgentId = resolveAmbientOwnerAgentId(runConfig, requestedAgentId);
@@ -132,8 +128,6 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
   const selection = simpleCompletion.resolveSimpleCompletionSelectionForAgent({
     cfg: runConfig,
     agentId: modelOwnerAgentId,
-    // Catalog IDs can contain @ without naming an auth profile. Keep implicit
-    // selection on the completion resolver's structured provider/model path.
     modelRef: configuredSelection.implicitPrimary ? undefined : configuredSelection.modelRef,
     manifestPlugins: deps.pluginMetadataPlugins,
   });
@@ -161,7 +155,7 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
       agentId: modelOwnerAgentId,
     });
   const cliAuthProfileId = allowCliAuthProfileForwarding
-    ? resolveCliExecutionAuthProfileId({
+    ? await resolveCliExecutionAuthProfileId({
         cliExecutionProvider: executionProvider,
         authProfileProvider: selection.provider,
         config: runConfig,
@@ -174,18 +168,24 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
               },
             }
           : {}),
-        ...(deps.loadAuthProfileStoreForRuntime
-          ? { loadAuthProfileStoreForRuntime: deps.loadAuthProfileStoreForRuntime }
-          : {}),
       })
     : undefined;
   const authProfileId = allowCliAuthProfileForwarding ? cliAuthProfileId : selection.profileId;
-  const executionConfig = projectSystemAgentExecutionConfig(preparedConfig, modelOwnerAgentId);
+  const executionConfig = projectSystemAgentExecutionConfig(
+    preparedConfig,
+    modelOwnerAgentId,
+    deps.modelTarget === "primary",
+  );
+  const modelLabel = modelSelection.resolveConfiguredRouteModelLabel({
+    configuredRef: configuredSelection.modelRef,
+    resolved: { provider: selection.provider, model: selection.modelId },
+    ...(selection.profileId ? { profileId: selection.profileId } : {}),
+  });
   const base = {
     ...(configuredSelection.modelTarget ? { modelTarget: configuredSelection.modelTarget } : {}),
     sourceConfig: runConfig,
     runConfig: executionConfig,
-    modelLabel: `${selection.provider}/${selection.modelId}`,
+    modelLabel,
     provider: executionProvider,
     model: selection.modelId,
     agentDir: selection.agentDir,
@@ -232,19 +232,10 @@ function projectRelevantModelMap(params: {
   return Object.keys(relevant).length > 0 ? relevant : undefined;
 }
 
-/** Project every config input that can change the configured default-agent route. */
-export async function projectDefaultInferenceRoute(
-  config: OpenClawConfig,
-  deps: SystemAgentRouteProjectionDeps = {},
-): Promise<DefaultInferenceRouteProjection> {
-  return await projectInferenceRoute(config, undefined, deps);
-}
-
-/** Project every config input that can change one configured agent route. */
 export async function projectInferenceRoute(
   config: OpenClawConfig,
   requestedAgentId?: string,
-  deps: SystemAgentRouteProjectionDeps = {},
+  deps: SystemAgentConfiguredRouteDeps = {},
   sourceConfig: OpenClawConfig = config,
 ): Promise<DefaultInferenceRouteProjection> {
   const { resolveProviderIdForAuth } = await import("../agents/provider-auth-aliases.js");
@@ -285,14 +276,12 @@ export async function projectInferenceRoute(
   const modelProviders = Object.fromEntries(
     Object.entries(config.models?.providers ?? {})
       .filter(([provider]) => providerIds.has(normalizeProviderId(provider)))
-      // Provider model arrays are replaced as a unit by config patches. Keep
-      // the whole active provider so concurrent catalog additions cannot be
-      // silently erased, including hierarchical model ids.
-      .map(([provider, providerConfig]) => [provider, structuredClone(providerConfig)]),
+      .map(([provider, providerConfig]) => [provider, structuredClone(providerConfig)] as const),
   );
   const rawModel =
     route?.modelTarget === "utility"
-      ? (agent?.utilityModel ?? defaults?.utilityModel)
+      ? (resolveAgentModelPrimaryValue(agent?.utilityModel) ??
+        resolveAgentModelPrimaryValue(defaults?.utilityModel))
       : typeof agent?.model === "string"
         ? agent.model
         : agent?.model?.primary ||
@@ -311,7 +300,6 @@ export async function projectInferenceRoute(
           modelId: route?.model,
           rawModel,
         }),
-        agentRuntime: structuredClone(agent.agentRuntime),
       }
     : undefined;
   const hasAgentRouteOverrides =
@@ -347,7 +335,6 @@ export async function projectInferenceRoute(
         modelId: route?.model,
         rawModel,
       }),
-      agentRuntime: structuredClone(defaults?.agentRuntime),
     },
     ...(agent && hasAgentRouteOverrides
       ? {
@@ -368,18 +355,9 @@ export async function projectInferenceRoute(
       : {}),
     env: structuredClone(config.env),
     secrets: structuredClone(config.secrets),
-    // Plugin schema defaults can change when setup installs a provider. Guard
-    // complete authored policy while resolving execution from runtime config.
     plugins: structuredClone(sourceConfig.plugins),
     tools: structuredClone(config.tools),
   };
-}
-
-export function sameDefaultInferenceRoute(
-  left: DefaultInferenceRouteProjection,
-  right: DefaultInferenceRouteProjection,
-): boolean {
-  return isDeepStrictEqual(left, right);
 }
 
 function withoutAgentIdentity(projection: DefaultInferenceRouteProjection): unknown {
@@ -403,7 +381,7 @@ export function sameSetupInferenceRoute(
 ): boolean {
   return ignoreAgentIdentity
     ? isDeepStrictEqual(withoutAgentIdentity(left), withoutAgentIdentity(right))
-    : sameDefaultInferenceRoute(left, right);
+    : isDeepStrictEqual(left, right);
 }
 
 export function sameSetupConfiguredRoute(
@@ -417,38 +395,4 @@ export function sameSetupConfiguredRoute(
   const normalize = (route: DefaultInferenceRouteProjection["route"]) =>
     route ? { ...route, agentId: "<agent>", agentDir: "<agent-dir>" } : null;
   return isDeepStrictEqual(normalize(left), normalize(right));
-}
-
-export function assertSetupTarget(params: {
-  config: OpenClawConfig;
-  expectedAgentId?: string;
-  expectedAgentDir?: string;
-  expectedModelRef?: string;
-  resolveAgentDir: (config: OpenClawConfig, agentId: string) => string;
-  resolveDefaultAgentId: (config: OpenClawConfig) => string;
-  resolveDefaultModelForAgent: (params: { cfg: OpenClawConfig; agentId: string }) => {
-    provider: string;
-    model: string;
-  };
-}): void {
-  const agentId = params.resolveDefaultAgentId(params.config);
-  if (params.expectedAgentId && agentId !== params.expectedAgentId) {
-    throw new Error("The default agent changed while AI access was being tested. Try setup again.");
-  }
-  if (
-    params.expectedAgentDir &&
-    params.resolveAgentDir(params.config, agentId) !== params.expectedAgentDir
-  ) {
-    throw new Error(
-      "The agent credential location changed while AI access was being tested. Try setup again.",
-    );
-  }
-  if (params.expectedModelRef) {
-    const current = params.resolveDefaultModelForAgent({ cfg: params.config, agentId });
-    if (`${current.provider}/${current.model}` !== params.expectedModelRef) {
-      throw new Error(
-        "The default model changed while AI access was being tested. Try setup again.",
-      );
-    }
-  }
 }

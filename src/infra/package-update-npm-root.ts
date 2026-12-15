@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   createPackageIntegrityReader,
@@ -8,10 +9,11 @@ import {
   type PackageRootIntegrityFingerprint,
   type PackageLauncherFingerprint,
   packageLauncherDifferences,
+  packageIntegrityDifferences,
+  PackageIntegrityMismatchError,
 } from "./package-update-integrity.js";
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
-/** The retained package link owns this baseline; its checkout remains operator-owned. */
 async function captureNpmLinkedGitRecovery(
   packageRoot: string,
   link: Extract<PackageRootIntegrityFingerprint, { kind: "link" }>,
@@ -76,40 +78,68 @@ export async function createNpmPackageRootLinkLifecycle(params: {
     async acquire(): Promise<{ acquired: true } | { acquired: false; error: string }> {
       await fs.rename(params.liveRoot, params.backupRoot);
       try {
-        // Only the moved entry can establish ownership of the retained link.
         await assertUnchanged(params.backupRoot);
         return { acquired: true };
       } catch (error) {
-        // A mismatch already disproves ownership. Do not compensate into a
-        // live path where another package publisher may now be writing.
         return {
           acquired: false,
           error: `Npm package link backup refused: ${formatErrorMessage(error)}; moved entry retained at ${params.backupRoot}; inspect it before manual recovery`,
         };
       }
     },
-    async retire(assertCurrent = () => {}): Promise<string | null> {
+    async retire(assertCurrent = () => {}): Promise<{ message: string; obsolete: boolean } | null> {
+      let removalAttempted = false;
       try {
         assertCurrent();
         await assertUnchanged(params.backupRoot);
-        // This observation does not exclude concurrent writers. Non-recursive
-        // removal protects a substituted directory and the external checkout.
         assertCurrent();
+        removalAttempted = true;
         await fs.unlink(params.backupRoot);
         return null;
       } catch (error) {
         assertCurrent();
-        return `Could not retire retained npm package link: ${formatErrorMessage(error)}; backup retained at ${params.backupRoot}`;
+        const obsolete =
+          removalAttempted &&
+          (await assertUnchanged(params.backupRoot).then(
+            () => true,
+            () => false,
+          ));
+        assertCurrent();
+        return {
+          message: `Could not retire retained npm package link: ${formatErrorMessage(error)}; backup retained at ${params.backupRoot}`,
+          obsolete,
+        };
       }
     },
   };
 }
 
-/** Verify the same retained/restored npm root and launcher baseline without inference. */
-export async function verifyNpmRootRecovery(
+export async function restoreInterruptedNpmPackageRootLink(
+  globalRoot: string,
+  liveRoot: string,
+  checkout: string,
+  dryRun: boolean,
+): Promise<string | undefined> {
+  const names = await fs.readdir(globalRoot).catch((error: unknown) => ignoreMissingPath(error));
+  const owner = await fs.realpath(checkout);
+  for (const name of (names ?? []).filter((entry) =>
+    /^\.openclaw\.package-backup-\d+-\d+$/u.test(entry),
+  )) {
+    const backup = path.join(globalRoot, name);
+    const entry = await fs.lstat(backup).catch((error: unknown) => ignoreMissingPath(error));
+    if (entry?.isSymbolicLink() && (await fs.realpath(backup).catch(() => null)) === owner) {
+      if (!dryRun) {
+        await fs.rename(backup, liveRoot);
+      }
+      return backup;
+    }
+  }
+  return undefined;
+}
+
+export async function verifyRetainedNpmRootRecovery(
   params: {
     root: string;
-    fromBackup: boolean;
     hadPackage: boolean;
     previousRoot: PackageRootIntegrityFingerprint | undefined;
     previousIdentity?: PackageDirectoryIdentity;
@@ -122,46 +152,35 @@ export async function verifyNpmRootRecovery(
   },
   timeoutMs?: number,
   verifyGitRuntime?: () => Promise<void>,
-): Promise<boolean> {
-  const { root, fromBackup, hadPackage, previousRoot, targetSwapRoot, shims } = params;
+): Promise<void> {
+  const { root, hadPackage, previousRoot, targetSwapRoot, shims } = params;
   const reader = createPackageIntegrityReader(timeoutMs);
-  return await reader.observe(fromBackup ? "retained" : "restored", async () => {
-    if (
-      hadPackage
-        ? previousRoot
-          ? !isDeepStrictEqual(
-              await reader.rootEntry(root, targetSwapRoot, previousRoot.kind),
-              previousRoot,
-            )
-          : !params.previousIdentity ||
-            !isDeepStrictEqual(await reader.directoryIdentity(root), params.previousIdentity)
-        : !fromBackup && (await reader.exists(root))
-    ) {
-      throw new Error(
-        `Package rollback verification failed: ${fromBackup ? "retained" : "restored"} package ${previousRoot?.kind === "link" ? "link" : "tree"} changed at ${root}. Inspect this ${fromBackup ? "backup" : "installation"} and resolve the changes before retrying recovery.`,
-      );
-    }
-    for (const shim of shims) {
-      const target = fromBackup ? shim.backup : shim.destination;
-      if (
-        shim.backup
-          ? !target ||
-            !shim.fingerprint ||
-            packageLauncherDifferences(shim.fingerprint, await reader.launcher(target)).length > 0
-          : !fromBackup && (await reader.exists(shim.destination))
-      ) {
-        throw new Error(
-          `Package rollback verification failed: launcher ${shim.destination} changed`,
-        );
-      }
-    }
-    await verifyGitRuntime?.();
-    // Restoring absence or an unverified external link does not establish a runnable runtime.
-    return (
-      hadPackage &&
-      (previousRoot?.kind === "directory" ||
-        verifyGitRuntime !== undefined ||
-        (!previousRoot && params.previousIdentity !== undefined))
+  const actual =
+    hadPackage && previousRoot
+      ? await reader.rootEntry(root, targetSwapRoot, previousRoot.kind)
+      : undefined;
+  if (
+    hadPackage &&
+    (previousRoot
+      ? !isDeepStrictEqual(actual, previousRoot)
+      : !params.previousIdentity ||
+        !isDeepStrictEqual(await reader.directoryIdentity(root), params.previousIdentity))
+  ) {
+    throw new PackageIntegrityMismatchError(
+      `Package rollback verification failed: retained package ${previousRoot?.kind === "link" ? "link" : "tree"} changed at ${root}. Inspect this backup and resolve the changes before retrying recovery.`,
+      previousRoot?.kind === "directory" && actual?.kind === "directory"
+        ? packageIntegrityDifferences(previousRoot.tree, actual.tree)
+        : [],
     );
-  });
+  }
+  for (const shim of shims) {
+    if (
+      shim.backup &&
+      (!shim.fingerprint ||
+        packageLauncherDifferences(shim.fingerprint, await reader.launcher(shim.backup)).length > 0)
+    ) {
+      throw new Error(`Package rollback verification failed: launcher ${shim.destination} changed`);
+    }
+  }
+  await verifyGitRuntime?.();
 }

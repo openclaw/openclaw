@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
 import type { ChannelMessageAdapterShape } from "../message/types.js";
 import type { ChannelSetupPlugin } from "./setup-wizard-types.js";
@@ -12,6 +13,7 @@ import type {
   ChannelResolverAdapter,
   ChannelElevatedAdapter,
   ChannelGatewayAdapter,
+  ChannelGatewayAdapterV2,
   ChannelGroupAdapter,
   ChannelHeartbeatAdapter,
   ChannelLifecycleAdapter,
@@ -41,14 +43,32 @@ type ChannelGatewayMethodDescriptor = {
   description?: string;
 };
 
-/** Full capability contract for a native channel plugin. */
-// Omitted generic means "plugin with some account shape"; using unknown makes
-// callback parameters contravariant and rejects concrete plugin implementations.
-// oxlint-disable-next-line typescript/no-explicit-any
-export type ChannelPlugin<ResolvedAccount = any, Probe = unknown, Audit = unknown> = Omit<
-  ChannelSetupPlugin,
-  "config"
-> & {
+type ChannelIdentityLinkAdapter = {
+  prepare: (
+    cfg: OpenClawConfig,
+    accountId: string,
+  ) => Promise<
+    | {
+        isCurrent: (cfg: OpenClawConfig) => boolean;
+        authorizationUrl: (params: { state: string; redirectUri: string }) => string;
+        exchange: (params: {
+          code: string;
+          redirectUri: string;
+          signal: AbortSignal;
+          assertCurrent: () => void;
+        }) => Promise<{ senderId: string }>;
+      }
+    | undefined
+  >;
+};
+
+export type ChannelPlugin<
+  // oxlint-disable-next-line typescript/no-explicit-any
+  ResolvedAccount = any,
+  Probe = unknown,
+  Audit = unknown,
+  GatewayVersion extends 1 | 2 = 1,
+> = Omit<ChannelSetupPlugin, "config"> & {
   defaults?: {
     queue?: {
       debounceMs?: number;
@@ -56,14 +76,7 @@ export type ChannelPlugin<ResolvedAccount = any, Probe = unknown, Audit = unknow
   };
   reload?: {
     configPrefixes: string[];
-    /** Published dynamic reads; `*` matches one nonempty dotted config key. */
     noopPrefixes?: string[];
-    /**
-     * Opt into restarting only the changed non-default named account.
-     * Set only when sibling account resolution and lifecycle state are isolated and
-     * account stop fully settles owned work. Shared, default, removed, or unresolved
-     * account changes still restart the whole channel.
-     */
     accountScopedRestart?: boolean;
   };
   config: ChannelConfigAdapter<ResolvedAccount>;
@@ -76,9 +89,11 @@ export type ChannelPlugin<ResolvedAccount = any, Probe = unknown, Audit = unknow
   status?: ChannelStatusAdapter<ResolvedAccount, Probe, Audit>;
   gatewayMethods?: string[];
   gatewayMethodDescriptors?: ChannelGatewayMethodDescriptor[];
-  gateway?: ChannelGatewayAdapter<ResolvedAccount>;
-  // Login/logout and channel-auth only. Approval auth lives on approvalCapability.
+  gateway?: GatewayVersion extends 2
+    ? ChannelGatewayAdapterV2<ResolvedAccount>
+    : ChannelGatewayAdapter<ResolvedAccount>;
   auth?: ChannelAuthAdapter;
+  identityLink?: ChannelIdentityLinkAdapter;
   approvalCapability?: ChannelApprovalCapability;
   elevated?: ChannelElevatedAdapter;
   commands?: ChannelCommandAdapter;
@@ -97,6 +112,8 @@ export type ChannelPlugin<ResolvedAccount = any, Probe = unknown, Audit = unknow
   resolver?: ChannelResolverAdapter;
   actions?: ChannelMessageActionAdapter;
   heartbeat?: ChannelHeartbeatAdapter;
-  // Channel-owned agent tools (login flows, etc.).
   agentTools?: ChannelAgentToolFactory | ChannelAgentTool[];
 };
+
+// oxlint-disable-next-line typescript/no-explicit-any
+export type AnyChannelPlugin = ChannelPlugin<any, any, any, 1 | 2>;

@@ -2,11 +2,16 @@ import fs from "node:fs";
 import Module, { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hasErrnoCode } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { escapeRegExp } from "../shared/regexp.js";
 import { PLUGIN_SOURCE_CAPTURE_PREFIX } from "./plugin-source-capture-path.js";
 
-// Resolution and Jiti must accept the same source family, including typed JSX variants.
+export function useNodeModuleHooks(): boolean {
+  return !process.versions.bun;
+}
+
 export const PLUGIN_SOURCE_MODULE_EXTENSIONS: readonly string[] = [
   ".ts",
   ".tsx",
@@ -20,10 +25,8 @@ export function isPluginSourceModulePath(modulePath: string): boolean {
   return PLUGIN_SOURCE_MODULE_EXTENSIONS.includes(path.extname(modulePath).toLowerCase());
 }
 
-// Failed ESM jobs survive require-cache eviction. Preserve an observed terminal error
-// if a retry hits that job, rather than transforming its rejected graph through Jiti.
 const nativeModuleLoadFailures = new Map<string, unknown>();
-type ResolveFilename = (
+export type ResolveFilename = (
   request: string,
   parent: NodeJS.Module | undefined,
   isMain: boolean,
@@ -32,33 +35,6 @@ type ResolveFilename = (
 const moduleWithResolver = Module as typeof Module & {
   _resolveFilename?: ResolveFilename;
 };
-
-let nativeAliasHookSupport: boolean | undefined;
-
-/** Older Bun loses createRequire's parent when its private resolver is wrapped. */
-export function supportsNativeModuleAliasHooks(): boolean {
-  if (!process.versions.bun) {
-    return true;
-  }
-  if (nativeAliasHookSupport !== undefined) {
-    return nativeAliasHookSupport;
-  }
-  const previous = moduleWithResolver["_resolveFilename"];
-  if (!previous) {
-    return (nativeAliasHookSupport = false);
-  }
-  let retainsParent = false;
-  moduleWithResolver["_resolveFilename"] = (request, parent) => {
-    retainsParent = typeof parent?.filename === "string";
-    return request;
-  };
-  try {
-    createRequire(import.meta.url).resolve(fileURLToPath(import.meta.url));
-  } finally {
-    moduleWithResolver["_resolveFilename"] = previous;
-  }
-  return (nativeAliasHookSupport = retainsParent);
-}
 
 type CapturedModuleBinding = {
   resolve: (request: string, parent: string, resolve: () => string) => string | undefined;
@@ -76,6 +52,7 @@ type BunPluginImportKind =
   | "entry-point-run"
   | "entry-point-build";
 export type BunPluginRuntime = {
+  main: string;
   resolveSync?: (specifier: string, parent: string) => string;
   Transpiler: new (options: {
     loader: "jsx" | "tsx";
@@ -96,7 +73,7 @@ export type BunPluginRuntime = {
           path: string;
           importer: string;
           kind?: BunPluginImportKind;
-        }) => { path: string; namespace: "file" } | undefined,
+        }) => { path: string; namespace: string } | undefined,
       ): void;
       onLoad(
         options: { filter: RegExp; namespace: "file" },
@@ -111,7 +88,6 @@ const bunRuntimeOnResolveProbe = resolveGlobalSingleton(
   () => ({ tested: false, supported: false }),
 );
 
-/** Whether Bun can redirect runtime-computed specifiers through public onResolve hooks. */
 export function supportsBunRuntimeOnResolveTargets(): boolean {
   if (bunRuntimeOnResolveProbe.tested) {
     return bunRuntimeOnResolveProbe.supported;
@@ -180,16 +156,13 @@ function installCapturedPluginModuleResolver(bun: BunPluginRuntime | undefined):
     bun.plugin({
       name: "openclaw-plugin-source-capture",
       setup(builder) {
-        builder.onResolve(
-          { filter: /.*/, namespace: "file" },
-          ({ path: request, importer, kind }) => {
-            const target = resolveCapturedPluginModule((owner) =>
-              owner.prepare(request, importer, kind),
-            );
-            // Package selection stays native; owners redirect only captured physical source paths.
-            return target ? { path: target, namespace: "file" } : undefined;
-          },
-        );
+        const filter = new RegExp(`^(?!${escapeRegExp(bun.main)}(?![\\s\\S]))`);
+        builder.onResolve({ filter, namespace: "file" }, ({ path: request, importer, kind }) => {
+          const target = resolveCapturedPluginModule((owner) =>
+            owner.prepare(request, importer, kind),
+          );
+          return target ? { path: target, namespace: "file" } : undefined;
+        });
       },
     });
     return;
@@ -229,14 +202,11 @@ function installCapturedPluginModuleLoader(bun: BunPluginRuntime): void {
   });
 }
 
-/** Captured parents retain their resolver while their instance's consumers drain. */
 export function registerCapturedPluginModuleResolver(binding: CapturedModuleBinding): () => void {
   // SAFETY: Bun supplies this synchronous public API; Node leaves the optional global absent.
   const bun = (globalThis as typeof globalThis & { Bun?: BunPluginRuntime }).Bun;
   if (!capturedModuleResolvers.installed) {
     installCapturedPluginModuleResolver(bun);
-    // Older Bun drops createRequire's ESM parent when this private hook is replaced.
-    // Its public resolver above retains the importer without changing native resolution.
     capturedModuleResolvers.installed = true;
   }
   if (binding.load && bun && !capturedModuleResolvers.loaderInstalled) {
@@ -249,7 +219,6 @@ export function registerCapturedPluginModuleResolver(binding: CapturedModuleBind
   };
 }
 
-/** True for file extensions Node can load through the native JS module loader. */
 export function isJavaScriptModulePath(modulePath: string): boolean {
   return [".js", ".mjs", ".cjs"].includes(path.extname(modulePath).toLowerCase());
 }
@@ -299,7 +268,6 @@ function isSourceTransformFallbackError(error: unknown, modulePath: string): boo
   );
 }
 
-/** Attempts native require before falling back to source transform paths. */
 export function tryNativeRequireJavaScriptModule(
   moduleSpecifier: string,
   options: Parameters<typeof tryNativeRequireModule>[1] = {},
@@ -312,7 +280,6 @@ export function tryNativeRequireJavaScriptModule(
   return tryNativeRequireModule(moduleSpecifier, options);
 }
 
-/** Loads prepared host aliases, including source SDK paths supported by the runtime. */
 export function tryNativeRequireModule(
   moduleSpecifier: string,
   options: {
@@ -320,11 +287,10 @@ export function tryNativeRequireModule(
       | Record<string, string>
       | ((specifier: string, parent?: string) => string | undefined);
     fallbackOnMissingDependency?: boolean;
+    hostRoot?: string;
   } = {},
 ): { ok: true; moduleExport: unknown } | { ok: false } {
   const modulePath = toNativeRequirePath(moduleSpecifier);
-  // A process-wide require retains evicted graphs through its parent's children.
-  // Keep that parent scoped to this load so retired graphs can be collected.
   const require = createRequire(import.meta.url);
   if (
     isPluginSourceModulePath(modulePath) &&
@@ -333,42 +299,78 @@ export function tryNativeRequireModule(
   ) {
     return { ok: false };
   }
-  let resolvedPath: string;
+  let resolvedPath: string | undefined;
   try {
-    resolvedPath = withNativeRequireAliases(options.aliasMap, () => require.resolve(modulePath));
-  } catch (error) {
-    const code = error && typeof error === "object" ? Reflect.get(error, "code") : undefined;
-    if (
-      isSourceTransformFallbackError(error, modulePath) ||
-      (options.fallbackOnMissingDependency === true &&
-        (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"))
-    ) {
-      return { ok: false };
-    }
-    throw error;
-  }
-  try {
-    // Requiring the resolved target could apply a second alias to the same request.
-    const moduleExport = withNativeRequireAliases(options.aliasMap, () => require(modulePath));
+    resolvedPath = withNativeRequireAliases(options.aliasMap, options.hostRoot, () =>
+      require.resolve(modulePath),
+    );
+    const moduleExport = withNativeRequireAliases(options.aliasMap, options.hostRoot, () =>
+      require(modulePath),
+    );
     nativeModuleLoadFailures.delete(resolvedPath);
     return { ok: true, moduleExport };
   } catch (error) {
     const code = error && typeof error === "object" ? Reflect.get(error, "code") : undefined;
     if (
+      resolvedPath !== undefined &&
       nativeModuleLoadFailures.has(resolvedPath) &&
       (code === "ERR_REQUIRE_ESM_RACE_CONDITION" || code === "ERR_INTERNAL_ASSERTION")
     ) {
       throw nativeModuleLoadFailures.get(resolvedPath);
     }
-    if (isSourceTransformFallbackError(error, modulePath)) {
+    if (
+      isSourceTransformFallbackError(error, modulePath) ||
+      (resolvedPath === undefined &&
+        options.fallbackOnMissingDependency === true &&
+        (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND"))
+    ) {
       return { ok: false };
     }
-    nativeModuleLoadFailures.set(resolvedPath, error);
+    if (resolvedPath !== undefined) {
+      nativeModuleLoadFailures.set(resolvedPath, error);
+    }
     throw error;
   }
 }
 
-/** Explicit public-library invalidation refreshes the current path synchronously. */
+export function clearPluginSourceCaptureModuleCache(directory: string): void {
+  const urls = pathToFileURL(directory + path.sep).href;
+  const cache = createRequire(import.meta.url).cache;
+  for (const id of Object.keys(cache)) {
+    if (id.startsWith(urls) || (path.isAbsolute(id) && isPathInside(directory, id))) {
+      delete cache[id];
+    }
+  }
+  for (const filename of nativeModuleLoadFailures.keys()) {
+    if (isPathInside(directory, filename)) {
+      nativeModuleLoadFailures.delete(filename);
+    }
+  }
+}
+
+/**
+ * @internal Non-isolated test workers retire each file's module generation. Natively required
+ * repository sources sit outside the test module graph, so evict them as well: a
+ * later file must evaluate fresh copies bound to its own published singletons.
+ */
+export function clearNativeRepositorySourceModulesForTest(root: string): void {
+  const cache = createRequire(import.meta.url).cache;
+  const isRepositorySource = (filename: string) =>
+    path.isAbsolute(filename) &&
+    isPathInside(root, filename) &&
+    !path.relative(root, filename).split(path.sep).includes("node_modules");
+  for (const id of Object.keys(cache)) {
+    if (isRepositorySource(id)) {
+      delete cache[id];
+    }
+  }
+  for (const filename of nativeModuleLoadFailures.keys()) {
+    if (isRepositorySource(filename)) {
+      nativeModuleLoadFailures.delete(filename);
+    }
+  }
+}
+
 export function clearPluginModuleRequireCache(modulePath: string, dependencyRoot: string): void {
   const require = createRequire(import.meta.url);
   const seen = new Set<string>();
@@ -385,7 +387,6 @@ export function clearPluginModuleRequireCache(modulePath: string, dependencyRoot
   clear(modulePath);
 }
 
-// Native require and cache keys use paths; ESM/source loaders keep URL specifiers.
 function toNativeRequirePath(specifier: string): string {
   try {
     return /^file:\/\//iu.test(specifier) ? fileURLToPath(specifier) : specifier;
@@ -394,41 +395,82 @@ function toNativeRequirePath(specifier: string): string {
   }
 }
 
-/** Runs a native require block with temporary CJS/ESM alias hooks and restores both afterward. */
 function withNativeRequireAliases<T>(
   aliasMap:
     | Record<string, string>
     | ((specifier: string, parent?: string) => string | undefined)
     | undefined,
+  hostRoot: string | undefined,
   run: () => T,
 ): T {
-  if (!aliasMap || !moduleWithResolver["_resolveFilename"]) {
+  if ((!aliasMap && !hostRoot) || !moduleWithResolver["_resolveFilename"]) {
     return run();
   }
   const resolveAlias =
-    typeof aliasMap === "function" ? aliasMap : (specifier: string) => aliasMap[specifier];
+    typeof aliasMap === "function" ? aliasMap : (specifier: string) => aliasMap?.[specifier];
+  const nativeHostRoot = hostRoot ? fs.realpathSync.native(hostRoot) : undefined;
+  const resolveHostPath = (filename: string): string => {
+    if (!hostRoot || !nativeHostRoot || hostRoot === nativeHostRoot || !path.isAbsolute(filename)) {
+      return filename;
+    }
+    const physicalPath = fs.realpathSync.native(filename);
+    if (!isPathInside(nativeHostRoot, physicalPath)) {
+      return filename;
+    }
+    return path.join(hostRoot, path.relative(nativeHostRoot, physicalPath));
+  };
   const originalResolveFilename = moduleWithResolver["_resolveFilename"];
-  const esmHooks = moduleWithResolver.registerHooks?.({
-    resolve(specifier, context, nextResolve) {
-      const parent = context.parentURL?.startsWith("file:")
-        ? fileURLToPath(context.parentURL)
-        : undefined;
-      const aliasTarget = resolveAlias(specifier, parent);
-      if (aliasTarget) {
-        return {
-          shortCircuit: true,
-          url: pathToFileURL(aliasTarget).href,
-        };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
+  const esmHooks = useNodeModuleHooks()
+    ? Module.registerHooks({
+        resolve(specifier, context, nextResolve) {
+          const parent = context.parentURL?.startsWith("file:")
+            ? fileURLToPath(context.parentURL)
+            : undefined;
+          const aliasTarget = resolveAlias(specifier, parent);
+          if (aliasTarget) {
+            return { shortCircuit: true, url: pathToFileURL(aliasTarget).href };
+          }
+          let resolved: ReturnType<typeof nextResolve>;
+          try {
+            resolved = nextResolve(specifier, context);
+          } catch (error) {
+            if (
+              parent &&
+              isPluginSourceModulePath(parent) &&
+              specifier.startsWith(".") &&
+              /\.[cm]?js$/u.test(specifier) &&
+              hasErrnoCode(error, "ERR_MODULE_NOT_FOUND")
+            ) {
+              const sourceUrl = new URL(
+                specifier.replace(/\.([cm]?)js$/u, ".$1ts"),
+                context.parentURL,
+              );
+              if (fs.existsSync(fileURLToPath(sourceUrl))) {
+                resolved = nextResolve(sourceUrl.href, context);
+              } else {
+                throw error;
+              }
+            } else {
+              throw error;
+            }
+          }
+          if (!hostRoot || hostRoot === nativeHostRoot || !resolved.url.startsWith("file:")) {
+            return resolved;
+          }
+          const url = new URL(resolved.url);
+          if (url.search || url.hash) {
+            return resolved;
+          }
+          return { ...resolved, url: pathToFileURL(resolveHostPath(fileURLToPath(url))).href };
+        },
+      })
+    : undefined;
   moduleWithResolver["_resolveFilename"] = ((request, parent, isMain, options) => {
     const aliasTarget = resolveAlias(request, parent?.filename);
     if (aliasTarget) {
-      return aliasTarget;
+      return path.normalize(aliasTarget);
     }
-    return originalResolveFilename(request, parent, isMain, options);
+    return resolveHostPath(originalResolveFilename(request, parent, isMain, options));
   }) satisfies ResolveFilename;
   try {
     return run();

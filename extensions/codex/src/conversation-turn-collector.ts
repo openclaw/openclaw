@@ -1,9 +1,11 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asOptionalRecord as readRecord,
   normalizeOptionalString,
   readNonEmptyStringPreservingWhitespace,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { isCodexNotificationForTurn } from "./app-server/notification-correlation.js";
 import {
   isJsonObject,
@@ -11,7 +13,6 @@ import {
   type JsonObject,
 } from "./app-server/protocol.js";
 
-/** Identifies a timer that expired in the bound-turn collector itself. */
 export class CodexConversationTurnTimeoutError extends Error {
   constructor() {
     super("codex app-server bound turn timed out");
@@ -23,22 +24,22 @@ export function createCodexConversationTurnCollector(threadId: string) {
   let turnId: string | undefined;
   let completed = false;
   let failedError: string | undefined;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
   const assistantTextByItem = new Map<string, string>();
-  let resolveCompletion: ((value: { replyText: string }) => void) | undefined;
-  let rejectCompletion: ((error: Error) => void) | undefined;
+  let completion: ReturnType<typeof createDeferred<{ replyText: string }>> | undefined;
 
   const collectReplyText = (): string => {
     const texts = [...assistantTextByItem.values()].map((text) => text.trim()).filter(Boolean);
     return texts.at(-1) ?? "";
   };
-  const clearWaitState = () => {
-    if (timeout) {
-      clearTimeout(timeout);
-      timeout = undefined;
+  const completeItem = (item: JsonObject, itemId: string) => {
+    assistantTextByItem.delete(itemId);
+    const text =
+      item.phase === "commentary" || item.delivery === "async"
+        ? undefined
+        : readNonEmptyStringPreservingWhitespace(item.text);
+    if (text?.trim()) {
+      assistantTextByItem.set(itemId, text);
     }
-    resolveCompletion = undefined;
-    rejectCompletion = undefined;
   };
   const finish = () => {
     if (completed) {
@@ -46,11 +47,10 @@ export function createCodexConversationTurnCollector(threadId: string) {
     }
     completed = true;
     if (failedError) {
-      rejectCompletion?.(new Error(failedError));
+      completion?.reject(new Error(failedError));
     } else {
-      resolveCompletion?.({ replyText: collectReplyText() });
+      completion?.resolve({ replyText: collectReplyText() });
     }
-    clearWaitState();
   };
 
   const handleNotification = (notification: CodexServerNotification) => {
@@ -72,11 +72,7 @@ export function createCodexConversationTurnCollector(threadId: string) {
       if (item?.type === "agentMessage") {
         const itemId =
           normalizeOptionalString(item.id) ?? normalizeOptionalString(params.itemId) ?? "assistant";
-        assistantTextByItem.delete(itemId);
-        const text = readAssistantReplyText(item);
-        if (text?.trim()) {
-          assistantTextByItem.set(itemId, text);
-        }
+        completeItem(item, itemId);
       }
       return;
     }
@@ -88,8 +84,6 @@ export function createCodexConversationTurnCollector(threadId: string) {
           normalizeOptionalString(readRecord(turn?.error)?.message) ??
           "codex app-server turn failed";
       } else if (status === "interrupted") {
-        // Codex reports an interrupted turn as a terminal completion without a
-        // final answer; streamed partial text must not become a successful reply.
         failedError = "codex app-server turn interrupted";
       } else if (status !== "completed") {
         failedError = "codex app-server turn completed without a valid terminal status";
@@ -102,11 +96,7 @@ export function createCodexConversationTurnCollector(threadId: string) {
           }
           const itemId =
             normalizeOptionalString(item.id) ?? `assistant-${assistantTextByItem.size + 1}`;
-          assistantTextByItem.delete(itemId);
-          const text = readAssistantReplyText(item);
-          if (text?.trim()) {
-            assistantTextByItem.set(itemId, text);
-          }
+          completeItem(item, itemId);
         }
       }
       finish();
@@ -124,25 +114,16 @@ export function createCodexConversationTurnCollector(threadId: string) {
           ? Promise.reject(new Error(failedError))
           : Promise.resolve({ replyText: collectReplyText() });
       }
-      return new Promise<{ replyText: string }>((resolve, reject) => {
-        resolveCompletion = resolve;
-        rejectCompletion = reject;
-        timeout = setTimeout(
-          () => {
-            completed = true;
-            reject(new CodexConversationTurnTimeoutError());
-            clearWaitState();
-          },
-          resolveTimerTimeoutMs(params.timeoutMs, 100, 100),
-        );
-        timeout.unref?.();
-      });
+      completion ??= createDeferred<{ replyText: string }>();
+      return raceWithTimeout(
+        completion.promise,
+        resolveTimerTimeoutMs(params.timeoutMs, 100, 100),
+        () => {
+          completed = true;
+          throw new CodexConversationTurnTimeoutError();
+        },
+        { ref: false },
+      );
     },
   };
-}
-
-function readAssistantReplyText(item: JsonObject): string | undefined {
-  return item.phase === "commentary" || item.delivery === "async"
-    ? undefined
-    : readNonEmptyStringPreservingWhitespace(item.text);
 }

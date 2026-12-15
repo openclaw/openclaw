@@ -1,6 +1,6 @@
 import { createLlmRuntime, type LlmRuntime } from "@openclaw/ai";
+import { getEnvApiKey } from "@openclaw/ai/internal/env-api-keys";
 import type { OpenAICompletionsOptions } from "@openclaw/ai/internal/openai";
-import { getEnvApiKey } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -14,14 +14,11 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import pMap from "p-map";
 import { Type } from "typebox";
 import { formatErrorMessage } from "../infra/errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
-/**
- * Scans remote provider model catalogs for configured providers.
- */
 import "../llm/ai-transport-host.js";
 import type { Context, Model, Tool } from "../llm/types.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
@@ -31,10 +28,6 @@ import { readProviderJsonArrayFieldResponse } from "./provider-http-errors.js";
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const DEFAULT_TIMEOUT_MS = 12_000;
 const DEFAULT_CONCURRENCY = 3;
-// The OpenRouter /models catalog is a provider-controlled, runtime-fetched body
-// (already >100 KB and growing). Read it under a byte cap before JSON.parse so a
-// faulty or hostile provider cannot stream an unbounded document and exhaust
-// process memory. OpenRouter capability data is cached within its provider.
 const OPENROUTER_MODELS_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
 const BASE_IMAGE_PNG =
@@ -87,7 +80,6 @@ export type ModelScanResult = {
 
 type OpenRouterScanOptions = {
   apiKey?: string;
-  fetchImpl?: typeof fetch;
   timeoutMs?: number;
   concurrency?: number;
   minParamB?: number;
@@ -111,13 +103,8 @@ function normalizeCreatedAtMs(value: unknown): number | null {
 }
 
 function parseModality(modality: string | null): Array<"text" | "image"> {
-  if (!modality) {
-    return ["text"];
-  }
-  const normalized = normalizeLowercaseStringOrEmpty(modality);
-  const parts = normalized.split(/[^a-z]+/).filter(Boolean);
-  const hasImage = parts.includes("image");
-  return hasImage ? ["text", "image"] : ["text"];
+  const parts = normalizeLowercaseStringOrEmpty(modality).split(/[^a-z]+/);
+  return parts.includes("image") ? ["text", "image"] : ["text"];
 }
 
 function parseNumberString(value: unknown): number | null {
@@ -132,21 +119,16 @@ function parseOpenRouterPricing(value: unknown): OpenRouterModelPricing | null {
   const obj = value as Record<string, unknown>;
   const prompt = parseNumberString(obj.prompt);
   const completion = parseNumberString(obj.completion);
-  const request = parseNumberString(obj.request) ?? 0;
-  const image = parseNumberString(obj.image) ?? 0;
-  const webSearch = parseNumberString(obj.web_search) ?? 0;
-  const internalReasoning = parseNumberString(obj.internal_reasoning) ?? 0;
-
   if (prompt === null || completion === null) {
     return null;
   }
   return {
     prompt,
     completion,
-    request,
-    image,
-    webSearch,
-    internalReasoning,
+    request: parseNumberString(obj.request) ?? 0,
+    image: parseNumberString(obj.image) ?? 0,
+    webSearch: parseNumberString(obj.web_search) ?? 0,
+    internalReasoning: parseNumberString(obj.internal_reasoning) ?? 0,
   };
 }
 
@@ -160,17 +142,12 @@ function isFreeOpenRouterModel(entry: OpenRouterModelMeta): boolean {
   return entry.pricing.prompt === 0 && entry.pricing.completion === 0;
 }
 
-async function fetchOpenRouterModels(
-  fetchImpl: typeof fetch,
-  timeoutMs: number,
-): Promise<OpenRouterModelMeta[]> {
+async function fetchOpenRouterModels(timeoutMs: number): Promise<OpenRouterModelMeta[]> {
   let res: Response | undefined;
   try {
-    // fetch resolves after headers, so keep the shared timeout active until
-    // the provider-controlled catalog body has been consumed.
     return await runAbortableTimeout(
       async (signal) => {
-        res = await fetchImpl(OPENROUTER_MODELS_URL, {
+        res = await fetch(OPENROUTER_MODELS_URL, {
           headers: { Accept: "application/json" },
           signal,
         });
@@ -199,7 +176,7 @@ async function fetchOpenRouterModels(
             if (!id) {
               return null;
             }
-            const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : id;
+            const name = normalizeOptionalString(obj.name) ?? id;
             const topProvider = asOptionalRecord(obj.top_provider);
 
             const contextLength =
@@ -213,33 +190,19 @@ async function fetchOpenRouterModels(
               asPositiveSafeInteger(obj.max_output_tokens) ??
               null;
 
-            const supportedParameters = Array.isArray(obj.supported_parameters)
-              ? normalizeStringEntries(
-                  obj.supported_parameters.filter((value) => typeof value === "string"),
-                )
-              : [];
-
-            const supportedParametersCount = supportedParameters.length;
-            const supportsToolsMeta = supportedParameters.includes("tools");
-
-            const modality =
-              typeof obj.modality === "string" && obj.modality.trim() ? obj.modality.trim() : null;
-
-            const inferredParamB = inferParamBFromIdOrName(`${id} ${name}`);
-            const createdAtMs = normalizeCreatedAtMs(obj.created_at);
-            const pricing = parseOpenRouterPricing(obj.pricing);
+            const supportedParameters = normalizeTrimmedStringList(obj.supported_parameters);
 
             return {
               id,
               name,
               contextLength,
               maxCompletionTokens,
-              supportedParametersCount,
-              supportsToolsMeta,
-              modality,
-              inferredParamB,
-              createdAtMs,
-              pricing,
+              supportedParametersCount: supportedParameters.length,
+              supportsToolsMeta: supportedParameters.includes("tools"),
+              modality: normalizeOptionalString(obj.modality) ?? null,
+              inferredParamB: inferParamBFromIdOrName(`${id} ${name}`),
+              createdAtMs: normalizeCreatedAtMs(obj.created_at),
+              pricing: parseOpenRouterPricing(obj.pricing),
             } satisfies OpenRouterModelMeta;
           })
           .filter((entry): entry is OpenRouterModelMeta => Boolean(entry));
@@ -287,7 +250,7 @@ async function probeModel(
           signal,
         } satisfies OpenAICompletionsOptions),
       timeoutMs,
-      `model ${kind} probe`,
+      `model ${kind} check`,
     );
 
     if (kind === "tool" && !message.content.some((block) => block.type === "toolCall")) {
@@ -311,12 +274,11 @@ async function probeModel(
 export async function scanOpenRouterModels(
   options: OpenRouterScanOptions = {},
 ): Promise<ModelScanResult[]> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const probe = options.probe ?? true;
   const apiKey = options.apiKey?.trim() || getEnvApiKey("openrouter") || "";
   if (probe && !apiKey) {
     throw new Error(
-      "Missing OpenRouter API key. Free OpenRouter models still require OPENROUTER_API_KEY for live probes and inference; call with probe:false to list public catalog metadata.",
+      "Missing OpenRouter API key. Free OpenRouter models still require OPENROUTER_API_KEY for live checks and inference; call with probe:false to list public catalog metadata.",
     );
   }
 
@@ -326,7 +288,7 @@ export async function scanOpenRouterModels(
   const maxAgeDays = Math.max(0, Math.floor(options.maxAgeDays ?? 0));
   const providerFilter = normalizeProviderId(options.providerFilter ?? "");
 
-  const catalog = await fetchOpenRouterModels(fetchImpl, timeoutMs);
+  const catalog = await fetchOpenRouterModels(timeoutMs);
   const llmRuntime = createLlmRuntime();
   registerBuiltInApiProviders(llmRuntime.registry);
   const now = Date.now();
@@ -380,21 +342,20 @@ export async function scanOpenRouterModels(
   return pMap(
     filtered,
     async (entry) => {
-      const isFree = isFreeOpenRouterModel(entry);
       let tool: ProbeResult = { ok: false, latencyMs: null, skipped: true };
       let image: ProbeResult = { ok: false, latencyMs: null, skipped: true };
       if (probe) {
         const model: OpenAIModel = {
           ...baseModel,
           id: entry.id,
-          name: entry.name || entry.id,
+          name: entry.name,
           contextWindow: entry.contextLength ?? baseModel.contextWindow,
           maxTokens: entry.maxCompletionTokens ?? baseModel.maxTokens,
           input: parseModality(entry.modality),
         };
 
         tool = await probeModel(model, apiKey, timeoutMs, llmRuntime.complete, "tool");
-        if (model.input?.includes("image")) {
+        if (model.input.includes("image")) {
           image = await probeModel(model, apiKey, timeoutMs, llmRuntime.complete, "image");
         }
       }
@@ -404,7 +365,7 @@ export async function scanOpenRouterModels(
         ...entry,
         provider: "openrouter",
         modelRef: `openrouter/${entry.id}`,
-        isFree,
+        isFree: true,
         tool,
         image,
       };

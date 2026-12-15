@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { writeJsonWithoutCharset } from "openclaw/plugin-sdk/http-response-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import {
   WEBHOOK_RATE_LIMIT_DEFAULTS,
@@ -27,9 +28,6 @@ const PREAUTH_WEBHOOK_MAX_BODY_BYTES = 64 * 1024;
 const NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_VALUE = "durable";
 const PREAUTH_WEBHOOK_BODY_TIMEOUT_MS = 5_000;
-// Bound concurrent unauthenticated body reads. Incomplete requests would otherwise
-// occupy readers and sockets for the full pre-auth timeout without ever consuming
-// the authentication-failure budget.
 const PREAUTH_WEBHOOK_MAX_IN_FLIGHT = 64;
 const WEBHOOK_IN_FLIGHT_KEY = "nextcloud-talk-webhook";
 const WEBHOOK_AUTH_RATE_LIMIT_SCOPE = "nextcloud-talk-webhook-auth";
@@ -37,20 +35,7 @@ function writeWebhookError(res: ServerResponse, status: number, error: string): 
   if (res.headersSent) {
     return;
   }
-  res.writeHead(status, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ error }));
-}
-
-async function rejectWebhookRequest(
-  req: IncomingMessage,
-  res: ServerResponse,
-  status: number,
-  error: string,
-): Promise<void> {
-  if (res.headersSent) {
-    return;
-  }
-  await sendHttpRequestRejection(req, res, status, JSON.stringify({ error }), "application/json");
+  writeJsonWithoutCharset(res, status, { error });
 }
 
 type RegisteredNextcloudTalkWebhookTarget = NextcloudTalkWebhookTarget & {
@@ -104,7 +89,6 @@ async function handleWebhookRequest(
     return;
   }
   const responseOwners = new Map<RegisteredNextcloudTalkWebhookTarget, () => void>();
-  // Authentication selects the account after upload; until then each candidate owns the read.
   if (!res.destroyed && !res.writableFinished) {
     for (const entry of servingTargets) {
       const responseDone = createDeferred<void>();
@@ -144,10 +128,7 @@ async function handleWebhookRequest(
     return;
   }
 
-  // Acquire before the unauthenticated read so overflow requests are rejected
-  // immediately instead of pinning a reader for the full pre-auth timeout.
   if (!webhookInFlightLimiter.tryAcquire(WEBHOOK_IN_FLIGHT_KEY)) {
-    // Close-aware rejection frees the socket instead of leaving it half-open.
     await sendHttpRequestRejection(req, res, 429, "Too Many Requests");
     return;
   }
@@ -170,7 +151,6 @@ async function handleWebhookRequest(
     body = await readRequestBodyWithLimit(req, {
       maxBytes: PREAUTH_WEBHOOK_MAX_BODY_BYTES,
       timeoutMs: PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
-      // Send the rejection before closing an incomplete upload.
       destroyOnLimit: false,
     });
     const matchesSignature = (entry: RegisteredNextcloudTalkWebhookTarget) =>
@@ -205,12 +185,19 @@ async function handleWebhookRequest(
     }
     webhookAuthRateLimiter.reset(clientIp, WEBHOOK_AUTH_RATE_LIMIT_SCOPE);
   } catch (err) {
-    if (isRequestBodyLimitError(err, "PAYLOAD_TOO_LARGE")) {
-      await rejectWebhookRequest(req, res, 413, "Payload too large");
-      return;
-    }
-    if (isRequestBodyLimitError(err, "REQUEST_BODY_TIMEOUT")) {
-      await rejectWebhookRequest(req, res, 408, requestBodyErrorToText("REQUEST_BODY_TIMEOUT"));
+    if (
+      isRequestBodyLimitError(err, "PAYLOAD_TOO_LARGE") ||
+      isRequestBodyLimitError(err, "REQUEST_BODY_TIMEOUT")
+    ) {
+      if (!res.headersSent) {
+        await sendHttpRequestRejection(
+          req,
+          res,
+          err.statusCode,
+          JSON.stringify({ error: requestBodyErrorToText(err.code) }),
+          "application/json",
+        );
+      }
       return;
     }
     const error = err instanceof Error ? err : new Error(formatErrorMessage(err));
@@ -218,25 +205,18 @@ async function handleWebhookRequest(
     writeWebhookError(res, 500, "Internal server error");
     return;
   } finally {
-    // Release before authenticated dispatch so a slow handler cannot exhaust
-    // the pre-auth admission budget for other deliveries.
     webhookInFlightLimiter.release(WEBHOOK_IN_FLIGHT_KEY);
   }
 
   try {
-    // Nextcloud retries only a few times. Acknowledge only after the raw
-    // envelope is durably admitted; append failure must remain retryable.
     const admission = await target.onWebhook(body);
     if (admission === "accepted") {
-      // Ignored non-message events still receive 200 but must not claim
-      // durable adoption.
       res.setHeader(NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_HEADER, NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_VALUE);
     }
     res.writeHead(200);
     res.end();
   } catch (err) {
     if (err instanceof NextcloudTalkWebhookPayloadError) {
-      // Malformed envelopes are client errors, unlike failed durable admission.
       writeWebhookError(res, 400, "Invalid payload format");
       return;
     }
@@ -260,8 +240,6 @@ export function registerNextcloudTalkWebhook(
     webhookState.setRuntime(targets);
   }
   const path = canonicalizeWebhookRouteKey(target.path);
-  // The live targets own limiter sharing: Gateway budgets belong to a path,
-  // while a compatibility port shares one budget across all of its paths.
   const gatewayGuards = targets.get(path)?.[0]?.gatewayGuards ?? createWebhookGuards();
   const endpoint = target.legacyListener;
   const legacyGuards = endpoint

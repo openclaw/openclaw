@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
+import type { NativeModelSource } from "./native-subagent-monitor-types.js";
 import {
   readCodexNotificationThreadId,
   readCodexNotificationTurnId,
@@ -9,12 +11,12 @@ import {
 import { isJsonObject } from "./protocol.js";
 import { retainSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 
-type RetainedSource = NonNullable<
-  ReturnType<NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["retainSourceAuthority"]>>
->;
 type NativeTurn = { threadId: string; turnId: string };
 type NativeCommand = NativeTurn & { itemId: string };
 type ProcessCustody = { terminate: () => Promise<void> };
+type RequestCustody = ReturnType<
+  NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["captureRequestCustody"]>
+>;
 type CommandAdmission = NativeCommand & {
   owner: CodexNativeProcessAuthority;
   client: CodexNativeProcessClient;
@@ -29,7 +31,18 @@ type CommandAdmission = NativeCommand & {
 
 const clients = new WeakMap<CodexAppServerClient, CodexNativeProcessClient>();
 
-/** A physical client joins native call receipts to its concrete sandbox processes. */
+export function cancelRetainedCodexNativeThreadCommands(
+  client: CodexAppServerClient,
+  threadId: string,
+  acceptsRequest: (custody: RequestCustody) => boolean,
+  assertCurrent: () => void,
+): Promise<{ killed: number; errors: unknown[] }> {
+  return (
+    clients.get(client)?.cancelRetainedThreadCommands(threadId, acceptsRequest, assertCurrent) ??
+    Promise.resolve({ killed: 0, errors: [] })
+  );
+}
+
 export function getCodexNativeProcessClient(
   client: CodexAppServerClient,
 ): CodexNativeProcessClient {
@@ -41,14 +54,6 @@ export function getCodexNativeProcessClient(
   return owner;
 }
 
-export function hasCodexNativeBackgroundProcesses(
-  client: CodexAppServerClient,
-  threadId: string,
-): boolean {
-  return clients.get(client)?.hasProcesses(threadId) ?? false;
-}
-
-/** Read the native process owner's live inventory, never infer custody from a start event. */
 export async function readCodexRetainedBackgroundCommands(params: {
   client: CodexAppServerClient;
   threadId: string;
@@ -75,8 +80,6 @@ export async function readCodexRetainedBackgroundCommands(params: {
     });
   params.signal.throwIfAborted();
   params.assertCurrent();
-  // Consumption follows a second notification drain. Recheck source custody then,
-  // so revocation during that await cannot turn an orphan into retained work.
   return () => {
     params.signal.throwIfAborted();
     params.assertCurrent();
@@ -84,7 +87,6 @@ export async function readCodexRetainedBackgroundCommands(params: {
     for (const { itemId, processId } of data) {
       if (
         params.commands.has(itemId) &&
-        // Approval starts omit the process ID; the native inventory supplies it.
         (params.commands.get(itemId) === null || params.commands.get(itemId) === processId) &&
         (!params.authority?.requiresProcessAdmission ||
           params.authority.ownsCurrentCommand(params.client, {
@@ -114,7 +116,21 @@ export class CodexNativeProcessClient {
       const threadId = readCodexNotificationThreadId(notification.params);
       const turnId = readCodexNotificationTurnId(notification.params);
       const commands = threadId ? this.threads.get(threadId) : undefined;
-      if (!commands || !turnId) {
+      if (!commands) {
+        return;
+      }
+      if (
+        notification.method === "thread/closed" ||
+        notification.method === "thread/archived" ||
+        notification.method === "thread/deleted"
+      ) {
+        for (const command of commands.values()) {
+          command.background = undefined;
+          this.closeAdmission(command);
+        }
+        return;
+      }
+      if (!turnId) {
         return;
       }
       if (notification.method === "turn/completed") {
@@ -191,12 +207,6 @@ export class CodexNativeProcessClient {
     return command;
   }
 
-  hasProcesses(threadId: string): boolean {
-    return [...(this.threads.get(threadId)?.values() ?? [])].some(
-      (command) => command.processes.size > 0 || command.background !== undefined,
-    );
-  }
-
   claim(metadata: unknown, terminate: () => Promise<void>) {
     if (
       this.closed ||
@@ -224,21 +234,18 @@ export class CodexNativeProcessClient {
     assertAdmission();
     const process = { terminate };
     command.processes.add(process);
-    let settled = false;
     return {
       assertAdmission,
       assertCurrent: () => {
         command.owner.assertCurrent();
-        if (this.closed || settled) {
+        if (this.closed || !command.processes.has(process)) {
           throw new Error("Codex native process authority has ended");
         }
       },
       settle: () => {
-        if (settled) {
+        if (!command.processes.delete(process)) {
           return;
         }
-        settled = true;
-        command.processes.delete(process);
         this.forgetSettled(command);
       },
       fail: (error: unknown) => command.owner.reportSettlementFailure(error),
@@ -248,6 +255,51 @@ export class CodexNativeProcessClient {
   closeAdmission(command: CommandAdmission): void {
     command.accepting = false;
     this.forgetSettled(command);
+  }
+
+  cancelTurn(threadId: string, turnId: string): Promise<void> {
+    return terminateCommands(
+      [...(this.threads.get(threadId)?.values() ?? [])].filter(
+        (command) => command.turnId === turnId,
+      ),
+    );
+  }
+
+  async cancelRetainedThreadCommands(
+    threadId: string,
+    acceptsRequest: (custody: RequestCustody) => boolean,
+    assertCurrent: () => void,
+  ): Promise<{ killed: number; errors: unknown[] }> {
+    const retained = [...(this.threads.get(threadId)?.values() ?? [])].filter(
+      (command) => !command.accepting && acceptsRequest(command.owner.requestCustody),
+    );
+    let killed = 0;
+    const errors: unknown[] = [];
+    for (const command of retained) {
+      try {
+        assertCurrent();
+        if (command.background) {
+          const processId = command.background.processId;
+          if (!processId) {
+            throw new Error(`Codex native command ${command.itemId} has no termination handle`);
+          }
+          const result = await this.client.request(
+            "thread/backgroundTerminals/terminate",
+            { threadId, processId },
+            { timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS, assertCurrent },
+          );
+          if (!result.terminated) {
+            throw new Error(`Codex native command ${command.itemId} termination was not confirmed`);
+          }
+        }
+        assertCurrent();
+        await terminateCommands([command]);
+        killed += 1;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return { killed, errors };
   }
 
   private forgetSettled(command: CommandAdmission): void {
@@ -268,15 +320,15 @@ export class CodexNativeProcessClient {
   }
 }
 
-/** Original-source custody outlives foreground authority, never permitting new admission after release. */
 export class CodexNativeProcessAuthority {
   readonly commands = new Set<CommandAdmission>();
+  readonly requestCustody: RequestCustody;
   private holds = 1;
   private cancelled = false;
   private released = false;
   private cancellation?: Promise<void>;
   private parentTurn?: NativeTurn & { client: CodexAppServerClient };
-  private readonly source: RetainedSource | undefined;
+  private readonly source: NativeModelSource | undefined;
   private readonly onAbort = () => {
     if (!this.cancelled) {
       void this.cancel().catch(this.onCleanupFailure);
@@ -288,6 +340,7 @@ export class CodexNativeProcessAuthority {
     private readonly onCleanupFailure: (error: unknown) => void,
     readonly requiresProcessAdmission = true,
   ) {
+    this.requestCustody = host.captureRequestCustody?.();
     this.source = host.retainSourceAuthority?.();
     this.source?.signal?.addEventListener("abort", this.onAbort, { once: true });
     if (this.source?.signal?.aborted) {
@@ -301,13 +354,31 @@ export class CodexNativeProcessAuthority {
     }
     try {
       this.source?.assertCurrent();
-      if (this.cancelled || this.released) {
-        throw new Error("Codex native process source has ended");
-      }
     } catch (error) {
       this.onAbort();
       throw error;
     }
+  }
+
+  static assertCleanup(
+    authority: CodexNativeProcessAuthority | undefined,
+    host: EmbeddedRunAttemptParamsV2["hostCapabilities"],
+  ): void {
+    if (authority?.source) {
+      authority.assertCurrent();
+    } else {
+      host.assertActive();
+    }
+  }
+
+  hasCurrentProcesses(client: CodexAppServerClient, threadId: string): boolean {
+    this.assertCurrent();
+    return [...this.commands].some(
+      (command) =>
+        command.client === clients.get(client) &&
+        command.threadId === threadId &&
+        (command.processes.size > 0 || command.background?.confirmed === true),
+    );
   }
 
   ownsCurrentCommand(client: CodexAppServerClient, receipt: NativeCommand): boolean {
@@ -349,7 +420,6 @@ export class CodexNativeProcessAuthority {
     return getCodexNativeProcessClient(client).admit(this, receipt, parent, assertAdmissionCurrent);
   }
 
-  /** Native inventory confirms lifetime only; these receipts never admit sandbox execution. */
   prepareBackgroundCommands(
     client: CodexAppServerClient,
     turn: NativeTurn,
@@ -370,7 +440,6 @@ export class CodexNativeProcessAuthority {
       for (const [itemId, command] of entries) {
         const processId = retained.get(itemId);
         if (!this.commands.has(command)) {
-          // Completion may arrive while the inventory RPC or projection drain is pending.
           retained.delete(itemId);
         } else if (processId) {
           command.background = { processId, confirmed: true };
@@ -422,7 +491,7 @@ export class CodexNativeProcessAuthority {
 
   cancelTurn(client: CodexAppServerClient, threadId: string, turnId: string): Promise<void> {
     const owner = getCodexNativeProcessClient(client);
-    return this.terminate(
+    return terminateCommands(
       [...this.commands].filter(
         (command) =>
           command.client === owner &&
@@ -433,7 +502,7 @@ export class CodexNativeProcessAuthority {
   }
 
   cancelClient(client: CodexNativeProcessClient): void {
-    void this.terminate([...this.commands].filter((command) => command.client === client)).catch(
+    void terminateCommands([...this.commands].filter((command) => command.client === client)).catch(
       this.onCleanupFailure,
     );
   }
@@ -449,25 +518,24 @@ export class CodexNativeProcessAuthority {
 
   private cancel(): Promise<void> {
     this.cancelled = true;
-    return (this.cancellation ??= this.terminate([...this.commands]));
+    return (this.cancellation ??= terminateCommands([...this.commands]));
   }
+}
 
-  private async terminate(commands: CommandAdmission[]): Promise<void> {
-    const processes = commands.flatMap((command) => {
-      command.background = undefined;
-      command.client.closeAdmission(command);
-      return [...command.processes];
-    });
-    // These closures own concrete children. Native numeric process IDs may already belong to a successor.
-    const results = await Promise.allSettled(processes.map((process) => process.terminate()));
-    const failures = results.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
+async function terminateCommands(commands: CommandAdmission[]): Promise<void> {
+  const processes = commands.flatMap((command) => {
+    command.background = undefined;
+    command.client.closeAdmission(command);
+    return [...command.processes];
+  });
+  const results = await Promise.allSettled(processes.map((process) => process.terminate()));
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      "Codex native process cleanup failed; background work remains unsettled",
     );
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures,
-        "Codex native process cleanup failed; background work remains unsettled",
-      );
-    }
   }
 }

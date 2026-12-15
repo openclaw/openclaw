@@ -1,5 +1,3 @@
-// Defines cron scheduling configuration types.
-
 import type { z } from "zod";
 import type { SecretInput } from "./types.secrets.js";
 import type { SsrFPolicyConfig } from "./types.ssrf.js";
@@ -11,12 +9,12 @@ export type CronFailureAlertConfig = NonNullable<CronSchemaInput["failureAlert"]
 
 export type CronFailureDestinationConfig = Pick<
   CronFailureAlertConfig,
-  "channel" | "to" | "accountId" | "mode"
+  "channel" | "to" | "threadId" | "accountId" | "mode"
 >;
 
+export type CronDefaultDeliveryDestinationConfig = NonNullable<CronSchemaInput["delivery"]>;
+
 export type CronConfig = Omit<CronSchemaInput, "webhookToken" | "webhookSsrfPolicy"> & {
-  /** Bearer token for cron webhook POST delivery. */
   webhookToken?: SecretInput;
-  /** SSRF policy for all outbound cron webhook deliveries. */
   webhookSsrfPolicy?: SsrFPolicyConfig;
 };

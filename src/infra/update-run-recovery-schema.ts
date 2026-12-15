@@ -21,11 +21,6 @@ const runtime = z.strictObject({
   buildId: exactText.nullable(),
 });
 
-/** Observed readiness facts only. The producer must preserve its original recovery
- * claim/revision across awaited health and HTTP probes. No serialized authority.
- * Deliberately no legacy transform: transcript receipts cannot establish readiness,
- * and rewriting them during read would also invalidate publication commitments.
- */
 const UpdateRecoveryReadinessReceiptSchema = z.strictObject({
   kind: z.literal("readiness", {
     error:
@@ -68,7 +63,6 @@ const UpdateRecoveryEffectSchema = z
     state: z.enum(["intent", "observed", "cancelled"]),
     cancelledByNativeEffectId: z.uuid().optional(),
     package: RecoveryPackageEffectSchema.optional(),
-    // Revalidated resource/lifecycle identity from its owner, never phase alone.
     observedIdentity: exactText.nullable(),
   })
   .refine(
@@ -95,9 +89,6 @@ const UpdateRecoveryRestoreProgressSchema = z
   })
   .refine((progress) => progress.phase === "preparing" || progress.planSha256 !== null);
 
-/** Exact storage projection of the checkpoint owner's ref and manifest binding.
- * Retained locators are inspection data only; these facts grant no restoration authority.
- */
 const checkpointRef = z.strictObject({
   checkpointId: z.uuid(),
   manifestPath: absolutePath,
@@ -105,7 +96,6 @@ const checkpointRef = z.strictObject({
 });
 const checkpoint = z.strictObject({
   ref: checkpointRef,
-  // Full checkpoints assembled from separately bound early files retain their locator.
   preimageRef: checkpointRef.optional(),
   binding: z.strictObject({
     runId: z.uuid(),
@@ -122,9 +112,6 @@ const afterImage = z.strictObject({
   boundAtRevision: counter,
 });
 
-// Decode-only compatibility for receipts persisted before readiness replaced model
-// probes. This is the exact retired storage shape, not an inference producer or a
-// conversion to current evidence. Keep it private to the inspection schema.
 const legacyIdentifier = z.string().min(1).max(256);
 const legacyAnchor = z.strictObject({ entryId: legacyIdentifier, seq: counter });
 const legacyServingReceipt = z
@@ -151,7 +138,6 @@ const legacyServingReceipt = z
   );
 const inspectionReceipt = z.union([UpdateRecoveryReadinessReceiptSchema, legacyServingReceipt]);
 
-/** Private operational state, never passed through the redacted history codec. */
 const recoveryInspectionRecordSchema = z
   .strictObject({
     runId: z.uuid(),
@@ -165,8 +151,6 @@ const recoveryInspectionRecordSchema = z
         state: z.enum(["prepared", "accepted"]),
       })
       .nullable(),
-    // Captured at admission, before config/service mutation. Missing legacy facts
-    // cannot be inferred from a later checkpoint reference.
     source: z
       .strictObject({
         stateDir: absolutePath,
@@ -179,19 +163,14 @@ const recoveryInspectionRecordSchema = z
     createdAtMs: counter,
     updatedAtMs: counter,
     effects: z.array(UpdateRecoveryEffectSchema).max(4096),
-    // File-only original bytes/absence; never a substitute for the post-stop checkpoint.
     preimages: checkpoint
       .omit({ preimageRef: true })
       .extend({ boundAtRevision: counter })
       .optional(),
     nativeManager: RecoveryNativeManagerSchema.optional(),
     checkpoint: checkpoint.optional(),
-    // Append-only owner-reopened after-images. No defaults: preserve existing
-    // publication commitments for records written before this facility existed.
     afterImages: z.array(afterImage).max(4096).optional(),
     restore: UpdateRecoveryRestoreProgressSchema.nullable().default(null),
-    // Sealed in BOTH copies before publication; later live-only writes preserve it.
-    // Hash of the canonical publication row except this self-referential field.
     publication: z
       .strictObject({
         revision: counter,
@@ -215,8 +194,6 @@ const recoveryInspectionRecordSchema = z
         pairId: z.uuid().nullable(),
       })
       .optional(),
-    // Historical pre-package settlement (native state may have been restored),
-    // not a serving or database rollback receipt.
     preparationAborted: z
       .strictObject({
         reason: z.literal("interrupted-preparation"),
@@ -235,6 +212,7 @@ const recoveryInspectionRecordSchema = z
     primaryFailure: z.strictObject({ code: exactText, effectId: z.uuid().nullable() }).nullable(),
   })
   .superRefine((record, ctx) => {
+    const reportIssue = (message: string) => ctx.addIssue({ code: "custom", message });
     const aborted = record.preparationAborted;
     if (
       aborted &&
@@ -265,10 +243,7 @@ const recoveryInspectionRecordSchema = z
         !["previous", "both"].includes(record.package.observed.observation.launchers) ||
         record.package.observed.observation.successorLive)
     ) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Preparation settlement cannot carry effects or serving authority",
-      });
+      reportIssue("Preparation settlement cannot carry effects or serving authority");
     }
     const verification = record.verification;
     if (verification) {
@@ -291,10 +266,7 @@ const recoveryInspectionRecordSchema = z
         restart.observedIdentity !== receipt.gateway.bootId ||
         (!record.terminal && restart !== record.effects.at(-1))
       ) {
-        ctx.addIssue({
-          code: "custom",
-          message: "Verification evidence does not match recovery and restart",
-        });
+        reportIssue("Verification evidence does not match recovery and restart");
       }
     }
     if (
@@ -302,7 +274,7 @@ const recoveryInspectionRecordSchema = z
       record.terminal &&
       !isDeepStrictEqual(verification.receipt, record.terminal.receipt)
     ) {
-      ctx.addIssue({ code: "custom", message: "Terminal and verification receipts differ" });
+      reportIssue("Terminal and verification receipts differ");
     }
     const native = record.nativeManager;
     const nativeFinal = native ? currentUpdateRecoveryNativeFacts(native) : undefined;
@@ -352,17 +324,9 @@ const recoveryInspectionRecordSchema = z
                 effect.kind === "package-restore" ||
                 effect.kind === "checkpoint-restore"),
           )) ||
-        (record.terminal &&
-          nativeFinal &&
-          (nativeFinal.exists !== native.original.exists ||
-            nativeFinal.enabled !== native.original.enabled ||
-            nativeFinal.loaded !== native.original.loaded ||
-            nativeFinal.stopped !== native.original.stopped)))
+        (record.terminal && nativeFinal && !isDeepStrictEqual(nativeFinal, native.original)))
     ) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Native manager evidence must match admitted source and revision",
-      });
+      reportIssue("Native manager evidence must match admitted source and revision");
     }
     const early = record.preimages;
     if (
@@ -384,13 +348,10 @@ const recoveryInspectionRecordSchema = z
             record.checkpoint.ref.manifestSha256 === early.ref.manifestSha256)) ||
           (!early && record.checkpoint.preimageRef)))
     ) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Early file preimages must remain distinct from the full checkpoint",
-      });
+      reportIssue("Early file preimages must remain distinct from the full checkpoint");
     }
     if (record.package && record.package.descriptor.transactionId !== record.transactionId) {
-      ctx.addIssue({ code: "custom", message: "Package transaction differs from recovery" });
+      reportIssue("Package transaction differs from recovery");
     }
     for (const effect of record.effects) {
       if (effect.state === "cancelled") {
@@ -417,10 +378,7 @@ const recoveryInspectionRecordSchema = z
           start.after.stopped ||
           !(cancelledBeforeStart || stoppedAfterStart)
         ) {
-          ctx.addIssue({
-            code: "custom",
-            message: "Cancelled restart requires resolved native quiescence",
-          });
+          reportIssue("Cancelled restart requires resolved native quiescence");
         }
       }
       if (
@@ -432,7 +390,7 @@ const recoveryInspectionRecordSchema = z
           (effect.package.observed &&
             effect.observedIdentity !== effect.package.observed.observedIdentity))
       ) {
-        ctx.addIssue({ code: "custom", message: "Invalid typed package effect" });
+        reportIssue("Invalid typed package effect");
       }
     }
     if (
@@ -441,51 +399,36 @@ const recoveryInspectionRecordSchema = z
         record.terminal.receipt.runId !== record.runId ||
         record.terminal.pairId !== (record.retainedPair?.pairId ?? null))
     ) {
-      ctx.addIssue({ code: "custom", message: "Terminal outcome and selected pair differ" });
+      reportIssue("Terminal outcome and selected pair differ");
     }
-    if (record.terminal && "kind" in record.terminal.receipt) {
+    if (record.terminal) {
       const receipt = record.terminal.receipt;
       const role = record.terminal.status === "succeeded" ? "candidate" : "previous";
       const identity = role === "candidate" ? record.to : record.from;
-      const restart = record.effects.find((effect) => effect.effectId === receipt.effectId);
+      const restart =
+        "kind" in receipt
+          ? record.effects.find((effect) => effect.effectId === receipt.effectId)
+          : record.effects.findLast((effect) => effect.kind === "service-restart");
       if (
-        receipt.transactionId !== record.transactionId ||
-        receipt.runtime !== role ||
-        receipt.revision + 2 !== record.terminal.commitRevision ||
-        receipt.gateway.version !== identity.version ||
-        receipt.gateway.buildId !== identity.buildId ||
-        restart?.kind !== "service-restart" ||
-        restart.state !== "observed" ||
-        restart.runtime !== role ||
-        restart.observedIdentity !== receipt.gateway.bootId ||
-        (verification && !isDeepStrictEqual(verification.receipt, receipt))
-      ) {
-        ctx.addIssue({
-          code: "custom",
-          message: "Terminal readiness does not match its recorded restart",
-        });
-      }
-    }
-    if (record.terminal && !("kind" in record.terminal.receipt)) {
-      // Legacy receipts have no effect/claim fields. Validate against the stored
-      // final restart, without manufacturing the missing readiness bindings.
-      const receipt = record.terminal.receipt;
-      const role = record.terminal.status === "succeeded" ? "candidate" : "previous";
-      const identity = role === "candidate" ? record.to : record.from;
-      const restart = record.effects.findLast((effect) => effect.kind === "service-restart");
-      if (
-        (verification &&
-          (verification.runtime !== role || verification.effectId !== restart?.effectId)) ||
+        ("kind" in receipt
+          ? receipt.transactionId !== record.transactionId ||
+            receipt.runtime !== role ||
+            receipt.revision + 2 !== record.terminal.commitRevision ||
+            restart?.kind !== "service-restart" ||
+            (verification && !isDeepStrictEqual(verification.receipt, receipt))
+          : verification &&
+            (verification.runtime !== role || verification.effectId !== restart?.effectId)) ||
         receipt.gateway.version !== identity.version ||
         receipt.gateway.buildId !== identity.buildId ||
         restart?.state !== "observed" ||
         restart.runtime !== role ||
         restart.observedIdentity !== receipt.gateway.bootId
       ) {
-        ctx.addIssue({
-          code: "custom",
-          message: "Legacy terminal evidence differs from its recorded restart",
-        });
+        reportIssue(
+          "kind" in receipt
+            ? "Terminal readiness does not match its recorded restart"
+            : "Legacy terminal evidence differs from its recorded restart",
+        );
       }
     }
     const pair = record.retainedPair;
@@ -502,10 +445,7 @@ const recoveryInspectionRecordSchema = z
       (record.terminal?.status === "succeeded" && !pair) ||
       (record.terminal?.status === "rolled-back" && (pair || retention?.state !== "unselected"))
     ) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Recovery selection does not match committed package roles",
-      });
+      reportIssue("Recovery selection does not match committed package roles");
     }
     let cursor = 0;
     let revision = -1;
@@ -550,8 +490,6 @@ const recoveryInspectionRecordSchema = z
       refs.push(image.afterUpdate.ref);
     }
   });
-/** Execution/mutation decoding remains readiness-only. The inspection shape is
- * intentionally wider, so an inspected legacy row is not a mutation input. */
 const UpdateRecoveryRecordSchema = recoveryInspectionRecordSchema.safeExtend({
   verification: recoveryInspectionRecordSchema.shape.verification
     .unwrap()
@@ -569,13 +507,10 @@ const UpdateRecoveryRecordSchema = recoveryInspectionRecordSchema.safeExtend({
 export type UpdateRecoveryRecord = z.infer<typeof UpdateRecoveryRecordSchema>;
 export type UpdateRecoveryInspection = {
   readonly format: "current" | "legacy-serving";
-  /** Exact retained bytes; never serialize the parsed view back over the source. */
   readonly raw: string;
   readonly record: z.infer<typeof recoveryInspectionRecordSchema>;
 };
 
-/** Read-only historical inspection. Unknown/corrupt rows fail, never disappear.
- * No migration, receipt upgrade, claim acquisition, or mutation eligibility. */
 export function inspectUpdateRecovery(raw: string, runId: string): UpdateRecoveryInspection {
   if (Buffer.byteLength(raw) > MAX_RECOVERY_BYTES) {
     throw new Error("Update recovery record exceeds its storage limit");
@@ -615,24 +550,20 @@ export function decodeUpdateRecovery(raw: string, runId: string): UpdateRecovery
   return record;
 }
 
-/** Only decoded records may be tested: an aborted preparation is historical,
- * and can never confer restart, cleanup, or future claim authority. */
-export function isUpdateRecoveryPending(record: {
-  terminal?: unknown;
-  preparationAborted?: unknown;
-  retainedPair?: { state: string };
-  effects: readonly { state: string; kind?: string; package?: { outcome?: string } }[];
-}): boolean {
+export function isUpdateRecoveryPending(
+  record: Pick<
+    UpdateRecoveryInspection["record"],
+    "terminal" | "preparationAborted" | "restore" | "effects"
+  >,
+): boolean {
   return (
     !record.preparationAborted &&
     (!record.terminal ||
-      record.effects.some((effect) => effect.state === "intent") ||
-      (record.retainedPair?.state === "superseded" &&
-        !record.effects.some(
-          (effect) =>
-            effect.kind === "retirement" &&
-            effect.state === "observed" &&
-            effect.package?.outcome === "completed",
-        )))
+      (record.restore !== null && record.restore.phase !== "observed") ||
+      record.effects.some(
+        (effect) =>
+          effect.state === "intent" &&
+          !(effect.kind === "retirement" && effect.package?.intent.action === "retire"),
+      ))
   );
 }

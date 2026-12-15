@@ -1,14 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-# Build and bundle OpenClaw with its matching private worker runtime.
-# Outputs to dist/OpenClaw.app, or the explicitly selected cloud-worker app.
+
+
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/plistbuddy.sh"
+source "$ROOT_DIR/scripts/lib/mac-pnpm.sh"
 source "$ROOT_DIR/scripts/lib/swift-toolchain.sh"
 source "$ROOT_DIR/scripts/lib/build-metadata.sh"
 source "$ROOT_DIR/scripts/lib/mac-app-bundle.sh"
+REUSE_SOURCE_BUILD="${OPENCLAW_MAC_REUSE_BUILD:-0}"
+case "$REUSE_SOURCE_BUILD" in
+  0 | 1) ;;
+  *) echo "ERROR: OPENCLAW_MAC_REUSE_BUILD must be 0 or 1." >&2; exit 1 ;;
+esac
 CLOUD_WORKER_HOST="${OPENCLAW_MAC_CLOUD_WORKER_HOST:-0}"
 case "$CLOUD_WORKER_HOST" in
   0 | 1) ;;
@@ -68,12 +74,12 @@ if [[ "$CLOUD_WORKER_HOST" == "1" && "$SIGNING_VARIANT" != standard ]]; then
   echo "ERROR: Cloud worker packaging cannot use the elevation-host signing variant." >&2
   exit 1
 fi
-# OPENCLAW_SKIP_MLX_TTS=1 packages the app without the local MLX voice helper.
-# The helper pulls in the full mlx-swift Metal shader stack, which some beta
-# Xcode toolchains cannot compile (flaky `metal` diagnostics), needlessly
-# blocking unrelated dev/proof builds. Release builds must always ship the
-# helper (notarization verifies it), so refuse the skip there instead of
-# producing a silently incomplete release bundle.
+
+
+
+
+
+
 SKIP_MLX_TTS="${OPENCLAW_SKIP_MLX_TTS:-0}"
 if [[ "$SKIP_MLX_TTS" == "1" && "$BUILD_CONFIG" == "release" ]]; then
   echo "ERROR: OPENCLAW_SKIP_MLX_TTS is not allowed for release builds; the MLX voice helper must ship in release." >&2
@@ -84,7 +90,7 @@ if [[ "$BUILD_CONFIG" == "release" ]]; then
   OPENCLAW_REQUIRE_BUILD_METADATA=1
 fi
 BUILD_GIT_COMMIT="$(openclaw_resolve_git_commit "$ROOT_DIR")"
-if [[ "$BUILD_CONFIG" == "release" ]]; then
+if [[ "$BUILD_CONFIG" == "release" || "$REUSE_SOURCE_BUILD" == "1" ]]; then
   /bin/bash "$ROOT_DIR/scripts/apple-release-source-check.sh" \
     --root "$ROOT_DIR" \
     --expected-commit "$BUILD_GIT_COMMIT"
@@ -101,7 +107,7 @@ APP_BUILD="${APP_BUILD:-}"
 if [[ -n "${BUILD_ARCHS:-}" ]]; then
   BUILD_ARCHS_VALUE="${BUILD_ARCHS}"
 elif [[ "$BUILD_CONFIG" == "release" ]]; then
-  # Release packaging should be universal unless explicitly overridden.
+
   BUILD_ARCHS_VALUE="all"
 else
   BUILD_ARCHS_VALUE="$(uname -m)"
@@ -193,34 +199,26 @@ trap 'interrupt_package_build INT 130' INT
 trap 'interrupt_package_build TERM 143' TERM
 trap 'interrupt_package_build HUP 129' HUP
 
-PNPM_CMD=()
-
-resolve_pnpm_cmd() {
-  if command -v corepack >/dev/null 2>&1 && (cd "$ROOT_DIR" && corepack pnpm --version >/dev/null 2>&1); then
-    PNPM_CMD=(corepack pnpm)
-    return 0
+thin_macho_for_arch() {
+  local file="$1" arch="$2"
+  if [[ "$(/usr/bin/lipo -archs "$file")" == "$arch" ]]; then
+    return
   fi
-
-  if command -v pnpm >/dev/null 2>&1; then
-    PNPM_CMD=(pnpm)
-    return 0
+  local thin_file
+  thin_file=$(mktemp "$file.thin.XXXXXX")
+  if ! /usr/bin/lipo -thin "$arch" "$file" -output "$thin_file"; then
+    rm -f "$thin_file"
+    return 1
   fi
-
-  echo "ERROR: pnpm is not on PATH and corepack pnpm is unavailable. Install pnpm or run with Node/Corepack on PATH." >&2
-  exit 1
+  chmod "$(/usr/bin/stat -f '%Lp' "$file")" "$thin_file"
+  mv "$thin_file" "$file"
 }
 
-run_pnpm() {
-  if [[ "${#PNPM_CMD[@]}" -eq 0 ]]; then
-    resolve_pnpm_cmd
-  fi
-  (cd "$ROOT_DIR" && "${PNPM_CMD[@]}" "$@")
-}
-
-merge_framework_machos() {
+assemble_framework_machos() {
   local primary="$1"
   local dest="$2"
-  shift 2
+  local thin_arch="$3"
+  shift 3
   local others=("$@")
 
   archs_for() {
@@ -241,6 +239,12 @@ merge_framework_machos() {
   while IFS= read -r -d '' file; do
     if /usr/bin/file "$file" | /usr/bin/grep "Mach-O" >/dev/null; then
       local rel="${file#"$primary"/}"
+
+
+      if [[ -n "$thin_arch" ]]; then
+        thin_macho_for_arch "$dest/$rel" "$thin_arch"
+        continue
+      fi
       local primary_archs
       primary_archs=$(archs_for "$file")
       IFS=' ' read -r -a primary_arch_array <<< "$primary_archs"
@@ -283,7 +287,7 @@ PEEKABOO_LOCKED_SOURCE_COMMIT="$PEEKABOO_SOURCE_COMMIT"
 
 require_swift_toolchain
 
-if [[ "${SKIP_PNPM_INSTALL:-0}" != "1" ]]; then
+if [[ "$REUSE_SOURCE_BUILD" != "1" && "${SKIP_PNPM_INSTALL:-0}" != "1" ]]; then
   echo "📦 Ensuring deps (pnpm install --frozen-lockfile)"
   run_pnpm install --frozen-lockfile --config.node-linker=hoisted
 else
@@ -308,11 +312,23 @@ if [[ "$AUTO_CHECKS" == "true" && ! "$APP_BUILD" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-if [[ "${SKIP_TSC:-0}" == "1" ]]; then
-  echo "📦 SKIP_TSC no longer skips the app's private runtime; using the content-checked build cache"
+if [[ "$REUSE_SOURCE_BUILD" == "1" ]]; then
+
+
+  BUILD_TS="$(node --import "$ROOT_DIR/scripts/tsx.mjs" \
+    "$ROOT_DIR/scripts/verify-mac-source-build.mts" "$ROOT_DIR" "$APP_VERSION" "$BUILD_GIT_COMMIT")"
+  export OPENCLAW_BUILD_TIMESTAMP="$BUILD_TS"
+  echo "📦 Reusing verified source runtime (OPENCLAW_MAC_REUSE_BUILD=1)"
+else
+  if [[ "${SKIP_TSC:-0}" == "1" ]]; then
+    echo "📦 SKIP_TSC no longer skips the app's private runtime; using the content-checked build cache"
+  fi
+  echo "📦 Building JS (pnpm build)"
+
+
+  export OPENCLAW_RUN_NODE_SKIP_DTS_BUILD="${OPENCLAW_RUN_NODE_SKIP_DTS_BUILD:-1}"
+  run_pnpm build
 fi
-echo "📦 Building JS (pnpm build)"
-run_pnpm build
 
 node - "$ROOT_DIR/dist/build-info.json" "$APP_VERSION" "$BUILD_GIT_COMMIT" "$BUILD_TS" <<'NODE'
 const fs = require("node:fs");
@@ -325,8 +341,8 @@ NODE
 
 node "$ROOT_DIR/scripts/prepare-apple-mermaid.mjs"
 
-# pnpm build owns the Control UI and content-checked build stamps as well.
-# Private Swift and worker staging must stay outside the published dist tree.
+
+
 mkdir -p "$(dirname "$APP_DESTINATION")" "$ROOT_DIR/.artifacts"
 APP_STAGE_DIR="$(mktemp -d "$ROOT_DIR/.artifacts/.openclaw-package.XXXXXX")"
 APP_ROOT="$APP_STAGE_DIR/$APP_BUNDLE_NAME"
@@ -404,7 +420,7 @@ if [[ "${#BUILD_ARCHS[@]}" -gt 1 ]]; then
   /usr/bin/lipo -create "${BIN_INPUTS[@]}" -output "$APP_ROOT/Contents/MacOS/OpenClaw"
 fi
 chmod +x "$APP_ROOT/Contents/MacOS/OpenClaw"
-# SwiftPM outputs ad-hoc signed binaries; strip the signature before install_name_tool to avoid warnings.
+
 /usr/bin/codesign --remove-signature "$APP_ROOT/Contents/MacOS/OpenClaw" 2>/dev/null || true
 
 echo "🚚 Copying macOS control CLI"
@@ -433,29 +449,36 @@ else
   fi
   chmod +x "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT"
   /usr/bin/codesign --remove-signature "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT" 2>/dev/null || true
+
+  /usr/bin/install_name_tool -change @rpath/libswiftCompatibilitySpan.dylib \
+    @executable_path/../Frameworks/libswiftCompatibilitySpan.dylib \
+    "$APP_ROOT/Contents/MacOS/$MLX_TTS_HELPER_PRODUCT"
 fi
 
 SPARKLE_FRAMEWORK_PRIMARY="$(sparkle_framework_for_arch "$PRIMARY_ARCH")"
-if [ -d "$SPARKLE_FRAMEWORK_PRIMARY" ]; then
-  echo "✨ Embedding Sparkle.framework"
-  cp -R "$SPARKLE_FRAMEWORK_PRIMARY" "$APP_ROOT/Contents/Frameworks/"
-  if [[ "${#BUILD_ARCHS[@]}" -gt 1 ]]; then
-    OTHER_FRAMEWORKS=()
-    for arch in "${BUILD_ARCHS[@]}"; do
-      if [[ "$arch" == "$PRIMARY_ARCH" ]]; then
-        continue
-      fi
-      OTHER_FRAMEWORKS+=("$(sparkle_framework_for_arch "$arch")")
-    done
-    merge_framework_machos "$SPARKLE_FRAMEWORK_PRIMARY" "$APP_ROOT/Contents/Frameworks/Sparkle.framework" "${OTHER_FRAMEWORKS[@]}"
-  fi
-  chmod -R a+rX "$APP_ROOT/Contents/Frameworks/Sparkle.framework"
+echo "✨ Embedding Sparkle.framework"
+cp -R "$SPARKLE_FRAMEWORK_PRIMARY" "$APP_ROOT/Contents/Frameworks/"
+if [[ "${#BUILD_ARCHS[@]}" -gt 1 ]]; then
+  OTHER_FRAMEWORKS=()
+  for arch in "${BUILD_ARCHS[@]}"; do
+    if [[ "$arch" == "$PRIMARY_ARCH" ]]; then
+      continue
+    fi
+    OTHER_FRAMEWORKS+=("$(sparkle_framework_for_arch "$arch")")
+  done
+  assemble_framework_machos "$SPARKLE_FRAMEWORK_PRIMARY" "$APP_ROOT/Contents/Frameworks/Sparkle.framework" "" "${OTHER_FRAMEWORKS[@]}"
+else
+  assemble_framework_machos "$SPARKLE_FRAMEWORK_PRIMARY" "$APP_ROOT/Contents/Frameworks/Sparkle.framework" "$PRIMARY_ARCH"
 fi
+chmod -R a+rX "$APP_ROOT/Contents/Frameworks/Sparkle.framework"
 
 echo "📦 Copying Swift 6.2 compatibility libraries"
 SWIFT_COMPAT_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-6.2/macosx/libswiftCompatibilitySpan.dylib"
 if [ -f "$SWIFT_COMPAT_LIB" ]; then
   cp "$SWIFT_COMPAT_LIB" "$APP_ROOT/Contents/Frameworks/"
+  if [[ "${#BUILD_ARCHS[@]}" -eq 1 ]]; then
+    thin_macho_for_arch "$APP_ROOT/Contents/Frameworks/libswiftCompatibilitySpan.dylib" "$PRIMARY_ARCH"
+  fi
   chmod +x "$APP_ROOT/Contents/Frameworks/libswiftCompatibilitySpan.dylib"
 elif [[ "$BUILD_CONFIG" == "release" ]]; then
   echo "ERROR: Swift compatibility library not found at $SWIFT_COMPAT_LIB" >&2
@@ -515,7 +538,8 @@ for arch in "${BUILD_ARCHS[@]}"; do
 done
 
 echo "📦 Copying CLI installer"
-INSTALL_CLI_SRC="$ROOT_DIR/scripts/install-cli.sh"
+node "$ROOT_DIR/scripts/build-installers.mjs" "$APP_STAGE_DIR/installers"
+INSTALL_CLI_SRC="$APP_STAGE_DIR/installers/install-cli.sh"
 if [ ! -f "$INSTALL_CLI_SRC" ]; then
   echo "ERROR: CLI installer missing at $INSTALL_CLI_SRC" >&2
   exit 1
@@ -535,8 +559,8 @@ SWIFTPM_BUILD_PRODUCTS=("$(build_path_for_arch "$PRIMARY_ARCH")/$BUILD_CONFIG")
 if [[ "$SKIP_MLX_TTS" != "1" ]]; then
   SWIFTPM_BUILD_PRODUCTS+=("$(helper_products_for_arch "$PRIMARY_ARCH")")
 fi
-# Main app and helper dependencies share the signed Resources directory.
-# MLX loads its compiled Metal library from its resource bundle there.
+
+
 for build_products in "${SWIFTPM_BUILD_PRODUCTS[@]}"; do
   for resource_bundle_src in "$build_products"/*.bundle; do
     [[ -d "$resource_bundle_src" ]] || continue
@@ -620,6 +644,9 @@ stop_packaged_app_if_running() {
   return 1
 }
 
+echo "🔎 Verifying app native dependency closure"
+node "$ROOT_DIR/scripts/lib/mac-runtime-portability.mjs" "$APP_ROOT"
+
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   echo "🔏 Signing bundle with explicit SIGN_IDENTITY"
 else
@@ -629,8 +656,8 @@ fi
 codesign --verify --deep --strict "$APP_ROOT"
 if [[ "${CLOUD_WORKER_HOST:-0}" == "1" ]]; then
   signing_metadata="$(codesign -dv --verbose=4 "$APP_ROOT" 2>&1)"
-  if ! printf '%s\n' "$signing_metadata" | grep -q '^Authority=Developer ID Application:' ||
-     ! printf '%s\n' "$signing_metadata" | grep -Eq '^TeamIdentifier=[A-Z0-9]{10}$'; then
+  if ! grep -q '^Authority=Developer ID Application:' <<<"$signing_metadata" ||
+     ! grep -Eq '^TeamIdentifier=[A-Z0-9]{10}$' <<<"$signing_metadata"; then
     echo "ERROR: Cloud worker app did not receive a Developer ID Application signature." >&2
     exit 1
   fi
@@ -648,7 +675,7 @@ for arch in "${BUILD_ARCHS[@]}"; do
 done
 codesign --verify --deep --strict "$APP_ROOT"
 
-# Nothing touches the previous app until build, provisioning and signing pass.
+
 stop_packaged_app_if_running
 replace_mac_app_bundle "$APP_ROOT" "$APP_DESTINATION"
 

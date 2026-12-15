@@ -4,16 +4,18 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getAcpSessionManager } from "./control-plane/manager.js";
+import { isRejectedConfigOptionValue } from "./control-plane/manager.runtime-controls.js";
 import {
   buildConfiguredAcpSessionKey,
   normalizeText,
   type ConfiguredAcpBindingSpec,
+  type ConfiguredAcpTarget,
   type ResolvedConfiguredAcpBinding,
 } from "./persistent-bindings.types.js";
 
-function sessionStructurallyMatchesConfiguredBinding(params: {
+function sessionStructurallyMatchesConfiguredTarget(params: {
   cfg: OpenClawConfig;
-  spec: ConfiguredAcpBindingSpec;
+  spec: ConfiguredAcpTarget;
   meta: SessionAcpMeta;
 }): boolean {
   if (params.meta.state === "error") {
@@ -56,7 +58,19 @@ export async function ensureConfiguredAcpBindingSession(params: {
   cfg: OpenClawConfig;
   spec: ConfiguredAcpBindingSpec;
 }): Promise<{ ok: true; sessionKey: string } | { ok: false; sessionKey: string; error: string }> {
-  const sessionKey = buildConfiguredAcpSessionKey(params.spec);
+  return await ensureConfiguredAcpSession({
+    ...params,
+    sessionKey: buildConfiguredAcpSessionKey(params.spec),
+  });
+}
+
+export async function ensureConfiguredAcpSession(params: {
+  assertActive?: () => void;
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  spec: ConfiguredAcpTarget;
+}): Promise<{ ok: true; sessionKey: string } | { ok: false; sessionKey: string; error: string }> {
+  const { sessionKey } = params;
   const acpManager = getAcpSessionManager();
   const runtimeOptions = {
     ...(params.spec.model ? { model: params.spec.model } : {}),
@@ -72,27 +86,34 @@ export async function ensureConfiguredAcpBindingSession(params: {
     params.assertActive?.();
     if (
       resolution.kind === "ready" &&
-      sessionStructurallyMatchesConfiguredBinding({
+      sessionStructurallyMatchesConfiguredTarget({
         cfg: params.cfg,
         spec: params.spec,
         meta: resolution.meta,
       })
     ) {
-      // Apply before persisting: rejected controls must not overwrite accepted options.
-      // Model precedes effort; omission retains the selection because ACP has no unset.
       let currentOptions = resolution.meta.runtimeOptions;
       for (const key of ["model", "thinking"] as const) {
         const value = runtimeOptions[key];
         if (value !== undefined && normalizeText(currentOptions?.[key]) !== value) {
           params.assertActive?.();
-          currentOptions = await acpManager.setSessionConfigOption({
-            ...(params.assertActive ? { assertActive: params.assertActive } : {}),
-            cfg: params.cfg,
-            agentId: params.spec.agentId,
-            sessionKey,
-            key,
-            value,
-          });
+          try {
+            currentOptions = await acpManager.setSessionConfigOption({
+              ...(params.assertActive ? { assertActive: params.assertActive } : {}),
+              cfg: params.cfg,
+              agentId: params.spec.agentId,
+              sessionKey,
+              key,
+              value,
+            });
+          } catch (error) {
+            if (key !== "thinking" || !isRejectedConfigOptionValue(error)) {
+              throw error;
+            }
+            logVerbose(
+              `acp-configured-binding: ${sessionKey} keeps its accepted thinking level: ${formatErrorMessage(error)}`,
+            );
+          }
         }
       }
       return {
@@ -102,7 +123,6 @@ export async function ensureConfiguredAcpBindingSession(params: {
     }
 
     if (resolution.kind !== "none") {
-      params.assertActive?.();
       await acpManager.closeSession({
         ...(params.assertActive ? { assertActive: params.assertActive } : {}),
         cfg: params.cfg,
@@ -134,9 +154,7 @@ export async function ensureConfiguredAcpBindingSession(params: {
     };
   } catch (error) {
     const message = formatErrorMessage(error);
-    logVerbose(
-      `acp-configured-binding: failed ensuring ${params.spec.channel}:${params.spec.accountId}:${params.spec.conversationId} -> ${sessionKey}: ${message}`,
-    );
+    logVerbose(`acp-configured-session: failed ensuring ${sessionKey}: ${message}`);
     return {
       ok: false,
       sessionKey,
@@ -163,6 +181,6 @@ export async function ensureConfiguredAcpBindingReadyCore(params: {
   }
   return {
     ok: false,
-    error: ensured.error ?? "unknown error",
+    error: ensured.error,
   };
 }

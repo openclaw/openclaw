@@ -2,12 +2,13 @@ import {
   embeddedAgentLog,
   hasBeforeToolCallPolicy,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { startCodexAttemptThread } from "./attempt-startup.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
+import { listAllCodexAppServerModels } from "./models.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { readBoundedCodexRemoteWorkspaceFile } from "./remote-workspace-media.js";
+import { createCodexRemoteWorkspaceFileReader } from "./remote-workspace-media.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
   withCodexAppServerFastModeServiceTier,
@@ -18,7 +19,7 @@ import { CodexThreadPolicyHandoffError } from "./thread-policy.js";
 export async function startCodexAttemptRuntime(resources: CodexAttemptResources) {
   const {
     prompt,
-    state,
+    state: preparingState,
     trajectoryRecorder,
     startupTimeoutMs,
     buildNativeHookRelayFinalConfigPatch,
@@ -33,7 +34,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
   const {
     connection,
     runtimeParams,
-    preparedAuthBinding,
+    clientOptions,
     startupAuthAccountCacheKey,
     startupEnvApiKeyCacheKey,
     bundleMcpThreadConfig,
@@ -44,19 +45,19 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
   } = runtime;
   const { toolBridge, toolState } = attemptTools;
   const developerInstructions = joinPresentSections(
-    turnState.promptBuild.developerInstructions,
+    turnState.promptBuild.threadDeveloperInstructions ??
+      turnState.promptBuild.developerInstructions,
     attemptTools.configuredMcp?.diagnosticNotice,
   );
   const {
     params,
     attemptClientFactory,
+    callerOwnedAttemptClient,
     bindingStore,
     appServer,
     pluginConfig,
     computerUseConfig,
-    startupClientAuthProfileId,
     runtimeArtifactRequest,
-    startupPreparedAuth,
     agentDir,
     sessionAgentId,
     effectiveWorkspace,
@@ -67,39 +68,38 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     resolveReviewerPolicyContext,
     resolveRuntimeOptionsForCurrentBinding,
     startupAuthProfileId,
-    startupAuthRequirement,
   } = connection;
   let pluginAppServer = withCodexAppServerFastModeServiceTier(appServer, runtimeParams);
-  const loopDetectionEnabled =
-    (sessionAgentId && params.config
-      ? resolveAgentConfig(params.config, sessionAgentId)?.tools?.loopDetection?.enabled
-      : undefined) ??
-    params.config?.tools?.loopDetection?.enabled ??
-    false;
   try {
     void emitCodexAppServerEvent(params, {
       stream: "codex_app_server.lifecycle",
       data: { phase: "startup" },
     });
     const startupResult = await startCodexAttemptThread({
-      assertCurrent: connection.assertCurrent,
+      assertCurrent: () => {
+        connection.assertCurrent();
+        runtime.nativeExecutionPolicy.source?.();
+      },
+      assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
+      authority: connection.authority,
       attemptClientFactory,
+      callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
+      preparedRuntimePrompt: runtime.preparedRuntimePrompt,
       appServer: pluginAppServer,
       pluginConfig,
       computerUseConfig,
-      startupAuthProfileId: startupClientAuthProfileId,
-      startupAuthRequirement,
-      startupAuthBindingFingerprint: preparedAuthBinding?.fingerprint,
+      clientOptions,
       ...(runtimeArtifactRequest ? { runtimeArtifactRequest } : {}),
-      startupPreparedAuth,
       startupAuthAccountCacheKey,
       startupEnvApiKeyCacheKey,
       agentDir,
       config: params.config,
       shellEnvironment: connection.shellEnvironment,
       shellPathPrepend: connection.shellPathPrepend,
+      shellGitConfigParameters: connection.shellGitConfigParameters,
       disableLoginShell: connection.disableLoginShell,
       buildAttemptParams: () => ({ ...runtimeParams }),
       ...(effectiveRuntimeModelId !== runtimeParams.modelId
@@ -109,61 +109,81 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       effectiveWorkspace,
       effectiveCwd,
       dynamicTools: toolBridge.specs,
+      askUserAvailable: toolBridge.callableTools.some((tool) => tool.name === "ask_user"),
       persistentWebSearchAllowed: toolState.persistentWebSearchAllowed,
       webSearchAllowed: toolState.webSearchAllowed,
       developerInstructions,
-      skillsInstructions: context.skillsInstructions,
+      onDeveloperInstructions: prompt.setThreadDeveloperInstructions,
+      systemPromptReplaced: turnState.promptBuild.systemPromptReplaced,
+      refreshableInstructions: context.refreshableInstructions,
+      turnRefreshableInstructions: turnState.promptBuild.turnDeveloperInstructions,
       agentWorkspaceDeveloperInstructions: context.agentWorkspaceDeveloperInstructions,
       buildFinalConfigPatch: buildNativeHookRelayFinalConfigPatch,
       nativeModelAdmission: resources.nativeModelAdmission,
       nativeHookRelayRequired:
-        (nativeToolSurfaceEnabled &&
+        params.requireWorkspaceOnly !== true &&
+        ((nativeToolSurfaceEnabled &&
           params.pluginHarnessToolPolicyRestricted !== true &&
           (resources.nativeProcessAuthority?.requiresProcessAdmission ||
             resources.nativeModelAdmission === "required")) ||
-        (connection.options.nativeHookRelay?.enabled !== false &&
-          params.pluginHarnessToolPolicyRestricted !== true &&
-          connection.nativeHookRelayEvents.includes("pre_tool_use") &&
-          (hasBeforeToolCallPolicy() ||
-            (appServer.loopDetectionPreToolUseRelay &&
-              Boolean(connection.sandboxSessionKey) &&
-              loopDetectionEnabled))),
+          (connection.options.nativeHookRelay?.enabled !== false &&
+            params.pluginHarnessToolPolicyRestricted !== true &&
+            connection.nativeHookRelayEvents.includes("pre_tool_use") &&
+            hasBeforeToolCallPolicy())),
       bundleMcpThreadConfig,
       configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
+      directToolEndpoint: attemptTools.directToolEndpoint,
       nativeProviderWebSearchSupport,
       sandboxExecServerEnabled,
       sandbox,
       contextEngineProjection: promptState.contextEngineProjection,
+      historyBootstrapItems: promptState.historyBootstrapItems,
+      historyDeltaItems: promptState.historyDeltaItems,
       startupTimeoutMs,
       signal: runAbortController.signal,
       onStartupTimeout: () => runAbortController.abort("codex_startup_timeout"),
       onExecutionDisconnect: (error) => {
-        state.executionDisconnectError = error;
+        preparingState.executionDisconnectError = error;
         embeddedAgentLog.warn(error.message);
         runAbortController.abort("client_closed");
       },
       spawnedBy: params.spawnedBy,
     });
-    state.client = startupResult.client;
-    state.thread = startupResult.thread;
+    const state = Object.assign(preparingState, {
+      client: startupResult.client,
+      thread: startupResult.thread,
+      turnRouter: startupResult.turnRouter,
+    });
     state.runtimeArtifact = startupResult.runtimeArtifact;
-    state.turnRouter = startupResult.turnRouter;
     state.turnRoute = startupResult.turnRoute;
-    // Adopt cleanup ownership before any fallible validation of the started thread.
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
-    // Capture native authority only after this exact client's managed-policy
-    // preflight succeeds; startup retries may have replaced the initial client.
+    const thread = state.thread;
+    let pageTarget: Promise<number> | undefined;
+    toolState.getToolResultMaxBytes = () =>
+      thread.preparedToolResultMaxBytes ??
+      (pageTarget ??= listAllCodexAppServerModels({
+        includeHidden: true,
+        request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+          state.client.request<T>(method, requestParams, {
+            signal: runAbortController.signal,
+            timeoutMs: 2500,
+          }),
+      }).then(
+        ({ models }) =>
+          models.some((row) => row.model === (thread.model ?? effectiveRuntimeModelId))
+            ? 16_000
+            : 10_000,
+        () => 10_000,
+      ));
+    prompt.adoptThreadBaseInstructions(state.thread);
     await attemptTools.captureCronCreatorToolAllowlist();
     pluginAppServer = startupResult.pluginAppServer;
-    toolBridge.setRemoteWorkspaceFileReader?.((request) =>
-      readBoundedCodexRemoteWorkspaceFile({
-        ...request,
-        client: startupResult.client,
-      }),
+    toolBridge.setRemoteWorkspaceFileReader?.(
+      createCodexRemoteWorkspaceFileReader(startupResult.client, connection.authority),
     );
     if (
       usesSupervisionConnection &&
@@ -175,10 +195,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     }
     if (state.thread.lifecycle.action === "started" || state.thread.lifecycle.action === "forked") {
       const activePolicy = resolveReviewerPolicyContext(state.thread);
-      const activeConfig = await resolveRuntimeOptionsForCurrentBinding({
-        modelProvider: activePolicy.modelProvider,
-        model: activePolicy.model,
-      });
+      const activeConfig = await resolveRuntimeOptionsForCurrentBinding(activePolicy);
       connection.assertCurrent();
       const activeAppServer = resolveCodexAppServerForModelProvider({
         appServer: activeConfig,
@@ -229,11 +246,13 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       toolCount: flattenCodexDynamicToolFunctions(toolBridge.specs).length,
     });
     connection.mutable.pluginAppServer = pluginAppServer;
-    // Monitor setup still belongs to startup's resource cleanup boundary.
-    await resources.registerNativeSubagentMonitor(state.thread.threadId);
+    await resources.registerNativeSubagentMonitor(state);
+    return { ...resources, state };
   } catch (error) {
     throw error instanceof CodexThreadPolicyHandoffError
       ? error
-      : (state.executionDisconnectError ?? error);
+      : (preparingState.executionDisconnectError ?? error);
   }
 }
+
+export type StartedCodexAttemptResources = Awaited<ReturnType<typeof startCodexAttemptRuntime>>;

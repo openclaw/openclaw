@@ -8,6 +8,26 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 type ServerRequestHandler = (request: RpcRequest, signal: AbortSignal) => unknown;
 type NotificationHandler = (notification: CodexServerNotification) => Promise<void> | void;
 
+export function userMessage(text: string, timestamp: number) {
+  return {
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+    timestamp,
+  };
+}
+
+export function mockCall(mock: unknown, label: string, index = 0): unknown[] {
+  const call = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls?.at(index);
+  if (!call) {
+    throw new Error(`Expected ${label} call ${index + 1}`);
+  }
+  return call;
+}
+
+export function getMockRuntimeIdentity() {
+  return { serverVersion: CODEX_APP_SERVER_VERSION };
+}
+
 export function createCodexRequestRecorder() {
   const requests: Array<{ method: string; params: unknown }> = [];
   const waiters = new Map<string, ReturnType<typeof createDeferred<void>>>();
@@ -35,8 +55,6 @@ export function createCodexRequestRecorder() {
 export function createCronAuthorityCapabilityFixture(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["cronCreatorAuthorityCapability"]> {
-  // Mirror the gateway-minted capability instead of casting a partial fixture;
-  // transcript tools consume callerOrigin and future contract drift must type-fail.
   const abortController = new AbortController();
   return {
     active: true,
@@ -144,15 +162,21 @@ export function turnStartResult(turnId = "turn-1", status = "inProgress") {
 }
 
 export function createFakeCodexAppServerClient(
-  requestImpl: (method: string, params?: unknown, options?: unknown) => unknown = async () =>
-    undefined,
+  requestImpl: (
+    method: string,
+    params?: unknown,
+    options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
+  ) => unknown = async () => undefined,
 ) {
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  const exitHandlers = new Set<(client: CodexAppServerClient) => void>();
   const notificationHandlerReady = createDeferred<void>();
   const requestHandlerReady = createDeferred<void>();
   let closeError: Error | undefined;
+  let exited = false;
+  let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
     ...mockClientRuntimeMethods(),
@@ -171,7 +195,16 @@ export function createFakeCodexAppServerClient(
       closeHandlers.add(handler);
       return () => closeHandlers.delete(handler);
     },
+    addTransportExitHandler(handler: (client: CodexAppServerClient) => void) {
+      if (exited) {
+        handler(client);
+        return () => {};
+      }
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    },
     getCloseError: () => closeError,
+    getModelCatalogRevision: () => modelCatalogRevision,
   } as unknown as CodexAppServerClient;
 
   return {
@@ -182,6 +215,9 @@ export function createFakeCodexAppServerClient(
     request,
     requests: requestHandlers,
     async notify(notification: CodexServerNotification) {
+      if (notification.method === "account/updated") {
+        modelCatalogRevision += 1;
+      }
       await Promise.all(
         [...notificationHandlers].map((handler) => Promise.resolve(handler(notification))),
       );
@@ -204,6 +240,58 @@ export function createFakeCodexAppServerClient(
       for (const handler of closeHandlers) {
         handler(client);
       }
+      exited = true;
+      for (const handler of exitHandlers) {
+        handler(client);
+      }
     },
+  };
+}
+
+export function rateLimitsUpdated(resetsAt: number): CodexServerNotification {
+  return {
+    method: "account/rateLimits/updated",
+    params: {
+      rateLimits: {
+        limitId: "codex",
+        limitName: "Codex",
+        primary: { usedPercent: 100, windowDurationMins: 300, resetsAt },
+        secondary: null,
+        credits: null,
+        planType: "plus",
+        rateLimitReachedType: "rate_limit_reached",
+      },
+    },
+  };
+}
+
+export function nativeCommandItem(
+  id: string,
+  status: "inProgress" | "completed",
+  durationMs: number | null,
+) {
+  return {
+    type: "commandExecution",
+    id,
+    command: "git status --short",
+    cwd: "/tmp/workspace",
+    processId: null,
+    source: "agent",
+    status,
+    commandActions: [],
+    aggregatedOutput: status === "completed" ? "" : null,
+    exitCode: status === "completed" ? 0 : null,
+    durationMs,
+  };
+}
+
+export function disabledMcpServerStatus(name: string) {
+  return {
+    name,
+    serverInfo: null,
+    tools: {},
+    resources: [],
+    resourceTemplates: [],
+    authStatus: "unsupported",
   };
 }

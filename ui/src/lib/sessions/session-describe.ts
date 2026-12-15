@@ -1,9 +1,5 @@
+import type { SessionsDescribeParams } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import type {
-  SessionCapability,
-  SessionConnectionOwner,
-  SessionConnectionScope,
-} from "./session-capability.ts";
 import {
   areUiSessionKeysEquivalent,
   normalizeAgentId,
@@ -11,12 +7,17 @@ import {
 } from "./session-key.ts";
 import {
   parseSessionChangedEvent,
-  readSessionChangedEvent,
+  reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
 } from "./session-row-reconcile.ts";
+import type {
+  SessionConnectionOwner,
+  SessionConnectionScope,
+  SessionRequestClient,
+} from "./session-types.ts";
 
-type Params = Parameters<SessionCapability["describe"]>[0];
-type Result = Awaited<ReturnType<SessionCapability["describe"]>>;
+type Params = SessionsDescribeParams;
+type Result = { session?: GatewaySessionRow | null };
 type Read = {
   params: Params;
   scope: SessionConnectionScope;
@@ -28,7 +29,29 @@ type Read = {
 
 const MAX_DESCRIBED_SESSIONS = 128;
 
-/** Descriptor completeness belongs to the read owner, not to partial roster snapshots. */
+function sampleRuntime(result: Result, previous?: GatewaySessionRow | null): Result {
+  const session = result.session;
+  if (session?.runtimeMs === undefined) {
+    return result;
+  }
+  const sameSample =
+    previous &&
+    session.runtimeMs === previous.runtimeMs &&
+    session.status === previous.status &&
+    session.hasActiveRun === previous.hasActiveRun &&
+    session.lastRunId === previous.lastRunId &&
+    session.activeRunIds?.length === previous.activeRunIds?.length &&
+    (session.activeRunIds?.every((runId, index) => runId === previous.activeRunIds?.[index]) ??
+      true);
+  return {
+    ...result,
+    session: {
+      ...session,
+      runtimeSampledAt: sameSample ? (previous.runtimeSampledAt ?? Date.now()) : Date.now(),
+    },
+  };
+}
+
 export function createSessionDescribeReads(host: {
   connection: SessionConnectionOwner;
   canReuse: () => boolean;
@@ -36,7 +59,6 @@ export function createSessionDescribeReads(host: {
 }) {
   const reads = new Map<string, Read>();
   const trim = () => {
-    // Pending requests keep their subscribers; only completed reads consume the reuse budget.
     for (const [key, read] of reads) {
       if (reads.size <= MAX_DESCRIBED_SESSIONS) {
         break;
@@ -61,13 +83,14 @@ export function createSessionDescribeReads(host: {
       )
     );
   };
-  const describe: SessionCapability["describe"] = async (params, options = {}) => {
+  const describe = async (
+    params: Params,
+    options: { refresh?: boolean; timeoutMs?: number; client?: SessionRequestClient } = {},
+  ): Promise<Result> => {
     const scope = host.connection.capture();
     const requestOptions: [] | [{ timeoutMs: number }] =
       options.timeoutMs === undefined ? [] : [{ timeoutMs: options.timeoutMs }];
     if (!scope || (options.client && options.client !== scope.client)) {
-      // Placement settlement retains its initiating client across a UI reconnect.
-      // Its explicit fresh read must never enter the replacement connection's cache.
       if (options.refresh && options.client) {
         return options.client.request<Result>("sessions.describe", params, ...requestOptions);
       }
@@ -85,12 +108,12 @@ export function createSessionDescribeReads(host: {
     ]);
     const read = reads.get(key);
     if (read && current(read) && !options.refresh && (!read.result || host.canReuse())) {
-      return read.promise;
+      return read.result ?? read.promise;
     }
     reads.delete(key);
     const request = scope.client.request<Result>("sessions.describe", params, ...requestOptions);
     const pending: Read = {
-      params: { ...params },
+      params,
       scope,
       promise: request,
       issuedRow: host.currentRow(params),
@@ -98,13 +121,7 @@ export function createSessionDescribeReads(host: {
     };
     pending.promise = request.then(
       (response) => {
-        const result =
-          response.session?.runtimeMs === undefined
-            ? response
-            : {
-                ...response,
-                session: { ...response.session, runtimeSampledAt: Date.now() },
-              };
+        const result = sampleRuntime(response);
         if (reads.get(key) === pending && host.connection.isCurrent(scope)) {
           pending.result = result;
           if (!pending.reusable || !host.canReuse() || !current(pending)) {
@@ -133,15 +150,13 @@ export function createSessionDescribeReads(host: {
       const completeAncestors = Array.isArray(
         parseSessionChangedEvent(payload)?.[1].ancestorSessions,
       );
-      // An unlisted ancestor can belong to another agent or sit outside every
-      // held roster. No descriptor from before an incomplete tree event is certified.
       if (!completeAncestors) {
         reads.clear();
         return;
       }
       const targets = sessionChangedSnapshots(payload).flatMap((snapshot) => {
-        const target = readSessionChangedEvent(snapshot);
-        return target ? [target] : [];
+        const target = parseSessionChangedEvent(snapshot);
+        return target && !target[0].isAncestorReference ? [target] : [];
       });
       if (!targets.length) {
         reads.clear();
@@ -149,17 +164,39 @@ export function createSessionDescribeReads(host: {
       }
       for (const [key, read] of reads) {
         const agentId = parseAgentSessionKey(read.params.key)?.agentId ?? read.params.agentId;
-        if (
-          targets.some((target) => {
-            const targetAgentId = target.agentId ?? parseAgentSessionKey(target.key)?.agentId;
-            return (
-              areUiSessionKeysEquivalent(target.key, read.params.key) &&
-              (!agentId ||
-                !targetAgentId ||
-                normalizeAgentId(targetAgentId) === normalizeAgentId(agentId))
-            );
-          })
-        ) {
+        const target = targets.find(([info]) => {
+          const targetAgentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
+          return (
+            areUiSessionKeysEquivalent(info.key, read.params.key) &&
+            (!agentId ||
+              !targetAgentId ||
+              normalizeAgentId(targetAgentId) === normalizeAgentId(agentId))
+          );
+        });
+        if (!target) {
+          continue;
+        }
+        const previous = read.result?.session;
+        const next =
+          previous &&
+          target[1].session &&
+          target[0].sessionId === previous.sessionId &&
+          !target[2].rowMode
+            ? reconcileParsedSessionChangedRow(previous, target, { archivedFilter: "all" })
+                .admittedRow
+            : undefined;
+        if (next) {
+          if (!read.params.includeDerivedTitles || target[2].derivedTitle === undefined) {
+            delete next.derivedTitle;
+          }
+          if (!read.params.includeLastMessage || target[2].lastMessagePreview === undefined) {
+            delete next.lastMessagePreview;
+          }
+          if (!read.params.includeLastMessage || target[2].lastAssistantMessage === undefined) {
+            delete next.lastAssistantMessage;
+          }
+          read.result = sampleRuntime({ session: next }, previous);
+        } else {
           reads.delete(key);
         }
       }

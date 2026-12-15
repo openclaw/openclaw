@@ -1,19 +1,44 @@
-// Structural formatting stays policy-free. Core and memory-host adapters intentionally inject
-// owner-specific redactors; bypassing them would weaken redaction and break one-argument APIs.
+export { toStringifiedError } from "./stringified-error.js";
+
 export type FormatErrorMessageOptions = {
   includeCode?: boolean;
-  redact: (text: string) => string;
+  redact?: (text: string) => string;
 };
 
 const STRUCTURED_ERROR_OWNED_FIELDS = new Set(["cause", "message", "name", "stack"]);
 const STRUCTURED_ERROR_PROTOTYPE_FIELDS = new Set(["__proto__", "constructor", "prototype"]);
+const PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND = Symbol.for(
+  "openclaw.provider-auth-persistence-error",
+);
+
+export class ProviderAuthPersistenceError extends AggregateError {
+  readonly [PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND] = true;
+  readonly persistenceError: unknown;
+  readonly cleanupError: unknown;
+
+  constructor(message: string, persistenceError: unknown, { cause }: { cause: unknown }) {
+    super([persistenceError, cause], message, { cause });
+    this.persistenceError = persistenceError;
+    this.cleanupError = cause;
+  }
+}
+
+function isProviderAuthPersistenceError(value: Error): value is ProviderAuthPersistenceError {
+  try {
+    return (
+      PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND in value &&
+      value[PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND] === true
+    );
+  } catch {
+    return false;
+  }
+}
 
 function isErrorObject(value: unknown): value is Error {
   try {
     if (value instanceof Error) {
       return true;
     }
-    // VM and worker realms have distinct Error constructors; retain their diagnostic fields.
     return Object.prototype.toString.call(value) === "[object Error]";
   } catch {
     return false;
@@ -31,27 +56,11 @@ function isAggregateErrorObject(error: Error): boolean {
         return true;
       }
     }
-  } catch {
-    // An opaque prototype must not promote arbitrary errors-array metadata into causes.
-  }
+  } catch {}
   return false;
 }
 
-function readProperty(
-  value: object,
-  key:
-    | "cause"
-    | "code"
-    | "status"
-    | "errors"
-    | "message"
-    | "name"
-    | "error"
-    | "suppressed"
-    | "reason"
-    | "original"
-    | "data",
-): unknown {
+function readProperty(value: object, key: string): unknown {
   try {
     return (value as Record<string, unknown>)[key];
   } catch {
@@ -72,9 +81,7 @@ function formatStatusAndCode(value: unknown): string | undefined {
     if (Object.keys(value).some((key) => key !== "status" && key !== "code")) {
       return undefined;
     }
-  } catch {
-    // Proxy enumeration can fail; retain the safe status/code fallback below.
-  }
+  } catch {}
   const statusValue = readProperty(value, "status");
   const codeValue = readProperty(value, "code");
   if (statusValue === undefined && codeValue === undefined) {
@@ -98,9 +105,7 @@ function stringifyUnknown(value: unknown): string {
     if (json !== undefined) {
       return json;
     }
-  } catch {
-    // Fall through to the stable object tag below.
-  }
+  } catch {}
   try {
     return Object.prototype.toString.call(value);
   } catch {
@@ -114,18 +119,27 @@ export function readErrorCauses(current: Record<string, unknown>): unknown[] {
   }
   const cause = readProperty(current, "cause");
   const errors = isAggregateErrorObject(current) ? readProperty(current, "errors") : undefined;
-  // Downlevel await-using emits a named Error; both failure fields exist even for nullish throws.
+  const persistenceFailures = isProviderAuthPersistenceError(current)
+    ? [readProperty(current, "persistenceError"), readProperty(current, "cleanupError")]
+    : [];
   const suppressed =
     readErrorText(current, "name") === "SuppressedError"
       ? [readProperty(current, "error"), readProperty(current, "suppressed")].map((failure) =>
           failure == null ? String(failure) : failure,
         )
       : [];
-  return [cause || undefined, ...(Array.isArray(errors) ? errors : []), ...suppressed];
+  return [
+    ...persistenceFailures,
+    cause || undefined,
+    ...(Array.isArray(errors) ? errors : []),
+    ...suppressed,
+  ];
 }
 
-/** Formats unknown errors with cause/aggregate details, structured codes, and secret redaction. */
-export function formatErrorMessage(value: unknown, options: FormatErrorMessageOptions): string {
+export function formatErrorMessage(
+  value: unknown,
+  options: FormatErrorMessageOptions = {},
+): string {
   let formatted: string;
   if (isErrorObject(value)) {
     formatted = readErrorText(value, "message") || readErrorText(value, "name") || "Error";
@@ -137,17 +151,6 @@ export function formatErrorMessage(value: unknown, options: FormatErrorMessageOp
       formatted += ` | ${message}`;
       seenMessages.add(message);
     };
-    // Wrappers routinely embed the cause verbatim ("failed to parse X: <cause.message>"),
-    // which exact-match dedupe misses, so the whole sentence prints twice. Codes stay on
-    // their own: a trailing bare code is this formatter's convention even when the detail
-    // already names it.
-    const appendCauseErrorMessage = (message: string | undefined): void => {
-      if (message && formatted.includes(message)) {
-        seenMessages.add(message);
-        return;
-      }
-      appendCauseMessage(message);
-    };
     if (options.includeCode) {
       const code = readProperty(value, "code");
       if (typeof code === "string" || typeof code === "number") {
@@ -157,7 +160,12 @@ export function formatErrorMessage(value: unknown, options: FormatErrorMessageOp
     const causes = collectErrorGraphCandidates(value, readErrorCauses);
     for (const cause of causes.slice(1)) {
       if (isErrorObject(cause)) {
-        appendCauseErrorMessage(readErrorText(cause, "message"));
+        const message = readErrorText(cause, "message");
+        if (message && formatted.includes(message)) {
+          seenMessages.add(message);
+        } else {
+          appendCauseMessage(message);
+        }
         const code = readProperty(cause, "code");
         if (typeof code === "string" || typeof code === "number") {
           appendCauseMessage(String(code));
@@ -165,23 +173,31 @@ export function formatErrorMessage(value: unknown, options: FormatErrorMessageOp
       } else if (typeof cause === "string") {
         appendCauseMessage(cause);
       } else {
-        // Mirror the top-level branch: an object cause with keys beyond
-        // status/code makes formatStatusAndCode return undefined, so fall
-        // back to stringifyUnknown rather than dropping the cause entirely.
         appendCauseMessage(formatStatusAndCode(cause) ?? stringifyUnknown(cause));
       }
     }
   } else {
     formatted = formatStatusAndCode(value) ?? stringifyUnknown(value);
   }
-  return options.redact(formatted);
+  return options.redact ? options.redact(formatted) : formatted;
 }
 
-/**
- * Normalizes an unknown thrown value into an Error. Non-Error objects become
- * the `cause` and have their enumerable fields copied so structured details
- * (codes, statuses) survive the coercion.
- */
+export function formatErrorStackWithMessage(error: Error): string {
+  const name = readErrorText(error, "name") || "Error";
+  const message = readErrorText(error, "message") ?? "";
+  const stack = readProperty(error, "stack");
+  if (typeof stack !== "string" || !stack) {
+    return message || name;
+  }
+  if (!message || stack.includes(message)) {
+    return stack;
+  }
+  const header = `${name}: ${message}`;
+  const lineEnd = stack.indexOf("\n");
+  const firstLine = lineEnd < 0 ? stack : stack.slice(0, lineEnd);
+  return firstLine === name ? header + stack.slice(firstLine.length) : `${header}\n${stack}`;
+}
+
 export function toErrorObject(value: unknown, fallbackMessage: string): Error {
   if (value instanceof Error) {
     return value;
@@ -196,7 +212,6 @@ export function toErrorObject(value: unknown, fallbackMessage: string): Error {
   return error;
 }
 
-/** Preserves structured details while isolating hostile object field access. */
 export function toStructuredErrorObject(value: unknown): Error {
   if (value instanceof Error) {
     return value;
@@ -222,27 +237,16 @@ export function toStructuredErrorObject(value: unknown): Error {
           enumerable: true,
           configurable: true,
         });
-      } catch {
-        // Skip fields whose getters or property definitions reject access.
-      }
+      } catch {}
     }
-  } catch {
-    // Opaque proxies may reject enumeration; preserve the original failure as the cause.
-  }
+  } catch {}
   return error;
 }
 
-/** Preserves Error values and stringifies every other value into a new Error. */
-export function toStringifiedError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value));
-}
-
-/** Reads Error messages unchanged and stringifies every other value. */
 export function coerceErrorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
 }
 
-/** Renders a non-Error cause as useful text without throwing. */
 export function stringifyNonErrorCause(value: unknown): string {
   if (value === null) {
     return "null";
@@ -258,6 +262,23 @@ export function stringifyNonErrorCause(value: unknown): string {
   } catch {
     return Object.prototype.toString.call(value);
   }
+}
+
+export function mapErrorCauseChain(error: Error, renderError: (error: Error) => string): string[] {
+  const segments = [renderError(error)];
+  let current: unknown = error.cause;
+  let depth = 0;
+  while (current !== undefined && current !== null && depth < 8) {
+    if (current instanceof Error) {
+      segments.push(renderError(current));
+      current = current.cause;
+    } else {
+      segments.push(stringifyNonErrorCause(current));
+      current = undefined;
+    }
+    depth += 1;
+  }
+  return segments;
 }
 
 export function extractErrorCode(err: unknown): string | undefined {
@@ -287,7 +308,6 @@ export function collectErrorGraphCandidates(
   const candidates: unknown[] = [err];
   const seen = new Set<unknown>().add(err);
 
-  // First discovery fixes breadth-first order; the returned array is also the worklist.
   for (const current of candidates) {
     if (!current || typeof current !== "object" || !resolveNested) {
       continue;

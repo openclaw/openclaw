@@ -2,16 +2,11 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 
-// Command carriers are executables that can hide the real command behind
-// wrapper-specific options, environment assignments, or shell-style splitting.
-export const COMMAND_CARRIER_EXECUTABLES = new Set(["sudo", "doas", "env", "command", "builtin"]);
-
 export const SOURCE_EXECUTABLES = new Set([".", "source"]);
 
 const MAX_ENV_SPLIT_PAYLOAD_DEPTH = 32;
 
 const COMMAND_EXECUTING_OPTIONS = new Set(["-p"]);
-const COMMAND_QUERY_OPTIONS = new Set(["-v", "-V"]);
 const ENV_OPTIONS_WITH_VALUE = new Set([
   "-C",
   "-P",
@@ -114,19 +109,11 @@ function parseCarrierOptionToken(
   if (token.startsWith("--")) {
     const option = parseInlineOptionToken(token);
     const name = option.name;
-    if (
-      standaloneOptions.has(name) ||
-      optionsWithValue.has(name) ||
-      nonExecutingOptions.has(name)
-    ) {
-      const parsedOption: ParsedCarrierOption = {
-        name,
-        hasInlineValue: option.hasInlineValue,
-      };
-      if (option.hasInlineValue) {
-        parsedOption.inlineValue = option.inlineValue;
-      }
-      return [parsedOption];
+    if (nonExecutingOptions.has(name)) {
+      return null;
+    }
+    if (standaloneOptions.has(name) || optionsWithValue.has(name)) {
+      return [option];
     }
     return null;
   }
@@ -138,6 +125,9 @@ function parseCarrierOptionToken(
   const options: ParsedCarrierOption[] = [];
   for (let index = 1; index < token.length; index += 1) {
     const name = `-${token[index] ?? ""}`;
+    if (nonExecutingOptions.has(name)) {
+      return null;
+    }
     if (optionsWithValue.has(name)) {
       options.push({
         name,
@@ -146,7 +136,7 @@ function parseCarrierOptionToken(
       });
       return options;
     }
-    if (standaloneOptions.has(name) || nonExecutingOptions.has(name)) {
+    if (standaloneOptions.has(name)) {
       options.push({ name, hasInlineValue: false });
       continue;
     }
@@ -155,50 +145,24 @@ function parseCarrierOptionToken(
   return options.length > 0 ? options : null;
 }
 
-function knownCarrierOptionConsumesNextValue(
-  options: readonly ParsedCarrierOption[],
-  optionsWithValue: ReadonlySet<string>,
-  nonExecutingOptions: ReadonlySet<string> = new Set(),
-): boolean | null {
-  let consumesNextValue = false;
-  for (const option of options) {
-    if (nonExecutingOptions.has(option.name)) {
-      return null;
-    }
-    if (optionsWithValue.has(option.name)) {
-      consumesNextValue = !option.hasInlineValue;
-    }
-  }
-  return consumesNextValue;
-}
-
-function stripSudoEnvAssignmentsFromCommandArgv(
-  executable: string,
-  argv: string[],
-): string[] | null {
-  if (executable !== "sudo") {
-    return argv.length > 0 ? argv : null;
-  }
-  let index = 0;
-  while (index < argv.length && isEnvAssignmentToken(argv[index] ?? "")) {
-    index += 1;
-  }
-  return index < argv.length ? argv.slice(index) : null;
-}
-
 function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-): string[] | null {
+): { argv: string[]; assignmentKeys: string[] } | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
-  // env -S can recursively introduce another env wrapper; keep a bounded depth
-  // so malicious argv cannot create unbounded parser work.
-  return resolveEnvCarriedArgv(["env", ...carriedArgv], depth + 1) ?? carriedArgv;
+  const innerEnvArgv = ["env", ...carriedArgv];
+  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1);
+  return inner
+    ? {
+        argv: inner.splitArgv ?? innerEnvArgv.slice(inner.commandIndex),
+        assignmentKeys: inner.assignmentKeys,
+      }
+    : { argv: carriedArgv, assignmentKeys: [] };
 }
 
 type ParsedEnvInvocationPrelude = {
@@ -208,7 +172,6 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
-/** Parse the option and assignment prelude of an `env` invocation. */
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
@@ -217,6 +180,7 @@ export function parseEnvInvocationPrelude(
     return null;
   }
   let usesModifiers = false;
+  let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -225,18 +189,17 @@ export function parseEnvInvocationPrelude(
     }
     if (isEnvAssignmentToken(token)) {
       usesModifiers = true;
-      const delimiter = token.indexOf("=");
-      if (delimiter > 0) {
-        assignmentKeys.push(token.slice(0, delimiter));
+      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      continue;
+    }
+    if (optionsAllowed && (token === "-" || token === "--")) {
+      optionsAllowed = false;
+      if (token === "-") {
+        usesModifiers = true;
       }
       continue;
     }
-    if (token === "--" || token === "-") {
-      return index + 1 < argv.length
-        ? { assignmentKeys, commandIndex: index + 1, usesModifiers }
-        : null;
-    }
-    if (token.startsWith("-")) {
+    if (optionsAllowed && token.startsWith("-")) {
       const option = parseCarrierOptionToken(token, ENV_STANDALONE_OPTIONS, ENV_OPTIONS_WITH_VALUE);
       if (!option) {
         return null;
@@ -247,21 +210,20 @@ export function parseEnvInvocationPrelude(
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
         const trailingIndex = payloadIndex + 1;
-        const splitArgv =
+        const split =
           typeof payload === "string"
             ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
             : null;
-        return splitArgv
+        return split
           ? {
-              assignmentKeys,
+              assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
               commandIndex: trailingIndex,
-              splitArgv,
+              splitArgv: split.argv,
               usesModifiers,
             }
           : null;
       }
-      const consumeNextValue = knownCarrierOptionConsumesNextValue(option, ENV_OPTIONS_WITH_VALUE);
-      if (consumeNextValue) {
+      if (option.some((entry) => ENV_OPTIONS_WITH_VALUE.has(entry.name) && !entry.hasInlineValue)) {
         index += 1;
       }
       continue;
@@ -276,22 +238,16 @@ export function envInvocationUsesModifiers(argv: string[]): boolean {
   return parsed?.usesModifiers ?? normalizeExecutableToken(argv[0] ?? "") === "env";
 }
 
-/** Return the argv carried by `env`, including argv reconstructed from `env -S`. */
 export function unwrapEnvInvocation(argv: string[]): string[] | null {
   return resolveEnvCarriedArgv(argv);
 }
 
-/** Resolve the command argv behind an `env` carrier, honoring bounded `env -S` recursion. */
 function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
   const parsed = parseEnvInvocationPrelude(argv, depth);
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
 }
 
 function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
-  const executable = normalizeExecutableToken(argv[0] ?? "");
-  if (executable !== "command" && executable !== "builtin") {
-    return null;
-  }
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--") {
@@ -301,9 +257,6 @@ function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
       return argv.slice(index);
     }
     const normalized = parseInlineOptionToken(token).name;
-    if (COMMAND_QUERY_OPTIONS.has(normalized)) {
-      return null;
-    }
     if (!COMMAND_EXECUTING_OPTIONS.has(normalized)) {
       return null;
     }
@@ -313,74 +266,62 @@ function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
 
 function resolveOptionCarrierArgv(argv: string[]): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
-  const standaloneOptions =
+  const profile: readonly [ReadonlySet<string>, ReadonlySet<string>, ReadonlySet<string>?] | null =
     executable === "sudo"
-      ? SUDO_STANDALONE_OPTIONS
+      ? [SUDO_STANDALONE_OPTIONS, SUDO_OPTIONS_WITH_VALUE, SUDO_NON_EXEC_OPTIONS]
       : executable === "doas"
-        ? DOAS_STANDALONE_OPTIONS
+        ? [DOAS_STANDALONE_OPTIONS, DOAS_OPTIONS_WITH_VALUE]
         : executable === "exec"
-          ? EXEC_STANDALONE_OPTIONS
+          ? [EXEC_STANDALONE_OPTIONS, EXEC_OPTIONS_WITH_VALUE]
           : null;
-  const optionsWithValue =
-    executable === "sudo"
-      ? SUDO_OPTIONS_WITH_VALUE
-      : executable === "doas"
-        ? DOAS_OPTIONS_WITH_VALUE
-        : executable === "exec"
-          ? EXEC_OPTIONS_WITH_VALUE
-          : null;
-  if (!standaloneOptions || !optionsWithValue) {
+  if (!profile) {
     return null;
   }
+  const [standaloneOptions, optionsWithValue, nonExecutingOptions] = profile;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       const commandArgv = argv.slice(token === "--" ? index + 1 : index);
-      return executable === "exec"
-        ? commandArgv
-        : stripSudoEnvAssignmentsFromCommandArgv(executable, commandArgv);
+      if (executable !== "sudo") {
+        return executable === "exec" || commandArgv.length > 0 ? commandArgv : null;
+      }
+      let assignmentIndex = 0;
+      while (
+        assignmentIndex < commandArgv.length &&
+        isEnvAssignmentToken(commandArgv[assignmentIndex] ?? "")
+      ) {
+        assignmentIndex += 1;
+      }
+      return assignmentIndex < commandArgv.length ? commandArgv.slice(assignmentIndex) : null;
     }
     const option = parseCarrierOptionToken(
       token,
       standaloneOptions,
       optionsWithValue,
-      executable === "sudo" ? SUDO_NON_EXEC_OPTIONS : undefined,
+      nonExecutingOptions,
     );
     if (!option) {
       return null;
     }
-    const consumeNextValue = knownCarrierOptionConsumesNextValue(
-      option,
-      optionsWithValue,
-      executable === "sudo" ? SUDO_NON_EXEC_OPTIONS : undefined,
-    );
-    if (consumeNextValue === null) {
-      return null;
-    }
-    if (consumeNextValue) {
+    if (option.some((entry) => optionsWithValue.has(entry.name) && !entry.hasInlineValue)) {
       index += 1;
     }
   }
   return null;
 }
 
-export function resolveCarrierCommandArgv(
-  argv: string[],
-  depth = 0,
-  options?: { includeExec?: boolean },
-): string[] | null {
+export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   switch (executable) {
     case "env":
-      return resolveEnvCarriedArgv(argv, depth);
+      return resolveEnvCarriedArgv(argv);
     case "command":
     case "builtin":
       return resolveCommandBuiltinCarriedArgv(argv);
     case "sudo":
     case "doas":
-      return resolveOptionCarrierArgv(argv);
     case "exec":
-      return options?.includeExec ? resolveOptionCarrierArgv(argv) : null;
+      return resolveOptionCarrierArgv(argv);
     default:
       return null;
   }

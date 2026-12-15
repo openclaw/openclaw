@@ -10,10 +10,14 @@ import {
 } from "./progress-format.js";
 import { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import { createQaSuiteEvidenceInvocation, rebaseQaSuiteEvidence } from "./suite-evidence.js";
-import { mapQaSuiteWithConcurrency, resolveQaSuiteWorkerStartStaggerMs } from "./suite-planning.js";
+import {
+  mapQaSuiteWithConcurrency,
+  resolveQaSuiteWorkerStartStaggerMs,
+  scenarioRequiresControlUi,
+} from "./suite-planning.js";
 import { createQaSuiteProgressController } from "./suite-progress.js";
 import { completeQaSuiteRun } from "./suite-run-completion.js";
-import { buildQaIsolatedScenarioWorkerParams } from "./suite-support.js";
+import { createQaSuiteRunResources } from "./suite-run-resources.js";
 import type {
   QaSuiteResolvedRunContext,
   QaSuiteResult,
@@ -22,7 +26,6 @@ import type {
   QaSuiteScenarioResult,
 } from "./suite-types.js";
 import {
-  createQaSuiteTransportAdapter,
   markQaSuiteNestedRun,
   requireQaSuiteStartLab,
   runQaSuiteCleanupSteps,
@@ -49,48 +52,15 @@ export async function runQaFlowSuiteIsolated(
     progressEnabled,
   } = context;
   const recording = await createQaSuiteEvidenceInvocation(params, context);
-  const ownsLab = !params?.lab;
   const startLab = requireQaSuiteStartLab(params?.startLab);
-  const lab =
-    params?.lab ??
-    (await startLab({
-      repoRoot,
-      host: "127.0.0.1",
-      port: 0,
-      embeddedGateway: "disabled",
-    }));
-  const transportFactoryResult = await createQaSuiteTransportAdapter({
-    adapterFactories: params?.adapterFactories,
-    channelDriver: params?.channelDriver,
-    channelId: params?.channelId,
-    adapterOptions: {
-      ...params?.adapterOptions,
-      scenarioIds: selectedScenarios.map((scenario) => scenario.id),
-    },
-    cleanupOnFailure: ownsLab ? () => lab.stop() : undefined,
-    outputDir,
-    state: lab.state,
-    transportId,
-  });
-  const transport = transportFactoryResult.adapter;
-  const artifactParams = {
-    repoRoot,
-    outputDir,
-    startedAt,
-    evidenceMode: params?.evidenceMode,
+  const {
+    lab,
+    ownsLab,
+    transportFactoryResult,
     transport,
-    providerMode,
-    primaryModel,
-    alternateModel,
-    fastMode,
-    concurrency,
-    channel: params?.channelId ?? transport.id,
-    channelDriver: transportFactoryResult.driver,
-    isolatedWorkers: true,
-    scenarioIds: params?.scenarioIds?.length
-      ? selectedScenarios.map((scenario) => scenario.id)
-      : undefined,
-  };
+    artifactParams: commonArtifactParams,
+  } = await createQaSuiteRunResources(params, context, "isolated");
+  const artifactParams = { ...commonArtifactParams, isolatedWorkers: true };
   const progress = createQaSuiteProgressController({
     lab,
     scenarios: selectedScenarios,
@@ -105,16 +75,10 @@ export async function runQaFlowSuiteIsolated(
     const partialScenarios = completedScenarioResults.filter(
       (scenario): scenario is QaSuiteScenarioResult => scenario !== undefined,
     );
-    const completedScenarioDefinitions = completedScenarioResults.flatMap((scenario, index) =>
-      scenario === undefined || selectedScenarios[index] === undefined
-        ? []
-        : [selectedScenarios[index]],
-    );
     if (partialScenarios.length === 0) {
       return;
     }
     artifactWriteQueue = artifactWriteQueue.then(async () => {
-      // Only this write is best effort; prior queue rejection must reach cleanup.
       try {
         const partialFinishedAt = new Date();
         const { report, reportPath } = await writeQaSuiteArtifacts({
@@ -122,7 +86,6 @@ export async function runQaFlowSuiteIsolated(
           status: "running",
           finishedAt: partialFinishedAt,
           scenarios: partialScenarios,
-          scenarioDefinitions: completedScenarioDefinitions,
           recordedEvidence: recording.snapshot(),
           writeEvidenceFile: false,
         });
@@ -138,8 +101,6 @@ export async function runQaFlowSuiteIsolated(
         );
       }
     });
-    // Observe callback rejection while workers drain; keep the rejected queue
-    // for cleanup aggregation rather than turning it into a successful write.
     void artifactWriteQueue.catch(() => {});
   };
 
@@ -150,8 +111,6 @@ export async function runQaFlowSuiteIsolated(
   let transportArtifacts: QaRunnerTransportArtifacts | undefined;
   try {
     if (params?.channelDriver === "live") {
-      // The parent only renders aggregate artifacts. Release its live credentials
-      // before child workers acquire the same exclusive transport lease.
       await transportFactoryResult.cleanupWithoutGateway();
       parentTransportCleaned = true;
     }
@@ -171,7 +130,6 @@ export async function runQaFlowSuiteIsolated(
         progress.markRunning([index]);
         const anchor = recording.invocation.anchors[index]!;
         const scenarioOutputDir = path.join(outputDir, "scenarios", anchor.id);
-        // Dispatch exists before child launch, including failures before its first result.
         const dispatchId = recording.invocation.begin(index, null, { diagnostic: true });
         let dispatchCompleted = false;
         let recordingStarted = false;
@@ -202,72 +160,69 @@ export async function runQaFlowSuiteIsolated(
           return scenarioResult;
         };
         try {
-          const workerParams = markQaSuiteNestedRun(
-            buildQaIsolatedScenarioWorkerParams({
-              repoRoot,
-              outputDir: scenarioOutputDir,
-              providerMode,
-              transportId,
-              channelDriver: params?.channelDriver,
-              channelId: params?.channelId,
-              primaryModel,
-              alternateModel,
-              fastMode,
-              startLab,
-              scenario,
-              input: params,
-            }),
-          );
+          const workerParams: QaSuiteRunParams = markQaSuiteNestedRun({
+            adapterFactories: params?.adapterFactories,
+            adapterOptions: params?.adapterOptions,
+            channelId: params?.channelId,
+            evidenceMode: params?.evidenceMode,
+            repoRoot,
+            sutOpenClawCommand: params?.sutOpenClawCommand,
+            mutateConfig: params?.mutateConfig,
+            outputDir: scenarioOutputDir,
+            providerMode,
+            transportId,
+            channelDriver: params?.channelDriver,
+            primaryModel,
+            alternateModel,
+            fastMode,
+            thinkingDefault: params?.thinkingDefault,
+            claudeCliAuthMode: params?.claudeCliAuthMode,
+            scenarioIds: [scenario.id],
+            ...(params?.scenarioDefinitions ? { scenarioDefinitions: [scenario] } : {}),
+            enabledPluginIds: params?.enabledPluginIds,
+            concurrency: 1,
+            startLab,
+            controlUiEnabled: params?.controlUiEnabled ?? scenarioRequiresControlUi(scenario),
+            transportReadyTimeoutMs: params?.transportReadyTimeoutMs,
+            workerStartStaggerMs: params?.workerStartStaggerMs,
+            forcedRuntime:
+              params?.forcedRuntime ??
+              (scenario.execution.kind === "flow" ? scenario.execution.runtime : undefined),
+            roundTripProbe:
+              params?.roundTripProbe?.scenarioId === scenario.id
+                ? params.roundTripProbe
+                : undefined,
+            writeEvidenceFile: params?.writeEvidenceFile,
+          });
           workerParams.evidenceAnchors = [anchor];
           const childInput = rebaseQaSuiteEvidence(
             recording.invocation.childInput(index),
             outputDir,
             scenarioOutputDir,
           );
-          if (childInput.schemaVersion !== 3) {
-            throw new Error("isolated child requires its captured invocation");
-          }
           workerParams.evidenceContinuation = childInput;
           workerParams.onEvidence = (summary) => {
-            childEvidence = structuredClone(summary);
+            childEvidence = summary;
           };
           startedScenarioIndexes.add(index);
           const childSuiteResult: QaSuiteResult = await runQaFlowSuite(workerParams);
-          if (childSuiteResult.evidence?.schemaVersion === 3) {
-            childEvidence = childSuiteResult.evidence;
-          }
+          childEvidence = childSuiteResult.evidence;
           const childSelectedId = importChild();
-          let scenarioResult = childSuiteResult.scenarios[0];
+          const scenarioResult = childSuiteResult.scenarios[0];
           if (!scenarioResult) {
             throw new Error("isolated scenario run returned no scenario result");
           }
-          if (childEvidence) {
-            if (!childSelectedId || scenarioResult.evidenceOccurrenceId !== childSelectedId) {
-              throw new Error("isolated result does not match its child's selected observation");
-            }
-            // The dispatch has no assertion claims. The child's actual result
-            // stays selected; a later parent failure gets a separate observation.
-            recordingStarted = true;
-            await recording.record(index, dispatchId, scenarioResult, {
-              importedEntries: [],
-              selectedId: childSelectedId,
-            });
-          } else {
-            // Only a result returned by this newly observed invocation is adapted.
-            // Historical v2 files cannot acquire guessed occurrence provenance.
-            const legacy = childSuiteResult.evidence
-              ? rebaseQaSuiteEvidence(childSuiteResult.evidence, scenarioOutputDir, outputDir)
-              : undefined;
-            recordingStarted = true;
-            scenarioResult = await recording.record(index, dispatchId, scenarioResult, {
-              importedEntries: legacy?.entries,
-            });
+          if (!childSelectedId || scenarioResult.evidenceOccurrenceId !== childSelectedId) {
+            throw new Error("isolated result does not match its child's selected observation");
           }
+          recordingStarted = true;
+          await recording.record(index, dispatchId, scenarioResult, {
+            importedEntries: [],
+            selectedId: childSelectedId,
+          });
           dispatchCompleted = true;
           return completeScenario(scenarioResult);
         } catch (error) {
-          // A failed evidence write is not a child failure and must not retry
-          // the same exclusive artifact name or mask its original error.
           if (recordingStarted && !dispatchCompleted) {
             throw error;
           }
@@ -311,7 +266,6 @@ export async function runQaFlowSuiteIsolated(
     throw error;
   } finally {
     const cleanupSteps = [
-      // Workers have settled, so this queue cannot grow during teardown.
       { phase: "partial artifacts", run: () => artifactWriteQueue },
       ...(!parentTransportCleaned
         ? [{ phase: "parent transport", run: () => transportFactoryResult.cleanupWithoutGateway() }]
@@ -338,7 +292,6 @@ export async function runQaFlowSuiteIsolated(
       ...artifactParams,
       finishedAt: terminalFinishedAt,
       scenarios: terminalScenarios,
-      scenarioDefinitions: selectedScenarios,
       recordedEvidence: recording.snapshot(),
       transportArtifacts,
       writeEvidenceFile: params?.writeEvidenceFile,

@@ -1,4 +1,10 @@
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asFiniteNumber,
+  isRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { safeParseQaJson } from "./json.js";
+import { readQaAssistantToolCalls } from "./runtime-transcript.js";
 
 function isCorrelationId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 1024;
@@ -35,7 +41,6 @@ function readHistoryActivity(
   ) {
     return undefined;
   }
-  // Public history strips private details after publishing these correlated blocks.
   return {
     ...result,
     input: call.arguments,
@@ -43,7 +48,6 @@ function readHistoryActivity(
   };
 }
 
-/** Read a terminal receipt or its canonical public-history projection. */
 export function readQaNestedToolActivity(message: Record<string, unknown>) {
   if (
     message.role !== "custom" ||
@@ -102,7 +106,6 @@ export function readQaNestedToolActivity(message: Record<string, unknown>) {
   };
 }
 
-/** QA-only call/result view; never writes synthetic turns into the transcript. */
 export function projectQaToolMessages(messages: readonly unknown[]): Record<string, unknown>[] {
   return messages.flatMap((message) => {
     if (!isRecord(message)) {
@@ -113,7 +116,6 @@ export function projectQaToolMessages(messages: readonly unknown[]): Record<stri
     }
     const nested = readQaNestedToolActivity(message);
     if (!nested) {
-      // Custom display blocks alone are not correlated execution evidence.
       return [];
     }
     const { input, result, ...activity } = nested;
@@ -141,8 +143,9 @@ type QaToolActivity = {
   toolName: string;
   input: unknown;
   kind: "tool" | "code-mode-control";
+  hasPendingCodeModeWait?: boolean;
+  nativeWait?: "matched" | "unconfirmed";
   callIndex: number;
-  /** Last transcript entry present when this operation was dispatched. */
   startAfterIndex?: number;
   resultIndex?: number;
   startedAt?: number;
@@ -160,20 +163,18 @@ type QaToolActivity = {
 function activityInput(input: unknown) {
   let value = isRecord(input) && typeof input.arguments === "string" ? input.arguments : input;
   if (typeof value === "string") {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
+    value = safeParseQaJson(value);
   }
   return isRecord(value) ? value : undefined;
 }
 
-function finiteTimestamp(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+export function readQaCodeModeSource(input: unknown) {
+  const args = activityInput(input);
+  const source = typeof args?.code === "string" ? args.code : args?.input;
+  return typeof source === "string" ? source : undefined;
 }
 
-function nativeCodeModeCellId(result: Record<string, unknown>) {
+function nativeCodeModeHeader(result: Record<string, unknown>) {
   const block = Array.isArray(result.content) ? result.content[0] : undefined;
   const content =
     typeof result.content === "string"
@@ -186,13 +187,7 @@ function nativeCodeModeCellId(result: Record<string, unknown>) {
   }
   let text = content;
   if (text.startsWith("[")) {
-    // The Codex transcript adapter preserves response arrays as JSON text.
-    let output: unknown;
-    try {
-      output = JSON.parse(text);
-    } catch {
-      return undefined;
-    }
+    const output = safeParseQaJson(text);
     const header = Array.isArray(output) ? output[0] : undefined;
     const headerText = isRecord(header) && header.type === "input_text" ? header.text : undefined;
     if (typeof headerText !== "string") {
@@ -200,21 +195,23 @@ function nativeCodeModeCellId(result: Record<string, unknown>) {
     }
     text = headerText;
   }
-  // Runtime fixture adapters trim the newline after an empty Output section.
-  return /^Script running with cell ID (\S+)\r?\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\nOutput:(?:\r?\n|$)/u.exec(
+  return /^Script (?:running with cell ID (?<cell>\S+)|(?<completed>completed))\r?\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\nOutput:(?:\r?\n|$)/u.exec(
     text,
-  )?.[1];
+  )?.groups;
 }
 
-/** Correlated logical operations; dispatcher rows remain visible as control activity. */
-export function projectQaToolActivity(messages: readonly unknown[]): QaToolActivity[] {
+export function projectQaToolActivity(
+  messages: readonly unknown[],
+  options?: { traceNativeWait?: boolean },
+): QaToolActivity[] {
   const activity: QaToolActivity[] = [];
   const entryIndexes = new Map<string, number>();
   const calls = new Map<string, QaToolActivity>();
   const conflictingIds = new Set<string>();
   const parentIds = new Set<string>();
-  const codeModeRunIds = new Map<string, number>();
-  const nativeCellIds = new Map<string, number>();
+  const codeModeRunIds = new Map<string, QaToolActivity>();
+  const nativeCellIds = new Map<string, QaToolActivity>();
+  const ambiguousCells = options?.traceNativeWait ? new Set<string>() : undefined;
 
   const addCall = (call: QaToolActivity) => {
     const prior = call.toolCallId ? calls.get(call.toolCallId) : undefined;
@@ -244,7 +241,7 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       conflictingIds.add(id);
       return;
     }
-    const timestamp = finiteTimestamp(result.timestamp);
+    const timestamp = asFiniteNumber(result.timestamp);
     const isError = typeof result.isError === "boolean" ? result.isError : undefined;
     const details = isRecord(result.details) ? result.details : undefined;
     const shell =
@@ -269,7 +266,6 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
           ))) &&
       (call.startedAt === undefined || timestamp === undefined || timestamp >= call.startedAt);
     if (call.completed) {
-      // Identical receipt replays settle once; contradictory outcomes cannot prove success.
       if (completed && (call.successful !== successful || call.isError !== isError)) {
         conflictingIds.add(id);
       }
@@ -326,33 +322,23 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       settle(message, index);
       return;
     }
-    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    if (message.role !== "assistant") {
       return;
     }
-    for (const block of message.content) {
-      if (!isRecord(block) || !["toolCall", "toolUse", "tool_use"].includes(String(block.type))) {
-        continue;
-      }
-      const toolName = normalizeOptionalString(block.name);
-      if (!toolName) {
-        continue;
-      }
-      const input = block.arguments ?? block.input;
-      const controlInput = activityInput(input);
+    for (const call of readQaAssistantToolCalls(message)) {
+      const { block, id: toolCallId, name: toolName, arguments: input } = call;
       addCall({
-        toolCallId: normalizeOptionalString(block.id),
+        toolCallId,
         toolName,
         input,
         kind:
           toolName === "exec" &&
-          (block.toolKind === "code_mode_exec" ||
-            typeof controlInput?.code === "string" ||
-            typeof controlInput?.input === "string")
+          (block.toolKind === "code_mode_exec" || readQaCodeModeSource(input) !== undefined)
             ? "code-mode-control"
             : "tool",
         callIndex: index,
         startAfterIndex: index - 1,
-        startedAt: finiteTimestamp(block.timestamp) ?? finiteTimestamp(message.timestamp),
+        startedAt: asFiniteNumber(block.timestamp) ?? asFiniteNumber(message.timestamp),
         completed: false,
         successful: false,
       });
@@ -366,6 +352,46 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
     if (call.toolName === "exec" && call.toolCallId && parentIds.has(call.toolCallId)) {
       call.kind = "code-mode-control";
     }
+    const input = activityInput(call.input);
+    if (call.toolName === "wait") {
+      const source =
+        typeof input?.runId === "string"
+          ? codeModeRunIds.get(input.runId)
+          : typeof input?.cell_id === "string"
+            ? nativeCellIds.get(input.cell_id)
+            : undefined;
+      if (source?.resultIndex !== undefined && call.callIndex > source.resultIndex) {
+        call.kind = "code-mode-control";
+        const header =
+          call.result && typeof input?.cell_id === "string"
+            ? nativeCodeModeHeader(call.result)
+            : undefined;
+        if (
+          ambiguousCells &&
+          typeof input?.cell_id === "string" &&
+          input.runId === undefined &&
+          !call.scopeId &&
+          (input.terminate === undefined || input.terminate === false)
+        ) {
+          const matched =
+            call.toolCallId &&
+            !conflictingIds.has(call.toolCallId) &&
+            !ambiguousCells.has(input.cell_id) &&
+            call.successful &&
+            (header?.cell === input.cell_id || header?.completed);
+          if (source.nativeWait !== "matched") {
+            source.nativeWait = matched ? "matched" : "unconfirmed";
+          }
+        }
+        source.hasPendingCodeModeWait =
+          Boolean(call.toolCallId && !conflictingIds.has(call.toolCallId)) &&
+          (!call.result ||
+            (call.successful &&
+              typeof input?.cell_id === "string" &&
+              header?.cell === input.cell_id));
+      }
+      continue;
+    }
     const details = call.result && isRecord(call.result.details) ? call.result.details : undefined;
     if (
       call.kind !== "code-mode-control" ||
@@ -376,31 +402,19 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       continue;
     }
     if (details?.status === "waiting" && typeof details.runId === "string") {
-      codeModeRunIds.set(
-        details.runId,
-        Math.min(codeModeRunIds.get(details.runId) ?? Infinity, call.resultIndex),
-      );
+      codeModeRunIds.set(details.runId, call);
     }
-    if (typeof activityInput(call.input)?.input === "string" && call.result) {
-      const cellId = nativeCodeModeCellId(call.result);
+    if (typeof input?.input === "string" && call.result) {
+      const cellId = nativeCodeModeHeader(call.result)?.cell;
       if (cellId) {
-        nativeCellIds.set(
-          cellId,
-          Math.min(nativeCellIds.get(cellId) ?? Infinity, call.resultIndex),
-        );
+        const prior = ambiguousCells && nativeCellIds.get(cellId);
+        if (prior && ambiguousCells) {
+          prior.nativeWait ??= "unconfirmed";
+          call.nativeWait = "unconfirmed";
+          ambiguousCells.add(cellId);
+        }
+        nativeCellIds.set(cellId, call);
       }
-    }
-  }
-  for (const call of activity) {
-    const input = activityInput(call.input);
-    const sourceIndex =
-      typeof input?.runId === "string"
-        ? codeModeRunIds.get(input.runId)
-        : typeof input?.cell_id === "string"
-          ? nativeCellIds.get(input.cell_id)
-          : undefined;
-    if (call.toolName === "wait" && sourceIndex !== undefined && call.callIndex > sourceIndex) {
-      call.kind = "code-mode-control";
     }
   }
   const ordered = activity.toSorted((left, right) => {
@@ -426,8 +440,6 @@ export function projectQaToolActivity(messages: readonly unknown[]): QaToolActiv
       (left, right) => right.order - left.order || right.call.callIndex - left.call.callIndex,
     );
   }
-  // Equal-millisecond nested receipts may arrive in completion order. Reorder only
-  // their own scope's slots, preserving timestamp chronology and other scopes.
   return ordered.map((call) => {
     const key = scopeKey(call);
     return (key ? scopes.get(key)?.pop()?.call : undefined) ?? call;

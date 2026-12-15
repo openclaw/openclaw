@@ -1,5 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
-/** Provider setup wizard helpers shared by provider plugins and CLI setup flows. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -29,25 +27,6 @@ export type ProviderModelPickerEntry = {
   hint?: string;
 };
 
-type ProviderWizardProvidersResolver = (params: {
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  providerRefs?: readonly string[];
-}) => ProviderPlugin[];
-
-let providerWizardProvidersResolverForTest: ProviderWizardProvidersResolver | undefined;
-
-export function setProviderWizardProvidersResolverForTest(
-  resolver: ProviderWizardProvidersResolver | undefined,
-): () => void {
-  const previous = providerWizardProvidersResolverForTest;
-  providerWizardProvidersResolverForTest = resolver;
-  return () => {
-    providerWizardProvidersResolverForTest = previous;
-  };
-}
-
 function resolveMethodById(
   provider: ProviderPlugin,
   methodId?: string,
@@ -67,9 +46,6 @@ function resolveProviderWizardProviders(params: {
   env?: NodeJS.ProcessEnv;
   providerRefs?: readonly string[];
 }): ProviderPlugin[] {
-  if (providerWizardProvidersResolverForTest) {
-    return providerWizardProvidersResolverForTest(params);
-  }
   return resolvePluginProvidersCore({
     config: params.config,
     workspaceDir: params.workspaceDir,
@@ -128,7 +104,6 @@ export function resolveProviderPluginChoiceCore(params: {
   providers: ProviderPlugin[];
   choice: string;
   manifestChoice?: ProviderManifestChoice;
-  /** Caller's prepared metadata lookup, bound to the method selected by dispatch. */
   resolveManifestMethodChoice?: (
     provider: ProviderPlugin,
     method: ProviderAuthMethod,
@@ -165,38 +140,18 @@ export function resolveProviderPluginChoiceCore(params: {
   };
 
   const explicitChoice = parseProviderPluginMethodChoice(choice);
-  if (explicitChoice) {
-    const { providerId, methodId } = explicitChoice;
-    const provider = params.providers.find(
-      (entry) => normalizeProviderId(entry.id) === normalizeProviderId(providerId),
-    );
-    if (!provider) {
-      return null;
-    }
-    const method = resolveMethodById(provider, methodId);
-    if (!method) {
-      return null;
-    }
-    return withManifestTarget({
-      provider,
-      method,
-      ...(method.wizard ? { wizard: method.wizard } : {}),
-    });
-  }
-
-  // The manifest owns dispatch; runtime wizard metadata need not repeat its choice ID.
-  if (params.manifestChoice) {
-    const declared = params.manifestChoice;
-    if (declared.choiceId !== choice) {
+  const selection = explicitChoice ?? params.manifestChoice;
+  if (selection) {
+    if (!explicitChoice && params.manifestChoice?.choiceId !== choice) {
       return null;
     }
     const provider = params.providers.find(
       (entry) =>
-        entry.pluginId === declared.pluginId &&
-        normalizeProviderId(entry.id) === normalizeProviderId(declared.providerId),
+        (explicitChoice || entry.pluginId === params.manifestChoice?.pluginId) &&
+        normalizeProviderId(entry.id) === normalizeProviderId(selection.providerId),
     );
-    const methodId = normalizeOptionalLowercaseString(declared.methodId);
-    if (!provider || !methodId) {
+    const methodId = normalizeOptionalLowercaseString(selection.methodId);
+    if (!provider || (!explicitChoice && !methodId)) {
       return null;
     }
     const method = resolveMethodById(provider, methodId);
@@ -204,7 +159,7 @@ export function resolveProviderPluginChoiceCore(params: {
       ? withManifestTarget({
           provider,
           method,
-          wizard: method.wizard,
+          ...(!explicitChoice || method.wizard ? { wizard: method.wizard } : {}),
         })
       : null;
   }
@@ -218,7 +173,7 @@ export function resolveProviderPluginChoiceCore(params: {
       const choiceId =
         normalizeOptionalString(wizard.choiceId) ||
         buildProviderPluginMethodChoice(provider.id, method.id);
-      if ((normalizeOptionalString(choiceId) ?? "") === choice) {
+      if (choiceId === choice) {
         return withManifestTarget({ provider, method, wizard });
       }
     }
@@ -234,14 +189,12 @@ export function resolveProviderPluginChoiceCore(params: {
         }
       }
     }
-    if (
-      normalizeProviderId(provider.id) === normalizeProviderId(choice) &&
-      provider.auth.length > 0
-    ) {
+    const method = provider.auth[0];
+    if (method && normalizeProviderId(provider.id) === normalizeProviderId(choice)) {
       return withManifestTarget({
         provider,
-        method: expectDefined(provider.auth[0], "auth entry at 0"),
-        ...(provider.auth[0]?.wizard ? { wizard: provider.auth[0].wizard } : {}),
+        method,
+        ...(method.wizard ? { wizard: method.wizard } : {}),
       });
     }
   }
@@ -251,6 +204,7 @@ export function resolveProviderPluginChoiceCore(params: {
 
 export async function runProviderModelSelectedHookCore(params: {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
@@ -298,6 +252,11 @@ export async function runProviderModelSelectedHookCore(params: {
 
   await provider.onModelSelected({
     config: params.config,
+    ...(params.configBeforeSetup && {
+      modelIdsBeforeSetup: Object.entries(params.configBeforeSetup.models?.providers ?? {})
+        .filter(([id]) => normalizeProviderId(id) === selectedProviderId)
+        .flatMap(([, previous]) => previous.models?.map((row) => row.id) ?? []),
+    }),
     model: params.model,
     prompter: params.prompter,
     agentDir: params.agentDir,

@@ -4,10 +4,6 @@ import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
 import type { ProviderResolveDynamicModelContext } from "./types.js";
 
-type FamilyForwardCompatTemplateSource = {
-  providerId?: string;
-  templateIds: readonly string[];
-};
 type FamilyForwardCompatContext = {
   modelId: string;
   normalizedModelId: string;
@@ -15,18 +11,8 @@ type FamilyForwardCompatContext = {
   template?: ProviderRuntimeModel;
 };
 
-type FamilyForwardCompatCase = {
-  match: readonly string[] | ((normalizedModelId: string) => boolean);
-  patch?:
-    | Partial<ProviderRuntimeModel>
-    | ((context: FamilyForwardCompatContext) => Partial<ProviderRuntimeModel> | undefined);
-  templateIds?: readonly string[];
-  templateSources?: readonly FamilyForwardCompatTemplateSource[];
-};
-
 type ConstructedModelNormalizer = (model: ProviderRuntimeModel) => ProviderRuntimeModel;
 
-/** Constructs a dynamic model from the first available template, without host policy by default. */
 export function buildFirstTemplateModel(
   params: {
     providerId: string;
@@ -53,7 +39,17 @@ export function buildFamilyForwardCompatModel(
   params: {
     providerId: string;
     ctx: ProviderResolveDynamicModelContext;
-    cases: readonly FamilyForwardCompatCase[];
+    cases: readonly {
+      match: readonly string[] | ((normalizedModelId: string) => boolean);
+      patch?:
+        | Partial<ProviderRuntimeModel>
+        | ((context: FamilyForwardCompatContext) => Partial<ProviderRuntimeModel> | undefined);
+      templateIds?: readonly string[];
+      templateSources?: readonly {
+        providerId?: string;
+        templateIds: readonly string[];
+      }[];
+    }[];
     modelId?: string;
     normalizedModelId?: string;
     patch?: Partial<ProviderRuntimeModel>;
@@ -76,7 +72,6 @@ export function buildFamilyForwardCompatModel(
     ? params.ctx.modelRegistry.find(params.providerId, modelId)
     : null;
   if (existing) {
-    // Existing registry rows retain identity and metadata; only constructed rows reach policy.
     return existing;
   }
 
@@ -118,9 +113,9 @@ export function buildFamilyForwardCompatModel(
     id: modelId,
     name: modelId,
     ...patch,
-    cost: patch?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: patch?.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-    maxTokens: patch?.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+    cost: patch.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: patch.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+    maxTokens: patch.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
     // SAFETY: Synthesis patches supply api/provider/baseUrl/reasoning/input; defaults above are host-owned.
   } as ProviderRuntimeModel);
 }

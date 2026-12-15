@@ -1,33 +1,17 @@
-// Config facts about the `memory` section, with no rendering imports.
-//
-// The Memory page is behind the lazy `import("./config-page.ts")` route, but
-// settings search runs from app-host at startup. Both need the same answers
-// about which `memory.*` children are reachable and where a match lives, so
-// those answers live here rather than in the view module — importing the view
-// from search would pull lit, hub-tabs, and settings-ui into the startup chunk.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { defaultSlotIdForKey, resolveSlotSelection } from "../../../../src/plugins/slots.ts";
 import { memoryTabFromPath, pathForMemoryTab, type MemoryRouteTab } from "../../app-route-paths.ts";
+import { MEMORY_SETTINGS_KEYS } from "./config-sections.ts";
 
 export type MemoryTab = MemoryRouteTab;
 
-/**
- * How `plugins.slots.memory` reads today, mirroring resolveSlotSelection in
- * src/plugins/slots.ts. `off` is the explicit `none` sentinel; `auto` is an
- * unset slot, which always resolves to the slot's default owner rather than to
- * whichever memory plugin happens to be enabled.
- */
-export type MemoryEngineSelection =
-  | { kind: "auto"; engineId: string }
-  | { kind: "off" }
-  | { kind: "pinned"; engineId: string };
+export type MemoryEngineSelection = ReturnType<typeof resolveSlotSelection>;
 
 export const DEFAULT_MEMORY_ENGINE_ID = defaultSlotIdForKey("memory");
 
 const MEMORY_TABS: readonly MemoryTab[] = ["overview", "memories", "dreams", "settings"];
 
-/** Reads a `?tab=` value from a settings-search destination or a shared link. */
 function normalizeMemoryTab(value: string | null | undefined): MemoryTab | null {
   if (value === "search") {
     return "settings";
@@ -38,7 +22,6 @@ function normalizeMemoryTab(value: string | null | undefined): MemoryTab | null 
   return MEMORY_TABS.find((tab) => tab === value) ?? null;
 }
 
-/** Old settings-search URLs had a memory section/hash but no tab. */
 export function memoryTabForRoute(
   route: {
     pathname?: string;
@@ -81,7 +64,6 @@ export function canonicalMemoryRouteLocation(
   params.delete("tab");
   if (hadLegacySection) {
     params.delete("section");
-    params.delete("advanced");
   }
   const search = params.toString();
   const canonical: RouteLocation = {
@@ -94,67 +76,40 @@ export function canonicalMemoryRouteLocation(
     : null;
 }
 
-/** The plugin that currently owns the slot, or null when nothing does. */
 export function selectedEngineId(selection: MemoryEngineSelection): string | null {
-  return selection.kind === "off" ? null : selection.engineId;
+  return selection.kind === "off" ? null : selection.pluginId;
 }
 
-/**
- * Mirrors the runtime exactly: resolveSlotSelection owns the rule, so an unset
- * slot reports the slot's default owner instead of guessing from the catalog.
- */
 export function resolveMemoryEngineSelection(
   configObject: Record<string, unknown>,
 ): MemoryEngineSelection {
   const slots = asConfigRecord(asConfigRecord(configObject.plugins)?.slots);
-  const selection = resolveSlotSelection("memory", slots?.memory);
-  switch (selection.kind) {
-    case "off":
-      return { kind: "off" };
-    case "pinned":
-      return { kind: "pinned", engineId: selection.pluginId };
-    default:
-      return { kind: "auto", engineId: selection.pluginId };
-  }
+  return resolveSlotSelection("memory", slots?.memory);
 }
 
-type JsonRecord = Record<string, unknown>;
+const memorySettingsSchemas = new WeakMap<Record<string, unknown>, unknown>();
 
-// One narrowed schema object per (source schema, key set): the config view caches
-// its schema analysis by object identity, so a fresh clone per render would
-// re-analyze the whole tree on every update.
-const narrowedMemorySchemas = new WeakMap<JsonRecord, Map<string, unknown>>();
-
-/**
- * Restrict the root config schema to `memory` with only `keys` retained, so one
- * page can host several tabs over disjoint slices of the same schema section.
- */
-export function narrowMemorySchema(schema: unknown, keys: readonly string[]): unknown {
+export function memorySettingsSchema(schema: unknown): unknown {
   const root = asConfigRecord(schema);
   const memorySchema = asConfigRecord(asConfigRecord(root?.properties)?.memory);
   const memoryProperties = asConfigRecord(memorySchema?.properties);
   if (!root || !memorySchema || !memoryProperties) {
     return schema;
   }
-  const cacheKey = keys.join("");
-  const bucket = narrowedMemorySchemas.get(root) ?? new Map<string, unknown>();
-  const hit = bucket.get(cacheKey);
+  const hit = memorySettingsSchemas.get(root);
   if (hit !== undefined) {
     return hit;
   }
   const retained = Object.fromEntries(
-    keys.filter((key) => key in memoryProperties).map((key) => [key, memoryProperties[key]]),
+    MEMORY_SETTINGS_KEYS.filter((key) => key in memoryProperties).map((key) => [
+      key,
+      memoryProperties[key],
+    ]),
   );
   const narrowed = {
     ...root,
     properties: { memory: { ...memorySchema, properties: retained } },
   };
-  bucket.set(cacheKey, narrowed);
-  narrowedMemorySchemas.set(root, bucket);
+  memorySettingsSchemas.set(root, narrowed);
   return narrowed;
-}
-
-/** Every `memory.*` child the Settings editor surfaces. */
-export function memoryVisibleSchemaKeys(): readonly string[] {
-  return ["citations", "search"];
 }

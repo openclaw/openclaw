@@ -2,25 +2,43 @@ import fs from "node:fs/promises";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { formatErrorMessage } from "./errors.js";
 import { trimLogTail } from "./restart-sentinel.js";
+import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { formatUpdateCleanupCommand } from "./update-maintenance.js";
+import { UpdateRequesterRevokedError } from "./update-requester-authority.js";
 import { MAX_LOG_CHARS, runStep } from "./update-runner-command.js";
 import type { StepFactory } from "./update-runner-git-commands.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
 const PREFLIGHT_CLEANUP_TIMEOUT_MS = 60_000;
 
-async function repairPreflightCleanup(worktreeDir: string, preflightRoot: string) {
+async function reportCleanupProgress(
+  report: () => void | Promise<void>,
+  onReportingError: (error: unknown) => void,
+) {
   try {
-    await fs.rm(worktreeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    await fs.rm(preflightRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    return true;
-  } catch {
-    return false;
+    await report();
+  } catch (error) {
+    const refusal = error instanceof Error ? error.cause : undefined;
+    if (hasCommandProcessCleanupError(error) || error instanceof AggregateError) {
+      throw error;
+    }
+    if (
+      !(
+        error instanceof UpdateRequesterRevokedError ||
+        refusal instanceof UpdateRequesterRevokedError
+      )
+    ) {
+      onReportingError(error);
+    }
   }
 }
 
 export async function cleanupGitPreflight(
-  params: { gitRoot: string; step: StepFactory; runCommand: CommandRunner },
+  params: {
+    gitRoot: string;
+    step: StepFactory;
+    runCommand: CommandRunner;
+  },
   worktreeDir: string,
   preflightRoot: string,
 ) {
@@ -32,8 +50,10 @@ export async function cleanupGitPreflight(
     ),
     runCommand: params.runCommand,
   };
-  // Cancellation ends candidate work, not cleanup of the worktree and its Git metadata.
-  // Keep cleanup commands in the owned process tree with their existing bounded budget.
+  const reportingFailures: unknown[] = [];
+  const onReportingError = (error: unknown) => {
+    reportingFailures.push(error);
+  };
   const cleanupSignal = new AbortController().signal;
   const cleanupTimeoutMs = Math.min(
     options.timeoutMs ?? PREFLIGHT_CLEANUP_TIMEOUT_MS,
@@ -45,32 +65,16 @@ export async function cleanupGitPreflight(
       signal: cleanupSignal,
       timeoutMs: cleanupTimeoutMs,
     });
-  // Interrupted creation can retain Git's initialization lock. This exact temporary
-  // worktree is owned here, so force twice instead of leaving a stale registration.
   const removeStep = await runStep({
     ...options,
-    progress: { ...options.progress, onStepComplete: undefined },
+    progress: {
+      ...options.progress,
+      onStepStart: (step) =>
+        reportCleanupProgress(() => options.progress?.onStepStart?.(step), onReportingError),
+      onStepComplete: undefined,
+    },
     runCommand: runCleanupCommand,
     timeoutMs: cleanupTimeoutMs,
-  });
-  if (removeStep.exitCode !== 0 && (await repairPreflightCleanup(worktreeDir, preflightRoot))) {
-    removeStep.exitCode = 0;
-    const message =
-      process.platform === "win32"
-        ? "windows fallback cleanup removed preflight tree"
-        : "fallback cleanup removed preflight tree";
-    removeStep.stderrTail = trimLogTail(
-      [removeStep.stderrTail, message].filter(Boolean).join("\n"),
-      MAX_LOG_CHARS,
-    );
-  }
-  await runCleanupCommand(["git", "-C", options.cwd, "worktree", "prune"], {
-    cwd: options.cwd,
-  }).catch((error: unknown) => {
-    if (hasCommandProcessCleanupError(error)) {
-      throw error;
-    }
-    return null;
   });
   const removed = await fs
     .rm(preflightRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
@@ -90,16 +94,47 @@ export async function cleanupGitPreflight(
         return false;
       },
     );
+  if (removeStep.exitCode !== 0 && removed) {
+    removeStep.exitCode = 0;
+    const message =
+      process.platform === "win32"
+        ? "windows fallback cleanup removed preflight tree"
+        : "fallback cleanup removed preflight tree";
+    removeStep.stderrTail = trimLogTail(
+      [removeStep.stderrTail, message].filter(Boolean).join("\n"),
+      MAX_LOG_CHARS,
+    );
+  }
   if (removeStep.exitCode !== 0) {
     removeStep.advisory = {
       kind: "recoverable-maintenance",
       message: `Skipped preflight cleanup. Remove the retained temporary copy with: ${formatUpdateCleanupCommand(preflightRoot)}. Reason: ${removeStep.stderrTail || "temporary worktree removal failed"}`,
     };
   }
-  options.progress?.onStepComplete?.({
-    ...removeStep,
-    index: options.stepIndex,
-    total: options.totalSteps,
-  });
+  await reportCleanupProgress(
+    () =>
+      options.progress?.onStepComplete?.({
+        ...removeStep,
+        index: options.stepIndex,
+        total: options.totalSteps,
+      }),
+    onReportingError,
+  );
+  if (reportingFailures.length > 0) {
+    options.results?.push({
+      name: "preflight-cleanup-reporting",
+      command: "",
+      cwd: options.cwd,
+      durationMs: 0,
+      exitCode: 0,
+      advisory: {
+        kind: "recoverable-maintenance",
+        message: "Preflight cleanup reporting failed; cleanup was still attempted.",
+      },
+      failureFacts: reportingFailures.map((error) =>
+        createUpdateErrorFact("preflight-cleanup-reporting", error, options.env),
+      ),
+    });
+  }
   return removed;
 }

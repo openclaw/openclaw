@@ -1,6 +1,8 @@
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 import {
   appendCapturedOutput,
+  appendPreservedOutputLines,
   createCapturedOutputBuffers,
   finalizeCapturedOutput,
 } from "../process/exec-output.js";
@@ -8,15 +10,18 @@ import {
   parseWorkerProcessMessage,
   type WorkerProcessMessage,
 } from "../worker/worker-process-protocol.js";
+import { parseWorkerStartupPhase } from "../worker/worker-startup-timing.js";
 import type { NodeWorkerTerminalState } from "./node-worker-launch-store.js";
 import type { NodeWorkerChildAdapter } from "./node-worker-launch-transport.js";
 import {
   NODE_WORKER_STDERR_MAX_BYTES,
   NODE_WORKER_STDOUT_MAX_BYTES,
-  parseNodeWorkerOutputJson,
+  parseNodeWorkerOutput,
   sanitizeNodeWorkerDiagnostic,
   type NodeWorkerCredentialScrubber,
 } from "./node-worker-output.js";
+
+const log = createSubsystemLogger("node/worker");
 
 export type NodeWorkerTerminalOutcome = Readonly<{
   state: NodeWorkerTerminalState;
@@ -37,7 +42,6 @@ type NodeWorkerChildCompletion = Readonly<{
   outcome: NodeWorkerTerminalOutcome;
 }>;
 
-/** Report cleanup facts without releasing supervisor ownership or capacity. */
 export async function observeNodeWorkerChild(
   active: NodeWorkerChildObservation,
   onResult: (frame: WorkerProcessMessage) => Promise<void>,
@@ -69,14 +73,12 @@ export async function observeNodeWorkerChild(
     try {
       await cleanupContainer();
     } catch {
-      // Preserve the result while the supervisor retains the container for a later retry.
       return { kind: "deferred", outcome };
     }
   }
   return { kind: "confirmed", outcome };
 }
 
-/** Turn results settle independently; the supervisor retains physical cleanup ownership. */
 async function observeNodeWorkerChildOutput(
   active: NodeWorkerChildObservation,
   onResult: (frame: WorkerProcessMessage) => Promise<void>,
@@ -120,11 +122,16 @@ async function observeNodeWorkerChildOutput(
             if (outputError || observationEnded) {
               break;
             }
-            const frame = parseWorkerProcessMessage(
-              JSON.parse(parseNodeWorkerOutputJson(line.toString("utf8"), active.scrubber.scrub)),
-            );
+            const frame = parseWorkerProcessMessage(parseNodeWorkerOutput(line.toString("utf8")));
             if (!frame) {
               throw new Error("worker returned an invalid turn result");
+            }
+            if (frame.type === "result" && frame.result.status === "not-started") {
+              frame.result.errorText = sanitizeNodeWorkerDiagnostic(
+                frame.result.errorText,
+                "worker admission failed",
+                active.scrubber.scrub,
+              );
             }
             await onResult(frame);
             if (outputError || observationEnded) {
@@ -149,7 +156,6 @@ async function observeNodeWorkerChildOutput(
   let diagnosticTurnId = currentTurnId();
   const currentStderr = () => {
     if (diagnosticTurnId !== currentTurnId()) {
-      // Old raw diagnostics must not outlive the credential scrubber that owns them.
       stderr = createCapturedOutputBuffers();
       diagnosticTurnId = currentTurnId();
     }
@@ -171,8 +177,24 @@ async function observeNodeWorkerChildOutput(
   void consumption.catch(recordOutputError);
   active.adapter.onStderr((chunk) => {
     if (!observationEnded) {
+      const capture = currentStderr();
+      appendPreservedOutputLines({
+        capture,
+        chunk,
+        stream: "stderr",
+        maxPendingLineBytes: 256,
+        maxPreservedOutputLines: 64,
+        preserveOutputLine: (line) => {
+          const phase = parseWorkerStartupPhase(line);
+          if (!phase) {
+            return false;
+          }
+          log.debug("worker startup", phase);
+          return true;
+        },
+      });
       appendCapturedOutput(
-        currentStderr(),
+        capture,
         chunk,
         NODE_WORKER_STDERR_MAX_BYTES + active.scrubber.maxRepresentationBytes,
         "tail",
@@ -191,31 +213,31 @@ async function observeNodeWorkerChildOutput(
     await active.journalReady;
     await drain();
     if (active.stopState) {
-      return Object.freeze({
+      return {
         state: active.stopState,
         errorText:
           active.connectionFailure.errorText ??
           (active.stopState === "cancelled"
             ? "node worker launch cancelled"
             : "node worker launch interrupted during node-host shutdown"),
-      });
+      };
     }
     if (outputError || framer.pendingByteLength > 0 || (exit.code === 0 && !lastResult)) {
-      return Object.freeze({
+      return {
         state: "failed",
         errorText: sanitizeNodeWorkerDiagnostic(
           outputError ?? new Error("worker exited without a complete turn result"),
           "invalid worker result",
           active.scrubber.scrub,
         ),
-      });
+      };
     }
     if (exit.code === 0 && exit.signal === null && lastResult) {
-      return Object.freeze({ state: "completed", resultJson: lastResult });
+      return { state: "completed", resultJson: lastResult };
     }
     const detail = finalizeCapturedOutput(currentStderr(), "tail", true).toString("utf8");
     const exitLabel = exit.signal ? `signal ${exit.signal}` : `exit code ${String(exit.code)}`;
-    return Object.freeze({
+    return {
       state: "failed",
       errorText:
         active.connectionFailure.errorText ??
@@ -224,19 +246,17 @@ async function observeNodeWorkerChildOutput(
           "node worker failed",
           active.scrubber.scrub,
         ),
-    });
+    };
   } catch (error) {
-    // A failed wait can leave stdout open under deferred cleanup ownership.
-    // Fence new frames, but join the durable write already accepted by this observer.
     observationEnded = true;
     await active.journalReady;
     await draining;
-    return Object.freeze({
+    return {
       state: active.stopState ?? "failed",
       errorText:
         active.connectionFailure.errorText ??
         sanitizeNodeWorkerDiagnostic(error, "node worker wait failed", active.scrubber.scrub),
-    });
+    };
   } finally {
     observationEnded = true;
     stdout = "";

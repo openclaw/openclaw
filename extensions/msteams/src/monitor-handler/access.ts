@@ -16,6 +16,7 @@ import {
   resolveDefaultGroupPolicy,
   type OpenClawConfig,
 } from "../../runtime-api.js";
+import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import type {
   StoredConversationReference,
   MSTeamsConversationStore,
@@ -32,9 +33,7 @@ const MSTEAMS_SENDER_NAME_KIND = "plugin:msteams-sender-name" as const;
 const MSTEAMS_CONVERSATION_ID_KIND = "plugin:msteams-conversation-id" as const;
 const msteamsIngressIdentity = {
   key: "sender-id",
-  // Bot Framework authenticates the connector and vouches for the activity, without this
-  // plugin independently proving exact ownership of every from.id representation.
-  authentication: "asserted",
+  authentication: "verified",
   normalize: normalizeIngressValue,
   aliases: [
     {
@@ -72,7 +71,6 @@ function normalizeSenderNameIngressValue(value?: string | null): string | null {
   if (!normalized) {
     return null;
   }
-  // Conversation allowlist entries must never become spoofable display-name principals.
   return looksLikeMSTeamsConversationId(normalizeMSTeamsConversationId(normalized))
     ? null
     : normalized;
@@ -80,7 +78,6 @@ function normalizeSenderNameIngressValue(value?: string | null): string | null {
 
 function normalizeAllowlistConversationId(value?: string | null): string | null {
   const trimmed = value?.trim();
-  // Microsoft Graph conversation IDs are opaque; case-folding would authorize a different chat.
   return trimmed ? normalizeMSTeamsConversationId(trimmed) : null;
 }
 
@@ -118,18 +115,20 @@ function formatMSTeamsSenderReason(params: {
 
 export async function resolveMSTeamsSenderAccess(params: {
   cfg: OpenClawConfig;
+  accountId?: string;
   activity: MSTeamsTurnContext["activity"];
   hasControlCommand?: boolean;
   conversationThreadId?: string;
   contextBinding?: ChannelIngressContextBinding;
 }) {
   const activity = params.activity;
-  const msteamsCfg = params.cfg.channels?.msteams;
+  const accountId = params.accountId ?? DEFAULT_ACCOUNT_ID;
+  const msteamsCfg = params.cfg.channels?.msteams
+    ? resolveMSTeamsAccountConfig(params.cfg, accountId)
+    : undefined;
   const conversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "unknown");
   const convType = normalizeOptionalLowercaseString(activity.conversation?.conversationType);
   const isDirectMessage = convType === "personal" || (!convType && !activity.conversation?.isGroup);
-  // Bot Framework uses non-personal types and group/team/channel markers for shared scopes.
-  // Consumers fail closed when those asserted facts contradict direct-message classification.
   const hasConflictingConversationScope =
     isDirectMessage &&
     (activity.conversation?.isGroup === true ||
@@ -142,7 +141,7 @@ export async function resolveMSTeamsSenderAccess(params: {
   const pairing = createChannelPairingController({
     core,
     channel: "msteams",
-    accountId: DEFAULT_ACCOUNT_ID,
+    accountId,
   });
   const dmPolicy = msteamsCfg?.dmPolicy ?? "pairing";
   const configuredDmAllowFrom = msteamsCfg?.allowFrom ?? [];
@@ -177,7 +176,6 @@ export async function resolveMSTeamsSenderAccess(params: {
             id: aadId.toLowerCase(),
           };
         }
-        // Bot Framework sender ids are scoped to the receiving application, not local accountId.
         return msteamsCfg?.appId && activity.from?.id
           ? {
               domain: `bot:${msteamsCfg.appId.toLowerCase()}`,
@@ -251,6 +249,7 @@ export async function resolveMSTeamsSenderAccess(params: {
 
 export async function admitMSTeamsMessage(params: {
   cfg: OpenClawConfig;
+  accountId?: string;
   activity: MSTeamsTurnContext["activity"];
   text: string;
   conversationId: string;
@@ -269,6 +268,7 @@ export async function admitMSTeamsMessage(params: {
     allowTextCommands && core.channel.commands.isControlCommandMessage(params.text, params.cfg);
   const access = await resolveMSTeamsSenderAccess({
     cfg: params.cfg,
+    accountId: params.accountId,
     activity: params.activity,
     hasControlCommand: isControlCommand,
   });
@@ -288,6 +288,19 @@ export async function admitMSTeamsMessage(params: {
   } = access;
   const effectiveDmAllowFrom = senderAccess.effectiveAllowFrom;
   const effectiveGroupAllowFrom = senderAccess.effectiveGroupAllowFrom;
+  const saveConversationReference = () =>
+    params.conversationStore
+      .upsert(params.conversationId, params.conversationRef)
+      .catch((err: unknown) => {
+        params.log.debug?.("failed to save conversation reference", {
+          error: formatUnknownError(err),
+        });
+      });
+  const dropGroupMessage = (reason: string, details: Record<string, unknown>) => {
+    params.log.info(reason, details);
+    params.log.debug?.(reason, details);
+    return null;
+  };
 
   if (hasConflictingConversationScope) {
     params.log.info("dropping message (conflicting conversation scope)", {
@@ -313,13 +326,7 @@ export async function admitMSTeamsMessage(params: {
       allowNameMatching,
     });
     if (senderAccess.decision === "pairing") {
-      params.conversationStore
-        .upsert(params.conversationId, params.conversationRef)
-        .catch((err: unknown) => {
-          params.log.debug?.("failed to save conversation reference", {
-            error: formatUnknownError(err),
-          });
-        });
+      void saveConversationReference();
       const request = await pairing.upsertPairingRequest({
         id: senderId,
         meta: { name: senderName },
@@ -352,44 +359,28 @@ export async function admitMSTeamsMessage(params: {
 
   if (!isDirectMessage && msteamsCfg) {
     if (channelGate.allowlistConfigured && !channelGate.allowed) {
-      params.log.info("dropping group message (not in team/channel allowlist)", {
+      return dropGroupMessage("dropping group message (not in team/channel allowlist)", {
         conversationId: params.conversationId,
         teamKey: channelGate.teamKey ?? "none",
         channelKey: channelGate.channelKey ?? "none",
         channelMatchKey: channelGate.channelMatchKey ?? "none",
         channelMatchSource: channelGate.channelMatchSource ?? "none",
       });
-      params.log.debug?.("dropping group message (not in team/channel allowlist)", {
-        conversationId: params.conversationId,
-        teamKey: channelGate.teamKey ?? "none",
-        channelKey: channelGate.channelKey ?? "none",
-        channelMatchKey: channelGate.channelMatchKey ?? "none",
-        channelMatchSource: channelGate.channelMatchSource ?? "none",
-      });
-      return null;
     }
 
     if (!senderAccess.allowed && senderAccess.reasonCode === "group_policy_disabled") {
-      params.log.info("dropping group message (groupPolicy: disabled)", {
+      return dropGroupMessage("dropping group message (groupPolicy: disabled)", {
         conversationId: params.conversationId,
       });
-      params.log.debug?.("dropping group message (groupPolicy: disabled)", {
-        conversationId: params.conversationId,
-      });
-      return null;
     }
     if (
       !senderAccess.allowed &&
       (senderAccess.reasonCode === "group_policy_empty_allowlist" ||
         senderAccess.reasonCode === "route_sender_empty")
     ) {
-      params.log.info("dropping group message (groupPolicy: allowlist, no allowlist)", {
+      return dropGroupMessage("dropping group message (groupPolicy: allowlist, no allowlist)", {
         conversationId: params.conversationId,
       });
-      params.log.debug?.("dropping group message (groupPolicy: allowlist, no allowlist)", {
-        conversationId: params.conversationId,
-      });
-      return null;
     }
     if (!senderAccess.allowed) {
       const allowMatch = resolveAllowlistMatchSimple({
@@ -422,20 +413,13 @@ export async function admitMSTeamsMessage(params: {
     return null;
   }
 
-  params.conversationStore
-    .upsert(params.conversationId, params.conversationRef)
-    .catch((err: unknown) => {
-      params.log.debug?.("failed to save conversation reference", {
-        error: formatUnknownError(err),
-      });
-    });
+  void saveConversationReference();
 
   return {
     ...access,
     allowTextCommands,
     isControlCommand,
     commandAuthorized: commandAccess.requested ? commandAccess.authorized : undefined,
-    effectiveDmAllowFrom,
     effectiveGroupAllowFrom,
     isChannel: params.isChannel,
   };

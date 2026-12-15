@@ -2,15 +2,11 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import type { WorkerCredentialRecord } from "./credential.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerEnvironmentAttachmentRecord } from "./session-attachment.js";
-import type {
-  WorkerEnvironmentCommitAdmission,
-  WorkerEnvironmentFacts,
-} from "./store-worker-contract.js";
+import type { WorkerEnvironmentCommitAdmission, WorkerEnvironmentFacts } from "./store.types.js";
 
 export function digestWorkerEnvironmentAuthority(
   environment: WorkerEnvironmentRecord | undefined,
 ): string {
-  // Diagnostics cannot revoke a live environment reader; every other field can.
   return sha256StableValue(
     environment ? { ...environment, updatedAtMs: undefined, lastError: undefined } : null,
   ).digest;
@@ -22,7 +18,6 @@ export function digestWorkerCredentialAuthority(
   return sha256StableValue(credential ?? null).digest;
 }
 
-/** Equality facts only; transfer admission still checks the current owner and capability. */
 export function encodeWorkerEnvironmentTransferAuthority(
   environment:
     | Pick<
@@ -32,7 +27,6 @@ export function encodeWorkerEnvironmentTransferAuthority(
     | undefined,
   credential: Pick<WorkerCredentialRecord, "ownerEpoch" | "sessionId"> | undefined,
 ): string {
-  // Workspace capabilities retain their own TTL across RPC credential rotation and expiry.
   return JSON.stringify([
     environment
       ? [
@@ -49,7 +43,6 @@ export function encodeWorkerEnvironmentTransferAuthority(
 export function digestWorkerEnvironmentAttachmentAuthority(
   attachment: WorkerEnvironmentAttachmentRecord | undefined,
 ): string {
-  // Activity timestamps also participate in idle-cleanup guards.
   return sha256StableValue(attachment ?? null).digest;
 }
 

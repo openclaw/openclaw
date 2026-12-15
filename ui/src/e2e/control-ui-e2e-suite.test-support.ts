@@ -9,20 +9,26 @@ import {
   type Page,
 } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, vi } from "vitest";
-import { getActiveGatewayRootWorkCount } from "../../../src/process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayRootWorkHolders,
+} from "../../../src/process/gateway-work-admission-state.js";
 import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { beginUiE2ePhase } from "../../../test/helpers/ui-e2e-phase.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   captureControlUiE2eFailureDiagnostics,
   installControlUiRpcDiagnostics,
 } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { controlUiE2eWaitTimeoutMs } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-ui-e2e-renderer-stall.ts";
 import type { ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiPaneRuntimeTestAdapterScript } from "../test-helpers/control-ui-pane-runtime.test-support.ts";
 
 declare module "vitest" {
   export interface ProvidedContext {
-    controlUiE2eChromium: { executablePath: string; available: boolean };
+    controlUiE2eChromium: { executablePath: string; available: boolean; wsEndpoint: string | null };
     controlUiE2eCleanup: { timeoutMs: number; pool: "forks"; isolate: true };
   }
 }
@@ -57,7 +63,7 @@ type ControlUiE2eScenarioOwner = {
   controller: AbortController;
   test: ControlUiE2eScenarioContext;
 };
-type ControlUiE2eSuite = {
+export type ControlUiE2eSuite = {
   readonly artifactDir: string;
   readonly browser: Browser;
   readonly server: ControlUiE2eServer;
@@ -75,20 +81,12 @@ type ControlUiE2eSuite = {
   ) => Promise<T>;
 };
 
-/* The shared title tooltip (components/tooltip-title.ts) lifts a hovered or
-   focused element's `title` into its overlay and blanks the attribute until
-   pointer-leave/focusout, so elements that can sit under the pointer or hold
-   focus race a raw getAttribute("title") read. Read the lifted overlay
-   description when the attribute is blank. */
 export function tooltipTitleText(item: Locator) {
   return item.evaluate((element) => {
     const title = element.getAttribute("title");
     if (title) {
       return title;
     }
-    // The overlay describes the first interactive descendant when the titled
-    // row itself is not describable (tooltip.ts resolveDescribedElement), so
-    // link rows carry the description on their nested anchor.
     const described = element.hasAttribute("aria-describedby")
       ? element
       : (element.querySelector("[aria-describedby]") ?? element);
@@ -104,8 +102,19 @@ export function tooltipTitleText(item: Locator) {
 
 type HeldModuleContext = {
   closing: boolean;
-  pages: Map<Page, Array<{ close: () => void; installed: ReturnType<Page["route"]> }>>;
+  pages: Map<Page, Array<{ close: () => Promise<void>; installed: ReturnType<Page["route"]> }>>;
 };
+
+const waitForGatewayWorkToSettle = () =>
+  vi.waitFor(
+    () =>
+      expect(
+        getActiveGatewayRootWorkCount(),
+        `Unsettled Gateway roots: ${getActiveGatewayRootWorkHolders().join(", ")}`,
+      ).toBe(0),
+    { interval: 100, timeout: 15_000 },
+  );
+
 const heldModuleContexts = new WeakMap<BrowserContext, HeldModuleContext>();
 
 function getHeldModuleContext(context: BrowserContext): HeldModuleContext {
@@ -124,29 +133,75 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
   }
   const gate = createDeferredCore();
   const request = createDeferredCore<string>();
-  // Cleanup can cancel an unused hold; callers still receive the original rejection.
   void request.promise.catch(() => {});
   const release = () => gate.resolve();
+  const callbacks = new Set<Promise<void>>();
+  const failures: unknown[] = [];
   let requests = 0;
-  const installed = page.route(module, async (route) => {
-    requests += 1;
-    try {
-      const response = await route.fetch();
-      expect(response.status()).toBe(200);
-      request.resolve(route.request().url());
-      await gate.promise;
-      await route.fulfill({ response });
-    } catch (error) {
-      request.reject(error);
-      throw error;
+  const installed = page.route(module, (route) => {
+    if (held.closing) {
+      return route.fallback();
     }
+    const callback = (async () => {
+      const requestNumber = ++requests;
+      const closingAtStart = held.closing;
+      let phase = "fetch";
+      try {
+        const response = await route.fetch({ maxRetries: 1 });
+        expect(response.status()).toBe(200);
+        request.resolve(route.request().url());
+        phase = "held";
+        await gate.promise;
+        phase = "fulfill";
+        await route.fulfill({ response });
+      } catch (error) {
+        request.reject(error);
+        try {
+          writeSync(
+            2,
+            `[control-ui-e2e] held response failed: ${JSON.stringify({
+              path: new URL(route.request().url()).pathname,
+              resourceType: route.request().resourceType(),
+              requestNumber,
+              totalRequests: requests,
+              phase,
+              closingAtStart,
+              closing: held.closing,
+              pageClosed: page.isClosed(),
+            })}\n`,
+          );
+        } catch {}
+        try {
+          await route.abort("failed");
+        } catch (abortError) {
+          throw new AggregateError(
+            [error, abortError],
+            "Held module fetch failed and its route could not be aborted",
+            { cause: abortError },
+          );
+        }
+        throw error;
+      }
+    })();
+    const owned: Promise<void> = callback.then(
+      () => {
+        callbacks.delete(owned);
+      },
+      (error: unknown) => {
+        callbacks.delete(owned);
+        failures.push(error);
+      },
+    );
+    callbacks.add(owned);
+    return owned;
   });
-  // Register before awaiting installation so teardown also owns a pending route().
   const registrations = held.pages.get(page) ?? [];
   registrations.push({
-    close: () => {
+    close: async () => {
       release();
       request.reject(new Error("Browser context cleanup canceled the held module request"));
+      await settleControlUiCleanup([...callbacks]);
+      throwControlUiCleanupErrors(failures);
     },
     installed,
   });
@@ -157,8 +212,6 @@ export async function holdModuleResponse(page: Page, module: RegExp) {
 
 class ControlUiE2eAcquisitionClosedError extends Error {}
 
-// A failed owner poisons this fork, including other suites in the same file.
-// Native isolated-fork teardown owns termination; no fixture may restore state first.
 let retiredForkError: Error | undefined;
 function assertControlUiForkActive(): void {
   if (retiredForkError) {
@@ -188,9 +241,11 @@ export function createControlUiE2eContextOptions(): BrowserContextOptions {
 }
 
 export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): ControlUiE2eSuite {
-  const { executablePath: chromiumExecutablePath, available: chromiumAvailable } =
-    inject("controlUiE2eChromium");
-  // Runner metadata crosses a process boundary; validate the injected runtime shape.
+  const {
+    executablePath: chromiumExecutablePath,
+    available: chromiumAvailable,
+    wsEndpoint: chromiumWsEndpoint,
+  } = inject("controlUiE2eChromium");
   const cleanupPolicy = asNullableRecord(inject("controlUiE2eCleanup"));
   if (
     !cleanupPolicy ||
@@ -293,46 +348,38 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
     if (!closing) {
       const held = getHeldModuleContext(context);
       held.closing = true;
-      // Playwright's second close can return while the first is still finalizing.
-      closing = Promise.resolve().then(async () => {
-        const registrations = [...held.pages.values()].flat();
-        await runQaGatewayFixture(
-          async () => {
-            const diagnostic = contextDiagnostics.get(context);
-            const test = diagnostic?.test;
-            const failure = test?.signal.aborted
-              ? test.signal.reason
-              : test?.task.result?.errors?.[0];
-            // Native timeout rejects the wrapper before pending page operations settle.
-            if (failure !== undefined) {
-              await captureContextFailure(context, failure);
-            } else {
-              await diagnostic?.capture;
-            }
-          },
-          async () => {
-            for (const registration of registrations) {
-              registration.close();
-            }
-            // Release all gates before joining active page/context callbacks.
-            await settleControlUiCleanup(registrations.map(({ installed }) => installed));
-          },
-          () =>
-            settleControlUiCleanup([
-              ...[...held.pages.keys()].map((page) => page.unrouteAll({ behavior: "wait" })),
-              context.unrouteAll({ behavior: "wait" }),
-            ]),
-          () => context.close(),
-        );
-        held.pages.clear();
-        // Requests outlive sockets; pending handlers must release their admission
-        // roots before fixture cleanup. waitFor also works in afterAll.
-        await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0), {
-          interval: 100,
-          timeout: 15_000,
-        });
-        openBrowserContexts.delete(context);
-      });
+      const finishPhase = beginUiE2ePhase("context-cleanup");
+      closing = Promise.resolve()
+        .then(async () => {
+          const registrations = [...held.pages.values()].flat();
+          await runQaGatewayFixture(
+            async () => {
+              const diagnostic = contextDiagnostics.get(context);
+              const test = diagnostic?.test;
+              const failure = test?.signal.aborted
+                ? test.signal.reason
+                : test?.task.result?.errors?.[0];
+              if (failure !== undefined) {
+                await captureContextFailure(context, failure);
+              } else {
+                await diagnostic?.capture;
+              }
+            },
+            async () => {
+              await settleControlUiCleanup(registrations.map(({ close }) => close()));
+              await settleControlUiCleanup(registrations.map(({ installed }) => installed));
+            },
+            () =>
+              settleControlUiCleanup([
+                ...[...held.pages.keys()].map((page) => page.unrouteAll({ behavior: "wait" })),
+                context.unrouteAll({ behavior: "wait" }),
+              ]),
+            () => context.close(),
+          );
+          held.pages.clear();
+          openBrowserContexts.delete(context);
+        })
+        .finally(finishPhase);
       contextClosures.set(context, closing);
     }
     return closing;
@@ -375,19 +422,26 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
         new ControlUiE2eAcquisitionClosedError("Control UI E2E context acquisition is closed"),
       );
     }
-    const acquisition = Promise.resolve().then(async () => {
-      const context = await currentBrowser.newContext(contextOptions);
-      openBrowserContexts.set(context, owner);
-      contextDiagnostics.set(context, { test });
-      if (stopping || owner?.signal.aborted) {
-        await closeBrowserContext(context);
-        throw new ControlUiE2eAcquisitionClosedError(
-          "Control UI E2E context arrived after teardown began",
-        );
-      }
-      context.setDefaultTimeout(controlUiE2eWaitTimeoutMs);
-      return context;
-    });
+    const acquisition = Promise.resolve()
+      .then(async () => {
+        const context = await currentBrowser.newContext({
+          ...contextOptions,
+          serviceWorkers: contextOptions?.serviceWorkers ?? "block",
+        });
+        openBrowserContexts.set(context, owner);
+        contextDiagnostics.set(context, { test });
+        await context.addInitScript({ content: createControlUiPaneRuntimeTestAdapterScript() });
+        if (stopping || owner?.signal.aborted) {
+          await closeBrowserContext(context);
+          throw new ControlUiE2eAcquisitionClosedError(
+            "Control UI E2E context arrived after teardown began",
+          );
+        }
+        context.on("page", installControlUiRpcDiagnostics);
+        context.setDefaultTimeout(controlUiE2eWaitTimeoutMs);
+        return context;
+      })
+      .finally(beginUiE2ePhase("context-setup"));
     contextAcquisitions.set(acquisition, owner);
     void acquisition.then(
       () => contextAcquisitions.delete(acquisition),
@@ -416,15 +470,12 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
     scenarios.add(operation.promise);
     const abort = () => {
       owner.abort(context.signal.reason);
-      // Initiate cancellation now; finalization below joins these same closes.
       void closeOpenBrowserContexts(owner).catch(() => {});
     };
     context.signal.addEventListener("abort", abort, { once: true });
     if (context.signal.aborted) {
       abort();
     }
-    // Native timeout rejects its wrapper, not the callback. On failed joining,
-    // fence this file and retain state until native isolated-fork teardown exits.
     context.onTestFinished(() => {
       assertControlUiForkActive();
       const finished = operation.promise.then(
@@ -444,6 +495,7 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
           return await scenario.run(owner.signal);
         },
         async () => {
+          const finishPhase = beginUiE2ePhase("scenario-cleanup");
           owner.abort();
           try {
             assertControlUiForkActive();
@@ -451,7 +503,9 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               closeOpenBrowserContexts(owner),
               Promise.resolve().then(scenario.close),
             ]);
-            // A close can settle after the cleanup deadline retired this fork.
+            if (scenario.close) {
+              await waitForGatewayWorkToSettle();
+            }
             assertControlUiForkActive();
             await scenario.release?.();
             cleanupComplete = true;
@@ -461,6 +515,8 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
           } catch (error) {
             unsafeCleanup = { error, retainedState };
             throw error;
+          } finally {
+            finishPhase();
           }
         },
       ),
@@ -522,32 +578,40 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               const { startControlUiE2eServer } = await import("../test-helpers/control-ui-e2e.ts");
               return startControlUiE2eServer();
             });
-          setupPromise = Promise.resolve().then(async () => {
-            if (options.startServerBeforeBrowser) {
-              server = await startServer();
-              if (stopping) {
-                return;
+          const launchBrowser = () =>
+            chromiumWsEndpoint && !options.browserLaunchOptions
+              ? chromium.connect(chromiumWsEndpoint, { timeout: 30_000 })
+              : chromium.launch({
+                  ...options.browserLaunchOptions,
+                  args: [
+                    "--disable-partial-raster",
+                    "--disable-gpu-rasterization",
+                    ...(options.browserLaunchOptions?.args ?? []),
+                  ],
+                  executablePath: chromiumExecutablePath,
+                });
+          const finishPhase = beginUiE2ePhase("suite-setup");
+          setupPromise = Promise.resolve()
+            .then(async () => {
+              if (options.startServerBeforeBrowser) {
+                server = await startServer();
+                if (stopping) {
+                  return;
+                }
+                browser = await launchBrowser();
+              } else {
+                browser = await launchBrowser();
+                if (stopping) {
+                  return;
+                }
+                server = await startServer();
               }
-              browser = await chromium.launch({
-                ...options.browserLaunchOptions,
-                executablePath: chromiumExecutablePath,
-              });
-            } else {
-              browser = await chromium.launch({
-                ...options.browserLaunchOptions,
-                executablePath: chromiumExecutablePath,
-              });
-              if (stopping) {
-                return;
+              if (!stopping) {
+                resources = options.resources;
+                await resources?.run(resourceLifetime.signal);
               }
-              server = await startServer();
-            }
-            if (!stopping) {
-              // Only an owner whose acquisition began may receive cleanup callbacks.
-              resources = options.resources;
-              await resources?.run(resourceLifetime.signal);
-            }
-          });
+            })
+            .finally(finishPhase);
           return setupPromise;
         }, options.setupTimeoutMs);
         afterAll(() => {
@@ -555,6 +619,7 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
           stopping = true;
           resourceLifetime.abort();
           activeScenario?.controller.abort();
+          const finishPhase = beginUiE2ePhase("suite-cleanup");
           const closingContexts = closeOpenBrowserContexts();
           const contexts = Promise.allSettled([closingContexts]);
           const teardown = (async () => {
@@ -570,6 +635,7 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
               () => browser?.close(),
               () => resources?.close?.(),
               () => server?.close(),
+              waitForGatewayWorkToSettle,
             ]) {
               try {
                 await close();
@@ -583,7 +649,7 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
             throwControlUiCleanupErrors(errors);
             assertControlUiForkActive();
             await resources?.release?.();
-          })();
+          })().finally(finishPhase);
           return joinCleanup(
             teardown,
             "suite teardown",
@@ -613,16 +679,17 @@ export function createControlUiE2eSuite(options: ControlUiE2eSuiteOptions): Cont
         return await runQaGatewayFixture(
           async () => {
             const page = await context.newPage();
-            fixture = { context, page };
-            installControlUiRpcDiagnostics(page);
+            const pageFixture = { context, page };
+            fixture = pageFixture;
+            await installControlUiE2eRendererStallProbe(page);
             try {
-              return await run(fixture);
+              const finishCallback = beginUiE2ePhase("test-callback");
+              return await runQaGatewayFixture(() => run(pageFixture), finishCallback);
             } catch (error) {
               await captureContextFailure(context, error, page);
               throw error;
             }
           },
-          // Capture assertion diagnostics before a test closes its page or drains routes.
           () => (fixture ? cleanup?.(fixture) : undefined),
           () => closeBrowserContext(context),
         );

@@ -5,6 +5,7 @@ import {
   bindInheritedNativeProcessOwner,
   bindInheritedProcessLineageFds,
 } from "../process/supervisor/inherited-process-lineage.js";
+import { isOwnedProcessGroupGone } from "../process/supervisor/service-child-group-ownership.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
 import {
@@ -123,13 +124,14 @@ function createWorkerIpcLifetime(): WorkerCommandLifetime {
       };
       try {
         process.send(message, () => {});
-      } catch {
-        // The disconnect handler owns worker shutdown when the supervisor is gone.
-      }
+      } catch {}
     },
     terminateOwnedTree: () => {
-      // Anchored applications share their owner's group; direct workers may lead their own.
-      signalProcessTree(process.pid, "SIGKILL");
+      if (process.platform !== "darwin") {
+        signalProcessTree(process.pid, "SIGKILL");
+        return;
+      }
+      process.kill(isOwnedProcessGroupGone(process.pid) ? process.pid : -process.pid, "SIGKILL");
     },
     dispose: () => {
       if (disposed) {
@@ -153,7 +155,6 @@ function createWorkerIpcLifetime(): WorkerCommandLifetime {
   };
 }
 
-/** Runs the worker-only process entry without loading the general CLI command tree. */
 export async function runWorkerProcess(
   options: {
     internalWorkerIpc?: boolean;
@@ -163,7 +164,6 @@ export async function runWorkerProcess(
 ): Promise<void> {
   const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
   await initializeSqliteRuntimeCapabilities();
-  // Stdout belongs to the worker result; diagnostics stay on stderr through process shutdown.
   routeLogsToStderr();
   enableConsoleCapture();
   await runWorkerCommand({

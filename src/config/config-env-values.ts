@@ -1,4 +1,5 @@
 import { resolveEnvNormalizationKeys } from "../infra/env.js";
+import { clearFsSafeEnvFallback, fsSafeEnvInput } from "../infra/fs-safe-env.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -8,24 +9,24 @@ import { containsEnvVarReference } from "./env-substitution.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "./future-version-guard.js";
 import type { OpenClawConfig } from "./types.js";
 
-function isBlockedConfigEnvVar(key: string): boolean {
+export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolean {
+  const upperKey = key.toUpperCase();
   return (
-    key.toUpperCase() === ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV ||
-    key.toUpperCase() === "OPENCLAW_INCLUDE_ROOTS" ||
-    // Config cannot opt into or out of the host-selected read-only mode.
-    key.toUpperCase() === "OPENCLAW_CONFIG_READONLY" ||
-    isDangerousHostEnvVarName(key) ||
-    isDangerousHostEnvOverrideVarName(key)
+    Boolean(value.trim()) &&
+    upperKey !== ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV &&
+    upperKey !== "OPENCLAW_INCLUDE_ROOTS" &&
+    upperKey !== "OPENCLAW_CONFIG_READONLY" &&
+    upperKey !== "OPENCLAW_CONFIG_READONLY_NOTICE" &&
+    upperKey !== "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS" &&
+    upperKey !== "OPENCLAW_DISABLE_CRON_HOST_EXECUTION" &&
+    upperKey !== "OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS" &&
+    upperKey !== "OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR" &&
+    !isDangerousHostEnvVarName(key) &&
+    !isDangerousHostEnvOverrideVarName(key) &&
+    !containsEnvVarReference(value)
   );
 }
 
-/** Returns whether a config-controlled environment entry is safe to apply at runtime. */
-export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolean {
-  // Unresolved templates must not become literal process credentials before env substitution.
-  return Boolean(value.trim()) && !isBlockedConfigEnvVar(key) && !containsEnvVarReference(value);
-}
-
-/** Collects config env vars safe to inject into runtime process environments. */
 export function collectConfigRuntimeEnvVars(cfg?: OpenClawConfig): Record<string, string> {
   const envConfig = cfg?.env;
   if (!envConfig) {
@@ -39,17 +40,13 @@ export function collectConfigRuntimeEnvVars(cfg?: OpenClawConfig): Record<string
     ...Object.entries(envConfig).filter(([key]) => key !== "shellEnv" && key !== "vars"),
   ];
   for (const [rawKey, value] of candidates) {
-    if (typeof value !== "string" || !value.trim()) {
+    if (typeof value !== "string") {
       continue;
     }
     const key = normalizeEnvVarKey(rawKey, { portable: true });
-    if (!key) {
-      continue;
+    if (key && isConfigRuntimeEnvVarAllowed(key, value)) {
+      entries[key] = value;
     }
-    if (!isConfigRuntimeEnvVarAllowed(key, value)) {
-      continue;
-    }
-    entries[key] = value;
   }
 
   return entries;
@@ -61,6 +58,18 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
   }
   const upperKey = key.toUpperCase();
   return Object.keys(env).find((candidate) => candidate.toUpperCase() === upperKey);
+}
+
+export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly string[]) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of keys) {
+    const actual = process.platform === "win32" ? findCaseInsensitiveEnvKey(source, key) : key;
+    const value = actual === undefined ? undefined : source[actual];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
 }
 
 export type EnvSnapshotEntry = {
@@ -75,10 +84,8 @@ export function envSnapshotKey(key: string): string {
 export function snapshotEnvByPlatformKey(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Map<string, EnvSnapshotEntry> {
-  // Windows has one logical slot per case-insensitive key. Retain its exact spelling so
-  // publication and rollback can compare-and-swap the slot without losing the original key.
   const snapshot = new Map<string, EnvSnapshotEntry>();
-  for (const [key, value] of Object.entries(env)) {
+  for (const [key, value] of Object.entries(fsSafeEnvInput(env))) {
     const platformKey = envSnapshotKey(key);
     if (!snapshot.has(platformKey)) {
       snapshot.set(platformKey, { key, value });
@@ -99,6 +106,7 @@ export function replaceEnvSnapshotEntry(
   current: EnvSnapshotEntry | undefined,
   next: EnvSnapshotEntry | undefined,
 ): void {
+  clearFsSafeEnvFallback(env);
   if (current) {
     delete env[current.key];
   }
@@ -124,25 +132,5 @@ export function indexConfigRuntimeEnvValues(
 export function snapshotEnvProperties(
   env: Readonly<NodeJS.ProcessEnv>,
 ): Map<string, EnvSnapshotEntry> {
-  return new Map(Object.entries(env).map(([key, value]) => [key, { key, value }]));
-}
-
-export type PublishedConfigRuntimeEnvChange = {
-  before: EnvSnapshotEntry | undefined;
-  after: EnvSnapshotEntry | undefined;
-  preparedBefore: EnvSnapshotEntry | undefined;
-};
-
-export function rollbackConfigRuntimeEnvChanges(
-  env: NodeJS.ProcessEnv,
-  changes: ReadonlyMap<string, PublishedConfigRuntimeEnvChange>,
-): void {
-  let current: ReadonlyMap<string, EnvSnapshotEntry> | undefined;
-  for (const [key, change] of changes) {
-    const currentEntry = (current ??= snapshotEnvByPlatformKey(env)).get(key);
-    if (!envSnapshotEntriesEqual(currentEntry, change.after)) {
-      continue;
-    }
-    replaceEnvSnapshotEntry(env, currentEntry, change.before);
-  }
+  return new Map(Object.entries(fsSafeEnvInput(env)).map(([key, value]) => [key, { key, value }]));
 }

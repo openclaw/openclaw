@@ -22,13 +22,12 @@ export interface DescribeStickerParams {
   agentId?: string;
 }
 
-/**
- * Describe a sticker image using vision API.
- * Uses the shared image-model policy, then describes the sticker once.
- * Returns null if no model is selected or description fails.
- */
 export async function describeStickerImage(params: DescribeStickerParams): Promise<string | null> {
   const { imagePath, cfg, agentDir, agentId } = params;
+  if (cfg.tools?.media?.image?.enabled === false) {
+    logVerbose("telegram: image understanding disabled; skipping sticker description");
+    return null;
+  }
 
   const scopedAgentDir = agentDir ?? (agentId ? resolveAgentDir(cfg, agentId) : undefined);
   const activeModel = resolveDefaultModelForAgent({ cfg, agentId });
@@ -45,7 +44,6 @@ export async function describeStickerImage(params: DescribeStickerParams): Promi
   }
 
   const { provider, model } = resolved;
-  logVerbose(`telegram: describing sticker with ${provider}/${model}`);
 
   try {
     const result = await getTelegramRuntime().mediaUnderstanding.describeImageFileWithModel({

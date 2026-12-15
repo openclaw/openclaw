@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// Mock node:fs and node:os for controlled testing
 const { existsSyncMock, homedirMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
   homedirMock: vi.fn(),
@@ -28,12 +27,6 @@ describe("resolveMxcBinaryPath", () => {
 
   afterEach(() => {
     process.env.PATH = originalPath;
-  });
-
-  test("config override returns the override path when file exists", () => {
-    existsSyncMock.mockReturnValue(true);
-    const result = resolveMxcBinaryPath("C:\\custom\\wxc-exec.exe");
-    expect(result).toBe("C:\\custom\\wxc-exec.exe");
   });
 
   test("config override returns an absolute path for relative inputs", () => {

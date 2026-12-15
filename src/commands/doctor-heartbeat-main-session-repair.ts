@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { StringDecoder } from "node:string_decoder";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { formatSessionArchiveTimestamp } from "../config/sessions/artifacts.js";
@@ -16,8 +17,6 @@ import type { DoctorPrompter } from "./doctor-prompter.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
 const TRANSCRIPT_SCAN_CHUNK_BYTES = 64 * 1024;
-// Cap incomplete/complete JSONL records so a missing newline or huge line cannot
-// recreate full-file allocation after chunked reads. Oversized records fail closed.
 const TRANSCRIPT_RECORD_MAX_CHARS = 256 * 1024;
 
 type HeartbeatMainSessionStore =
@@ -29,56 +28,22 @@ type TranscriptHeartbeatSummary = {
   nonHeartbeatUserMessages: number;
 };
 
-type HeartbeatMainSessionRepairCandidate = {
-  reason: "metadata" | "transcript";
-  summary?: TranscriptHeartbeatSummary;
-};
-
-type HeartbeatMainSessionRepairDeclined = {
-  declineReason: "record-too-large";
-  reason?: undefined;
-};
-
-function parseTranscriptMessageLine(line: string): { role: string; content?: unknown } | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  const record = asNullableObjectRecord(parsed);
-  if (!record) {
-    return null;
-  }
-  const nested = asNullableObjectRecord(record.message);
-  const message = nested ?? record;
-  const role = message.role;
-  if (typeof role !== "string") {
-    return null;
-  }
-  return { role, content: message.content };
-}
-
 function accumulateTranscriptHeartbeatMessage(
   summary: TranscriptHeartbeatSummary,
   line: string,
 ): void {
-  const trimmed = line.trim();
-  if (!trimmed) {
-    return;
-  }
-  const message = parseTranscriptMessageLine(trimmed);
+  const record = asNullableObjectRecord(safeParseJson(line.trim()));
+  const message = asNullableObjectRecord(record?.message) ?? record;
   if (message?.role !== "user") {
     return;
   }
-  if (isHeartbeatUserMessage(message)) {
+  if (isHeartbeatUserMessage({ role: message.role, content: message.content })) {
     summary.heartbeatUserMessages += 1;
   } else {
     summary.nonHeartbeatUserMessages += 1;
   }
 }
 
-// Chunked reads bound memory even for poisoned transcripts; oversized records decline repair.
 function scanTranscriptHeartbeatMessages(
   transcriptPath: string,
 ): TranscriptHeartbeatSummary | "record-too-large" | null {
@@ -129,11 +94,10 @@ function scanTranscriptHeartbeatMessages(
   return summary;
 }
 
-// Older stores can contain only heartbeat turns without the isolation marker.
 function resolveHeartbeatMainSessionRepairCandidate(params: {
   entry: SessionEntry | undefined;
   transcriptPath?: string;
-}): HeartbeatMainSessionRepairCandidate | HeartbeatMainSessionRepairDeclined | null {
+}): { reason: string } | "record-too-large" | null {
   const { entry, transcriptPath } = params;
   if (!entry || entry.lastInteractionAt !== undefined) {
     return null;
@@ -141,22 +105,22 @@ function resolveHeartbeatMainSessionRepairCandidate(params: {
   const hasSyntheticHeartbeatOwnership =
     typeof entry.heartbeatIsolatedBaseSessionKey === "string" &&
     entry.heartbeatIsolatedBaseSessionKey.trim().length > 0;
-  if (hasSyntheticHeartbeatOwnership && !transcriptPath) {
-    return { reason: "metadata" };
-  }
   if (!transcriptPath) {
-    return null;
+    return hasSyntheticHeartbeatOwnership ? { reason: "heartbeat metadata" } : null;
   }
   const summary = scanTranscriptHeartbeatMessages(transcriptPath);
   if (summary === "record-too-large") {
-    return { declineReason: "record-too-large" };
+    return summary;
   }
   if (!summary) {
     return null;
   }
   if (summary.heartbeatUserMessages > 0 && summary.nonHeartbeatUserMessages === 0) {
-    // A human message must block repair; moving a real conversation would break resume semantics.
-    return { reason: hasSyntheticHeartbeatOwnership ? "metadata" : "transcript", summary };
+    return {
+      reason: hasSyntheticHeartbeatOwnership
+        ? "heartbeat metadata"
+        : `${summary.heartbeatUserMessages} heartbeat-only user message(s)`,
+    };
   }
   return null;
 }
@@ -164,19 +128,15 @@ function resolveHeartbeatMainSessionRepairCandidate(params: {
 function resolveHeartbeatMainRecoveryKey(params: {
   mainKey: string;
   isSessionKeyOccupied: (sessionKey: string) => boolean;
-  nowMs?: number;
 }): string | null {
   const parsed = parseAgentSessionKey(params.mainKey);
   if (!parsed) {
     return null;
   }
-  const stamp = formatSessionArchiveTimestamp(params.nowMs).toLowerCase();
+  const stamp = formatSessionArchiveTimestamp().toLowerCase();
   const base = `agent:${parsed.agentId}:heartbeat-recovered-${stamp}`;
-  if (!params.isSessionKeyOccupied(base)) {
-    return base;
-  }
-  for (let index = 2; index <= 100; index += 1) {
-    const candidate = `${base}-${index}`;
+  for (let index = 1; index <= 100; index += 1) {
+    const candidate = index === 1 ? base : `${base}-${index}`;
     if (!params.isSessionKeyOccupied(candidate)) {
       return candidate;
     }
@@ -184,7 +144,6 @@ function resolveHeartbeatMainRecoveryKey(params: {
   return null;
 }
 
-// Recheck inside the update transaction so concurrent human activity prevents archival.
 export async function repairHeartbeatPoisonedMainSession(params: {
   mainKey: string;
   mainEntry?: SessionEntry;
@@ -221,7 +180,7 @@ export async function repairHeartbeatPoisonedMainSession(params: {
   if (!candidate) {
     return false;
   }
-  if ("declineReason" in candidate) {
+  if (candidate === "record-too-large") {
     params.warnings.push(
       `- Skipped heartbeat main-session recovery for ${mainKey}: the transcript contains a JSONL record larger than ${TRANSCRIPT_RECORD_MAX_CHARS} characters, so doctor left it unchanged.`,
     );
@@ -237,13 +196,9 @@ export async function repairHeartbeatPoisonedMainSession(params: {
     );
     return false;
   }
-  const reason =
-    candidate.reason === "metadata"
-      ? "heartbeat metadata"
-      : `${candidate.summary?.heartbeatUserMessages ?? 0} heartbeat-only user message(s)`;
   params.warnings.push(
     [
-      `- Main session ${mainKey} appears to be a heartbeat-owned session (${reason}).`,
+      `- Main session ${mainKey} appears to be a heartbeat-owned session (${candidate.reason}).`,
       `  Doctor can move it to ${recoveredKey} and let the next interactive launch create a fresh main session.`,
     ].join("\n"),
   );
@@ -279,7 +234,7 @@ export async function repairHeartbeatPoisonedMainSession(params: {
         entry: currentEntry,
         transcriptPath,
       });
-      if (!currentCandidate || "declineReason" in currentCandidate) {
+      if (!currentCandidate || currentCandidate === "record-too-large") {
         return;
       }
       if (currentEntry && !currentStore[recoveredKey]) {

@@ -1,214 +1,269 @@
-/** Session-lifecycle mutation and persistence for subagent kills. */
-
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { logVerbose } from "../../../globals.js";
-import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import { createLifecycleDiagnosticWaitRecorder } from "../../../sessions/session-controller.lifecycle-diagnostics.js";
+import { captureSessionControllerEffects } from "../../../sessions/session-controller.lifecycle-work.js";
 import {
-  runExclusiveSessionLifecycleMutation,
-  SESSION_WORK_ADMISSION_DRAIN_TIMEOUT_MS,
-  startSessionWorkAdmissionInterruption,
-  waitForSessionWorkAdmissionRelease,
-} from "../../../sessions/session-lifecycle-admission.js";
+  runSessionMutation,
+  captureSessionTarget,
+} from "../../../sessions/session-controller.lifecycle.js";
+import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.state.js";
+import {
+  cancelCapturedSessionControllerSource,
+  captureSessionControllerStop,
+} from "../../../sessions/session-controller.stop.js";
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
-import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
-import { isCurrentSubagentRun } from "./subagent-control-scope.js";
+import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { captureSubagentCommands } from "./subagent-control-commands.js";
+import { createSubagentKillAcceptance } from "./subagent-control-kill-acceptance.js";
+import { captureSubagentKillSources } from "./subagent-control-kill-capture.js";
 import {
-  persistSubagentAbortedLastRun,
-  type SubagentKillSession,
-} from "./subagent-control-session.js";
-import {
-  SUBAGENT_KILL_TASK_ERROR,
-  type SubagentCancellationControl,
-  type SubagentKillTargetState,
+  createSubagentKillSettlementOwner,
+  isKilledSubagentTarget,
+  markSubagentRunTerminatedBestEffort,
+} from "./subagent-control-kill-settlement.js";
+import type {
+  SubagentRunKillParams,
+  SubagentKillInputSnapshot,
+  SubagentRunKillResult,
 } from "./subagent-control.types.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
-import {
-  resolveFinalizedSubagentTaskState,
-  resolveKilledSubagentTaskEndedAt,
-} from "./subagent-registry-completion.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
+import type { captureSubagentExecution } from "./subagent-registry-execution-cleanup.js";
+import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteOutcomeKnown,
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
-  cancelSubagentRequesterSettleWake,
   claimSubagentRunKill,
-  markSubagentRunTerminated,
   releaseSubagentRunKillClaim,
+  retireSubagentObligations,
 } from "./subagent-registry.js";
-import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
   () => import("./subagent-control.runtime.js"),
 );
 
-function formatKillPersistenceError(error: unknown): string {
-  return formatErrorMessage(error instanceof SubagentRegistryWriteError ? error.cause : error);
-}
-
-export function resolveSubagentKillTargetState(
-  entry: SubagentRunRecord,
-): SubagentKillTargetState | undefined {
-  if (
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-    entry.suppressAnnounceReason !== "steer-restart"
-  ) {
-    const taskEndedAt = resolveKilledSubagentTaskEndedAt(entry);
-    return typeof taskEndedAt === "number"
-      ? {
-          state: "terminal",
-          task: {
-            status: "cancelled",
-            endedAt: taskEndedAt,
-            error: SUBAGENT_KILL_TASK_ERROR,
-          },
-        }
-      : undefined;
-  }
-  const terminal = resolveFinalizedSubagentTaskState(entry);
-  if (terminal) {
-    return { state: "terminal", task: terminal };
-  }
-  return typeof entry.execution.endedAt === "number" &&
-    entry.pauseReason !== "sessions_yield" &&
-    (entry.endedReason !== SUBAGENT_ENDED_REASON_KILLED ||
-      entry.suppressAnnounceReason === "steer-restart")
-    ? { state: "finalizing" }
-    : undefined;
-}
-
-async function markSubagentRunTerminatedBestEffort(
-  params: Parameters<typeof markSubagentRunTerminated>[0],
-): Promise<number> {
-  try {
-    return await markSubagentRunTerminated(params);
-  } catch (error) {
-    if (hasSqliteWorkerOutcomeUnknown(error)) {
-      throw error;
-    }
-    // The registry transition rolled back atomically. Keep multi-run control
-    // moving so one persistence failure cannot leave siblings running.
-    logVerbose(
-      `subagents control kill: failed to persist ${params.runId ?? params.childSessionKey ?? "unknown"}: ${formatErrorMessage(error)}`,
+export async function mutateSubagentRunForKill(
+  params: SubagentRunKillParams,
+  captureExecution: () => ReturnType<typeof captureSubagentExecution>,
+  stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
+  captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
+): Promise<SubagentRunKillResult> {
+  const { stateContext } = params;
+  let killClaim: Awaited<ReturnType<typeof claimSubagentRunKill>>;
+  const currentEntry = () => getCurrentSubagentRunOwner(subagentRuns, params.entry);
+  const assertKnownOutcome = () => {
+    const current = currentEntry();
+    assertSubagentRegistryWriteOutcomeKnown(
+      [current?.runId ?? params.entry.runId],
+      stateContext.admission,
     );
-    return 0;
-  }
-}
-
-export async function killSubagentRun(params: {
-  cfg: OpenClawConfig;
-  entry: SubagentRunRecord;
-  session: SubagentKillSession;
-  stateContext?: OpenClawStateWorkerContext;
-  cancellationControl?: SubagentCancellationControl;
-  suppressTaskDelivery?: boolean;
-  beforeSessionKill?: () => boolean;
-  isCurrent?: (entry: SubagentRunRecord, requirePreparedSession?: boolean) => boolean;
-  withdrawQueuedReservation: () => void;
-  refreshDescendants: () => Promise<number>;
-}): Promise<{
-  killed: boolean;
-  sessionId?: string;
-  superseded?: boolean;
-  declined?: true;
-  targetState?: SubagentKillTargetState;
-  error?: string;
-}> {
-  const stateContext = params.stateContext ?? captureOpenClawStateWorkerContext();
+  };
   const assertState = () => {
     stateContext.admission.assertCurrent();
-    assertSubagentRegistryWriteOutcomeKnown([params.entry.runId], stateContext.admission);
-    params.session.assertCurrent();
+    assertKnownOutcome();
   };
+  try {
+    params.session.assertCurrent();
+  } catch (error) {
+    if (isSessionDeliveryGenerationRevokedError(error)) {
+      return { killed: false, superseded: true };
+    }
+    throw error;
+  }
   assertState();
-  const isCurrent = (requirePreparedSession = true) =>
-    isCurrentSubagentRun(params.entry, params.cfg) &&
-    params.isCurrent?.(params.entry, requirePreparedSession) !== false;
+  const targetState = () => {
+    const current = currentEntry();
+    return current ? resolveSubagentKillTargetState(current) : undefined;
+  };
+  const isCurrent = () => {
+    const current = currentEntry();
+    return current !== undefined && (killClaim !== undefined || params.isCurrent(current));
+  };
   const assertSelectedNativeRun = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
-    assertSubagentRegistryWriteOutcomeKnown([params.entry.runId], stateContext.admission);
-    if (!isCurrent(false)) {
+    assertKnownOutcome();
+    if (!isCurrent()) {
       throw new Error("Subagent kill settlement lost its original run");
     }
   };
-  const assertSelectedRun = () => {
-    assertSelectedNativeRun();
-    params.session.assertCurrent();
+  const markKilledBestEffort = () => {
+    const selected = currentEntry();
+    return selected
+      ? markSubagentRunTerminatedBestEffort({
+          runId: selected.runId,
+          session: params.session,
+          killClaim,
+          withdrawQueuedReservation: params.withdrawQueuedReservation,
+          reason: "killed",
+          suppressTaskDelivery: params.suppressTaskDelivery,
+          suppressSessionEffects: stopAcceptance.queuedOnly,
+          context: stateContext,
+          assertCurrent: assertSelectedNativeRun,
+        })
+      : Promise.resolve(0);
   };
-  const markKilledBestEffort = () =>
-    markSubagentRunTerminatedBestEffort({
-      runId: params.entry.runId,
-      session: params.session,
-      withdrawQueuedReservation: params.withdrawQueuedReservation,
-      reason: "killed",
-      suppressTaskDelivery: params.suppressTaskDelivery,
-      context: stateContext,
-      assertCurrent: assertSelectedRun,
-    });
-  const initialTargetState = resolveSubagentKillTargetState(params.entry);
-  if (initialTargetState) {
-    if (params.suppressTaskDelivery && params.entry.requesterSettleWake) {
-      await cancelSubagentRequesterSettleWake(params.entry, () => {
-        params.cancellationControl?.assertCurrent();
-        if (!isCurrent()) {
-          throw new Error("Subagent ownership changed during cancellation; retry.");
-        }
-      });
+  const initial = currentEntry();
+  if (!initial || !isCurrent()) {
+    return { killed: false, superseded: true };
+  }
+  if (resolveSubagentKillTargetState(initial)) {
+    let continuationRetired = false;
+    if (params.suppressTaskDelivery) {
+      await retireSubagentObligations(
+        initial,
+        () => {
+          params.cancellationControl.assertCurrent();
+          if (!isCurrent()) {
+            throw new Error("Subagent ownership changed during cancellation; retry.");
+          }
+        },
+        { requesterNotified: params.suppressTaskDelivery },
+      );
+      continuationRetired =
+        initial.requesterSettleWake !== undefined &&
+        initial.execution.status === "terminal" &&
+        initial.pauseReason !== "sessions_yield";
+      if (continuationRetired) {
+        params.onCancelled?.(initial);
+      }
     }
     if (
-      params.entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-      params.entry.suppressAnnounceReason !== "steer-restart"
+      currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+      currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
       await markKilledBestEffort();
     }
-    return { killed: false, targetState: initialTargetState };
-  }
-  if (params.entry.execution.endedAt && params.entry.pauseReason !== "sessions_yield") {
-    return { killed: false };
+    if (!isCurrent()) {
+      return { killed: false, superseded: true };
+    }
+    return {
+      killed: false,
+      targetState: targetState(),
+      ...(continuationRetired ? { continuationRetired: true as const } : {}),
+    };
   }
   const childSessionKey = params.entry.childSessionKey;
+  const gatewaySourceSelection =
+    params.requiredSessionId !== undefined && params.beforeSessionKill !== undefined;
   const resolved = params.session;
+  const legacy = resolveSubagentChildAuthority(initial).status === "legacy-unverified";
+  const exactRun = legacy || params.exactRunSelection === true;
+  const commands = params.commands ?? captureSubagentCommands(initial, resolved);
   const sessionId = resolved.entry?.sessionId;
+  const captureSessionId = params.requiredSessionId ?? sessionId;
   const sessionLifecycleRevision = resolved.entry?.lifecycleRevision;
-  const runtime = await subagentKillRuntimeLoader.load();
+  const target = captureSessionTarget({
+    storeScope: resolved.storePath,
+    sessionKey: childSessionKey,
+    agentId: resolved.agentId,
+    incarnation: sessionId,
+  });
+  let capturedStop: ReturnType<typeof captureSessionControllerStop> | undefined;
+  const capturedRuntimeRefused = () =>
+    capturedStop !== undefined &&
+    [
+      ...capturedStop.operations,
+      ...capturedStop.activeInputs.flatMap((input) => input.claim?.operation ?? []),
+    ].some(
+      (operation) =>
+        isCurrentSessionControllerOperation(operation) &&
+        !operation.result &&
+        !operation.abortSignal.aborted,
+    );
+  let capturedQueued: SubagentKillInputSnapshot[] = [];
+  let preparationResult: SubagentRunKillResult | undefined;
   let admission: "ready" | "declined" | "busy" = "ready";
-  let killClaim: Awaited<ReturnType<typeof claimSubagentRunKill>>;
-  const claimSelectedRunKill = () =>
-    claimSubagentRunKill({
-      runId: params.entry.runId,
-      expected: params.entry,
-      sessionId,
-      sessionLifecycleRevision,
-      suppressTaskDelivery: params.suppressTaskDelivery,
-      context: stateContext,
-      assertCurrent: () => {
-        assertState();
-        params.cancellationControl?.assertCurrent();
-      },
-      assertPublicationCurrent: assertSelectedNativeRun,
-    });
-  let stopAccepted = false;
-  let preparationResult: Awaited<ReturnType<typeof killSubagentRun>> | undefined;
-  const releaseKillClaim = (claim: NonNullable<typeof killClaim>) =>
-    releaseSubagentRunKillClaim({
-      runId: params.entry.runId,
-      expected: params.entry,
-      claim,
-      context: stateContext,
-    });
+  let diagnosticPhase: "prepare" | "run" = "prepare";
+  const { subphaseDurationsMs, observeWait } = createLifecycleDiagnosticWaitRecorder(
+    () => diagnosticPhase,
+  );
+  const claimSelectedRunKill = async () => {
+    try {
+      params.session.assertCurrent();
+      let selected = currentEntry();
+      for (let attempt = 0; selected && attempt < 2; attempt++) {
+        const claim = await claimSubagentRunKill({
+          runId: selected.runId,
+          expected: params.entry,
+          sessionId,
+          sessionLifecycleRevision,
+          suppressTaskDelivery: params.suppressTaskDelivery,
+          context: stateContext,
+          assertCurrent: () => {
+            assertState();
+            params.cancellationControl.assertCurrent();
+          },
+        });
+        killClaim = claim;
+        if (claim) {
+          return;
+        }
+        const accepted = currentEntry();
+        if (!accepted || accepted.runId === selected.runId) {
+          return;
+        }
+        selected = accepted;
+      }
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      if (isSessionDeliveryGenerationRevokedError(error)) {
+        preparationResult = { killed: false, superseded: true };
+      } else {
+        preparationResult = {
+          killed: false,
+          error: `Failed to persist subagent kill intent: ${formatErrorMessage(
+            error instanceof SubagentRegistryWriteError ? error.cause : error,
+          )}`,
+        };
+      }
+    }
+  };
+  const releaseKillClaim = (claim: NonNullable<typeof killClaim>) => {
+    const selected = currentEntry();
+    return selected
+      ? releaseSubagentRunKillClaim({
+          runId: selected.runId,
+          expected: params.entry,
+          claim,
+          context: stateContext,
+        })
+      : Promise.resolve(false);
+  };
+  const stillActive = async () => {
+    try {
+      if (killClaim && !stopAcceptance.accepted) {
+        await releaseKillClaim(killClaim);
+      }
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      return {
+        killed: false,
+        error: `Subagent remained active and its kill intent could not be released: ${formatErrorMessage(error)}`,
+      };
+    }
+    return {
+      killed: false,
+      error: stopAcceptance.accepted
+        ? "Subagent accepted cancellation but is still active; cleanup is pending."
+        : "Subagent is still active; try the kill again in a moment.",
+    };
+  };
   const cancellationFailure = async (
     error: unknown,
-    declined?: true,
   ): Promise<NonNullable<typeof preparationResult>> => {
     let reason = formatErrorMessage(error);
-    if (killClaim && !stopAccepted) {
+    if (killClaim && !stopAcceptance.accepted) {
       try {
         await releaseKillClaim(killClaim);
       } catch (releaseError) {
@@ -218,424 +273,322 @@ export async function killSubagentRun(params: {
         reason += ` Kill intent could not be released: ${formatErrorMessage(releaseError)}`;
       }
     }
-    return { killed: false, sessionId, ...(declined ? { declined } : {}), error: reason };
+    return { killed: false, error: reason };
   };
-  const declineRevokedCancellation = ():
-    | Promise<NonNullable<typeof preparationResult>>
-    | undefined => {
-    try {
-      params.cancellationControl?.assertCurrent();
-      return undefined;
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      return cancellationFailure(error, true);
-    }
-  };
-  const killOwnerCurrent = () =>
-    isCurrent() &&
-    (!killClaim ||
-      ((params.entry.killIntent === killClaim ||
-        (params.entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-          params.entry.killReconciliation !== undefined &&
-          params.entry.execution.lifecycleGeneration === killClaim.lifecycleGeneration)) &&
-        (killClaim.lifecycleGeneration === undefined ||
-          isAgentEventLifecycleGenerationCurrent(killClaim.lifecycleGeneration))));
-  const ownsSessionIncarnation = () => {
-    try {
-      assertState();
-      return true;
-    } catch (error) {
-      if (isSessionDeliveryGenerationRevokedError(error)) {
-        return false;
-      }
-      throw error;
-    }
-  };
-  const releaseChangedSessionKill = async (claim: NonNullable<typeof killClaim>) => {
-    try {
-      await releaseKillClaim(claim);
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      return {
-        killed: false,
-        sessionId,
-        error: `Subagent session changed and its kill intent could not be released: ${formatErrorMessage(error)}`,
-      };
-    }
-    return {
-      killed: false,
-      sessionId,
-      error: "Subagent session changed while the kill was pending; retry.",
-    };
-  };
-  return await runExclusiveSessionLifecycleMutation({
+  const killSettlement = createSubagentKillSettlementOwner({
+    currentEntry,
+    isCurrent,
+    assertState,
+    targetState,
+    getClaim: () => killClaim,
+    session: params.session,
+    stateContext,
+    stopAcceptance,
+    suppressTaskDelivery: params.suppressTaskDelivery,
+    withdrawQueuedReservation: params.withdrawQueuedReservation,
+  });
+  const acceptance = createSubagentKillAcceptance({
+    stopAcceptance,
+    assertNativeCurrent: assertSelectedNativeRun,
+    isKillOwnerCurrent: killSettlement.isCurrent,
+    commands,
+  });
+  const cancellation = runSessionMutation({
+    diagnosticLabel: "subagent-kill",
+    diagnosticSubphaseDurationsMs: subphaseDurationsMs,
+    requiredSessionId: params.requiredSessionId,
     scope: resolved.storePath,
     identities: [childSessionKey, sessionId],
-    prepare: async () => {
+    prepare: acceptance.prepare(async () => {
       for (
-        let pending = params.cancellationControl?.prepareRead?.();
+        let pending = params.cancellationControl.prepareRead?.();
         pending;
-        pending = params.cancellationControl?.prepareRead?.()
+        pending = params.cancellationControl.prepareRead?.()
       ) {
-        await pending;
+        await observeWait("caller-facts", pending);
       }
       if (!isCurrent()) {
         return;
       }
-      {
-        const declined = declineRevokedCancellation();
-        if (declined) {
-          preparationResult = await declined;
-          return;
+      try {
+        params.session.assertCurrent();
+      } catch (error) {
+        if (!isSessionDeliveryGenerationRevokedError(error)) {
+          throw error;
         }
+        preparationResult = { killed: false, superseded: true };
+        return;
       }
-      // Admissions can release scheduler capacity synchronously when interrupted.
-      await params.refreshDescendants();
+      const captured = captureSubagentKillSources({
+        target,
+        entry: initial,
+        exactRun,
+        sessionId: captureSessionId,
+        captureQueued: !gatewaySourceSelection && !exactRun,
+      });
+      const capturedEffects = exactRun
+        ? []
+        : captureSessionControllerEffects({ target, requiredSessionId: params.requiredSessionId });
+      capturedStop = captured.stop;
+      capturedQueued = captured.queued;
+      captureCleanup(captured.cleanup);
+      const capturedPreparation = captured.preparation;
+      await observeWait("descendants", params.refreshDescendants());
       assertState();
-      // The session fence is active before resolving/signaling other owners.
-      // A refused full-session Stop must not interrupt their admissions or this collector.
-      if (params.beforeSessionKill?.() === false) {
-        admission = "declined";
-        return;
+      if (!legacy && params.beforeSessionKill) {
+        commands?.observe(currentEntry());
+      }
+      const execution = captureExecution()?.execution;
+      const executionAborted = () => execution?.input.abortSignal.aborted === true;
+      const alreadyAborted = executionAborted();
+      try {
+        if (
+          !legacy &&
+          (await observeWait("caller-stop", Promise.resolve(params.beforeSessionKill?.()))) ===
+            false
+        ) {
+          admission = "declined";
+          return;
+        }
+      } finally {
+        acceptance.accept(!alreadyAborted && executionAborted());
       }
       if (!isCurrent()) {
         return;
       }
-      {
-        const declined = declineRevokedCancellation();
-        if (declined) {
-          preparationResult = await declined;
-          return;
-        }
+      const beforeInterruption = currentEntry();
+      if (!beforeInterruption) {
+        return;
       }
       if (
-        params.entry.swarmLaunchPending !== true &&
-        params.entry.execution.restartRecovery === undefined &&
-        !resolveSubagentKillTargetState(params.entry)
+        beforeInterruption.swarmLaunchPending !== true &&
+        !resolveSubagentKillTargetState(beforeInterruption)
       ) {
-        try {
-          // Active completion must see cancellation before admission interruption.
-          // Pending launch/recovery owners first need the drain to commit their identity.
-          killClaim = await claimSelectedRunKill();
-        } catch (error) {
-          if (hasSqliteWorkerOutcomeUnknown(error)) {
-            throw error;
-          }
-          preparationResult = {
-            killed: false,
-            sessionId,
-            error: `Failed to persist subagent kill intent: ${formatKillPersistenceError(error)}`,
-          };
+        await observeWait("kill-intent", claimSelectedRunKill());
+        if (preparationResult) {
           return;
         }
         if (killClaim) {
-          if (!ownsSessionIncarnation()) {
-            preparationResult = await releaseChangedSessionKill(killClaim);
+          if (!killSettlement.isCurrent()) {
+            preparationResult = { killed: false, superseded: true };
             return;
           }
-          if (!killOwnerCurrent()) {
-            preparationResult = { killed: false, sessionId, superseded: true };
-            return;
-          }
-        }
-      }
-      {
-        const declined = declineRevokedCancellation();
-        if (declined) {
-          preparationResult = await declined;
-          return;
         }
       }
       assertState();
-      const interruption = startSessionWorkAdmissionInterruption({
-        scope: resolved.storePath,
-        identities: [childSessionKey, sessionId],
-        reason: createAgentRunDirectAbortError(),
+      if (!killSettlement.isCurrent()) {
+        preparationResult = { killed: false, superseded: true };
+        return;
+      }
+      const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
+        assertCurrent: killSettlement.assertClaimCurrent,
+        reason: createAgentRunDirectAbortError("subagent-kill"),
+        cause: "subagent-kill",
+        onCancelled: () => acceptance.accept(true),
       });
-      stopAccepted = interruption.interruptedRunIds.has(params.entry.runId) && killOwnerCurrent();
-      const released = await waitForSessionWorkAdmissionRelease(
-        interruption.released,
-        SESSION_WORK_ADMISSION_DRAIN_TIMEOUT_MS,
+      acceptance.accept(preparationStop.activeCancelled > 0 && killSettlement.isCurrent());
+      stopAcceptance.queuedOnly =
+        exactRun &&
+        preparationStop.queuedCancelled > 0 &&
+        capturedStop.activeInputs.length === 0 &&
+        capturedStop.operations.length === 0;
+      killSettlement.assertClaimCurrent();
+      captureExecution();
+      commands?.observe(currentEntry());
+      if (exactRun) {
+        for (const owned of captured.admissions) {
+          killSettlement.assertClaimCurrent();
+          acceptance.accept(owned.interrupt(createAgentRunDirectAbortError("subagent-kill")));
+        }
+        const drained = await observeWait(
+          "admission-drain",
+          acceptance.drain(
+            Promise.all(captured.admissions.map((owned) => owned.released)).then(() => undefined),
+            () => stopAcceptance.accepted,
+          ),
+        );
+        admission = drained ? "ready" : "busy";
+        return;
+      }
+      const interruption = Promise.allSettled(
+        capturedEffects.map(async (owned) => {
+          killSettlement.assertClaimCurrent();
+          const ownsSelectedRun =
+            owned.run !== undefined &&
+            isSameSubagentRunOwner(subagentRuns.get(owned.run.runId), params.entry);
+          try {
+            const interruptedRun = owned.interrupt(
+              createAgentRunDirectAbortError("subagent-kill"),
+            )?.run;
+            acceptance.accept(interruptedRun !== undefined && ownsSelectedRun);
+          } finally {
+            await owned.released;
+          }
+        }),
+      ).then((results) => throwIfSettledRejected(results, "Subagent admission cleanup failed"));
+      const released = await observeWait(
+        "admission-drain",
+        acceptance.drain(interruption, () => stopAcceptance.accepted),
       );
       admission = released ? "ready" : "busy";
-      // Native preaccept cancellation first returns its recorded abort outcome.
-      // Claim before another worker read lets that response adopt the queued row.
+      const afterInterruption = currentEntry();
       if (
         released &&
         params.beforeSessionKill &&
-        params.entry.swarmLaunchPending === true &&
-        params.entry.execution.restartRecovery === undefined &&
-        !resolveSubagentKillTargetState(params.entry) &&
+        afterInterruption?.swarmLaunchPending === true &&
+        !resolveSubagentKillTargetState(afterInterruption) &&
         isCurrent()
       ) {
-        try {
-          killClaim = await claimSelectedRunKill();
-        } catch (error) {
-          if (hasSqliteWorkerOutcomeUnknown(error)) {
-            throw error;
-          }
-          preparationResult = {
-            killed: false,
-            sessionId,
-            error: `Failed to persist subagent kill intent: ${formatKillPersistenceError(error)}`,
-          };
-        }
+        await observeWait("kill-intent", claimSelectedRunKill());
       }
-    },
-    run: async () => {
+    }),
+    run: async (): Promise<Awaited<ReturnType<typeof mutateSubagentRunForKill>>> => {
+      diagnosticPhase = "run";
       if (preparationResult) {
         return preparationResult;
       }
-      if (admission === "declined") {
-        return { killed: false, sessionId, declined: true as const };
+      if (acceptance.preparationFailed) {
+        return killClaim
+          ? await observeWait("registry-settlement", killSettlement.settle(killClaim))
+          : { killed: false };
       }
-      if (admission === "busy") {
-        try {
-          if (killClaim && !stopAccepted) {
-            await releaseKillClaim(killClaim);
-          }
-        } catch (error) {
-          if (hasSqliteWorkerOutcomeUnknown(error)) {
-            throw error;
-          }
-          return {
-            killed: false,
-            sessionId,
-            error: `Subagent remained active and its kill intent could not be released: ${formatErrorMessage(error)}`,
-          };
-        }
-        return {
-          killed: false,
-          sessionId,
-          error: stopAccepted
-            ? "Subagent accepted cancellation but is still active; cleanup is pending."
-            : "Subagent is still active; try the kill again in a moment.",
-        };
+      switch (admission) {
+        case "ready":
+          break;
+        case "declined":
+          return { killed: false, declined: true as const };
+        case "busy":
+          return stillActive();
       }
       let readFailure: { error: unknown } | undefined;
       try {
         for (
-          let pending = params.cancellationControl?.prepareRead?.();
+          let pending = params.cancellationControl.prepareRead?.();
           pending;
-          pending = params.cancellationControl?.prepareRead?.()
+          pending = params.cancellationControl.prepareRead?.()
         ) {
-          await pending;
+          await observeWait("caller-facts", pending);
         }
       } catch (error) {
         if (hasSqliteWorkerOutcomeUnknown(error)) {
           throw error;
         }
-        if (!stopAccepted) {
+        if (!stopAcceptance.accepted) {
           return cancellationFailure(error);
         }
         readFailure = { error };
       }
-      // Runtime loading and admission draining yield. Fence the exact row before
-      // touching session-owned queues so a successor cannot inherit an older kill.
       if (!isCurrent()) {
-        return { killed: false, sessionId, superseded: true };
-      }
-      if (killClaim && !ownsSessionIncarnation()) {
-        return releaseChangedSessionKill(killClaim);
+        return { killed: false, superseded: true };
       }
       if (!readFailure) {
-        await params.refreshDescendants();
+        await observeWait("descendants", params.refreshDescendants());
       }
-      const targetStateAfterRuntimeLoad = resolveSubagentKillTargetState(params.entry);
-      if (targetStateAfterRuntimeLoad) {
-        const killedTarget =
-          params.entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-          params.entry.suppressAnnounceReason !== "steer-restart";
-        const claimedCurrentKill = killClaim !== undefined && killOwnerCurrent();
+      if (!isCurrent()) {
+        return { killed: false, superseded: true };
+      }
+      const targetStateAfterAdmission = targetState();
+      if (targetStateAfterAdmission) {
+        const killedTarget = isKilledSubagentTarget(targetStateAfterAdmission);
+        const claimedCurrentKill = killClaim !== undefined && killSettlement.isCurrent();
         if (killedTarget && (!killClaim || claimedCurrentKill)) {
-          await markKilledBestEffort();
+          await observeWait("registry-settlement", markKilledBestEffort());
         }
-        return {
-          killed: killedTarget && claimedCurrentKill,
-          sessionId,
-          targetState: targetStateAfterRuntimeLoad,
-          ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
-        };
+        return await observeWait(
+          "registry-retirement",
+          killSettlement.retireObligations({
+            killed: killedTarget && claimedCurrentKill,
+            targetState: targetStateAfterAdmission,
+            ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
+          }),
+        );
       }
-      const declined = readFailure ? undefined : declineRevokedCancellation();
-      if (declined && !stopAccepted) {
-        return declined;
-      }
-      const persistAbortedLastRun = (abortedLastRun: boolean, strict = false) =>
-        persistSubagentAbortedLastRun({
-          childSessionKey,
-          storePath: resolved.storePath,
-          hasSessionEntry: resolved.entry !== undefined,
-          expectedSessionId: sessionId,
-          expectedLifecycleRevision: sessionLifecycleRevision,
-          abortedLastRun,
-          isCurrent: () => killOwnerCurrent(),
-          assertCommitAllowed: () => {
-            assertState();
-            if (!killOwnerCurrent()) {
-              throw new Error("subagent kill lifecycle retired before abort-marker commit");
-            }
-          },
-          strict,
-        });
       if (!killClaim) {
-        try {
-          killClaim = await claimSelectedRunKill();
-        } catch (error) {
-          if (hasSqliteWorkerOutcomeUnknown(error)) {
-            throw error;
-          }
-          return {
-            killed: false,
-            sessionId,
-            error: `Failed to persist subagent kill intent: ${formatKillPersistenceError(error)}`,
-          };
+        await observeWait("kill-intent", claimSelectedRunKill());
+        if (preparationResult) {
+          return preparationResult;
         }
       }
       if (!killClaim) {
         return {
           killed: false,
-          sessionId,
           superseded: true,
         };
       }
       const claimedKill = killClaim;
-      const settleTargetCancellation = async () => {
-        if (!ownsSessionIncarnation()) {
-          return releaseChangedSessionKill(claimedKill);
+      try {
+        if (readFailure) {
+          const settled: Awaited<ReturnType<typeof mutateSubagentRunForKill>> = await observeWait(
+            "registry-settlement",
+            killSettlement.settle(claimedKill),
+          );
+          return {
+            ...settled,
+            error: [settled.error, formatErrorMessage(readFailure.error)].filter(Boolean).join(" "),
+          };
         }
-        if (!killOwnerCurrent()) {
-          return { killed: false, sessionId, superseded: true };
-        }
-        let marked = 0;
+        let runtime: Awaited<ReturnType<typeof subagentKillRuntimeLoader.load>>;
         try {
-          marked = await markSubagentRunTerminated({
-            runId: params.entry.runId,
-            session: params.session,
-            withdrawQueuedReservation: params.withdrawQueuedReservation,
-            reason: "killed",
-            suppressTaskDelivery: params.suppressTaskDelivery,
-            context: stateContext,
-            assertCurrent: () => {
-              assertState();
-              if (!stopAccepted) {
-                params.cancellationControl?.assertCurrent();
-              }
-              if (!killOwnerCurrent()) {
-                throw new Error("Subagent kill settlement lost its original claim.");
-              }
-            },
-            assertPublicationCurrent: () => {
-              assertState();
-              if (!killOwnerCurrent()) {
-                throw new Error("Subagent kill publication lost its original claim");
-              }
-            },
-            onPublished: (count) => {
-              marked = count;
-            },
-          });
+          runtime = await observeWait("runtime-load", subagentKillRuntimeLoader.load());
         } catch (error) {
           if (hasSqliteWorkerOutcomeUnknown(error)) {
             throw error;
           }
-          const action =
-            marked > 0 ? "finish subagent kill cleanup" : "persist subagent kill tombstone";
-          return {
-            killed: marked > 0,
-            sessionId,
-            error: `Failed to ${action}: ${formatErrorMessage(error)}`,
-          };
+          return cancellationFailure(error);
         }
-        if (marked === 0) {
-          assertState();
-          if (!isCurrent()) {
-            return { killed: false, sessionId, superseded: true };
+        const active = capturedStop?.operations.some((operation) => !operation.result) === true;
+        if (!killSettlement.isCurrent()) {
+          return { killed: false, superseded: true };
+        }
+        commands?.observe(currentEntry());
+        const stopped = capturedStop
+          ? cancelCapturedSessionControllerSource(capturedStop, {
+              assertCurrent: killSettlement.assertClaimCurrent,
+              reason: createAgentRunDirectAbortError("subagent-kill"),
+              cause: "subagent-kill",
+              onCancelled: () => acceptance.accept(true),
+            })
+          : undefined;
+        acceptance.accept((stopped?.activeCancelled ?? 0) > 0);
+        if (exactRun) {
+          stopAcceptance.queuedOnly ||=
+            (stopped?.queuedCancelled ?? 0) > 0 && stopped?.activeCancelled === 0;
+          acceptance.accept((stopped?.queuedCancelled ?? 0) > 0);
+          if (!stopAcceptance.accepted && commands) {
+            acceptance.accept(commands.cancel(killSettlement.assertClaimCurrent));
           }
-          return {
-            killed: false,
-            sessionId,
-            targetState: resolveSubagentKillTargetState(params.entry),
-          };
         }
-        await persistAbortedLastRun(true);
-        return { killed: marked > 0, sessionId };
-      };
-      try {
-        if (!ownsSessionIncarnation()) {
-          return releaseChangedSessionKill(claimedKill);
+        const noControllerRecord = !capturedStop?.inputs.length && !capturedStop?.operations.length;
+        const refused = capturedRuntimeRefused();
+        if (!killSettlement.isCurrent()) {
+          return { killed: false, superseded: true };
         }
-        if (!killOwnerCurrent()) {
-          return { killed: false, sessionId, superseded: true };
-        }
-        if (readFailure || declined) {
-          // Missing caller facts or revocation fence new effects, but the accepted
-          // interruption's exact claim still owns settlement.
-          const settled: Awaited<ReturnType<typeof killSubagentRun>> =
-            await settleTargetCancellation();
-          return readFailure
-            ? {
-                ...settled,
-                error: [settled.error, formatErrorMessage(readFailure.error)]
-                  .filter(Boolean)
-                  .join(" "),
-              }
-            : settled;
-        }
-        const active = sessionId ? runtime.isEmbeddedAgentRunActive(sessionId) : false;
-        if (!ownsSessionIncarnation()) {
-          return releaseChangedSessionKill(claimedKill);
-        }
-        const declinedBeforeAbort = declineRevokedCancellation();
-        if (declinedBeforeAbort) {
-          return stopAccepted ? await settleTargetCancellation() : declinedBeforeAbort;
-        }
-        const aborted = sessionId ? runtime.abortEmbeddedAgentRun(sessionId) : false;
-        stopAccepted ||= aborted;
-        if (!ownsSessionIncarnation()) {
-          return releaseChangedSessionKill(claimedKill);
-        }
-        const declinedBeforeQueueClear = declineRevokedCancellation();
-        if (declinedBeforeQueueClear) {
-          return stopAccepted ? await settleTargetCancellation() : declinedBeforeQueueClear;
-        }
-        const cleared = runtime.clearSessionQueues([childSessionKey, sessionId]);
-        if (cleared.followupCleared > 0 || cleared.laneCleared > 0) {
-          logVerbose(
-            `subagents control kill: cleared followups=${cleared.followupCleared} lane=${cleared.laneCleared} keys=${cleared.keys.join(",")}`,
+        const selected = capturedQueued
+          .filter(
+            ({ input, source, target: sourceTarget, mailbox }) =>
+              !input.claim &&
+              input.source === source &&
+              input.target === sourceTarget &&
+              input.mailbox === mailbox,
+          )
+          .map(({ input }) => input);
+        if (!gatewaySourceSelection && !exactRun) {
+          runtime.clearSessionQueues(
+            [childSessionKey, sessionId],
+            "subagent-kill",
+            target,
+            selected,
+            killSettlement.assertClaimCurrent,
           );
         }
-        if (active && !stopAccepted) {
-          try {
-            await releaseKillClaim(killClaim);
-          } catch (error) {
-            if (hasSqliteWorkerOutcomeUnknown(error)) {
-              throw error;
-            }
-            return {
-              killed: false,
-              sessionId,
-              error: `Subagent remained active and its kill intent could not be released: ${formatErrorMessage(error)}`,
-            };
-          }
-          return {
-            killed: false,
-            sessionId,
-            error: "Subagent is still active; try the kill again in a moment.",
-          };
+        if (refused || (active && !stopAcceptance.accepted)) {
+          return stillActive();
         }
-        const targetState = resolveSubagentKillTargetState(params.entry);
-        if (targetState) {
-          const killedTarget =
-            targetState.state === "terminal" &&
-            targetState.task.status === "cancelled" &&
-            targetState.task.error === SUBAGENT_KILL_TASK_ERROR;
+        const settledTarget = targetState();
+        if (settledTarget) {
+          const killedTarget = isKilledSubagentTarget(settledTarget);
           if (killedTarget) {
-            await markKilledBestEffort();
+            await observeWait("registry-settlement", markKilledBestEffort());
           } else {
             try {
               await releaseKillClaim(killClaim);
@@ -645,32 +598,36 @@ export async function killSubagentRun(params: {
               }
               return {
                 killed: false,
-                sessionId,
-                targetState,
+                targetState: settledTarget,
                 error: `Completed subagent kill intent could not be released: ${formatErrorMessage(error)}`,
               };
             }
           }
-          return { killed: killedTarget, sessionId, targetState };
+          return await observeWait(
+            "registry-retirement",
+            killSettlement.retireObligations({
+              killed: killedTarget,
+              targetState: settledTarget,
+            }),
+          );
         }
-        return await settleTargetCancellation();
+        const settled = await observeWait(
+          "registry-settlement",
+          killSettlement.settle(claimedKill),
+        );
+        return noControllerRecord ? { ...settled, reason: "no_controller_record" } : settled;
       } catch (error) {
         if (hasSqliteWorkerOutcomeUnknown(error)) {
           throw error;
         }
-        return { killed: false, sessionId, error: formatErrorMessage(error) };
+        return { killed: false, error: formatErrorMessage(error) };
       }
     },
     finalize: async () => {
-      // Preparation now owns the claim, including failed drains and persistence.
-      // Only its exact retained claim may withdraw the captured reservation.
-      if (
-        killClaim &&
-        subagentRuns.get(params.entry.runId) === params.entry &&
-        params.entry.killIntent === killClaim
-      ) {
+      if (killClaim && killSettlement.ownsIntent(currentEntry(), killClaim)) {
         params.withdrawQueuedReservation();
       }
     },
   });
+  return await acceptance.finish(cancellation, { settleCommands: params.commands === undefined });
 }

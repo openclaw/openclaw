@@ -1,4 +1,3 @@
-// Pure catalog identities, source profiles, and feed validation shared by static and hosted readers.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -69,8 +68,6 @@ export function parseOfficialExternalPluginCatalogTimestamp(value: string): numb
   const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-  // Shipped releases accepted every Date.parse-compatible serialization. Keep those
-  // formats, but reject ISO-shaped impossible dates that Date.parse normalizes.
   return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth[month - 1]!
     ? parsed
     : undefined;
@@ -80,7 +77,6 @@ export function isOfficialExternalPluginCatalogSequence(value: unknown): value i
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Compare authenticated feed ordering in both remote admission and snapshot writes. */
 export function isOfficialExternalPluginCatalogRollback(params: {
   candidate: { sequence: number; generatedAt?: string };
   current: { sequence: number; generatedAt?: string };
@@ -212,7 +208,6 @@ export function filterOfficialExternalPluginCatalogEntriesBySourceRefs(
 ): OfficialExternalPluginCatalogEntry[] {
   let configuredSourceRefs: Set<string> | undefined;
   return entries.filter((entry) => {
-    // One synchronous batch owns these configured facts; empty batches stay lazy.
     const sourceRefs = (configuredSourceRefs ??= new Set(
       Object.keys(resolveOfficialExternalPluginCatalogProfileConfig(params?.catalogConfig).sources),
     ));
@@ -228,8 +223,6 @@ export function filterOfficialExternalPluginCatalogEntriesBySourceRefs(
     return candidates.every((candidate) => hasKnownCatalogSourceRef(candidate, sourceRefs));
   });
 }
-
-// Generated source structure is stable; rows remain shared and must be read on each query.
 
 export function dedupeOfficialExternalPluginCatalogEntries(
   entries: OfficialExternalPluginCatalogEntry[],
@@ -251,15 +244,7 @@ export function resolveOfficialExternalPluginCatalogEntryKey(
   if (pluginId) {
     return `${normalizeOptionalString(entry.kind) ?? "plugin"}:${pluginId}`;
   }
-  const name = normalizeOptionalString(entry.name);
-  if (name) {
-    return name;
-  }
-  const id = normalizeOptionalString(entry.id);
-  if (id) {
-    return `${normalizeOptionalString(entry.kind) ?? normalizeOptionalString(entry.type) ?? "plugin"}:${id}`;
-  }
-  return undefined;
+  return normalizeOptionalString(entry.name);
 }
 
 export function getOfficialExternalPluginCatalogManifest(
@@ -284,10 +269,8 @@ export function resolveOfficialExternalPluginId(
 const OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_HOSTNAME_ALLOWLIST = ["clawhub.ai"];
 
 function resolveHostedCatalogFeedUrl(raw: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
+  const parsed = URL.parse(raw.trim());
+  if (!parsed) {
     throw new Error("hosted catalog feed URL is invalid");
   }
   if (parsed.protocol !== "https:") {
@@ -368,28 +351,20 @@ export function shouldRequireManifestInstallSourceRef(params: {
   feedProfile?: string;
   catalogConfig?: OfficialExternalPluginCatalogProfileConfig;
 }): boolean {
-  const feedUrl = normalizeOptionalString(params.feedUrl);
-  if (feedUrl) {
-    try {
-      return (
-        resolveHostedCatalogFeedUrl(feedUrl).href !==
-        resolveHostedCatalogFeedUrl(DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL).href
-      );
-    } catch {
+  let feedUrl = normalizeOptionalString(params.feedUrl);
+  if (!feedUrl) {
+    const profileName =
+      normalizeOptionalString(params.feedProfile) ??
+      DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE;
+    if (profileName !== DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE) {
       return true;
     }
+    const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(params.catalogConfig);
+    feedUrl = normalizeOptionalString(profileConfig.feeds[profileName]?.url);
   }
-  const profileName =
-    normalizeOptionalString(params.feedProfile) ??
-    DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE;
-  if (profileName !== DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE) {
-    return true;
-  }
-  const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(params.catalogConfig);
-  const profileUrl = normalizeOptionalString(profileConfig.feeds[profileName]?.url);
   try {
     return (
-      resolveHostedCatalogFeedUrl(profileUrl ?? DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL)
+      resolveHostedCatalogFeedUrl(feedUrl ?? DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL)
         .href !==
       resolveHostedCatalogFeedUrl(DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL).href
     );

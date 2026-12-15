@@ -1,7 +1,11 @@
-/** Private stderr contract between the candidate Gateway and its updater. */
 export const UPDATE_CANARY_PROGRESS_PREFIX = "openclaw-update-canary-progress: ";
+export const UPDATE_CANARY_PROGRESS_ARGS = ["--update-canary", "--update-canary"] as const;
 
-// Only completed events from the CLI dispatcher and Gateway startup trace renew the wait.
+export function supportsUpdateCanaryProgress(argv: readonly string[]): boolean {
+  const marker = UPDATE_CANARY_PROGRESS_ARGS[0];
+  return argv.indexOf(marker) < argv.lastIndexOf(marker);
+}
+
 const startupMilestones = [
   "entry.bootstrap",
   "entry.argv",

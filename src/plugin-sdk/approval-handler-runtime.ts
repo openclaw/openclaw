@@ -1,6 +1,3 @@
-/**
- * Runtime SDK subpath for approval handler adapters and approval view text helpers.
- */
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeApprovalRequest } from "../infra/approval-types.js";
 import type { ApprovalRequestInput } from "../infra/approval-types.js";
@@ -22,6 +19,7 @@ import {
 export {
   createChannelApprovalHandler,
   createChannelApprovalNativeRuntimeAdapter,
+  createChannelApprovalNativeRuntimeAdapterAsync,
   createChannelApprovalHandlerFromCapability,
   createLazyChannelApprovalNativeRuntimeAdapter,
   CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
@@ -55,7 +53,6 @@ export { resolveApprovalOverGateway } from "./approval-gateway-runtime.js";
 type ApprovalRequest = ApprovalRequestInput;
 type ApprovalResolved = ExecApprovalResolved | PluginApprovalResolved | SystemAgentApprovalResolved;
 
-/** Builds channel-visible resolved approval text for every approval kind. */
 export function buildChannelApprovalResolvedText(params: {
   request: ApprovalRequest;
   resolved: ApprovalResolved;
@@ -76,7 +73,6 @@ export function buildChannelApprovalResolvedText(params: {
   return `✅ Exec approval ${params.resolved.decision}.${resolvedByText} ID: ${params.request.id}`;
 }
 
-/** Builds channel-visible expiration text for exec and plugin approvals. */
 export function buildChannelApprovalExpiredText(params: {
   request: ApprovalRequest;
   view: ExpiredApprovalView;
@@ -91,13 +87,11 @@ export function buildChannelApprovalExpiredText(params: {
   return `⏱️ Exec approval expired. ID: ${request.id}`;
 }
 
-/** Resolves the account id prepared for approval routing with planned/context fallback order. */
 export function resolvePreparedApprovalAccountId(params: {
   plannedAccountId?: string | null;
   contextAccountId?: string | null;
   fallbackAccountId: string;
 }): string;
-/** Resolve prepared approval account id when every source may be missing. */
 export function resolvePreparedApprovalAccountId(params: {
   plannedAccountId?: string | null;
   contextAccountId?: string | null;

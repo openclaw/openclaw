@@ -1,8 +1,3 @@
-/**
- * Advisory shard size. Oversized shards only warn: they cost tsgo memory and wall
- * time but never block CI, so unrelated test-only PRs keep landing while a
- * rebalance is scheduled.
- */
 const TSGO_CORE_TEST_MAX_ROOTS = 720;
 
 export const TSGO_CORE_TEST_SHARDS = [
@@ -78,7 +73,6 @@ export const TSGO_CORE_TEST_SHARDS = [
     group: "src",
     config: "test/tsconfig/tsconfig.core.test.plugin-sdk.json",
   },
-  // Append new splits to preserve the existing CI stripe assignments.
   {
     name: "commands-doctor",
     group: "src",
@@ -119,9 +113,18 @@ export const TSGO_CORE_TEST_SHARDS = [
     group: "ui",
     config: "test/tsconfig/tsconfig.core.test.ui-components.json",
   },
+  {
+    name: "templates",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.templates.json",
+  },
+  {
+    name: "ui-e2e-chat",
+    group: "ui",
+    config: "test/tsconfig/tsconfig.core.test.ui-e2e-chat.json",
+  },
 ] as const;
 
-// Root tests remain one CI inventory graph; execution partitions its checker heap.
 export const TSGO_ROOT_TEST_SHARDS = [
   { name: "test-root-tooling", config: "test/tsconfig/tsconfig.test.root.tooling.json" },
   { name: "test-root-scripts", config: "test/tsconfig/tsconfig.test.root.scripts.json" },
@@ -155,15 +158,19 @@ export const TSGO_CI_ADDITIONAL_GRAPHS = [
 
 export const TSGO_CI_GRAPHS = [...TSGO_CORE_GRAPHS, ...TSGO_CI_ADDITIONAL_GRAPHS];
 
-/** Manifest rows may request canonical graphs, never arbitrary compiler arguments. */
 export function resolveCiTsgoGraphs(names: readonly string[]) {
   if (names.length === 0) {
     throw new Error("CI type graph names must be nonempty, unique, and canonical");
   }
   const selected = new Set<string>();
+  const candidates = [...TSGO_CI_GRAPHS, ...TSGO_ROOT_TEST_SHARDS];
   return names.map((name) => {
-    const graph = TSGO_CI_GRAPHS.find((candidate) => candidate.name === name);
-    if (!graph || selected.has(name)) {
+    const graph = candidates.find((candidate) => candidate.name === name);
+    const overlapsRoot =
+      name === "test-root"
+        ? TSGO_ROOT_TEST_SHARDS.some((shard) => selected.has(shard.name))
+        : TSGO_ROOT_TEST_SHARDS.some((shard) => shard.name === name) && selected.has("test-root");
+    if (!graph || selected.has(name) || overlapsRoot) {
       throw new Error("CI type graph names must be nonempty, unique, and canonical");
     }
     selected.add(name);
@@ -171,7 +178,6 @@ export function resolveCiTsgoGraphs(names: readonly string[]) {
   });
 }
 
-/** Configuration, ambient declarations and unclassified inputs retain every graph. */
 function isChangedCiTsgoInput(file: string): boolean {
   return (
     /^(?:src|ui|packages|extensions|scripts|test)\/.+\.[cm]?[jt]sx?$/u.test(file) &&
@@ -179,34 +185,32 @@ function isChangedCiTsgoInput(file: string): boolean {
   );
 }
 
-/** Admit narrowing before compiler discovery; undefined retains every canonical graph. */
 export function resolveChangedCiTsgoInputs(
   paths: readonly string[],
   exists?: (file: string) => boolean,
 ): readonly string[] | undefined {
-  // Documentation and UI styles cannot change compiler inputs. Keep data and
-  // configuration paths for the conservative admission below.
   const compilerPaths = paths.filter(
     (file) => !/\.mdx?$/u.test(file) && !/^ui\/.+\.css$/u.test(file),
   );
   if (
     compilerPaths.length === 0 ||
     !compilerPaths.every(isChangedCiTsgoInput) ||
-    (exists && !paths.every(exists))
+    (exists && !compilerPaths.every(exists))
   ) {
     return undefined;
   }
   return compilerPaths;
 }
 
-/** Compiler inventories include erased type imports and cross-family consumers. */
 export function selectChangedCiTsgoGraphs(
   paths: readonly string[],
   graphs: readonly { config: string; files: readonly string[] }[],
   options: { scope?: "all" | "noncore" } = {},
 ): readonly { name: string; config: string }[] | undefined {
   const compilerPaths = resolveChangedCiTsgoInputs(paths);
-  const candidates = options.scope === "noncore" ? TSGO_CI_ADDITIONAL_GRAPHS : TSGO_CI_GRAPHS;
+  const candidates = expandTsgoExecutionGraphs(
+    options.scope === "noncore" ? TSGO_CI_ADDITIONAL_GRAPHS : TSGO_CI_GRAPHS,
+  );
   if (
     !compilerPaths ||
     (options.scope === "noncore" &&
@@ -251,15 +255,9 @@ export function selectTsgoCoreTestShards(
   if (selected.length === 0) {
     return undefined;
   }
-  // Targeted aliases historically checked extension declarations as shared ambient input.
   return [...selected, ...TSGO_TARGETED_TEST_SHARED_SHARDS];
 }
 
-/**
- * Deterministic round-robin stripe over the full shard list for CI-level
- * parallelism. Shard walls are near-uniform, so index striping stays balanced
- * as shards are added; the union across stripes is exactly the full list.
- */
 export function selectTsgoCoreTestStripe(
   stripeSpec: string,
 ): readonly { name: string; config: string }[] | undefined {
@@ -283,7 +281,6 @@ export function selectTsgoCoreTestStripe(
   });
 }
 
-/** Oversized shards are advisory: report them as warnings, never as violations. */
 export function findOversizedTsgoCoreTestShards(params: {
   maxRoots?: number;
   shards: readonly { name: string; roots: readonly string[] }[];
@@ -330,7 +327,6 @@ export function findTsgoCoreTestShardViolations(params: {
   return violations;
 }
 
-/** Ambient declarations and compiler configuration retain the full graph check. */
 export function isChangedTsgoCoreTestInput(file: string): boolean {
   return (
     /^(?:src|ui|packages|test)\/.+\.[cm]?[jt]sx?$/u.test(file) &&
@@ -339,7 +335,6 @@ export function isChangedTsgoCoreTestInput(file: string): boolean {
   );
 }
 
-/** Select every consuming graph, not just the file's declared root partition. */
 export function selectChangedTsgoCoreTestShards(
   paths: readonly string[],
   graphs: readonly { config: string; roots: readonly string[]; files: readonly string[] }[],
@@ -374,4 +369,23 @@ export function selectChangedTsgoCoreTestShards(
       (graph) => graph.config === shard.config && paths.some((file) => graph.files.includes(file)),
     ),
   );
+}
+
+export function orderChangedTsgoCoreTestShards(
+  shards: readonly { name: string; config: string }[],
+  paths: readonly string[],
+  graphs: readonly { config: string; roots: readonly string[] }[],
+): readonly { name: string; config: string }[] {
+  const changedTests = new Set(
+    paths.filter((file) => /^(?:src|ui|packages)\/.+\.test\.tsx?$/u.test(file)),
+  );
+  const owners = new Set(
+    graphs
+      .filter((graph) => graph.roots.some((root) => changedTests.has(root)))
+      .map((graph) => graph.config),
+  );
+  return [
+    ...shards.filter((shard) => owners.has(shard.config)),
+    ...shards.filter((shard) => !owners.has(shard.config)),
+  ];
 }

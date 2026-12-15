@@ -1,4 +1,3 @@
-/** Tests dynamic channel env-var discovery from plugin/channel metadata. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type MockSnapshot = {
@@ -52,7 +51,6 @@ describe("channel env vars dynamic package metadata", () => {
     expect(pluginRegistryMocks.resolvePluginMetadataSnapshot).toHaveBeenCalledTimes(2);
     expect(pluginRegistryMocks.resolvePluginMetadataSnapshot).toHaveBeenCalledWith({
       config: undefined,
-      workspaceDir: undefined,
       env: process.env,
     });
   });

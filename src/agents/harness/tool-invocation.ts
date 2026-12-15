@@ -2,17 +2,23 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import type { AgentToolResultMiddlewareEvent } from "../../plugins/agent-tool-result-middleware-types.js";
-import { runWithToolExecutionValidation } from "../agent-tools.execution-validation.js";
-import type { AnyAgentTool } from "../agent-tools.types.js";
+import { classifyAgentToolSource } from "../../plugins/tool-metadata.js";
 import {
-  consumeTrustedToolNoStartError,
-  isToolResultError,
-  resolveToolResultFailureKind,
-} from "../tool-result-error.js";
+  coerceToolExecutionArguments,
+  runWithToolExecutionValidation,
+} from "../agent-tools.execution-validation.js";
+import type { AnyAgentTool } from "../agent-tools.types.js";
+import { boundToolResult } from "../embedded-agent-runner/tool-result-bound.js";
+import type { PrivateTempFileOptions } from "../sessions/tools/private-temp-file.js";
+import {
+  consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
+  readToolExecutionRefusal,
+} from "../tool-effect-receipt.js";
+import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
+import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { resolveAgentHarnessToolResultPresentation } from "./tool-result-facts.js";
 
-/** Owns host execution and presentation; adapters retain their native terminal owner. */
 export async function runAgentHarnessToolInvocation<TResult>(params: {
   tool?: AnyAgentTool;
   unavailableToolMessage?: string;
@@ -33,6 +39,11 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   ) => void;
   snapshotResult?: (result: AgentToolResult<unknown>) => unknown;
   applyMiddleware: (event: AgentToolResultMiddlewareEvent) => Promise<AgentToolResult<unknown>>;
+  resultBound?: {
+    contextWindowTokens?: number;
+    spill?: PrivateTempFileOptions | false;
+    reservedChars?: (content: unknown[]) => number;
+  };
   onExecutionResult?: (execution: AgentHarnessToolExecution) => void;
   onResult: (result: AgentHarnessToolPresentation) => TResult | Promise<TResult>;
   onError: (failure: AgentHarnessToolInvocationFailure) => TResult | Promise<TResult>;
@@ -47,64 +58,67 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   });
   let rawResult: AgentToolResult<unknown> | undefined;
   try {
-    // Compatibility preparation receives native bytes before record coercion.
     const tool = params.tool;
     if (!tool) {
       throw new Error(
         params.unavailableToolMessage ?? `OpenClaw tool is unavailable: ${params.call.toolName}`,
       );
     }
-    const prepare = tool.prepareArguments;
-    const toolArgs = prepare
-      ? Reflect.apply(prepare, tool, [params.call.arguments])
-      : params.call.arguments;
-    let preparedArgs = toolArgs;
-    if (params.prepareArguments) {
-      const prepared = params.prepareArguments(toolArgs, Boolean(prepare));
-      preparedArgs = isPromiseLike(prepared) ? await prepared : prepared;
-    }
-    boundary.setArguments(isRecord(preparedArgs) ? preparedArgs : initialArguments);
-    const beforeExecuteResult = params.beforeExecute?.();
-    if (beforeExecuteResult) {
-      await beforeExecuteResult;
-    }
-    const execute = () => {
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      rawResult = await tool.execute(params.call.toolCallId, params.call.arguments, params.signal);
+    } else {
+      const prepare = tool.prepareArguments;
+      const toolArgs = prepare
+        ? Reflect.apply(prepare, tool, [params.call.arguments])
+        : params.call.arguments;
+      let preparedArgs = toolArgs;
+      if (params.prepareArguments) {
+        const prepared = params.prepareArguments(toolArgs, Boolean(prepare));
+        preparedArgs = isPromiseLike(prepared) ? await prepared : prepared;
+      }
+      if (params.validateArguments && classifyAgentToolSource(tool).source === "openclaw") {
+        preparedArgs = coerceToolExecutionArguments(tool, tool.parameters, preparedArgs);
+      }
+      const executionArguments = isRecord(preparedArgs) ? preparedArgs : initialArguments;
+      if (prepare || params.prepareArguments || executionArguments !== initialArguments) {
+        boundary.setArguments(executionArguments);
+      }
+      const beforeExecuteResult = params.beforeExecute?.();
+      if (beforeExecuteResult) {
+        await beforeExecuteResult;
+      }
       params.assertCurrent?.();
       boundary.markDispatched();
       const shouldValidateArguments = params.shouldValidateArguments?.() ?? true;
       const invokeTool = () => tool.execute(params.call.toolCallId, preparedArgs, params.signal);
-      return params.validateArguments && shouldValidateArguments
+      rawResult = await (params.validateArguments && shouldValidateArguments
         ? runWithToolExecutionValidation(
             params.call.toolCallId,
             params.validateArguments,
             invokeTool,
           )
-        : invokeTool();
-    };
-    rawResult = await execute();
-    boundary.capture();
-    const executedArguments = boundary.executedArguments;
-    const rawIsError = isToolResultError(rawResult);
-    params.beforeSnapshotResult?.({
+        : invokeTool());
+    }
+    const refusal = readToolExecutionRefusal(rawResult);
+    boundary.capture({ noStart: refusal !== undefined });
+    const resultFacts = {
       boundary,
       startedAt,
-      executedArguments,
+      executedArguments: boundary.executedArguments,
       rawResult,
-      rawIsError,
-    });
-    const rawFailureKind = resolveToolResultFailureKind(rawResult);
+    };
+    const rawFailureKind = refusal ? "blocked" : resolveToolResultFailureKind(rawResult);
+    const rawIsError = rawFailureKind !== undefined;
+    params.beforeSnapshotResult?.({ ...resultFacts, rawIsError });
     const rawResultSnapshot = params.snapshotResult ? params.snapshotResult(rawResult) : rawResult;
     const execution: AgentHarnessToolExecution = {
-      boundary,
-      startedAt,
-      executedArguments,
-      rawResult,
+      ...resultFacts,
       rawResultSnapshot,
       rawIsError,
       rawFailureKind,
     };
     params.onExecutionResult?.(execution);
-    const result = await params.applyMiddleware({
+    const middlewareResult = await params.applyMiddleware({
       threadId: params.call.threadId,
       turnId: params.call.turnId,
       toolCallId: params.call.toolCallId,
@@ -114,6 +128,12 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       isError: execution.rawIsError,
       result: rawResult,
     });
+    const result = await boundToolResult(
+      middlewareResult,
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+      params.resultBound?.reservedChars?.(middlewareResult.content),
+    );
     const presentation = resolveAgentHarnessToolResultPresentation({
       result,
       executionIsError: execution.rawIsError,
@@ -128,10 +148,19 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     });
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
-    // Presentation can fail after dispatch; execution evidence remains monotonic.
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
+    const failureText = await boundToolResult(
+      {
+        content: [
+          { type: "text", text: formatToolExecutionErrorMessage(error, "Tool execution failed.") },
+        ],
+      },
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+    );
     const response = params.onError({
       error,
+      message: failureText.content.map((block) => block.text).join("\n"),
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
@@ -155,7 +184,7 @@ type AgentHarnessToolCall = {
 type AgentHarnessToolExecution = {
   boundary: ReturnType<ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>["begin"]>;
   startedAt: number;
-  executedArguments: Record<string, unknown>;
+  executedArguments: Readonly<Record<string, unknown>>;
   rawResult: AgentToolResult<unknown>;
   rawResultSnapshot: unknown;
   rawIsError: boolean;
@@ -171,8 +200,9 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
+  message: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;
-  executedArguments: Record<string, unknown>;
+  executedArguments: Readonly<Record<string, unknown>>;
   rawResult: AgentToolResult<unknown> | undefined;
 };

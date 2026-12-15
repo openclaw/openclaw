@@ -13,7 +13,6 @@ import {
 } from "../infra/exec-approval-reply.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
-import type { createChannelApprovalAuth } from "./approval-auth-helpers.js";
 import type {
   ApprovalResolveResult,
   resolveApprovalOverGateway,
@@ -23,6 +22,7 @@ import {
   buildApprovalPendingReplyPayload,
   buildPluginApprovalPendingReplyPayload,
 } from "./approval-renderers.js";
+import type { ChannelApprovalCapability } from "./channel-contract.js";
 import { isApprovalNotFoundError } from "./error-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
 export { shouldSuppressLocalNativeExecApprovalPrompt } from "./approval-native-helpers.js";
@@ -32,10 +32,11 @@ export {
   normalizeApprovalReactionDecision,
   readApprovalReactionDecisionList,
   readApprovalReactionDeliveredBinding,
-  readApprovalReactionDeliveryMetadata,
   readApprovalReactionPresentationBinding,
   type ApprovalReactionDeliveryBinding,
 } from "./approval-reaction-binding.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { readApprovalReactionDeliveryMetadata } from "./approval-reaction-binding.js";
 
 type KeyedStore<TValue> = {
   register(key: string, value: TValue, opts?: { ttlMs?: number }): Promise<void>;
@@ -53,7 +54,6 @@ type InMemoryApprovalReactionTarget<TTarget> = {
   expiresAtMs: number;
 };
 
-/** In-memory or backed store for approval targets awaiting reaction decisions. */
 export type ApprovalReactionTargetStore<TTarget> = {
   register(key: string, target: TTarget, opts?: { ttlMs?: number }): Promise<void>;
   lookup(key: string): Promise<TTarget | null>;
@@ -61,30 +61,25 @@ export type ApprovalReactionTargetStore<TTarget> = {
   clearForTest(): void;
 };
 
-/** Product-ordered emoji binding for one approval decision. */
 export type ApprovalReactionDecisionBinding = {
   decision: ExecApprovalReplyDecision;
   emoji: string;
   label: string;
 };
 
-/** Normalized reaction decision resolved from a channel reaction key. */
 export type ApprovalReactionDecisionResolution = {
   decision: ExecApprovalReplyDecision;
   normalizedEmoji: string;
 };
 
-/** Stored target metadata needed to convert a reaction into an approval decision. */
 export type ApprovalReactionTargetRecord<TRoute = unknown> = {
   approvalId: string;
-  /** Optional for legacy record shapes; typed resolution requires explicit ownership. */
   approvalKind?: ChannelApprovalKind;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
   route?: TRoute;
   expiresAtMs?: number;
 };
 
-/** Resolved approval target and decision produced from a reaction event. */
 export type ApprovalReactionTargetResolution<TRoute = unknown> =
   ApprovalReactionDecisionResolution & {
     approvalId: string;
@@ -92,7 +87,6 @@ export type ApprovalReactionTargetResolution<TRoute = unknown> =
     route?: TRoute;
   };
 
-/** Validate the shared persisted fields without changing transport-owned metadata. */
 export function readApprovalReactionTargetRecord(
   target: unknown,
 ): (ApprovalReactionTargetRecord & { approvalKind: ChannelApprovalKind }) | null {
@@ -111,7 +105,6 @@ export function readApprovalReactionTargetRecord(
     : null;
 }
 
-/** Admit an explicit approver and retire transport bindings only on terminal resolution. */
 export async function settleApprovalReaction(params: {
   request: Parameters<typeof resolveApprovalOverGateway>[0] & {
     channel: string;
@@ -119,9 +112,11 @@ export async function settleApprovalReaction(params: {
     senderId: string;
   };
   approvers: readonly string[];
-  authorizeActorAction: ReturnType<
-    typeof createChannelApprovalAuth
-  >["approvalAuth"]["authorizeActorAction"];
+  authorizeActorAction: (
+    input: Parameters<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>[0],
+  ) =>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorActionAsync"]>>;
   loadResolver: () => Promise<typeof resolveApprovalOverGateway>;
   clearTarget: () => void | Promise<void>;
   onResolved: (result: ApprovalResolveResult) => void;
@@ -136,7 +131,7 @@ export async function settleApprovalReaction(params: {
     );
     return "denied";
   }
-  if (!params.authorizeActorAction({ ...request, action: "approve" }).authorized) {
+  if (!(await params.authorizeActorAction({ ...request, action: "approve" })).authorized) {
     logVerboseMessage?.(`${channel}: approval reaction denied id=${approvalId} sender=${senderId}`);
     return "denied";
   }
@@ -156,28 +151,23 @@ export async function settleApprovalReaction(params: {
     logVerboseMessage?.(
       `${channel}: approval reaction failed id=${approvalId} sender=${senderId}: ${String(error)}`,
     );
-    // The channel's ingress/poller owns replay; retain the binding and propagate failure.
     throw error;
   }
-  // Losing surfaces receive the canonical winner too; both outcomes retire controls.
   await params.clearTarget();
   params.onResolved(result);
   return "resolved";
 }
 
-/** Reply payload enriched with reaction decision metadata. */
 export type ApprovalReactionPromptPayload = ReplyPayload & {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
   reactionBindings: readonly ApprovalReactionDecisionBinding[];
 };
 
-/** Pair of reaction-enabled and manual-fallback approval prompt payloads. */
 export type ApprovalReactionPendingContent = {
   reactionPayload: ApprovalReactionPromptPayload;
   manualFallbackPayload: ReplyPayload;
 };
 
-/** Canonical reaction controls shown for approval prompts, in product display order. */
 export const APPROVAL_REACTION_BINDINGS = [
   { decision: "allow-once", emoji: "👍", label: "Allow Once" },
   { decision: "allow-always", emoji: "♾️", label: "Allow Always" },
@@ -188,7 +178,6 @@ const APPROVAL_REACTION_ORDER = APPROVAL_REACTION_BINDINGS.map((binding) => bind
 const VARIATION_SELECTOR_RE = /[\uFE0E\uFE0F]/gu;
 const FITZPATRICK_MODIFIER_RE = /[\u{1F3FB}-\u{1F3FF}]/gu;
 
-/** List the canonical reaction bindings allowed for a specific approval request. */
 export function listApprovalReactionBindings(params: {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): ApprovalReactionDecisionBinding[] {
@@ -202,7 +191,6 @@ export function listApprovalReactionBindings(params: {
   );
 }
 
-/** Build user-facing reaction instructions, or null when no reaction decisions are allowed. */
 export function buildApprovalReactionHint(params: {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string | null {
@@ -215,30 +203,10 @@ export function buildApprovalReactionHint(params: {
 
 const APPROVAL_REACTION_HINT_PRESENT_RE = /(^|\n)React with:\s*(\n|$)/i;
 
-/** True when approval prompt text already carries a reaction hint block. */
 export function hasApprovalReactionHintText(text?: string | null): boolean {
   return APPROVAL_REACTION_HINT_PRESENT_RE.test(text ?? "");
 }
 
-/** Inserts a reaction hint after the `ID: <id>` header line, else prepends it. */
-export function insertApprovalReactionHintNearIdHeader(params: {
-  text: string;
-  hint: string;
-}): string {
-  const lines = params.text.split(/\r?\n/);
-  const idLineIndex = lines.findIndex((line) => /^ID:\s*\S+/.test(line.trim()));
-  if (idLineIndex >= 0) {
-    const before = lines.slice(0, idLineIndex + 1).join("\n");
-    const after = lines
-      .slice(idLineIndex + 1)
-      .join("\n")
-      .replace(/^\n+/, "");
-    return after ? `${before}\n\n${params.hint}\n\n${after}` : `${before}\n\n${params.hint}`;
-  }
-  return `${params.hint}\n\n${params.text}`;
-}
-
-/** Adds the canonical reaction hint to approval prompt text unless one is present. */
 export function addApprovalReactionHintToText(params: {
   text: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
@@ -247,23 +215,33 @@ export function addApprovalReactionHintToText(params: {
     return params.text;
   }
   const hint = buildApprovalReactionHint({ allowedDecisions: params.allowedDecisions });
-  return hint ? insertApprovalReactionHintNearIdHeader({ text: params.text, hint }) : params.text;
+  if (!hint) {
+    return params.text;
+  }
+  const lines = params.text.split(/\r?\n/);
+  const idLineIndex = lines.findIndex((line) => /^ID:\s*\S+/.test(line.trim()));
+  if (idLineIndex >= 0) {
+    const before = lines.slice(0, idLineIndex + 1).join("\n");
+    const after = lines
+      .slice(idLineIndex + 1)
+      .join("\n")
+      .replace(/^\n+/, "");
+    return after ? `${before}\n\n${hint}\n\n${after}` : `${before}\n\n${hint}`;
+  }
+  return `${hint}\n\n${params.text}`;
 }
 
-/** Normalize reaction emoji so skin-tone and text/presentation variants match canonical bindings. */
 export function normalizeApprovalReactionEmoji(reactionKey: string): string {
   const normalized = reactionKey
     .trim()
     .replace(VARIATION_SELECTOR_RE, "")
     .replace(FITZPATRICK_MODIFIER_RE, "");
-  // Infinity commonly arrives without the emoji variation selector; restore the canonical binding.
   if (normalized === "♾") {
     return "♾️";
   }
   return normalized;
 }
 
-/** Resolve a reaction key to an allowed approval decision. */
 export function resolveApprovalReactionDecision(params: {
   reactionKey: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
@@ -280,7 +258,6 @@ export function resolveApprovalReactionDecision(params: {
   return null;
 }
 
-/** Resolve an explicitly typed target without deriving ownership from its id. */
 export function resolveTypedApprovalReactionTarget<TRoute = unknown>(params: {
   target:
     | (ApprovalReactionTargetRecord<TRoute> & { approvalKind: ChannelApprovalKind })
@@ -355,18 +332,10 @@ function buildApprovalReactionPromptText(params: {
   const allowedDecisions = listDecisionActions(view.actions);
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
-    // Bold headers and field labels (#85954). Channels that render markdown
-    // translate these into native styling — iMessage into attributed-body
-    // ranges — and channels that downgrade drop the markers cleanly.
     const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
     sections.push(header.join("\n"));
     const warningText = view.warningText?.trim();
     if (warningText) {
-      // The auto-review rationale is the reason for the interruption, so bold
-      // it. It is generated text: the reaction-runtime renderers parse to an
-      // IR, so an unmatched `*`/`_` in the rationale degrades to imperfect
-      // styling rather than a delivery failure, but the emphasis is not
-      // guaranteed pixel-perfect for hostile rationale text.
       sections.push(`**${warningText}**`);
     }
     const warningLines = view.commandAnalysis?.warningLines
@@ -462,7 +431,6 @@ function withoutPresentation(payload: ReplyPayload): ReplyPayload {
   return rest;
 }
 
-/** Build an approval prompt payload with reaction bindings for a prepared view. */
 export function buildApprovalPendingPromptPayload(params: {
   request: ApprovalRequest;
   view: PendingApprovalView;
@@ -492,7 +460,6 @@ export function buildApprovalPendingPromptPayload(params: {
   };
 }
 
-/** Build an approval prompt payload with reaction bindings directly from a request. */
 export function buildApprovalReactionPromptPayloadForRequest(params: {
   request: ApprovalRequest;
   nowMs: number;
@@ -508,7 +475,6 @@ function replaceApprovalIdPlaceholder(text: string | undefined, approvalId: stri
   return (text ?? "").replace(/\/approve\s+<id>/g, `/approve ${approvalId}`);
 }
 
-/** Build reaction and manual-fallback pending approval content for a prepared view. */
 export function buildApprovalReactionPendingContent(params: {
   request: ApprovalRequest;
   view: PendingApprovalView;
@@ -579,12 +545,6 @@ export function buildApprovalReactionPendingContent(params: {
   };
 }
 
-/**
- * Prompt copy for channels whose native controls (Apple Messages polls, inline
- * buttons) own the decision surface. Same bold headers and labels as the
- * reaction prompt (#85954) minus the tapback hint, which would advertise a
- * second, redundant control path next to the native one.
- */
 export function buildApprovalNativeControlsPromptText(params: {
   view: PendingApprovalView;
   nowMs: number;
@@ -596,7 +556,6 @@ export function buildApprovalNativeControlsPromptText(params: {
   });
 }
 
-/** Build reaction and manual-fallback pending approval content directly from a request. */
 export function buildApprovalReactionPendingContentForRequest(params: {
   request: ApprovalRequest;
   nowMs: number;
@@ -608,7 +567,6 @@ export function buildApprovalReactionPendingContentForRequest(params: {
   });
 }
 
-/** Create an approval target store backed by memory with optional persistent storage. */
 export function createApprovalReactionTargetStore<TTarget>(params: {
   namespace: string;
   maxEntries: number;

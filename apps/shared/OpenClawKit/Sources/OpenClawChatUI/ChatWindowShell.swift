@@ -4,16 +4,27 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Window-local presentation commands shared with the app menu. Gateway/session
-/// operations remain on the chat view model owned by that same window.
+/// Window-local presentation commands and sidebar actions. Each window retains
+/// its own Gateway connection; menu views consume that admitted source.
 @MainActor
 @Observable
 public final class OpenClawChatWindowCommands {
+    var sessionMenuActions = ChatSessionSidebarActions()
     public var isCommandPalettePresented = false
     var composerFocusRequest = 0
     var findRequest = 0
 
     public init() {}
+
+    public func setSessionMenuConnection(_ connection: OpenClawSessionMenuConnection?) {
+        self.sessionMenuActions.refreshTask?.cancel()
+        self.sessionMenuActions = ChatSessionSidebarActions(connection: connection)
+        self.sessionMenuActions.refresh()
+    }
+
+    public func refreshSessionMenus() {
+        self.sessionMenuActions.refresh()
+    }
 }
 
 extension EnvironmentValues {
@@ -98,6 +109,7 @@ public struct OpenClawChatWindowShell: View {
                 query: self.$sessionQuery,
                 groups: self.$sessionGroups,
                 previews: self.sessionPreviews,
+                menuActions: self.windowCommands.sessionMenuActions,
                 additionalAttentionRequests: self.attentionRequests)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         } detail: {
@@ -133,7 +145,6 @@ public struct OpenClawChatWindowShell: View {
             // its native safe area and window controls.
             .ignoresSafeArea(.container, edges: self.viewModel.usesWebConversation ? .top : [])
             .environment(\.openClawChatDesktopLayout, true)
-            .environment(\.openClawChatWindowCommands, self.windowCommands)
             .navigationTitle(self.activeSessionTitle)
             .toolbar { self.detailToolbar }
             .background(self.keyboardShortcutHandlers)
@@ -193,6 +204,7 @@ public struct OpenClawChatWindowShell: View {
                     self.viewModel.refreshSessions(limit: 200)
                 }
             }
+            .environment(\.openClawChatWindowCommands, self.windowCommands)
     }
 
     /// Key equivalents only fire for installed views; buttons inside a closed
@@ -206,7 +218,7 @@ public struct OpenClawChatWindowShell: View {
                 Text("New Thread")
                     .font(OpenClawChatTypography.body)
             }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .keyboardShortcut("n", modifiers: .command)
             .focusable(false)
 
             if !self.viewModel.usesWebConversation {
@@ -223,7 +235,7 @@ public struct OpenClawChatWindowShell: View {
                 Button {
                     self.exportTranscript()
                 } label: {
-                    Text("Export Transcript")
+                    Text("Export Chat")
                         .font(OpenClawChatTypography.body)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -354,7 +366,7 @@ public struct OpenClawChatWindowShell: View {
             } label: {
                 chatWindowActionLabel("New Thread", systemImage: "square.and.pencil")
             }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .keyboardShortcut("n", modifiers: .command)
 
             Button {
                 self.isPresentingNewSessionOptions = true
@@ -401,18 +413,24 @@ public struct OpenClawChatWindowShell: View {
                     systemImage: "arrow.triangle.branch")
             }
 
+            let savedPin = self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.isPinnedForAction(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } ?? false
             Button {
                 self.viewModel.setSessionPinned(
                     key: self.activeSessionKey,
-                    pinned: self.activeSessionEntry?.pinned != true,
+                    pinned: !savedPin,
                     agentID: self.viewModel.currentSessionTarget.agentID)
             } label: {
                 chatWindowActionLabel(
-                    LocalizedStringKey(self.activeSessionEntry?.pinned == true
+                    LocalizedStringKey(savedPin
                         ? String(localized: "Unpin")
                         : String(localized: "Pin")),
-                    systemImage: self.activeSessionEntry?.pinned == true ? "pin.slash" : "pin")
+                    systemImage: savedPin ? "pin.slash" : "pin")
             }
+            .disabled(self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.canTogglePin(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } != true)
 
             Button {
                 self.viewModel.setSessionUnread(
@@ -470,7 +488,7 @@ public struct OpenClawChatWindowShell: View {
             Button {
                 self.exportTranscript()
             } label: {
-                chatWindowActionLabel("Export Transcript…", systemImage: "square.and.arrow.up")
+                chatWindowActionLabel("Export Chat…", systemImage: "square.and.arrow.up")
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(self.viewModel.messages.isEmpty)
@@ -516,7 +534,6 @@ public struct OpenClawChatWindowShell: View {
             }
         }
         .menuIndicator(.hidden)
-        .help("Thread actions")
     }
 
     private var commandPalette: some View {

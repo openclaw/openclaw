@@ -1,4 +1,3 @@
-// Gateway probing and credential-safe projection for deep security audits.
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildGatewayConnectionDetails } from "../gateway/call.js";
@@ -37,14 +36,8 @@ export async function probeSecurityAuditGateway(params: {
     timeoutMs: params.timeoutMs,
   }).catch((err: unknown) => ({
     ok: false,
-    url,
-    connectLatencyMs: null,
     error: String(err),
     close: null,
-    health: null,
-    status: null,
-    presence: null,
-    configSnapshot: null,
   }));
 
   if (authResolution.warning && !res.ok) {

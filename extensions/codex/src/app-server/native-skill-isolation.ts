@@ -2,18 +2,25 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolveRequiredHomeDir, resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { CodexAppServerClient } from "./client.js";
+import type { CodexSkillsListResponse } from "./protocol-control-plane.js";
 import type { JsonObject, JsonValue } from "./protocol.js";
 
 export type CodexNativeSkillIsolation = {
   disabledUserSkillPaths: string[];
+  suppressNativeSkillInstructions: boolean;
 };
 
 const MAX_PERSONAL_SKILL_DIRECTORIES = 2_000;
 const MAX_PERSONAL_SKILL_DEPTH = 6;
 const MAX_PERSONAL_SKILL_ENTRIES = 10_000;
-// Keep one bounded workspace/environment snapshot per physical app-server client.
+const CODEX_VISUALIZE_PLUGIN_ID = "visualize@openai-bundled";
+const CODEX_VISUALIZE_LEGACY_PATH = "/plugins/cache/openai-bundled/visualize/";
+const DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE = Symbol(
+  "default-state-skill-discovery-unavailable",
+);
 const nativeSkillIsolationByClient = new WeakMap<
   CodexAppServerClient,
   {
@@ -21,15 +28,27 @@ const nativeSkillIsolationByClient = new WeakMap<
     snapshot?: {
       key: string;
       revision: number;
-      result: Promise<CodexNativeSkillIsolation | undefined>;
+      result: Promise<
+        CodexNativeSkillIsolation | undefined | typeof DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE
+      >;
       settled: boolean;
       signal?: AbortSignal;
     };
   }
 >();
 
-function isMissingPathError(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === "ENOENT";
+function isUnsupportedCodexVisualizeSkill(skill: {
+  name: string;
+  path: string;
+  pluginId?: string | null;
+}): boolean {
+  if (skill.pluginId) {
+    return skill.pluginId === CODEX_VISUALIZE_PLUGIN_ID;
+  }
+  return (
+    (skill.name === "visualize" || skill.name === "visualize:visualize") &&
+    skill.path.replaceAll("\\", "/").includes(CODEX_VISUALIZE_LEGACY_PATH)
+  );
 }
 
 async function canonicalizeExistingPath(candidate: string): Promise<string> {
@@ -78,8 +97,6 @@ async function collectPersonalSkillRealPaths(
     const stateOwned = isPathInside(realStateDir, realCodexHome);
     roots.push({
       dir: path.join(configuredCodexHome, "skills"),
-      // Direct descendants of a state-owned Codex home belong to this isolated instance.
-      // Only realpath escapes cross back into operator-home state and must be disabled.
       onlyEscapedStateTargets: stateOwned,
     });
   }
@@ -92,6 +109,11 @@ async function collectPersonalSkillRealPaths(
     depth: 0,
   }));
   let entryCount = 0;
+  const recordScanError = (error: unknown) => {
+    if (!hasNodeErrorCode(error, "ENOENT")) {
+      complete = false;
+    }
+  };
   const recordSkillFile = async (filePath: string, onlyEscapedStateTargets: boolean) => {
     try {
       const skillRealPath = await fs.realpath(filePath);
@@ -99,9 +121,7 @@ async function collectPersonalSkillRealPaths(
         skillPaths.add(skillRealPath);
       }
     } catch (error) {
-      if (!isMissingPathError(error)) {
-        complete = false;
-      }
+      recordScanError(error);
     }
   };
   for (const current of queue) {
@@ -109,10 +129,7 @@ async function collectPersonalSkillRealPaths(
     try {
       realDir = await fs.realpath(current.dir);
     } catch (error) {
-      if (isMissingPathError(error)) {
-        continue;
-      }
-      complete = false;
+      recordScanError(error);
       continue;
     }
     if (seenDirectories.has(realDir)) {
@@ -127,9 +144,7 @@ async function collectPersonalSkillRealPaths(
     try {
       directory = await fs.opendir(current.dir);
     } catch (error) {
-      if (!isMissingPathError(error)) {
-        complete = false;
-      }
+      recordScanError(error);
       continue;
     }
     try {
@@ -152,9 +167,7 @@ async function collectPersonalSkillRealPaths(
             isFile = stat.isFile();
             isDirectory = stat.isDirectory();
           } catch (error) {
-            if (!isMissingPathError(error)) {
-              complete = false;
-            }
+            recordScanError(error);
             continue;
           }
         }
@@ -175,15 +188,12 @@ async function collectPersonalSkillRealPaths(
         }
       }
     } catch (error) {
-      if (!isMissingPathError(error)) {
-        complete = false;
-      }
+      recordScanError(error);
     }
   }
   return { complete, skillPaths };
 }
 
-/** Resolves the native user-scope skills that an isolated OpenClaw thread must disable. */
 export async function resolveCodexNativeSkillIsolation(params: {
   client: CodexAppServerClient;
   codexHome?: string;
@@ -193,9 +203,6 @@ export async function resolveCodexNativeSkillIsolation(params: {
   signal?: AbortSignal;
 }): Promise<CodexNativeSkillIsolation | undefined> {
   params.signal?.throwIfAborted();
-  if (!process.env.OPENCLAW_STATE_DIR?.trim()) {
-    return undefined;
-  }
   const key = JSON.stringify([
     path.resolve(resolveStateDir()),
     path.resolve(params.cwd),
@@ -232,8 +239,11 @@ export async function resolveCodexNativeSkillIsolation(params: {
       const isolation = await snapshot.result;
       snapshot.settled = true;
       params.signal?.throwIfAborted();
-      // A notification can invalidate even a scan that has not settled yet.
       if (snapshot.revision === cache.revision) {
+        if (isolation === DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE) {
+          cache.snapshot = undefined;
+          return undefined;
+        }
         return isolation;
       }
     } catch (error) {
@@ -247,45 +257,72 @@ export async function resolveCodexNativeSkillIsolation(params: {
 
 async function resolveUncachedCodexNativeSkillIsolation(
   params: Parameters<typeof resolveCodexNativeSkillIsolation>[0],
-): Promise<CodexNativeSkillIsolation | undefined> {
-  if (await usesDefaultStateDir()) {
-    return undefined;
-  }
-  const response = await params.client.request(
-    "skills/list",
-    { cwds: [params.cwd], forceReload: true },
-    { signal: params.signal },
-  );
-  const effectiveHome =
-    params.home?.trim() ||
-    process.env.HOME?.trim() ||
-    process.env.USERPROFILE?.trim() ||
-    os.homedir();
-  const homes = [effectiveHome];
-  if (process.platform === "win32") {
-    homes.push(params.userProfile?.trim() || os.homedir());
-  }
-  const { complete, skillPaths } = await collectPersonalSkillRealPaths(
-    [...new Set(homes.map((home) => path.resolve(home)))],
-    params.codexHome,
-  );
-  // Codex also labels explicit plugin and extra roots as user scope. Preserve those on a
-  // complete provenance scan; fall back to all user paths only when personal-root proof failed.
-  if (!complete) {
+): Promise<
+  CodexNativeSkillIsolation | undefined | typeof DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE
+> {
+  const defaultStateDir = await usesDefaultStateDir();
+  let response: CodexSkillsListResponse;
+  let skillPaths: Set<string>;
+  try {
+    response = await params.client.request(
+      "skills/list",
+      { cwds: [params.cwd], forceReload: true },
+      { signal: params.signal },
+    );
+    if (response.data.some((entry) => entry.errors.length > 0)) {
+      throw new Error("Codex native skill discovery returned errors");
+    }
+    skillPaths = new Set<string>();
     for (const entry of response.data) {
       for (const skill of entry.skills) {
-        if (skill.scope === "user") {
+        if (isUnsupportedCodexVisualizeSkill(skill)) {
           skillPaths.add(skill.path);
+        }
+      }
+    }
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    if (!defaultStateDir) {
+      throw error;
+    }
+    return DEFAULT_STATE_SKILL_DISCOVERY_UNAVAILABLE;
+  }
+  if (defaultStateDir && skillPaths.size === 0) {
+    return undefined;
+  }
+  if (!defaultStateDir) {
+    const effectiveHome =
+      params.home?.trim() ||
+      process.env.HOME?.trim() ||
+      process.env.USERPROFILE?.trim() ||
+      os.homedir();
+    const homes = [effectiveHome];
+    if (process.platform === "win32") {
+      homes.push(params.userProfile?.trim() || os.homedir());
+    }
+    const personalSkills = await collectPersonalSkillRealPaths(
+      [...new Set(homes.map((home) => path.resolve(home)))],
+      params.codexHome,
+    );
+    for (const skillPath of personalSkills.skillPaths) {
+      skillPaths.add(skillPath);
+    }
+    if (!personalSkills.complete) {
+      for (const entry of response.data) {
+        for (const skill of entry.skills) {
+          if (skill.scope === "user") {
+            skillPaths.add(skill.path);
+          }
         }
       }
     }
   }
   return {
     disabledUserSkillPaths: [...skillPaths].toSorted((left, right) => left.localeCompare(right)),
+    suppressNativeSkillInstructions: !defaultStateDir,
   };
 }
 
-/** Applies path-exact session rules after caller config so isolated user skills stay disabled. */
 export function applyCodexNativeSkillIsolation(
   config: JsonObject | undefined,
   isolation: CodexNativeSkillIsolation | undefined,
@@ -303,7 +340,7 @@ export function applyCodexNativeSkillIsolation(
   }));
   return {
     ...config,
-    "skills.include_instructions": false,
+    ...(isolation.suppressNativeSkillInstructions ? { "skills.include_instructions": false } : {}),
     "skills.config": [...(existingRules ?? []), ...disabledRules],
   };
 }

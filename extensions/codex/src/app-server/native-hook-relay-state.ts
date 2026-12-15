@@ -6,7 +6,6 @@ type PendingUnregister = {
 const pending = new Set<PendingUnregister>();
 const closing = new Set<Promise<void>>();
 
-/** Owns delayed hook-relay cleanup across runtime scheduling and test teardown. */
 export const nativeHookRelayUnregisterQueue = {
   schedule(relay: { unregister(): void; drain(): Promise<void> }, delayMs: number): void {
     const unregister = () => {
@@ -32,9 +31,7 @@ export const nativeHookRelayUnregisterQueue = {
       clearTimeout(entry.timeout);
       entry.unregister();
     }
-    while (closing.size > 0) {
-      await Promise.allSettled(closing);
-    }
+    await nativeHookRelayUnregisterQueue.clear();
   },
   async clear(): Promise<void> {
     for (const entry of pending) {

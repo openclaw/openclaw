@@ -1,5 +1,3 @@
-// MCP Apps owns the keys; the carapace embed contract owns their meanings.
-// Publish only sourced values so apps retain their fallbacks for unsupported keys.
 const HOST_TOKEN_SOURCES = {
   "--color-background-primary": "--card",
   "--color-background-secondary": "--bg",
@@ -21,7 +19,6 @@ const HOST_TOKEN_SOURCES = {
 
   "--color-border-primary": "--border",
   "--color-border-secondary": "--border-strong",
-  // Inverse borders sit on the inverse background, so they use its foreground.
   "--color-border-inverse": "--bg",
   "--color-ring-primary": "--ring",
 
@@ -42,8 +39,6 @@ const HOST_TOKEN_SOURCES = {
   "--shadow-lg": "--shadow-lg",
 } as const;
 
-// Keep these system-resolvable fonts byte-identical to carapace candidate/embed.css.
-// Sandbox CSP admits only app-declared font domains, so host brand fonts may not load.
 const STATIC_VARIABLES = {
   "--border-width-regular": "1px",
   "--font-weight-normal": "400",
@@ -59,14 +54,8 @@ const STATIC_VARIABLES = {
 type StyleVariableKey = keyof typeof HOST_TOKEN_SOURCES | keyof typeof STATIC_VARIABLES;
 type StyleVariables = Partial<Record<StyleVariableKey, string>>;
 
-// Resolve nested var() references before crossing into the app's separate origin.
-export function collectMcpAppStyleVariables(
-  root: HTMLElement | undefined = document.documentElement,
-): StyleVariables | undefined {
-  if (!root) {
-    return undefined;
-  }
-  const computed = getComputedStyle(root);
+export function collectMcpAppStyleVariables(): StyleVariables {
+  const computed = getComputedStyle(document.documentElement);
   const variables: Record<string, string> = { ...STATIC_VARIABLES };
   for (const [specKey, hostToken] of Object.entries(HOST_TOKEN_SOURCES)) {
     const value = computed.getPropertyValue(hostToken).trim();

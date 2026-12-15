@@ -6,6 +6,9 @@ import {
 } from "../../../packages/markdown-core/src/assistant-transcript.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { t } from "../i18n/index.ts";
+import { registerChatMediaEnglish } from "../i18n/locales/en-chat-media.ts";
+
+registerChatMediaEnglish();
 
 function renderAssistantTranscriptRoleMarker(text: string): string {
   return `<code class="assistant-transcript-role">${escapeHtml(text)}</code>`;
@@ -40,9 +43,7 @@ function renderAssistantTranscriptRoleImageLabel(
 ): string {
   let rendered = "";
   let cursor = 0;
-  for (const span of spans) {
-    const start = Math.max(cursor, Math.min(span.start, text.length));
-    const end = Math.max(start, Math.min(span.end, text.length));
+  for (const { start, end } of spans) {
     rendered += escapeHtml(text.slice(cursor, start));
     if (end > start) {
       rendered += renderAssistantTranscriptRoleMarker(text.slice(start, end));
@@ -54,8 +55,6 @@ function renderAssistantTranscriptRoleImageLabel(
 
 export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
   md.use(markdownItAssistantTranscriptRoles, {
-    // The task-list rule injects a trusted checkbox HTML token. It is visible
-    // UI structure, not text before the list item's semantic first character.
     isStructuralHtmlInline: (token) => token.meta?.taskListPlugin === true,
   });
   md.renderer.rules[ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE] = (tokens, index) => {
@@ -68,7 +67,6 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       return "";
     }
     const src = String(token.attrGet("src") ?? "").trim();
-    // token.content preserves raw Markdown formatting in image labels.
     const alt = token.content.trim() || "image";
     const roleMeta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
       ?.assistantTranscriptRoleImage;
@@ -99,7 +97,6 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
 }
 
 function normalizeHtmlTextContent(value: string): string {
-  // Preserve HTML parser text normalization without reparsing the escaped body.
   return value.replace(/\r\n?/g, "\n").replace(/\0/g, "");
 }
 

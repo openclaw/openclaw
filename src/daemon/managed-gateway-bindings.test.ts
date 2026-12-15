@@ -20,8 +20,6 @@ import {
 } from "./managed-gateway-bindings.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
-// Native command observations are controlled; discovery, plist decoding,
-// binding selection, physical layout and publication admission are real.
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
@@ -183,6 +181,7 @@ it.each([
             platform: "darwin",
             label,
             detail: `plist: ${locations.local.plist}`,
+            sourcePath: locations.local.plist,
             scope: "user",
             marker: "openclaw",
           },
@@ -190,6 +189,7 @@ it.each([
             platform: "darwin",
             label,
             detail: `plist: ${locations.global.plist}`,
+            sourcePath: locations.global.plist,
             scope: "system",
             marker: "openclaw",
           },
@@ -197,6 +197,7 @@ it.each([
             platform: "darwin",
             label,
             detail: `plist: ${systemPlist}`,
+            sourcePath: systemPlist,
             scope: "system",
             marker: "openclaw",
           },
@@ -310,10 +311,10 @@ it.each([
         await expect(admission).rejects.toMatchObject({ reason: "runtime-artifact-publication" });
         if (customLabel || scenario.loaded === "system" || sourceMismatch) {
           await expect(admission).rejects.toMatchObject({
-            message: expect.stringContaining(observedPlist),
-          });
-          await expect(admission).rejects.toMatchObject({
-            message: expect.stringContaining(`${domain}/${label}`),
+            message: expect.stringContaining(
+              `"${customLabel || wrapped ? label : "shared-proof"}"`,
+            ),
+            nextAction: expect.stringMatching(/Stop.*retry.*start/),
           });
         }
       } else {
@@ -353,7 +354,13 @@ it.each([
         if (scenario.loaded === "system") {
           expect(
             inventory.renderGatewayServiceCleanupHints([
-              { platform: "darwin", label, detail: `plist: ${systemPlist}`, scope: "system" },
+              {
+                platform: "darwin",
+                label,
+                detail: `plist: ${systemPlist}`,
+                sourcePath: systemPlist,
+                scope: "system",
+              },
             ]),
           ).toContain(`sudo launchctl bootout system/${label}`);
         }
@@ -380,6 +387,7 @@ it.each([false, true])(
       scope: "user" as const,
       label: "custom-sibling.service",
       detail: "unit: /synthetic/custom-sibling.service",
+      sourcePath: "/synthetic/custom-sibling.service",
     };
     vi.spyOn(inventory, "listManagedOpenClawGatewayServices").mockResolvedValue({
       services: [sibling, sibling],

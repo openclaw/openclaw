@@ -6,11 +6,15 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { listAgentIds } from "../../agents/agent-scope.js";
+import {
+  captureSessionEventTargetForHost,
+  enqueueSessionEventForHost,
+} from "../../auto-reply/reply/session-event-handoff.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { getRuntimeConfig } from "../../config/io.js";
-import { canonicalizeMainSessionAlias, resolveAgentMainSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { admitEventOccurrence } from "../../cron/event-occurrence-admission.js";
 import type {
   CronAgentAdmissionDisposition,
   RunCronAgentTurnResult,
@@ -18,20 +22,19 @@ import type {
 import { resolveCronAgentSessionKey } from "../../cron/isolated-agent/session-key.js";
 import type { CronExecutionIdentityAdmission } from "../../cron/service/state.js";
 import type { CronJob } from "../../cron/types.js";
+import type { DeferredHookWake } from "../../cron/wake-contract.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
-import { requestHeartbeat } from "../../infra/heartbeat-wake.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
-import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
-import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { redactToolPayloadText } from "../../logging/redact.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
-import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isUnscopedSessionKeySentinel, toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { isCronSessionKey, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   type HookAgentDispatchPayload,
@@ -45,6 +48,12 @@ import {
 } from "../scheduled-run-gateway-context.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
+import {
+  createHookWakeDispatcher,
+  deferHookEvent,
+  resolveHookEventTarget,
+  type HookEventTarget,
+} from "./hooks-event-dispatch.js";
 import { createHooksRequestHandler, type HookClientIpConfig } from "./hooks-request-handler.js";
 
 type SubsystemLogger = ReturnType<typeof createSubsystemLogger>;
@@ -55,41 +64,6 @@ const HOOK_AGENT_START_ADMISSION_TIMEOUT_ERROR =
 const HOOK_AGENT_SESSION_CONFLICT_ERROR =
   "hook agent run was rejected because the target session changed";
 const HOOK_AGENT_PREPARATION_ERROR = "hook agent run failed before entering the agent runner";
-
-type HookEventTarget = {
-  eventSessionKey: string;
-  heartbeatTarget: { agentId?: string; sessionKey?: string };
-};
-
-function resolveHookEventTarget(params: {
-  cfg: OpenClawConfig;
-  resolvedAgentId: string;
-  sessionKey?: string;
-}): HookEventTarget {
-  if (params.cfg.session?.scope === "global") {
-    // Each agent owns a literal `global` row in its store. Target the agent,
-    // but never force an agent-qualified session key that the runner ignores.
-    return {
-      eventSessionKey: "global",
-      heartbeatTarget: { agentId: params.resolvedAgentId },
-    };
-  }
-  const eventSessionKey = params.sessionKey
-    ? canonicalizeMainSessionAlias({
-        cfg: params.cfg,
-        agentId: params.resolvedAgentId,
-        sessionKey: toAgentStoreSessionKey({
-          agentId: params.resolvedAgentId,
-          requestKey: params.sessionKey,
-          mainKey: params.cfg.session?.mainKey,
-        }),
-      })
-    : resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.resolvedAgentId });
-  return {
-    eventSessionKey,
-    heartbeatTarget: { agentId: params.resolvedAgentId, sessionKey: eventSessionKey },
-  };
-}
 
 function resolveHookRunSummary(result: RunCronAgentTurnResult): string {
   const diagnosticsSummary =
@@ -122,7 +96,6 @@ function sanitizeHookLogMetadata(meta: HookLogMetadata): HookLogMetadata {
       .filter(([, value]) => value !== undefined)
       .map(([key, value]) => [
         key,
-        // Redact the raw field first: truncation or folding a multiline secret can defeat masking.
         typeof value === "string"
           ? sanitizeHookConsoleValue(redactToolPayloadText(value).replace(/\p{Cc}/gu, " "))
           : value,
@@ -160,8 +133,6 @@ function createSessionKeyedHookDispatchQueue() {
       () => undefined,
     );
     hookAgentDispatchTails.set(sessionKey, tail);
-    // Same-session hook agent runs append to one agent session. Serializing avoids
-    // optimistic lifecycle-claim races while preserving parallelism across sessions.
     void tail.finally(() => {
       if (hookAgentDispatchTails.get(sessionKey) === tail) {
         hookAgentDispatchTails.delete(sessionKey);
@@ -175,8 +146,6 @@ async function validateHookAgentDeliveryAccount(params: {
   cfg: OpenClawConfig;
   value: HookAgentDispatchPayload;
 }): Promise<HookAgentDispatchPayload> {
-  // Mapped hooks can defer partial/last targets to cron and cannot select an account.
-  // Bind only direct hook announces whose destination is already complete.
   if (
     params.value.delivery.mode !== "announce" ||
     params.value.delivery.channel === "last" ||
@@ -214,17 +183,13 @@ type PluginHookDispatch = PluginRuntime["hooks"]["dispatchHookAgentTurn"];
 type PluginHookDispatchParams = Parameters<PluginHookDispatch>[0];
 type PluginHookDispatchResult = Awaited<ReturnType<PluginHookDispatch>>;
 
-/** Creates one lifecycle-owned dispatcher shared by HTTP hooks and trusted plugins. */
 export function createGatewayHookDispatcher(params: {
   deps: CliDeps;
   logHooks: SubsystemLogger;
   agentStartAdmissionTimeoutMs?: number;
-  /**
-   * Hook agent dispatch runs off a session-keyed queue, so the inbound HTTP
-   * request scope is already unwound by the time the turn starts. Without this
-   * the run is contextless and trusted built-in tools fail mid-run.
-   */
+  deferHookWake?: DeferredHookWake;
   resolveGatewayContext?: () => GatewayRequestContext | undefined;
+  resolvePluginRegistry?: () => PluginRegistry | undefined;
 }) {
   const {
     deps,
@@ -234,52 +199,47 @@ export function createGatewayHookDispatcher(params: {
   } = params;
   const scheduledGatewayContextResolver =
     fenceScheduledGatewayContextResolver(resolveGatewayContext);
-  const runScheduledHook = createScheduledGatewayRunner(scheduledGatewayContextResolver);
+  const runScheduledHook = createScheduledGatewayRunner(
+    scheduledGatewayContextResolver,
+    params.resolvePluginRegistry,
+  );
   const enqueueHookAgentDispatch = createSessionKeyedHookDispatchQueue();
+  const announcedFailureReplays = new Map<string, number>();
+  const claimFailureNotice = (replayKey: string | undefined) => {
+    if (!replayKey) {
+      return true;
+    }
+    const now = Date.now();
+    for (const [key, announcedAt] of announcedFailureReplays) {
+      if (announcedAt < now - DEDUPE_TTL_MS) {
+        announcedFailureReplays.delete(key);
+      }
+    }
+    if (announcedFailureReplays.has(replayKey)) {
+      return false;
+    }
+    announcedFailureReplays.set(replayKey, now);
+    pruneMapToMaxSize(announcedFailureReplays, DEDUPE_MAX);
+    return true;
+  };
   let isolatedAgentModulePromise:
     | Promise<typeof import("../../cron/isolated-agent.js")>
     | undefined;
   const loadIsolatedAgentModule = () =>
     (isolatedAgentModulePromise ??= import("../../cron/isolated-agent.js"));
 
-  const dispatchWakeHook = (
-    value: { text: string; mode: "now" | "next-heartbeat"; sessionKey?: string },
-    agentId: string,
-  ) => {
-    // A targeted wake must enqueue and wake the same canonical store key;
-    // otherwise the heartbeat runs for one agent while its event waits elsewhere.
-    const target = resolveHookEventTarget({
-      cfg: getRuntimeConfig(),
-      resolvedAgentId: agentId,
-      sessionKey: value.sessionKey,
-    });
-    const sessionKey = target.eventSessionKey;
-    const eventOptions = { sessionKey };
-    const queued = enqueueSystemEvent(
-      value.text,
-      isUnscopedSessionKeySentinel(sessionKey)
-        ? withSystemEventOwner(eventOptions, agentId)
-        : eventOptions,
+  const dispatchWakeHook = createHookWakeDispatcher((outcome) => {
+    logHooks.warn(
+      "hook wake failed",
+      sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
     );
-    if (value.mode === "now") {
-      requestHeartbeat({
-        source: "hook",
-        intent: "immediate",
-        reason: "hook:wake",
-        ...target.heartbeatTarget,
-      });
-    }
-    return { eventOutcome: queued ? "queued" : "coalesced" } as const;
-  };
+  }, params.deferHookWake);
 
   const dispatchAgentHook = async (
     value: HookAgentDispatchPayload,
     pluginId?: string,
   ): Promise<HookAgentDispatchResult> => {
     const sessionKey = value.sessionKey;
-    // A hook name is a single-line label: it lands in logs, in cron job `name` fields,
-    // and inside prompt-bound system-event text. Reuse the console sanitizer so control
-    // characters and line breaks cannot reshape any of those surfaces.
     const safeName = sanitizeHookConsoleValue(value.name) ?? "Hook";
     const jobId = randomUUID();
     const runId = randomUUID();
@@ -311,9 +271,7 @@ export function createGatewayHookDispatcher(params: {
       const details = ["runId", "status", "deliveryError", "summary", "model"].flatMap((key) =>
         meta[key] === undefined ? [] : [`${key}=${String(meta[key])}`],
       );
-      // Log readers render the persisted message, not metadata or console-only overrides.
       const message = truncateUtf16Safe(["hook agent run completed", ...details].join(" "), 500);
-      // A delivery error is separate from execution status; missing acknowledgments are not failures.
       const level = result.status !== "ok" || result.deliveryError ? "warn" : "info";
       logHooks[level](message, meta);
       return {
@@ -339,7 +297,11 @@ export function createGatewayHookDispatcher(params: {
       updatedAtMs: nowMs,
       schedule: { kind: "at", at: resolveTimestampMsToIsoString(nowMs) },
       sessionTarget: value.sessionMode === "persistent" ? `session:${sessionKey}` : "isolated",
-      wakeMode: value.wakeMode,
+      deleteAfterRun:
+        value.sessionMode !== "persistent" &&
+        !sessionKey.startsWith("cron:") &&
+        !isCronSessionKey(sessionKey),
+      wakeMode: "now",
       payload: {
         kind: "agentTurn",
         message: value.message,
@@ -354,9 +316,7 @@ export function createGatewayHookDispatcher(params: {
     };
     let hookEventTarget: HookEventTarget | undefined;
     const resolveGlobalTerminalAgentId = (status: string): string | undefined => {
-      const acceptedAgentId = hookEventTarget?.heartbeatTarget.agentId;
-      // Agent id is the stable principal: mutable config reloads preserve admission,
-      // but a principal absent from the fresh roster cannot receive terminal output.
+      const acceptedAgentId = hookEventTarget?.agentId;
       if (acceptedAgentId && listAgentIds(getRuntimeConfig()).includes(acceptedAgentId)) {
         return acceptedAgentId;
       }
@@ -367,56 +327,94 @@ export function createGatewayHookDispatcher(params: {
       });
       return undefined;
     };
-    const announceHookEvent = (
+    const announceHookEvent = async (
       eventTarget: HookEventTarget,
       text: string,
       status: string,
-      reason: string,
     ) => {
-      const eventSessionKey = eventTarget.eventSessionKey;
-      const isGlobalEvent = isUnscopedSessionKeySentinel(eventSessionKey);
-      let heartbeatTarget = eventTarget.heartbeatTarget;
-      if (isGlobalEvent && hookEventTarget) {
-        const globalTerminalAgentId = resolveGlobalTerminalAgentId(status);
-        if (!globalTerminalAgentId) {
+      if (status !== "ok" && !claimFailureNotice(value.replayKey)) {
+        return;
+      }
+      try {
+        const eventSessionKey = eventTarget.eventSessionKey;
+        const isGlobalEvent = isUnscopedSessionKeySentinel(eventSessionKey);
+        let eventAgentId = eventTarget.agentId;
+        if (isGlobalEvent && hookEventTarget) {
+          const globalTerminalAgentId = resolveGlobalTerminalAgentId(status);
+          if (!globalTerminalAgentId) {
+            return;
+          }
+          eventAgentId = globalTerminalAgentId;
+        }
+        const expectedTarget =
+          eventTarget.expectedTarget ??
+          (hookEventTarget
+            ? undefined
+            : await captureSessionEventTargetForHost(eventAgentId, eventSessionKey));
+        if (!expectedTarget) {
+          throw new Error("Hook terminal target could not be captured before the run");
+        }
+        if (value.wakeMode === "next-heartbeat") {
+          await deferHookEvent(params.deferHookWake, {
+            hookAction: "agent",
+            text,
+            agentId: eventAgentId,
+            expectedTarget,
+            createIfMissing: true,
+            commitGuard: () => {
+              if (!listAgentIds(getRuntimeConfig()).includes(eventAgentId)) {
+                throw new Error("Hook terminal agent was removed before event admission");
+              }
+            },
+          });
           return;
         }
-        heartbeatTarget = { agentId: globalTerminalAgentId };
-      }
-      const eventOptions = { sessionKey: eventSessionKey };
-      enqueueSystemEvent(
-        text,
-        isGlobalEvent && heartbeatTarget.agentId
-          ? withSystemEventOwner(eventOptions, heartbeatTarget.agentId)
-          : eventOptions,
-      );
-      if (value.wakeMode === "now") {
-        requestHeartbeat({
+        const receipt = enqueueSessionEventForHost(text, {
+          agentId: eventAgentId,
+          sessionKey: eventSessionKey,
           source: "hook",
-          intent: "immediate",
-          reason,
-          ...heartbeatTarget,
+          expectedTarget,
+          createIfMissing: true,
+        });
+        void receipt.settled.then((outcome) => {
+          if (outcome.status !== "completed") {
+            logHooks.warn("hook terminal event not delivered", {
+              ...logContext,
+              ...sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
+            });
+          }
+        });
+      } catch (error) {
+        logHooks.warn("hook terminal event not delivered", {
+          ...logContext,
+          ...sanitizeHookLogMetadata({ error: formatErrorMessage(error) }),
         });
       }
     };
-    const reportHookFailure = (err: unknown) => {
+    const reportHookFailure = async (err: unknown) => {
       completion.resolve(logHookRunTerminal({ status: "error", error: String(err) }));
-      announceHookEvent(
-        hookEventTarget ??
-          resolveHookEventTarget({
-            cfg: getRuntimeConfig(),
-            resolvedAgentId: value.effectiveAgentId,
-          }),
-        `Hook ${safeName} (error): ${String(err)}`,
-        "error",
-        `hook:${jobId}:error`,
-      );
+      try {
+        await announceHookEvent(
+          hookEventTarget ??
+            resolveHookEventTarget({
+              cfg: getRuntimeConfig(),
+              resolvedAgentId: value.effectiveAgentId,
+            }),
+          `Hook ${safeName} (error): ${String(err)}`,
+          "error",
+        );
+      } catch (reportError) {
+        logHooks.warn("hook terminal event not delivered", {
+          ...logContext,
+          ...sanitizeHookLogMetadata({ error: formatErrorMessage(reportError) }),
+        });
+      }
     };
     let dispatchCfg: OpenClawConfig;
     try {
       dispatchCfg = getRuntimeConfig();
     } catch (err) {
-      void runWithGatewayIndependentRootWorkContinuation(
+      void runWithGatewayDetachedWorkContinuation(
         async () => reportHookFailure(err),
         "hooks:failure-report",
       );
@@ -454,14 +452,17 @@ export function createGatewayHookDispatcher(params: {
         clearTimeout(admissionTimer);
         admissionTimer = undefined;
       }
+      if (result.ok && value.replayKey) {
+        announcedFailureReplays.delete(value.replayKey);
+      }
       admission.resolve(result);
     };
-    const failAdmission = (err: unknown) => {
+    const failAdmission = async (err: unknown) => {
       if (admissionTimedOut) {
         return;
       }
       settleAdmission(createHookAdmissionFailure({ runId }));
-      reportHookFailure(err);
+      await reportHookFailure(err);
     };
     const admissionTimeoutError = new Error(HOOK_AGENT_START_ADMISSION_TIMEOUT_ERROR);
     const startupAbortController = new AbortController();
@@ -469,9 +470,6 @@ export function createGatewayHookDispatcher(params: {
       startupAbortController.signal.throwIfAborted();
       settleAdmission({ ok: true, runId, completion: completion.promise });
     };
-    // Background admission (fan-out items) skips the start deadline: the
-    // producer's redelivery plus the replay cache own retry semantics, and a
-    // canceled slow admission would keep every redelivery equally cold.
     if (value.admissionMode !== "background") {
       admissionTimer = setTimeout(() => {
         admissionTimedOut = true;
@@ -486,13 +484,9 @@ export function createGatewayHookDispatcher(params: {
       admissionTimer.unref?.();
     }
 
-    // Queue identity is fixed when accepted; the isolated runner still receives
-    // the original session expression and fresh config, preserving hook routing.
-    void runWithGatewayIndependentRootWorkContinuation(
+    void runWithGatewayDetachedWorkContinuation(
       () =>
         enqueueHookAgentDispatch(queueKey, async () => {
-          // The admission deadline starts before this same-session queue. Expired
-          // work must never enter cron preparation after an HTTP 503 was returned.
           if (startupAbortController.signal.aborted) {
             return;
           }
@@ -512,43 +506,43 @@ export function createGatewayHookDispatcher(params: {
             if (startupAbortController.signal.aborted) {
               return;
             }
-            // The accepted agent is the stable owner. Global scope stays global;
-            // other events keep that owner in their agent-qualified session key.
             const eventTarget = resolveHookEventTarget({
               cfg,
               resolvedAgentId: agentId,
             });
             hookEventTarget = eventTarget;
+            eventTarget.expectedTarget = await captureSessionEventTargetForHost(
+              eventTarget.agentId,
+              eventTarget.eventSessionKey,
+            );
             const { runCronIsolatedAgentTurn } = await loadIsolatedAgentModule();
-            // Lazy module loading is the last Gateway-owned async boundary before
-            // cron preparation, so recheck the deadline after it settles.
             if (startupAbortController.signal.aborted) {
               return;
             }
+            const ingressBoundary = pluginId ? "gateway.hooks.plugin" : "gateway.hooks.agent";
             const runHookIsolatedTurn = async () =>
               await runCronIsolatedAgentTurn({
+                occurrence: await admitEventOccurrence({ cfg, job, agentId, ingressBoundary }),
                 cfg,
                 deps,
                 job,
+                trigger: "event",
+                deliveryAttemptFence: null,
                 message: acceptedValue.message,
                 sessionKey,
-                // Isolated runs derive their lifecycle key from random jobId (or an
-                // already-stable cron: key), so accepted agentId closes reload drift.
                 agentId,
-                // Only HTTP hooks own the opt-in reserved lane. Trusted plugin
-                // triggers share cron capacity even when the HTTP surface is off.
                 lane: pluginId ? CommandLane.CronNested : CommandLane.HookDispatch,
                 executionIdentity: {
                   ingress: pluginId
                     ? {
                         kind: "webhook",
-                        boundary: "gateway.hooks.plugin",
+                        boundary: ingressBoundary,
                         state: "present",
                         rawSourceRef: `${pluginId}:${safeName}`,
                       }
                     : {
                         kind: "webhook",
-                        boundary: "gateway.hooks.agent",
+                        boundary: ingressBoundary,
                         state: "present",
                         ...(acceptedValue.mappingId
                           ? { rawSourceRef: acceptedValue.mappingId }
@@ -557,7 +551,7 @@ export function createGatewayHookDispatcher(params: {
                 } satisfies CronExecutionIdentityAdmission,
                 abortSignal: startupAbortController.signal,
                 onLaneWait: (info) => {
-                  if (info?.waiting === false) {
+                  if (info?.waiting === false && info.stage === undefined) {
                     settleSuccessfulAdmission();
                   }
                 },
@@ -585,15 +579,10 @@ export function createGatewayHookDispatcher(params: {
               (value.deliver && result.delivered !== true && result.deliveryAttempted !== true);
             completion.resolve(logHookRunTerminal(result));
             if (shouldAnnounce) {
-              announceHookEvent(
-                eventTarget,
-                `${prefix}: ${summary}`.trim(),
-                result.status,
-                `hook:${jobId}`,
-              );
+              await announceHookEvent(eventTarget, `${prefix}: ${summary}`.trim(), result.status);
             }
           } catch (err) {
-            failAdmission(err);
+            await failAdmission(err);
           }
         }),
       "hooks:agent-dispatch",
@@ -705,7 +694,6 @@ export function createGatewayHookDispatcher(params: {
 
 export type GatewayHookDispatcher = ReturnType<typeof createGatewayHookDispatcher>;
 
-/** Creates the HTTP handler used by gateway hook endpoints. */
 export function createGatewayHooksRequestHandler(params: {
   scheduler: GatewayScheduler;
   deps: CliDeps;
@@ -715,7 +703,9 @@ export function createGatewayHooksRequestHandler(params: {
   port: number;
   logHooks: SubsystemLogger;
   agentStartAdmissionTimeoutMs?: number;
+  deferHookWake?: DeferredHookWake;
   resolveGatewayContext?: () => GatewayRequestContext | undefined;
+  resolvePluginRegistry?: () => PluginRegistry | undefined;
   dispatcher?: GatewayHookDispatcher;
 }) {
   const { getHooksConfig, bindHost, port, logHooks, getClientIpConfig } = params;

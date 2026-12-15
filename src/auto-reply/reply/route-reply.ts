@@ -6,29 +6,42 @@ import { createChannelReplyTransform } from "../../channels/message/reply-transf
 import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
+import { runAdmittingGatewayDelivery } from "../../channels/turn/admitting-gateway-delivery.js";
+import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isOutboundDeliveryError,
+  isPlatformMessageNotDispatchedError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
-import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import {
+  createStructuredOutboundPayloadPlan,
+  resolveOutboundPayloadMirrorText,
+  type NormalizedOutboundPayload,
+} from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   shouldSuppressReasoningPayload,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
+import { mirrorDeliveredReplyToTranscript } from "./dispatch-from-config.transcript.js";
 import { normalizeReplyPayloadOutcome } from "./normalize-reply.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
@@ -43,104 +56,54 @@ const BLOCK_REPLY_COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 
-function replyDeliverySourceMatchesRoute(params: {
-  source: NonNullable<
-    NonNullable<ReturnType<typeof getReplyPayloadMetadata>>["replyDeliverySource"]
-  >;
-  payloadDelivery: ReplyDeliveryContext;
-  routeDelivery: ReplyDeliveryContext;
-  channel: string;
-  accountId?: string;
-}): boolean {
-  const sourceChannel =
-    normalizeMessageChannel(params.source.channel) ??
-    normalizeOptionalLowercaseString(params.source.channel);
-  const routeChannel =
-    normalizeMessageChannel(params.channel) ?? normalizeOptionalLowercaseString(params.channel);
-  return (
-    sourceChannel === routeChannel &&
-    normalizeAccountId(params.source.accountId) === normalizeAccountId(params.accountId) &&
-    normalizeChatType(params.payloadDelivery.chatType ?? undefined) ===
-      normalizeChatType(params.routeDelivery.chatType ?? undefined)
-  );
-}
-
 type RouteReplyParams = {
   payload: ReplyPayload;
   channel: OriginatingChannelType;
   to: string;
-  /** Session key for deriving agent identity defaults (multi-agent). */
   sessionKey?: string;
-  /** Prepared owner for unscoped sessions; an agent-scoped target remains authoritative. */
+  sessionGeneration?: ChatRef;
   agentId?: string;
-  /** Session key for policy resolution when native-command delivery targets a different session. */
   policySessionKey?: string;
-  /** Explicit conversation type for policy resolution when the policy key is generic. */
   policyConversationType?: SilentReplyConversationType;
   accountId?: string;
-  /** Originating sender id for sender-scoped outbound media policy. */
   requesterSenderId?: string;
-  /** Originating sender display name for name-keyed sender policy matching. */
   requesterSenderName?: string;
-  /** Originating sender username for username-keyed sender policy matching. */
   requesterSenderUsername?: string;
-  /** Originating sender E.164 phone number for e164-keyed sender policy matching. */
   requesterSenderE164?: string;
-  /** Thread id for replies (Telegram topic id or Matrix thread event id). */
   threadId?: string | number;
-  /** Originating inbound message fact for the owning channel's reply resolver. */
   currentMessageId?: string;
-  /** Reply policy fallback for delivery kinds that do not carry payload metadata. */
+  implicitReply?: GetReplyOptions["queuedOriginReply"];
   replyDelivery?: ReplyDeliveryContext;
   cfg: OpenClawConfig;
   abortSignal?: AbortSignal;
-  /** Mirror reply into session transcript (default: true when sessionKey is set). */
   mirror?: boolean;
   isGroup?: boolean;
-  /** Group or channel identifier for correlation with received events */
   groupId?: string;
-  /** Reply lane for reply_payload_sending hooks. */
   replyKind: ReplyDispatchKind;
   runId?: string;
   /** @internal Stable producer-owned block delivery intent. */
   deliveryIntentId?: string;
-  /** Model/session context for response-prefix template interpolation. */
   responsePrefixContext?: ResponsePrefixContext;
+  assertCurrent?: () => void;
+  beforeDeliver?: () => Promise<void>;
 };
 
 type RouteReplyResult = {
   ok: boolean;
-  /** Whether a recipient-visible send completed or may already have completed. */
   delivered: boolean;
-  /** True when the adapter may have sent but returned no delivery identity. */
   ambiguous?: boolean;
   queueCustody?: "held" | "released";
-  /** True when a hook intentionally suppressed provider delivery. */
   suppressed?: boolean;
-  /** Delivery disposition reason when additional caller context is useful. */
-  reason?:
-    | "reasoning_payload_not_external"
-    | "channel_transform"
-    | "adapter_returned_no_identity"
-    | "adapter_returned_no_send"
-    | "cancelled_by_message_sending_hook"
-    | "cancelled_by_reply_payload_sending_hook"
-    | "empty_after_message_sending_hook"
-    | "empty_after_reply_payload_sending_hook";
+  reason?: "channel_transform";
   messageId?: string;
   error?: string;
-  /** Original failure retains the delivery owner's no-send proof. */
   cause?: unknown;
 };
 
 function summarizeVisibleRouteReplyDelivery(
   results: readonly { messageId?: string }[],
 ): Pick<RouteReplyResult, "delivered" | "messageId"> {
-  // Durable results may prove delivery through a receipt or alternate identity
-  // when messageId is empty. Provider success sentinels prove delivery but are
-  // not editable IDs; explicit suppression sentinels prove neither.
-  let delivered = false;
-  let lastVisibleMessageId: string | undefined;
+  let delivery: Pick<RouteReplyResult, "delivered" | "messageId"> | undefined;
   for (let index = results.length - 1; index >= 0; index -= 1) {
     const result = results[index];
     if (!result) {
@@ -150,49 +113,70 @@ function summarizeVisibleRouteReplyDelivery(
     if (messageId === "skipped" || messageId === "suppressed") {
       continue;
     }
-    if (!delivered) {
-      delivered = true;
-      if (!messageId) {
-        lastVisibleMessageId = result.messageId;
-      }
-    }
+    delivery ??= { delivered: true, messageId: messageId ? undefined : result.messageId };
     if (messageId && messageId !== "unknown" && messageId !== "ok") {
       return { delivered: true, messageId: result.messageId };
     }
   }
-  return {
-    delivered,
-    messageId: delivered ? lastVisibleMessageId : undefined,
-  };
+  return delivery ?? { delivered: false, messageId: undefined };
 }
 
-/** Routes to the originating channel; shared sessions may have a different last channel. */
 export async function routeReply(params: RouteReplyParams): Promise<RouteReplyResult> {
   const { payload, ...route } = params;
-  return await routeReplyOperation(route, { kind: "raw", payload });
+  return await routeReplyFromProducer(route, { kind: "raw", payload });
 }
 
-/** Routes a prepared reply without reinterpreting its text as delivery directives. */
 export async function routePreparedReply(
   params: Omit<RouteReplyParams, "payload"> & { plan: OutboundPayloadPlan },
 ): Promise<RouteReplyResult> {
   const { plan, ...route } = params;
-  return await routeReplyOperation(route, { kind: "prepared", plan });
+  return await routeReplyFromProducer(route, { kind: "prepared", plan });
+}
+
+async function routeReplyFromProducer(
+  params: Omit<RouteReplyParams, "payload">,
+  operation: ReplyDispatchOperation,
+): Promise<RouteReplyResult> {
+  const registry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  if (!registry || !isPluginRegistryRetired(registry)) {
+    return await routeReplyOperation(params, operation);
+  }
+  const channel =
+    normalizeChannelId(params.channel) ?? normalizeOptionalLowercaseString(params.channel);
+  try {
+    return await runAdmittingGatewayDelivery(
+      { registry, cfg: params.cfg, channel: channel ?? String(params.channel) },
+      (cfg, assertGatewayCurrent) =>
+        routeReplyOperation({ ...params, cfg }, operation, assertGatewayCurrent),
+    );
+  } catch (err) {
+    if (!isPlatformMessageNotDispatchedError(err)) {
+      throw err;
+    }
+    return {
+      ok: false,
+      delivered: false,
+      error: `Failed to route reply to ${params.channel}: ${formatErrorMessage(err)}`,
+      cause: err,
+    };
+  }
 }
 
 async function routeReplyOperation(
   params: Omit<RouteReplyParams, "payload">,
   operation: ReplyDispatchOperation,
+  assertGatewayCurrent?: () => void,
 ): Promise<RouteReplyResult> {
   const { channel, to, accountId, threadId, cfg, abortSignal } = params;
+  const suppress = (reason?: "suppressed" | "channel_transform"): RouteReplyResult => ({
+    ok: true,
+    delivered: false,
+    ...(reason ? { suppressed: true } : {}),
+    ...(reason === "channel_transform" ? { reason } : {}),
+  });
   const payload = operation.kind === "raw" ? operation.payload : operation.plan.payload;
-  if (shouldSuppressReasoningPayload(payload)) {
-    return {
-      ok: true,
-      delivered: false,
-      suppressed: true,
-      reason: "reasoning_payload_not_external",
-    };
+  if (operation.kind === "raw" && shouldSuppressReasoningPayload(payload)) {
+    return suppress("suppressed");
   }
   const normalizedChannel = normalizeMessageChannel(channel);
   const channelId =
@@ -213,20 +197,18 @@ async function routeReplyOperation(
   }).responsePrefix;
   const transformReplyPayload = createChannelReplyTransform({ messaging, cfg, accountId });
   const normalization = normalizeReplyPayloadOutcome(payload, {
+    providerNotice: { cfg, channel: normalizedChannel },
+    preserveLeadingSourceBoundary:
+      params.replyKind === "block" &&
+      getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,
     responsePrefix,
     responsePrefixContext: params.responsePrefixContext,
     transformReplyPayload,
   });
   if (normalization.kind === "suppress") {
-    if (normalization.reason === "channel_transform") {
-      return {
-        ok: true,
-        delivered: false,
-        suppressed: true,
-        reason: normalization.reason,
-      };
-    }
-    return { ok: true, delivered: false };
+    return suppress(
+      normalization.reason === "channel_transform" ? normalization.reason : undefined,
+    );
   }
   const normalized = normalization.payload;
   const externalPayload: ReplyPayload = {
@@ -256,7 +238,7 @@ async function routeReplyOperation(
       },
     )
   ) {
-    return { ok: true, delivered: false };
+    return suppress();
   }
 
   const rejectBeforeSend = (error: string): RouteReplyResult => ({
@@ -277,16 +259,15 @@ async function routeReplyOperation(
 
   const payloadMetadata = getReplyPayloadMetadata(normalized);
   const payloadReplyDelivery = payloadMetadata?.replyDelivery;
+  const replyDeliverySource = payloadMetadata?.replyDeliverySource;
   const payloadPolicyMatchesRoute =
-    payloadReplyDelivery && params.replyDelivery && payloadMetadata.replyDeliverySource
-      ? replyDeliverySourceMatchesRoute({
-          source: payloadMetadata.replyDeliverySource,
-          payloadDelivery: payloadReplyDelivery,
-          routeDelivery: params.replyDelivery,
-          channel: channelId,
-          accountId,
-        })
-      : false;
+    payloadReplyDelivery &&
+    params.replyDelivery &&
+    replyDeliverySource &&
+    normalizeMessageChannel(replyDeliverySource.channel) === normalizeMessageChannel(channelId) &&
+    normalizeAccountId(replyDeliverySource.accountId) === normalizeAccountId(accountId) &&
+    normalizeChatType(payloadReplyDelivery.chatType ?? undefined) ===
+      normalizeChatType(params.replyDelivery.chatType ?? undefined);
   const replyDelivery = payloadPolicyMatchesRoute
     ? payloadReplyDelivery
     : (params.replyDelivery ?? payloadReplyDelivery);
@@ -294,31 +275,45 @@ async function routeReplyOperation(
     threading?.resolveReplyTransport?.({
       cfg,
       accountId,
+      to,
+      sessionKey: params.sessionKey,
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
-      replyToIsExplicit: Boolean(
-        payloadMetadata?.replyToIdExplicit || normalized.replyToTag || normalized.replyToCurrent,
-      ),
+      replyToIsExplicit: hasExplicitReplyTarget(normalized),
       replyToCurrent: normalized.replyToCurrent,
       replyDelivery,
     }) ?? null;
+  const implicitReply =
+    replyTransport?.replyToId === undefined &&
+    payload.replyToId === undefined &&
+    replyToId == null &&
+    payload.replyToCurrent !== false
+      ? params.implicitReply
+      : undefined;
   const resolvedReplyToId =
     replyTransport?.replyToId === null
       ? undefined
-      : (replyTransport?.replyToId ?? replyToId ?? undefined);
+      : (replyTransport?.replyToId ?? replyToId ?? implicitReply?.replyToId);
   const resolvedThreadId =
     replyTransport && Object.hasOwn(replyTransport, "threadId")
       ? (replyTransport.threadId ?? null)
       : (threadId ?? null);
-  const inferredReplyTarget = replyTransport?.replyToIdSource === "implicit";
+  const implicitReplyMode =
+    implicitReply?.mode ??
+    (replyTransport?.replyToIdSource === "implicit" ||
+    (replyDelivery?.replyToMode === "batched" &&
+      replyTransport?.replyToId === undefined &&
+      replyToId === params.currentMessageId &&
+      payloadMetadata?.replyToIdExplicit === false)
+      ? (replyDelivery?.replyToMode ?? "all")
+      : undefined);
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {
     ...externalPayload,
-    replyToId: inferredReplyTarget ? undefined : resolvedReplyToId,
+    replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
   try {
-    // Keep outbound plumbing off the import path until a send is needed.
     const {
       durableMessageBatchMayHaveReachedRecipient,
       sendDurableMessageBatchCore,
@@ -337,6 +332,8 @@ async function routeReplyOperation(
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
     });
+    const deliveredPayloads: NormalizedOutboundPayload[] | undefined =
+      params.mirror !== false && params.sessionKey ? [] : undefined;
     const sendParams = {
       cfg,
       channel: channelId,
@@ -357,10 +354,20 @@ async function routeReplyOperation(
         },
       },
       replyToId: resolvedReplyToId ?? null,
-      ...(inferredReplyTarget ? { replyToMode: replyDelivery?.replyToMode ?? "all" } : {}),
+      ...(implicitReplyMode ? { replyToMode: implicitReplyMode } : {}),
       threadId: resolvedThreadId,
       session: outboundSession,
       signal: abortSignal,
+      onPlatformSendDispatch: params.beforeDeliver,
+      assertDirectAdapterHandoff:
+        assertGatewayCurrent && params.assertCurrent
+          ? () => {
+              assertGatewayCurrent();
+              params.assertCurrent?.();
+            }
+          : (assertGatewayCurrent ?? params.assertCurrent),
+      ...(params.assertCurrent ? { deliveryRetryOwner: "caller" as const } : {}),
+      ...(params.replyKind === "final" ? { retryAmbiguousFinalText: true as const } : {}),
       ...(params.deliveryIntentId
         ? {
             deliveryIntentId: params.deliveryIntentId,
@@ -369,25 +376,43 @@ async function routeReplyOperation(
             durability: "required" as const,
           }
         : {}),
-      mirror:
-        params.mirror !== false && params.sessionKey
-          ? {
-              sessionKey: params.sessionKey,
-              agentId: resolvedAgentId,
-              text,
-              mediaUrls,
-              ...(params.isGroup != null ? { isGroup: params.isGroup } : {}),
-              ...(params.groupId ? { groupId: params.groupId } : {}),
-            }
-          : undefined,
+      onDeliveredPayload: deliveredPayloads
+        ? (delivered: NormalizedOutboundPayload) => deliveredPayloads.push(delivered)
+        : undefined,
     } satisfies Omit<Parameters<typeof sendDurableMessageBatchCore>[0], "payloads">;
     const send =
       operation.kind === "prepared"
-        ? await sendStructuredDurableMessageBatchCore({
-            ...sendParams,
-            plan: createStructuredOutboundPayloadPlan([deliveryPayload]),
-          })
-        : await sendDurableMessageBatchCore({ ...sendParams, payloads: [deliveryPayload] });
+        ? await sendStructuredDurableMessageBatchCore(
+            {
+              ...sendParams,
+              plan: createStructuredOutboundPayloadPlan([deliveryPayload]),
+            },
+            params.sessionGeneration,
+          )
+        : await sendDurableMessageBatchCore(
+            { ...sendParams, payloads: [deliveryPayload] },
+            undefined,
+            undefined,
+            params.sessionGeneration,
+          );
+    if (params.sessionKey && deliveredPayloads && deliveredPayloads.length > 0) {
+      const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
+      await mirrorDeliveredReplyToTranscript({
+        cfg,
+        metadata: {
+          sessionKey: params.sessionKey,
+          agentId: resolvedAgentId,
+          ...writerFence,
+          text: deliveredPayloads
+            .map(
+              (delivered) => delivered.hookContent ?? resolveOutboundPayloadMirrorText(delivered),
+            )
+            .filter((deliveredText) => deliveredText.trim())
+            .join("\n"),
+          mediaUrls: deliveredPayloads.flatMap((delivered) => delivered.mediaUrls),
+        },
+      });
+    }
     if (send.status === "failed" || send.status === "partial_failed") {
       const delivery = summarizeVisibleRouteReplyDelivery(
         send.status === "failed" ? [] : send.results,
@@ -414,28 +439,18 @@ async function routeReplyOperation(
         send.reason === "empty_after_message_sending_hook" ||
         send.reason === "empty_after_reply_payload_sending_hook")
     ) {
-      return {
-        ok: true,
-        delivered: false,
-        suppressed: true,
-        reason: send.reason,
-      };
+      return suppress("suppressed");
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {
       return {
         ok: true,
         delivered: false,
         ambiguous: true,
-        reason: "adapter_returned_no_identity",
       };
     }
     const results = send.status === "sent" ? send.results : [];
     const delivery = summarizeVisibleRouteReplyDelivery(results);
-    return {
-      ok: true,
-      delivered: delivery.delivered,
-      messageId: delivery.messageId,
-    };
+    return { ok: true, ...delivery };
   } catch (err) {
     const message = formatErrorMessage(err);
     return {

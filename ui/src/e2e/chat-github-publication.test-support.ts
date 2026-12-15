@@ -1,6 +1,8 @@
 import { expect } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import type { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 
 export const sharedPublisher = { source: "system-configured", accountId: 1, login: "system-bot" };
@@ -56,7 +58,6 @@ export async function waitForWatchedSessionKey(
     .poll(async () => {
       watchedKey = "";
       const requests = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);
-      // An empty latest subscription retires every earlier watched key.
       const params = requests.at(-1)?.params;
       if (!params || typeof params !== "object" || !("sessionKeys" in params)) {
         return watchedKey;

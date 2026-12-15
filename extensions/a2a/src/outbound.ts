@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
@@ -28,17 +29,13 @@ const A2aOutboundResponseSchema = z.object({
     .optional(),
 });
 
-type A2aOutboundSendParams = {
+export async function sendA2aChannelText(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
-};
-
-export async function sendA2aChannelText(
-  params: A2aOutboundSendParams,
-): Promise<{ to: string; messageId: string }> {
+}): Promise<{ to: string; messageId: string }> {
   const account = resolveA2aChannelAccount({
     cfg: params.cfg,
     accountId: params.accountId,
@@ -46,7 +43,16 @@ export async function sendA2aChannelText(
   const peerName = params.to.replace(/^a2a:/i, "").trim();
   const peer = account.config.peers?.[peerName];
   if (!peer?.url) {
-    throw new Error(`peer ${peerName} has no url configured for outbound A2A`);
+    throw new PlatformMessageNotDispatchedError(
+      `peer ${peerName} has no url configured for outbound A2A`,
+      { cause: undefined, retryable: false },
+    );
+  }
+  if (account.unresolvedOutboundPeers.includes(peerName)) {
+    throw new PlatformMessageNotDispatchedError(
+      `peer ${peerName} outboundToken reference did not resolve; set the variable and reload before sending`,
+      { cause: undefined, retryable: false },
+    );
   }
 
   const messageId = randomUUID();
@@ -75,15 +81,12 @@ export async function sendA2aChannelText(
   const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    // Peer URLs are operator config, but they still leave the Gateway: the shared
-    // guard keeps that egress on the same SSRF policy as every other plugin call.
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
       signal,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
       auditContext: "a2a.outbound_send",
-      // A redirected A2A task could be delivered to an unintended agent.
       maxRedirects: 0,
       beforeRequest: params.assertDirectAdapterHandoff,
       init: {
@@ -110,7 +113,6 @@ export async function sendA2aChannelText(
 
       if (parsed.data.error) {
         if (attempt === 0 && parsed.data.error.code === -32601) {
-          // Hermes-generation A2A 0.3 peers only expose the shipped dotted method.
           request.method = "message/send";
           continue;
         }
@@ -125,7 +127,6 @@ export async function sendA2aChannelText(
 
       return { to: params.to, messageId: parsed.data.result.task?.id ?? messageId };
     } finally {
-      // Each attempt owns its guard lease, including before the compatibility retry.
       await release();
     }
   }

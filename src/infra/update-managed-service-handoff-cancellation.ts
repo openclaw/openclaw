@@ -1,11 +1,10 @@
 import type { DatabaseSync as HandoffDatabase } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
+import { managedCommandCustody } from "./update-managed-service-handoff-children.js";
 import {
-  createManagedHandoffLeaseDatabase,
   leaseQueries,
-  type LeaseRow,
-  type LeaseTable,
+  type createManagedHandoffLeaseDatabase,
   type ManagedUpdateLeaseDatabaseIdentity,
 } from "./update-managed-service-handoff-database.js";
 import type {
@@ -13,14 +12,22 @@ import type {
   ManagedHandoffParent,
 } from "./update-managed-service-handoff-lease-types.js";
 import {
+  managedHandoffOriginalGeneration,
   readManagedHandoffOriginalAdmission,
   readOriginalUpdateDependents,
   type ManagedHandoffOriginalAdmission,
 } from "./update-managed-service-handoff-original-owner.js";
 import type { createManagedHandoffProcessIdentityReader } from "./update-managed-service-handoff-process.js";
+import {
+  managedHandoffLeaseRow,
+  type createManagedHandoffLeaseRows,
+} from "./update-managed-service-handoff-rows.js";
 import { parseManagedHandoffLeasePayload } from "./update-managed-service-handoff-schema.js";
 
-type CancellationDependencies = {
+type CancellationDependencies = Pick<
+  ReturnType<typeof createManagedHandoffLeaseRows>,
+  "row" | "handle" | "descendants" | "updateRow" | "deleteRow"
+> & {
   existingIdentity?: ManagedUpdateLeaseDatabaseIdentity;
   originalUpdateAdmissions: WeakMap<ManagedHandoffLease, ManagedHandoffOriginalAdmission>;
   withDatabase: ReturnType<typeof createManagedHandoffLeaseDatabase>;
@@ -29,14 +36,6 @@ type CancellationDependencies = {
   storedCurrent: (lease: ManagedHandoffParent, db: HandoffDatabase) => boolean;
   childAliases: (key: string, db: HandoffDatabase) => string[];
   canRelease: (lease: ManagedHandoffLease) => boolean;
-  handle: (root: string, value: LeaseRow) => ManagedHandoffLease;
-  updateRow: (
-    db: HandoffDatabase,
-    lease: ManagedHandoffLease,
-    values: Pick<LeaseTable, "payload_json" | "updated_at"> &
-      Partial<Pick<LeaseTable, "install_root">>,
-  ) => boolean;
-  deleteRow: (db: HandoffDatabase, root: string, value: LeaseRow) => boolean;
   processState: ReturnType<typeof createManagedHandoffProcessIdentityReader>["processState"];
 };
 
@@ -50,7 +49,9 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
     storedCurrent,
     childAliases,
     canRelease,
+    row,
     handle,
+    descendants,
     updateRow,
     deleteRow,
     processState,
@@ -64,7 +65,7 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
       release: (paired?: ManagedHandoffLease[]) => boolean;
     }
   >();
-  function cancelUpdate(original: ManagedHandoffLease, requestedRetained?: ManagedHandoffLease) {
+  function cancelUpdate(original: ManagedHandoffLease, retained?: ManagedHandoffLease) {
     const admission = readManagedHandoffOriginalAdmission(
       original,
       originalUpdateAdmissions,
@@ -75,7 +76,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
       return null;
     }
     const lease = admission.original;
-    const retained = requestedRetained;
     if (
       retained &&
       (retained.key === lease.key ||
@@ -103,16 +103,31 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
         ? previous
         : null;
     }
-    const descendants = (db: HandoffDatabase, parent: ManagedHandoffLease) => {
-      const prefix = `${parent.key}/.openclaw-update-child-`;
-      return executeSqliteQuerySync(
-        db,
-        leaseQueries(db)
-          .selectFrom("managed_update_handoffs")
-          .select(["install_root", "owner", "payload_json", "updated_at"])
-          .where("install_root", ">=", prefix)
-          .where("install_root", "<", prefix + "\uffff"),
-      ).rows;
+    const nativeCommand = (child: ManagedHandoffLease, db: HandoffDatabase) => {
+      if (
+        managedCommandCustody(child) !== "bound" ||
+        !/\/\.openclaw-update-child-[a-f0-9-]{36}-command$/.test(child.key)
+      ) {
+        return false;
+      }
+      const aliases = childAliases(child.key, db);
+      if (!aliases.includes(child.key)) {
+        return false;
+      }
+      return aliases.every((key) => {
+        const entry = row(db, key);
+        if (!entry) {
+          return false;
+        }
+        const peer = handle(key, entry);
+        return (
+          peer.version === 2 &&
+          peer.owner === child.owner &&
+          isDeepStrictEqual(peer.action, child.action) &&
+          isDeepStrictEqual(peer.helper, child.helper) &&
+          isDeepStrictEqual(peer.executor, child.executor)
+        );
+      });
     };
     const transitioned = withDatabase(true, (db) =>
       transact(db, () => {
@@ -120,15 +135,15 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
           return null;
         }
         const originalChildren = descendants(db, lease);
-        // Old admitted receivers cannot safely race cancellation with nested
-        // admission. Only marked original lineage and its known mirrors qualify.
         if (
           originalChildren.some((entry) => {
             const child = handle(entry.install_root, entry);
             return (
               child.version !== 2 ||
               child.action.kind !== "update" ||
-              child.action.mutationProtocol !== "original-cancellation-v1"
+              (managedCommandCustody(child)
+                ? !nativeCommand(child, db)
+                : child.action.mutationProtocol !== "original-cancellation-v1")
             );
           })
         ) {
@@ -142,6 +157,7 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
             return (
               child.version !== 2 ||
               child.action.kind !== "update" ||
+              (managedCommandCustody(child) && !nativeCommand(child, db)) ||
               !childAliases(child.key, db).some((key) => originalKeys.has(key))
             );
           })
@@ -154,12 +170,7 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
             helper: currentRow.helper,
             executor: currentRow.executor,
             action: currentRow.action,
-            cancellation: {
-              key: currentRow.key,
-              owner: currentRow.owner,
-              payload: currentRow.payload,
-              updatedAt: currentRow.updatedAt,
-            },
+            cancellation: managedHandoffOriginalGeneration(currentRow),
           });
           if (!parseManagedHandoffLeasePayload(payload)) {
             throw new Error("Original cancellation payload is invalid");
@@ -174,8 +185,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
             updated_at: updatedAt,
           });
         };
-        // Change both CAS generations atomically. Even a previously admitted
-        // strict service writer can no longer commit against its old payload.
         return { lease: transition(lease), retained: retained ? transition(retained) : undefined };
       }),
     );
@@ -186,8 +195,6 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
       transitioned.lease,
       ...(transitioned.retained ? [transitioned.retained] : []),
     ];
-    // Never exposed by the public request. The owner invokes final release only
-    // after callback, child and command joins; both generations settle together.
     const successor = {
       ...transitioned,
       retainedOriginal: retained ? structuredClone(retained) : undefined,
@@ -206,12 +213,10 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
               paired.some(
                 (item) =>
                   item.version !== 2 ||
-                  !isDeepStrictEqual(item.mutationOriginal, {
-                    key: lease.key,
-                    owner: lease.owner,
-                    payload: lease.payload,
-                    updatedAt: lease.updatedAt,
-                  }) ||
+                  !isDeepStrictEqual(
+                    item.mutationOriginal,
+                    managedHandoffOriginalGeneration(lease),
+                  ) ||
                   !canRelease(item) ||
                   !storedCurrent(item, db) ||
                   descendants(db, item).length > 0 ||
@@ -225,14 +230,7 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
               return false;
             }
             for (const generation of [...generations, ...paired]) {
-              if (
-                !deleteRow(db, generation.key, {
-                  owner: generation.owner,
-                  payload_json: generation.payload,
-                  updated_at: generation.updatedAt,
-                })
-              ) {
-                // Roll back the paired release rather than commit half a settlement.
+              if (!deleteRow(db, generation.key, managedHandoffLeaseRow(generation))) {
                 throw new Error("Original cancellation settlement changed");
               }
             }
@@ -244,4 +242,59 @@ export function createManagedHandoffCancellation(deps: CancellationDependencies)
     return successor;
   }
   return cancelUpdate;
+}
+
+export function readCancelledUpdateFamily(
+  db: HandoffDatabase,
+  origin: ManagedHandoffLease,
+  deps: Pick<CancellationDependencies, "handle" | "descendants"> & {
+    childAliases: (key: string, db: HandoffDatabase) => string[];
+  },
+): ManagedHandoffLease[] {
+  const rows = executeSqliteQuerySync(
+    db,
+    leaseQueries(db)
+      .selectFrom("managed_update_handoffs")
+      .select(["install_root", "owner", "payload_json", "updated_at"]),
+  ).rows.flatMap((row) => {
+    const payload = parseManagedHandoffLeasePayload(row.payload_json);
+    return payload ? [{ row, payload }] : [];
+  });
+  const generations = rows.flatMap(({ row, payload }) =>
+    payload.version === 4 &&
+    isDeepStrictEqual(payload.helper, origin.helper) &&
+    isDeepStrictEqual(payload.executor, origin.executor)
+      ? [deps.handle(row.install_root, row)]
+      : [],
+  );
+  const cancelled = generations.flatMap((lease) =>
+    lease.version === 4 ? [lease.cancellation] : [],
+  );
+  const dependents = rows.flatMap(({ row, payload }) =>
+    payload.version === 2 &&
+    cancelled.some((generation) => isDeepStrictEqual(payload.mutationOriginal, generation))
+      ? [deps.handle(row.install_root, row)]
+      : [],
+  );
+  const roots = [...generations, ...dependents];
+  const family = new Map(roots.map((lease) => [lease.key, lease]));
+  for (const root of roots) {
+    for (const entry of deps.descendants(db, root)) {
+      family.set(entry.install_root, deps.handle(entry.install_root, entry));
+    }
+  }
+  for (const lease of family.values()) {
+    if (
+      lease.version === 3 ||
+      lease.action.kind !== "update" ||
+      deps.childAliases(lease.key, db).some((key) => !family.has(key))
+    ) {
+      throw new Error(
+        `Cancelled update custody includes unsupported custody at ${lease.key}; keep the handoff database and retained artifacts.`,
+      );
+    }
+  }
+  return [...family.values()].toSorted((left, right) =>
+    left.key < right.key ? -1 : left.key > right.key ? 1 : 0,
+  );
 }

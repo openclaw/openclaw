@@ -1,3 +1,7 @@
+import {
+  ACCESS_GROUP_ALLOW_FROM_PREFIX,
+  parseAccessGroupAllowFromEntry,
+} from "openclaw/plugin-sdk/access-groups";
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorEmptyAllowlistAccountContext,
@@ -8,12 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  classifyGatewayProbePath,
-  isProtectedPluginRoutePathFromContext,
-  resolvePluginRoutePathContext,
-  resolveGatewayPort,
-} from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import {
   asObjectRecord,
   collectChannelAccountScopes,
@@ -29,20 +28,21 @@ import {
 } from "./accounts.js";
 import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
-import { hasTelegramBotEndpointApiRoot, normalizeTelegramApiRoot } from "./api-root.js";
+import { hasTelegramBotEndpointApiRoot } from "./api-root.js";
 import {
   legacyConfigRules as TELEGRAM_LEGACY_CONFIG_RULES,
   normalizeCompatibilityConfig as normalizeTelegramCompatibilityConfig,
 } from "./doctor-contract.js";
 import { resolveTelegramPreviewStreamMode } from "./preview-streaming.js";
-import { telegramWebhookHost } from "./webhook-legacy.js";
+import {
+  DEFAULT_TELEGRAM_WEBHOOK_PATH,
+  resolveTelegramWebhookPathConflict,
+} from "./webhook-route.js";
 
-type TelegramAllowFromInvalidHit = { path: string; entry: string };
-type TelegramMalformedGroupsHit = { path: string; actualType: string };
-type TelegramSelectedQuoteToolProgressHit = {
+type TelegramAllowFromInvalidHit = {
   path: string;
-  replyToMode: string;
-  streamMode: ReturnType<typeof resolveTelegramPreviewStreamMode>;
+  entry: string;
+  kind: "sender" | "groupReference" | "groupMember";
 };
 type TelegramApiRootBotEndpointHit = {
   path: string;
@@ -74,36 +74,24 @@ function collectTelegramAllowFromLists(
     { pathLabel: `${prefix}.allowFrom`, holder: account, key: "allowFrom" },
     { pathLabel: `${prefix}.groupAllowFrom`, holder: account, key: "groupAllowFrom" },
   ];
-  const groups = asObjectRecord(account.groups);
-  if (!groups) {
-    return refs;
-  }
-  for (const groupId of Object.keys(groups)) {
-    const group = asObjectRecord(groups[groupId]);
-    if (!group) {
-      continue;
-    }
-    refs.push({
-      pathLabel: `${prefix}.groups.${groupId}.allowFrom`,
-      holder: group,
-      key: "allowFrom",
-    });
-    const topics = asObjectRecord(group.topics);
-    if (!topics) {
-      continue;
-    }
-    for (const topicId of Object.keys(topics)) {
-      const topic = asObjectRecord(topics[topicId]);
-      if (!topic) {
+  const collect = (
+    holder: Record<string, unknown>,
+    parentPath: string,
+    children: "groups" | "topics",
+  ) => {
+    for (const [id, value] of Object.entries(asObjectRecord(holder[children]) ?? {})) {
+      const child = asObjectRecord(value);
+      if (!child) {
         continue;
       }
-      refs.push({
-        pathLabel: `${prefix}.groups.${groupId}.topics.${topicId}.allowFrom`,
-        holder: topic,
-        key: "allowFrom",
-      });
+      const path = `${parentPath}.${children}.${id}`;
+      refs.push({ pathLabel: `${path}.allowFrom`, holder: child, key: "allowFrom" });
+      if (children === "groups") {
+        collect(child, path, "topics");
+      }
     }
-  }
+  };
+  collect(account, prefix, "groups");
   return refs;
 }
 
@@ -117,59 +105,79 @@ function describeConfigValueType(value: unknown): string {
   return typeof value;
 }
 
-function scanTelegramMalformedGroupsConfig(cfg: OpenClawConfig): TelegramMalformedGroupsHit[] {
-  const hits: TelegramMalformedGroupsHit[] = [];
-  for (const scope of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
-    if (!Object.hasOwn(scope.account, "groups")) {
-      continue;
-    }
-    const groups = scope.account.groups;
-    if (asObjectRecord(groups)) {
-      continue;
-    }
-    hits.push({
-      path: `${scope.prefix}.groups`,
-      actualType: describeConfigValueType(groups),
-    });
-  }
-  return hits;
-}
-
 function collectTelegramMalformedGroupsWarnings(params: {
-  hits: TelegramMalformedGroupsHit[];
+  cfg: OpenClawConfig;
   doctorFixCommand: string;
 }): string[] {
-  if (params.hits.length === 0) {
+  const scope = collectChannelAccountScopes({ cfg: params.cfg, channelId: "telegram" }).find(
+    ({ account }) => Object.hasOwn(account, "groups") && !asObjectRecord(account.groups),
+  );
+  if (!scope) {
     return [];
   }
-  const sample = params.hits[0] ?? {
-    path: "channels.telegram.groups",
-    actualType: "unknown",
-  };
   return [
-    `- ${sanitizeForLog(sample.path)} has invalid Telegram groups shape (${sanitizeForLog(sample.actualType)}); expected an object map keyed by Telegram group/chat id, not an array, string, or null.`,
+    `- ${sanitizeForLog(`${scope.prefix}.groups`)} has invalid Telegram groups shape (${describeConfigValueType(scope.account.groups)}); expected an object map keyed by Telegram group/chat id, not an array, string, or null.`,
     `- Example shape: channels.telegram.groups."-1001234567890".topics."99" = { agentId: "support" }. Use topics for forum-topic routing, then rerun ${params.doctorFixCommand} for any remaining Telegram config cleanup.`,
   ];
 }
 
+function plainRecord(value: unknown) {
+  const record = asObjectRecord(value);
+  const prototype: unknown = record ? Object.getPrototypeOf(record) : undefined;
+  return prototype === Object.prototype || prototype === null ? record : undefined;
+}
+
+function isTelegramGroupReference(entry: unknown): boolean {
+  return String(entry).trim().startsWith(ACCESS_GROUP_ALLOW_FROM_PREFIX);
+}
+
 function scanTelegramInvalidAllowFromEntries(cfg: OpenClawConfig): TelegramAllowFromInvalidHit[] {
   const hits: TelegramAllowFromInvalidHit[] = [];
-  const scanList = (pathLabel: string, list: unknown) => {
-    if (!Array.isArray(list)) {
-      return;
-    }
-    for (const entry of list) {
-      const normalized = normalizeTelegramAllowFromEntry(entry);
-      if (!normalized || normalized === "*" || isNumericTelegramSenderUserId(normalized)) {
+  const groups = plainRecord(cfg.accessGroups);
+  for (const scope of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
+    for (const { pathLabel, holder, key } of collectTelegramAllowFromLists(
+      scope.prefix,
+      scope.account,
+    )) {
+      const list = holder[key];
+      if (!Array.isArray(list)) {
         continue;
       }
-      hits.push({ path: pathLabel, entry: normalizeOptionalString(String(entry)) ?? "" });
-    }
-  };
-
-  for (const scope of collectChannelAccountScopes({ cfg, channelId: "telegram" })) {
-    for (const ref of collectTelegramAllowFromLists(scope.prefix, scope.account)) {
-      scanList(ref.pathLabel, ref.holder[ref.key]);
+      for (const entry of list) {
+        const normalized = normalizeTelegramAllowFromEntry(entry);
+        if (!normalized || normalized === "*" || isNumericTelegramSenderUserId(normalized)) {
+          continue;
+        }
+        const name = parseAccessGroupAllowFromEntry(String(entry));
+        const group =
+          name && groups && Object.hasOwn(groups, name) ? plainRecord(groups[name]) : undefined;
+        const members = group?.type === "message.senders" ? plainRecord(group.members) : undefined;
+        const memberKeys = ["*", "telegram"];
+        const lists =
+          members &&
+          memberKeys.map((memberKey) => (memberKey in members ? members[memberKey] : []));
+        if (
+          lists?.every(Array.isArray) &&
+          lists.flat().every((value) => typeof value === "string" || typeof value === "number")
+        ) {
+          for (const [index, memberList] of lists.entries()) {
+            const path = `accessGroups.${name}.members.${memberKeys[index]}`;
+            memberList.forEach((value) => {
+              const member = String(value).trim();
+              const id = member.replace(/^(telegram|tg):/i, "");
+              if (member && member !== "*" && !isNumericTelegramSenderUserId(id)) {
+                hits.push({ path, entry: member, kind: "groupMember" });
+              }
+            });
+          }
+          continue;
+        }
+        hits.push({
+          path: pathLabel,
+          entry: normalizeOptionalString(String(entry)) ?? "",
+          kind: isTelegramGroupReference(entry) ? "groupReference" : "sender",
+        });
+      }
     }
   }
   return hits;
@@ -179,14 +187,41 @@ function collectTelegramInvalidAllowFromWarnings(params: {
   hits: TelegramAllowFromInvalidHit[];
   doctorFixCommand: string;
 }): string[] {
-  if (params.hits.length === 0) {
-    return [];
+  const warnings: string[] = [];
+  const senders = params.hits.filter((hit) => hit.kind === "sender");
+  if (senders.length > 0) {
+    const sampleEntry = sanitizeForLog(senders[0]?.entry ?? "@");
+    warnings.push(
+      `- Telegram allowFrom contains ${senders.length} invalid sender ${senders.length === 1 ? "entry" : "entries"} (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
+      `- Run "${params.doctorFixCommand}" to auto-resolve @username entries to numeric IDs (requires a Telegram bot token). Move negative chat IDs under channels.telegram.groups instead of allowFrom.`,
+    );
   }
-  const sampleEntry = sanitizeForLog(params.hits[0]?.entry ?? "@");
-  return [
-    `- Telegram allowFrom contains ${params.hits.length} invalid sender entries (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
-    `- Run "${params.doctorFixCommand}" to auto-resolve @username entries to numeric IDs (requires a Telegram bot token). Move negative chat IDs under channels.telegram.groups instead of allowFrom.`,
-  ];
+  return [...warnings, ...collectTelegramGroupWarnings(params.hits)];
+}
+
+function collectTelegramGroupWarnings(hits: TelegramAllowFromInvalidHit[]): string[] {
+  const warnings: string[] = [];
+  const references = hits.filter((hit) => hit.kind === "groupReference");
+  if (references.length > 0) {
+    const summary =
+      references.length === 1
+        ? "an invalid sender group"
+        : `${references.length} invalid sender groups`;
+    const examples = references
+      .slice(0, 5)
+      .map((hit) => sanitizeForLog(hit.entry))
+      .join(", ");
+    warnings.push(
+      `- Telegram allowFrom references ${summary} (${examples}). Check the group names or define the missing message.senders groups in accessGroups.`,
+    );
+  }
+  const member = hits.find((hit) => hit.kind === "groupMember");
+  if (member) {
+    warnings.push(
+      `- ${sanitizeForLog(member.path)} contains an invalid sender entry (e.g. ${sanitizeForLog(member.entry)}); use positive numeric Telegram user IDs.`,
+    );
+  }
+  return warnings;
 }
 
 function scanTelegramBotEndpointApiRoots(cfg: OpenClawConfig): TelegramApiRootBotEndpointHit[] {
@@ -196,10 +231,16 @@ function scanTelegramBotEndpointApiRoots(cfg: OpenClawConfig): TelegramApiRootBo
     if (typeof value !== "string" || !hasTelegramBotEndpointApiRoot(value)) {
       continue;
     }
+    const url = new URL(value.trim());
+    const segments = url.pathname.split("/").filter(Boolean);
+    segments.pop();
+    url.pathname = segments.length > 0 ? `/${segments.join("/")}` : "/";
+    url.search = "";
+    url.hash = "";
     hits.push({
       path: `${scope.prefix}.apiRoot`,
       pathSegments: [...scope.pathSegments, "apiRoot"],
-      normalized: normalizeTelegramApiRoot(value),
+      normalized: url.toString().replace(/\/+$/u, ""),
     });
   }
   return hits;
@@ -214,7 +255,7 @@ function collectTelegramApiRootWarnings(params: {
   }
   const samplePath = sanitizeForLog(params.hits[0]?.path ?? "channels.telegram.apiRoot");
   return [
-    `- ${samplePath} points at a full Telegram bot endpoint; apiRoot must be the Bot API root only. This can make startup calls like deleteWebhook, deleteMyCommands, and setMyCommands fail with 404 even when direct curl commands work.`,
+    `- ${samplePath} points at a full Telegram bot endpoint; apiRoot must be the Bot API root only. Telegram refuses this value until it is repaired.`,
     `- Run "${params.doctorFixCommand}" to remove the trailing /bot<TOKEN> path from Telegram apiRoot.`,
   ];
 }
@@ -228,21 +269,19 @@ function formatTelegramAccountConfigPath(cfg: OpenClawConfig, accountId: string)
   return accountId === "default" ? "channels.telegram" : `channels.telegram.accounts.${accountId}`;
 }
 
-function scanTelegramSelectedQuoteToolProgressWarnings(
-  cfg: OpenClawConfig,
-): TelegramSelectedQuoteToolProgressHit[] {
+function collectTelegramSelectedQuoteToolProgressWarnings(cfg: OpenClawConfig): string[] {
   if (!asObjectRecord((cfg.channels as Record<string, unknown> | undefined)?.telegram)) {
     return [];
   }
-  return listTelegramAccountIds(cfg).flatMap((accountId) => {
+  for (const accountId of listTelegramAccountIds(cfg)) {
     const account = mergeTelegramAccountConfig(cfg, accountId);
     const replyToMode = account.replyToMode ?? "off";
     if (replyToMode === "off") {
-      return [];
+      continue;
     }
     const streamMode = resolveTelegramPreviewStreamMode(account);
     if (streamMode === "off") {
-      return [];
+      continue;
     }
     const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(account, {
       previewAvailable: true,
@@ -252,30 +291,16 @@ function scanTelegramSelectedQuoteToolProgressWarnings(
       blockStreamingEnabled ||
       !resolveChannelStreamingPreviewToolProgress(account, streamMode !== "progress", streamMode)
     ) {
-      return [];
+      continue;
     }
+    const path = formatTelegramAccountConfigPath(cfg, accountId);
+    const toolProgressSection = streamMode === "progress" ? "progress" : "preview";
     return [
-      {
-        path: formatTelegramAccountConfigPath(cfg, accountId),
-        replyToMode,
-        streamMode,
-      },
+      `- ${sanitizeForLog(path)} has replyToMode: "${sanitizeForLog(replyToMode)}" while Telegram preview tool-progress is enabled. Telegram selected quote replies must send the final answer through the native quote-reply path, so those turns skip the short "Working" tool-progress preview. Current-message replies without selected quote text still keep preview streaming.`,
+      `- Set replyToMode: "off" when tool-progress preview matters more than native quote replies, or set streaming.${toolProgressSection}.toolProgress: false to keep quote replies and silence this warning.`,
     ];
-  });
-}
-
-function collectTelegramSelectedQuoteToolProgressWarnings(params: {
-  hits: TelegramSelectedQuoteToolProgressHit[];
-}): string[] {
-  const sample = params.hits[0];
-  if (!sample) {
-    return [];
   }
-  const toolProgressSection = sample.streamMode === "progress" ? "progress" : "preview";
-  return [
-    `- ${sanitizeForLog(sample.path)} has replyToMode: "${sanitizeForLog(sample.replyToMode)}" while Telegram preview tool-progress is enabled. Telegram selected quote replies must send the final answer through the native quote-reply path, so those turns skip the short "Working" tool-progress preview. Current-message replies without selected quote text still keep preview streaming.`,
-    `- Set replyToMode: "off" when tool-progress preview matters more than native quote replies, or set streaming.${toolProgressSection}.toolProgress: false to keep quote replies and silence this warning.`,
-  ];
+  return [];
 }
 
 function maybeRepairTelegramApiRoots(cfg: OpenClawConfig): {
@@ -288,19 +313,17 @@ function maybeRepairTelegramApiRoots(cfg: OpenClawConfig): {
   }
 
   const next = structuredClone(cfg);
-  const apply = (path: string[], normalized: string) => {
+  for (const { pathSegments: path, normalized } of hits) {
     let target: Record<string, unknown> | null = next as Record<string, unknown>;
     for (const segment of path.slice(0, -1)) {
       target = asObjectRecord(target?.[segment]);
       if (!target) {
-        return;
+        break;
       }
     }
-    target[path[path.length - 1] ?? "apiRoot"] = normalized;
-  };
-
-  for (const hit of hits) {
-    apply(hit.pathSegments, hit.normalized);
+    if (target) {
+      target[path[path.length - 1] ?? "apiRoot"] = normalized;
+    }
   }
   return {
     config: next,
@@ -333,20 +356,29 @@ function collectTelegramMissingEnvTokenWarnings(params: {
 async function repairTelegramConfig(params: { cfg: OpenClawConfig }): Promise<{
   config: OpenClawConfig;
   changes: string[];
+  warnings?: string[];
 }> {
   const apiRootRepair = maybeRepairTelegramApiRoots(params.cfg);
-  const allowFromRepair = await maybeRepairTelegramAllowFromUsernames(apiRootRepair.config);
+  const hits = scanTelegramInvalidAllowFromEntries(apiRootRepair.config);
+  const warnings = collectTelegramGroupWarnings(hits);
+  const allowFromRepair = await maybeRepairTelegramAllowFromUsernames(
+    apiRootRepair.config,
+    hits.filter((hit) => hit.kind === "sender"),
+  );
   return {
     config: allowFromRepair.config,
     changes: [...apiRootRepair.changes, ...allowFromRepair.changes],
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
-async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promise<{
+async function maybeRepairTelegramAllowFromUsernames(
+  cfg: OpenClawConfig,
+  hits: TelegramAllowFromInvalidHit[],
+): Promise<{
   config: OpenClawConfig;
   changes: string[];
 }> {
-  const hits = scanTelegramInvalidAllowFromEntries(cfg);
   if (hits.length === 0) {
     return { config: cfg, changes: [] };
   }
@@ -436,9 +468,7 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
         if (id) {
           return id;
         }
-      } catch {
-        // ignore and try next account
-      }
+      } catch {}
     }
     return null;
   };
@@ -451,36 +481,27 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
     if (!Array.isArray(raw)) {
       return;
     }
-    const out: DoctorAllowFromList = [];
+    const out = new Map<string, string>();
     const replaced: Array<{ from: string; to: string }> = [];
     for (const entry of raw) {
       const normalized = normalizeTelegramAllowFromEntry(entry);
       if (!normalized) {
         continue;
       }
-      if (normalized === "*" || isNumericTelegramSenderUserId(normalized)) {
-        out.push(normalized);
-        continue;
+      let output = normalized;
+      if (normalized !== "*" && !isNumericTelegramSenderUserId(normalized)) {
+        const resolved = isTelegramGroupReference(entry) ? null : await resolveUserId(normalized);
+        output = resolved || (normalizeOptionalString(String(entry)) ?? "");
+        if (resolved) {
+          replaced.push({ from: normalizeOptionalString(String(entry)) ?? "", to: resolved });
+        }
       }
-      const resolved = await resolveUserId(normalized);
-      if (resolved) {
-        out.push(resolved);
-        replaced.push({ from: normalizeOptionalString(String(entry)) ?? "", to: resolved });
-      } else {
-        out.push(normalizeOptionalString(String(entry)) ?? "");
+      const keyValue = normalizeOptionalString(output) ?? "";
+      if (keyValue && !out.has(keyValue)) {
+        out.set(keyValue, output);
       }
     }
-    const deduped: DoctorAllowFromList = [];
-    const seen = new Set<string>();
-    for (const entry of out) {
-      const keyValue = normalizeOptionalString(String(entry)) ?? "";
-      if (!keyValue || seen.has(keyValue)) {
-        continue;
-      }
-      seen.add(keyValue);
-      deduped.push(entry);
-    }
-    holder[key] = deduped;
+    holder[key] = [...out.values()];
     for (const replacement of replaced.slice(0, 5)) {
       changes.push(
         `- ${sanitizeForLog(pathLabel)}: resolved ${sanitizeForLog(replacement.from)} -> ${sanitizeForLog(replacement.to)}`,
@@ -571,7 +592,7 @@ export const telegramDoctor: ChannelDoctorAdapter = {
   collectPreviewWarnings: ({ cfg, doctorFixCommand, env }) => [
     ...collectTelegramMissingEnvTokenWarnings({ cfg, env }),
     ...collectTelegramMalformedGroupsWarnings({
-      hits: scanTelegramMalformedGroupsConfig(cfg),
+      cfg,
       doctorFixCommand,
     }),
     ...collectTelegramInvalidAllowFromWarnings({
@@ -582,9 +603,7 @@ export const telegramDoctor: ChannelDoctorAdapter = {
       hits: scanTelegramBotEndpointApiRoots(cfg),
       doctorFixCommand,
     }),
-    ...collectTelegramSelectedQuoteToolProgressWarnings({
-      hits: scanTelegramSelectedQuoteToolProgressWarnings(cfg),
-    }),
+    ...collectTelegramSelectedQuoteToolProgressWarnings(cfg),
   ],
   runConfigSequence: ({ cfg, env }) => {
     const infoNotes: string[] = [];
@@ -596,37 +615,19 @@ export const telegramDoctor: ChannelDoctorAdapter = {
         continue;
       }
       const legacyListener = resolveTelegramLegacyWebhookListener(config.legacyWebhook);
-      const path = config.webhookPath ?? "/telegram-webhook";
-      const pathname = URL.parse(path, "http://localhost")?.pathname ?? path;
-      const probe = classifyGatewayProbePath(pathname);
-      const pathConflict =
-        path === "/healthz"
-          ? "is reserved for webhook listener health checks"
-          : probe === "live" || probe === "ready" || probe === "startup"
-            ? "is reserved for Gateway probes"
-            : isProtectedPluginRoutePathFromContext(resolvePluginRoutePathContext(pathname))
-              ? "requires Gateway authentication"
-              : undefined;
+      const path = config.webhookPath ?? DEFAULT_TELEGRAM_WEBHOOK_PATH;
+      const pathConflict = resolveTelegramWebhookPathConflict(path);
       if (pathConflict) {
         warningNotes.push(
-          `Telegram account "${accountId}" resolves webhookPath to ${path}, which ${pathConflict}. Set webhookPath to /telegram-webhook and update webhookUrl or its reverse-proxy mapping. ${legacyListener && path !== "/healthz" ? "The legacy listener remains available; verify delivery on the new route before setting legacyWebhook: false." : "This account cannot start until its webhook path is changed."}`,
+          `Telegram account "${accountId}" resolves webhookPath to ${path}, which ${pathConflict.message}. Set webhookPath to /telegram-webhook and update webhookUrl or its reverse-proxy mapping. ${legacyListener && pathConflict.kind !== "health" ? "The legacy listener remains available; verify delivery on the new route before setting legacyWebhook: false." : "This account cannot start until its webhook path is changed."}`,
         );
         continue;
       }
       const destination = `Gateway port ${resolveGatewayPort(cfg, env)}${path}`;
-      if (!telegramWebhookHost.getWebhookLegacyListener) {
-        // The shipped host collects warningNotes, but does not render infoNotes.
-        warningNotes.push(
-          legacyListener
-            ? `Telegram account "${accountId}": the 2026.9.6 compatibility listener ${legacyListener.host}:${legacyListener.port} serves this account directly. This host cannot share a legacy port across accounts; use distinct endpoints or move the reverse proxy for ${config.webhookUrl} to ${destination}, verify delivery, then set legacyWebhook: false.`
-            : `Telegram account "${accountId}": legacyWebhook: false disables the 2026.9.6 compatibility listener. Route ${config.webhookUrl} to ${destination}.`,
-        );
-        continue;
-      }
       infoNotes.push(
         legacyListener
           ? `Telegram account "${accountId}": legacy listener ${legacyListener.host}:${legacyListener.port} forwards to ${destination}. Move the reverse proxy for ${config.webhookUrl} to that Gateway route, verify delivery, then set legacyWebhook: false to disable legacy forwarding for this account.`
-          : `Telegram account "${accountId}": legacyWebhook: false disables legacy forwarding for this account. Route ${config.webhookUrl} to ${destination}.`,
+          : `Telegram account "${accountId}": no legacy listener is configured. The advertised webhook URL must reach ${destination}.`,
       );
     }
     return { changeNotes: [], infoNotes, warningNotes };

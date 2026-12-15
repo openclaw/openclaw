@@ -1,6 +1,7 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ErrorShape, SessionVisibility } from "../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import type { ModelRef } from "../agents/model-selection.js";
 import type {
@@ -9,18 +10,29 @@ import type {
   SessionToolOverrides,
 } from "../config/sessions.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
+import type { SessionCreationOperation } from "../config/sessions/session-creation-operation.js";
 import type {
   SessionCreatedActor,
   SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { AgentRuntimeSpawnModelAutoSelection } from "./agent-runtime-session-spawn-context.js";
+import type {
+  AgentRuntimeSessionSpawnContext,
+  AgentRuntimeSpawnModelAutoSelection,
+} from "./agent-runtime-session-spawn-context.js";
 import type {
   ModelAccountConnectAction,
   UserModelAccountSelection,
 } from "./model-account-authority.js";
-import type { GatewayOperatorRoleActor } from "./server-methods/shared-types.js";
+import type { operatorSessionCap } from "./operator-role-policy.js";
+import type {
+  GatewayOperatorRoleActor,
+  SessionMutationAuthorization,
+} from "./server-methods/shared-types.js";
 import type { SessionCreatePhase } from "./session-create-diagnostics.js";
+import type { SessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
 type TrustedCatalogSessionTarget = {
   model: string;
@@ -30,17 +42,23 @@ type TrustedCatalogSessionTarget = {
 
 export type GatewaySessionTitleModelSelection = Pick<
   InternalSessionEntry,
-  "agentRuntimeOverride" | "authProfileOverride" | "modelOverride" | "providerOverride"
+  | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
+  | "authProfileOverride"
+  | "modelOverride"
+  | "providerOverride"
 >;
 
 export type PreparedGatewaySessionLifecycle = {
+  projectId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
   repositoryWorkspaceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
-  /** Reacquire source custody only around the final persistence operation. */
-  withCommit?: <T>(run: (assertSourceCurrent: () => void) => Promise<T>) => Promise<T>;
+  withCommit?: <T>(
+    run: (assertSourceCurrent: SessionSourceAssertion, signal?: AbortSignal) => Promise<T>,
+  ) => Promise<T>;
   rollback?: () => Promise<void>;
 };
 
@@ -51,7 +69,6 @@ export type PrepareGatewaySessionLifecycle = (target: {
   storePath: string;
   titleModelSelection?: GatewaySessionTitleModelSelection | null;
   projectId?: string;
-  /** Inherited or existing policy, resolved while the creation owner holds lifecycle custody. */
   sandboxRequired?: boolean;
 }) => Promise<Result<PreparedGatewaySessionLifecycle, ErrorShape>>;
 
@@ -82,18 +99,21 @@ export type GatewaySessionCommitResult =
       key: string;
       agentId: string;
       entry: SessionEntry;
-      resolved: { modelProvider: string; model: string };
+      resolved: { modelProvider?: string; model?: string };
       resetExisting: boolean;
     }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; initializationNotCommitted?: true };
 
 export type CreateGatewaySessionResult =
   | (Extract<GatewaySessionCommitResult, { ok: true }> & {
       postCommit: { status: "completed" } | { status: "failed"; error: unknown };
     })
-  | Extract<GatewaySessionCommitResult, { ok: false }>;
+  | (Extract<GatewaySessionCommitResult, { ok: false }> & {
+      initializationRolledBack?: true;
+    });
 
 export type CreateGatewaySessionParams = {
+  creationOperation?: SessionCreationOperation;
   onPhase?: (phase: SessionCreatePhase) => void;
   cfg: OpenClawConfig;
   operatorAuthority?: Promise<
@@ -106,108 +126,134 @@ export type CreateGatewaySessionParams = {
   key?: string;
   agentId?: string;
   label?: string;
-  /** Creation-only title seed; never renames an existing session. */
   displayName?: string;
   category?: string;
   model?: string;
   agentRuntime?: string;
   personalModelSelection?: UserModelAccountSelection;
-  /** Direct human authority for defaults on a genuinely new row; never sourced from provenance. */
   personalAccountDefaults?: ModelAccountConnectAction;
   contextWindow?: string;
   thinkingLevel?: string;
+  cyberAccessProgram?: SessionEntry["cyberAccessProgram"] | null;
   fastMode?: FastMode;
-  /** Registry identity for a new session or a successfully recovered pending worktree. */
   projectId?: string;
   pendingProjectGitUrl?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   incognito?: boolean;
   visibility?: SessionVisibility;
-  /** Trusted catalog-owned model/runtime pair, persisted and locked together. */
+  defaultVisibility?: SessionVisibility;
   catalogTarget?: TrustedCatalogSessionTarget;
   parentSessionKey?: string;
-  /**
-   * Spawn-lineage depth declared by spawn-owned creations (visible subagent
-   * sessions). Requires parentSessionKey. Omitted creations persist depth 0 so
-   * operator sessions and forks stay spawn-capable roots.
-   */
   spawnDepth?: number;
-  /** Trusted effective policy captured by an in-process visible spawn. */
-  spawnToolPolicy?: {
-    version: 1;
+  spawnToolPolicy?: AgentRuntimeSessionSpawnContext["inheritedToolPolicy"] & {
     completionOwnerSessionKey?: string;
-    allow: string[];
-    deny: string[];
   };
+  deviceFolder?: SessionEntry["deviceFolder"];
   spawnedCwd?: string;
   sessionRoot?: string;
-  /** Canonical agent default prepared by the RPC adapter, used only without a selected root. */
   defaultSessionRoot?: string;
   permissionMode?: SessionEntry["permissionMode"];
+  applyAgentPermissionDefault?: boolean;
+  recordFullAccessConsent?: boolean;
   toolOverrides?: SessionToolOverrides;
-  /** Prepares session-owned resources while the target lifecycle fence is held. */
+  communication?: SessionEntry["communication"];
   prepareLifecycle?: PrepareGatewaySessionLifecycle;
   onLifecycleCleanupError?: (error: unknown) => void;
-  /** Bind session exec to host=node with this node id; caller scope-checks. */
   execNode?: string;
-  /** Working directory interpreted only by execNode. */
   execCwd?: string;
-  /** Clear a prior node binding when a new Gateway-host session replaces it. */
   clearExecBinding?: boolean;
   clearSpawnedCwd?: boolean;
+  worktree?: boolean;
   fork?: boolean;
   forkFrom?: "last-completed";
-  /** Live requester capability for an agent's current-transcript fork; never a wire parameter. */
-  activeParentFork?: { requesterSessionKey: string; assertCurrent: () => void };
-  /** Live spawn-owned selection; public model inputs remain raw. */
-  preparedModelSelection?: { ref: ModelRef; assertCurrent: () => void };
-  /** Effective host-prepared spawn mode, bound to the live requester until commit. */
+  activeParentFork?: { requesterSessionKey: string; assertCurrent?: () => void };
+  preparedModelSelection?: { ref: ModelRef; assertCurrent?: () => void };
   preparedPermissionSelection?: {
     mode: NonNullable<SessionEntry["permissionMode"]>;
-    assertCurrent: () => void;
+    assertCurrent?: () => void;
   };
-  /**
-   * Controls whether a distinct child terminates its parent. Omission preserves
-   * the legacy rollover; callers use `false` for a parallel child.
-   */
   succeedsParent?: boolean;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
   loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
-  /** Trusted in-process initializer; never populated from public Gateway params. */
+  waitForModelCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   initialEntry?: TrustedInitialSessionEntry;
-  /** Keep a new ordinary session unusable until afterCreate succeeds, or roll it back. */
+  initialCatalogContinuation?: { id: string; catalogId: string; hostId: string; threadId: string };
+  initialAssistantMessage?: { message: SessionTranscriptAssistantMessage; idempotencyKey?: string };
   atomicInitialization?: true;
-  /** Public callers need admin before reconfiguring an adopted keyed session. */
+  deferInitialization?: true;
+  templateInitialization?: SessionEntry["templateInitialization"];
   allowExistingModelSelection?: boolean;
-  /** Admitted operator scopes; omitted only by trusted in-process callers. */
   requestingOperatorScopes?: readonly string[];
-  /** Authenticated durable operator identity; absent for trusted in-process callers. */
+  callerCanConsentToNativeRuntime?: boolean;
   requestingOperatorProfileId?: string;
-  /** Trusted host actor; only system-owned callers may omit operator identity. */
   operatorRoleActor?: GatewayOperatorRoleActor;
-  /** Trusted in-process creation provenance; never populated from public Gateway params. */
+  creation?: {
+    via: SessionCreatedVia;
+    surface?: SessionEntry["createdSurface"];
+    createdIndependently?: true;
+    actor?: SessionCreatedActor;
+    requesterProfileId?: string;
+    gitContributorProfileId?: string;
+    requesterSenderIsOwner?: boolean;
+    unclaimedLabel?: true;
+    sandbox?: "required";
+    openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
+    skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
+    spawnModelAutoSelection?: AgentRuntimeSpawnModelAutoSelection;
+  };
+  childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;
+  authorizedAgentHarnessId?: string;
+  authorizedPluginId?: string;
+  armSessionDiffBaselineCapture?: boolean;
+  beforeCreateCommit?: (
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+    isNew: boolean,
+  ) => Promise<void>;
+  afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
+  onCreatedSessionCommitted?: (created: CreatedGatewaySession) => void;
+  afterSessionCommitted?: SessionEntryCreateWithTranscriptOptions["afterCommitted"];
+  bindSharingCreation?: SessionEntryCreateWithTranscriptOptions["bindCreation"];
+  followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
+  readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
+  getCurrentSessionAccessCap?: () => ReturnType<typeof operatorSessionCap>;
+  commitGuard?: SessionSourceAssertion;
+};
+
+export type GatewaySessionResetParams = {
+  creationOperation?: SessionCreationOperation;
+  key: string;
+  agentId?: string;
+  spawnedCwd?: string;
+  sessionRoot?: string;
+  permissionMode?: SessionEntry["permissionMode"];
+  recordFullAccessConsent?: boolean;
+  fastModeSelection?: { value: FastMode; allowExistingChange: boolean };
+  prepareLifecycle?: PrepareGatewaySessionLifecycle;
+  onLifecycleCleanupError?: (error: unknown) => void;
+  execNode?: string;
+  execCwd?: string;
+  clearExecBinding?: boolean;
+  clearSpawnedCwd?: boolean;
+  reason: "new" | "reset";
+  commandSource: string;
   creation?: {
     via: SessionCreatedVia;
     actor?: SessionCreatedActor;
-    /** Host-verified human requester for matching spawn-owner inheritance. */
-    requesterProfileId?: string;
-    sandbox?: "required";
-    skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
-    /** Trusted config-resolved spawn model provenance for the `model` field. */
-    spawnModelAutoSelection?: AgentRuntimeSpawnModelAutoSelection;
+    openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
   };
-  /** Exact harness namespace authorized by the scoped plugin runtime. */
-  authorizedAgentHarnessId?: string;
-  /** Exact plugin namespace authorized by the scoped plugin runtime. */
+  requestingOperatorScopes?: readonly string[];
+  requestingOperatorProfileId?: string;
+  readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
+  getCurrentSessionAccessCap?: () => ReturnType<typeof operatorSessionCap>;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  operatorRoleActor?: GatewayOperatorRoleActor;
   authorizedPluginId?: string;
-  /** Arms local checkout attribution in the authoritative create/reset commit. */
   armSessionDiffBaselineCapture?: boolean;
-  afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
-  /** Non-throwing notification of the exact newly committed row, before initial-turn work. */
-  onCreatedSessionCommitted?: (created: CreatedGatewaySession) => void;
-  afterSessionCommitted?: SessionEntryCreateWithTranscriptOptions["afterCommitted"];
-  /** Synchronous caller-authority guard checked by each durable owner boundary. */
-  commitGuard?: () => void;
+  workerPlacementContext?: SessionWorkerPlacementContext;
+  assertCurrent?: () => void;
+  assertAuthorizedInstance?: () => void;
+  expectedSessionId?: string;
+  onCommitted?: (commit: { key: string; sessionId: string }) => void;
 };

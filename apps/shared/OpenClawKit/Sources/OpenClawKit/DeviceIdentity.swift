@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import OpenClawNativeState
+import Synchronization
 #if canImport(Security)
 import Security
 #endif
@@ -21,14 +23,7 @@ public enum GatewayDeviceIdentityProfile: String, Sendable {
     }
 
     var authFileName: String {
-        switch self {
-        case .primary:
-            "device-auth.json"
-        case .node:
-            "node-device-auth.json"
-        case .shareExtension:
-            "share-device-auth.json"
-        }
+        self.identityFileName.replacingOccurrences(of: ".json", with: "-auth.json")
     }
 }
 
@@ -52,7 +47,9 @@ struct DeviceIdentityStateRootState {
 
     mutating func configure(_ url: URL) -> Bool {
         let normalized = url.standardizedFileURL
-        if let configured = self.url { return configured == normalized }
+        if let configured = self.url {
+            return configured == normalized
+        }
         guard !self.used else { return false }
         self.url = normalized
         return true
@@ -66,10 +63,8 @@ struct DeviceIdentityStateRootState {
 
 enum DeviceIdentityPaths {
     @TaskLocal static var scopedStateDirURL: URL?
-    private static let configuredStateLock = NSLock()
-    private nonisolated(unsafe) static var configuredState = DeviceIdentityStateRootState()
+    private static let configuredState = Mutex(DeviceIdentityStateRootState())
 
-    /// Entitlements are fixed by the code signature for the lifetime of the process.
     private static let appGroupStateDirAvailable =
         DeviceIdentityPaths.hasAppGroupEntitlement(OpenClawAppGroup.identifier)
 
@@ -83,7 +78,7 @@ enum DeviceIdentityPaths {
     }
 
     static func configureStateDirURL(_ url: URL) -> Bool {
-        self.configuredStateLock.withLock { self.configuredState.configure(url) }
+        self.configuredState.withLock { $0.configure(url) }
     }
 
     static func stateDirURL(
@@ -106,12 +101,10 @@ enum DeviceIdentityPaths {
     }
 
     private static func stateDirOverrideURL() -> URL? {
-        // Test-scoped stores must win over the process environment. Parallel Swift tests
-        // otherwise race whenever another suite temporarily swaps OPENCLAW_STATE_DIR.
         if let scopedStateDirURL {
             return scopedStateDirURL
         }
-        if let configured = self.configuredStateLock.withLock({ self.configuredState.resolve() }) {
+        if let configured = configuredState.withLock({ $0.resolve() }) {
             return configured
         }
         if let raw = getenv("OPENCLAW_STATE_DIR") {
@@ -131,10 +124,6 @@ enum DeviceIdentityPaths {
     }
 
     private static func hasAppGroupEntitlement(_ identifier: String) -> Bool {
-        // macOS resolves containerURL(forSecurityApplicationGroupIdentifier:) even without the
-        // App Groups entitlement, but macOS 15+ gates actual access behind a user consent prompt.
-        // Unentitled builds (the shipped mac app) must not depend on that container. iOS requires
-        // the entitlement for containerURL to resolve at all, so the gate is macOS-only.
         #if os(macOS) && canImport(Security)
         guard
             let task = SecTaskCreateFromSelf(nil),
@@ -173,15 +162,10 @@ enum DeviceIdentityPaths {
     static func legacyIdentitySources(
         profile: GatewayDeviceIdentityProfile) -> [LegacyIdentitySource]
     {
-        // Node doctor cannot traverse sandboxed Apple App Group/Application Support containers.
-        // Native startup therefore owns this one-time import before runtime becomes SQLite-only.
         let selectedStateDirURL = self.stateDirURL()
         let roots: [URL] = if self.scopedStateDirURL != nil || self.stateDirOverrideURL() != nil {
-            // Explicit and task-local stores must never import the machine's real identity.
             [selectedStateDirURL]
         } else {
-            // Unentitled macOS builds intentionally probe the former App Group once: shipped
-            // installs must carry their identity and auth together instead of rotating/re-pairing.
             [selectedStateDirURL, self.appGroupStateDirURL(), self.legacyStateDirURL()]
                 .compactMap(\.self)
         }
@@ -222,8 +206,8 @@ public enum DeviceIdentityStore {
             userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    public static func loadOrCreate() -> DeviceIdentity {
-        self.loadOrCreate(profile: .primary)
+    public static var stateDirectoryURL: URL {
+        DeviceIdentityPaths.stateDirURL()
     }
 
     @discardableResult
@@ -253,7 +237,7 @@ public enum DeviceIdentityStore {
     }
     #endif
 
-    public static func loadOrCreate(profile: GatewayDeviceIdentityProfile) -> DeviceIdentity {
+    public static func loadOrCreate(profile: GatewayDeviceIdentityProfile = .primary) -> DeviceIdentity {
         do {
             return try self.loadOrCreatePersistedOrThrow(profile: profile)
         } catch {
@@ -261,24 +245,44 @@ public enum DeviceIdentityStore {
         }
     }
 
-    /// Loads or creates an identity, returning nil unless its key material was durably persisted.
     public static func loadOrCreatePersisted(
         profile: GatewayDeviceIdentityProfile = .primary) -> DeviceIdentity?
     {
         try? self.loadOrCreatePersistedOrThrow(profile: profile)
     }
 
-    /// Loads or creates an identity and preserves the storage failure for callers that can report it.
     static func loadOrCreatePersistedOrThrow(
         profile: GatewayDeviceIdentityProfile = .primary) throws -> DeviceIdentity
     {
         let stateDirURL = DeviceIdentityPaths.stateDirURL()
         do {
+            if DeviceCredentialAccess.isRemote {
+                let candidate = self.generateMaterial()
+                var create = ClientCredentialOperation(kind: .identityCreate)
+                create.identity = .init(
+                    key: profile.rawValue,
+                    deviceID: candidate.identity.deviceId,
+                    publicKeyPEM: candidate.publicKeyPEM,
+                    privateKeyPEM: candidate.privateKeyPEM,
+                    createdAtMs: candidate.identity.createdAtMs,
+                    updatedAtMs: candidate.identity.createdAtMs)
+                guard let row = try DeviceCredentialAccess.execute(root: stateDirURL, operation: create).identity else {
+                    throw self.storageError("The credential owner did not persist an identity")
+                }
+                return try self.material(
+                    deviceId: row.deviceID,
+                    publicKeyPEM: row.publicKeyPEM,
+                    privateKeyPEM: row.privateKeyPEM,
+                    createdAtMs: row.createdAtMs).identity
+            }
             return try DeviceIdentitySQLiteStore.loadOrCreate(
-                databaseURL: self.databaseURL(stateDirURL: stateDirURL),
                 destinationStateDirURL: stateDirURL,
                 profile: profile,
                 legacySources: DeviceIdentityPaths.legacyIdentitySources(profile: profile))
+        } catch let error as OpenClawNativeStateError {
+            throw OpenClawNativeStateError(
+                "Could not access the persisted device identity: \(error.localizedDescription)",
+                code: error.code)
         } catch {
             throw NSError(
                 domain: "ai.openclaw.device-identity-store",
@@ -292,14 +296,11 @@ public enum DeviceIdentityStore {
     }
 
     public static func signPayload(_ payload: String, identity: DeviceIdentity) -> String? {
-        guard let privateKeyData = Data(base64Encoded: identity.privateKey) else { return nil }
-        do {
-            let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: privateKeyData)
-            let signature = try privateKey.signature(for: Data(payload.utf8))
-            return self.base64UrlEncode(signature)
-        } catch {
-            return nil
-        }
+        guard let privateKeyData = Data(base64Encoded: identity.privateKey),
+              let privateKey = try? Curve25519.Signing.PrivateKey(rawRepresentation: privateKeyData),
+              let signature = try? privateKey.signature(for: Data(payload.utf8))
+        else { return nil }
+        return self.base64UrlEncode(signature)
     }
 
     static func generateMaterial() -> DeviceIdentityMaterial {
@@ -333,15 +334,21 @@ public enum DeviceIdentityStore {
            let decoded = try? decoder.decode(DeviceIdentity.self, from: data),
            decoded.createdAtMs >= 0
         {
-            guard let normalized = normalizedRawIdentity(decoded),
-                  let publicKeyData = Data(base64Encoded: normalized.publicKey),
-                  let privateKeyData = Data(base64Encoded: normalized.privateKey)
+            guard !decoded.deviceId.isEmpty,
+                  let publicKeyData = Data(base64Encoded: decoded.publicKey),
+                  let privateKeyData = Data(base64Encoded: decoded.privateKey),
+                  publicKeyData.count == 32, privateKeyData.count == 32,
+                  keyPairMatches(publicKeyData: publicKeyData, privateKeyData: privateKeyData)
             else {
                 throw DeviceIdentityStore
                     .storageError("Legacy raw device identity has invalid key material or deviceId")
             }
             return DeviceIdentityMaterial(
-                identity: normalized,
+                identity: DeviceIdentity(
+                    deviceId: self.deviceId(publicKeyData: publicKeyData),
+                    publicKey: decoded.publicKey,
+                    privateKey: decoded.privateKey,
+                    createdAtMs: decoded.createdAtMs),
                 publicKeyPEM: self.pem(label: "PUBLIC KEY", der: self.ed25519SPKIPrefix + publicKeyData),
                 privateKeyPEM: self.pem(label: "PRIVATE KEY", der: self.ed25519PKCS8PrivatePrefix + privateKeyData))
         }
@@ -387,22 +394,6 @@ public enum DeviceIdentityStore {
             throw DeviceIdentityStore.storageError("SQLite device identity PEM is not canonical")
         }
         return canonical
-    }
-
-    private static func normalizedRawIdentity(_ rawIdentity: DeviceIdentity) -> DeviceIdentity? {
-        guard !rawIdentity.deviceId.isEmpty,
-              let publicKeyData = Data(base64Encoded: rawIdentity.publicKey),
-              let privateKeyData = Data(base64Encoded: rawIdentity.privateKey)
-        else { return nil }
-
-        guard publicKeyData.count == 32, privateKeyData.count == 32,
-              self.keyPairMatches(publicKeyData: publicKeyData, privateKeyData: privateKeyData)
-        else { return nil }
-        return DeviceIdentity(
-            deviceId: self.deviceId(publicKeyData: publicKeyData),
-            publicKey: rawIdentity.publicKey,
-            privateKey: rawIdentity.privateKey,
-            createdAtMs: rawIdentity.createdAtMs)
     }
 
     static func rawPublicKey(fromPEM pem: String) -> Data? {
@@ -470,12 +461,6 @@ public enum DeviceIdentityStore {
             return String(base64[start..<end])
         }
         return "\(fence)BEGIN \(label)\(fence)\n\(lines.joined(separator: "\n"))\n\(fence)END \(label)\(fence)\n"
-    }
-
-    private static func databaseURL(stateDirURL: URL) -> URL {
-        stateDirURL
-            .appendingPathComponent("state", isDirectory: true)
-            .appendingPathComponent("openclaw.sqlite", isDirectory: false)
     }
 }
 

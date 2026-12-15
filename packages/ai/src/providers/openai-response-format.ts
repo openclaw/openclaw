@@ -1,21 +1,23 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ResponseFormatTextConfig } from "openai/resources/responses/responses.js";
 
 const JSON_SCHEMA_RESPONSE_FORMAT_NAME = "openclaw_response";
 const OLLAMA_CLOUD_ORIGIN = "https://ollama.com";
 
-export function isKnownOpenAIJsonSchemaModelId(modelId: string | undefined): boolean {
-  if (typeof modelId !== "string") {
-    return false;
-  }
-  if (/^gpt-5(?:[.-]|$)/i.test(modelId) || /^gpt-4\.1(?:-|$)/i.test(modelId)) {
+export function lacksOpenAIJsonSchemaSupport(rawModelId: string | undefined): boolean {
+  if (typeof rawModelId !== "string") {
     return true;
   }
-  const gpt4o = /^gpt-4o(-mini)?(?:-(\d{4}-\d{2}-\d{2}))?$/i.exec(modelId);
-  if (gpt4o) {
-    const snapshot = gpt4o[2];
-    return !snapshot || snapshot >= (gpt4o[1] ? "2024-07-18" : "2024-08-06");
+  const modelId = rawModelId.startsWith("ft:") ? (rawModelId.split(":")[1] ?? "") : rawModelId;
+  if (
+    /^(?:gpt-3\.5|gpt-4(?:-|$)|o1-mini|o1-preview|chatgpt-|gpt-4o-(?:mini-)?(?:audio|realtime|search))/i.test(
+      modelId,
+    )
+  ) {
+    return true;
   }
-  return /^(?:o1|o3(?:-mini|-pro)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?$/i.test(modelId);
+  const [, mini, snapshot] = /^gpt-4o(-mini)?-(\d{4}-\d{2}-\d{2})$/i.exec(modelId) ?? [];
+  return snapshot !== undefined && snapshot < (mini ? "2024-07-18" : "2024-08-06");
 }
 
 export function shouldOmitOllamaCompatResponseFormat(params: {
@@ -29,17 +31,9 @@ export function shouldOmitOllamaCompatResponseFormat(params: {
   if (params.hasTools()) {
     return true;
   }
-  try {
-    return new URL(params.baseUrl).origin === OLLAMA_CLOUD_ORIGIN;
-  } catch {
-    return false;
-  }
+  return URL.parse(params.baseUrl)?.origin === OLLAMA_CLOUD_ORIGIN;
 }
 
-/**
- * Maps the shared JSON Schema option to Chat Completions while preserving the
- * older provider-shaped json_object/json_schema inputs accepted by model params.
- */
 export function resolveOpenAICompletionsResponseFormat(
   responseFormat: Record<string, unknown> | undefined,
   supportsJsonSchemaResponseFormat: boolean,
@@ -63,5 +57,25 @@ export function resolveOpenAICompletionsResponseFormat(
       name: JSON_SCHEMA_RESPONSE_FORMAT_NAME,
       schema: responseFormat,
     },
+  };
+}
+
+export function resolveOpenAIResponsesTextFormat(
+  responseFormat: Record<string, unknown>,
+): ResponseFormatTextConfig {
+  if (responseFormat.type === "json_schema") {
+    const descriptor = isRecord(responseFormat.json_schema)
+      ? responseFormat.json_schema
+      : responseFormat;
+    // SAFETY: Caller-authored native name/schema fields pass through for provider validation.
+    return { ...descriptor, type: "json_schema" } as ResponseFormatTextConfig;
+  }
+  if (responseFormat.type === "json_object" || responseFormat.type === "text") {
+    return { ...responseFormat, type: responseFormat.type };
+  }
+  return {
+    type: "json_schema",
+    name: JSON_SCHEMA_RESPONSE_FORMAT_NAME,
+    schema: responseFormat,
   };
 }

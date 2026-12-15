@@ -1,28 +1,13 @@
 import type { AssistantMessage, AssistantMessageEventStreamLike } from "../../../llm/types.js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
+import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
 import type { SessionManager } from "../../sessions/index.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
 import { isRunnerAbortError } from "../abort.js";
-import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
+import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
 
 const SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE = "openclaw.sessions_yield_interrupt";
 
-export async function waitForSessionsYieldAbortSettle(params: {
-  settlePromise: Promise<void> | null;
-  runId: string;
-  sessionId: string;
-}): Promise<void> {
-  await waitForEmbeddedAbortSettle({
-    promise: params.settlePromise,
-    runId: params.runId,
-    sessionId: params.sessionId,
-    reason: "sessions_yield",
-  });
-}
-
-// Return a synthetic aborted response so agent runtime unwinds without a real provider call.
 export function createYieldAbortedResponse(model: {
   api?: string;
   provider?: string;
@@ -44,11 +29,11 @@ export function createYieldAbortedResponse(model: {
   };
 }
 
-// sessions_yield ends the turn as a clean handoff, not an interruption.
-// turnHandoff:true tells agent-core to skip <turn_aborted> guidance
-// (packages/agent-core/src/turn-interruption.ts); code keys the runner's
-// own yield checks in attempt.ts and attempt-stream.ts.
 export const SESSIONS_YIELD_ABORT_REASON = { code: "sessions_yield", turnHandoff: true } as const;
+
+export function isAcceptedTurnHandoff(reason: unknown): boolean {
+  return reason === SESSIONS_YIELD_ABORT_REASON || readToolTurnHandoff(reason) !== undefined;
+}
 
 export function isSessionsYieldAbortError(err: unknown): boolean {
   return isRunnerAbortError(err) && err instanceof Error && isSessionsYieldAbortReason(err.cause);
@@ -62,8 +47,6 @@ export function isSessionsYieldAbortReason(reason: unknown): boolean {
   );
 }
 
-// Queue a hidden steering message so agent runtime injects it before the next
-// LLM call once the current assistant turn finishes executing its tool calls.
 export function queueSessionsYieldInterruptMessage(activeSession: {
   agent: { steer: (message: AgentMessage) => void };
 }) {
@@ -77,59 +60,31 @@ export function queueSessionsYieldInterruptMessage(activeSession: {
   });
 }
 
-export async function persistSessionsYieldContextMessage(
-  activeSession: {
-    sendCustomMessage: (
-      message: {
-        customType: string;
-        content: string;
-        display: boolean;
-        details?: Record<string, unknown>;
-      },
-      options?: { triggerTurn?: boolean },
-    ) => Promise<void>;
-  },
-  message: string,
-) {
-  await activeSession.sendCustomMessage(buildSessionsYieldContextMessage(message), {
-    triggerTurn: false,
-  });
-}
-
-// Remove the synthetic yield interrupt + aborted assistant entry from the live transcript.
-// After strip, the transcript must end with a non-assistant role so subagent
-// completion auto-announce can inject a continuation turn.
-export function stripSessionsYieldArtifacts(activeSession: {
+export async function stripSessionsYieldArtifacts(activeSession: {
   messages: AgentMessage[];
   agent: { state: { messages: AgentMessage[] } };
-  sessionManager: Pick<SessionManager, "removeTrailingEntries">;
-}): boolean {
+  sessionManager: Pick<SessionManager, "removeTrailingEntriesAsync">;
+}): Promise<boolean> {
   const strippedMessages = activeSession.messages.slice();
 
-  // The tool-calling assistant turn and synthetic abort artifacts form one
-  // non-continuable suffix after sessions_yield.
-  while (strippedMessages.length > 0) {
-    const last = strippedMessages.at(-1);
-    const removable =
-      last?.role === "assistant" ||
-      (last?.role === "custom" && last.customType === SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE);
-    if (!removable) {
-      break;
-    }
-    strippedMessages.pop();
-  }
+  strippedMessages.length =
+    strippedMessages.findLastIndex(
+      (message) =>
+        message?.role !== "assistant" &&
+        !(
+          message?.role === "custom" && message.customType === SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE
+        ),
+    ) + 1;
 
   const removedMessages = activeSession.messages.slice(strippedMessages.length);
   if (removedMessages.length === 0) {
     return false;
   }
 
-  // The interrupt marker can settle independently in live and persisted state.
-  // Only assistant removals need the live-suffix cap to prevent data loss.
   let remainingAssistantCount = removedMessages.filter(
     (message) => message.role === "assistant",
   ).length;
-  const removedEntries = activeSession.sessionManager.removeTrailingEntries(
+  const removedEntries = await activeSession.sessionManager.removeTrailingEntriesAsync(
     (entry) => {
       if (
         entry.type === "custom_message" &&
@@ -148,11 +103,7 @@ export function stripSessionsYieldArtifacts(activeSession: {
       return true;
     },
     {
-      preserveTrailing: (entry) =>
-        entry.type === "custom" ||
-        entry.type === "label" ||
-        entry.type === "session_info" ||
-        (entry.type === "message" && isTranscriptOnlyOpenClawAssistantMessage(entry.message)),
+      preserveTrailing: preserveTrailingTranscriptMetadata,
     },
   );
   activeSession.agent.state.messages = strippedMessages;

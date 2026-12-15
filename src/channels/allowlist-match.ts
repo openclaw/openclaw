@@ -26,24 +26,18 @@ export type CompiledAllowlist = {
   wildcard: boolean;
 };
 
-/** Formats match metadata for diagnostics without leaking channel-specific text. */
 export function formatAllowlistMatchMeta(
   match?: { matchKey?: string; matchSource?: string } | null,
 ): string {
   return `matchKey=${match?.matchKey ?? "none"} matchSource=${match?.matchSource ?? "none"}`;
 }
 
-/** Compiles normalized allowlist entries and records wildcard presence. */
 export function compileAllowlist(entries: ReadonlyArray<string>): CompiledAllowlist {
   const set = new Set(entries.filter(Boolean));
   return {
     set,
     wildcard: set.has("*"),
   };
-}
-
-function compileSimpleAllowlist(entries: ReadonlyArray<string | number>): CompiledAllowlist {
-  return compileAllowlist(entries.map((entry) => normalizeLowercaseStringOrEmpty(String(entry))));
 }
 
 export function resolveAllowlistCandidates<TSource extends string>(params: {
@@ -65,7 +59,6 @@ export function resolveAllowlistCandidates<TSource extends string>(params: {
   return { allowed: false };
 }
 
-/** Applies wildcard and empty-list semantics before candidate matching. */
 export function resolveCompiledAllowlistMatch<TSource extends string>(params: {
   compiledAllowlist: CompiledAllowlist;
   candidates: Array<{ value?: string; source: TSource }>;
@@ -79,7 +72,6 @@ export function resolveCompiledAllowlistMatch<TSource extends string>(params: {
   return resolveAllowlistCandidates(params);
 }
 
-/** Convenience wrapper for callers that do not need to reuse a compiled list. */
 export function resolveAllowlistMatchByCandidates<TSource extends string>(params: {
   allowList: ReadonlyArray<string>;
   candidates: Array<{ value?: string; source: TSource }>;
@@ -90,7 +82,6 @@ export function resolveAllowlistMatchByCandidates<TSource extends string>(params
   });
 }
 
-/** Matches simple sender id/name allowlists used by legacy channel config. */
 export function resolveAllowlistMatchSimple(params: {
   allowFrom: ReadonlyArray<string | number>;
   senderId: string;
@@ -100,7 +91,9 @@ export function resolveAllowlistMatchSimple(params: {
   const senderId = normalizeLowercaseStringOrEmpty(params.senderId);
   const senderName = normalizeOptionalLowercaseString(params.senderName);
   return resolveCompiledAllowlistMatch({
-    compiledAllowlist: compileSimpleAllowlist(params.allowFrom),
+    compiledAllowlist: compileAllowlist(
+      params.allowFrom.map((entry) => normalizeLowercaseStringOrEmpty(String(entry))),
+    ),
     candidates: [
       { value: senderId, source: "id" },
       { value: params.allowNameMatching === true ? senderName : undefined, source: "name" },

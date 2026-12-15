@@ -2,11 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { z } from "zod";
 import { toRepoArtifactPath } from "./cli-paths.js";
 import type { QaEvidenceOccurrence } from "./evidence-summary.js";
 import type { QaSeedScenarioWithSource } from "./scenario-catalog.js";
-import { shellQuote } from "./shell-quote.js";
 import {
   formatQaScenarioCommandOutput,
   runQaScenarioCommandLifecycle,
@@ -110,7 +110,6 @@ export async function prepareDockerE2eEnvironment(params: {
   env: NodeJS.ProcessEnv;
   outputDir: string;
   repoRoot: string;
-  runCommand?: typeof runQaScenarioCommandLifecycle;
   scenarios: readonly QaSeedScenarioWithSource[];
   onPrepared?: (evidence: QaPreparedDockerEvidence) => void;
 }): Promise<Readonly<NodeJS.ProcessEnv> | undefined> {
@@ -135,10 +134,8 @@ export async function prepareDockerE2eEnvironment(params: {
       delete env[key];
     }
   }
-  // Each preparation owns its manifest and package paths. Later attempts cannot
-  // overwrite the bytes referenced by an earlier observation's receipt.
   await fs.mkdir(prepDir);
-  const result = await (params.runCommand ?? runQaScenarioCommandLifecycle)({
+  const result = await runQaScenarioCommandLifecycle({
     command: process.execPath,
     args: ["scripts/test-docker-all.mjs", `--prepare-only=${manifestPath}`],
     cwd: params.repoRoot,
@@ -216,8 +213,6 @@ function laneMatches(
   resultLane: string | undefined,
   resolvedLaneNames: readonly string[],
 ) {
-  // The scheduler summary records aliases as their resolved lanes. Prefix matching is
-  // safe only when the selected name itself disappeared during that resolution.
   return (
     resultLane === selectedLane ||
     (!resolvedLaneNames.includes(selectedLane) &&
@@ -235,8 +230,6 @@ export function splitDockerE2eScenarioBatches(scenarios: readonly QaDockerScenar
     if (lanes.has(lane)) {
       lanes.clear();
     }
-    // The downstream scheduler executes a set of lane names. A repeated request
-    // therefore needs another command and its own immutable attempt directory.
     if (lanes.size === 0) {
       batches.push([]);
     }
@@ -252,7 +245,6 @@ export async function runDockerE2eBatch(params: {
   onCommandOutput?: QaScenarioCommandExecution["onOutput"];
   outputDir: string;
   repoRoot: string;
-  runCommand: typeof runQaScenarioCommandLifecycle;
   scenarios: readonly QaDockerScenario[];
 }): Promise<QaDockerBatchResult[]> {
   const selected = params.scenarios.map((scenario) => ({
@@ -271,7 +263,7 @@ export async function runDockerE2eBatch(params: {
   await fs.rm(summaryPath, { force: true });
   let commandResult: Awaited<ReturnType<typeof runQaScenarioCommandLifecycle>>;
   try {
-    commandResult = await params.runCommand({
+    commandResult = await runQaScenarioCommandLifecycle({
       command: process.execPath,
       args: ["scripts/test-docker-all.mjs"],
       cwd: params.repoRoot,
@@ -286,8 +278,6 @@ export async function runDockerE2eBatch(params: {
         OPENCLAW_DOCKER_ALL_TIMINGS_FILE: path.join(dockerOutputDir, "lane-timings.json"),
       },
       ...(params.onCommandOutput ? { onOutput: params.onCommandOutput } : {}),
-      // The scheduler owns each resolved lane deadline. Parent signals and the
-      // enclosing QA workflow bound the aggregate run without alias-count guesses.
     });
   } catch (error) {
     commandResult = {
@@ -312,9 +302,7 @@ export async function runDockerE2eBatch(params: {
     | undefined;
   try {
     summary = JSON.parse(await fs.readFile(summaryPath, "utf8"));
-  } catch {
-    // The command-level failure below owns missing or incomplete scheduler output.
-  }
+  } catch {}
   const lanes = summary?.lanes ?? [];
   const failures = summary?.failures ?? [];
   const resolvedLaneNames = summary?.selectedLanes ?? [];

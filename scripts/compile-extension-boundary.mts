@@ -4,7 +4,6 @@ import { portableRelativePath } from "./lib/build-artifact-cache.mts";
 import { createDeclarationInputBoundary } from "./lib/local-check-runtime.mts";
 import { compileNativeProject } from "./lib/native-declaration-emitter.mts";
 
-// Private worker: its caller owns cancellation, output inventory, and cache publication.
 const request: unknown = JSON.parse(process.argv[2] ?? "null");
 if (
   !request ||
@@ -37,6 +36,13 @@ if (compilerOptions) {
   }
 }
 const inputReceipt = boundary.assert(request.inputReceipt);
+let roots: string[] | undefined;
+if ("roots" in request) {
+  if (!Array.isArray(request.roots) || !request.roots.every((root) => typeof root === "string")) {
+    throw new Error("Invalid extension boundary compiler roots");
+  }
+  roots = request.roots.map((root: string) => boundary.assert(root));
+}
 const outDir =
   compilerOptions && "outDir" in compilerOptions && typeof compilerOptions.outDir === "string"
     ? boundary.assert(compilerOptions.outDir)
@@ -50,8 +56,9 @@ const result = await compileNativeProject({
   compilerRoot: boundary.root,
   configFile: boundary.assert(request.configFile),
   compilerOptions,
+  roots,
   diagnostics: "all",
-  assertInput: (file) => boundary.assert(file),
+  assertInput: (file) => file,
   emit: request.emit,
 });
 const outputs = [...result.outputFiles].map(([file, output]) => {

@@ -1,9 +1,7 @@
-export type InlineReplyTag = {
-  start: number;
-  end: number;
-  id?: string;
-  complete: boolean;
-};
+import {
+  skipHorizontalWhitespace,
+  skipWhitespace,
+} from "../../packages/tool-call-repair/src/grammar.js";
 
 const REPLY_HEAD = /\[\[\s*(reply_to_current|reply_to\s*:)/iy;
 
@@ -11,26 +9,15 @@ function isWhitespace(character: string): boolean {
   return /\s/u.test(character);
 }
 
-function skipWhitespace(text: string, start: number): number {
-  let cursor = start;
-  while (cursor < text.length && isWhitespace(text.charAt(cursor))) {
-    cursor += 1;
-  }
-  return cursor;
-}
-
-function skipHorizontalWhitespace(text: string, start: number): number {
-  let cursor = start;
-  while (text.charAt(cursor) === " " || text.charAt(cursor) === "\t") {
-    cursor += 1;
-  }
-  return cursor;
-}
-
-/** Reads increasing marker offsets without rescanning nested candidates' shared suffixes. */
-export function createInlineReplyTagReader(
-  text: string,
-): (start: number, allowLeadingMalformed?: boolean) => InlineReplyTag | null {
+export function createInlineReplyTagReader(text: string): (
+  start: number,
+  allowLeadingMalformed?: boolean,
+) => {
+  start: number;
+  end: number;
+  id?: string;
+  complete: boolean;
+} | null {
   let close = -1;
   let contentEnd = -1;
   let lineFeed = -1;
@@ -76,8 +63,6 @@ export function createInlineReplyTagReader(
         if (valueStart < end && firstLineFeed(valueStart) >= contentEnd) {
           return { start, end: end + 2, id: text.slice(valueStart, contentEnd), complete: true };
         }
-        // The historical grammar requires one ID character. Blank IDs can use
-        // any whitespace except LF, even though sanitization later removes it.
         if (valueStart === end) {
           for (let cursor = headEnd; cursor < end; cursor += 1) {
             if (text.charAt(cursor) !== "\n") {
@@ -99,8 +84,6 @@ export function createInlineReplyTagReader(
       if (end === text.length || text.charAt(end + 1) === "]") {
         return null;
       }
-      // Malformed leading IDs historically disallow CR as well as LF. This
-      // recovery is examined only at the one absolute leading marker.
       for (let cursor = valueStart; cursor < end; cursor += 1) {
         if (text.charAt(cursor) === "\r" || text.charAt(cursor) === "\n") {
           return null;

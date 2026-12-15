@@ -1,7 +1,5 @@
 #!/usr/bin/env bun
 import { execFile } from "node:child_process";
-// Manual ACP thread smoke for plain-language routing.
-// Keep this script available for regression/debug validation. Do not delete.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,14 +16,11 @@ import {
   redactForDevToolLog,
   redactHomePath,
 } from "../lib/dev-tooling-safety.ts";
+import { CliArgumentError } from "../lib/error-format.mts";
 import { sleep } from "../lib/sleep.mjs";
 
 function writeStdoutLine(message: string): void {
   process.stdout.write(`${message}\n`);
-}
-
-function writeStdoutJson(value: unknown): void {
-  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
 function writeStderrLine(message: string): void {
@@ -155,10 +150,6 @@ const VALUE_OPTIONS = new Set([
   "--openclaw-bin",
 ]);
 
-class CliArgumentError extends Error {
-  override name = "CliArgumentError";
-}
-
 function remainingTimeoutMs(
   deadlineMs: number,
   timeoutError?: () => Error,
@@ -268,10 +259,6 @@ function resolveArg(flag: string, argv: string[]): string | undefined {
   return value;
 }
 
-function hasFlag(flag: string, argv = process.argv.slice(2)): boolean {
-  return argv.includes(flag);
-}
-
 function validateCliArgs(argv: string[]): void {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
@@ -370,7 +357,7 @@ function parseArgs(argv = process.argv.slice(2)): Args {
     pollMs: parseNumber(option("--poll-ms", "POLL_MS"), 1_500, "--poll-ms"),
     stateDir: path.resolve(resolveArg("--state-dir", argv) || resolveStateDir()),
     openclawBin: option("--openclaw-bin", "OPENCLAW_BIN", "openclaw"),
-    json: hasFlag("--json", argv),
+    json: argv.includes("--json"),
   };
   if (
     !args.channelId ||
@@ -643,14 +630,12 @@ async function cleanupWebhook(webhookForCleanup: WebhookForCleanup | undefined):
     webhookId: webhookForCleanup.id,
     webhookToken: webhookForCleanup.token,
     timeoutMs: WEBHOOK_CLEANUP_TIMEOUT_MS,
-  }).catch(() => {
-    // Best-effort cleanup only.
-  });
+  }).catch(() => {});
 }
 
 function printOutput(params: { json: boolean; payload: SuccessResult | FailureResult }) {
   if (params.json) {
-    writeStdoutJson(params.payload);
+    process.stdout.write(`${JSON.stringify(params.payload, null, 2)}\n`);
     return;
   }
   if (params.payload.ok) {
@@ -700,7 +685,6 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
     };
   }
 
-  // Argument-only invocations need no state runtime; initialize before any live send.
   const { createPluginStateKeyedStore } =
     await import("../../src/plugin-state/plugin-state-store.ts");
   const bindingsStore = createPluginStateKeyedStore<ThreadBindingRecord>("discord", {
@@ -840,9 +824,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
         limit: 20,
         timeoutMs: remainingTimeoutMs(deadline),
       });
-    } catch {
-      // Best effort diagnostics only.
-    }
+    } catch {}
     return {
       bindingCandidates: candidates.map((entry) => ({
         threadId: entry.threadId || "",
@@ -870,9 +852,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
           targetAgent: args.targetAgent,
         });
         winningBinding = latestCandidates[0];
-      } catch {
-        // Keep polling; file may not exist yet or may be mid-write.
-      }
+      } catch {}
       if (!winningBinding) {
         await sleepUntilDeadline({ pollMs: args.pollMs, deadlineMs: deadline });
       }
@@ -907,9 +887,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
           const authorId = message.author?.id || "";
           return !senderAuthorId || authorId !== senderAuthorId;
         });
-      } catch {
-        // Keep polling; thread can appear before read permissions settle.
-      }
+      } catch {}
       if (!ackMessage) {
         await sleepUntilDeadline({ pollMs: args.pollMs, deadlineMs: deadline });
       }
@@ -959,7 +937,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     writeStderrLine(safeErrorMessage(err));
     return 1;
   }
-  if (hasFlag("--help", argv) || hasFlag("-h", argv)) {
+  if (argv.includes("--help") || argv.includes("-h")) {
     writeStdoutLine(usage());
     return 0;
   }
@@ -970,7 +948,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     error: safeErrorMessage(err),
   }));
   printOutput({
-    json: hasFlag("--json", argv),
+    json: argv.includes("--json"),
     payload: result,
   });
   return result.ok ? 0 : 1;

@@ -1,11 +1,7 @@
 import { buildChannelOutboundSessionRoute } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasIrcControlChars } from "./control-chars.js";
-import type { IrcInboundMessage } from "./types.js";
 
 const IRC_TARGET_PATTERN = /^[^\s:]+$/u;
 
@@ -49,8 +45,6 @@ export function resolveIrcOutboundSessionRoute(params: {
     return null;
   }
   const chatType = isChannelTarget(target) ? "group" : "direct";
-  // Server-specific casemapping and nick changes mean the outbound spelling is
-  // not a stable inbound peer identity, even when delivery succeeds.
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -87,27 +81,4 @@ export function normalizeIrcAllowEntry(raw: string): string {
     value = value.slice("user:".length);
   }
   return value.trim();
-}
-
-export function buildIrcAllowlistCandidates(
-  message: IrcInboundMessage,
-  params?: { allowNameMatching?: boolean },
-): string[] {
-  const nick = normalizeLowercaseStringOrEmpty(message.senderNick);
-  const user = normalizeOptionalLowercaseString(message.senderUser);
-  const host = normalizeOptionalLowercaseString(message.senderHost);
-  const candidates = new Set<string>();
-  if (nick && params?.allowNameMatching === true) {
-    candidates.add(nick);
-  }
-  if (nick && user) {
-    candidates.add(`${nick}!${user}`);
-  }
-  if (nick && host) {
-    candidates.add(`${nick}@${host}`);
-  }
-  if (nick && user && host) {
-    candidates.add(`${nick}!${user}@${host}`);
-  }
-  return [...candidates];
 }

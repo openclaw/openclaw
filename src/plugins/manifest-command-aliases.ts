@@ -1,17 +1,12 @@
-/** Normalizes manifest-declared CLI command aliases. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 
-/** One command alias declared by a plugin manifest. */
 export type PluginManifestCommandAlias = {
-  /** Command-like name users may put in plugin config by mistake. */
   name: string;
-  /** Command family, used for targeted diagnostics. */
   kind?: "runtime-slash";
-  /** Optional root CLI command that handles related CLI operations. */
   cliCommand?: string;
 };
 
@@ -23,10 +18,6 @@ export type PluginManifestCommandAliasRecord = PluginManifestCommandAlias & {
 export type PluginManifestToolOwnerRecord = {
   toolName: string;
   pluginId: string;
-  /**
-   * "loaded" passes manifest policy and tool availability checks; "manifest-only"
-   * supports only a "may be provided by" diagnostic. Neither proves live registration.
-   */
   availability?: "loaded" | "manifest-only";
 };
 
@@ -39,7 +30,6 @@ export type PluginManifestCommandAliasRegistry = {
   }[];
 };
 
-/** Normalizes manifest command alias records, omitting invalid entries. */
 export function normalizeManifestCommandAliases(
   value: unknown,
 ): PluginManifestCommandAlias[] | undefined {
@@ -48,14 +38,8 @@ export function normalizeManifestCommandAliases(
   }
 
   const normalized: PluginManifestCommandAlias[] = [];
-  for (const entry of value) {
-    if (typeof entry === "string") {
-      const name = normalizeOptionalString(entry) ?? "";
-      if (name) {
-        normalized.push({ name });
-      }
-      continue;
-    }
+  for (const rawEntry of value) {
+    const entry = typeof rawEntry === "string" ? { name: rawEntry } : rawEntry;
     if (!isRecord(entry)) {
       continue;
     }

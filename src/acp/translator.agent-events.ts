@@ -1,7 +1,10 @@
-import type { AgentSideConnection } from "@agentclientprotocol/sdk";
+import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
+import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -22,15 +25,11 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 
 export class AcpTranslatorAgentEvents {
   constructor(
-    private readonly connection: AgentSideConnection,
+    private readonly connection: Pick<AgentContext, "request">,
     private readonly gateway: GatewayClient,
     private readonly sessionUpdates: AcpTranslatorSessionUpdates,
     private readonly pendingPrompts: Map<string, AcpPendingPrompt>,
     private readonly approvalRelays: Map<string, AcpPendingApprovalRelay>,
-    private readonly getPendingPrompt: (
-      sessionId: string,
-      runId: string,
-    ) => AcpPendingPrompt | undefined,
     private readonly findPendingBySessionKey: (
       sessionKey: string,
       runId?: string,
@@ -38,9 +37,8 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(evt: EventFrame): Promise<void> {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  async handleAgentEvent(payload: unknown): Promise<void> {
+    if (!isRecord(payload)) {
       return;
     }
     const stream = payload.stream as string | undefined;
@@ -52,49 +50,144 @@ export class AcpTranslatorAgentEvents {
     }
 
     if (stream === "approval") {
-      await this.handleApprovalEvent({ sessionKey, runId, data });
+      const approvalEvent = parseGatewayExecApprovalEventData(data);
+      if (approvalEvent) {
+        this.startApprovalRelay({ sessionKey, runId, approvalEvent });
+      }
       return;
     }
 
-    if (stream !== "tool") {
+    if (stream !== "tool" && (stream !== "item" || data.kind !== "preamble")) {
       return;
     }
-    const phase = data.phase as string | undefined;
-    const name = data.name as string | undefined;
-    const toolCallId = data.toolCallId as string | undefined;
-    if (!toolCallId) {
-      return;
-    }
-
     const pending = this.findPendingBySessionKey(sessionKey, runId);
     if (!pending) {
       return;
     }
 
-    if (phase === "start") {
-      if (!pending.toolCalls) {
-        pending.toolCalls = new Map();
-      }
-      if (pending.toolCalls.has(toolCallId)) {
+    let update: SessionUpdate;
+    if (stream === "item") {
+      const text = typeof data.progressText === "string" ? data.progressText.trimEnd() : "";
+      if (!text) {
         return;
       }
-      const args = data.args as Record<string, unknown> | undefined;
-      const title = formatToolTitle(name, args);
-      const kind = inferToolKind(name);
-      const locations = extractToolCallLocations(args);
-      pending.toolCalls.set(toolCallId, {
-        title,
-        kind,
-        rawInput: args,
-        locations,
-      });
-      await this.sessionUpdates.emit({
-        sessionId: pending.sessionId,
-        sessionKey: pending.sessionKey,
-        ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
-        runId: pending.idempotencyKey,
-        record: true,
-        update: {
+      const projection = payload.preamble;
+      if (
+        !isRecord(projection) ||
+        (projection.retainedText !== undefined && typeof projection.retainedText !== "string")
+      ) {
+        return;
+      }
+      const itemId = normalizeOptionalString(data.itemId) ?? "";
+      const preambles = (pending.sentPreambles ??= new Map());
+      const isNewPreamble = !preambles.has(itemId);
+      let sent = preambles.get(itemId) ?? "";
+      const previous = pending.preamblePreview;
+      const baseline = previous?.itemId === itemId ? previous.text : sent;
+      if (!isNewPreamble && !text.startsWith(baseline)) {
+        return;
+      }
+      let preceding = "";
+      if (isNewPreamble && previous) {
+        sent = previous.sent.slice(previous.text.length).replace(/^\n+/, "");
+        preambles.set(previous.itemId, previous.text);
+        pending.preamblePreview = undefined;
+      }
+      if (isNewPreamble && projection.retainedText !== undefined) {
+        sent = "";
+        const retained = projection.retainedText.trimEnd();
+        const answer = pending.sentText ?? "";
+        if (answer.startsWith(retained)) {
+          const preview = answer.slice(retained.length).replace(/^\n+/, "");
+          if (text.startsWith(preview) || preview.startsWith(text)) {
+            sent = preview;
+          }
+        }
+        preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
+        pending.sentText = retained;
+        pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
+          deltaText: retained,
+          replace: true,
+        });
+      }
+      const delta = sent.startsWith(text)
+        ? ""
+        : text.startsWith(sent)
+          ? text.slice(sent.length)
+          : text;
+      preambles.set(itemId, sent.startsWith(text) ? sent : text);
+      if (sent.startsWith(text) && sent.length > text.length) {
+        pending.preamblePreview = { itemId, text, sent };
+      } else if (pending.preamblePreview?.itemId === itemId) {
+        pending.preamblePreview = undefined;
+      }
+      if (!preceding && !delta) {
+        if (isNewPreamble) {
+          pending.preambleNeedsSeparator = true;
+        }
+        return;
+      }
+      const separator =
+        isNewPreamble && !sent && pending.preambleNeedsSeparator && !delta.startsWith("\n")
+          ? "\n"
+          : "";
+      pending.preambleNeedsSeparator = true;
+      update = {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: preceding && delta ? `${preceding}\n\n${delta}` : separator + preceding + delta,
+        },
+      };
+    } else {
+      const phase = data.phase as string | undefined;
+      const name = data.name as string | undefined;
+      const toolCallId = data.toolCallId as string | undefined;
+      if (!toolCallId) {
+        return;
+      }
+      if (
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
+      }
+
+      if (phase === "start" || phase === "result") {
+        (pending.seenToolCallIds ??= new Set()).add(toolCallId);
+      }
+
+      if (phase === "start") {
+        pending.preamblePreview = undefined;
+        pending.sentPreambles?.delete("");
+        pending.toolCalls ??= new Map();
+        if (pending.toolCalls.has(toolCallId)) {
+          return;
+        }
+        if (typeof data.textLengthBeforeTool === "number") {
+          pending.textLengthBeforeTool = data.textLengthBeforeTool;
+        }
+        const args = data.args as Record<string, unknown> | undefined;
+        const title = formatToolTitle(name, args);
+        const kind = inferToolKind(name);
+        const locations = extractToolCallLocations(args);
+        pending.toolCalls.set(toolCallId, {
+          title,
+          kind,
+          locations,
+        });
+        update = {
           sessionUpdate: "tool_call",
           toolCallId,
           title,
@@ -102,38 +195,51 @@ export class AcpTranslatorAgentEvents {
           rawInput: args,
           kind,
           locations,
-        },
-      });
-      return;
-    }
-
-    if (phase === "update" || phase === "result") {
-      const toolState = pending.toolCalls?.get(toolCallId);
-      const result = phase === "update" ? data.partialResult : data.result;
-      if (phase === "result") {
-        pending.toolCalls?.delete(toolCallId);
-      }
-      await this.sessionUpdates.emit({
-        sessionId: pending.sessionId,
-        sessionKey: pending.sessionKey,
-        ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
-        runId: pending.idempotencyKey,
-        record: true,
-        update: {
+        };
+      } else if (phase === "update" || phase === "result") {
+        const toolState = pending.toolCalls?.get(toolCallId);
+        const result = phase === "update" ? data.partialResult : data.result;
+        if (phase === "result") {
+          pending.toolCalls?.delete(toolCallId);
+        }
+        const content = extractToolCallContent(result);
+        const outputTruncated = data.outputTruncated === true;
+        update = {
           sessionUpdate: "tool_call_update",
           toolCallId,
           status: phase === "update" ? "in_progress" : data.isError ? "failed" : "completed",
-          rawOutput: result,
-          content: extractToolCallContent(result),
+          rawOutput: outputTruncated ? undefined : result,
+          content: outputTruncated
+            ? [
+                ...(content ?? []),
+                {
+                  type: "content",
+                  content: { type: "text", text: "The full output is unavailable." },
+                },
+              ]
+            : content,
           locations: extractToolCallLocations(toolState?.locations, result),
-        },
-      });
+        };
+      } else {
+        return;
+      }
+      pending.preambleNeedsSeparator = false;
     }
+    if (runId) {
+      void pending.confirmAcceptance?.();
+    }
+    await this.sessionUpdates.emit({
+      sessionId: pending.sessionId,
+      sessionKey: pending.sessionKey,
+      ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
+      runId: pending.idempotencyKey,
+      record: true,
+      update,
+    });
   }
 
-  handleExecApprovalRequestEvent(evt: EventFrame): void {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  handleExecApprovalRequest(payload: unknown): void {
+    if (!isRecord(payload)) {
       return;
     }
     const approvalEvent = parseGatewayExecApprovalRequestEventPayload(payload);
@@ -148,39 +254,16 @@ export class AcpTranslatorAgentEvents {
     this.startApprovalRelay({ sessionKey, approvalEvent });
   }
 
-  clearApprovalRelaysForPrompt(
-    sessionId: string,
-    runId?: string,
-    opts: { denyActive?: boolean } = {},
-  ): void {
+  clearApprovalRelaysForPrompt(sessionId: string, runId: string): void {
     for (const [approvalId, relay] of this.approvalRelays) {
-      if (relay.sessionId !== sessionId) {
-        continue;
-      }
-      if (runId && relay.runId !== runId) {
+      if (relay.sessionId !== sessionId || relay.runId !== runId) {
         continue;
       }
       this.approvalRelays.delete(approvalId);
-      if (opts.denyActive && relay.state === "active") {
+      if (relay.state === "active") {
         void this.resolveGatewayApproval(approvalId, "deny");
       }
     }
-  }
-
-  private async handleApprovalEvent(params: {
-    sessionKey: string;
-    runId?: string;
-    data: Record<string, unknown>;
-  }): Promise<void> {
-    const approvalEvent = parseGatewayExecApprovalEventData(params.data);
-    if (!approvalEvent) {
-      return;
-    }
-    this.startApprovalRelay({
-      sessionKey: params.sessionKey,
-      runId: params.runId,
-      approvalEvent,
-    });
   }
 
   private startApprovalRelay(params: {
@@ -211,7 +294,6 @@ export class AcpTranslatorAgentEvents {
       approvalId: approvalEvent.approvalId,
       runId: pending.idempotencyKey,
       sessionId: pending.sessionId,
-      sessionKey: pending.sessionKey,
       state: "active",
     };
     this.approvalRelays.set(relay.approvalId, relay);
@@ -226,12 +308,14 @@ export class AcpTranslatorAgentEvents {
     if (params.runId) {
       return this.findPendingBySessionKey(params.sessionKey, params.runId);
     }
-    const toolCallId = params.approvalEvent.toolCallId;
+    const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
-        (toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        (runId
+          ? pending.idempotencyKey !== runId
+          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }
@@ -250,7 +334,18 @@ export class AcpTranslatorAgentEvents {
     let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          resolved = true;
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
         resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
@@ -262,7 +357,7 @@ export class AcpTranslatorAgentEvents {
         details,
       });
       try {
-        const response = await this.connection.requestPermission(request);
+        const response = await this.connection.request("session/request_permission", request);
         decision = resolveGatewayDecisionFromPermissionOutcome(response, request.options);
       } catch (err) {
         this.log(`approval relay request failed for ${relay.approvalId}: ${String(err)}`);
@@ -274,11 +369,8 @@ export class AcpTranslatorAgentEvents {
       const current = this.approvalRelays.get(relay.approvalId);
       if (current === relay && current.state === "active") {
         if (resolved) {
-          // Keep completed relays until prompt cleanup as replay/dedup sentinels.
           current.state = "completed";
         } else if (decision) {
-          // Approval broadcasts have no catch-up replay. Retain the user's
-          // decision until reconnect or a duplicate event can deliver it.
           current.pendingDecision = decision;
         } else {
           this.approvalRelays.delete(relay.approvalId);
@@ -289,8 +381,6 @@ export class AcpTranslatorAgentEvents {
 
   private async retryApprovalRelayDecision(relay: AcpPendingApprovalRelay): Promise<void> {
     const decision = relay.pendingDecision;
-    // Prompt cleanup revokes relay ownership. A detached stored decision must
-    // never race its cleanup denial at the Gateway authorization boundary.
     if (!decision || !this.isApprovalRelayActive(relay)) {
       return;
     }
@@ -302,22 +392,25 @@ export class AcpTranslatorAgentEvents {
     relay.state = "completed";
   }
 
-  async replayApprovalDecisionsOnReconnect(): Promise<void> {
+  async recoverApprovalsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
+    if (!this.pendingPrompts.size) {
+      return;
+    }
     try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
+      const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      for (const approval of pending) {
+        if (
+          normalizeOptionalString(approval.request.runId) &&
+          !this.approvalRelays.has(approval.id)
+        ) {
+          this.handleExecApprovalRequest(approval);
+        }
+      }
     } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
+      this.log(`approval recovery failed: ${String(err)}`);
     }
   }
 
@@ -341,7 +434,7 @@ export class AcpTranslatorAgentEvents {
     return (
       this.approvalRelays.get(relay.approvalId) === relay &&
       relay.state === "active" &&
-      this.getPendingPrompt(relay.sessionId, relay.runId) !== undefined
+      this.pendingPrompts.get(relay.sessionId)?.idempotencyKey === relay.runId
     );
   }
 }

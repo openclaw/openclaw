@@ -54,22 +54,15 @@ function normalizeSignalUuidEntry(entry: string): string | null {
   return looksLikeUuid(signalStripped) ? signalStripped : null;
 }
 
-function normalizeSignalPhoneEntry(entry: string): string | null {
-  const parsed = strippedSignalEntry(entry);
-  if (!parsed) {
-    return null;
-  }
-  return normalizeSignalAllowRecipient(parsed.trimmed) ?? null;
-}
-
 const signalIngressIdentity = defineStableChannelIngressIdentity({
   key: "stable",
+  authentication: "verified",
   normalizeEntry: () => null,
   aliases: [
     {
       key: "phone",
       kind: "phone",
-      normalizeEntry: normalizeSignalPhoneEntry,
+      normalizeEntry: (entry) => normalizeSignalAllowRecipient(entry) ?? null,
       normalizeSubject: (value: string) => value,
       sensitivity: "pii",
     },
@@ -94,8 +87,6 @@ const signalIngressIdentity = defineStableChannelIngressIdentity({
 });
 
 function signalSubjectInput(params: { sender: SignalSender; groupId?: string }) {
-  // signal-cli may learn a phone/UUID mapping after pairing. Keep both
-  // identifiers on the shared ingress subject or the existing entry stops matching.
   return {
     stableId: formatSignalSenderId(params.sender),
     aliases: {

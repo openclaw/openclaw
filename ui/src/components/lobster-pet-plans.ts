@@ -9,9 +9,8 @@ import type {
   LobsterPetPersonalityId,
   LobsterRunOutcome,
 } from "./lobster-pet-contract.ts";
-import { canonicalLobsterLook, lobsterPetName, mulberry32 } from "./lobster-pet-look.ts";
+import { canonicalLobsterLook, lobsterPetName, mulberry32 } from "./lobster-pet-identity.ts";
 import { LOBSTER_PET_PALETTES } from "./lobster-pet-palettes.ts";
-import { THEME_CRITTER_CROSS_MS } from "./theme-flair-sprites.ts";
 
 export type LobsterPetAct =
   | "wave"
@@ -34,8 +33,6 @@ type ActProfile = {
   acts: Array<[LobsterPetAct, number]>;
 };
 
-// Act windows mirror the CSS animation durations in lobster-pet.css so jsdom
-// tests and browsers clear acts on the same clock without animationend.
 export const LOBSTER_PET_ACT_DURATION_MS: Record<LobsterPetAct, number> = {
   wave: 1400,
   snip: 1000,
@@ -138,12 +135,10 @@ export function resolveLobsterFinishAct(outcome: LobsterRunOutcome): LobsterPetA
 
 export const LEAVE_MS = 350;
 
-// Entrance rolls have a dedicated stream so they cannot change visit scheduling.
 export function pickLobsterEntrance(roll: number): LobsterPetEntrance {
   return roll < 0.06 ? "balloon" : roll < 0.13 ? "bubble" : "walk";
 }
 
-// Matches the entrance animation durations in lobster-pet.css.
 export const LOBSTER_PET_ENTRANCE_MS: Record<LobsterPetEntrance, number> = {
   walk: 450,
   balloon: 1250,
@@ -156,12 +151,12 @@ const LOBSTER_PASSER_CROSS_MS: Partial<Record<LobsterPasserKind, number>> = {
   snail: 90_000,
   duck: 14_000,
   jellyfish: 16_000,
-  ...THEME_CRITTER_CROSS_MS,
+  penguin: 13_000,
+  fedora: 9_000,
 };
 
 export type LobsterPetAnchor = "top" | "floor";
 
-// Offline summons bypass this seeded visit schedule unless visits are disabled.
 export const VISIT_SHY_CHANCE = 0.5;
 export const VISIT_FIRST_DELAY_MS = [1800, 7500] as const;
 export const VISIT_STAY_MS = [90_000, 300_000] as const;
@@ -175,13 +170,7 @@ export function isLobsterTwinLoad(seed: number): boolean {
   return mulberry32((seed ^ 0x7715) >>> 0)() < 0.04;
 }
 
-export type LobsterPasserPlan = {
-  kind: LobsterPasserKind;
-  atMs: number;
-  direction: 1 | -1;
-  floor: boolean;
-  hops: boolean;
-};
+export type LobsterPasserPlan = NonNullable<ReturnType<typeof planLobsterPasser>>;
 
 export type LobsterPasserOptions = {
   critters?: readonly string[];
@@ -203,7 +192,7 @@ export function resolveLobsterPasserCrossMs(
 export function planLobsterPasser(
   seed: number,
   { critters = [], strangers = true }: LobsterPasserOptions = {},
-): LobsterPasserPlan | null {
+) {
   const rng = mulberry32((seed ^ 0xcab) >>> 0);
   const roll = rng() * 1000;
   const weights: Array<readonly [LobsterPasserKind, number]> = [
@@ -233,7 +222,6 @@ function isLobsterElderLoad(seed: number): boolean {
   return mulberry32((seed ^ 0xe1d3) >>> 0)() < 0.015;
 }
 
-// Sorted candidates keep the old-friend choice deterministic for a seed.
 function planLobsterOldFriend(seed: number, knownPaletteIds: readonly string[]): string | null {
   if (knownPaletteIds.length === 0) {
     return null;
@@ -253,10 +241,6 @@ export type LobsterLoadIdentity = {
   look: LobsterPetLook;
 };
 
-// Rare per-load identities, resolved on top of the seeded look: the Elder
-// outranks an old-friend return, and retro-geometry looks (grail or anniversary
-// dress code) are never repainted. Lobsterdex completion is snapshotted here too,
-// so the golden ledge trim appears between loads, never mid-visit.
 export function resolveLobsterLoadIdentity(
   seed: number,
   look: LobsterPetLook,
@@ -316,7 +300,6 @@ export function lobsterLoadDisplayName(identity: LobsterLoadIdentity, seed: numb
   return identity.friendName ?? lobsterPetName(identity.look, seed);
 }
 
-// Bottle titles share the pet-name channel, which is intentionally not translated.
 export const LOBSTER_BOTTLE_FORTUNES = [
   "the tide returns every branch to shore",
   "molt before you feel ready",
@@ -351,7 +334,6 @@ export function planLobsterBottle(seed: number): LobsterBottlePlan | null {
   return { atMs, spotPct, fortuneIndex };
 }
 
-// The first version sighting only records a baseline; upgrades trigger moving day.
 const MOVING_DAY_KEY = "openclaw.control.lobsterpet.gatewayVersion.v1";
 
 export function detectLobsterMovingDay(version: string): boolean {

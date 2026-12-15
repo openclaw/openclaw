@@ -2,12 +2,14 @@ import {
   normalizeAccountId,
   resolveMergedAccountConfig,
 } from "openclaw/plugin-sdk/account-resolution";
+import { normalizeChannelDmPolicy } from "openclaw/plugin-sdk/channel-config-helpers";
 import {
   defineStableChannelIngressIdentity,
   type ChannelIngressContextBinding,
   type ChannelIngressIdentitySubjectInput,
   type ResolveChannelMessageIngressParams,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ChannelGroupContext } from "../runtime-api.js";
@@ -15,7 +17,6 @@ import { getFeishuRuntime } from "./runtime.js";
 import { detectIdType } from "./targets.js";
 import type { FeishuConfig } from "./types.js";
 
-type FeishuDmPolicy = "open" | "pairing" | "allowlist" | "disabled";
 type FeishuGroupPolicy = "open" | "allowlist" | "disabled" | "allowall";
 type NormalizedFeishuGroupPolicy = Exclude<FeishuGroupPolicy, "allowall">;
 
@@ -29,9 +30,6 @@ const feishuIngressIdentity = defineStableChannelIngressIdentity({
   sensitivity: "pii",
   aliases: [
     {
-      // One configured entry is deliberately ambiguous between open_id and
-      // user_id, so it normalizes under both same-kind fields and matches
-      // whichever sender candidate carries the value under exact-field binding.
       key: "feishu-alt-id",
       kind: FEISHU_ID_KIND,
       normalizeEntry: normalizeFeishuAllowEntry,
@@ -79,15 +77,6 @@ export function normalizeFeishuAllowEntry(raw: string): string {
   }
 
   return "";
-}
-
-function normalizeFeishuDmPolicy(policy: string | null | undefined): FeishuDmPolicy {
-  return policy === "open" ||
-    policy === "pairing" ||
-    policy === "allowlist" ||
-    policy === "disabled"
-    ? policy
-    : "pairing";
 }
 
 function normalizeFeishuGroupPolicy(policy: FeishuGroupPolicy): NormalizedFeishuGroupPolicy {
@@ -149,7 +138,7 @@ export async function resolveFeishuDmIngressAccess(params: {
     event: {
       mayPair: params.mayPair,
     },
-    dmPolicy: normalizeFeishuDmPolicy(params.dmPolicy),
+    dmPolicy: normalizeChannelDmPolicy(params.dmPolicy ?? undefined) ?? "pairing",
     groupPolicy: "disabled",
     allowFrom: params.allowFrom ?? [],
     ...(params.command ? { command: params.command } : {}),
@@ -163,8 +152,6 @@ export async function resolveFeishuGroupConversationIngressAccess(params: {
   groupPolicy: FeishuGroupPolicy;
   groupAllowFrom?: Array<string | number> | null;
   groupExplicitlyConfigured?: boolean;
-  contextBinding?: ChannelIngressContextBinding;
-  threadId?: string;
 }) {
   const groupPolicy = normalizeFeishuGroupPolicy(params.groupPolicy);
   const groupAllowFrom =
@@ -178,9 +165,7 @@ export async function resolveFeishuGroupConversationIngressAccess(params: {
     conversation: {
       kind: "group",
       id: params.chatId,
-      threadId: params.threadId,
     },
-    ...(params.contextBinding ? { contextBinding: params.contextBinding } : {}),
     dmPolicy: "disabled",
     groupPolicy,
     groupAllowFrom,
@@ -198,6 +183,7 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
   mentionedBot: boolean;
   command?: { hasControlCommand: boolean };
   contextBinding?: ChannelIngressContextBinding;
+  parentId?: string;
   threadId?: string;
 }) {
   const groupAllowFrom = params.allowFrom ?? [];
@@ -209,6 +195,7 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
     conversation: {
       kind: "group",
       id: params.chatId,
+      parentId: params.parentId,
       threadId: params.threadId,
     },
     ...(params.contextBinding ? { contextBinding: params.contextBinding } : {}),
@@ -264,8 +251,6 @@ export function hasExplicitFeishuGroupConfig(params: {
 }
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
-  // This adapter intentionally reads root channels.feishu without account merge;
-  // reply mention policy merges accounts, and changing that asymmetry is product behavior.
   return resolveFeishuGroupConfig({
     cfg: params.cfg.channels?.feishu,
     groupId: params.groupId,
@@ -273,21 +258,11 @@ export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
 }
 
 export function resolveFeishuReplyPolicy(params: {
-  isDirectMessage: boolean;
   cfg: OpenClawConfig;
   accountId?: string | null;
   groupId?: string | null;
-  /**
-   * Effective group policy resolved for this chat. When "open", requireMention
-   * defaults to false so that non-text messages (e.g. images) that cannot carry
-   * @-mentions are still delivered to the agent.
-   */
   groupPolicy?: "open" | "allowlist" | "disabled" | "allowall";
 }): { requireMention: boolean } {
-  if (params.isDirectMessage) {
-    return { requireMention: false };
-  }
-
   const feishuCfg = params.cfg.channels?.feishu;
   const resolvedCfg = resolveMergedAccountConfig<FeishuConfig>({
     channelConfig: feishuCfg,
@@ -303,10 +278,40 @@ export function resolveFeishuReplyPolicy(params: {
 
   return {
     requireMention:
-      typeof groupRequireMention === "boolean"
-        ? groupRequireMention
-        : typeof resolvedCfg.requireMention === "boolean"
-          ? resolvedCfg.requireMention
-          : params.groupPolicy !== "open",
+      groupRequireMention ?? resolvedCfg.requireMention ?? params.groupPolicy !== "open",
   };
+}
+
+export async function shouldIncludeFetchedGroupContextMessage(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  chatId: string;
+  isGroup: boolean;
+  allowFrom: Array<string | number>;
+  mode: "all" | "allowlist" | "allowlist_quote";
+  kind: "quote" | "thread" | "history";
+  senderId?: string;
+  senderType?: string;
+}): Promise<boolean> {
+  let senderAllowed =
+    !params.isGroup || params.allowFrom.length === 0 || params.senderType === "app";
+  const senderId = params.senderId?.trim();
+  if (!senderAllowed && senderId) {
+    const access = await resolveFeishuGroupSenderActivationIngressAccess({
+      cfg: params.cfg,
+      accountId: params.accountId,
+      chatId: params.chatId,
+      allowFrom: params.allowFrom,
+      senderOpenId: senderId,
+      senderUserId: senderId,
+      requireMention: false,
+      mentionedBot: true,
+    });
+    senderAllowed = access.senderAccess.decision === "allow";
+  }
+  return evaluateSupplementalContextVisibility({
+    mode: params.mode,
+    kind: params.kind,
+    senderAllowed,
+  }).include;
 }

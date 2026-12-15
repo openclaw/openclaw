@@ -1,12 +1,13 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.voice.SpeechRecognitionListenerAdapter
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -100,24 +102,29 @@ internal interface ChatDictationRecognizer {
   fun destroy()
 }
 
+internal fun isOnDeviceDictationAvailable(context: Context): Boolean = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext) }.getOrDefault(false)
+
 internal class AndroidChatDictationRecognizer(
   context: Context,
 ) : ChatDictationRecognizer {
   private val appContext = context.applicationContext
-  override val isAvailable: Boolean =
-    runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
+  override val isAvailable: Boolean = isOnDeviceDictationAvailable(appContext)
   private var generation = 0L
   private var recognizer: SpeechRecognizer? = null
 
   override fun start(onEvent: (ChatDictationRecognitionEvent) -> Unit) {
     generation += 1
     val operation = generation
+
+    fun emit(event: ChatDictationRecognitionEvent) {
+      if (operation == generation) onEvent(event)
+    }
     retireRecognizer()
     val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
     active.setRecognitionListener(
-      object : RecognitionListener {
+      object : SpeechRecognitionListenerAdapter() {
         override fun onReadyForSpeech(params: Bundle?) {
-          emit(operation, onEvent, ChatDictationRecognitionEvent.Ready)
+          emit(ChatDictationRecognitionEvent.Ready)
         }
 
         override fun onResults(results: Bundle?) {
@@ -128,37 +135,28 @@ internal class AndroidChatDictationRecognizer(
               ?.trim()
               .orEmpty()
           if (transcript.isEmpty()) {
-            emit(operation, onEvent, ChatDictationRecognitionEvent.Error(SpeechRecognizer.ERROR_NO_MATCH))
+            emit(ChatDictationRecognitionEvent.Error(SpeechRecognizer.ERROR_NO_MATCH))
           } else {
-            emit(operation, onEvent, ChatDictationRecognitionEvent.Transcript(transcript))
+            emit(ChatDictationRecognitionEvent.Transcript(transcript))
           }
         }
 
         override fun onError(error: Int) {
-          emit(operation, onEvent, ChatDictationRecognitionEvent.Error(error))
+          emit(ChatDictationRecognitionEvent.Error(error))
         }
 
         override fun onBeginningOfSpeech() {
-          emit(operation, onEvent, ChatDictationRecognitionEvent.Ready)
+          emit(ChatDictationRecognitionEvent.Ready)
         }
 
-        override fun onRmsChanged(rmsdB: Float) = Unit
-
-        override fun onBufferReceived(buffer: ByteArray?) = Unit
-
         override fun onEndOfSpeech() {
-          emit(operation, onEvent, ChatDictationRecognitionEvent.EndOfSpeech)
+          emit(ChatDictationRecognitionEvent.EndOfSpeech)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
           val transcript = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-          emit(operation, onEvent, ChatDictationRecognitionEvent.PartialTranscript(transcript))
+          emit(ChatDictationRecognitionEvent.PartialTranscript(transcript))
         }
-
-        override fun onEvent(
-          eventType: Int,
-          params: Bundle?,
-        ) = Unit
       },
     )
     recognizer = active
@@ -192,14 +190,6 @@ internal class AndroidChatDictationRecognizer(
 
   override fun destroy() = cancel()
 
-  private fun emit(
-    operation: Long,
-    onEvent: (ChatDictationRecognitionEvent) -> Unit,
-    event: ChatDictationRecognitionEvent,
-  ) {
-    if (operation == generation) onEvent(event)
-  }
-
   private fun retireRecognizer() {
     val active = recognizer
     recognizer = null
@@ -220,14 +210,17 @@ internal class ChatDictationController(
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
+  private var pendingPermission: ComposerMicPermission? = null
   private var completion: CompletableDeferred<String?>? = null
   private var ownsMic = false
   private var generation = 0L
 
   suspend fun start(): String? {
+    val permission = ComposerMicPermission()
     val operation =
       synchronized(lock) {
         if (_state.value.isActive) return null
+        pendingPermission = permission
         generation += 1
         _partialTranscript.value = ""
         _state.value = ChatDictationState.Starting
@@ -239,7 +232,7 @@ internal class ChatDictationController(
     }
     val permitted =
       try {
-        requestPermission()
+        permission.await(requestPermission)
       } catch (error: CancellationException) {
         cancel(operation)
         throw error
@@ -252,6 +245,7 @@ internal class ChatDictationController(
     val pending =
       synchronized(lock) {
         if (operation != generation || _state.value !is ChatDictationState.Starting) return null
+        pendingPermission = null
         if (!acquireMic()) {
           _state.value = ChatDictationState.Failure(ChatDictationFailure.Busy)
           return null
@@ -305,20 +299,7 @@ internal class ChatDictationController(
 
   fun cancel() = cancel(null)
 
-  private fun cancel(operation: Long?) {
-    val pending =
-      synchronized(lock) {
-        if (operation != null && operation != generation) return
-        generation += 1
-        val active = completion
-        completion = null
-        _partialTranscript.value = ""
-        _state.value = ChatDictationState.Idle
-        active
-      }
-    retireRecognizerAndReleaseMic()
-    pending?.complete(null)
-  }
+  private fun cancel(operation: Long?) = settle(operation, ChatDictationState.Idle)
 
   fun destroy() {
     cancel()
@@ -351,7 +332,7 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.Transcript -> {
-        complete(operation, event.text)
+        settle(operation, ChatDictationState.Idle, event.text, requireCompletion = true)
       }
 
       is ChatDictationRecognitionEvent.Error -> {
@@ -360,43 +341,31 @@ internal class ChatDictationController(
     }
   }
 
-  private fun complete(
-    operation: Long,
-    transcript: String,
-  ) {
-    val pending =
-      synchronized(lock) {
-        if (operation != generation) return
-        generation += 1
-        val active = completion ?: return
-        completion = null
-        _partialTranscript.value = ""
-        _state.value = ChatDictationState.Idle
-        active
-      }
-    retireRecognizerAndReleaseMic()
-    pending.complete(transcript.trim().takeIf(String::isNotEmpty))
-  }
-
   private fun fail(
     operation: Long,
     reason: ChatDictationFailure,
+  ) = settle(operation, ChatDictationState.Failure(reason))
+
+  private fun settle(
+    operation: Long?,
+    nextState: ChatDictationState,
+    transcript: String? = null,
+    requireCompletion: Boolean = false,
   ) {
+    val permission: ComposerMicPermission?
     val pending =
       synchronized(lock) {
-        if (operation != generation) return
+        if (operation != null && operation != generation) return
         generation += 1
-        val active = completion
-        completion = null
-        _partialTranscript.value = ""
-        _state.value = ChatDictationState.Failure(reason)
-        active
+        if (requireCompletion && completion == null) return
+        permission = pendingPermission
+        pendingPermission = null
+        completion.also {
+          completion = null
+          _partialTranscript.value = ""
+          _state.value = nextState
+        }
       }
-    retireRecognizerAndReleaseMic()
-    pending?.complete(null)
-  }
-
-  private fun retireRecognizerAndReleaseMic() {
     // Keep shared microphone ownership until the platform recognizer is retired;
     // otherwise another capture path can start while SpeechRecognizer still owns it.
     recognizer.cancel()
@@ -407,6 +376,8 @@ internal class ChatDictationController(
         true
       }
     if (shouldRelease) releaseMic()
+    permission?.cancel()
+    pending?.complete(transcript?.trim()?.takeIf(String::isNotEmpty))
   }
 }
 
@@ -440,7 +411,7 @@ internal fun rememberChatDictationController(viewModel: MainViewModel): ChatDict
     remember(context, viewModel) {
       ChatDictationController(
         recognizer = AndroidChatDictationRecognizer(context),
-        requestPermission = viewModel::requestDictationPermission,
+        requestPermission = viewModel::requestRecordAudioPermission,
         acquireMic = viewModel::tryAcquireDictationMic,
         releaseMic = viewModel::releaseDictationMic,
       )
@@ -493,6 +464,7 @@ internal fun ChatComposerMicButton(
   Surface(
     modifier =
       modifier
+        .minimumInteractiveComponentSize()
         .size(ClawTheme.spacing.touchTarget)
         .combinedClickable(
           enabled = interactionEnabled,
@@ -531,7 +503,7 @@ internal fun ChatComposerMicButton(
             ChatDictationState.Listening -> Icons.Default.Stop
             else -> Icons.Outlined.MicNone
           },
-        contentDescription = null,
+        contentDescription = dictationActionLabel,
         modifier = Modifier.size(20.dp),
       )
     }

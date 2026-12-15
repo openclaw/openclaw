@@ -1,35 +1,34 @@
 import type { messagingApi } from "@line/bot-sdk";
+import {
+  resolveGatewayPublicOrigin,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { getFileExtension, mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isHttpsUrl } from "./media-url.js";
+import { resolveLineAccount } from "./accounts.js";
+import { isHttpsUrl, isLocalLineMediaSource } from "./media-url.js";
 import type { LineOutboundMediaKind } from "./types.js";
 
-type LineOutboundMediaResolved = {
-  mediaUrl: string;
-  /** "unsupported" names a known format LINE cannot carry as native media. */
-  mediaKind: LineOutboundMediaKind | "unsupported";
-  kindSource: "declared" | "metadata" | "url" | "fallback";
-  previewImageUrl?: string;
-  durationMs?: number;
-  trackingId?: string;
-};
-
 type ResolveLineOutboundMediaOpts = {
+  cfg?: OpenClawConfig;
+  accountId?: string;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   mediaKind?: LineOutboundMediaKind;
   previewImageUrl?: string;
   durationMs?: number;
   trackingId?: string;
 };
 
+const LINE_PREVIEW_MAX_BYTES = 1_000_000;
+
 const LINE_OUTBOUND_MEDIA_SSRF_POLICY: SsrFPolicy = {
   allowPrivateNetwork: false,
 };
 
 async function validateLineMediaUrl(url: string): Promise<void> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
+  const parsed = URL.parse(url);
+  if (!parsed) {
     throw new Error("LINE outbound media URL must be a valid URL");
   }
   if (parsed.protocol !== "https:") {
@@ -51,9 +50,6 @@ const LINE_MEDIA_KIND_BY_MIME: Readonly<Record<string, LineOutboundMediaKind | u
   "audio/x-m4a": "audio",
 };
 
-// LINE's native message families accept narrower formats than the shared MIME
-// families. A known but unsupported suffix must remain visible as text instead
-// of becoming a native bubble the provider accepts but the client cannot render.
 function detectLineMediaKindFromUrl(
   url: string,
 ): LineOutboundMediaKind | "unsupported" | undefined {
@@ -67,52 +63,24 @@ function detectLineMediaKindFromUrl(
 function resolveLineMediaKind(
   url: string,
   opts: ResolveLineOutboundMediaOpts,
-): Pick<LineOutboundMediaResolved, "mediaKind" | "kindSource"> {
+  loadedKind?: LineOutboundMediaKind,
+): {
+  mediaKind: LineOutboundMediaKind | "unsupported";
+  kindSource: "declared" | "metadata" | "url" | "fallback";
+} {
   if (opts.mediaKind !== undefined) {
     return { mediaKind: opts.mediaKind, kindSource: "declared" };
   }
-  if (typeof opts.durationMs === "number") {
+  if (opts.durationMs !== undefined) {
     return { mediaKind: "audio", kindSource: "metadata" };
   }
   if (opts.trackingId?.trim()) {
     return { mediaKind: "video", kindSource: "metadata" };
   }
-  const detected = detectLineMediaKindFromUrl(url);
+  const detected = loadedKind ?? detectLineMediaKindFromUrl(url);
   return detected === undefined
     ? { mediaKind: "image", kindSource: "fallback" }
     : { mediaKind: detected, kindSource: "url" };
-}
-
-async function resolveLineOutboundMedia(
-  mediaUrl: string,
-  opts: ResolveLineOutboundMediaOpts = {},
-): Promise<LineOutboundMediaResolved> {
-  const trimmedUrl = mediaUrl.trim();
-  if (isHttpsUrl(trimmedUrl)) {
-    await validateLineMediaUrl(trimmedUrl);
-    const previewImageUrl = opts.previewImageUrl?.trim();
-    if (previewImageUrl) {
-      await validateLineMediaUrl(previewImageUrl);
-    }
-    return {
-      mediaUrl: trimmedUrl,
-      ...resolveLineMediaKind(trimmedUrl, opts),
-      ...(previewImageUrl ? { previewImageUrl } : {}),
-      ...(typeof opts.durationMs === "number" ? { durationMs: opts.durationMs } : {}),
-      ...(opts.trackingId ? { trackingId: opts.trackingId } : {}),
-    };
-  }
-
-  let parsed: URL | undefined;
-  try {
-    parsed = new URL(trimmedUrl);
-  } catch {
-    // Local paths reach the generic public-HTTPS error below.
-  }
-  if (parsed) {
-    throw new Error("LINE outbound media URL must use HTTPS");
-  }
-  throw new Error("LINE outbound media currently requires a public HTTPS URL");
 }
 
 function isLineUserTarget(target: string): boolean {
@@ -123,53 +91,85 @@ function isLineUserTarget(target: string): boolean {
   return /^U/i.test(normalized);
 }
 
-// An image bubble LINE cannot fill renders as blank space the sender never sees,
-// so media the platform will not carry degrades to the URL it was made of — the
-// same shape createLocationMessage uses for a pin LINE will not draw.
-function lineMediaUrlFallback(mediaUrl: string): messagingApi.TextMessage {
-  return { type: "text", text: mediaUrl };
-}
-
-// Reply-token and push delivery share media validation and provider payload construction.
 export async function buildLineMediaMessage(
   mediaUrl: string,
   opts: ResolveLineOutboundMediaOpts,
   target: string,
 ): Promise<messagingApi.Message> {
-  const resolved = await resolveLineOutboundMedia(mediaUrl, opts);
-  const allowTrackingId = isLineUserTarget(target);
-  switch (resolved.mediaKind) {
+  let loadedKind: LineOutboundMediaKind | undefined;
+  let needsImagePreview = false;
+  const prepareUrl = async (source: string, preview = false): Promise<string> => {
+    if (isHttpsUrl(source)) {
+      await validateLineMediaUrl(source);
+      return source;
+    }
+    if (!isLocalLineMediaSource(source)) {
+      throw new Error("LINE outbound media URL must use HTTPS");
+    }
+    const cfg = opts.cfg;
+    const publicBaseUrl = resolveGatewayPublicOrigin(cfg);
+    if (!cfg || !publicBaseUrl || !isHttpsUrl(publicBaseUrl)) {
+      throw new Error("LINE local media requires gateway.publicOrigin to be a public HTTPS origin");
+    }
+    await validateLineMediaUrl(publicBaseUrl);
+    const { prepareHostedLineMedia } = await import("./hosted-media.js");
+    const account = resolveLineAccount({ cfg, accountId: opts.accountId });
+    const maxBytes = (account.config.mediaMaxMb ?? 10) * 1024 * 1024;
+    return await prepareHostedLineMedia({
+      mediaUrl: source,
+      publicBaseUrl,
+      maxBytes: preview ? Math.min(maxBytes, LINE_PREVIEW_MAX_BYTES) : maxBytes,
+      mediaAccess: opts.mediaAccess,
+      validateBeforePersist: ({ contentType, buffer }) => {
+        const kind = contentType ? LINE_MEDIA_KIND_BY_MIME[contentType] : undefined;
+        if (!kind || (preview && kind !== "image")) {
+          throw new Error(
+            preview
+              ? "LINE video previews require a JPEG or PNG image"
+              : "LINE local media must be JPEG, PNG, MP4, MP3, or M4A",
+          );
+        }
+        if (!preview) {
+          loadedKind = kind;
+          needsImagePreview = kind === "image" && buffer.length > LINE_PREVIEW_MAX_BYTES;
+        }
+      },
+    });
+  };
+  const trimmedUrl = await prepareUrl(mediaUrl.trim());
+  const preview = opts.previewImageUrl?.trim();
+  const previewImageUrl = preview ? await prepareUrl(preview, true) : undefined;
+  const { mediaKind, kindSource } = resolveLineMediaKind(trimmedUrl, opts, loadedKind);
+  switch (mediaKind) {
     case "unsupported":
-      return lineMediaUrlFallback(resolved.mediaUrl);
+      return { type: "text", text: trimmedUrl };
     case "video": {
-      const previewImageUrl = resolved.previewImageUrl?.trim();
       if (previewImageUrl) {
         return {
           type: "video",
-          originalContentUrl: resolved.mediaUrl,
+          originalContentUrl: trimmedUrl,
           previewImageUrl,
-          // LINE accepts tracking ids for users although its SDK omits the field.
-          ...(allowTrackingId && resolved.trackingId ? { trackingId: resolved.trackingId } : {}),
+          ...(isLineUserTarget(target) && opts.trackingId ? { trackingId: opts.trackingId } : {}),
         };
       }
-      // LINE always needs a poster for a video. Explicit kind or video-only
-      // metadata keeps the missing field visible; only URL inference degrades.
-      if (resolved.kindSource !== "url") {
+      if (kindSource !== "url") {
         throw new Error("LINE video messages require previewImageUrl to reference an image URL");
       }
-      return lineMediaUrlFallback(resolved.mediaUrl);
+      return { type: "text", text: trimmedUrl };
     }
     case "audio":
       return {
         type: "audio",
-        originalContentUrl: resolved.mediaUrl,
-        duration: resolved.durationMs ?? 60000,
+        originalContentUrl: trimmedUrl,
+        duration: opts.durationMs ?? 60000,
       };
     default:
       return {
         type: "image",
-        originalContentUrl: resolved.mediaUrl,
-        previewImageUrl: resolved.previewImageUrl ?? resolved.mediaUrl,
+        originalContentUrl: trimmedUrl,
+        previewImageUrl:
+          previewImageUrl ||
+          (needsImagePreview ? await prepareUrl(mediaUrl.trim(), true) : trimmedUrl),
       };
   }
 }

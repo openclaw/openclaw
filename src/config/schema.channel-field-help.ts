@@ -1,10 +1,5 @@
 import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
 
-/**
- * Help text for the channel leaves every channel inherits from the shared
- * account shape. Channels declare their own hints for provider-specific keys;
- * without this table those shared keys render as a bare label in the Control UI.
- */
 const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
   ackReaction: "Emoji reaction added to an inbound message while the agent works on it.",
   accounts: "Additional named accounts for this channel. Each one takes the same settings.",
@@ -37,16 +32,15 @@ const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
     'Who may use the agent in groups: "allowlist" trusts groupAllowFrom, "open" allows any group, "disabled" turns group chat off.',
   groups: "Per-group overrides, keyed by group id.",
   healthMonitor: "Per-channel opt-out for the health monitor that restarts stalled channels.",
-  heartbeatVisibility: "Which heartbeat results this channel shows.",
   historyLimit:
     "Channel-specific history limit. Consult channel guidance for observed-message windows and session user-turn trimming; zero has different meanings for those consumers.",
   legacyWebhook:
-    "Legacy webhook listener settings. Omit to retain the channel's default port, or set false after moving callbacks to the Gateway to close the old port.",
+    "Explicit legacy webhook listener endpoint. Doctor pins existing installations once. After moving callbacks to the Gateway, remove the pin or set false to disable inherited forwarding.",
   markdown: "Markdown rendering overrides for this channel.",
   mediaMaxMb: "Per-attachment media limit in MiB. Channel transport limits still apply.",
   mentionPatterns: "Extra patterns that count as mentioning the agent in group chats.",
   model: "Model override for runs started from this channel.",
-  name: "Display name for this account in the Control UI and logs.",
+  name: "Display name for this account in the web app and logs.",
   network: "Outbound network settings for this channel, such as timeouts and retries.",
   proxy: "Proxy used for this channel's outbound connections.",
   reactionAllowlist:
@@ -71,17 +65,11 @@ const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
   webhookUrl: "Public URL the provider should deliver webhooks to.",
 };
 
-// Only the channel root and its per-account mirror share this vocabulary. Deeper
-// paths (a Discord guild channel's `enabled`, a Slack DM block) mean something
-// narrower, so they keep whatever help their own channel declares.
 const SHARED_CHANNEL_FIELD_PATH = /^channels\.[^.]+(?:\.accounts\.[^.]+)?\.([^.]+)$/;
 
-/** Fill missing help on shared channel leaves without overriding channel hints. */
 export function applySharedChannelFieldHelp(hints: ConfigUiHints): ConfigUiHints {
   const next: ConfigUiHints = { ...hints };
   for (const [path, hint] of Object.entries(hints)) {
-    // Any declared help wins, including "" — that is how a channel suppresses
-    // shared wording that does not fit its provider.
     if (hint?.help !== undefined) {
       continue;
     }

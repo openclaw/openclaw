@@ -1,35 +1,27 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { resolveGatewayErrorDetailCode, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronDeliveryStatus,
+  CronRunLogEntry,
   CronRunScope,
   CronRunsResult,
-  CronRunsStatusFilter,
   CronRunsStatusValue,
   CronSortDir,
 } from "../../api/types.ts";
-import { formatUiError } from "../format-error.ts";
-import type { CronState } from "./types.ts";
+import { formatUiError, formatUiExternalText } from "../format-error.ts";
+import { isGatewayAccessDeniedError, isMissingOperatorReadScopeError } from "../gateway-errors.ts";
+import type { CronRunsFailure, CronState } from "./types.ts";
 
 type CronRunsLoadStatus = "ok" | "error" | "skipped";
-export type CronRunsViewState = "idle" | "pending" | "failed" | "ready";
-
-function normalizeCronRunsPageMeta(page: CronRunsResult, pageCount: number) {
-  const total = Math.max(0, Math.floor(asFiniteNumber(page.total) ?? pageCount));
-  const offset = Math.max(0, Math.floor(asFiniteNumber(page.offset) ?? 0));
-  const hasMore = typeof page.hasMore === "boolean" ? page.hasMore : offset + pageCount < total;
-  const next = asFiniteNumber(page.nextOffset);
-  const nextOffset =
-    next !== undefined ? Math.max(0, Math.floor(next)) : hasMore ? offset + pageCount : null;
-  return { total, hasMore, nextOffset };
-}
+export type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
 
 export function clearCronRunsPage(state: CronState) {
   cronRunsViews.delete(state);
   state.cronRunsError = null;
   state.cronRuns = [];
-  state.cronRunsTotal = 0;
+  state.cronRunsScriptOffer = null;
   state.cronRunsHasMore = false;
   state.cronRunsNextOffset = null;
 }
@@ -39,10 +31,10 @@ type CronRunsRequestIdentity = {
   agentId: string | null;
   scope: CronRunScope;
   jobId: string | null;
+  runId: string | null;
   limit: number;
   offset: number;
   statuses: CronRunsStatusValue[];
-  status: CronRunsStatusFilter;
   deliveryStatuses: CronDeliveryStatus[];
   query: string;
   sortDir: CronSortDir;
@@ -50,21 +42,29 @@ type CronRunsRequestIdentity = {
   queued?: Deferred<CronRunsLoadStatus>;
 };
 
-// The selected state owns overview, per-job, filtered, and paginated requests.
-// Mutation completions refresh this view without supplying another job identity.
-// Only its latest exact request may replace the history, error, or load state.
 const activeCronRunsRequests = new WeakMap<CronState, CronRunsRequestIdentity>();
-// Rows and failures belong to the query even after its request settles.
 const cronRunsViews = new WeakMap<CronState, CronRunsRequestIdentity>();
+
+function byRunTimestamp(direction: CronSortDir) {
+  return (a: CronRunLogEntry, b: CronRunLogEntry) =>
+    direction === "asc" ? a.ts - b.ts : b.ts - a.ts;
+}
+
+export function getCronRunsForDisplay(state: CronState): CronRunLogEntry[] {
+  const view = cronRunsViews.get(state);
+  return view && view.sortDir !== state.cronRunsSortDir
+    ? state.cronRuns.toSorted(byRunTimestamp(state.cronRunsSortDir))
+    : state.cronRuns;
+}
 
 function matchesCronRunsView(state: CronState, request: CronRunsRequestIdentity): boolean {
   return (
     state.client === request.client &&
     state.cronAgentId === request.agentId &&
     state.cronRunsScope === request.scope &&
+    (state.cronRunsRunId ?? null) === request.runId &&
     (request.scope !== "job" || state.cronRunsJobId === request.jobId) &&
     state.cronRunsLimit === request.limit &&
-    state.cronRunsStatusFilter === request.status &&
     state.cronRunsQuery.trim() === request.query &&
     state.cronRunsSortDir === request.sortDir &&
     state.cronRunsStatuses.length === request.statuses.length &&
@@ -88,14 +88,25 @@ function ownsCronRunsRequest(state: CronState, request: CronRunsRequestIdentity)
 
 export function getCronRunsViewState(state: CronState): CronRunsViewState {
   const active = activeCronRunsRequests.get(state);
-  if (active && ownsCronRunsRequest(state, active)) {
-    return "pending";
-  }
   const view = cronRunsViews.get(state);
-  if (!view || !matchesCronRunsView(state, view)) {
+  const hasCurrentView = view !== undefined && matchesCronRunsView(state, view);
+  if (active && ownsCronRunsRequest(state, active)) {
+    return hasCurrentView && state.cronRunsError === null ? "refreshing" : "pending";
+  }
+  if (!hasCurrentView) {
     return "idle";
   }
   return state.cronRunsError === null ? "ready" : "failed";
+}
+
+export async function retryCronRuns(state: CronState): Promise<CronRunsLoadStatus> {
+  if (getCronRunsViewState(state) === "failed") {
+    const reason = state.cronRunsError?.reason;
+    if (reason === "load" || reason === "more") {
+      return loadCronRuns(state, { append: reason === "more" });
+    }
+  }
+  return "skipped";
 }
 
 export async function loadCronRuns(
@@ -103,7 +114,12 @@ export async function loadCronRuns(
   opts?: { append?: boolean; coalesce?: boolean },
 ): Promise<CronRunsLoadStatus> {
   const client = state.client;
-  if (!client || !state.connected || state.canRefresh?.() === false) {
+  if (
+    !client ||
+    !state.connected ||
+    state.canRefresh?.() === false ||
+    state.canRefreshRuns?.() === false
+  ) {
     return "skipped";
   }
   const scope = state.cronRunsScope;
@@ -129,7 +145,6 @@ export async function loadCronRuns(
     active.jobId === (scope === "job" ? activeJobId : null) &&
     ownsCronRunsRequest(state, active)
   ) {
-    // Events invalidate one compatible read, never an explicit filter or mutation.
     return (active.queued ??= createDeferredCore<CronRunsLoadStatus>()).promise;
   }
   const request: CronRunsRequestIdentity = {
@@ -137,17 +152,16 @@ export async function loadCronRuns(
     agentId: state.cronAgentId,
     scope,
     jobId: scope === "job" ? activeJobId : null,
+    runId: state.cronRunsRunId ?? null,
     limit: state.cronRunsLimit,
     offset: append ? Math.max(0, state.cronRunsNextOffset ?? state.cronRuns.length) : 0,
     statuses: [...state.cronRunsStatuses],
-    status: state.cronRunsStatusFilter,
     deliveryStatuses: [...state.cronRunsDeliveryStatuses],
     query: state.cronRunsQuery.trim(),
     sortDir: state.cronRunsSortDir,
     append,
   };
   activeCronRunsRequests.set(state, request);
-  // Retained rows cannot authorize an append until their replacement page arrives.
   if (!append) {
     state.cronRunsHasMore = false;
     state.cronRunsNextOffset = null;
@@ -155,14 +169,14 @@ export async function loadCronRuns(
   state.cronRunsLoadingMore = append;
   try {
     const res = await client.request<CronRunsResult>("cron.runs", {
-      // An exact job owns its history; the overview's agent filter may select another owner.
+      view: "summary",
       ...(request.scope === "all" && request.agentId ? { agentId: request.agentId } : {}),
       scope: request.scope,
       id: request.jobId ?? undefined,
+      runId: request.runId ?? undefined,
       limit: request.limit,
       offset: request.offset,
       statuses: request.statuses.length > 0 ? request.statuses : undefined,
-      status: request.status,
       deliveryStatuses: request.deliveryStatuses.length > 0 ? request.deliveryStatuses : undefined,
       query: request.query || undefined,
       sortDir: request.sortDir,
@@ -172,19 +186,46 @@ export async function loadCronRuns(
     }
     cronRunsViews.set(state, request);
     state.cronRunsError = null;
-    const entries = Array.isArray(res.entries) ? res.entries : [];
-    state.cronRuns = append ? [...state.cronRuns, ...entries] : entries;
-    const meta = normalizeCronRunsPageMeta(res, entries.length);
-    state.cronRunsTotal = Math.max(meta.total, state.cronRuns.length);
-    state.cronRunsHasMore = meta.hasMore;
-    state.cronRunsNextOffset = meta.nextOffset;
+    if (append) {
+      const last = state.cronRuns.at(-1);
+      const first = res.entries[0];
+      const combined = state.cronRuns.concat(res.entries);
+      const compare = byRunTimestamp(request.sortDir);
+      state.cronRuns =
+        last && first && compare(last, first) > 0 ? combined.toSorted(compare) : combined;
+    } else {
+      state.cronRuns = res.entries;
+      state.cronRunsScriptOffer = res.scriptOffer ?? null;
+    }
+    state.cronRunsHasMore = res.hasMore;
+    state.cronRunsNextOffset = res.nextOffset;
     return "ok";
   } catch (err) {
     if (!ownsCronRunsRequest(state, request) || request.queued) {
       return "skipped";
     }
     cronRunsViews.set(state, request);
-    state.cronRunsError = formatUiError(err);
+    let reason: CronRunsFailure["reason"] = append ? "more" : "load";
+    if (readCronJobNotFoundError(err)) {
+      reason = "automationUnavailable";
+    } else if (isMissingOperatorReadScopeError(err)) {
+      reason = "readAccess";
+    } else if (isGatewayAccessDeniedError(err)) {
+      reason = "accessDenied";
+    } else if (
+      err instanceof GatewayProtocolRequestError &&
+      (err.gatewayCode === ErrorCodes.INVALID_REQUEST ||
+        resolveGatewayErrorDetailCode(err) === "CRON_STORE_SELECTION_REQUIRED")
+    ) {
+      reason = "blocked";
+    }
+    state.cronRunsError = {
+      reason,
+      detail:
+        err instanceof GatewayProtocolRequestError
+          ? formatUiExternalText(err.message)
+          : formatUiError(err),
+    };
     return "error";
   } finally {
     const reload = ownsCronRunsRequest(state, request);
@@ -194,17 +235,31 @@ export async function loadCronRuns(
         state.cronRunsLoadingMore = false;
       }
     }
-    // Publish successful progress even when dirty. The tail belongs to queued
-    // callers, so sustained events cannot hold the original mutation open.
     request.queued?.resolve(reload ? loadCronRuns(state, opts) : "skipped");
   }
 }
 
-export async function loadMoreCronRuns(state: CronState) {
-  if (state.cronRunsScope === "job" && !state.cronRunsJobId) {
-    return;
+export function selectCronRunsForJob(
+  state: CronState,
+  jobId: string | null,
+  runId: string | null = null,
+) {
+  updateCronRunsFilter(state, {
+    cronRunsScope: jobId === null ? "all" : "job",
+    cronRunsRunId: runId,
+  });
+  if (runId) {
+    updateCronRunsFilter(state, {
+      cronRunsQuery: "",
+      cronRunsStatuses: [],
+      cronRunsDeliveryStatuses: [],
+    });
   }
-  await loadCronRuns(state, { append: true });
+  state.cronRunsJobId = jobId;
+  const view = cronRunsViews.get(state);
+  if (!view || !matchesCronRunsView(state, view)) {
+    clearCronRunsPage(state);
+  }
 }
 
 export function updateCronRunsFilter(
@@ -213,28 +268,25 @@ export function updateCronRunsFilter(
     Pick<
       CronState,
       | "cronRunsScope"
+      | "cronRunsRunId"
       | "cronRunsStatuses"
       | "cronRunsDeliveryStatuses"
-      | "cronRunsStatusFilter"
       | "cronRunsQuery"
       | "cronRunsSortDir"
     >
   >,
 ) {
   state.cronRunsScope = patch.cronRunsScope ?? state.cronRunsScope;
-  if (Array.isArray(patch.cronRunsStatuses)) {
-    state.cronRunsStatuses = patch.cronRunsStatuses;
-    state.cronRunsStatusFilter = patch.cronRunsStatuses[0] ?? "all";
+  if (patch.cronRunsRunId !== undefined) {
+    state.cronRunsRunId = patch.cronRunsRunId;
   }
-  if (Array.isArray(patch.cronRunsDeliveryStatuses)) {
+  if (patch.cronRunsStatuses !== undefined) {
+    state.cronRunsStatuses = patch.cronRunsStatuses;
+  }
+  if (patch.cronRunsDeliveryStatuses !== undefined) {
     state.cronRunsDeliveryStatuses = patch.cronRunsDeliveryStatuses;
   }
-  if (patch.cronRunsStatusFilter) {
-    state.cronRunsStatusFilter = patch.cronRunsStatusFilter;
-    state.cronRunsStatuses =
-      patch.cronRunsStatusFilter === "all" ? [] : [patch.cronRunsStatusFilter];
-  }
-  if (typeof patch.cronRunsQuery === "string") {
+  if (patch.cronRunsQuery !== undefined) {
     state.cronRunsQuery = patch.cronRunsQuery;
   }
   state.cronRunsSortDir = patch.cronRunsSortDir ?? state.cronRunsSortDir;

@@ -30,14 +30,12 @@ import {
 import { sliceMarkdownIR, sliceMarkdownIRRanges } from "./ir-slice.js";
 import { computeNextMappedBlockStarts, sourceBlockNewlineCount } from "./ir-source-spacing.js";
 import {
-  clampAnnotationSpans,
-  clampLinkSpans,
-  clampStyleSpans,
   copyMarkdownLinkSpan,
   createMarkdownLinkSpan,
   createStyleSpan,
-  mergeAnnotationSpans,
-  mergeStyleSpans,
+  sliceAnnotationSpans,
+  sliceLinkSpans,
+  sliceStyleSpans,
   type MarkdownAnnotationSpan,
   type MarkdownLinkSpan,
   type MarkdownStyle,
@@ -146,7 +144,6 @@ type MarkdownTableSource = {
 };
 type MarkdownTableWithSource = MarkdownTableMeta & { source?: MarkdownTableSource };
 
-/** Private source coordinates do not change the serialized native-table payload. */
 export function getMarkdownTableSource(table: MarkdownTableWithSource) {
   return table.source;
 }
@@ -207,33 +204,18 @@ type RenderState = RenderTarget & {
 };
 
 export type MarkdownParseOptions = {
-  /** Mark assistant-authored transcript-role headers after Markdown parsing. */
   assistantTranscriptRoleHeaders?: boolean;
   linkify?: boolean;
   enableSpoilers?: boolean;
-  /** Parse authored HTML <u>/<ins> tags into underline spans. */
   enableHtmlUnderline?: boolean;
-  /** Preserve task-list checkboxes as semantic list markers. */
   enableTaskLists?: boolean;
   headingStyle?: "none" | "bold" | "rich";
   blockquotePrefix?: string;
   autolink?: boolean;
-  /** How to render tables (off|bullets|code|block). Default: off. */
   tableMode?: MarkdownTableMode;
-  /** Visible text emitted for a thematic break. Default: ───. */
   horizontalRuleText?: string;
-  /** Preserve source line spacing after headings and code blocks. */
   preserveSourceBlockSpacing?: boolean;
-  /**
-   * Treat Python-style `__name__` member, call, argument, and index identifiers as literal text
-   * instead of emphasis delimiters. Disabled by default.
-   */
   preserveDunderIdentifiers?: boolean;
-  /**
-   * Let links with any scheme (file:, data:, javascript:, ...) tokenize instead
-   * of being dropped by markdown-it's built-in denylist. Only set this when the
-   * caller's own `buildLink` already applies a scheme allowlist downstream.
-   */
   allowAllLinkSchemes?: boolean;
 };
 
@@ -253,8 +235,6 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
   state.headingLineEnd = undefined;
 }
 
-// These eight parser switches bound the prepared configurations to 256 entries.
-// Parse state and rendered options remain local to each markdownToIRWithMeta call.
 const markdownParsers = new Map<number, MarkdownItParser>();
 
 function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
@@ -295,9 +275,6 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     parseHtmlLexeme(state, silent, enableHtmlUnderline),
   );
   if (options.enableSpoilers) {
-    // Spoiler delimiters can surround a line-leading role header. Normalize
-    // them before semantic detection so later rendering cannot expose a role
-    // boundary that the assistant annotation pass never saw.
     md.core.ruler.before("assistant_transcript_roles", "markdown_core_spoilers", (state) => {
       applySpoilerTokens(state.tokens as MarkdownToken[]);
     });
@@ -321,17 +298,12 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     md.disable("autolink");
   }
   if (options.allowAllLinkSchemes) {
-    // markdown-it's default validateLink drops file:/javascript:/vbscript:/data:
-    // links before they ever tokenize as a link, so the raw `[label](href)`
-    // source leaks through unparsed. Scheme allowlisting belongs to the
-    // renderer's own buildLink policy, not this parser (see image-spans.ts).
     md.validateLink = () => true;
   }
   markdownParsers.set(key, md);
   return md;
 }
 
-/** Count fenced code body characters using the same block grammar as rendering. */
 export function countMarkdownFencedCodeChars(markdown: string): number {
   if (!markdown.includes("```") && !markdown.includes("~~~")) {
     return 0;
@@ -340,14 +312,12 @@ export function countMarkdownFencedCodeChars(markdown: string): number {
   let count = 0;
   for (const token of parser.parse(markdown, {})) {
     if (token.type === "fence") {
-      // The parser's final LF frames the code body; counting it shifts the speech threshold.
       count += token.content.length - (token.content.endsWith("\n") ? 1 : 0);
     }
   }
   return count;
 }
 
-/** Locate table source ranges using the same block grammar as table rendering. */
 export function findMarkdownTableRanges(markdown: string): Array<{ start: number; end: number }> {
   if (!markdown.includes("|")) {
     return [];
@@ -383,8 +353,6 @@ function preserveDunderIdentifier(state: StateInline, silent: boolean): boolean 
   if (!member && !call && !functionArgument && !index) {
     return false;
   }
-  // markdown-it also invokes matching rules silently while scanning labels;
-  // both modes must consume the same source span.
   if (!silent) {
     state.push("text", "", 0).content = identifier;
   }
@@ -433,18 +401,11 @@ function parseHtmlLexeme(state: StateInline, silent: boolean, enableUnderline: b
   const underlineTag =
     enableUnderline && tag && (tag.name === "u" || tag.name === "ins") ? tag : undefined;
   if (!silent) {
-    const token = state.push(
-      !underlineTag || underlineTag.selfClosing
-        ? RAW_HTML_TOKEN_TYPE
-        : underlineTag.closing
-          ? "underline_close"
-          : "underline_open",
-      "",
-      0,
-    );
-    if (!underlineTag || underlineTag.selfClosing) {
-      // Preserve the complete lexeme before entity decoding or text joining; raw
-      // anchors intentionally leave linkLevel unchanged so their bodies still linkify.
+    if (underlineTag && !underlineTag.selfClosing) {
+      const type = underlineTag.closing ? "underline_close" : "underline_open";
+      state.push(type, "", 0).markup = raw;
+    } else {
+      const token = state.push(RAW_HTML_TOKEN_TYPE, "", 0);
       token.content = raw;
       if (tag) {
         defineMetadata(token, "htmlTags", [tag]);
@@ -511,7 +472,7 @@ function injectSpoilersIntoInline(tokens: MarkdownToken[]): MarkdownToken[] {
   const usableDelims = totalDelims - (totalDelims % 2);
 
   const result: MarkdownToken[] = [];
-  const state = { spoilerOpen: false };
+  let spoilerOpen = false;
   let consumedDelims = 0;
 
   for (const token of tokens) {
@@ -530,9 +491,7 @@ function injectSpoilersIntoInline(tokens: MarkdownToken[]): MarkdownToken[] {
     while (index < content.length) {
       const next = content.indexOf("||", index);
       if (next === -1) {
-        if (index < content.length) {
-          result.push(createTextToken(token, content.slice(index)));
-        }
+        result.push(createTextToken(token, content.slice(index)));
         break;
       }
       if (consumedDelims >= usableDelims) {
@@ -543,9 +502,9 @@ function injectSpoilersIntoInline(tokens: MarkdownToken[]): MarkdownToken[] {
         result.push(createTextToken(token, content.slice(index, next)));
       }
       consumedDelims += 1;
-      state.spoilerOpen = !state.spoilerOpen;
+      spoilerOpen = !spoilerOpen;
       result.push({
-        type: state.spoilerOpen ? "spoiler_open" : "spoiler_close",
+        type: spoilerOpen ? "spoiler_open" : "spoiler_close",
       });
       index = next + 2;
     }
@@ -583,21 +542,14 @@ function openStyle(state: RenderState, style: MarkdownStyle) {
   target.openStyles.push({ style, start: target.text.length });
 }
 
-function closeStyle(
-  state: RenderState,
-  style: MarkdownStyle,
-  options?: { trimTrailingParagraphSeparator?: boolean },
-) {
+function closeStyle(state: RenderState, style: MarkdownStyle, rangeEnd?: number) {
   const target = resolveRenderTarget(state);
   for (let i = target.openStyles.length - 1; i >= 0; i -= 1) {
     const open = target.openStyles.at(i);
     if (open?.style === style) {
       const start = open.start;
       target.openStyles.splice(i, 1);
-      const end =
-        options?.trimTrailingParagraphSeparator && target.text.endsWith("\n\n")
-          ? target.text.length - 2
-          : target.text.length;
+      const end = rangeEnd ?? target.text.length;
       if (end > start) {
         target.styles.push({ start, end, style });
       }
@@ -618,8 +570,6 @@ function appendParagraphSeparator(
     const currentList = state.env.listStack[state.env.listStack.length - 1];
     const directListParagraphLevel = (currentList?.openLevel ?? 0) + 2;
     const itemEnd = state.openListItems.at(-1)?.sourceEndLine;
-    // Tight wrappers still separate sibling blocks inside their owning item.
-    // Item transitions keep their existing spacing at list_item_close.
     const hasFollowingBlock =
       nextBlockStart !== undefined && itemEnd !== undefined && nextBlockStart < itemEnd;
     if (
@@ -741,11 +691,6 @@ function renderInlineCode(state: RenderState, content: string) {
   target.styles.push({ start, end: start + content.length, style: "code" });
 }
 
-function resolveFenceLanguage(info: string | undefined): string | undefined {
-  const language = info?.trim().split(/\s+/, 1)[0]?.trim();
-  return language || undefined;
-}
-
 function renderCodeBlock(
   state: RenderState,
   content: string,
@@ -755,13 +700,13 @@ function renderCodeBlock(
   sourceMap?: [number, number] | null,
   codeClosed?: boolean,
 ) {
-  let code = content ?? "";
+  let code = content;
   if (!code.endsWith("\n")) {
     code = `${code}\n`;
   }
   const target = resolveRenderTarget(state);
   const start = target.text.length;
-  const language = resolveFenceLanguage(info);
+  const language = info?.trim().split(/\s+/, 1)[0] || undefined;
   target.text += code;
   target.styles.push(
     createStyleSpan({
@@ -849,7 +794,6 @@ function trimCell(cell: MarkdownTableCell): MarkdownTableCell {
   const text = cell.text;
   let start = text.length - text.trimStart().length;
   let end = text.trimEnd().length;
-  // Code owns its edge whitespace; only surrounding cell padding may be trimmed.
   for (const span of cell.styles) {
     if (span.style === "code") {
       start = Math.min(start, span.start);
@@ -896,7 +840,6 @@ function collectTableBlock(
     defineMetadata(table, "source", {
       start: (starts[first] ?? 0) + column,
       end: (starts[after - 1] ?? 0) + (lines[after - 1]?.length ?? 0),
-      // Continue list markers as indentation while retaining enclosing quote markers.
       prefix: (lines[first] ?? "").slice(0, column).replace(/[^\t >]/gu, " "),
       headers: tableState.sourceHeaders,
       rows: tableState.sourceRows,
@@ -913,6 +856,7 @@ function renderTable(state: RenderState) {
   const rows = table.rows.map((row) => row.map(trimCell));
   if (state.tableMode === "block") {
     collectTableBlock(state, table, headers, rows);
+    state.text += "\n";
     return;
   }
   if (state.tableMode === "bullets") {
@@ -1004,10 +948,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
       case "image": {
         const meta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
           ?.assistantTranscriptRoleImage;
-        appendImageAlternative(
-          resolveRenderTarget(state),
-          meta ?? { text: token.content ?? "", spans: [] },
-        );
+        appendImageAlternative(resolveRenderTarget(state), meta, token);
         break;
       }
       case "softbreak":
@@ -1066,12 +1007,13 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         openStyle(state, "blockquote");
         break;
       case "blockquote_close": {
-        closeStyle(state, "blockquote", { trimTrailingParagraphSeparator: true });
         const blockquote = state.blockquoteStack.pop();
         const end = Math.max(
           blockquote?.start ?? 0,
           state.text.endsWith("\n\n") ? state.text.length - 2 : state.text.length,
+          (state.collectedTables.at(-1)?.placeholderOffset ?? -1) + 1,
         );
+        closeStyle(state, "blockquote", end);
         if (blockquote) {
           state.blocks.push({ kind: "blockquote", ...blockquote, end });
         }
@@ -1141,7 +1083,6 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
             }),
           );
         }
-        // Avoid double newlines (nested list's last item already added newline)
         if (!state.text.endsWith("\n")) {
           state.text += "\n";
         }
@@ -1280,7 +1221,6 @@ function appendSpans<T extends { start: number; end: number }>(
   }
 }
 
-/** Transfers a separately owned IR slice, including its metadata, into an accumulator. */
 export function appendMarkdownIR(target: MarkdownIR, source: MarkdownIR): void {
   const offset = target.text.length;
   appendHtmlTags(target, source, offset);
@@ -1298,7 +1238,6 @@ export function appendMarkdownIR(target: MarkdownIR, source: MarkdownIR): void {
         marker.end += offset;
       }
     }
-    // Source-coordinate metadata stays anchored to the authored Markdown.
     for (const key of ["start", "end", "contentStart", "contentEnd"] as const) {
       const value = item[key];
       if (value !== undefined) {
@@ -1344,7 +1283,7 @@ function indexSourceLines(source: string) {
 export function markdownToIRWithMeta(
   markdown: string,
   options: MarkdownParseOptions = {},
-): { ir: MarkdownIR; hasTables: boolean; tables: MarkdownTableMeta[] } {
+): { ir: MarkdownIRWithMetadata; hasTables: boolean; tables: MarkdownTableMeta[] } {
   const source = markdown ?? "";
   const env: RenderEnv = {
     listStack: [],
@@ -1383,7 +1322,6 @@ export function markdownToIRWithMeta(
   renderTokens(tokens as MarkdownToken[], state);
   closeRemainingStyles(state);
 
-  // Preserve trailing whitespace inside code; trim generated trailing separators.
   const trimmedText = state.text.trimEnd();
   const trimmedLength = trimmedText.length;
   let codeEnd = 0;
@@ -1393,10 +1331,14 @@ export function markdownToIRWithMeta(
     }
     codeEnd = Math.max(codeEnd, span.end);
   }
-  const finalLength = Math.max(trimmedLength, codeEnd);
+  const finalLength = Math.max(
+    trimmedLength,
+    codeEnd,
+    (state.collectedTables.at(-1)?.placeholderOffset ?? -1) + 1,
+  );
   const finalText =
     finalLength === state.text.length ? state.text : state.text.slice(0, finalLength);
-  const annotations = mergeAnnotationSpans(clampAnnotationSpans(state.annotations, finalLength));
+  const annotations = sliceAnnotationSpans(state.annotations, 0, finalLength);
   const listItems = state.listItems.flatMap((item) => {
     const listMarker = item.listMarker
       ? sliceListMarker(item.listMarker, 0, finalLength)
@@ -1438,8 +1380,8 @@ export function markdownToIRWithMeta(
 
   const ir: MarkdownIR = {
     text: finalText,
-    styles: mergeStyleSpans(clampStyleSpans(state.styles, finalLength)),
-    links: clampLinkSpans(state.links, finalLength),
+    styles: sliceStyleSpans(state.styles, 0, finalLength),
+    links: sliceLinkSpans(state.links, 0, finalLength),
     ...(annotations.length > 0 ? { annotations } : {}),
     ...(listItems.length > 0 ? { listItems } : {}),
   };
@@ -1490,4 +1432,3 @@ export function chunkMarkdownIR(ir: MarkdownIR, limit: number): MarkdownIR[] {
     return slice;
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

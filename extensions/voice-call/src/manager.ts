@@ -4,17 +4,23 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
 import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./manager/context.js";
-import { processEvent as processManagerEvent, type ProcessEventResult } from "./manager/events.js";
+import {
+  isCallAdmitted,
+  processEvent as processManagerEvent,
+  type ProcessEventResult,
+} from "./manager/events.js";
 import { getCallByProviderCallId as getCallByProviderCallIdFromMaps } from "./manager/lookup.js";
 import {
   continueCall as continueCallWithContext,
   endCall as endCallWithContext,
+  hasConversationStreamConnect,
   initiateCall as initiateCallWithContext,
   sendDtmf as sendDtmfWithContext,
   speak as speakWithContext,
   speakInitialMessage as speakInitialMessageWithContext,
   type SpeakOptions,
 } from "./manager/outbound.js";
+import { copyCallRecord } from "./manager/state.js";
 import {
   findCallInStore,
   getCallHistoryFromStore,
@@ -22,8 +28,9 @@ import {
   persistCallRecord,
 } from "./manager/store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
-import { startMaxDurationTimer } from "./manager/timers.js";
+import { resolveCallMaxDurationSeconds, startMaxDurationTimer } from "./manager/timers.js";
 import type { VoiceCallProvider } from "./providers/base.js";
+import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import type { VoiceCallStateRuntime } from "./runtime-state.js";
 import { resolveDefaultVoiceCallStoreDir } from "./store-path.js";
 import {
@@ -36,30 +43,22 @@ import {
 } from "./types.js";
 import { resolveUserPath } from "./utils.js";
 
-function markRestoredCallSkipped(call: CallRecord, endReason: "completed" | "timeout"): void {
+function markRestoredCallSkipped(
+  call: CallRecord,
+  endReason: "completed" | "timeout" | "hangup-bot",
+): void {
   call.endedAt = Date.now();
   call.endReason = endReason;
   call.state = endReason;
-}
-
-function resolveDefaultStoreBase(config: VoiceCallConfig, storePath?: string): string {
-  const rawOverride = storePath?.trim() || config.store?.trim();
-  if (rawOverride) {
-    return resolveUserPath(rawOverride);
-  }
-  return resolveDefaultVoiceCallStoreDir();
 }
 
 export class CallManager {
   private activeCalls = new Map<CallId, CallRecord>();
   private providerCallIdMap = new Map<string, CallId>();
   private processedEventIds = new Set<string>();
-  private rejectedProviderCallIds = new Map<string, symbol>();
+  private rejectedProviderCallIds = new Set<string>();
   private provider: VoiceCallProvider | null = null;
-  private config: VoiceCallConfig;
-  private coreSession: VoiceCallCoreSessionConfig | undefined;
   private storePath: string;
-  private stateRuntime: VoiceCallStateRuntime["state"] | undefined;
   private webhookUrl: string | null = null;
   private activeTurnCalls = new Set<CallId>();
   private endCallOperations = new Map<CallId, Promise<CallEndResult>>();
@@ -97,7 +96,6 @@ export class CallManager {
     return pending;
   }
 
-  /** Stop is owned by runtime shutdown, after webhook and stream producers have closed. */
   stop(): Promise<void> {
     if (this.stopPromise) {
       return this.stopPromise;
@@ -135,43 +133,82 @@ export class CallManager {
     return this.stopPromise;
   }
 
-  /** Serialize transient metadata with persisted updates without adding event-store writes. */
   updateCallMetadata(
     call: CallRecord,
     update: (metadata: CallRecord["metadata"]) => CallRecord["metadata"],
+    options?: { persist?: boolean; assertCurrent?: () => void },
   ): Promise<void> {
     return this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () => {
-        if (this.activeCalls.get(call.callId) === call && !TerminalStates.has(call.state)) {
-          call.metadata = update(call.metadata ? { ...call.metadata } : undefined);
+        if (this.activeCalls.get(call.callId) !== call || TerminalStates.has(call.state)) {
+          if (options?.persist) {
+            throw new Error("Call has ended");
+          }
+          return;
         }
+        const next = copyCallRecord(call);
+        next.metadata = update(next.metadata);
+        if (options?.persist) {
+          await persistCallRecord(
+            this.storePath,
+            next,
+            this.stateRuntime,
+            options.assertCurrent ? { assertCurrent: options.assertCurrent } : undefined,
+          );
+        }
+        Object.assign(call, next);
       }),
     );
   }
 
-  /**
-   * Carrier-side stream session issuer. Wired by the runtime when realtime is
-   * enabled so the manager can pre-issue stream URLs for providers (e.g.
-   * Telnyx) that attach Media Streaming at dial or answer time.
-   */
+  onCallUpdated: CallManagerContext["onCallUpdated"];
+  beforeCallEnd: CallManagerContext["beforeCallEnd"];
+  playRealtimeVoicemail: CallManagerContext["playRealtimeVoicemail"];
+  beforeCarrierPlayback: CallManagerContext["beforeCarrierPlayback"];
+
+  private publishCallUpdate = (call: CallRecord): void => {
+    const work = this.onCallUpdated?.(call);
+    if (work) {
+      this.trackCallWork(work);
+    }
+  };
+
+  persistDeliveryStatus(snapshot: CallRecord): Promise<void> {
+    const work = this.mutationQueue.enqueue("state", async () => {
+      const current =
+        this.activeCalls.get(snapshot.callId) ??
+        (await findCallInStore(this.storePath, snapshot.callId, this.stateRuntime));
+      if (!current) {
+        throw new Error("Call delivery record is unavailable");
+      }
+      const next = copyCallRecord(current);
+      next.metadata = { ...next.metadata };
+      for (const key of ["callReport", "liveTranscriptDelivery"]) {
+        if (snapshot.metadata?.[key] !== undefined) {
+          next.metadata[key] = snapshot.metadata[key];
+        }
+      }
+      await persistCallRecord(this.storePath, next, this.stateRuntime);
+      if (this.activeCalls.get(snapshot.callId) === current) {
+        Object.assign(current, next);
+      }
+    });
+    this.trackCallWork(work);
+    return work;
+  }
+
   streamSessionIssuer: StreamSessionIssuer | undefined;
 
   constructor(
-    config: VoiceCallConfig,
+    private readonly config: VoiceCallConfig,
     storePath?: string,
-    coreSession?: VoiceCallCoreSessionConfig,
-    stateRuntime?: VoiceCallStateRuntime["state"],
+    private readonly coreSession?: VoiceCallCoreSessionConfig,
+    private readonly stateRuntime?: VoiceCallStateRuntime["state"],
   ) {
-    this.config = config;
-    this.coreSession = coreSession;
-    this.storePath = resolveDefaultStoreBase(config, storePath);
-    this.stateRuntime = stateRuntime;
+    const rawOverride = storePath?.trim() || config.store?.trim();
+    this.storePath = rawOverride ? resolveUserPath(rawOverride) : resolveDefaultVoiceCallStoreDir();
   }
 
-  /**
-   * Initialize the call manager with a provider.
-   * Verifies persisted calls with the provider and restarts timers.
-   */
   initialize(provider: VoiceCallProvider, webhookUrl: string): Promise<void> {
     if (this.closing) {
       return Promise.reject(new Error("Voice Call manager is stopping"));
@@ -204,30 +241,47 @@ export class CallManager {
       return;
     }
     this.processedEventIds = persisted.processedEventIds;
-    this.rejectedProviderCallIds = new Map();
+    this.rejectedProviderCallIds = new Set();
+
+    for (const call of persisted.interruptedDeliveries) {
+      const metadata = { ...call.metadata };
+      for (const key of ["callReport", "liveTranscriptDelivery"] as const) {
+        const status = metadata[key];
+        if (
+          status !== null &&
+          typeof status === "object" &&
+          "status" in status &&
+          status.status === "pending"
+        ) {
+          metadata[key] = {
+            ...status,
+            status: "failed",
+            error: "interrupted by restart",
+            at: Date.now(),
+          };
+        }
+      }
+      call.metadata = metadata;
+      await persistCallRecord(this.storePath, call, this.stateRuntime);
+    }
+    if (this.closing) {
+      return;
+    }
 
     const verified = await this.verifyRestoredCalls(provider, persisted.activeCalls);
     if (this.closing) {
       return;
     }
     const timers: Array<{ callId: CallId; deadline: number }> = [];
-    let skippedAlreadyElapsedTimers = 0;
     for (const [callId, call] of verified) {
       const maxDurationAnchor =
         call.answeredAt ??
         (call.state === "speaking" || call.state === "listening" ? call.startedAt : undefined);
       if (maxDurationAnchor !== undefined && !TerminalStates.has(call.state)) {
-        const elapsed = Date.now() - maxDurationAnchor;
-        const maxDurationMs = resolveVoiceCallSecondsTimerDelayMs(this.config.maxDurationSeconds);
-        if (elapsed >= maxDurationMs) {
-          // Already expired — remove instead of keeping
-          verified.delete(callId);
-          skippedAlreadyElapsedTimers += 1;
-          continue;
-        }
+        const maxDurationMs = resolveVoiceCallSecondsTimerDelayMs(
+          resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
+        );
         if (call.answeredAt === undefined) {
-          // Twilio streams can restore directly in speaking/listening without an
-          // answered webhook; anchoring at startedAt preserves bounded duration.
           call.answeredAt = maxDurationAnchor;
           await persistCallRecord(this.storePath, call, this.stateRuntime);
         }
@@ -237,7 +291,6 @@ export class CallManager {
         timers.push({ callId, deadline: maxDurationAnchor + maxDurationMs });
       }
     }
-    // Publish one restored view after every required write has completed.
     this.activeCalls = verified;
     this.providerCallIdMap = new Map();
     for (const [callId, call] of verified) {
@@ -254,22 +307,12 @@ export class CallManager {
       });
       console.log(`[voice-call] Restarted max-duration timer for restored call ${callId}`);
     }
-    if (skippedAlreadyElapsedTimers > 0) {
-      console.log(
-        `[voice-call] Skipped ${skippedAlreadyElapsedTimers} restored call(s) whose max-duration timer already elapsed`,
-      );
-    }
 
     if (verified.size > 0) {
       console.log(`[voice-call] Restored ${verified.size} active call(s) from store`);
     }
   }
 
-  /**
-   * Verify persisted calls with the provider before restoring.
-   * Calls without providerCallId or older than maxDurationSeconds are skipped.
-   * Transient provider errors keep the call (rely on timer fallback).
-   */
   private async verifyRestoredCalls(
     provider: VoiceCallProvider,
     candidates: Map<CallId, CallRecord>,
@@ -277,13 +320,12 @@ export class CallManager {
     if (candidates.size === 0) {
       return new Map();
     }
-
-    const maxAgeMs = resolveVoiceCallSecondsTimerDelayMs(this.config.maxDurationSeconds);
     const now = Date.now();
     const verified = new Map<CallId, CallRecord>();
     const verifyTasks: Promise<void>[] = [];
     let skippedNoProviderCallId = 0;
     let skippedOlderThanMaxDuration = 0;
+    let skippedNotAdmitted = 0;
     const skippedTerminalStatuses = new Map<string, number>();
     let keptVerifiedActive = 0;
     let keptUnknownProviderStatus = 0;
@@ -295,17 +337,42 @@ export class CallManager {
         if (this.closing) {
           break;
         }
-        // Skip calls without a provider ID — can't verify
+        try {
+          resolveCallAgentId(call);
+        } catch (error) {
+          console.warn(
+            `[voice-call] Skipped restored call ${callId}: ${formatErrorMessage(error)}`,
+          );
+          continue;
+        }
         if (!call.providerCallId) {
           skippedNoProviderCallId += 1;
           continue;
         }
 
-        // Skip calls older than maxDurationSeconds (time-based fallback)
-        if (now - call.startedAt > maxAgeMs) {
-          skippedOlderThanMaxDuration += 1;
-          markRestoredCallSkipped(call, "timeout");
+        const maxAgeMs = resolveVoiceCallSecondsTimerDelayMs(
+          resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
+        );
+        const expired = now - (call.answeredAt ?? call.startedAt) > maxAgeMs;
+        if (
+          expired ||
+          !isCallAdmitted(this.config, {
+            direction: call.direction,
+            from: call.from,
+            isCallback: typeof call.metadata?.callbackOfCallId === "string",
+          })
+        ) {
+          const reason = expired ? "timeout" : "hangup-bot";
+          if (expired) {
+            skippedOlderThanMaxDuration += 1;
+          } else {
+            skippedNotAdmitted += 1;
+          }
+          markRestoredCallSkipped(call, reason);
           await persistCallRecord(this.storePath, call, this.stateRuntime);
+          if (!this.closing) {
+            this.publishCallUpdate(call);
+          }
           if (this.closing) {
             break;
           }
@@ -313,11 +380,11 @@ export class CallManager {
             .hangupCall({
               callId,
               providerCallId: call.providerCallId,
-              reason: "timeout",
+              reason,
             })
             .catch((err: unknown) => {
               console.warn(
-                `[voice-call] Failed to hang up expired restored call ${callId}:`,
+                `[voice-call] Failed to hang up skipped restored call ${callId}:`,
                 err instanceof Error ? err.message : String(err),
               );
             });
@@ -331,6 +398,9 @@ export class CallManager {
               skippedTerminalStatuses.set(status, (skippedTerminalStatuses.get(status) ?? 0) + 1);
               markRestoredCallSkipped(call, "completed");
               await persistCallRecord(this.storePath, call, this.stateRuntime);
+              if (!this.closing) {
+                this.publishCallUpdate(call);
+              }
             } else if (result.isUnknown) {
               keptUnknownProviderStatus += 1;
               verified.set(callId, call);
@@ -340,12 +410,10 @@ export class CallManager {
             }
           },
           () => {
-            // A failed provider check keeps the call; failed persistence still rejects restore.
             keptVerificationFailures += 1;
             verified.set(callId, call);
           },
         );
-        // Later calls can await carrier work before the final drain observes this task.
         void task.catch(() => {});
         verifyTasks.push(task);
       }
@@ -361,35 +429,21 @@ export class CallManager {
         throw outcome.reason;
       }
     }
-    if (skippedNoProviderCallId > 0) {
-      console.log(
-        `[voice-call] Skipped ${skippedNoProviderCallId} restored call(s) with no providerCallId`,
-      );
-    }
-    if (skippedOlderThanMaxDuration > 0) {
-      console.log(
-        `[voice-call] Skipped ${skippedOlderThanMaxDuration} restored call(s) older than maxDurationSeconds`,
-      );
-    }
-    for (const [status, count] of [...skippedTerminalStatuses].toSorted(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      console.log(`[voice-call] Skipped ${count} restored call(s) with provider status: ${status}`);
-    }
-    if (keptVerifiedActive > 0) {
-      console.log(
-        `[voice-call] Kept ${keptVerifiedActive} restored call(s) confirmed active by provider`,
-      );
-    }
-    if (keptUnknownProviderStatus > 0) {
-      console.log(
-        `[voice-call] Kept ${keptUnknownProviderStatus} restored call(s) with unknown provider status (relying on timer)`,
-      );
-    }
-    if (keptVerificationFailures > 0) {
-      console.log(
-        `[voice-call] Kept ${keptVerificationFailures} restored call(s) after verification failure (relying on timer)`,
-      );
+    const summaries = [
+      ["Skipped", skippedNoProviderCallId, "with no providerCallId"],
+      ["Skipped", skippedOlderThanMaxDuration, "older than maxDurationSeconds"],
+      ["Skipped", skippedNotAdmitted, "no longer admitted by inbound policy"],
+      ...[...skippedTerminalStatuses]
+        .toSorted(([a], [b]) => a.localeCompare(b))
+        .map(([status, count]) => ["Skipped", count, `with provider status: ${status}`] as const),
+      ["Kept", keptVerifiedActive, "confirmed active by provider"],
+      ["Kept", keptUnknownProviderStatus, "with unknown provider status (relying on timer)"],
+      ["Kept", keptVerificationFailures, "after verification failure (relying on timer)"],
+    ] as const;
+    for (const [action, count, reason] of summaries) {
+      if (count > 0) {
+        console.log(`[voice-call] ${action} ${count} restored call(s) ${reason}`);
+      }
     }
     return verified;
   }
@@ -397,7 +451,7 @@ export class CallManager {
   async initiateCall(
     to: string,
     sessionKey?: string,
-    options?: OutboundCallOptions | string,
+    options?: OutboundCallOptions,
   ): Promise<{ callId: CallId; success: boolean; error?: string }> {
     return this.runOperation(() =>
       initiateCallWithContext(this.getContext(), to, sessionKey, options),
@@ -416,18 +470,12 @@ export class CallManager {
     return this.runOperation(() => sendDtmfWithContext(this.getContext(), callId, digits));
   }
 
-  /**
-   * Speak the initial message for a call (called when media stream connects).
-   */
   async speakInitialMessage(providerCallId: string): Promise<void> {
     return this.runOperation(() =>
       speakInitialMessageWithContext(this.getContext(), providerCallId),
     );
   }
 
-  /**
-   * Continue call: speak prompt, then wait for user's final transcript.
-   */
   async continueCall(
     callId: CallId,
     prompt: string,
@@ -461,10 +509,12 @@ export class CallManager {
       transcriptWaiters: this.transcriptWaiters,
       maxDurationTimers: this.maxDurationTimers,
       initialMessageInFlight: this.initialMessageInFlight,
+      onCallUpdated: this.publishCallUpdate,
+      beforeCallEnd: this.beforeCallEnd,
+      playRealtimeVoicemail: this.playRealtimeVoicemail,
+      beforeCarrierPlayback: this.beforeCarrierPlayback,
       onCallerSpeech: (call) => this.invalidateAutoResponse(call),
-      onCallAnswered: (call) => {
-        this.maybeSpeakInitialMessageOnAnswered(call);
-      },
+      onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),
       streamSessionIssuer: this.streamSessionIssuer,
     };
   }
@@ -474,8 +524,6 @@ export class CallManager {
   }
 
   createAutoResponseGuard(call: CallRecord): { isCurrent: () => boolean; release: () => void } {
-    // Call identity fences restored/replaced records; generation identity fences
-    // newer speech without cancelling agent work that was already accepted.
     const owner = Symbol("automatic response");
     this.autoResponseOwners.set(call, owner);
     return {
@@ -496,18 +544,6 @@ export class CallManager {
     this.autoResponseOwners.delete(call);
   }
 
-  private shouldDeferConversationInitialMessageUntilStreamConnect(): boolean {
-    if (!this.provider || this.provider.name !== "twilio" || !this.config.streaming.enabled) {
-      return false;
-    }
-
-    if (typeof this.provider.isConversationStreamConnectEnabled !== "function") {
-      return false;
-    }
-
-    return this.provider.isConversationStreamConnectEnabled();
-  }
-
   private maybeSpeakInitialMessageOnAnswered(call: CallRecord): void {
     const initialMessage = normalizeOptionalString(call.metadata?.initialMessage) ?? "";
 
@@ -515,17 +551,12 @@ export class CallManager {
       return;
     }
 
-    // Notify mode should speak as soon as the provider reports "answered".
-    // Conversation mode should defer only when the Twilio stream-connect path
-    // is actually available; otherwise speak immediately on answered.
-    const mode = (call.metadata?.mode as string | undefined) ?? "conversation";
+    const mode = call.metadata?.mode ?? "conversation";
     if (mode === "conversation") {
-      if (this.config.realtime.enabled) {
-        return;
-      }
-      const shouldWaitForStreamConnect =
-        this.shouldDeferConversationInitialMessageUntilStreamConnect();
-      if (shouldWaitForStreamConnect) {
+      if (
+        this.config.realtime.enabled ||
+        hasConversationStreamConnect(this.provider, this.config)
+      ) {
         return;
       }
     } else if (mode !== "notify") {
@@ -547,7 +578,10 @@ export class CallManager {
     return this.activeCalls.get(callId);
   }
 
-  /** Await admitted identity updates before resolving a token-bound stream's active call. */
+  isInitialMessageInFlight(callId: CallId): boolean {
+    return this.initialMessageInFlight.has(callId);
+  }
+
   getCallForStream(callId: CallId): Promise<CallRecord | undefined> {
     return this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () =>
@@ -568,7 +602,6 @@ export class CallManager {
     return Array.from(this.activeCalls.values());
   }
 
-  /** Resolve a status record from active state or the retained event store. */
   async getCallFromMemoryOrStore(callId: CallId): Promise<CallRecord | undefined> {
     const active = this.getCall(callId) ?? this.getCallByProviderCallId(callId);
     if (active) {

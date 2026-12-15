@@ -1,9 +1,7 @@
 import path from "node:path";
-import { capturePolicyTransitions, revokeTranscriptStartRetries } from "./capture-startup.js";
+import { activeSessions, revokeTranscriptStartRetries } from "./capture-startup.js";
 import { persistTranscriptSummary } from "./capture-summary.js";
 import {
-  activeSessions,
-  startingSessions,
   finalizeTranscriptCapture,
   isTranscriptSelectionCurrent,
   isTranscriptSelectionOwned,
@@ -13,9 +11,9 @@ import {
   type TranscriptsRuntimeContext,
 } from "./capture.js";
 import { resolveTranscriptsConfig } from "./config.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
 import { TranscriptsSummaryChangedError } from "./store-errors.js";
 import { TranscriptsStore } from "./store.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 export function createTranscriptsStore(ctx: TranscriptsRuntimeContext): TranscriptsStore {
   return new TranscriptsStore(path.join(ctx.stateDir, "transcripts"), {
@@ -23,8 +21,6 @@ export function createTranscriptsStore(ctx: TranscriptsRuntimeContext): Transcri
   });
 }
 
-// Tool stop/import/summarize actions explicitly materialize artifacts, but a
-// divergent export must not turn a successful canonical summary write into failure.
 export async function exportTranscriptSummary(
   store: TranscriptsStore,
   session: TranscriptSessionDescriptor,
@@ -52,7 +48,6 @@ export async function stopTranscriptCapture(params: {
     sessionId,
     selector,
   });
-  // Authorization may await native policy while the provider retires this owner.
   const current = await isTranscriptSelectionCurrent(selection, params.store);
   params.ctx.assertCallerActive?.();
   if (!current || !isTranscriptSelectionOwned(selection)) {
@@ -116,6 +111,7 @@ export async function stopTranscriptCapture(params: {
       persisted = await persistTranscriptSummary({
         config: resolveTranscriptsConfig(params.ctx.config?.transcripts),
         cfg: params.ctx.config,
+        stateDir: params.ctx.stateDir,
         store: params.store,
         session: stoppedSession,
         expectedInputRevision: session.stoppedAt ? selection.historicalRevision : undefined,
@@ -142,34 +138,4 @@ export async function stopTranscriptCapture(params: {
       }
     }
   }
-}
-
-export function prepareTranscriptCaptureDisable(stateDir: string) {
-  const transition = Symbol("capture-policy");
-  capturePolicyTransitions.set(stateDir, transition);
-  const entries = [...new Set([...startingSessions.values(), ...activeSessions.values()])].filter(
-    (entry) => entry.directCapture?.stateDir === stateDir,
-  );
-  for (const entry of entries) {
-    entry.cleanupPending = true;
-    entry.abortStartup?.();
-  }
-  return {
-    async drain() {
-      const results = await Promise.allSettled(
-        entries.map(async (entry) => entry.directCapture?.drain()),
-      );
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (failures.length) {
-        throw new AggregateError(failures, "Transcript capture policy drainage failed");
-      }
-    },
-    resume: () => {
-      if (capturePolicyTransitions.get(stateDir) === transition) {
-        capturePolicyTransitions.delete(stateDir);
-      }
-    },
-  };
 }

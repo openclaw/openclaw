@@ -1,14 +1,12 @@
-// Startup control-UI origin tests cover runtime-only origin seeding for LAN
-// gateway binds without mutating persisted config.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { maybeSeedControlUiAllowedOriginsAtStartup } from "./startup-control-ui-origins.js";
 
 describe("maybeSeedControlUiAllowedOriginsAtStartup", () => {
-  it("applies origins seeded from runtime bind and port without persisting config", async () => {
+  it("applies origins seeded from runtime bind and port without persisting config", () => {
     const log = { info: vi.fn(), warn: vi.fn() };
 
-    const result = await maybeSeedControlUiAllowedOriginsAtStartup({
+    const result = maybeSeedControlUiAllowedOriginsAtStartup({
       config: { gateway: {} },
       log,
       runtimeBind: "lan",
@@ -27,10 +25,10 @@ describe("maybeSeedControlUiAllowedOriginsAtStartup", () => {
   it.each<OpenClawConfig>([
     { gateway: { controlUi: { allowedOrigins: ["https://control.example.com"] } } },
     { gateway: { publicOrigin: "https://control.example.com" } },
-  ])("does not rewrite an already configured origin policy: %j", async (config) => {
+  ])("does not rewrite an already configured origin policy: %j", (config) => {
     const log = { info: vi.fn(), warn: vi.fn() };
 
-    const result = await maybeSeedControlUiAllowedOriginsAtStartup({
+    const result = maybeSeedControlUiAllowedOriginsAtStartup({
       config,
       log,
       runtimeBind: "lan",

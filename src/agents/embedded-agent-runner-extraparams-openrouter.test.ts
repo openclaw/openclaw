@@ -1,4 +1,3 @@
-// Covers OpenRouter-specific extra-params payload and header behavior.
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -11,8 +10,6 @@ import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js
 import { testing as extraParamsTesting } from "./embedded-agent-runner/extra-params.test-support.js";
 
 beforeEach(() => {
-  // OpenRouter behavior is supplied through the provider-runtime seam so tests
-  // exercise the same wrapper boundary as production.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: ({ context }) => context.extraParams,
     resolveProviderExtraParamsForTransport: () => undefined,
@@ -57,9 +54,7 @@ afterEach(() => {
 
 describe("applyExtraParamsToAgent OpenRouter reasoning", () => {
   it("honors narrower camelCase response cache params over wider snake_case aliases", () => {
-    // Model-level camelCase config is narrower than broad defaults and should
-    // override snake_case aliases from defaults.
-    const calls: Array<{ headers?: Record<string, string> }> = [];
+    const calls: Array<{ headers?: NonNullable<Parameters<StreamFn>[2]>["headers"] }> = [];
     const baseStreamFn: StreamFn = (_model, _context, options) => {
       calls.push({ headers: options?.headers });
       return {} as ReturnType<StreamFn>;
@@ -179,8 +174,6 @@ describe("applyExtraParamsToAgent OpenRouter reasoning", () => {
   });
 
   it("does not inject effort when payload already has reasoning.max_tokens", () => {
-    // max_tokens and effort are mutually exclusive in OpenRouter reasoning
-    // payloads; caller-provided max_tokens must stay intact.
     const payload = runExtraParamsPayloadCase({
       provider: "openrouter",
       modelId: "openrouter/auto",

@@ -1,34 +1,12 @@
-// Source-aware gateway run option resolution shared by pre-action and runtime startup.
 import type { Command } from "commander";
 import { inheritOptionFromParent } from "../command-options.js";
 
-export type GatewayRunOpts = {
-  port?: unknown;
-  bind?: unknown;
-  token?: unknown;
-  auth?: unknown;
-  password?: unknown;
-  passwordFile?: unknown;
-  tailscale?: unknown;
-  tailscaleResetOnExit?: boolean;
-  allowUnconfigured?: boolean;
-  force?: boolean;
-  verbose?: boolean;
-  cliBackendLogs?: boolean;
+export type GatewayRunOpts = Partial<
+  Record<(typeof GATEWAY_RUN_VALUE_KEYS)[number], unknown> &
+    Record<Exclude<(typeof GATEWAY_RUN_BOOLEAN_KEYS)[number], "claudeCliLogs">, boolean>
+> & {
   /** @deprecated Use cliBackendLogs. */
   claudeCliLogs?: boolean;
-  wsLog?: unknown;
-  compact?: boolean;
-  rawStream?: boolean;
-  rawStreamPath?: unknown;
-  dev?: boolean;
-  ambientChannels?: boolean;
-  devAmbientChannels?: boolean;
-  reset?: boolean;
-  /** Internal Windows Task Scheduler bridge; hidden from normal CLI help. */
-  taskSupervisor?: boolean;
-  /** Internal isolated update rehearsal, hidden from operator help. */
-  updateCanary?: boolean;
 };
 
 const GATEWAY_RUN_VALUE_KEYS = [
@@ -41,6 +19,7 @@ const GATEWAY_RUN_VALUE_KEYS = [
   "tailscale",
   "wsLog",
   "rawStreamPath",
+  "dangerouslyAllowSessionsAsUser",
 ] as const;
 
 const GATEWAY_RUN_BOOLEAN_KEYS = [
@@ -65,7 +44,6 @@ export function resolveGatewayRunOptions(opts: GatewayRunOpts, command?: Command
 
   for (const key of GATEWAY_RUN_VALUE_KEYS) {
     const inherited = inheritOptionFromParent(command, key);
-    // wsLog has a child default ("auto"), so prefer an explicit parent CLI value.
     resolved[key] = key === "wsLog" ? (inherited ?? resolved[key]) : (resolved[key] ?? inherited);
   }
 

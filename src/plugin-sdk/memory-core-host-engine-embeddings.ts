@@ -1,5 +1,3 @@
-// Memory core host embedding exports expose host embedding primitives to the memory plugin.
-
 /**
  * @deprecated Load-only bridge for published llama.cpp provider releases from before the
  * managed llama-server cutover. Remove after managed releases have replaced the old npm
@@ -14,9 +12,7 @@ export function createLocalEmbeddingProvider(..._args: unknown[]): Promise<never
 }
 
 export {
-  applyEmbeddingBatchOutputLine,
   buildBatchHeaders,
-  buildCaseInsensitiveExtensionGlob,
   buildEmbeddingBatchGroupOptions,
   buildRemoteBaseUrlPolicy,
   classifyMemoryMultimodalPath,
@@ -25,62 +21,59 @@ export {
   embeddingProviderOwnsDestination,
   EmbeddingBatchUnavailableError,
   EMBEDDING_BATCH_ENDPOINT,
-  enforceEmbeddingMaxInputTokens,
   estimateStructuredEmbeddingInputBytes,
   estimateUtf8Bytes,
   extractBatchErrorMessage,
-  fetchRemoteEmbeddingVectors,
+  extractEmbeddingUsage,
   formatBatchErrorDetail,
+  formatEmbeddingModelInput,
+  formatEmbeddingTaskText,
   formatUnavailableBatchError,
-  getMemoryMultimodalExtensions,
   hasNonTextEmbeddingParts,
   isEmbeddingBatchUnavailableError,
   isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,
-  normalizeBatchBaseUrl,
   normalizeEmbeddingModelWithPrefixes,
   postJsonWithRetry,
   readEmbeddingBatchJsonl,
   resolveEmbeddingEndpointUrl,
-  resolveBatchCompletionFromStatus,
-  resolveCompletedBatchResult,
+  resolveEmbeddingProviderSsrFPolicy,
+  resolveEmbeddingInputFormatVersion,
   resolveRemoteEmbeddingBearerClient,
   resolveRemoteEmbeddingClient,
   runEmbeddingBatchGroups,
   runEmbeddingBatches,
   sanitizeAndNormalizeEmbedding,
   sanitizeEmbeddingCacheHeaders,
-  throwIfBatchCompletionError,
-  throwIfBatchTerminalFailure,
   waitForEmbeddingBatch,
   uploadBatchJsonlFile,
   withRemoteHttpResponse,
 } from "../../packages/memory-host-sdk/src/engine-embeddings.js";
 
 export type {
-  BatchCompletionResult,
-  BatchHttpClientConfig,
   EmbeddingBatchExecutionParams,
   EmbeddingBatchStatus,
   EmbeddingInput,
   ProviderBatchOutputLine,
   RemoteEmbeddingClient,
-  RemoteEmbeddingProviderId,
+  RemoteEmbeddingRequestAuth,
 } from "../../packages/memory-host-sdk/src/engine-embeddings.js";
-export {
-  getMemoryEmbeddingProvider,
-  listMemoryEmbeddingProviders,
-  listRegisteredMemoryEmbeddingProviderAdapters,
-} from "../plugins/memory-embedding-provider-runtime.js";
+export { getMemoryEmbeddingProvider } from "../plugins/memory-embedding-provider-runtime.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { listMemoryEmbeddingProviders } from "../plugins/memory-embedding-provider-runtime.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { fetchRemoteEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embeddings-remote-fetch.js";
 export { registerRuntimeAuthProfileStoreMutationListener } from "../agents/auth-profiles/runtime-snapshots.js";
 export type {
   MemoryEmbeddingBatchChunk,
   MemoryEmbeddingBatchOptions,
   MemoryEmbeddingProvider,
-  MemoryEmbeddingProviderAdapter,
   MemoryEmbeddingProviderCallOptions,
-  MemoryEmbeddingProviderCreateOptions,
-  MemoryEmbeddingProviderCreateResult,
   MemoryEmbeddingProviderIndexIdentity,
   MemoryEmbeddingProviderRuntime,
 } from "../plugins/memory-embedding-providers.js";
+export type {
+  MemoryEmbeddingProviderAdapter,
+  MemoryEmbeddingProviderCreateOptions,
+  MemoryEmbeddingProviderCreateResult,
+} from "../plugins/registry-contribution-types.js";

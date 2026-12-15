@@ -13,9 +13,8 @@ import {
 } from "./conversation-tool-policy-pipeline.js";
 import type { ScheduledToolPolicyContext } from "./scheduled-tool-policy.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
-import type { DeclaredToolAllowlistContext, ToolPolicyLike } from "./tool-policy.js";
+import type { DeclaredToolAllowlistContext } from "./tool-policy.js";
 
-/** Admit each new invocation against published policy without changing an accepted invocation. */
 export function createScheduledMessageInvocationAdmission(params: {
   config?: OpenClawConfig;
   isAllowed: (config: OpenClawConfig) => boolean;
@@ -36,7 +35,6 @@ export function createScheduledMessageInvocationAdmission(params: {
   };
 }
 
-/** Reuse the assembled embedded catalog and resource ceilings for prospective message policy. */
 export function createEmbeddedMessageInvocationPolicy(params: {
   config?: OpenClawConfig;
   capabilityProfile: ResolvedConversationCapabilityProfile;
@@ -46,7 +44,6 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   pluginMetadataSnapshot?: Parameters<
     typeof resolveConversationCapabilityProfile
   >[0]["pluginMetadataSnapshot"];
-  ownerOnlyCoreToolPolicy?: ToolPolicyLike;
   catalog: () => {
     tools: AnyAgentTool[];
     declaredToolAllowlist?: DeclaredToolAllowlistContext;
@@ -54,23 +51,27 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   };
   isAvailable: () => boolean;
 }) {
-  const policies = resolveConversationToolPolicies({
-    capabilityProfile: params.capabilityProfile,
-    additionalProfileAllow: params.runtimeProfileAlsoAllow,
-    additionalPolicyAllow: params.toolSearchControlAllowlist,
-  });
+  const resolvePolicies = (
+    capabilityProfile: ResolvedConversationCapabilityProfile,
+    listingAlsoAllow: readonly string[] = [],
+  ) =>
+    resolveConversationToolPolicies({
+      capabilityProfile,
+      additionalProfileAllow: [...params.runtimeProfileAlsoAllow, ...listingAlsoAllow],
+      additionalPolicyAllow: params.toolSearchControlAllowlist,
+    });
+  const policies = resolvePolicies(params.capabilityProfile);
   const filter = (
     currentProfile = params.capabilityProfile,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
+    scope: "turn" | "session" = "turn",
+    listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
+    includeParticipation = true,
   ): AnyAgentTool[] => {
     const currentPolicies =
-      currentProfile === params.capabilityProfile
+      currentProfile === params.capabilityProfile && !listing
         ? policies
-        : resolveConversationToolPolicies({
-            capabilityProfile: currentProfile,
-            additionalProfileAllow: params.runtimeProfileAlsoAllow,
-            additionalPolicyAllow: params.toolSearchControlAllowlist,
-          });
+        : resolvePolicies(currentProfile, listing?.profileAlsoAllow);
     const { tools, declaredToolAllowlist, unavailableCoreToolReason } = params.catalog();
     return applyToolPolicyPipeline({
       tools,
@@ -80,23 +81,18 @@ export function createEmbeddedMessageInvocationPolicy(params: {
         capabilityProfile: currentProfile,
         policies: {
           ...currentPolicies,
-          // Resource and inherited ceilings belong to the assembled turn.
-          groupPolicy: policies.groupPolicy,
-          senderPolicy: policies.senderPolicy,
+          groupPolicy: listing ? undefined : policies.groupPolicy,
+          senderPolicy: listing ? undefined : policies.senderPolicy,
           sandboxPolicy: policies.sandboxPolicy,
           subagentPolicy: policies.subagentPolicy,
           runtimeToolPolicy: policies.runtimeToolPolicy,
-          inheritedToolPolicy: policies.inheritedToolPolicy,
+          inheritedToolPolicy:
+            scope === "session"
+              ? params.capabilityProfile.policy.sessionInheritedToolPolicy
+              : policies.inheritedToolPolicy,
         },
-        additionalStepsAfterSandbox: [
-          {
-            policy: params.ownerOnlyCoreToolPolicy,
-            source: { kind: "session" },
-            label: "gateway sender owner-only tools",
-            unavailableCoreToolReason,
-          },
-        ],
-        includeRuntimeToolPolicy: true,
+        includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
+        includeParticipation,
         unavailableCoreToolReason,
       }),
       declaredToolAllowlist,
@@ -124,6 +120,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
                 scheduledToolPolicy: params.scheduledToolPolicy,
                 runtimePluginToolGrant: profile.policy.runtimePluginToolGrant,
                 pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+                preparedSessionCapabilityStore: {},
               });
         return (
           params.isAvailable() && filter(currentProfile).some((tool) => tool.name === "message")

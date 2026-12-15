@@ -1,9 +1,14 @@
+import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
-import type { SessionCapability } from "../lib/sessions/index.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  fetchChildSessionRows,
+} from "../lib/sessions/child-session-data.ts";
+import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -17,16 +22,34 @@ import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
 
-type SessionLineageObservation = {
-  row: GatewaySessionRow;
-  reconcile: SessionCapability["reconcile"];
-};
+export type RejectedLineageTarget = { key: string; agentId: string | null };
+
+export function sessionLineageFailure(error: unknown): "rejected" | "retryable" {
+  return error instanceof GatewayProtocolRequestError &&
+    !error.retryable &&
+    (error.gatewayCode === ErrorCodes.INVALID_REQUEST || isGatewayAccessDeniedError(error))
+    ? "rejected"
+    : "retryable";
+}
+
+type SessionLineageObservation =
+  | { source: "observed"; row: GatewaySessionRow }
+  | { source: "read"; row: GatewaySessionRow; reconcile: SessionCapability["reconcile"] };
 
 export type SidebarChildSessionRead = {
   isCurrent: () => boolean;
   reconcile: (
     row: GatewaySessionRow,
   ) => { status: "not-selected" } | { status: "selected"; row: GatewaySessionRow | null };
+};
+
+export type SidebarChildSessionQuery = {
+  observation?: ReturnType<SessionCapability["observeList"]>;
+  result?: SessionsListResult;
+  loading?: boolean;
+  childRead?: SidebarChildSessionRead;
+  hydration?: Promise<void>;
+  refresh?: Promise<void>;
 };
 
 function lineageRowCacheKey(row: GatewaySessionRow, key = row.key): string {
@@ -53,7 +76,7 @@ export async function fetchSessionLineage(params: {
   client: GatewayBrowserClient;
   sessions: Pick<SessionCapability, "describe">;
   sessionKey: string;
-  knownRows: Map<string, GatewaySessionRow>;
+  knownRows: () => Map<string, GatewaySessionRow>;
   isCurrent: () => boolean;
   captureReconcile: SessionCapability["captureReconcile"];
   publishSelected?: (
@@ -64,19 +87,19 @@ export async function fetchSessionLineage(params: {
 }): Promise<{
   rowsByParent: Record<string, GatewaySessionRow[]>;
   topmostRow: GatewaySessionRow | null;
-  lookupFailed: boolean;
+  lookupFailure?: "retryable" | RejectedLineageTarget;
   selectedObservation?: SessionLineageObservation;
 } | null> {
   const rowsByParent: Record<string, GatewaySessionRow[]> = {};
   let currentKey = params.sessionKey;
   let currentAgentId = parseAgentSessionKey(currentKey)?.agentId ?? null;
   let topmostRow: GatewaySessionRow | null = null;
-  let lookupFailed = false;
+  let lookupFailure: "retryable" | RejectedLineageTarget | undefined;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
+  let knownRows: Map<string, GatewaySessionRow> | undefined;
+  const known = () => (knownRows ??= params.knownRows());
   try {
-    // Session ancestry is untrusted persisted state. Bound traversal so a
-    // malformed cycle cannot leave direct child routes spinning forever.
     for (let depth = 0; depth < MAX_SESSION_LINEAGE_DEPTH; depth += 1) {
       const identity = JSON.stringify([currentKey, currentAgentId]);
       if (visited.has(identity)) {
@@ -86,7 +109,7 @@ export async function fetchSessionLineage(params: {
       const observedSelected = depth === 0 && params.readSelected;
       let row = observedSelected
         ? await observedSelected()
-        : [...params.knownRows.values()].find((candidate) =>
+        : [...known().values()].find((candidate) =>
             matchesExistingSession(candidate, currentKey, currentAgentId),
           );
       if (!params.isCurrent()) {
@@ -119,7 +142,7 @@ export async function fetchSessionLineage(params: {
           break;
         }
         if (reconcile) {
-          selectedObservation = { row, reconcile };
+          selectedObservation = { source: "read", row, reconcile };
           if (params.publishSelected) {
             row = params.publishSelected(row, reconcile) ?? undefined;
             if (!params.isCurrent()) {
@@ -130,7 +153,7 @@ export async function fetchSessionLineage(params: {
             }
           }
         }
-        params.knownRows.set(lineageRowCacheKey(row), row);
+        known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
       const parentKey = resolveUiSessionNavigationParentKey(row);
@@ -139,7 +162,6 @@ export async function fetchSessionLineage(params: {
       }
       const siblings = rowsByParent[parentKey] ?? [];
       rowsByParent[parentKey] = [...siblings.filter((candidate) => candidate.key !== row.key), row];
-      // Qualified parents change owners; raw ancestors stay with the accepted row.
       currentAgentId =
         parseAgentSessionKey(parentKey)?.agentId ??
         parseAgentSessionKey(row.key)?.agentId ??
@@ -147,32 +169,35 @@ export async function fetchSessionLineage(params: {
         currentAgentId;
       currentKey = parentKey;
     }
-  } catch {
-    lookupFailed = true;
+  } catch (error) {
+    lookupFailure =
+      sessionLineageFailure(error) === "rejected"
+        ? { key: currentKey, agentId: currentAgentId }
+        : "retryable";
   }
-  return { rowsByParent, topmostRow, lookupFailed, selectedObservation };
+  return { rowsByParent, topmostRow, lookupFailure, selectedObservation };
 }
 
 function mergeChildSessionRows(
   current: Readonly<Record<string, readonly GatewaySessionRow[]>>,
   additions: Readonly<Record<string, readonly GatewaySessionRow[]>>,
-): Record<string, GatewaySessionRow[]> {
-  const merged = Object.fromEntries(
-    Object.entries(current).map(([parentKey, rows]) => [parentKey, [...rows]]),
-  );
+): Readonly<Record<string, readonly GatewaySessionRow[]>> {
+  let merged: Record<string, readonly GatewaySessionRow[]> | undefined;
   for (const [parentKey, rows] of Object.entries(additions)) {
-    const children = merged[parentKey] ?? [];
+    const existing = current[parentKey] ?? [];
+    let children: GatewaySessionRow[] | undefined;
     for (const row of rows) {
-      if (!children.some((candidate) => candidate.key === row.key)) {
-        children.push(row);
+      if (!(children ?? existing).some((candidate) => candidate.key === row.key)) {
+        (children ??= [...existing]).push(row);
       }
     }
-    merged[parentKey] = children;
+    if (children) {
+      (merged ??= { ...current })[parentKey] = children;
+    }
   }
-  return merged;
+  return merged ?? current;
 }
 
-/** Retain only the routed ancestry when a refreshed child list omits it (archived or filtered). */
 function preserveActiveSessionLineageRows(
   sessionKey: string | null,
   rowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>>,
@@ -207,99 +232,218 @@ function mergeRefreshedChildSessionRows(
   };
 }
 
+export type SidebarChildSessionScope = {
+  pendingParents: Set<string>;
+  cancelQueued?: () => void;
+};
+
 export function scheduleSidebarChildSessions(
   owner: {
     readonly context: ApplicationContext | undefined;
-    readonly childSessionScope: object;
+    readonly childSessionScope: SidebarChildSessionScope;
     readonly isSessionDataHostConnected: boolean;
+    readonly sessionLineageVisible: boolean;
     retireStaleChildSessions(revalidating: ReadonlySet<string>): void;
     needsChildSessionLoad(parentKey: string): boolean;
     loadChildSessions(parentKey: string): Promise<void>;
-    requestSessionDataUpdate(): void;
   },
   readParents: () => Set<string>,
 ): void {
-  const revalidating = readParents();
-  owner.retireStaleChildSessions(revalidating);
+  const parents = readParents();
+  owner.retireStaleChildSessions(parents);
+  const scope = owner.childSessionScope;
+  scope.pendingParents.clear();
+  for (const parentKey of parents) {
+    if (owner.needsChildSessionLoad(parentKey)) {
+      scope.pendingParents.add(parentKey);
+    }
+  }
+  if (!scope.pendingParents.size) {
+    scope.cancelQueued?.();
+    return;
+  }
   const context = owner.context;
   const client = context?.gateway.snapshot.client;
-  const scope = owner.childSessionScope;
-  if (context && client && [...revalidating].some((key) => owner.needsChildSessionLoad(key))) {
-    const isCurrent = () =>
-      owner.context === context &&
-      owner.childSessionScope === scope &&
-      context.gateway.snapshot.client === client &&
-      owner.isSessionDataHostConnected;
-    let admittedParents: Set<string> | undefined;
-    void context.connectionBootstrap
-      .run(
-        scope,
-        async () => {
-          if (isCurrent()) {
-            // Expansion can change while queued; only the current presentation owns these reads.
-            admittedParents = readParents();
-            await Promise.all([...admittedParents].map((key) => owner.loadChildSessions(key)));
-          }
-        },
-        { background: true },
-      )
-      .then(() => {
-        // Completion-driven renders can run before the scheduler releases the batch key.
-        const completed = admittedParents;
-        if (completed && isCurrent() && [...readParents()].some((key) => !completed.has(key))) {
-          owner.requestSessionDataUpdate();
-        }
-      });
+  if (!context || !client || scope.cancelQueued) {
+    return;
   }
+  const isCurrent = () =>
+    owner.context === context &&
+    owner.childSessionScope === scope &&
+    context.gateway.snapshot.client === client &&
+    owner.isSessionDataHostConnected &&
+    owner.sessionLineageVisible;
+  const loadNext = async () => {
+    const [parentKey] = scope.pendingParents;
+    if (parentKey === undefined || !isCurrent()) {
+      return;
+    }
+    scope.pendingParents.delete(parentKey);
+    if (owner.needsChildSessionLoad(parentKey)) {
+      await owner.loadChildSessions(parentKey);
+    }
+  };
+  const enqueueNext = () => {
+    if (!scope.pendingParents.size || !isCurrent()) {
+      return;
+    }
+    scope.cancelQueued = () => context.connectionBootstrap.cancelQueued(scope);
+    void context.connectionBootstrap.run(scope, loadNext, { background: true }).then(() => {
+      scope.cancelQueued = undefined;
+      enqueueNext();
+    });
+  };
+  enqueueNext();
 }
 
-/** Publish an observed child window through the sidebar's existing lineage admission. */
-export async function hydrateSidebarChildSessions(params: {
+export function applySidebarChildSessionSnapshot(
+  params: {
+    owner: Parameters<typeof retireStaleChildSessionRows>[0];
+    sessions: SessionCapability;
+    parentKey: string;
+    query: SidebarChildSessionQuery;
+    retry: boolean;
+    isCurrent: () => boolean;
+    captureChildRead: () => SidebarChildSessionRead;
+    selectedKey: () => string | null;
+    finishLoad: () => void;
+  },
+  snapshot: SessionListSnapshot,
+): void {
+  const { owner, sessions, parentKey, query } = params;
+  if (!params.isCurrent()) {
+    return;
+  }
+  if (snapshot.loading) {
+    if (!query.loading) {
+      query.childRead = params.captureChildRead();
+    }
+    query.loading = true;
+    owner.loadingChildSessionKeys = new Set([...owner.loadingChildSessionKeys, parentKey]);
+    owner.requestSessionDataUpdate();
+    return;
+  }
+  if (snapshot.error) {
+    if (params.retry && !query.observation) {
+      return;
+    }
+    query.loading = false;
+    owner.childSessionErrorsByParent = new Map(owner.childSessionErrorsByParent).set(
+      parentKey,
+      snapshot.error,
+    );
+    params.finishLoad();
+    return;
+  }
+  const initialResult = snapshot.result;
+  const refreshed = query.loading || !query.result;
+  query.loading = false;
+  if (!initialResult) {
+    return;
+  }
+  if (!refreshed) {
+    const rows = owner.childSessionRowsByParent[parentKey];
+    if (rows) {
+      const current = sessions.projectRows(rows);
+      if (current.some((row, index) => row !== rows[index])) {
+        owner.childSessionRowsByParent = {
+          ...owner.childSessionRowsByParent,
+          [parentKey]: current,
+        };
+        owner.requestSessionDataUpdate();
+      }
+    }
+    return;
+  }
+  query.result = initialResult;
+  if (query.hydration) {
+    return;
+  }
+  const childRead = query.childRead ?? params.captureChildRead();
+  const { isCurrent: ownsQuery, selectedKey } = params;
+  query.hydration = (async () => {
+    const isCurrent = () => ownsQuery() && childRead.isCurrent();
+    try {
+      const rows = await fetchChildSessionRows({
+        sessions,
+        parentKey,
+        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        isCurrent,
+        initialResult,
+      });
+      if (!rows || !isCurrent()) {
+        return;
+      }
+      const accepted = rows.flatMap((row) => {
+        const outcome = childRead.reconcile(row);
+        return outcome.status === "selected" ? (outcome.row ? [outcome.row] : []) : [row];
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
+        selectedKey(),
+        owner.childSessionRowsByParent,
+        parentKey,
+        sessions.projectRows(accepted),
+      );
+      owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
+      const errors = new Map(owner.childSessionErrorsByParent);
+      errors.delete(parentKey);
+      owner.childSessionErrorsByParent = errors;
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      owner.childSessionErrorsByParent = new Map(owner.childSessionErrorsByParent).set(
+        parentKey,
+        formatUiError(error),
+      );
+    }
+  })().finally(() => {
+    if (params.isCurrent()) {
+      query.hydration = undefined;
+      params.finishLoad();
+    }
+  });
+}
+
+export function finishSidebarChildSessionLoad(
+  owner: Parameters<typeof retireStaleChildSessionRows>[0],
+  queries: Map<string, SidebarChildSessionQuery>,
+  parentKey: string,
+): void {
+  if (owner.childSessionErrorsByParent.has(parentKey)) {
+    const loaded = new Set(owner.loadedChildSessionKeys);
+    loaded.delete(parentKey);
+    owner.loadedChildSessionKeys = loaded;
+    queries.get(parentKey)?.observation?.dispose();
+    queries.delete(parentKey);
+  }
+  if (owner.loadingChildSessionKeys.has(parentKey)) {
+    const next = new Set(owner.loadingChildSessionKeys);
+    next.delete(parentKey);
+    owner.loadingChildSessionKeys = next;
+  }
+  owner.requestSessionDataUpdate();
+}
+
+export function discardEmptyChildSessionSnapshot(
   owner: {
     childSessionRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>>;
     loadedChildSessionKeys: ReadonlySet<string>;
-    childSessionErrorsByParent: ReadonlyMap<string, string>;
-  };
-  parentKey: string;
-  sessions: SessionCapability;
-  initialResult: SessionsListResult;
-  childRead: SidebarChildSessionRead;
-  ownsQuery: () => boolean;
-  selectedKey: () => string | null;
-}): Promise<void> {
-  const { owner, parentKey, sessions, initialResult, childRead } = params;
-  const isCurrent = () => params.ownsQuery() && childRead.isCurrent();
-  try {
-    const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
-    if (!rows || !isCurrent()) {
-      return;
-    }
-    const accepted = rows.flatMap((row) => {
-      const outcome = childRead.reconcile(row);
-      return outcome.status === "selected" ? (outcome.row ? [outcome.row] : []) : [row];
-    });
-    if (!isCurrent()) {
-      return;
-    }
-    // Removed children leave the window; only the routed lineage survives omission.
-    owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
-      params.selectedKey(),
-      owner.childSessionRowsByParent,
-      parentKey,
-      sessions.projectRows(accepted),
-    );
-    owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
-    const errors = new Map(owner.childSessionErrorsByParent);
-    errors.delete(parentKey);
-    owner.childSessionErrorsByParent = errors;
-  } catch (error) {
-    if (!isCurrent()) {
-      return;
-    }
-    owner.childSessionErrorsByParent = new Map(owner.childSessionErrorsByParent).set(
-      parentKey,
-      formatUiError(error),
-    );
+    requestSessionDataUpdate(): void;
+  },
+  sessionKey: string,
+): void {
+  if (owner.childSessionRowsByParent[sessionKey]?.length === 0) {
+    const childRows = { ...owner.childSessionRowsByParent };
+    delete childRows[sessionKey];
+    owner.childSessionRowsByParent = childRows;
+    const loadedKeys = new Set(owner.loadedChildSessionKeys);
+    loadedKeys.delete(sessionKey);
+    owner.loadedChildSessionKeys = loadedKeys;
+    owner.requestSessionDataUpdate();
   }
 }
 
@@ -313,7 +457,16 @@ export function retireStaleChildSessionRows(
   },
   sessionKey: string | null,
   revalidating: ReadonlySet<string>,
+  queries: Map<string, SidebarChildSessionQuery>,
+  finishLoad: (parentKey: string) => void,
 ): void {
+  for (const [key, query] of queries) {
+    if (!revalidating.has(key) && !query.refresh && !query.hydration) {
+      query.observation?.dispose();
+      queries.delete(key);
+      finishLoad(key);
+    }
+  }
   const lineage = preserveActiveSessionLineageRows(sessionKey, owner.childSessionRowsByParent);
   const next = { ...owner.childSessionRowsByParent };
   let changed = false;
@@ -341,6 +494,23 @@ export function retireStaleChildSessionRows(
     owner.childSessionRowsByParent = next;
     owner.requestSessionDataUpdate();
   }
+}
+
+export function retrySidebarChildSessions(
+  owner: Parameters<typeof retireStaleChildSessionRows>[0] & {
+    loadChildSessions(parentKey: string, retry: boolean): Promise<void>;
+  },
+  finishLoad: (parentKey: string) => void,
+  sessionKey: string,
+): void {
+  const retry = owner.childSessionErrorsByParent.has(sessionKey);
+  if (retry) {
+    finishLoad(sessionKey);
+    const errors = new Map(owner.childSessionErrorsByParent);
+    errors.delete(sessionKey);
+    owner.childSessionErrorsByParent = errors;
+  }
+  void owner.loadChildSessions(sessionKey, retry);
 }
 
 type SessionLineageOwner = {
@@ -406,7 +576,6 @@ function assignActiveSessionRow(
   return row;
 }
 
-/** Publish the capability-owned descriptor without admitting it to another roster. */
 export function publishObservedSessionRow(
   owner: SessionLineageOwner,
   row: GatewaySessionRow,
@@ -445,39 +614,17 @@ export function publishActiveSessionRow(
   inheritRow: SessionCapability["inheritRow"],
   isCurrent: () => boolean,
 ): GatewaySessionRow | null {
-  // Routed descriptors share the capability's freshness and placement owner;
-  // both lineage and child-list completions must publish its accepted row.
   const sessions = owner.context?.sessions;
   if (!isCurrent()) {
     return null;
   }
-  const rowIsCurrent =
-    reconcile(row, owner.sessionsResult?.defaults, { archivedFilter: "all" }) === true;
-  if (!isCurrent()) {
-    return null;
+  if (reconcile(row, owner.sessionsResult?.defaults, { archivedFilter: "all" }) !== true) {
+    return owner.activeSessionLineageSelectedRow;
   }
-  const currentRow = () =>
-    sessions?.state.result?.sessions.find((candidate) =>
-      areUiSessionKeysEquivalent(candidate.key, row.key),
-    );
-  if (!rowIsCurrent) {
-    // Primary can lag a newer managed row; use the owner's existing admission checks.
-    const current = [currentRow(), owner.activeSessionLineageSelectedRow].find(
-      (candidate) =>
-        candidate &&
-        isCurrent() &&
-        sessions?.reconcile(candidate, undefined, { archivedFilter: "all" }) === true,
-    );
-    if (!isCurrent()) {
-      return null;
-    }
-    if (!current) {
-      return owner.activeSessionLineageSelectedRow;
-    }
-  }
-  const accepted = currentRow();
+  const accepted = sessions?.state.result?.sessions.find((candidate) =>
+    areUiSessionKeysEquivalent(candidate.key, row.key),
+  );
   if (accepted) {
-    // A current request can still contain a timestamp-rejected row.
     const previous = owner.activeSessionLineageSelectedRow ?? undefined;
     return retainActiveSessionRow(owner, accepted, previous, inheritRow);
   }
@@ -489,7 +636,6 @@ export function publishActiveSessionLineage(
   owner: SessionLineageOwner,
   sessionKey: string,
   lineage: NonNullable<Awaited<ReturnType<typeof fetchSessionLineage>>>,
-  sourceCanonicalListRevision: number,
   inheritRow: SessionCapability["inheritRow"],
   isCurrent: () => boolean,
 ): void {
@@ -508,7 +654,6 @@ export function publishActiveSessionLineage(
         : previousRoot && matches(previousRoot)
           ? previousRoot
           : null;
-    // Canonical rows own process-current state; cached lineage only donates presentation.
     const canonical = owner.sessionsResult?.sessions.find(matches);
     const source = canonical ?? row;
     return inheritRow(
@@ -529,8 +674,6 @@ export function publishActiveSessionLineage(
     rowsByParent,
   );
   owner.activeSessionLineageRoot = topmostRow;
-  // Actual describes keep their issuance receipt; cached lineage still selects
-  // the newest held row before applying its primary-list fence.
   const selectedRow =
     lineage.selectedObservation?.row ??
     [
@@ -549,16 +692,17 @@ export function publishActiveSessionLineage(
         return !freshest || (row.updatedAt ?? 0) > (freshest.updatedAt ?? 0) ? row : freshest;
       }, undefined);
   if (selectedRow) {
+    if (lineage.selectedObservation?.source === "observed") {
+      retainActiveSessionRow(owner, selectedRow, previousSelectedRow ?? undefined, inheritRow);
+      return;
+    }
     const reconcile: SessionCapability["reconcile"] =
       lineage.selectedObservation?.reconcile ??
       ((row, defaults, options) =>
-        owner.context?.sessions.reconcile(row, defaults, {
-          ...options,
-          sourceCanonicalListRevision,
-        }) ?? false);
+        owner.context?.sessions.reconcile(row, defaults, options) ?? false);
     publishActiveSessionRow(owner, selectedRow, reconcile, inheritRow, isCurrent);
   } else {
-    owner.activeSessionLineageSelectedRow = lineage.lookupFailed ? previousSelectedRow : null;
+    owner.activeSessionLineageSelectedRow = lineage.lookupFailure ? previousSelectedRow : null;
   }
 }
 
@@ -571,9 +715,6 @@ export function evictArchivedSessionLineage(
   }
   const routedSessionKey = owner.context?.gateway?.snapshot.sessionKey?.trim();
   if (routedSessionKey && areUiSessionKeysEquivalent(routedSessionKey, sessionKey)) {
-    // Sidebar lineage can momentarily retarget while the archived route remains
-    // selected. The routed descriptor still owns pane/header presentation and
-    // must survive until application navigation actually moves elsewhere.
     return;
   }
   const selectedRow =
@@ -587,8 +728,6 @@ export function evictArchivedSessionLineage(
         row != null && areUiSessionKeysEquivalent(row.key, sessionKey),
     );
   if (selectedRow?.archived === true) {
-    // Navigation has ended the archived row's temporary presentation lease.
-    // Remove it from the child cache before the next canonical list refresh.
     owner.childSessionRowsByParent = Object.fromEntries(
       Object.entries(owner.childSessionRowsByParent).map(([parentKey, rows]) => [
         parentKey,

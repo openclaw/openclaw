@@ -10,21 +10,17 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
-/** Private correlation sent only to the spawned candidate's stdin. The receiver
- * independently reads both live owners and checks its own PID/start identity. */
 export type UpdateCommandChildGrant = {
   runId: string;
   root: string;
   databasePath: string;
   parent: ManagedHandoffParent;
-  /** Original owner and its lineage survive a package-generation change. */
   originalParent?: ManagedHandoffParent;
   originalChildKey?: string;
   spawner?: ManagedHandoffLease;
   slot?: {
     parent: ManagedHandoffLease;
     spawner: ManagedHandoffLease;
-    /** The live legacy bridge that reserved this slot, retained through descendants. */
     reserver?: ManagedHandoffLease;
     childKey: string;
   };
@@ -39,9 +35,6 @@ export type ChildOperation<T> = (
   bindChild: (pid: number, argv?: readonly string[]) => void,
 ) => Promise<T>;
 
-// Correlate the transported lineage with the spawning owner's recorded child
-// names. This is not another credential: live rows and PID/start checks still
-// authorize the receiver. A mirror cannot be substituted for its original root.
 export function childLineageDigest(
   original: ManagedHandoffParent,
   spawner: ManagedHandoffParent,
@@ -50,61 +43,36 @@ export function childLineageDigest(
   retained?: ManagedHandoffLease,
   slot?: Omit<NonNullable<UpdateCommandChildGrant["slot"]>, "childKey">,
 ): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        database.databasePath,
-        database.databaseIdentity,
-        database.parentIdentity,
-        [original, spawner, parent].map((lease) =>
-          // v1 stores only its runner; bind the borrowed updater too. Shipped
-          // v2/v3 payloads already carry both identities and keep their bytes.
-          lease.version === 1
-            ? [lease.key, lease.owner, lease.payload, lease.updatedAt, lease.helper, lease.executor]
-            : [lease.key, lease.owner, lease.payload, lease.updatedAt],
-        ),
-        ...(slot
-          ? [
-              [
-                "occupied-slot-v1",
-                ...[slot.parent, slot.spawner].map((lease) => [
-                  lease.key,
-                  lease.owner,
-                  lease.payload,
-                  lease.updatedAt,
-                ]),
-                ...(slot.reserver
-                  ? [
-                      [
-                        "legacy-slot-reserver-v1",
-                        slot.reserver.key,
-                        slot.reserver.owner,
-                        slot.reserver.payload,
-                        slot.reserver.updatedAt,
-                      ],
-                    ]
-                  : []),
-              ],
-            ]
-          : []),
-        // Absent retention preserves the shipped single-root digest bytes.
-        ...(retained
-          ? [
-              [
-                "retained-owner-v1",
-                retained.key,
-                retained.owner,
-                retained.payload,
-                retained.updatedAt,
-              ],
-            ]
-          : []),
-      ]),
-    )
-    .digest("hex");
+  const fields = (lease: ManagedHandoffParent) => [
+    lease.key,
+    lease.owner,
+    lease.payload,
+    lease.updatedAt,
+  ];
+  const lineage: unknown[] = [
+    database.databasePath,
+    database.databaseIdentity,
+    database.parentIdentity,
+    [original, spawner, parent].map((lease) =>
+      lease.version === 1
+        ? [lease.key, lease.owner, lease.payload, lease.updatedAt, lease.helper, lease.executor]
+        : fields(lease),
+    ),
+  ];
+  if (slot) {
+    lineage.push([
+      "occupied-slot-v1",
+      fields(slot.parent),
+      fields(slot.spawner),
+      ...(slot.reserver ? [["legacy-slot-reserver-v1", ...fields(slot.reserver)]] : []),
+    ]);
+  }
+  if (retained) {
+    lineage.push(["retained-owner-v1", ...fields(retained)]);
+  }
+  return createHash("sha256").update(JSON.stringify(lineage)).digest("hex");
 }
 
-/** One child interval, shared by direct and delegated executors. */
 export function createChildOwner(params: {
   runId: string;
   binding: () => {
@@ -169,7 +137,6 @@ export function createChildOwner(params: {
       let candidateParent = parent;
       let acquiredParent = false;
       let children: ManagedHandoffLease[] = [];
-      let bindingAttempted = false;
       let bound = false;
       delegating = true;
       const assertOwners = () => {
@@ -191,7 +158,6 @@ export function createChildOwner(params: {
       const running = async () => {
         let outcome: { result: T } | { error: unknown };
         try {
-          params.assertBase();
           if (retainedParent && candidateRoot === retainedParent.key) {
             throw new UpdateCommandRecoveryPendingError(
               "Retained service root is not a candidate executor.",
@@ -217,8 +183,6 @@ export function createChildOwner(params: {
             acquiredParent = true;
           }
           assertOwners();
-          // Keep the full original spawner lineage AND the active generation.
-          // Neither root may be reclaimed while a nested process group survives.
           const parents = [
             ...new Map(
               [
@@ -231,16 +195,12 @@ export function createChildOwner(params: {
               ].map((owner) => [owner.key, owner]),
             ).values(),
           ];
+          const candidateSpawnerKey =
+            candidateParent.key === slot?.parent.key ? slot.spawner.key : candidateParent.key;
           const candidateChildIndex =
             candidateParent.key === original.key
               ? 0
-              : parents.findIndex(
-                  (owner) =>
-                    owner.key ===
-                    (candidateParent.key === slot?.parent.key
-                      ? slot.spawner.key
-                      : candidateParent.key),
-                );
+              : parents.findIndex((owner) => owner.key === candidateSpawnerKey);
           const childName = `${randomUUID()}-lineage-${childLineageDigest(original, spawner, candidateParent, databaseIdentity, retainedParent, slot)}`;
           for (const childParent of parents) {
             const acquired = store.acquire(
@@ -300,13 +260,12 @@ export function createChildOwner(params: {
           const result = await withCommandProcessScope(() =>
             operation(grant, (pid, argv) => {
               assertOwners();
-              if (bindingAttempted || pid === process.pid) {
+              if (pid === process.pid) {
                 throw new UpdateCommandRecoveryPendingError(
                   "Update process can be bound only once.",
                 );
               }
-              bindingAttempted = true;
-              const assigned = store.bindUpdateChildren(children, pid, argv);
+              const assigned = store.bindUpdateChildren(children, store.processIdentity(pid, argv));
               if (!assigned) {
                 throw new UpdateCommandRecoveryPendingError("Update process binding failed.");
               }
@@ -319,7 +278,6 @@ export function createChildOwner(params: {
               "The update worker did not confirm startup.",
             );
           }
-          assertOwners();
           outcome = { result };
         } catch (error) {
           outcome = { error };
@@ -329,9 +287,6 @@ export function createChildOwner(params: {
           throw outcome.error;
         }
         try {
-          // Preserve current-main's destination-before-original release order.
-          // A failed destination release must retain the original lineage; its
-          // paired occupied-slot lineage is released in the same transaction.
           const lineageCount = slot ? 2 : 1;
           const destinations = children.slice(lineageCount);
           if (destinations.length > 0 && !store.releaseAll(destinations)) {
@@ -370,9 +325,7 @@ export function createChildOwner(params: {
           failure = cause instanceof Error ? cause : new Error("Update failed", { cause });
         })
         .finally(() => {
-          if (pending === work) {
-            pending = undefined;
-          }
+          pending = undefined;
         });
       return work;
     },

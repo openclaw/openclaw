@@ -21,12 +21,9 @@ export function createGatewayCliStartupTrace(log: Pick<SubsystemLogger, "info">)
   const startMeasure = <T>(name: string, run: () => Awaitable<T>) => {
     const before = performance.now();
     let completedAt = before;
-    let emitted = false;
     const result = withDiagnosticPhase(name, run).finally(() => {
       completedAt = performance.now();
     });
-    // Attach both outcomes immediately so callers can finish terminal UI before
-    // consuming or rethrowing the measured result without an unhandled rejection.
     const settled = result.then(
       () => {},
       () => {},
@@ -35,10 +32,6 @@ export function createGatewayCliStartupTrace(log: Pick<SubsystemLogger, "info">)
       result,
       settled,
       emit() {
-        if (emitted) {
-          return;
-        }
-        emitted = true;
         emit(name, completedAt - before, completedAt);
         last = completedAt;
       },

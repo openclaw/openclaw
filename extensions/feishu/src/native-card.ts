@@ -1,4 +1,3 @@
-// Feishu native interactive card helpers shared by action and outbound delivery.
 import {
   isRecord,
   normalizeOptionalLowercaseString,
@@ -42,15 +41,8 @@ export function escapeFeishuCardPlainText(text: string): string {
 
 export function resolveSafeFeishuButtonUrl(url: unknown): string | undefined {
   const trimmed = typeof url === "string" ? url.trim() : "";
-  if (!trimmed) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
+  const parsed = URL.parse(trimmed);
+  return parsed?.protocol === "https:" || parsed?.protocol === "http:" ? trimmed : undefined;
 }
 
 function sanitizeNativeFeishuButtonBehavior(
@@ -199,8 +191,6 @@ export function readNativeFeishuCardJson(
   const responsePrefix = options?.responsePrefix;
   if (trimmed && responsePrefix && trimmed.startsWith(responsePrefix)) {
     const suffix = trimmed.slice(responsePrefix.length);
-    // The runner inserts one separator before the original message. Requiring it
-    // avoids treating arbitrary prose before a JSON object as a native card.
     if (/^\s+\{/.test(suffix)) {
       trimmed = suffix.trimStart();
     }

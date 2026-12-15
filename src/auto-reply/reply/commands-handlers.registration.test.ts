@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import "../../test-utils/prepare-compiled-subprocesses.js";
 
 const observation = vi.hoisted(() => ({ imports: 0, loads: 0 }));
 
@@ -64,13 +65,11 @@ describe("command handler registration", () => {
       }),
     ).toEqual({ ok: true });
 
-    // A handled result still wins when it asks the agent to continue afterward.
     expect(await dispatch("/login")).toMatchObject({
       shouldContinue: true,
       reply: { text: "registry plugin reply" },
     });
     expect(plugin).toHaveBeenCalledTimes(1);
-    // This plugin declines arguments; the real built-in must reach its owner gate.
     expect(await dispatch("/login ignored")).toMatchObject({
       shouldContinue: false,
       reply: {

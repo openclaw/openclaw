@@ -1,14 +1,11 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { LLAMA_SERVER_DEFAULT_ORIGIN } from "./defaults.js";
+import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
-type LlamaServerEndpoint = {
-  origin: string;
-  inferenceBaseUrl: string;
-};
-
-/** Resolves the server origin and its OpenAI-compatible `/v1` inference base. */
-export function resolveLlamaServerEndpoint(configuredBaseUrl?: string): LlamaServerEndpoint {
-  const configured = configuredBaseUrl?.trim() || LLAMA_SERVER_DEFAULT_ORIGIN;
+export function resolveLlamaServerEndpoint(
+  configuredBaseUrl?: string,
+  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+) {
+  const configured = configuredBaseUrl?.trim() || server.defaultOrigin;
   const parsed = new URL(
     /^[a-z][a-z\d+.-]*:\/\//iu.test(configured) ? configured : `http://${configured}`,
   );
@@ -30,11 +27,11 @@ export function resolveLlamaServerEndpoint(configuredBaseUrl?: string): LlamaSer
   };
 }
 
-/** Canonicalizes persisted provider config for the shared OpenAI transport. */
 export function normalizeLlamaServerProviderConfig(
   provider: ModelProviderConfig,
+  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
 ): ModelProviderConfig {
-  const endpoint = resolveLlamaServerEndpoint(provider.baseUrl);
+  const endpoint = resolveLlamaServerEndpoint(provider.baseUrl, server);
   const request = provider.request ?? {};
   const normalizedRequest =
     typeof request.allowPrivateNetwork === "boolean"

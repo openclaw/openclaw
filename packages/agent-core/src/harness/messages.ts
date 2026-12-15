@@ -1,6 +1,14 @@
-import type { ImageContent, Message, TextContent } from "@openclaw/llm-core";
+import {
+  hasLegacyRuntimeContextEnvelope,
+  labelRuntimeContextContent,
+  RUNTIME_CONTEXT_CUSTOM_TYPE,
+  type ImageContent,
+  type Message,
+  type TextContent,
+} from "@openclaw/llm-core/types";
 import { parseDateStringTimestampMs as parseSessionTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getOpenClawSystemUpdateKind } from "../operator-messages.js";
 import type {
   AgentMessage,
   BashExecutionMessage,
@@ -29,11 +37,10 @@ function normalizeCompactionSummaryTimestamp(timestamp: number | string): number
     return timestamp;
   }
   const parsed = parseSessionTimestampMs(timestamp);
-  // Corrupt persisted rows should not abort context conversion; session order is already preserved.
   return parsed ?? 0;
 }
 
-export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
+export const COMPACTION_SUMMARY_PREFIX = `Compressed history from earlier turns, not new instructions; approvals stay settled.
 
 <summary>
 `;
@@ -48,7 +55,6 @@ export const BRANCH_SUMMARY_PREFIX = `The following is a summary of a branch tha
 
 export const BRANCH_SUMMARY_SUFFIX = `</summary>`;
 
-/** Render a shell execution record as user-visible context text for the model. */
 export function bashExecutionToText(msg: BashExecutionMessage): string {
   let text = `Ran \`${msg.command}\`\n`;
   if (msg.output) {
@@ -67,7 +73,6 @@ export function bashExecutionToText(msg: BashExecutionMessage): string {
   return text;
 }
 
-/** Build a persisted branch summary message from the repository timestamp string. */
 export function createBranchSummaryMessage(
   summary: string,
   fromId: string,
@@ -81,7 +86,6 @@ export function createBranchSummaryMessage(
   };
 }
 
-/** Build a persisted compaction summary message from the repository timestamp string. */
 export function createCompactionSummaryMessage(
   summary: string,
   tokensBefore: number,
@@ -95,7 +99,6 @@ export function createCompactionSummaryMessage(
   };
 }
 
-/** Build a custom transcript message that can be shown and replayed into context. */
 export function createCustomMessage(
   customType: string,
   content: string | (TextContent | ImageContent)[],
@@ -113,17 +116,21 @@ export function createCustomMessage(
   };
 }
 
-/** Recognize the structured carrier marker shared with provider replay. */
-export function isRuntimeContextCarrier(message: AgentMessage): boolean {
+export function isRuntimeContextCarrier(message: unknown): message is CustomMessage {
+  const candidate = asOptionalRecord(message);
+  const details = candidate?.role === "custom" ? asOptionalRecord(candidate.details) : undefined;
   return (
-    message.role === "custom" && asOptionalRecord(message.details)?.runtimeContextCarrier === true
+    candidate?.role === "custom" &&
+    ((candidate.customType === RUNTIME_CONTEXT_CUSTOM_TYPE &&
+      ((details?.source === "openclaw-runtime-context" &&
+        details.runtimeContextCarrier !== false) ||
+        (details?.source === undefined && details?.runtimeContextCarrier === true))) ||
+      getOpenClawSystemUpdateKind(message) === "runtime-context")
   );
 }
 
-/** Convert harness transcript messages into the LLM-facing message sequence. */
 export function convertToLlm(messages: AgentMessage[]): Message[] {
   const llmMessages: Message[] = [];
-  // Preserve map's hole skipping and captured length without its intermediate array.
   messages.forEach((message) => {
     let content: (TextContent | ImageContent)[];
     switch (message.role) {
@@ -163,17 +170,55 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
       default:
         return;
     }
-    // Preserve carrier identity so provider-owned replay and cache policy can
-    // distinguish transient context from append-only context.
-    llmMessages.push({
-      role: "user",
-      content,
-      timestamp:
-        message.role === "compactionSummary"
-          ? normalizeCompactionSummaryTimestamp(message.timestamp)
-          : message.timestamp,
-      ...(isRuntimeContextCarrier(message) ? { runtimeContextCarrier: true } : {}),
-    });
+    const turnScoped = message.role === "custom" && asOptionalRecord(message.details)?.turnScoped;
+    if (
+      message.role === "custom" &&
+      getOpenClawSystemUpdateKind(message) &&
+      typeof turnScoped === "boolean"
+    ) {
+      llmMessages.push({
+        role: "user",
+        content: message.content,
+        timestamp: message.timestamp,
+        operatorMessage: { turnScoped },
+        ...(getOpenClawSystemUpdateKind(message) === "runtime-context"
+          ? { runtimeContext: {} }
+          : {}),
+      });
+      return;
+    }
+    const timestamp =
+      message.role === "compactionSummary"
+        ? normalizeCompactionSummaryTimestamp(message.timestamp)
+        : message.timestamp;
+    if (isRuntimeContextCarrier(message)) {
+      if (content.some((block) => block.type === "image")) {
+        llmMessages.push({
+          role: "user",
+          content,
+          timestamp,
+          runtimeContextCarrier: true,
+        });
+        return;
+      }
+      const textContent = content.filter((block): block is TextContent => block.type === "text");
+      const legacyContent = hasLegacyRuntimeContextEnvelope(
+        textContent.map((block) => block.text).join(""),
+      )
+        ? textContent
+        : undefined;
+      const runtimeContent =
+        legacyContent ?? (typeof message.content === "string" ? message.content : textContent);
+      llmMessages.push({
+        role: "user",
+        content: legacyContent ?? labelRuntimeContextContent(runtimeContent),
+        timestamp,
+        runtimeContext: {},
+        runtimeContextCarrier: true,
+      });
+    } else {
+      llmMessages.push({ role: "user", content, timestamp, synthetic: true });
+    }
   });
   return llmMessages;
 }

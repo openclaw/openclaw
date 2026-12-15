@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { hydrateOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import type {
@@ -35,7 +36,6 @@ function bindCallerExecute<Operations extends SqliteWorkerOperations>(
   return {
     execute: (command, options) => {
       const result = withCallerErrors(scope.execute(command, options));
-      // The broker also observes abandoned command rejections while draining them.
       void result.catch(() => undefined);
       return result;
     },
@@ -50,7 +50,6 @@ export {
   type SqliteWorkerStore,
 } from "./sqlite-worker-contract.js";
 
-/** Retain one actor through local reconciliation; the callback must not await its own close. */
 export function runSqliteWorkerStoreOperation<Operations extends SqliteWorkerOperations, T>(
   store: SqliteWorkerStore<Operations>,
   operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => T | Promise<T>,
@@ -69,17 +68,31 @@ export function runSqliteWorkerStoreOperation<Operations extends SqliteWorkerOpe
   );
 }
 
+const loadStateDatabaseCache = createLazyRuntimeModule(
+  () => import("../state/openclaw-state-db-cache.js"),
+);
+
+export function prepareSqliteWorkerBrokerClose(): Promise<unknown> {
+  return loadStateDatabaseCache();
+}
+
 function resolveSqliteWorkerBroker() {
   return resolveGlobalSingleton(
     Symbol.for("openclaw.sqliteWorkerBroker"),
     () => new SqliteWorkerBroker(),
-    (broker) => withCallerErrors(broker.close()),
+    (broker) =>
+      withCallerErrors(
+        broker.close(async () => {
+          const { closeOpenClawStateDatabaseAsync } = await loadStateDatabaseCache();
+          await closeOpenClawStateDatabaseAsync();
+        }),
+      ),
+    "shared-state",
   );
 }
 
 export type { SqliteWorkerInputPreparation } from "./sqlite-worker-broker.types.js";
 
-/** Charge captured input before actor preparation can yield, then hand it to normal dispatch. */
 export function reserveSqliteWorkerInputPreparation(
   bytes: number,
   retention: SqliteWorkerInputRetention = "stream",
@@ -87,11 +100,6 @@ export function reserveSqliteWorkerInputPreparation(
   return resolveSqliteWorkerBroker().reserveInputPreparation(bytes, retention);
 }
 
-/**
- * Retain an admitted writer through native settlement. Backends request authority
- * after BEGIN and again immediately before COMMIT; the host never joins a native
- * writer lock. A successful commit grant linearizes against subsequent revocation.
- */
 export function runSqliteWorkerStoreWrite<Operations extends SqliteWorkerOperations, T>(
   store: SqliteWorkerStore<Operations>,
   operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => Promise<T>,
@@ -110,36 +118,41 @@ export function runSqliteWorkerStoreWrite<Operations extends SqliteWorkerOperati
 export function createSqliteWorkerWriteAdmission(
   assertCurrent: (request: SqliteWorkerAdmissionRequest) => void,
   nativeLocations: readonly string[],
+  attachment?: unknown,
+  prepare?: (request: SqliteWorkerAdmissionRequest) => Promise<void>,
 ): SqliteWorkerAdmissionFactory {
   return () => {
     let phase: "waiting" | "transaction" | "commit" = "waiting";
     return {
       nativeLocations,
-      admission: createSqliteWorkerOperationAdmission((request, grant) => {
-        if (
-          !(
-            (phase === "waiting" && request.stage === "transaction") ||
-            (phase === "transaction" && request.stage === "commit")
-          )
-        ) {
-          throw new Error("SQLite worker write authority requested out of order");
-        }
-        assertCurrent(request);
-        if (!grant()) {
-          throw new Error("SQLite worker write authority expired");
-        }
-        phase = phase === "waiting" ? "transaction" : "commit";
-      }),
+      admission: createSqliteWorkerOperationAdmission(
+        (request, grant) => {
+          if (
+            !(
+              ((phase === "waiting" || phase === "transaction") &&
+                request.stage === "transaction") ||
+              (phase === "transaction" && request.stage === "commit")
+            )
+          ) {
+            throw new Error("SQLite worker write authority requested out of order");
+          }
+          assertCurrent(request);
+          if (!grant()) {
+            throw new Error("SQLite worker write authority expired");
+          }
+          phase = request.stage === "transaction" ? "transaction" : "commit";
+        },
+        attachment,
+        prepare,
+      ),
     };
   };
 }
 
-/** Read the broker's recorded lifecycle state without probing native storage. */
 export function isSqliteWorkerStoreAvailable(store: object): boolean {
   return resolveSqliteWorkerBroker().isAvailable(store);
 }
 
-/** Internal identity for the existing canonical actor, never a transferable authority. */
 export function getSqliteWorkerActorIdentity(
   store: object,
 ): ReturnType<SqliteWorkerBroker["getActorIdentity"]> {
@@ -150,12 +163,10 @@ export function retireSqliteWorkerActor(identity: object): Promise<void> {
   return withCallerErrors(resolveSqliteWorkerBroker().retireActor(identity));
 }
 
-/** Recorded orphan custody at its original shared-state opening path. */
 export function hasUnclaimedSharedStateSqliteCleanup(databasePath: string): boolean {
   return resolveSqliteWorkerBroker().hasUnclaimedSharedStateCleanup(databasePath);
 }
 
-/** Explicit cleanup only; referenced actors and other opening scopes are untouched. */
 export function closeUnclaimedSharedStateSqliteWorkers(databasePath: string): Promise<void> {
   return withCallerErrors(resolveSqliteWorkerBroker().closeUnclaimedSharedState(databasePath));
 }
@@ -183,12 +194,13 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
   return resolveSqliteWorkerBroker().open<Operations>(options);
 }
 
-/** Admit the canonical per-agent execution group through its retained host owner. */
 export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions,
   custody: {
+    startupPreparation?: boolean;
     stateContext?: SqliteWorkerStateContext;
     stateDatabasePath?: string;
+    onNativeLost?: SqliteWorkerOpenCustody["onNativeLost"];
     onNativeStopped?: SqliteWorkerOpenCustody["onNativeStopped"];
     signal?: AbortSignal;
     assertCurrent(): void;
@@ -207,8 +219,10 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
       custody.stateContext,
       () => custody.assertCurrent(),
       {
+        carrierClass: custody.startupPreparation ? "agent" : undefined,
         createAdmission: custody.createAdmission,
         stateDatabasePath: custody.stateDatabasePath,
+        onNativeLost: custody.onNativeLost,
         onNativeStopped: custody.onNativeStopped,
         signal: custody.signal,
       },
@@ -216,7 +230,6 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   );
 }
 
-/** Host-internal admission for the canonical shared-state actor. */
 export function openSharedStateSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: Omit<SqliteWorkerStoreOptions, "input">,
   stateContext: SqliteWorkerStateContext,
@@ -233,13 +246,12 @@ export function openSharedStateSqliteWorkerStore<Operations extends SqliteWorker
       { ...options, input: undefined },
       stateContext,
       assertCurrent,
-      lifecycle,
+      { ...lifecycle, carrierClass: "shared-state" },
     ),
   ).then((store) => {
     if (store) {
       const execute = store.execute.bind(store);
       const close = store.close.bind(store);
-      // Keep the broker's binding identity while owning errors at this API boundary.
       store.execute = bindCallerExecute<Operations>({ execute }).execute;
       store.close = () => withCallerErrors(close());
     }

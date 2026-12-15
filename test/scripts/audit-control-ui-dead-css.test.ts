@@ -12,11 +12,6 @@ describe("Control UI dead-CSS dynamic stem detection", () => {
       "const value = `status-dot--${approval.status}`;",
       ["status-dot--"],
     ],
-    [
-      "badge Lit template",
-      'html`<span class="insight-badge--${badgeClass}"></span>`;',
-      ["insight-badge--"],
-    ],
     ["palette string concatenation", 'const value = "palette-" + palette.id;', ["palette-"]],
     [
       "ternary-headed template",
@@ -28,5 +23,32 @@ describe("Control UI dead-CSS dynamic stem detection", () => {
     for (const stem of expectedStems) {
       expect(stems).toContain(stem);
     }
+  });
+});
+
+describe("Control UI JSX class references", () => {
+  it("collects string, nested array, object, shorthand, and conditional class names", () => {
+    const source = `const View = () => <div class={[
+      "base secondary", { active: state, "is-busy is-ready": busy }, [{ compact }],
+      condition && { shown: true }, condition ? { yes: true } : { no: true },
+      ...{ active: true, ...{ nested: true } }
+    ]} />;`;
+    const { literalClasses } = collectControlUiClassReferences(
+      parser.parseSourceFile("fixture.tsx", source),
+    );
+    expect([...literalClasses]).toEqual(
+      expect.arrayContaining([
+        "base",
+        "secondary",
+        "active",
+        "is-busy",
+        "is-ready",
+        "compact",
+        "nested",
+        "shown",
+        "yes",
+        "no",
+      ]),
+    );
   });
 });

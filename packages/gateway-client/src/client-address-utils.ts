@@ -4,13 +4,7 @@ import {
   type ParsedIpAddress,
 } from "@openclaw/net-policy/ip";
 
-export function normalizeGatewayErrorText(value: unknown): string {
-  return typeof value === "string" ? value.trim().toLowerCase() : "";
-}
-
-function isSensitiveUrlQueryParamName(key: string): boolean {
-  return /(?:token|password|secret|key|auth|credential)/iu.test(key);
-}
+export { normalizeLowercaseStringOrEmpty as normalizeGatewayErrorText } from "@openclaw/normalization-core/string-coerce";
 
 export function isGatewayClientStoppedError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
@@ -22,7 +16,7 @@ export function formatGatewayClientErrorForLog(err: unknown): string {
     .replace(/\/\/([^@/?#\s]+)@/g, "//***:***@")
     .replace(/(Authorization:\s*Bearer\s+)[^\s]+/giu, "$1***")
     .replace(/([?&])([^=&\s]+)=([^&#\s"'<>)]*)/g, (match, prefix: string, key: string) =>
-      isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=***` : match,
+      /(?:token|password|secret|key|auth|credential)/iu.test(key) ? `${prefix}${key}=***` : match,
     );
 }
 
@@ -52,14 +46,16 @@ export function parseHostForAddressChecks(
     return null;
   }
   const normalizedHost = host.toLowerCase().trim();
-  const canonicalHost = normalizedHost.replace(/\.+$/, "");
+  let end = normalizedHost.length;
+  while (end > 0 && normalizedHost[end - 1] === ".") {
+    end -= 1;
+  }
+  const canonicalHost = normalizedHost.slice(0, end);
   if (canonicalHost === "localhost") {
     return { isLocalhost: true, unbracketedHost: canonicalHost };
   }
   return {
     isLocalhost: false,
-    // URL.hostname canonicalizes IPv6 with brackets in some call sites. Strip
-    // them before net.isIP so address checks do not fall back to hostname rules.
     unbracketedHost:
       normalizedHost.startsWith("[") && normalizedHost.endsWith("]")
         ? normalizedHost.slice(1, -1)

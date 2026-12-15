@@ -1,3 +1,4 @@
+import type { RESTPostAPIChannelMessageJSONBody } from "discord-api-types/v10";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { redactIdentifier, redactSensitiveFieldValue } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
@@ -5,6 +6,22 @@ import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime"
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseDiscordRetryAfterBodySeconds } from "../retry-after.js";
 
+const DISCORD_MESSAGE_FORM_FIELDS = [
+  "allowed_mentions",
+  "attachments",
+  "components",
+  "content",
+  "embeds",
+  "enforce_nonce",
+  "flags",
+  "message_reference",
+  "nonce",
+  "poll",
+  "sticker_ids",
+  "tts",
+] satisfies (keyof RESTPostAPIChannelMessageJSONBody)[];
+
+const DISCORD_UNKNOWN_MESSAGE = 10008;
 const DISCORD_UNKNOWN_VOICE_STATE = 10065;
 const DISCORD_ERROR_BODY_MAX_DEPTH = 64;
 const DISCORD_ERROR_BODY_MAX_NODES = 10_000;
@@ -17,11 +34,6 @@ type DiscordErrorRedactionState = {
   seen: WeakSet<object>;
   remainingNodes: number;
 };
-
-function isSensitiveDiscordErrorKey(key: string): boolean {
-  // An empty value isolates structured key handling from configured value patterns.
-  return redactSensitiveFieldValue(key, "") !== "";
-}
 
 function reserveRedactedKey(
   key: string,
@@ -65,8 +77,6 @@ function redactDiscordErrorBody(
   if (!body || typeof body !== "object") {
     return body;
   }
-  // Error bodies are external input; discard over-deep content so malformed
-  // nesting cannot escape redaction or replace DiscordError with a stack overflow.
   if (depth >= DISCORD_ERROR_BODY_MAX_DEPTH) {
     return DISCORD_ERROR_BODY_MAX_DEPTH_MARKER;
   }
@@ -95,9 +105,8 @@ function redactDiscordErrorBody(
       }
       const redactedKey = redactSensitiveFieldValue(sensitiveAncestorKey ?? "", nestedKey);
       const outputKey = reserveRedactedKey(redactedKey, usedKeys, collisionCounts);
-      const nestedSensitiveKey = isSensitiveDiscordErrorKey(nestedKey)
-        ? nestedKey
-        : sensitiveAncestorKey;
+      const nestedSensitiveKey =
+        redactSensitiveFieldValue(nestedKey, "") !== "" ? nestedKey : sensitiveAncestorKey;
       entries.push([
         outputKey,
         redactDiscordErrorBody(
@@ -110,8 +119,6 @@ function redactDiscordErrorBody(
       ]);
       return true;
     };
-    // Preserve canonical diagnostics before a verbose nested error tree can
-    // consume the shared traversal budget.
     let truncated = false;
     for (const priorityKey of DISCORD_ERROR_BODY_PRIORITY_KEYS) {
       if (Object.hasOwn(body, priorityKey) && !appendEntry(priorityKey)) {
@@ -153,26 +160,31 @@ export function readDiscordMessage(body: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
 }
 
+function readErrorDiscordCode(err: unknown): number | undefined {
+  return parseStrictNonNegativeInteger(asOptionalObjectRecord(err)?.discordCode);
+}
+
+export function isUnknownDiscordMessageError(err: unknown): boolean {
+  return readErrorDiscordCode(err) === DISCORD_UNKNOWN_MESSAGE;
+}
+
 export function isUnknownDiscordVoiceStateError(err: unknown): boolean {
-  const discordCode = parseStrictNonNegativeInteger(asOptionalObjectRecord(err)?.discordCode);
   return (
-    discordCode === DISCORD_UNKNOWN_VOICE_STATE ||
+    readErrorDiscordCode(err) === DISCORD_UNKNOWN_VOICE_STATE ||
     /unknown voice state/i.test(formatErrorMessage(err))
   );
 }
 
-export function readRetryAfter(body: unknown, response: Response, fallbackSeconds = 0): number {
+export function readRetryAfter(body: unknown, response: Response): number {
   return (
     parseDiscordRetryAfterBodySeconds(asOptionalObjectRecord(body)?.retry_after) ??
     parseRetryAfterHeaderSeconds(response.headers.get("Retry-After")) ??
-    fallbackSeconds
+    1
   );
 }
 
 export function readDiscordRateLimitBucket(response: Response): string | null {
   const value = response.headers.get("X-RateLimit-Bucket")?.trim();
-  // Response headers are untrusted and surface in diagnostics. Hash non-empty
-  // bucket ids while retaining the stable equality Discord routing requires.
   return value ? redactIdentifier(value, { len: 32 }) : null;
 }
 
@@ -185,34 +197,42 @@ export class DiscordError extends Error {
   readonly status: number;
   readonly statusCode: number;
   readonly rawBody: unknown;
-  readonly rawError: unknown;
+  readonly retryAfterSeconds: number | undefined;
+  readonly isInvalidFormBody: boolean;
   discordCode?: number;
 
   constructor(response: Response, body: unknown) {
-    // Sanitize all user-visible/raw string fields at the shared boundary while
-    // preserving numeric metadata consumed by retry and voice-state handling.
-    const fallbackMessage = `Discord API request failed (${response.status})`;
-    const redactedMessage = redactSensitiveFieldValue(
-      "message",
-      readDiscordMessage(body, fallbackMessage),
-    );
-    const redactedBody = redactDiscordErrorBody(body);
-    super(redactedMessage);
+    const discordCode = readDiscordCode(body);
+    const isInvalidFormBody = response.status === 400 && discordCode === 50035;
+    const payload = asOptionalObjectRecord(body);
+    const fallbackMessage = isInvalidFormBody
+      ? "Discord API request failed"
+      : `Discord API request failed (${response.status})`;
+    let message = redactSensitiveFieldValue("message", readDiscordMessage(body, fallbackMessage));
+    if (isInvalidFormBody) {
+      const errors = asOptionalObjectRecord(payload?.errors);
+      const fields = errors
+        ? DISCORD_MESSAGE_FORM_FIELDS.filter((key) => Object.hasOwn(errors, key))
+        : [];
+      const fieldDetail = fields.length ? `, fields=${fields.join(",")}` : "";
+      message += ` (status=${response.status}, code=${discordCode}${fieldDetail})`;
+    }
+    super(message);
     this.name = "DiscordError";
     this.status = response.status;
     this.statusCode = response.status;
-    this.rawBody = redactedBody;
-    this.rawError = redactedBody;
-    // Classification consumes only a parsed non-negative integer and must not
-    // depend on diagnostic depth/node truncation in the sanitized raw body.
-    this.discordCode = readDiscordCode(body);
+    this.rawBody = redactDiscordErrorBody(body);
+    this.discordCode = discordCode;
+    this.isInvalidFormBody = isInvalidFormBody;
+    this.retryAfterSeconds =
+      parseDiscordRetryAfterBodySeconds(payload?.retry_after) ??
+      parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
   }
 }
 
 export class RateLimitError extends DiscordError {
   readonly retryAfter: number;
   readonly scope: string | null;
-  readonly bucket: string | null;
 
   constructor(
     response: Response,
@@ -220,8 +240,7 @@ export class RateLimitError extends DiscordError {
   ) {
     super(response, body);
     this.name = "RateLimitError";
-    this.retryAfter = readRetryAfter(body, response, 1);
+    this.retryAfter = readRetryAfter(body, response);
     this.scope = body.global ? "global" : readDiscordRateLimitScope(response);
-    this.bucket = readDiscordRateLimitBucket(response);
   }
 }

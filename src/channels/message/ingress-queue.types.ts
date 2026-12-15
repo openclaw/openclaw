@@ -1,7 +1,6 @@
 import type { Selectable } from "kysely";
 import type { ChannelIngressEvents } from "../../state/openclaw-state-db.generated.js";
 
-/** Pending or retryable inbound channel event stored in the durable ingress queue. */
 export type ChannelIngressQueueRecord<TPayload, TMetadata = unknown> = ChannelIngressScope & {
   id: string;
   payload: TPayload;
@@ -14,7 +13,6 @@ export type ChannelIngressQueueRecord<TPayload, TMetadata = unknown> = ChannelIn
   lastError?: string;
 };
 
-/** Pending ingress event currently claimed by a worker. */
 export type ChannelIngressQueueClaim<TPayload, TMetadata = unknown> = ChannelIngressQueueRecord<
   TPayload,
   TMetadata
@@ -26,7 +24,6 @@ export type ChannelIngressQueueClaim<TPayload, TMetadata = unknown> = ChannelIng
   };
 };
 
-/** Minimal claim reference used to guard completion/release/failure with a claim token. */
 export type ChannelIngressQueueClaimRef = {
   id: string;
   claim: {
@@ -34,7 +31,6 @@ export type ChannelIngressQueueClaimRef = {
   };
 };
 
-/** Claim identity available when a stale row's payload cannot be decoded. */
 export type ChannelIngressQueueCorruptClaim = ChannelIngressScope & {
   id: string;
   laneKey?: string;
@@ -42,7 +38,6 @@ export type ChannelIngressQueueCorruptClaim = ChannelIngressScope & {
   claim: ChannelIngressQueueClaim<unknown>["claim"];
 };
 
-/** Completed ingress event tombstone retained for duplicate detection. */
 export type ChannelIngressQueueCompletedRecord<TCompletedMetadata = unknown> =
   ChannelIngressScope & {
     id: string;
@@ -50,7 +45,6 @@ export type ChannelIngressQueueCompletedRecord<TCompletedMetadata = unknown> =
     metadata?: TCompletedMetadata;
   };
 
-/** Retention options for pending, completed, and failed ingress queue rows. */
 export type ChannelIngressQueuePruneOptions = {
   pendingTtlMs?: number;
   completedTtlMs?: number;
@@ -62,7 +56,6 @@ export type ChannelIngressQueuePruneOptions = {
   now?: number;
 };
 
-/** Failed ingress event tombstone retained for duplicate detection. */
 type ChannelIngressQueueFailedRecord = ChannelIngressScope & {
   id: string;
   failedAt: number;
@@ -70,7 +63,6 @@ type ChannelIngressQueueFailedRecord = ChannelIngressScope & {
   message?: string;
 };
 
-/** Rich failed ingress event retained for diagnostics and operator recovery. */
 export type ChannelIngressQueueDeadLetterRecord<
   TPayload = unknown,
   TMetadata = unknown,
@@ -84,29 +76,6 @@ export type ChannelIngressQueueDeadLetterRecord<
   lastAttemptAt?: number;
 };
 
-/** Outcome of asking a channel/account queue to re-enqueue one failed event. */
-type ChannelIngressQueueResubmitResult<
-  TPayload,
-  TMetadata = unknown,
-  TCompletedMetadata = unknown,
-> =
-  | {
-      kind: "resubmitted";
-      record: ChannelIngressQueueRecord<TPayload, TMetadata>;
-      previous: ChannelIngressQueueDeadLetterRecord<TPayload, TMetadata>;
-    }
-  | { kind: "not-found" }
-  | {
-      kind: "completed";
-      record: ChannelIngressQueueCompletedRecord<TCompletedMetadata>;
-    }
-  | { kind: "active"; status: "pending" | "claimed" }
-  | {
-      kind: "unrecoverable";
-      record: ChannelIngressQueueDeadLetterRecord<TPayload, TMetadata>;
-    };
-
-/** Result of enqueueing a possibly duplicate ingress event id. */
 type ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata> =
   | {
       kind: "accepted";
@@ -134,8 +103,35 @@ type ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata> =
       record: ChannelIngressQueueFailedRecord;
     };
 
-/** Durable FIFO-ish ingress queue with claims, duplicate detection, and retention pruning. */
+type ChannelIngressQueueInput<TPayload, TMetadata> = {
+  id: string;
+  payload: TPayload;
+  metadata?: TMetadata;
+  receivedAt?: number;
+  laneKey?: string;
+};
+
 export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadata = unknown> = {
+  enqueueBatch?(
+    events: ReadonlyArray<ChannelIngressQueueInput<TPayload, TMetadata>>,
+  ): Promise<Array<ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>>>;
+  enqueueBatchAuthorized?(
+    events: ReadonlyArray<ChannelIngressQueueInput<TPayload, TMetadata>>,
+    options: { assertCurrent: () => void },
+  ): Promise<Array<ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>>>;
+  enqueueAndClaim?(
+    id: string,
+    payload: TPayload,
+    options: {
+      ownerId: string;
+      metadata?: TMetadata;
+      receivedAt?: number;
+      laneKey?: string;
+    },
+  ): Promise<{
+    result: ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>;
+    freshClaim?: ChannelIngressQueueClaim<TPayload, TMetadata>;
+  }>;
   enqueue(
     id: string,
     payload: TPayload,
@@ -145,17 +141,30 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
       laneKey?: string;
     },
   ): Promise<ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>>;
+  enqueueAuthorized?: (
+    id: string,
+    payload: TPayload,
+    options: {
+      metadata?: TMetadata;
+      receivedAt?: number;
+      laneKey?: string;
+      assertCurrent: () => void;
+    },
+  ) => Promise<ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>>;
   listPending(options?: {
     limit?: number | "all";
     orderBy?: "received" | "id";
   }): Promise<Array<ChannelIngressQueueRecord<TPayload, TMetadata>>>;
   listClaims(): Promise<Array<ChannelIngressQueueClaim<TPayload, TMetadata>>>;
-  /** Coherent lane state; optional for existing external queue implementations. */
-  listUnsettled?(options?: { orderBy?: "received" | "id" }): Promise<{
+  listUnsettled?(options?: {
+    orderBy?: "received" | "id";
+    laneKey?: string;
+    laneKeyAliases?: readonly string[];
+    laneKeyPrefixes?: readonly string[];
+  }): Promise<{
     pending: Array<ChannelIngressQueueRecord<TPayload, TMetadata>>;
     claims: Array<ChannelIngressQueueClaim<TPayload, TMetadata>>;
   }>;
-  /** Additive SDK seam; optional so existing external queue test doubles remain compatible. */
   listFailed?(options?: {
     limit?: number | "all";
   }): Promise<Array<ChannelIngressQueueDeadLetterRecord<TPayload, TMetadata>>>;
@@ -167,7 +176,6 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     scanLimit?: number;
     candidateIds?: Iterable<string>;
     deriveLaneKey?: (record: ChannelIngressQueueRecord<TPayload, TMetadata>) => string | undefined;
-    /** Authorize a changed durable lane before the atomic pending-to-claimed transition. */
     reconcileStoredLaneKey?: (
       record: ChannelIngressQueueRecord<TPayload, TMetadata>,
       storedLaneKey: string,
@@ -176,7 +184,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   }): Promise<ChannelIngressQueueClaim<TPayload, TMetadata> | null>;
   claim(
     id: string,
-    options?: { ownerId?: string },
+    options?: { ownerId?: string; laneKey?: string },
   ): Promise<ChannelIngressQueueClaim<TPayload, TMetadata> | null>;
   refreshClaim?(
     claim: ChannelIngressQueueClaimRef,
@@ -194,11 +202,26 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     idOrClaim: string | ChannelIngressQueueClaimRef,
     options: { reason: string; message?: string; failedAt?: number },
   ): Promise<boolean>;
-  /** Additive SDK seam; actual runtime queues support operator resubmission. */
   resubmit?(
     id: string,
     options?: { resubmittedAt?: number },
-  ): Promise<ChannelIngressQueueResubmitResult<TPayload, TMetadata, TCompletedMetadata>>;
+  ): Promise<
+    | {
+        kind: "resubmitted";
+        record: ChannelIngressQueueRecord<TPayload, TMetadata>;
+        previous: ChannelIngressQueueDeadLetterRecord<TPayload, TMetadata>;
+      }
+    | { kind: "not-found" }
+    | {
+        kind: "completed";
+        record: ChannelIngressQueueCompletedRecord<TCompletedMetadata>;
+      }
+    | { kind: "active"; status: "pending" | "claimed" }
+    | {
+        kind: "unrecoverable";
+        record: ChannelIngressQueueDeadLetterRecord<TPayload, TMetadata>;
+      }
+  >;
   delete(
     idOrClaim:
       | string
@@ -214,24 +237,14 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     shouldRecoverCorrupt?: (claim: ChannelIngressQueueCorruptClaim) => boolean | Promise<boolean>;
   }): Promise<number>;
   prune(options?: ChannelIngressQueuePruneOptions): Promise<number>;
-  /**
-   * Delete all rows after callers stop the account's producers and drain.
-   * Optional for existing plugin-supplied queue inputs; core queues implement it.
-   * Cancellation before commit admission preserves every row.
-   */
   purge?(options?: { signal?: AbortSignal }): Promise<number>;
 };
 
-/** Construction options for a channel/account-scoped ingress queue. */
 export type CreateChannelIngressQueueOptions = {
   channelId: string;
   accountId?: string;
   stateDir?: string;
   now?: () => number;
-  /**
-   * Read-only inspection never creates, migrates, chmods, or configures the shared
-   * state file. Read-write listings retain canonical database admission.
-   */
   access?: "read-write" | "read-only";
 };
 
@@ -243,6 +256,9 @@ export type ChannelIngressListInput = {
   status: "pending" | "claimed" | "failed" | "unsettled";
   limit?: number | "all";
   orderBy?: "received" | "id";
+  laneKey?: string;
+  laneKeyAliases?: readonly string[];
+  laneKeyPrefixes?: readonly string[];
 };
 export type ChannelIngressClaimRequest = {
   queueName: string;

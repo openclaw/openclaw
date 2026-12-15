@@ -8,11 +8,11 @@ import type { CommandLaneSnapshot } from "../../../process/command-queue.types.j
 import { runCommandWithTimeout } from "../../../process/exec.js";
 import { isLiveTestEnabled } from "../../live-test-helpers.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
+import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import {
   countPendingDescendantRuns,
   listSubagentRunsForRequester,
 } from "../registry/subagent-registry-read.js";
-import { onSubagentRegistryPersisted } from "../registry/subagent-registry-state.js";
 import {
   boundedCount,
   commandOutcomes,
@@ -22,7 +22,6 @@ import {
   runWithLiveSubagentGateway,
   statusReport,
   successfulYields,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_STRESS);
@@ -31,10 +30,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("OpenAI subagent yield and operator resume stress", () => {
   it(
     "limits siblings per spawning session while independent parents and nested children run",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { maxConcurrent: 1 },
-        async ({ gateway, gates, start, record, waitForFinal }) => {
+        async ({ until, gateway, gates, start, record, waitForFinal }) => {
           const id = randomUUID();
           const parentA = `agent:main:live-capacity-a:${id}`;
           const parentB = `agent:main:live-capacity-b:${id}`;
@@ -91,8 +91,8 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           });
 
           const orchestratorTask = [
-            `Call sessions_spawn exactly once with ${JSON.stringify(spawn("nested_leaf", gateTask(leafGate.url)))}.`,
-            'Call subagents with action="list" to find the child taskId, then action="wait" with taskIds containing that ID and timeoutSeconds=60. If the wait times out, wait again for the same task.',
+            `Call sessions_spawn exactly once with ${JSON.stringify({ ...spawn("nested_leaf", gateTask(leafGate.url)), collect: true })}.`,
+            "Then call agents_wait with ids containing the runId from that spawn result and awaitResults=true.",
             "Keep this turn active until the child completes: do not call sessions_yield, execute commands, or spawn more work. When the child completes, reply with its exact result only.",
           ].join("\n");
           await start(
@@ -117,11 +117,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
                   Array.isArray(message.content) &&
                   message.content.some((part) => {
                     const block = asOptionalRecord(part);
-                    return (
-                      block?.type === "toolCall" &&
-                      block.name === "subagents" &&
-                      asOptionalRecord(block.arguments)?.action === "wait"
-                    );
+                    return block?.type === "toolCall" && block.name === "agents_wait";
                   }),
               );
               return waiting && worker.execution.status === "running" ? worker : undefined;
@@ -163,16 +159,20 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           });
           siblingGates[queuedIndex]!.release(siblingResults[queuedIndex]!);
           await waitForFinal(parentA, markerA, [markerA, ...siblingResults].join("\n"));
-          const children = await until("all four child delivery acknowledgments committed", () => {
-            const runs = [
-              ...listSubagentRunsForRequester(parentA),
-              ...listSubagentRunsForRequester(parentB),
-              ...listSubagentRunsForRequester(orchestrator.childSessionKey),
-            ];
-            return runs.length === 4 && runs.every((run) => run.delivery?.status === "delivered")
-              ? runs
-              : undefined;
-          });
+          const children = await until(
+            "all four children settled with their completion owner",
+            () => {
+              const runs = [
+                ...listSubagentRunsForRequester(parentA),
+                ...listSubagentRunsForRequester(parentB),
+                ...listSubagentRunsForRequester(orchestrator.childSessionKey),
+              ];
+              return runs.length === 4 &&
+                runs.every((run) => run.collect || run.delivery?.status === "delivered")
+                ? runs
+                : undefined;
+            },
+          );
           expect(
             children.every((run) => run.execution.outcome?.status === "ok"),
             "every child completed successfully",
@@ -184,12 +184,14 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
     15 * 60_000,
   );
 
-  it.each([false, true])(
+  it.for([false, true])(
     "keeps CLI coordination in the task completion path for visible=%s children and later turns",
-    async (visible) => {
+    { timeout: 20 * 60_000 },
+    async (visible, context) => {
       await runWithLiveSubagentGateway(
+        context,
         {},
-        async ({ gateway, state, start, record, sessionsSendCliArgs, waitForFinal }) => {
+        async ({ until, gateway, state, start, record, sessionsSendCliArgs, waitForFinal }) => {
           const id = randomUUID().replaceAll("-", "");
           const parentKey = `agent:main:live-cli-parent:${id}`;
           const targetKey = `agent:main:dashboard:live-cli-target-${id}`;
@@ -313,6 +315,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             }),
             {
               cwd: repoDir,
+              signal: context.signal,
               env: { ...state.env, OPENCLAW_TEST_RUNTIME_LOG: "1" },
               timeoutMs: 300000,
               maxOutputBytes: 64000,
@@ -341,17 +344,17 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         },
       );
     },
-    20 * 60_000,
   );
 
   it(
     "settles concurrent children and preserves a resumed worker's lineage and parent batch",
-    async () => {
+    async (context) => {
       const batches = boundedCount("OPENCLAW_LIVE_SUBAGENT_STRESS_BATCHES", 2, 5);
       const childrenPerBatch = boundedCount("OPENCLAW_LIVE_SUBAGENT_STRESS_CHILDREN", 3, 6);
       await runWithLiveSubagentGateway(
+        context,
         { children: childrenPerBatch },
-        async ({ gateway, state, gates, start, record, interrogate, waitForFinal }) => {
+        async ({ until, gateway, state, gates, start, record, interrogate, waitForFinal }) => {
           let parentYields = 0;
           for (let batch = 0; batch < batches; batch += 1) {
             const batchId = randomUUID().replaceAll("-", "");
@@ -543,10 +546,12 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
     30 * 60_000,
   );
 
-  it.each(["timeout", "cancellation", "service_failure"] as const)(
+  it.for(["timeout", "cancellation", "service_failure"] as const)(
     "reports a child's %s truthfully while preserving its successful sibling",
-    async (interruption) => {
-      await runWithLiveSubagentGateway({}, async ({ gates, start, record, interrogate }) => {
+    { timeout: 15 * 60_000 },
+    async (interruption, context) => {
+      await runWithLiveSubagentGateway(context, {}, async (fixture) => {
+        const { until, gates, start, record, interrogate, waitForDescendantSettlement } = fixture;
         const id = randomUUID().replaceAll("-", "");
         const parentKey = `agent:main:live-${interruption}:${id}`;
         const marker = `OUTCOME_${id}`;
@@ -629,8 +634,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           let claimObserved:
             | { runId: string; requestedAt: number; pendingRequests: number }
             | undefined;
-          // The production persistence event observes the claim before admission draining.
-          const unsubscribe = onSubagentRegistryPersisted(() => {
+          const unsubscribe = subscribeSubagentRunChanges("persistence", () => {
             if (claimObserved) {
               return;
             }
@@ -649,8 +653,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             claimObserved = observation;
           });
           try {
-            // Exercise the native public tool, including its controller scope
-            // and exact-run fences, rather than calling the kill helper directly.
             const result = await createSubagentsTool({
               agentSessionKey: parentKey,
               agentId: "main",
@@ -752,9 +754,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           expect(reply, "late cancelled stdout is not a delivered result").not.toContain(
             lateResult,
           );
-          await until("all child obligations settled", async () =>
-            (await countPendingDescendantRuns(parentKey, () => {})) === 0 ? true : undefined,
-          );
+          await waitForDescendantSettlement(parentKey);
           const finalMessages = await history(parentKey);
           expect(finalReplies(finalMessages, marker)).toHaveLength(1);
           expect(successfulYields(finalMessages)).toBeGreaterThan(0);
@@ -795,7 +795,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             successfulRun: finalGoodRun,
           });
         } catch (error) {
-          // A diagnostic follow-up never turns a failed primary answer into a pass.
           try {
             const report = await interrogate(parentKey, `DIAGNOSTIC_${id}`, 90_000);
             record("diagnostic-after-primary-failure", { sessionKey: parentKey, report });
@@ -811,6 +810,5 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         }
       });
     },
-    15 * 60_000,
   );
 });

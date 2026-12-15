@@ -1,9 +1,7 @@
-/** Inspects installed platform services for extra OpenClaw or legacy gateway jobs. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -18,41 +16,36 @@ import {
   collectServiceFiles,
   isLegacyLabel,
   isPotentialGatewayServiceName,
-  readServiceFile,
   scanSystemdDir,
   type ExtraGatewayService,
   type ServiceFileInspectionError,
 } from "./inspect-files.js";
 import {
+  areSystemdCommandsMaintenance,
   hasGatewaySubcommandArg,
   hasGatewayServiceMarker,
+  detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
   isOpenClawGatewayTaskName,
   detectWindowsServiceExecutionMarker,
   detectLauncherGatewayMarker,
+  classifyWindowsRecoveryTask,
   EXTRA_MARKERS,
   type Marker,
 } from "./inspect-markers.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { decodeLaunchdPlistMetadata } from "./launchd-plist.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import {
-  readScheduledTaskCommand,
-  readStartupEntryCommand,
-  resolveStartupEntryPath,
-  resolveStartupEntryPaths,
-  resolveTaskName,
-} from "./schtasks-layout.js";
-import { listScheduledTasks } from "./schtasks-state-probe.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
-import { resolveSystemdServiceName } from "./systemd-service-files.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadDirectories,
 } from "./systemd-unit-load-paths.js";
 
 export type { ExtraGatewayService } from "./inspect-files.js";
+export { renderGatewayServiceCleanupHints } from "./inspect-cleanup-hints.js";
 
 export type FindExtraGatewayServicesOptions = {
   deep?: boolean;
@@ -79,58 +72,6 @@ function projectService({
   ...service
 }: InspectedGatewayService): ExtraGatewayService {
   return service;
-}
-
-export function renderGatewayServiceCleanupHints(
-  services: readonly ExtraGatewayService[] = [],
-): string[] {
-  const hints: string[] = [];
-
-  for (const service of services) {
-    switch (service.platform) {
-      case "darwin": {
-        const plistPath = service.detail.startsWith("plist:")
-          ? service.detail.slice("plist:".length).trim()
-          : undefined;
-        // Global LaunchAgents still run in a GUI domain; only LaunchDaemons
-        // belong to the system domain regardless of their shared file scope.
-        const domain =
-          service.scope === "system" && plistPath?.startsWith("/Library/LaunchDaemons/")
-            ? "system"
-            : "gui/$UID";
-        const launchctlCommand = domain === "system" ? "sudo launchctl" : "launchctl";
-        hints.push(`${launchctlCommand} bootout ${domain}/${quoteCliArg(service.label)}`);
-        if (plistPath) {
-          const removeCommand = service.scope === "system" ? "sudo rm" : "rm";
-          hints.push(`${removeCommand} ${quoteCliArg(plistPath)}`);
-        }
-        break;
-      }
-      case "linux": {
-        const systemctlCommand = `systemctl --${service.scope}`;
-        const unit = quoteCliArg(service.label);
-        // A discovered unit may be the only running Gateway; inspect before removal.
-        hints.push(`${systemctlCommand} status -- ${unit}`, `${systemctlCommand} cat -- ${unit}`);
-        break;
-      }
-      case "win32":
-        if (service.windowsStartupEntry) {
-          hints.push(
-            `Get-Item -LiteralPath '${service.windowsStartupEntry.replaceAll("'", "''")}'`,
-          );
-          break;
-        }
-        // Discovery includes Node hosts; inspect the task before choosing a removal owner.
-        // The hint can be pasted into cmd.exe or PowerShell, so exclude names
-        // that either shell can expand rather than guessing a common escape.
-        if (/^[A-Za-z0-9_. ()\\/-]+$/.test(service.label)) {
-          hints.push(`schtasks /Query /TN "${service.label}" /V /FO LIST`);
-        }
-        break;
-    }
-  }
-
-  return hints;
 }
 
 async function scanLaunchdDir(params: {
@@ -170,13 +111,13 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
+    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
     const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
     const marker =
       label === params.managedLabel || serviceMarker
         ? "openclaw"
-        : (executionMarker ?? (legacyLabel ? "clawdbot" : null));
+        : (executionMarker ?? (legacyLabel ? "unverified" : null));
     if (!marker) {
       continue;
     }
@@ -184,19 +125,15 @@ async function scanLaunchdDir(params: {
       platform: "darwin",
       label,
       detail: `plist: ${fullPath}`,
+      sourcePath: fullPath,
       scope: params.scope,
-      marker,
-      legacy: marker !== "openclaw" || isLegacyLabel(label),
+      marker: marker === "unverified" ? "clawdbot" : marker,
+      legacy: marker === "clawdbot",
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:
         params.scope === "system" ||
         (label !== resolveGatewayLaunchAgentLabel() &&
-          !(
-            marker === "openclaw" &&
-            !legacyLabel &&
-            params.scope === "user" &&
-            label === params.selectedName
-          ) &&
+          !(marker === "openclaw" && label === params.selectedName) &&
           !(
             marker === "openclaw" &&
             (serviceMarker || (executionMarker === "openclaw" && label.startsWith("ai.openclaw.")))
@@ -207,7 +144,10 @@ async function scanLaunchdDir(params: {
   return results;
 }
 
-export async function findSystemGatewayServices(): Promise<ExtraGatewayService[]> {
+export async function findSystemGatewayServices(
+  includeEntry?: (entry: string) => boolean,
+  checkDeadline?: () => void,
+): Promise<ExtraGatewayService[]> {
   if (process.platform !== "linux") {
     return [];
   }
@@ -215,14 +155,8 @@ export async function findSystemGatewayServices(): Promise<ExtraGatewayService[]
   const results: ExtraGatewayService[] = [];
   try {
     for (const dir of DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
-      results.push(
-        ...(
-          await scanSystemdDir({
-            dir,
-            scope: "system",
-          })
-        ).map(projectService),
-      );
+      const services = await scanSystemdDir({ dir, scope: "system", includeEntry, checkDeadline });
+      results.push(...services.map(projectService));
     }
   } catch {
     return [];
@@ -236,6 +170,13 @@ async function scanWindowsStartupEntries(
   errors: GatewayServiceInventory["errors"],
   deadline: number,
 ): Promise<InspectedGatewayService[]> {
+  const {
+    readScheduledTaskCommand,
+    readStartupEntryCommand,
+    resolveStartupEntryPath,
+    resolveStartupEntryPaths,
+    resolveTaskName,
+  } = await import("./schtasks-layout.js");
   let directory: string;
   let selected: Set<string>;
   try {
@@ -257,7 +198,6 @@ async function scanWindowsStartupEntries(
           if (!hasErrnoCode(error, "ENOENT") || performance.now() >= deadline) {
             throw error;
           }
-          // Windows also reports ENOENT when a path traverses a non-directory.
           const ancestor = await findExistingAncestor(directory);
           if (
             !ancestor ||
@@ -380,33 +320,25 @@ async function scanGatewayServices(
   if (process.platform === "darwin") {
     try {
       const home = resolveDaemonHomeDir(env);
-      const userDir = path.join(home, "Library", "LaunchAgents");
-      for (const svc of await scanLaunchdDir({
-        dir: userDir,
-        scope: "user",
-        selectedName: resolveLaunchAgentLabel(env),
-        errors,
-      })) {
-        push(svc);
-      }
+      const scan = async (dir: string, scope: "user" | "system", managedLabel?: string) => {
+        for (const svc of await scanLaunchdDir({
+          dir,
+          scope,
+          managedLabel,
+          selectedName: resolveLaunchAgentLabel(env),
+          errors,
+        })) {
+          push(svc);
+        }
+      };
+      await scan(path.join(home, "Library", "LaunchAgents"), "user");
       if (opts.deep) {
-        for (const svc of await scanLaunchdDir({
-          dir: path.join(path.sep, "Library", "LaunchAgents"),
-          scope: "system",
-          selectedName: resolveLaunchAgentLabel(env),
-          errors,
-        })) {
-          push(svc);
-        }
-        for (const svc of await scanLaunchdDir({
-          dir: path.join(path.sep, "Library", "LaunchDaemons"),
-          scope: "system",
-          managedLabel: resolveLaunchAgentLabel(env),
-          selectedName: resolveLaunchAgentLabel(env),
-          errors,
-        })) {
-          push(svc);
-        }
+        await scan(path.join(path.sep, "Library", "LaunchAgents"), "system");
+        await scan(
+          path.join(path.sep, "Library", "LaunchDaemons"),
+          "system",
+          resolveLaunchAgentLabel(env),
+        );
       }
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -420,7 +352,7 @@ async function scanGatewayServices(
   if (process.platform === "linux") {
     try {
       const home = resolveDaemonHomeDir(env);
-      const userDir = path.join(home, ".config", "systemd", "user");
+      const userDir = path.dirname(resolveSystemdUnitPath(env));
       const loadDirs = requireComplete
         ? resolveSystemdUnitLoadDirectories(env, home, process.geteuid?.())
         : undefined;
@@ -446,17 +378,32 @@ async function scanGatewayServices(
       }
       for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
         const label = `${name}.service`;
-        // The unit and its managed backup are one cleanup target. Report the
-        // backup separately only when it is the remaining orphaned artifact.
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
-        const backupPath = path.join(userDir, `${name}.service.bak`);
-        if ((await readServiceFile(backupPath)) !== null) {
+        const unitPath = path.join(userDir, label);
+        const backupPath = `${unitPath}.bak`;
+        const backup = await fs.readFile(backupPath).catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            errors.push({ source: backupPath, message: "Service path could not be inspected." });
+          }
+          return null;
+        });
+        if (backup !== null) {
+          try {
+            await fs.lstat(unitPath);
+            continue;
+          } catch (error) {
+            if (!isMissingPathError(error)) {
+              errors.push({ source: unitPath, message: "Service path could not be inspected." });
+              continue;
+            }
+          }
           push({
             platform: "linux",
             label,
             detail: `unit backup: ${backupPath}`,
+            sourcePath: backupPath,
             scope: "user",
             marker: "clawdbot",
             legacy: true,
@@ -482,11 +429,7 @@ async function scanGatewayServices(
           try {
             for (const unit of await listLoadedSystemdUnits(scope, env)) {
               const name = unit.name.slice(0, -".service".length);
-              const command = normalizeLowercaseStringOrEmpty(unit.execStart);
-              const gatewayArg = /(?:^|[\s;])gateway(?:[\s;]|$)/.test(command);
-              const marker = gatewayArg
-                ? (EXTRA_MARKERS.find((value) => command.includes(value)) ?? null)
-                : null;
+              const marker = detectSystemdGatewayExecutionMarker(unit.commands);
               const selected = isPotentialGatewayServiceName(
                 name,
                 "linux",
@@ -502,10 +445,14 @@ async function scanGatewayServices(
                 });
                 continue;
               }
+              if (!selected && areSystemdCommandsMaintenance(unit.commands)) {
+                continue;
+              }
               push({
                 platform: "linux",
                 label: unit.name,
                 detail: `unit: ${unit.fragmentPath}`,
+                sourcePath: unit.fragmentPath,
                 scope,
                 marker: marker ?? "openclaw",
                 legacy: marker === "clawdbot",
@@ -537,6 +484,8 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
+    const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
+      await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
@@ -659,7 +608,6 @@ async function scanGatewayServices(
             recordDeadline();
             break;
           }
-          // Native liveness alone does not make a foreign task an OpenClaw owner.
           if (knownTask || recognizableLauncher) {
             errors.push({
               source: name,
@@ -667,6 +615,26 @@ async function scanGatewayServices(
             });
           }
           continue;
+        }
+      }
+      let missingRecoveryLauncher: string | undefined;
+      if (!marker && !selected && !isOpenClawGatewayTaskName(name)) {
+        const recovery = await classifyWindowsRecoveryTask(task.actions, { deadline });
+        if (recovery.status === "deadline") {
+          recordDeadline();
+          break;
+        }
+        if (recovery.status === "missing") {
+          marker = "openclaw";
+          missingRecoveryLauncher = recovery.path;
+        } else if (recovery.status === "unreadable" || recovery.status === "unresolved") {
+          errors.push({
+            source: name,
+            message:
+              recovery.status === "unresolved"
+                ? "Gateway recovery launcher path is unresolved, so it was not classified as missing."
+                : "Gateway recovery launcher could not be inspected.",
+          });
         }
       }
       if (!marker) {
@@ -679,7 +647,11 @@ async function scanGatewayServices(
       push({
         platform: "win32",
         label: name,
-        detail: taskToRun ? `task: ${name}, run: ${taskToRun}` : name,
+        detail: missingRecoveryLauncher
+          ? `missing recovery launcher: ${missingRecoveryLauncher}`
+          : taskToRun
+            ? `task: ${name}, run: ${taskToRun}`
+            : name,
         scope: "system",
         marker,
         legacy: marker !== "openclaw",
@@ -717,12 +689,10 @@ export async function findExtraGatewayServices(
   };
 }
 
-/** Complete managed selectors are discovery facts, not native lifecycle authority. */
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
-  options: { requireComplete?: boolean } = {},
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, options.requireComplete);
+  const inventory = await scanGatewayServices(env, { deep: true }, true);
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

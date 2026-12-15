@@ -1,12 +1,8 @@
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveLoadedSessionThreadInfo } from "../../channels/plugins/session-thread-info-loaded.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { SessionConfig, SessionResetConfig } from "../types.base.js";
 import type { SessionResetType } from "./reset-policy.js";
-/** Public reset policy exports plus helpers that classify direct, group, and thread sessions. */
 export {
   evaluateSessionFreshness,
   resolveSessionResetPolicy,
@@ -18,7 +14,6 @@ export {
 
 const GROUP_SESSION_MARKERS = [":group:", ":channel:"];
 
-/** Returns true when a session key is known to represent a thread. */
 function isThreadSessionKey(sessionKey?: string | null): boolean {
   return Boolean(resolveLoadedSessionThreadInfo(sessionKey).threadId);
 }
@@ -28,7 +23,6 @@ export function resolveSessionResetType(params: {
   isGroup?: boolean;
   isThread?: boolean;
 }): SessionResetType {
-  // Thread wins over group because thread-specific reset policy should apply to grouped replies.
   if (params.isThread || isThreadSessionKey(params.sessionKey)) {
     return "thread";
   }
@@ -66,12 +60,6 @@ export function resolveChannelResetConfig(params: {
   if (!resetByChannel) {
     return undefined;
   }
-  const normalized = normalizeMessageChannel(params.channel);
-  const fallback = normalizeOptionalLowercaseString(params.channel);
-  // Channel ids can arrive as public message-channel names or raw provider keys.
-  const key = normalized ?? fallback;
-  if (!key) {
-    return undefined;
-  }
-  return resetByChannel[key];
+  const key = normalizeMessageChannel(params.channel);
+  return key ? resetByChannel[key] : undefined;
 }

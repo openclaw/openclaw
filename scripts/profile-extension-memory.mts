@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Profiles cold-import process CPU and peak RSS, not plugin activation or workload cost.
 import {
   spawn,
   type ChildProcessByStdio,
@@ -17,8 +16,9 @@ import {
   ensureExtensionMemoryBuild,
   findBuiltExtensionMemoryEntries,
 } from "./ensure-extension-memory-build.mts";
-import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
-import { appendBoundedTail } from "./lib/bounded-output-tail.mjs";
+import { requireOptionArgument, stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
+import { appendBoundedTail, formatBoundedTail } from "./lib/bounded-output-tail.mjs";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 import {
   captureImportIdentity,
@@ -101,26 +101,15 @@ Examples:
 `);
 }
 
-/**
- * Parses extension memory profiler options after pnpm's optional separator.
- */
-export function parseArgs(argv: string[]): {
-  extensions: string[];
-  concurrency: number;
-  timeoutMs: number;
-  combinedTimeoutMs: number;
-  top: number;
-  jsonPath: string | null;
-  skipCombined: boolean;
-} {
+export function parseArgs(argv: string[]) {
   const args = stripLeadingPackageManagerSeparator(argv);
-  const options: ReturnType<typeof parseArgs> = {
-    extensions: [],
+  const options = {
+    extensions: [] as string[],
     concurrency: DEFAULT_CONCURRENCY,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     combinedTimeoutMs: DEFAULT_COMBINED_TIMEOUT_MS,
     top: DEFAULT_TOP,
-    jsonPath: null,
+    jsonPath: null as string | null,
     skipCombined: false,
   };
 
@@ -131,10 +120,7 @@ export function parseArgs(argv: string[]): {
         break parseArgv;
       case "--extension":
       case "-e": {
-        const next = args[index + 1];
-        if (!next || next.startsWith("-")) {
-          throw new Error(`${arg} requires a value`);
-        }
+        const next = requireOptionArgument(args, index, arg);
         options.extensions.push(next);
         index += 1;
         break;
@@ -154,10 +140,7 @@ export function parseArgs(argv: string[]): {
         break;
       }
       case "--json": {
-        const next = args[index + 1];
-        if (!next || next.startsWith("-")) {
-          throw new Error(`${arg} requires a value`);
-        }
+        const next = requireOptionArgument(args, index, arg);
         options.jsonPath = path.resolve(next);
         index += 1;
         break;
@@ -179,13 +162,6 @@ export function parseArgs(argv: string[]): {
 
 function createOutputCapture(): OutputCapture {
   return { text: "", truncatedChars: 0 };
-}
-
-function formatCapturedOutput(capture: OutputCapture): string {
-  if (capture.truncatedChars === 0) {
-    return capture.text;
-  }
-  return `[output truncated ${capture.truncatedChars} chars; showing tail]\n${capture.text}`;
 }
 
 function summarizeStderr(stderr: string, lines = 8, maxChars = STDERR_PREVIEW_MAX_CHARS): string {
@@ -227,9 +203,6 @@ function summarizeCase(result: RunCaseResult) {
   };
 }
 
-/**
- * Runs one import scenario in a child process and captures bounded output plus RSS.
- */
 export function runCase({
   repoRoot,
   env,
@@ -308,7 +281,6 @@ export function runCase({
     } else if (requested === "SIGKILL") {
       sendSignal(requested);
     }
-    // A failed signal or missing exit event must still enter bounded case finalization.
     wake();
   };
   const fullyClosed = (deadlineAt: number) =>
@@ -327,8 +299,6 @@ export function runCase({
       });
     }
   };
-  // Publish the completion before installing signal handlers or spawning. The parent
-  // joins this same promise, including finally, and the case never awaits the parent.
   const completion = Promise.resolve()
     .then(async () => {
       if (registrationError !== undefined) {
@@ -344,8 +314,6 @@ export function runCase({
           pathToFileURL(hookPath).href,
           "--input-type=module",
           "--eval",
-          // Only reaching the end of the awaited body grants completion. A plugin can
-          // exit with code zero during import, still emitting the exit-hook counters.
           `${body}\nconst { writeSync: completeImport } = await import("node:fs");\ncompleteImport(2, ${JSON.stringify(`\n${completionMarker}\n`)});\nprocess.exit(0);`,
         ],
         {
@@ -362,7 +330,6 @@ export function runCase({
             recordFailure(error);
             wake();
           });
-          // Exit starts cleanup even when descendants still hold the output pipes.
           child.once("exit", (exitCode, exitSignal) => {
             code = exitCode;
             signal = exitSignal;
@@ -385,8 +352,6 @@ export function runCase({
                 completed = true;
               }
               const sample = parseImportResources(line);
-              // Node descendants can inherit the preload and stderr. Only the
-              // importing leader owns this case's CPU and peak RSS observation.
               if (sample && sample.pid === child?.pid) {
                 observation.resources = sample;
               }
@@ -405,8 +370,6 @@ export function runCase({
         await outcome;
         clearTimeout(timer);
         if (child.pid) {
-          // Charge the preliminary snapshot to cleanup too; it cannot earn a
-          // fresh drainage allowance after consuming the current phase.
           const cleanupDeadline =
             killDeadline ?? (parentStopDeadline ?? Date.now()) + shutdownGraceMs;
           if (parentStopDeadline !== undefined && killDeadline === undefined) {
@@ -438,19 +401,18 @@ export function runCase({
           }
         }
       }
-      const stderrText = formatCapturedOutput(stderr);
+      const stderrText = formatBoundedTail(stderr);
       const result: RunCaseResult = {
         name,
         code,
         signal,
         timedOut,
         error: null,
-        stdout: formatCapturedOutput(stdout),
+        stdout: formatBoundedTail(stdout),
         stderr: stderrText,
         maxRssMb: observation.resources ? observation.resources.maxRssKb / 1024 : null,
         resources: observation.resources,
         completion: completed ? completionKind : null,
-        // Windows currently observes only the leader; do not claim descendant proof.
         cleanup: {
           childClosed: closed,
           processGroup:
@@ -459,8 +421,6 @@ export function runCase({
       };
       if (cleanupError) {
         const message = describeCaseFailure(result, [...errors, cleanupError]);
-        // Keep the cleanup tag for HOME retention and terminal evidence even without
-        // an Error event. Structured primary errors remain intact in the aggregate.
         Object.assign(cleanupError, {
           message,
           exitCode: code,
@@ -496,7 +456,6 @@ function signalChildProcessTree(child: CaseChild, signal: NodeJS.Signals): void 
       if ((error as NodeJS.ErrnoException).code === "ESRCH") {
         return;
       }
-      // The POSIX spawn owns a detached group; signaling just its leader cannot replace it.
       throw error;
     }
   }
@@ -638,12 +597,7 @@ async function main(): Promise<void> {
   );
 
   const env = {
-    ...process.env,
-    HOME: tmpHome,
-    USERPROFILE: tmpHome,
-    XDG_CONFIG_HOME: path.join(tmpHome, ".config"),
-    XDG_DATA_HOME: path.join(tmpHome, ".local", "share"),
-    XDG_CACHE_HOME: path.join(tmpHome, ".cache"),
+    ...createBuildSmokeEnv(tmpHome),
     NODE_DISABLE_COMPILE_CACHE: "1",
     OPENCLAW_NO_RESPAWN: "1",
     TERM: process.env.TERM ?? "dumb",
@@ -708,8 +662,6 @@ async function main(): Promise<void> {
           console.log(`[extension-memory] ${next.dir}: ${entry.status} ${rss}`);
           return entry;
         } catch (error) {
-          // p-map rejects before active mappers join. Fulfill failures, stop new admission,
-          // then propagate every error only after all admitted case owners have settled.
           mapperErrors.push(error);
           return pMapSkip;
         }
@@ -770,7 +722,6 @@ async function main(): Promise<void> {
       results,
     };
 
-    // Publish only after the owner has completed its final temporary-home cleanup.
     publishReport = (temporaryHomeRemoved) => {
       const gaps = importIdentityGaps(report.provenance.before, report.provenance.after);
       for (const row of [
@@ -853,7 +804,6 @@ async function main(): Promise<void> {
   } catch (error) {
     runErrors.push(error);
   }
-  // The signal owner retains the exit status and must finish its snapshot's cleanup.
   if (parentSignalShutdown) {
     await parentSignalShutdown;
     return;

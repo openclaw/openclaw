@@ -20,7 +20,7 @@ import type { ChannelId } from "./types.public.js";
 
 export type ChannelAccountMutationPlugin = Pick<
   ChannelPlugin,
-  "id" | "meta" | "config" | "setup" | "setupContract" | "gateway" | "lifecycle"
+  "id" | "meta" | "config" | "setup" | "setupContract" | "lifecycle"
 >;
 
 type ChannelSetupExecutionAdapter = NonNullable<
@@ -77,8 +77,6 @@ export async function prepareChannelAccountConfiguration(params: {
     return resultError({ kind: "unsupported" });
   }
 
-  // Input resolution can perform plugin-owned reads. Keep it behind setup
-  // capability discovery so unsupported channels retain their existing failure path.
   let input = params.resolveInput();
   if (params.plugin.setupContract) {
     const parsed = params.plugin.setupContract.parseInput(input);
@@ -165,8 +163,6 @@ export async function applyPreparedChannelAccountConfiguration(params: {
     input,
   });
 
-  // Lifecycle hooks can mutate owner state. The command supplies an authority
-  // check while retaining responsibility for the later config commit.
   if (plugin.lifecycle?.onAccountConfigChanged) {
     await params.beforePersistentEffect?.();
     await plugin.lifecycle.onAccountConfigChanged({
@@ -218,8 +214,6 @@ export async function applyChannelAccountRemoval(params: {
       accountId,
     });
     const nextConfigJson = JSON.stringify(nextConfig);
-    // The delete owner rejects invalid deletions. This comparison only detects
-    // no-op callbacks, including third-party adapters that return a fresh object.
     if (isDeepStrictEqual(JSON.parse(previousConfigJson), JSON.parse(nextConfigJson))) {
       return resultError({ kind: "nothing-to-remove", action, accountIds });
     }

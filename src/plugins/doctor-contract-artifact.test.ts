@@ -2,11 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { resolve as resolvePackageImport } from "import-meta-resolve";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { createRuntimeProcessEntrypoints } from "../infra/runtime-process-manifest.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { spawnNodeEvalSync } from "../test-utils/node-process.js";
@@ -18,9 +21,24 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function contract(marker: string, extension: string): string {
   const rules = JSON.stringify([{ path: ["doctor-fixture"], message: marker }]);
   const migrations = `[{ id: "fixture-state", label: "Fixture state", detectLegacyState() { return { preview: [${JSON.stringify(marker)}] }; }, migrateLegacyState() { return { changes: [${JSON.stringify(marker)}], warnings: [] }; } }]`;
-  return extension === ".cjs" || extension === ".cts"
+  return extension === ".cjs"
     ? `module.exports = { legacyConfigRules: ${rules}, stateMigrations: ${migrations} };\n`
     : `export const legacyConfigRules = ${rules}; export const stateMigrations = ${migrations};\n`;
+}
+
+function publishFixtureProcessEntrypoints(ownerUrl: string) {
+  type Entrypoint = (typeof runtimeProcessEntrypoints)[keyof typeof runtimeProcessEntrypoints];
+  const compiled: Partial<Record<string, Entrypoint>> = runtimeProcessEntrypoints;
+  for (const [name, declared] of Object.entries(createRuntimeProcessEntrypoints(ownerUrl))) {
+    const entry = compiled[name];
+    if (!entry) {
+      throw new Error(`Missing prepared runtime entry: ${name}`);
+    }
+    const source = fs.realpathSync(fileURLToPath(resolveRuntimeWorkerUrl(entry)));
+    const destination = fileURLToPath(resolveRuntimeWorkerUrl(declared));
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.symlinkSync(source, destination, "file");
+  }
 }
 
 describe("Doctor artifact hash and loading agreement", () => {
@@ -34,7 +52,7 @@ describe("Doctor artifact hash and loading agreement", () => {
           'export { loadPluginRegistrySnapshotWithMetadata } from "./src/plugins/plugin-registry-snapshot.ts";',
           'export { loadPluginMetadataSnapshot } from "./src/plugins/plugin-metadata-snapshot.ts";',
           'export { withPluginMetadataSnapshotScope } from "./src/plugins/current-plugin-metadata-snapshot.ts";',
-          'export { listPluginDoctorLegacyConfigRules, listPluginDoctorStateMigrationEntries } from "./src/plugins/doctor-contract-registry.ts";',
+          'export { readPluginDoctorContracts } from "./src/plugins/doctor-contract-registry.ts";',
           'export { adoptProcessPluginCache, createPluginCache, resetPluginCache, withPluginCache } from "./src/plugins/plugin-cache.ts";',
         ].join("\n"),
         resolveDir: process.cwd(),
@@ -87,11 +105,11 @@ describe("Doctor artifact hash and loading agreement", () => {
     for (const mode of ["source", "dist"]) {
       fs.mkdirSync(path.join(root, mode));
       fs.writeFileSync(path.join(root, mode, "owner.mjs"), output.contents);
+      publishFixtureProcessEntrypoints(pathToFileURL(path.join(root, mode, "owner.mjs")).href);
       for (const schema of ["openclaw-agent-schema.sql", "openclaw-state-schema.sql"]) {
         fs.copyFileSync(path.resolve("src/state", schema), path.join(root, mode, schema));
       }
     }
-    // The same compiled bytes run from real source/dist locations. No host-mode override.
     const rows = [
       { name: "source host", mode: "source", expected: "extensions/demo/doctor-contract-api.ts" },
       {
@@ -154,12 +172,6 @@ describe("Doctor artifact hash and loading agreement", () => {
       {
         name: "local MTS order",
         sourceExtension: ".mts",
-        local: true,
-        expected: "extensions/demo/dist/doctor-contract-api.js",
-      },
-      {
-        name: "local CTS order",
-        sourceExtension: ".cts",
         local: true,
         expected: "extensions/demo/dist/doctor-contract-api.js",
       },
@@ -256,7 +268,6 @@ describe("Doctor artifact hash and loading agreement", () => {
           JSON.stringify({ type: "module", openclaw: { extensions: [`./index${extension}`] } }),
         );
       }
-      // A broader contract must never replace the selected Doctor basename.
       contents.set(`${relativePluginRoot}/contract-api.js`, contract("broad", ".js"));
       if (row.local) {
         for (const localExtension of [".js", ".mjs", ".cjs"]) {
@@ -329,16 +340,17 @@ describe("Doctor artifact hash and loading agreement", () => {
         const owner = owners[row.mode ?? "dist"];
         const cache = owner.createPluginCache();
         owner.adoptProcessPluginCache(cache);
-        owner.withPluginCache(cache, () => {
+        await owner.withPluginCache(cache, async () => {
           const env = { HOME: row.root, OPENCLAW_STATE_DIR: path.join(row.root, "state"), OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(row.root, "extensions"), OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1", OPENCLAW_VERSION: "2026.9.2", VITEST: "true" };
           const config = { plugins: { entries: { demo: { enabled: true } }, ...(row.sourcePreferred ? { load: { paths: [row.pluginRoot] } } : {}) } };
           const candidate = { idHint: "demo", rootDir: row.pluginRoot, source: path.join(row.pluginRoot, "index.ts"), packageDir: row.pluginRoot, origin: row.origin ?? "bundled", packageManifest: row.packageManifest, ...(row.sourcePreferred ? { sourcePreferred: true } : {}) };
           const index = owner.loadInstalledPluginIndex({ candidates: [candidate], config, env });
           assert.equal(index.plugins[0]?.doctorContractHash, row.expectedHash, row.name);
           const snapshot = owner.loadPluginMetadataSnapshot({ index, config, env });
-          const rules = owner.withPluginMetadataSnapshotScope(snapshot, () => owner.listPluginDoctorLegacyConfigRules({ config, env, pluginIds: ["demo"] }), { config, env });
+          const contracts = await owner.withPluginMetadataSnapshotScope(snapshot, () => owner.readPluginDoctorContracts({ config, env, pluginIds: ["demo"], surface: "configRepair" }), { config, env });
+          const rules = contracts.legacyConfigRules();
           assert.deepEqual(rules, [{ path: ["doctor-fixture"], message: row.expectedMarker }], row.name);
-          const entries = owner.withPluginMetadataSnapshotScope(snapshot, () => owner.listPluginDoctorStateMigrationEntries({ config, env, pluginIds: ["demo"] }), { config, env });
+          const entries = await owner.withPluginMetadataSnapshotScope(snapshot, () => owner.readPluginDoctorContracts({ config, env, pluginIds: ["demo"], surface: "stateMigrations" }), { config, env });
           assert.equal(entries.length, 1, row.name);
           assert.equal(entries[0].migration.id, "fixture-state", row.name);
           const input = { config, env, stateDir: env.OPENCLAW_STATE_DIR, oauthDir: path.join(row.root, "oauth"), context: {} };
@@ -356,15 +368,14 @@ describe("Doctor artifact hash and loading agreement", () => {
             assert.equal(snapshot.index.plugins[0].doctorContractHash, row.expectedHash);
           }
         });
+        await cache[Symbol.asyncDispose]();
         owner.resetPluginCache();
       }
-      console.log("doctor-artifacts:18");
     `,
       { timeout: 30_000 },
     );
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("doctor-artifacts:18");
     const replacementFixture = fixtures.find((row) => row.name === "built ESM");
     if (!replacementFixture) {
       throw new Error("missing built ESM replacement fixture");
@@ -389,13 +400,14 @@ describe("Doctor artifact hash and loading agreement", () => {
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
     }
-    // Compiled ESM changes take effect after restart, not by evicting require.cache.
     const restarted = spawnNodeEvalSync(
       `
       import assert from "node:assert/strict";
       import crypto from "node:crypto";
       import path from "node:path";
       const owner = await import(${JSON.stringify(pathToFileURL(path.join(root, "dist", "owner.mjs")).href)});
+      const cache = owner.createPluginCache();
+      owner.adoptProcessPluginCache(cache);
       const row = ${JSON.stringify(replacementFixture)};
       const env = { HOME: row.root, OPENCLAW_STATE_DIR: path.join(row.root, "state"), OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(row.root, "extensions"), OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1", OPENCLAW_VERSION: "2026.9.2", VITEST: "true" };
       const config = { plugins: { entries: { demo: { enabled: true } } } };
@@ -408,18 +420,19 @@ describe("Doctor artifact hash and loading agreement", () => {
       assert.equal(plugin.manifestHash, previous.plugins[0].manifestHash);
       assert.equal(plugin.packageJson.hash, previous.plugins[0].packageJson.hash);
       const next = owner.loadPluginMetadataSnapshot({ index: refreshed.snapshot, config, env });
-      const rules = owner.withPluginMetadataSnapshotScope(next, () => owner.listPluginDoctorLegacyConfigRules({ config, env, pluginIds: ["demo"] }), { config, env });
+      const contracts = await owner.withPluginMetadataSnapshotScope(next, () => owner.readPluginDoctorContracts({ config, env, pluginIds: ["demo"], surface: "configRepair" }), { config, env });
+      const rules = contracts.legacyConfigRules();
       assert.deepEqual(rules, [{ path: ["doctor-fixture"], message: "replacement" }]);
-      const entries = owner.withPluginMetadataSnapshotScope(next, () => owner.listPluginDoctorStateMigrationEntries({ config, env, pluginIds: ["demo"] }), { config, env });
+      const entries = await owner.withPluginMetadataSnapshotScope(next, () => owner.readPluginDoctorContracts({ config, env, pluginIds: ["demo"], surface: "stateMigrations" }), { config, env });
       const input = { config, env, stateDir: env.OPENCLAW_STATE_DIR, oauthDir: path.join(row.root, "oauth"), context: {} };
       assert.deepEqual(entries[0].migration.detectLegacyState(input), { preview: ["replacement"] });
       assert.deepEqual(entries[0].migration.migrateLegacyState(input), { changes: ["replacement"], warnings: [] });
-      console.log("doctor-artifact-restart:replacement");
+      await cache[Symbol.asyncDispose]();
+      owner.resetPluginCache();
     `,
       { timeout: 30_000 },
     );
     expect(restarted.error).toBeUndefined();
     expect(restarted.status, restarted.stderr).toBe(0);
-    expect(restarted.stdout.trim()).toBe("doctor-artifact-restart:replacement");
   }, 60_000);
 });

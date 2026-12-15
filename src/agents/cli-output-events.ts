@@ -1,6 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createReasoningTagTextPartitioner,
   scanReasoningTags,
@@ -12,45 +13,39 @@ import type {
   CliStreamingDelta,
   CliThinkingDelta,
   CliThinkingProgress,
+  CliToolInputDelta,
   CliToolResultDelta,
   CliToolUseStartDelta,
   CliUsage,
 } from "./cli-output-contracts.js";
 import {
+  isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
   isGeminiStreamJsonDialect,
+  pickCliResumeCheckpointId,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
+import {
+  updateLiveEditDiffProgressFromInput,
+  type LiveEditDiffProgressState,
+} from "./embedded-agent-live-edit-diff.js";
 
-type PendingToolUse = {
-  toolCallId: string;
-  name: string;
-  kind: CliToolUseStartDelta["kind"];
+type PendingToolUse = Pick<CliToolUseStartDelta, "toolCallId" | "name" | "kind"> & {
   inputJsonParts: string[];
-  /**
-   * Complete input carried on `content_block_start`. Some CLI backends send the
-   * whole tool input there and never emit `input_json_delta` chunks, so without
-   * this the start event reports empty args and the later complete copy is
-   * dropped by the `startedIds` dedup in `emitToolStartOnce`.
-   */
+  inputJsonLength: number;
   blockInput?: Record<string, unknown>;
 };
 
-type ToolUseTracker = {
-  pendingByIndex: Map<number, PendingToolUse>;
-  nameById: Map<string, string>;
-  startedIds: Set<string>;
-  resultDeliveredIds: Set<string>;
-};
+type ToolUseTracker = ReturnType<typeof createToolUseTracker>;
 
-export function createToolUseTracker(): ToolUseTracker {
+export function createToolUseTracker() {
   return {
-    pendingByIndex: new Map(),
-    nameById: new Map(),
-    startedIds: new Set(),
-    resultDeliveredIds: new Set(),
+    pendingByIndex: new Map<number, PendingToolUse>(),
+    inputProgressById: new Map<string, LiveEditDiffProgressState>(),
+    startedTools: new Map<string, { name: string; nativeAssistantId?: string }>(),
+    resultDeliveredIds: new Set<string>(),
   };
 }
 
@@ -61,13 +56,17 @@ function emitToolStartOnce(
   kind: CliToolUseStartDelta["kind"],
   args: Record<string, unknown>,
   onToolUseStart?: (delta: CliToolUseStartDelta) => void,
+  nativeAssistantId?: string,
 ): void {
-  // Streaming and final assistant records may both describe the same tool call.
-  if (tracker.startedIds.has(toolCallId)) {
+  tracker.inputProgressById.delete(toolCallId);
+  const started = tracker.startedTools.get(toolCallId);
+  if (started) {
+    if (nativeAssistantId) {
+      started.nativeAssistantId = nativeAssistantId;
+    }
     return;
   }
-  tracker.startedIds.add(toolCallId);
-  tracker.nameById.set(toolCallId, name);
+  tracker.startedTools.set(toolCallId, { name, nativeAssistantId });
   onToolUseStart?.({ toolCallId, name, kind, args });
 }
 
@@ -77,15 +76,24 @@ function emitToolResultOnce(
   isError: boolean,
   result: unknown,
   onToolResult?: (delta: CliToolResultDelta) => void,
+  resultRecord?: { name?: string; nativeResultId?: string },
 ): void {
-  // Tool results can arrive as assistant result blocks or echoed user tool_result blocks.
   if (tracker.resultDeliveredIds.has(toolCallId)) {
     return;
   }
   tracker.resultDeliveredIds.add(toolCallId);
+  const started = tracker.startedTools.get(toolCallId);
   onToolResult?.({
     toolCallId,
-    name: tracker.nameById.get(toolCallId) ?? "",
+    name: resultRecord?.name || started?.name || "",
+    ...(resultRecord?.nativeResultId
+      ? {
+          nativeCheckpoint: {
+            resultId: resultRecord.nativeResultId,
+            assistantId: started?.nativeAssistantId,
+          },
+        }
+      : {}),
     isError,
     result,
   });
@@ -119,12 +127,14 @@ export function projectCliBackendEvent(params: {
     return;
   }
   state.sawCustomJsonlEvent = true;
-  if (event.kind === "sessionId") {
-    const sessionId = event.sessionId.trim();
+  const observeSessionId = (sessionId: string | undefined) => {
     if (sessionId && sessionId !== state.sessionId) {
       state.sessionId = sessionId;
       params.onSessionId?.(sessionId);
     }
+  };
+  if (event.kind === "sessionId") {
+    observeSessionId(event.sessionId.trim());
     if (state.output) {
       state.output = { ...state.output, sessionId: state.sessionId };
     }
@@ -152,6 +162,7 @@ export function projectCliBackendEvent(params: {
       text: state.customThinkingText,
       delta: event.text,
       isReasoningSnapshot: true,
+      modelProgress: true,
     });
     return;
   }
@@ -167,29 +178,22 @@ export function projectCliBackendEvent(params: {
     return;
   }
   if (event.kind === "toolResult") {
-    if (event.name) {
-      params.toolTracker.nameById.set(event.toolCallId, event.name);
-    }
     emitToolResultOnce(
       params.toolTracker,
       event.toolCallId,
       event.isError === true,
       event.result,
       params.onDisplayToolResult ?? params.onToolResult,
+      { name: event.name },
     );
     return;
   }
-  const normalizedSessionId = event.sessionId?.trim();
-  if (normalizedSessionId && normalizedSessionId !== state.sessionId) {
-    state.sessionId = normalizedSessionId;
-    params.onSessionId?.(normalizedSessionId);
-  }
+  observeSessionId(event.sessionId?.trim());
   if (event.usage) {
     state.usage = event.usage;
     params.onUsage?.(event.usage, true);
   }
   const existingErrorText = state.output?.errorText;
-  // Stop at the authoritative winner before composing fallback transcripts.
   const resultText =
     (!existingErrorText && event.text?.trim()) ||
     state.output?.text.trim() ||
@@ -224,6 +228,7 @@ export function projectCliTaggedReasoning(params: {
         text,
         delta: delta.text,
         isReasoningSnapshot: true,
+        modelProgress: true,
       });
     }
   }
@@ -242,6 +247,7 @@ function emitClaudeToolResultBlock(
   tracker: ToolUseTracker,
   block: Record<string, unknown>,
   onToolResult: ((delta: CliToolResultDelta) => void) | undefined,
+  nativeResultId?: string,
 ): void {
   const toolCallId = typeof block.tool_use_id === "string" ? block.tool_use_id.trim() : "";
   if (toolCallId) {
@@ -252,6 +258,7 @@ function emitClaudeToolResultBlock(
         (block.type !== "tool_result" && isClaudeToolResultError(block.content)),
       block.content,
       onToolResult,
+      { nativeResultId },
     );
   }
 }
@@ -262,6 +269,7 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
   parsed: Record<string, unknown>;
   tracker: ToolUseTracker;
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
+  onToolInputDelta?: (delta: CliToolInputDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;
 }): void {
   if (!supportsCliJsonlToolEvents(params) || isClaudeSubagentRecord(params.parsed)) {
@@ -277,6 +285,12 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       isRecord(event.content_block)
     ) {
       const block = event.content_block;
+      const previous = tracker.pendingByIndex.get(event.index);
+      tracker.pendingByIndex.delete(event.index);
+      const nextToolCallId = typeof block.id === "string" ? block.id.trim() : "";
+      if (previous && previous.toolCallId !== nextToolCallId) {
+        tracker.inputProgressById.delete(previous.toolCallId);
+      }
       if (isClaudeToolUseBlockType(block.type)) {
         const toolCallId = typeof block.id === "string" ? block.id.trim() : "";
         const name = typeof block.name === "string" ? block.name.trim() : "";
@@ -286,6 +300,7 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
             name,
             kind: block.type,
             inputJsonParts: [],
+            inputJsonLength: 0,
             ...(isRecord(block.input) ? { blockInput: block.input } : {}),
           });
         }
@@ -300,7 +315,22 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       isRecord(event.delta)
     ) {
       if (event.delta.type === "input_json_delta" && typeof event.delta.partial_json === "string") {
-        tracker.pendingByIndex.get(event.index)?.inputJsonParts.push(event.delta.partial_json);
+        const pending = tracker.pendingByIndex.get(event.index);
+        if (pending) {
+          pending.inputJsonParts.push(event.delta.partial_json);
+          pending.inputJsonLength += event.delta.partial_json.length;
+          if (params.onToolInputDelta && !tracker.startedTools.has(pending.toolCallId)) {
+            const progress = updateLiveEditDiffProgressFromInput(tracker.inputProgressById, {
+              toolCallId: pending.toolCallId,
+              name: pending.name,
+              partialJsonLength: pending.inputJsonLength,
+              readPartialJson: () => pending.inputJsonParts.join(""),
+            });
+            if (progress) {
+              params.onToolInputDelta(progress);
+            }
+          }
+        }
       }
       return;
     }
@@ -308,9 +338,6 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       const pending = tracker.pendingByIndex.get(event.index);
       tracker.pendingByIndex.delete(event.index);
       if (pending) {
-        // Delta presence, not key count, decides the winner: a no-argument call
-        // arrives as an explicit `{}` delta, so keying on key count would let the
-        // start snapshot overwrite it.
         const args =
           pending.inputJsonParts.length > 0
             ? (safeParseJsonRecord(pending.inputJsonParts.join("")) ?? {})
@@ -342,52 +369,41 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
         const name = typeof block.name === "string" ? block.name.trim() : "";
         if (toolCallId && name) {
           const args = isRecord(block.input) ? block.input : {};
-          emitToolStartOnce(tracker, toolCallId, name, block.type, args, params.onToolUseStart);
+          emitToolStartOnce(
+            tracker,
+            toolCallId,
+            name,
+            block.type,
+            args,
+            params.onToolUseStart,
+            pickCliResumeCheckpointId(params),
+          );
         }
       } else if (
         assistant ? isClaudeAssistantToolResultBlockType(block.type) : block.type === "tool_result"
       ) {
-        emitClaudeToolResultBlock(tracker, block, params.onToolResult);
+        emitClaudeToolResultBlock(
+          tracker,
+          block,
+          params.onToolResult,
+          !assistant && isClaudeStreamJsonDialect(params)
+            ? normalizeOptionalString(params.parsed.uuid)
+            : undefined,
+        );
       }
     }
   }
 }
 
-type ThinkingTracker = {
+export type ThinkingTracker = {
   currentMessageId?: string;
-  // Thinking text already streamed via thinking_delta, keyed by the Anthropic
-  // content-block index. Snapshot frames repeat streamed thinking, so each block
-  // is deduped against its own index; a single global concatenation misfires
-  // once a message carries more than one thinking block (re-emits or reorders).
   streamedByIndex: Map<number, string>;
   highestStreamedIndex: number;
-  // Full thinking already emitted for the message in block order. The callback
-  // contract exposes this as the running snapshot text for downstream coalescing,
-  // so it stays a message-level concatenation, not a per-index value.
   emittedText: string;
   currentSyntheticBlockIndex?: number;
   nextSyntheticBlockIndex: number;
   progressTokens: number;
 };
-
-export function createThinkingTracker(): ThinkingTracker {
-  return {
-    streamedByIndex: new Map(),
-    highestStreamedIndex: Number.NEGATIVE_INFINITY,
-    emittedText: "",
-    nextSyntheticBlockIndex: 0,
-    progressTokens: 0,
-  };
-}
-
-function resetThinkingBlockState(tracker: ThinkingTracker): void {
-  tracker.streamedByIndex.clear();
-  tracker.highestStreamedIndex = Number.NEGATIVE_INFINITY;
-  tracker.emittedText = "";
-  tracker.currentSyntheticBlockIndex = undefined;
-  tracker.nextSyntheticBlockIndex = 0;
-  tracker.progressTokens = 0;
-}
 
 function resetThinkingTrackerForMessage(
   tracker: ThinkingTracker,
@@ -400,24 +416,13 @@ function resetThinkingTrackerForMessage(
     tracker.currentMessageId = messageId;
     return;
   }
-  // Anthropic content-block indexes restart at 0 for each message, so a prior
-  // tool-round message's per-index thinking must not bleed into the next one.
-  resetThinkingBlockState(tracker);
+  tracker.streamedByIndex.clear();
+  tracker.highestStreamedIndex = Number.NEGATIVE_INFINITY;
+  tracker.emittedText = "";
+  tracker.currentSyntheticBlockIndex = undefined;
+  tracker.nextSyntheticBlockIndex = 0;
+  tracker.progressTokens = 0;
   tracker.currentMessageId = messageId;
-}
-
-function beginClaudeContentBlock(tracker: ThinkingTracker, index: unknown): void {
-  if (typeof index === "number") {
-    tracker.currentSyntheticBlockIndex = index;
-    tracker.nextSyntheticBlockIndex = Math.max(tracker.nextSyntheticBlockIndex, index + 1);
-    return;
-  }
-  if (index !== undefined) {
-    tracker.currentSyntheticBlockIndex = undefined;
-    return;
-  }
-  tracker.currentSyntheticBlockIndex = tracker.nextSyntheticBlockIndex;
-  tracker.nextSyntheticBlockIndex += 1;
 }
 
 function resolveClaudeContentBlockIndex(tracker: ThinkingTracker, index: unknown): number | null {
@@ -436,29 +441,6 @@ function assembleThinkingTextByIndex(streamedByIndex: Map<number, string>): stri
     .toSorted(([left], [right]) => left - right)
     .map(([, text]) => text)
     .join("");
-}
-
-function emitClaudeThinking(
-  tracker: ThinkingTracker,
-  index: number,
-  streamed: string,
-  delta: string,
-  onThinkingDelta: (delta: CliThinkingDelta) => void,
-): void {
-  const appendToAggregate = index >= tracker.highestStreamedIndex;
-  tracker.streamedByIndex.set(index, `${streamed}${delta}`);
-  tracker.highestStreamedIndex = Math.max(tracker.highestStreamedIndex, index);
-  tracker.emittedText = appendToAggregate
-    ? `${tracker.emittedText}${delta}`
-    : assembleThinkingTextByIndex(tracker.streamedByIndex);
-  onThinkingDelta({ text: tracker.emittedText, delta, isReasoningSnapshot: true });
-}
-
-function readThinkingProgressTokens(delta: Record<string, unknown>): number | undefined {
-  if (delta.type !== "thinking_delta" || delta.thinking !== "") {
-    return undefined;
-  }
-  return asPositiveFiniteNumber(delta.estimated_tokens);
 }
 
 export function dispatchClaudeCliThinking(params: {
@@ -485,7 +467,11 @@ export function dispatchClaudeCliThinking(params: {
       return;
     }
     if (event.type === "content_block_start") {
-      beginClaudeContentBlock(tracker, event.index);
+      const index = event.index;
+      tracker.currentSyntheticBlockIndex =
+        index === undefined
+          ? tracker.nextSyntheticBlockIndex++
+          : (resolveClaudeContentBlockIndex(tracker, index) ?? undefined);
       return;
     }
     if (event.type === "content_block_stop") {
@@ -495,21 +481,21 @@ export function dispatchClaudeCliThinking(params: {
     if (event.type !== "content_block_delta" || !isRecord(event.delta)) {
       return;
     }
-    // Thinking state is per content-block; when the CLI omits indexes, the
-    // surrounding block start/stop stream supplies the ordering slot.
     const blockIndex = resolveClaudeContentBlockIndex(tracker, event.index);
     if (blockIndex === null) {
       return;
     }
-    const progressTokensDelta = readThinkingProgressTokens(event.delta);
+    const delta = event.delta;
+    const progressTokensDelta =
+      delta.type === "thinking_delta" && delta.thinking === ""
+        ? asPositiveFiniteNumber(delta.estimated_tokens)
+        : undefined;
     const onThinkingProgress = params.onThinkingProgress;
     if (progressTokensDelta !== undefined && onThinkingProgress) {
       tracker.progressTokens += progressTokensDelta;
-      onThinkingProgress({ progressTokens: tracker.progressTokens });
+      onThinkingProgress({ progressTokens: tracker.progressTokens, modelProgress: true });
       return;
     }
-    // signature_delta carries opaque continuation material; the Claude CLI owns
-    // its own session transcript, so it never enters the thinking text lane.
     if (event.delta.type !== "thinking_delta" || typeof event.delta.thinking !== "string") {
       return;
     }
@@ -517,7 +503,20 @@ export function dispatchClaudeCliThinking(params: {
       return;
     }
     const streamed = tracker.streamedByIndex.get(blockIndex) ?? "";
-    emitClaudeThinking(tracker, blockIndex, streamed, event.delta.thinking, params.onThinkingDelta);
+    const thinking = event.delta.thinking;
+    const onThinkingDelta = params.onThinkingDelta;
+    const appendToAggregate = blockIndex >= tracker.highestStreamedIndex;
+    tracker.streamedByIndex.set(blockIndex, `${streamed}${thinking}`);
+    tracker.highestStreamedIndex = Math.max(tracker.highestStreamedIndex, blockIndex);
+    tracker.emittedText = appendToAggregate
+      ? `${tracker.emittedText}${thinking}`
+      : assembleThinkingTextByIndex(tracker.streamedByIndex);
+    onThinkingDelta({
+      text: tracker.emittedText,
+      delta: thinking,
+      isReasoningSnapshot: true,
+      modelProgress: true,
+    });
     return;
   }
 
@@ -529,12 +528,17 @@ export function dispatchClaudeCliThinking(params: {
     const content = Array.isArray(params.parsed.message.content)
       ? params.parsed.message.content
       : [];
-    for (const [index, block] of content.entries()) {
-      // redacted_thinking blocks are opaque provider material with no text lane.
+    const openBlockIndex = content.length === 1 ? tracker.currentSyntheticBlockIndex : undefined;
+    for (const [position, block] of content.entries()) {
+      const index = openBlockIndex ?? position;
       if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
         continue;
       }
       if (!params.onThinkingDelta) {
+        continue;
+      }
+      const previous = tracker.streamedByIndex.get(index) ?? "";
+      if (previous.startsWith(block.thinking)) {
         continue;
       }
       tracker.streamedByIndex.set(index, block.thinking);
@@ -544,19 +548,19 @@ export function dispatchClaudeCliThinking(params: {
         continue;
       }
       tracker.emittedText = text;
-      params.onThinkingDelta({ text, delta: block.thinking, isReasoningSnapshot: true });
+      params.onThinkingDelta({
+        text,
+        delta: block.thinking,
+        isReasoningSnapshot: true,
+        modelProgress: true,
+      });
     }
   }
 }
 
-export function dispatchGeminiCliStreamingToolEvent(params: {
-  backend: CliBackendConfig;
-  providerId: string;
-  parsed: Record<string, unknown>;
-  tracker: ToolUseTracker;
-  onToolUseStart?: (delta: CliToolUseStartDelta) => void;
-  onToolResult?: (delta: CliToolResultDelta) => void;
-}): void {
+export function dispatchGeminiCliStreamingToolEvent(
+  params: Omit<Parameters<typeof dispatchClaudeCliStreamingToolEvent>[0], "onToolInputDelta">,
+): void {
   if (!isGeminiStreamJsonDialect(params)) {
     return;
   }
@@ -647,6 +651,11 @@ export function partitionLeadingTaggedReasoning(
     : { pending: false, reasoningText: "", visibleText: text };
 }
 
+export function claudeVisibleText(text: string): string {
+  const visible = partitionLeadingTaggedReasoning(text, true);
+  return visible.pending ? "" : visible.visibleText.trimEnd();
+}
+
 export function createLeadingTaggedReasoningRouter() {
   let pending = "";
   let settled = false;
@@ -656,7 +665,6 @@ export function createLeadingTaggedReasoningRouter() {
       return chunk ? [{ kind: "text", text: chunk }] : [];
     }
     pending += chunk;
-    // Without an unfinished tag, only '<' can change the open lexical block.
     if (!final && openWithoutPendingTag && !chunk.includes("<")) {
       return [];
     }

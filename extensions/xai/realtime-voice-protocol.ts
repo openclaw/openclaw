@@ -3,7 +3,6 @@ import type {
   RealtimeVoiceAudioFormat,
   RealtimeVoiceBargeInOptions,
   RealtimeVoicePlaybackItem,
-  RealtimeVoiceSessionConnection,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
 import {
@@ -18,8 +17,6 @@ import {
   XAI_REALTIME_DEFAULT_VAD_THRESHOLD,
   XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS,
-  serializeXaiRealtimeToolResult,
-  type XaiRealtimeEvent,
   type XaiRealtimeSessionUpdate,
   type XaiRealtimeVoiceBridgeConfig,
 } from "./realtime-voice-config.js";
@@ -41,8 +38,6 @@ export abstract class XaiRealtimeVoiceProtocol {
   protected responseCreatePending = false;
   protected pendingToolCallIds = new Set<string>();
   protected latestMediaTimestamp = 0;
-  protected outputAudioGeneration = 0;
-  private interruptingPlayback = false;
   protected assistantAudioItem: XaiAssistantAudioItem | null = null;
   protected toolCallBuffers = new Map<string, { name: string; callId: string; args: string }>();
   protected deliveredToolCallKeys = new Set<string>();
@@ -69,13 +64,9 @@ export abstract class XaiRealtimeVoiceProtocol {
 
   protected submitToolResultNow(
     callId: string,
-    result: unknown,
+    output: string,
     options?: RealtimeVoiceToolResultOptions,
   ): void {
-    if (options?.willContinue === true) {
-      return;
-    }
-    const output = serializeXaiRealtimeToolResult(result);
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -127,57 +118,40 @@ export abstract class XaiRealtimeVoiceProtocol {
     reason: "barge-in" | "server-vad-barge-in",
     options?: RealtimeVoiceBargeInOptions,
   ): void {
-    // Wire observers can synchronously reenter before the sink clears its snapshot.
-    if (this.interruptingPlayback) {
-      return;
+    const item = this.assistantAudioItem;
+    const hasLegacyPlayback =
+      this.markQueue.length > 0 ||
+      (reason === "barge-in" && (this.responseActive || options?.audioPlaybackActive === true));
+    const playbackState: readonly RealtimeVoicePlaybackItem[] = this.config.getPlaybackState
+      ? this.config.getPlaybackState()
+      : item && hasLegacyPlayback
+        ? [{ itemId: item.itemId, audioEndMs: this.audioEndMs(item) }]
+        : [];
+    const playbackItems = playbackState.map(({ itemId, audioEndMs }) => ({ itemId, audioEndMs }));
+    const cancelResponse =
+      reason === "barge-in" &&
+      (this.responseActive || this.responseCreateInFlight || playbackItems.length > 0) &&
+      !this.responseCancelInFlight;
+    this.markQueue = [];
+    this.assistantAudioItem = null;
+    if (this.responseActive || this.responseCreateInFlight) {
+      this.responseCancelInFlight = true;
     }
-    this.interruptingPlayback = true;
-    try {
-      const item = this.assistantAudioItem;
-      const hasLegacyPlayback =
-        this.markQueue.length > 0 ||
-        (reason === "barge-in" && (this.responseActive || options?.audioPlaybackActive === true));
-      // Timestamp/mark-only transports retain their shipped clock contract;
-      // an empty native snapshot means all prior audio was already heard.
-      const playbackState: readonly RealtimeVoicePlaybackItem[] = this.config.getPlaybackState
-        ? this.config.getPlaybackState()
-        : item && hasLegacyPlayback
-          ? [{ itemId: item.itemId, audioEndMs: this.audioEndMs(item) }]
-          : [];
-      const playbackItems = playbackState.map(({ itemId, audioEndMs }) => ({ itemId, audioEndMs }));
-      const cancelResponse =
-        reason === "barge-in" &&
-        (this.responseActive || this.responseCreateInFlight || playbackItems.length > 0) &&
-        !this.responseCancelInFlight;
-      this.outputAudioGeneration += 1;
-      this.markQueue = [];
-      this.assistantAudioItem = null;
-      if (this.responseActive || this.responseCreateInFlight) {
-        this.responseCancelInFlight = true;
-      }
-      // xAI requires manual cancellation before truncating even completed playback.
-      // Only active generation has a later response.done; VAD owns its cancellation.
-      if (cancelResponse) {
-        this.sendEvent({ type: "response.cancel" }, `reason=${reason}`);
-      }
-      for (const playbackItem of playbackItems) {
-        this.sendEvent(
-          {
-            type: "conversation.item.truncate",
-            item_id: playbackItem.itemId,
-            content_index: 0,
-            audio_end_ms: playbackItem.audioEndMs,
-          },
-          `reason=${reason} audioEndMs=${playbackItem.audioEndMs}`,
-        );
-      }
-      // The sink can request replacement generation when cleared; trim its history first.
-      this.config.onClearAudio("barge-in");
-    } finally {
-      this.interruptingPlayback = false;
+    if (cancelResponse) {
+      this.sendEvent({ type: "response.cancel" }, `reason=${reason}`);
     }
-    // Observer requests wait until history and the sink are cleared. Server VAD
-    // owns its next response; only a host interruption drains this gate.
+    for (const playbackItem of playbackItems) {
+      this.sendEvent(
+        {
+          type: "conversation.item.truncate",
+          item_id: playbackItem.itemId,
+          content_index: 0,
+          audio_end_ms: playbackItem.audioEndMs,
+        },
+        `reason=${reason} audioEndMs=${playbackItem.audioEndMs}`,
+      );
+    }
+    this.config.onClearAudio("barge-in");
     if (reason === "barge-in") {
       this.flushPendingResponseCreate();
     }
@@ -265,8 +239,6 @@ export abstract class XaiRealtimeVoiceProtocol {
     dedupeKey: string;
     reason: string;
   }): void {
-    // xAI pauses until every function call receives an output. Treat rejection as
-    // terminal and dedupe it before sending so replay cannot complete the call twice.
     this.deliveredToolCallKeys.add(params.dedupeKey);
     this.config.onEvent?.({
       direction: "server",
@@ -274,14 +246,11 @@ export abstract class XaiRealtimeVoiceProtocol {
       detail: `reason=${params.reason}`,
       itemId: params.itemId,
     });
-    this.submitToolResultNow(params.callId, { error: "Invalid tool arguments." });
+    this.submitToolResultNow(params.callId, '{"error":"Invalid tool arguments."}');
   }
 
   protected requestResponseCreate(): void {
-    // xAI requires every parallel function output before one response.create, and
-    // relay playback must drain before the next response starts.
     if (
-      this.interruptingPlayback ||
       this.responseActive ||
       this.responseCreateInFlight ||
       this.responseCancelInFlight ||
@@ -305,7 +274,6 @@ export abstract class XaiRealtimeVoiceProtocol {
   }
 
   protected resetRealtimeSessionState(options: { preserveToolCallState?: boolean } = {}): void {
-    this.outputAudioGeneration += 1;
     this.markQueue = [];
     this.responseActive = false;
     this.responseCreateInFlight = false;
@@ -322,8 +290,6 @@ export abstract class XaiRealtimeVoiceProtocol {
   }
 
   protected createPlaybackMark(): string {
-    // Playback marks gate the next response. Dropping one would invent an
-    // acknowledgement, so fail before delivering audio that cannot be tracked.
     if (this.markQueue.length >= XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS) {
       throw new XaiRealtimePlaybackMarkOverflowError(
         `xAI realtime voice playback mark limit exceeded (${XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS})`,
@@ -335,8 +301,4 @@ export abstract class XaiRealtimeVoiceProtocol {
   }
 
   protected abstract resetInputTranscripts(): void;
-  protected abstract handleEvent(
-    event: XaiRealtimeEvent,
-    connection: RealtimeVoiceSessionConnection,
-  ): void;
 }

@@ -2,57 +2,24 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveConfiguredAcpAgentTarget } from "../../acp/configured-agent-target.js";
+import {
+  normalizeBindingConfig,
+  toConfiguredAcpBindingRecord,
+} from "../../acp/persistent-bindings.types.js";
 import { listConfiguredBindings } from "../../config/bindings.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { pickFirstExistingAgentId } from "../../routing/resolve-route.js";
-import type { CompiledConfiguredBinding, ConfiguredBindingChannel } from "./binding-types.js";
-import { resolveConfiguredBindingConsumer } from "./configured-binding-consumers.js";
+import type { CompiledConfiguredBinding } from "./binding-types.js";
 import { getLoadedChannelPluginEntryById } from "./registry-loaded.js";
-import type { ChannelConfiguredBindingProvider } from "./types.adapters.js";
+import type { ChannelId } from "./types.public.js";
 
-export type CompiledConfiguredBindingRegistry = {
-  rulesByChannel: Map<ConfiguredBindingChannel, CompiledConfiguredBinding[]>;
-};
-
-function resolveConfiguredBindingAdapter(channel: string): {
-  channel: ConfiguredBindingChannel;
-  provider: ChannelConfiguredBindingProvider;
-} | null {
-  const normalized = normalizeOptionalLowercaseString(channel);
-  if (!normalized) {
-    return null;
-  }
-  // Candidate validation and admitted routing compile against their exact owner.
-  const plugin = getLoadedChannelPluginEntryById(
-    normalized,
-    getPluginRegistryForContext() ?? undefined,
-  )?.plugin;
-  const provider = plugin?.bindings;
-  if (
-    !plugin ||
-    !provider ||
-    !provider.compileConfiguredBinding ||
-    !provider.matchInboundConversation
-  ) {
-    return null;
-  }
-  return {
-    channel: plugin.id,
-    provider,
-  };
-}
-
-export function resolveCompiledBindingRegistry(
-  cfg: OpenClawConfig,
-): CompiledConfiguredBindingRegistry {
-  const rulesByChannel = new Map<ConfiguredBindingChannel, CompiledConfiguredBinding[]>();
+export function resolveCompiledBindingRegistry(cfg: OpenClawConfig) {
+  const rulesByChannel = new Map<ChannelId, CompiledConfiguredBinding[]>();
 
   for (const binding of listConfiguredBindings(cfg)) {
-    // Ordinary routing bindings share the config array but have no stateful target consumer.
-    // Reject them before consulting the loaded channel registry on request-time route lookups.
-    const consumer = resolveConfiguredBindingConsumer(binding);
-    if (!consumer) {
+    if (binding.type !== "acp") {
       continue;
     }
     const bindingConversationId = normalizeOptionalString(binding.match?.peer?.id);
@@ -60,12 +27,20 @@ export function resolveCompiledBindingRegistry(
       continue;
     }
 
-    const resolvedChannel = resolveConfiguredBindingAdapter(binding.match.channel);
-    if (!resolvedChannel) {
+    const channel = normalizeOptionalLowercaseString(binding.match.channel);
+    if (!channel) {
       continue;
     }
-
-    const target = resolvedChannel.provider.compileConfiguredBinding({
+    const plugin = getLoadedChannelPluginEntryById(
+      channel,
+      getPluginRegistryForContext() ?? undefined,
+    )?.plugin;
+    const provider = plugin?.bindings;
+    if (!plugin || !provider?.compileConfiguredBinding || !provider.matchInboundConversation) {
+      continue;
+    }
+    const channelId = plugin.id;
+    const target = provider.compileConfiguredBinding({
       binding,
       conversationId: bindingConversationId,
     });
@@ -74,34 +49,44 @@ export function resolveCompiledBindingRegistry(
     }
 
     const agentId = pickFirstExistingAgentId(cfg, binding.agentId ?? "main");
-    const targetFactory = consumer.buildTargetFactory({
-      cfg,
-      binding,
-      channel: resolvedChannel.channel,
-      agentId,
-      target,
-      bindingConversationId,
-    });
-    if (!targetFactory) {
-      continue;
-    }
+    const bindingOverrides = normalizeBindingConfig(binding.acp);
+    const acpTarget = resolveConfiguredAcpAgentTarget(cfg, agentId, bindingOverrides);
     const rule: CompiledConfiguredBinding = {
-      channel: resolvedChannel.channel,
+      channel: channelId,
       accountPattern: normalizeOptionalString(binding.match.accountId),
       binding,
       bindingConversationId,
       target,
       agentId,
-      provider: resolvedChannel.provider,
-      targetFactory,
+      provider,
+      targetFactory: {
+        driverId: "acp",
+        materialize: ({ accountId, conversation }) => {
+          const record = toConfiguredAcpBindingRecord({
+            ...acpTarget,
+            channel: channelId,
+            accountId,
+            conversationId: conversation.conversationId,
+            parentConversationId: conversation.parentConversationId,
+            label: bindingOverrides.label,
+          });
+          return {
+            record,
+            statefulTarget: {
+              kind: "stateful",
+              driverId: "acp",
+              sessionKey: record.targetSessionKey,
+              agentId,
+              ...(bindingOverrides.label ? { label: bindingOverrides.label } : {}),
+            },
+          };
+        },
+      },
     };
-    const existing = rulesByChannel.get(rule.channel);
-    if (existing) {
-      existing.push(rule);
-    } else {
-      rulesByChannel.set(rule.channel, [rule]);
-    }
+    const rules = rulesByChannel.get(rule.channel) ?? [];
+    rules.push(rule);
+    rulesByChannel.set(rule.channel, rules);
   }
 
-  return { rulesByChannel };
+  return rulesByChannel;
 }

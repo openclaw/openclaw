@@ -1,11 +1,18 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+
 export type ProviderCatalogOutcome = {
   provider: string;
-  /** Auth profile tested by discovery; omission means provider-wide auth. */
   profileId?: string;
-  /** Limits an auth rejection to catalog discovery rather than model execution. */
   rejectionScope?: "catalog";
   status: "ready" | "auth-rejected" | "unavailable";
-  /** Private account-scoped observations from successful discovery, never static model hints. */
+  modelAccessPrograms?: readonly {
+    modelId: string;
+    runtimeId: string;
+    api?: string;
+    baseUrl?: string;
+    cyber: readonly CyberAccessProgram[];
+  }[];
   modelServiceTiers?: readonly {
     modelId: string;
     runtimeId: string;
@@ -13,6 +20,26 @@ export type ProviderCatalogOutcome = {
     baseUrl: string;
     serviceTiers: readonly string[];
   }[];
-  /** Optional successful discovery order for models already present in the catalog. */
   modelOrder?: readonly string[];
+  listedModelIds?: readonly string[];
+  modelIdCatalog?: {
+    baseUrl: string;
+    modelIds: readonly string[];
+    aliases?: readonly string[];
+  };
+  unlistedConfiguredModelIds?: readonly string[];
 };
+
+export function isModelInCredentialListing(
+  outcomes: readonly ProviderCatalogOutcome[] | undefined,
+  ref: { provider: string; modelId: string; profileId?: string },
+): boolean {
+  const provider = normalizeProviderId(ref.provider);
+  return (outcomes ?? []).some(
+    (outcome) =>
+      outcome.status === "ready" &&
+      outcome.profileId === ref.profileId &&
+      normalizeProviderId(outcome.provider) === provider &&
+      (outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)?.includes(ref.modelId),
+  );
+}

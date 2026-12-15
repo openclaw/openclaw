@@ -6,17 +6,12 @@ const maintenanceReasons = {
   "state-migrations": "state migration",
   "newer-schema": "a newer OpenClaw build",
   "agent-media": "offline media migration",
-  "agent-databases-composite-primary-key": "state database schema migration",
   "audit-events-v2": "state database schema migration",
   "legacy-workshop-review-index": "state database schema migration",
   "legacy-cron-run-logs": "cron run history migration",
   "legacy-workspace": "workspace setup state migration",
   "legacy-session-store": "session store migration",
 } as const;
-
-export function isStartupMaintenanceKind(value: unknown): value is keyof typeof maintenanceReasons {
-  return typeof value === "string" && Object.hasOwn(maintenanceReasons, value);
-}
 
 export class StartupMaintenanceRequiredError extends Error {
   readonly code = GATEWAY_STARTUP_MAINTENANCE_REQUIRED_REASON;
@@ -42,6 +37,5 @@ export function findStartupMaintenanceRequiredError(
     (candidate): candidate is StartupMaintenanceRequiredError =>
       candidate instanceof StartupMaintenanceRequiredError,
   );
-  // A repairable failure must not hide a database this build cannot open.
   return failures.find((failure) => failure.kind === "newer-schema") ?? failures[0];
 }

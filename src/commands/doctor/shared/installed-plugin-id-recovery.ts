@@ -32,8 +32,6 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
   await using cache = createPluginCache();
   return withPluginCache(cache, () => {
     const records = loadInstalledPluginIndexInstallRecordsSync({ env });
-    // Explicit records force complete maintenance discovery, including disabled,
-    // local-load and every workspace owner; a partial runtime index cannot prove absence.
     const snapshot = resolveConfigWidePluginMetadataSnapshot({
       config,
       env,
@@ -43,17 +41,18 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
     const claimants = new Map<string, Array<(typeof snapshot.plugins)[number]>>();
     for (const plugin of snapshot.plugins) {
       for (const legacyId of new Set(plugin.legacyPluginIds ?? [])) {
-        const owners = claimants.get(legacyId);
-        if (owners) {
-          owners.push(plugin);
-        } else {
-          claimants.set(legacyId, [plugin]);
-        }
+        const owners = claimants.get(legacyId) ?? [];
+        owners.push(plugin);
+        claimants.set(legacyId, owners);
       }
     }
     const eligibleOwners = new Map<string, InstalledPluginIdOwner>();
+    const candidateOwners = new Map<string, string>();
     for (const [legacyId, owners] of claimants) {
       const plugin = owners[0];
+      if (plugin) {
+        candidateOwners.set(legacyId, plugin.id);
+      }
       if (
         owners.length !== 1 ||
         !plugin ||
@@ -75,8 +74,6 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
       const official = plugin.packageName
         ? getOfficialExternalPluginCatalogEntryForPackage(plugin.packageName)
         : undefined;
-      // trustedOfficialInstall already binds the selected candidate's physical install
-      // path and unanimous registry provenance. A local package with the same name is not authority.
       if (
         !record ||
         !installed ||
@@ -96,15 +93,6 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
         record: structuredClone(record),
       });
     }
-    const candidateOwners = new Map<string, string>();
-    for (const [legacyId, owners] of claimants) {
-      const owner = owners[0];
-      if (owner) {
-        candidateOwners.set(legacyId, owner.id);
-      }
-    }
-    // A selected local shadow can hide the installed manifest's claims. Catalog
-    // evidence preserves that old config; it never grants migration authority.
     for (const pluginId of Object.keys(records)) {
       const official = getOfficialExternalPluginCatalogEntry(pluginId);
       if (official && resolveOfficialExternalPluginId(official) === pluginId) {
@@ -119,7 +107,6 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
   });
 }
 
-/** Recover after install publication even when a previous config write lost its transient receipt. */
 export async function recoverInstalledPluginConfigIds(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -137,9 +124,6 @@ export async function recoverInstalledPluginConfigIds(
 }> {
   const { eligibleOwners, candidateOwners } = await resolveInstalledPluginIdOwners(config, env);
   const recovery = new Map<string, InstalledPluginIdOwner>(repair?.previousRecovery);
-  // Early recovery preserves legacy disable policy before auto-enable. A later
-  // same-run repair may replace that owner's bytes without changing its identity.
-  // Rebind only to the exact repair result, never to unrelated observed drift.
   for (const [legacyId, previous] of recovery) {
     const current = eligibleOwners.get(legacyId);
     if (
@@ -181,7 +165,6 @@ export async function recoverInstalledPluginConfigIds(
   };
 }
 
-/** Called under the existing plugin lifecycle lease before the config writer publishes. */
 export async function assertInstalledPluginIdRecoveryCurrent(
   config: OpenClawConfig,
   recovery: InstalledPluginIdRecovery | undefined,
@@ -190,8 +173,6 @@ export async function assertInstalledPluginIdRecoveryCurrent(
   if (!recovery?.size) {
     return;
   }
-  // Later writes already contain canonical ids; revalidate the owners of the
-  // original transformations, without inventing new work for unchanged config.
   const current = await resolveInstalledPluginIdOwners(config, env);
   for (const [legacyId, owner] of recovery) {
     if (!isDeepStrictEqual(current.eligibleOwners.get(legacyId), owner)) {

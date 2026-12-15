@@ -1,6 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-// Connection-failure hint classification shared by the login gate.
 import {
   ConnectErrorDetailCodes,
   readConnectPairingRequiredMessage,
@@ -22,6 +21,8 @@ const AUTH_FAILURE_CODES = new Set<string>([
   ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH,
   ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
   ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY,
   ConnectErrorDetailCodes.AUTH_RATE_LIMITED,
   ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISSING,
   ConnectErrorDetailCodes.AUTH_TAILSCALE_PROXY_MISSING,
@@ -29,10 +30,7 @@ const AUTH_FAILURE_CODES = new Set<string>([
   ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISMATCH,
 ]);
 
-const BROWSER_WEBSOCKET_SECURITY_ERROR_CODE = "BROWSER_WEBSOCKET_SECURITY_ERROR";
-
 const INSECURE_CONTEXT_CODES = new Set<string>([
-  BROWSER_WEBSOCKET_SECURITY_ERROR_CODE,
   ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
   ConnectErrorDetailCodes.DEVICE_IDENTITY_REQUIRED,
 ]);
@@ -50,30 +48,13 @@ const PROXY_AUTH_REASONS = new Set<string>([
   "proxy_attribution_required",
 ]);
 
-// Generic unauthorized codes need their proxy reason; retain only these fixed
-// producer values rather than arbitrary server details in the application snapshot.
 export function readConnectionAuthReason(details: unknown): string | null {
   const reason = asNullableRecord(details)?.authReason;
   return typeof reason === "string" && PROXY_AUTH_REASONS.has(reason) ? reason : null;
 }
 
-type AuthHintKind = "required" | "failed" | "trusted-proxy";
-
-type PairingHint = {
-  kind:
-    | "pairing-required"
-    | "scope-upgrade-pending"
-    | "role-upgrade-pending"
-    | "metadata-upgrade-pending";
-  requestId: string | null;
-};
-
-export function resolvePairingHint(
-  connected: boolean,
-  lastError: string | null,
-  lastErrorCode?: string | null,
-): PairingHint | null {
-  if (connected || !lastError) {
+export function resolvePairingHint(lastError: string | null, lastErrorCode?: string | null) {
+  if (!lastError) {
     return null;
   }
   const pairing = readConnectPairingRequiredMessage(lastError);
@@ -96,12 +77,6 @@ export function resolvePairingHint(
   return null;
 }
 
-/**
- * Return the connection auth hint to show, if any.
- *
- * Keep fallback string matching narrow so generic "connect failed" close reasons
- * do not get misclassified as token/password problems.
- */
 export function resolveAuthHintKind(params: {
   connected: boolean;
   lastError: string | null;
@@ -109,7 +84,7 @@ export function resolveAuthHintKind(params: {
   lastErrorAuthReason?: string | null;
   hasToken: boolean;
   hasPassword: boolean;
-}): AuthHintKind | null {
+}): "required" | "failed" | "trusted-proxy" | null {
   if (params.connected || !params.lastError) {
     return null;
   }
@@ -125,11 +100,10 @@ export function resolveAuthHintKind(params: {
     if (!AUTH_FAILURE_CODES.has(params.lastErrorCode)) {
       return null;
     }
-    // A remembered device token the Gateway no longer knows is not an operator-supplied
-    // secret; without a typed token or password the Gateway is asking for its token,
-    // not rejecting one (the client already dropped the stale device token).
     const staleDeviceTokenOnly =
-      params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH &&
+      (params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+        params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+        params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY) &&
       !params.hasToken &&
       !params.hasPassword;
     return staleDeviceTokenOnly || AUTH_REQUIRED_CODES.has(params.lastErrorCode)
@@ -145,11 +119,10 @@ export function resolveAuthHintKind(params: {
 }
 
 export function shouldShowInsecureContextHint(
-  connected: boolean,
   lastError: string | null,
   lastErrorCode?: string | null,
 ): boolean {
-  if (connected || !lastError) {
+  if (!lastError) {
     return false;
   }
   if (lastErrorCode) {
@@ -159,7 +132,6 @@ export function shouldShowInsecureContextHint(
   return lower.includes("secure context") || lower.includes("device identity required");
 }
 
-// Shared with offline presentation so no disconnected surface prints credentials.
 export function redactLoginFailureError(value: string): string {
   const redacted = value
     .replace(

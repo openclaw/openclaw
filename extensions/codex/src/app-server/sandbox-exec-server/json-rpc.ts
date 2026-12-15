@@ -1,7 +1,6 @@
 import type { JsonObject, JsonValue } from "../protocol.js";
 import type { CodexSandboxExecMessageTransport, HttpHeader, JsonRpcRequest } from "./types.js";
 
-/** JSON-RPC error code used when a sandbox filesystem resource does not exist. */
 export const JSON_RPC_NOT_FOUND = -32004;
 
 export const JSON_RPC_METHOD_NOT_FOUND = -32601;
@@ -30,14 +29,6 @@ export function requireObject(value: unknown, label: string): JsonObject {
 export function requireString(value: unknown, label: string): string {
   if (typeof value !== "string" || !value) {
     throw new Error(`${label} must be a non-empty string.`);
-  }
-  return value;
-}
-
-/** Validates a base64 payload parameter as a string; decoding happens at call sites. */
-export function requireBase64String(value: unknown, label: string): string {
-  if (typeof value !== "string") {
-    throw new Error(`${label} must be a string.`);
   }
   return value;
 }

@@ -1,62 +1,84 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
-import type { QuestionPrompt } from "../../app/question-prompt.ts";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import {
-  type ChatGuardianNotice,
+  type ContextHandoffFact,
+  readContextHandoffFact,
+} from "../../../../src/shared/context-handoff-fact.js";
+import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
+import { t } from "../../i18n/index.ts";
+import {
   type ChatItem,
   type MessageGroup,
-  accumulatedStreamText,
   advanceAccumulatedStreamText,
   streamSegmentHasItemId,
-  streamSegmentUsesAccumulatedText,
   trimAccumulatedStreamPrefix,
-  type ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
-import {
-  isAssistantHeartbeatAckForDisplay,
-  stripHeartbeatTokenForDisplay,
-} from "../../lib/chat/heartbeat-display.ts";
+import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
-import type { CanvasToolPreview } from "../../lib/chat/tool-cards.ts";
+import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
+import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
-  buildCompactionDividerItem,
+  buildCompactionActivityItem,
+  buildLiveCompactionActivity,
   buildGuardianNoticeItem,
   buildResetDividerItem,
   clearWorkingProgress,
   isContextCompactionMessage,
   matchesCompactionOperation,
+  resolveLegacyCompactionMatch,
   resolveWorkingProgress,
   shouldRenderQueuedSendInThread,
 } from "./chat-progress.ts";
-import { projectChatSystemNotice } from "./chat-system-notice.ts";
-import { groupMessages } from "./chat-thread-grouping.ts";
+import { projectResolvedQuestionPrompts } from "./chat-question-placement.ts";
+import { activeChatReasoning } from "./chat-reasoning.ts";
 import {
-  placeChatInputs,
-  type ChatInputOrderState,
-  type ChatInputPlacementProps,
-} from "./chat-thread-inputs.ts";
+  hasHandoffToolCall,
+  pendingSessionsYield,
+  toolCardNeedsUserAction,
+} from "./chat-sessions-yield.ts";
+import {
+  createSubmittedModelNoticeProjector,
+  projectChatSystemNotice,
+} from "./chat-system-notice.ts";
+import type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
+import {
+  attachCanvasToTurn,
+  canvasAssistantItemKey,
+  collectCanvasTurns,
+  omitOwnedCanvasPreviews,
+  reconcileLiveCanvasPreviews,
+} from "./chat-thread-canvas.ts";
+import { groupChatDisplayItems, prepareChatStreamOnset } from "./chat-thread-display.ts";
+import {
+  displayChatHistory,
+  isHiddenChatCommentary,
+  type ChatItemsFacts,
+} from "./chat-thread-facts.ts";
+import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
 import {
   appendCanvasBlockToAssistantMessage,
+  appendActiveRunItem,
+  buildActivityBoundary,
   buildMessageItems,
   canvasPreviewBaseIdentity,
   createCanvasAssistantMessage,
   extractChatMessagePreview,
-  findCanvasInsertionIndex,
-  findNearestAssistantMessage,
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
-  messageMatchesSearchQuery,
   rawMessageTimestamp,
   insertChatItemsByTimestamp,
   sanitizeStreamText,
   timestampAfterVisibleItems,
-  userTurnRunId,
   transcriptPositionTimestamp,
   type TurnInsertionBounds,
 } from "./chat-thread-items.ts";
@@ -65,155 +87,285 @@ import {
   findCurrentTurnBounds,
   createRunTurnLookup,
   createToolCallLookup,
-  isKeyedAssistantStreamFallbackMessage,
-  optionalBoundaryIdentity,
   optionalRunIdentity,
   resolveRunInsertionBounds,
-  transcriptRunId,
+  createCompactionRunLookup,
 } from "./chat-thread-run-identity.ts";
-import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
-import { latestPersistedSteerBoundary } from "./stream-causal-boundary.ts";
-import type { CompactionStatus } from "./tool-stream-contract.ts";
+import {
+  createRecordedToolKeyLookup,
+  createStreamSegmentProjector,
+} from "./chat-thread-stream-projection.ts";
+import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
-export type BuildChatItemsProps = ChatInputPlacementProps & {
-  paneId: string;
-  sessionKey: string;
-  archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
-  runId?: string | null;
-  compactionStatus?: CompactionStatus | null;
-  /** Invalidates cached display copy when the active UI language changes. */
-  locale?: string;
-  messages: unknown[];
-  toolMessages: unknown[];
-  guardianNotices?: ChatGuardianNotice[];
-  streamSegments: ChatStreamSegment[];
-  stream: string | null;
-  streamStartedAt: number | null;
-  showToolCalls: boolean;
-  persistCommentary?: boolean;
-  /** True while the agent is visibly working (isChatRunWorking). */
-  runWorking?: boolean;
-  /** True while the current session has an abortable live run. */
-  runActive?: boolean;
-  questionPrompts?: readonly QuestionPrompt[];
-  /** True while chat history is loading (initial load or background reload). */
-  loading?: boolean;
-  /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
-  replyPeople?: readonly string[];
-  /** Key of the signed-in viewer, who authors local user messages without a sender. */
-  replyLocalPerson?: string;
-};
-
-function canvasAssistantItemKey(
-  message: unknown,
-  source: Parameters<typeof canvasPreviewBaseIdentity>[1],
-  fallback: string,
-): string {
-  const identity = canvasPreviewBaseIdentity(message, source);
-  return identity ? `canvas:${identity}` : `${fallback}:canvas`;
-}
+export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
 export function buildChatItems(
   props: BuildChatItemsProps,
   inputOrder: ChatInputOrderState = { keys: [] },
+  mode: "transcript" | "history" = "transcript",
+  facts?: ChatItemsFacts,
 ): Array<ChatItem | MessageGroup> {
-  let items: ChatItem[] = [];
-  const tools = props.toolMessages.filter(
-    (message): message is Record<string, unknown> => asRecord(message) !== null,
-  );
-  const toolItems = buildMessageItems(tools).map((item) => {
-    const projection: ChatProjection<typeof item> = { item };
-    return {
-      projection,
-      runId: normalizeOptionalString(item.message.runId),
-      callId: normalizeOptionalString(item.message.toolCallId),
-      preview: extractChatMessagePreview(item.message),
-    };
-  });
-  const queuedSends = props.queue ?? [];
-  const segments = props.streamSegments;
+  const items: ChatItem[] = [];
+  const inlineInvocations = new Set<string>();
+  const tools =
+    mode === "history"
+      ? []
+      : props.toolMessages.filter(
+          (message): message is Record<string, unknown> => asRecord(message) !== null,
+        );
+  const { queue: queuedSends = [], streamSegments: segments } = props;
   let progress: ReturnType<typeof resolveWorkingProgress> | null = null;
-  const resolveProgress = () =>
-    (progress ??= resolveWorkingProgress(
+  const resolveProgress = () => {
+    if (progress) {
+      return progress;
+    }
+    const handedOff = props.runId ? undefined : pendingSessionsYield(props.messages)?.runId;
+    progress = resolveWorkingProgress(
       props.sessionKey,
       props.runId ?? null,
       props.streamStartedAt,
       queuedSends,
-      segments,
-      tools,
-    ));
-  // Retention and live status share the same explicit or inferred run ownership.
+      handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
+      handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
+      props.initialTurnId ?? null,
+    );
+    return progress;
+  };
   const activeCommentaryRunId =
-    props.persistCommentary === false && (props.runWorking || props.runActive)
+    mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
       ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
-  const history = composeTranscriptDisplay(
-    props.messages.filter(
-      (message) =>
-        !isAssistantHeartbeatAckForDisplay(message) &&
-        (props.persistCommentary !== false ||
-          !isKeyedAssistantStreamFallbackMessage(message) ||
-          (activeCommentaryRunId !== undefined &&
-            transcriptRunId(message) === activeCommentaryRunId)),
-    ),
-  );
-  const searchFiltering = props.searchOpen === true && Boolean(props.searchQuery?.trim());
-  const hiddenHistoryKeys = new Set<string>();
-  const persistedCanvasIdentities = new Set<string>();
-  const normalizedHistory = history.map(safeNormalizeMessage);
-  const historyItems = buildMessageItems(history);
-  let canvasTurn: {
-    previews: { preview: CanvasToolPreview; item: (typeof historyItems)[number] }[];
-    lastMatchingAssistantIndex: number;
-  } = {
-    previews: [],
-    lastMatchingAssistantIndex: -1,
+  const history = facts?.history ?? displayChatHistory(props);
+  if (facts) {
+    facts.history = history;
+  }
+  const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
+  const searchFiltering = Boolean(matchSource);
+  let searchMatches: Map<unknown, boolean> | undefined;
+  const matchesSearch = (message: unknown) => {
+    if (!matchSource) {
+      return true;
+    }
+    searchMatches ??= new Map();
+    let matches = searchMatches.get(message);
+    if (matches === undefined) {
+      matches = matchSource(message, props.messageRecovery, props.skillCommands);
+      searchMatches.set(message, matches);
+    }
+    return matches;
   };
-  // Rows in one turn share these facts so a tool result can see the assistant
-  // projection that follows it, without consuming a view from another turn.
-  const canvasTurns = historyItems.map((item, index) => {
-    const message = normalizedHistory[index];
-    const role = message && normalizeRoleForGrouping(message.role);
-    if (role === "user" || role === "system") {
-      canvasTurn = { previews: [], lastMatchingAssistantIndex: -1 };
+  const hiddenKeys = new Set<string>();
+  const hideSearchMiss = (message: unknown, key: string) => {
+    if (!matchesSearch(message)) {
+      hiddenKeys.add(key);
+    }
+  };
+  const canvasIdentities = new Set<string>();
+  const claimCanvas = (
+    message: unknown,
+    source: Parameters<typeof canvasPreviewBaseIdentity>[1],
+    historyFacts?: ChatItemsFacts,
+  ) => {
+    const identity = canvasPreviewBaseIdentity(message, source);
+    if (!identity) {
+      return true;
+    }
+    if (canvasIdentities.has(identity)) {
+      return false;
+    }
+    canvasIdentities.add(identity);
+    historyFacts?.firsts.set(`canvas:${identity}`, message);
+    return true;
+  };
+  const normalizedHistory = history.map(safeNormalizeMessage);
+  const showTool = (message: unknown) =>
+    props.showToolCalls ||
+    hasHandoffToolCall(message) ||
+    extractToolCardsCached(message).some(toolCardNeedsUserAction);
+  const automation =
+    props.projectAutomations &&
+    (history.some(hasAutomationActivity) || tools.some(hasAutomationActivity))
+      ? props.projectAutomations(history, tools, facts?.firsts)
+      : undefined;
+  const historyItems = buildMessageItems(history);
+  const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
+  const compaction = props.compactionStatus;
+  const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
+  const { manualMarker, hasSameRunMarker } = resolveLegacyCompactionMatch(history, compaction);
+  const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
+  let hasPersistedCompaction = false;
+  let latestResetAt: number | undefined;
+  let lastModelTransition: string | undefined;
+  const projectSubmittedModel = createSubmittedModelNoticeProjector();
+  // A recorded switch view relabels the turn's last model change into the model that received it
+  // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
+  // that records the view. A view with no change shown in its turn (a changed default) adds one.
+  type Transition = {
+    index: number;
+    timestamp: number;
+    from: string;
+    to: string;
+    description?: string;
+    added?: true;
+    /** A selection names the selected origin; the view records the model that last answered. */
+    selected?: true;
+  };
+  let transitions: Transition[] = [];
+  const handoffs = new Map<string, ContextHandoffFact>();
+  const settleHandoff = () => {
+    const target = transitions.findLast((entry) => handoffs.has(entry.to));
+    if (target) {
+      const { index, timestamp, to, description } = target;
+      const handoff = handoffs.get(to)!;
+      const from = (target.selected && handoff.previousModel) || target.from;
+      items[index] = {
+        kind: "notice",
+        key: items[index]!.key,
+        timestamp,
+        icon: "arrowLeftRight",
+        label: t("chat.systemNotice.contextHandoff", { from, to }),
+        modelChange: { from, to },
+        handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
+          omitted: String(handoff.omitted),
+        }),
+        ...(description ? { description } : {}),
+        text: "",
+      };
+    }
+    transitions = [];
+    handoffs.clear();
+  };
+  for (const [i, item] of historyItems.entries()) {
+    const { message: msg, key: itemKey } = item;
+    const record = asRecord(msg);
+    if (record?.role === "user") {
+      // Late media and input steered into the running request stay within its turn.
+      if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
+        settleHandoff();
+      }
+    } else {
+      // Every reply of the request records its view, failed attempts included.
+      const handoff = readContextHandoffFact(msg);
+      if (handoff && !handoffs.has(handoff.route)) {
+        handoffs.set(handoff.route, handoff);
+        const to = handoff.route;
+        if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
+          const change = { from: handoff.previousModel, to };
+          const timestamp = rawMessageTimestamp(msg) ?? Date.now();
+          transitions.push({ index: items.length, timestamp, ...change, added: true });
+          items.push({
+            kind: "notice",
+            key: `notice:context-handoff:${itemKey}`,
+            timestamp,
+            label: t("chat.systemNotice.modelChanged", change),
+            modelChange: change,
+            text: "",
+          });
+        }
+      }
+    }
+    for (const card of automation?.cards.get(msg) ?? []) {
+      hideSearchMiss(card.message, card.key);
+      items.push(card);
+    }
+    if (automation?.consumed.has(msg)) {
+      continue;
     }
     if (
-      role === "assistant" &&
-      message &&
-      (!searchFiltering ||
-        messageMatchesSearchQuery(history[index], props.searchQuery ?? "", props.messageRecovery))
+      !props.revealedMessageKeys?.has(itemKey) &&
+      isHiddenChatCommentary(props, msg, activeCommentaryRunId)
     ) {
-      canvasTurn.lastMatchingAssistantIndex = index;
-      canvasTurn.previews.push(
-        ...message.content.flatMap((block) =>
-          block.type === "canvas" ? [{ preview: block.preview, item }] : [],
-        ),
-      );
+      items.push(buildActivityBoundary(item));
+      continue;
     }
-    return canvasTurn;
-  });
-  const compaction = props.compactionStatus;
-  const compactionKey = compaction
-    ? `divider:compaction:live:${compaction.runId}:${compaction.itemId ?? "manual"}`
-    : undefined;
-  let hasPersistedCompaction = false;
-  for (const [i, item] of historyItems.entries()) {
-    const msg = item.message;
-    const itemKey = item.key;
     const raw = asRecord(msg) ?? {};
     const marker = asRecord(raw["__openclaw"]);
+    if (facts && msg === facts.probe) {
+      facts.modelBefore = projectSubmittedModel.state();
+      facts.fallbackBefore = lastModelTransition;
+    }
+    const modelNotice = projectSubmittedModel(item);
+    if (modelNotice) {
+      items.push(modelNotice);
+      if (modelNotice.kind === "notice" && modelNotice.modelChange) {
+        transitions.push({
+          index: items.length - 1,
+          timestamp: modelNotice.timestamp,
+          ...modelNotice.modelChange,
+          selected: true,
+        });
+      }
+    }
+    const reset = marker?.kind === "reset";
+    if (
+      modelNotice ||
+      reset ||
+      (raw.role === "custom" && raw.customType === "session-model-change")
+    ) {
+      lastModelTransition = undefined;
+    }
+    const fallback = readModelFallbackNotice(msg);
+    if (fallback) {
+      const restored = fallback.phase === "restored";
+      const speed = restored ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
+      if (transition === lastModelTransition) {
+        items.push(buildActivityBoundary(item));
+        continue;
+      }
+      lastModelTransition = transition;
+      const reason = fallback.reason
+        ? t("chat.composer.fallbackReason", { reason: fallback.reason.replace(/_/g, " ") })
+        : undefined;
+      // A change added for the reply this notice follows takes the notice's place.
+      const added = transitions.find((entry) => entry.added && entry.to === fallback.toModel);
+      const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
+      const index = added?.index ?? items.length;
+      transitions = transitions.filter((entry) => entry !== added);
+      transitions.push({
+        index,
+        timestamp,
+        from: fallback.fromModel,
+        to: fallback.toModel,
+        description:
+          [restored ? t("chat.systemNotice.contextHandoffRestored") : undefined, speed, reason]
+            .filter(Boolean)
+            .join(" · ") || undefined,
+      });
+      items[index] = {
+        kind: "divider",
+        key: `divider:model-fallback:${itemKey}`,
+        systemEvent: "info",
+        label: t(
+          restored ? "chat.composer.modelRestoredEvent" : "chat.composer.modelFallbackEvent",
+          { from: fallback.fromModel, to: fallback.toModel },
+        ),
+        description: [speed, reason].filter(Boolean).join(" · ") || undefined,
+        timestamp,
+      };
+      continue;
+    }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
-      const matchesLive = compaction != null && matchesCompactionOperation(msg, compaction);
-      const divider = buildCompactionDividerItem(
+      const matchesLive = compaction?.itemId
+        ? matchesCompactionOperation(msg, compaction)
+        : msg === manualMarker;
+      const activity = buildCompactionActivityItem(
         marker ?? {},
         rawMessageTimestamp(msg) ?? Date.now(),
         i,
       );
+      if (typeof marker?.id !== "string") {
+        facts?.indexedDividers.push(msg);
+      }
       items.push({
-        ...divider,
-        compactionId: divider.key,
-        ...(matchesLive && compactionKey ? { key: compactionKey } : {}),
+        ...activity,
+        compactionId: activity.key,
+        ...compactionRunIdentity(marker?.runId),
+        ...(matchesLive && liveCompaction?.durationMs != null
+          ? { durationMs: liveCompaction.durationMs }
+          : {}),
+        ...(msg === manualMarker && liveCompaction ? { key: liveCompaction.key } : {}),
       });
       hasPersistedCompaction ||= matchesLive;
       continue;
@@ -222,7 +374,11 @@ export function buildChatItems(
     if (!normalized) {
       continue;
     }
-    if (marker && marker.kind === "reset") {
+    if (reset) {
+      latestResetAt = normalized.timestamp ?? latestResetAt;
+      if (typeof marker.id !== "string") {
+        facts?.indexedDividers.push(msg);
+      }
       items.push(buildResetDividerItem(marker, normalized.timestamp ?? Date.now(), i));
       continue;
     }
@@ -237,62 +393,68 @@ export function buildChatItems(
     }
 
     const isToolResult = normalized.role.toLowerCase() === "toolresult";
-    const persistedCanvasSource = isToolResult ? extractChatMessagePreview(msg) : null;
-    if (persistedCanvasSource) {
-      const identity = canvasPreviewBaseIdentity(msg, persistedCanvasSource);
-      if (identity) {
-        persistedCanvasIdentities.add(identity);
+    const source = isToolResult ? extractChatMessagePreview(msg) : null;
+    if (source) {
+      const first = claimCanvas(msg, source, facts);
+      const turn = canvasTurns[i]!;
+      let match = turn.previews.find(({ preview }) => canvasPreviewsMatch(preview, source.preview));
+      const appViewId = source.preview.mcpApp?.viewId;
+      if (
+        appViewId &&
+        match?.preview.mcpApp?.viewId === appViewId &&
+        match.index > i &&
+        !searchFiltering
+      ) {
+        match.item.message = omitOwnedCanvasPreviews(
+          match.item.message,
+          (preview) => preview.viewId === appViewId,
+        );
+        match = undefined;
+      }
+      if (match) {
+        match.item.message = appendCanvasBlockToAssistantMessage(
+          match.item.message,
+          source.preview,
+          source.text,
+        );
+      } else if (first && (!searchFiltering || turn.lastMatchingAssistantIndex > i)) {
+        items.push({
+          kind: "message",
+          key: canvasAssistantItemKey(msg, source, itemKey),
+          message: createCanvasAssistantMessage(
+            source,
+            source.timestamp ?? transcriptPositionTimestamp(history, i),
+          ),
+        });
       }
     }
-    const matchingCanvas =
-      persistedCanvasSource &&
-      canvasTurns[i]!.previews.find(({ preview }) =>
-        canvasPreviewsMatch(preview, persistedCanvasSource.preview),
-      );
-    if (persistedCanvasSource && matchingCanvas) {
-      // Enrich the owned display row, including a later assistant shortcode,
-      // without changing transcript input or introducing a second widget card.
-      matchingCanvas.item.message = appendCanvasBlockToAssistantMessage(
-        matchingCanvas.item.message,
-        persistedCanvasSource.preview,
-        persistedCanvasSource.text,
-      );
-    }
-    const renderPersistedPreview =
-      persistedCanvasSource != null &&
-      !matchingCanvas &&
-      (!searchFiltering || canvasTurns[i]!.lastMatchingAssistantIndex > i);
-    if (persistedCanvasSource && renderPersistedPreview) {
-      items.push({
-        kind: "message",
-        key: canvasAssistantItemKey(msg, persistedCanvasSource, itemKey),
-        message: createCanvasAssistantMessage(
-          persistedCanvasSource,
-          persistedCanvasSource.timestamp ?? transcriptPositionTimestamp(history, i),
-        ),
-      });
-    }
 
-    if (!props.showToolCalls && isToolResult) {
-      continue;
+    const visible = isToolResult
+      ? showTool(msg) ||
+        (raw.role === "assistant" && extractTextCached(msg)?.trim()) ||
+        readProjectedContinuation(msg)
+      : role === "assistant" || hasRenderableNormalizedMessage(msg, normalized);
+    if (visible) {
+      hideSearchMiss(msg, itemKey);
+      items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-
-    const searchQuery = props.searchQuery ?? "";
-    if (
-      props.searchOpen &&
-      searchQuery.trim() &&
-      !messageMatchesSearchQuery(msg, searchQuery, props.messageRecovery)
-    ) {
-      hiddenHistoryKeys.add(itemKey);
+    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+      facts?.firsts.set(inline.key, msg);
+      hideSearchMiss(inline.message, inline.key);
+      items.push(inline);
     }
-    if (
-      !hasRenderableNormalizedMessage(msg, normalized) &&
-      normalized.role.toLowerCase() !== "assistant"
-    ) {
-      continue;
-    }
-
-    items.push(...projectChatSystemNotice(item, normalized));
+  }
+  settleHandoff();
+  const group = (source: ChatItem[], onset?: Extract<ChatItem, { kind: "stream" }>) =>
+    groupChatDisplayItems(
+      props,
+      placeAutomationCardsAtTurnEnd(source),
+      hiddenKeys.size ? hiddenKeys : undefined,
+      facts,
+      onset,
+    );
+  if (mode === "history") {
+    return group(items);
   }
   const currentRunId =
     props.runId ??
@@ -300,185 +462,170 @@ export function buildChatItems(
       ? resolveProgress().runId
       : null);
   const historyTurnBounds = findCurrentTurnBounds(items);
-  const { pendingKeys, historicalKeys, hiddenKeys, activeInputKey } = placeChatInputs(
+  const { pendingKeys, historicalKeys, activeInputKey } = placeChatInputs(
     items,
     history,
     props,
     inputOrder,
     currentRunId,
+    hideSearchMiss,
   );
-  const executionItems = () => items.filter((item) => !historicalKeys.has(item.key));
-  const canvasRunBounds = createRunTurnLookup(executionItems());
+  const createExecutionLookup = () =>
+    createRunTurnLookup(items.filter((item) => !historicalKeys.has(item.key)));
+  const canvasRunBounds = createExecutionLookup();
+  const activeInputBounds = activeInputKey ? { afterKey: activeInputKey } : undefined;
   const currentTurnBounds =
-    (currentRunId ? canvasRunBounds(currentRunId) : null) ??
-    (activeInputKey ? { afterKey: activeInputKey } : historyTurnBounds);
-  const boundToPendingInputs = (
-    bounds: TurnInsertionBounds | null | undefined,
-  ): TurnInsertionBounds | undefined => {
-    const { minimum, maximum } = insertionIndexesForBounds(items, bounds ?? undefined);
+    (currentRunId ? canvasRunBounds(currentRunId) : null) ?? activeInputBounds ?? historyTurnBounds;
+  const boundToPendingInputs = (bounds?: TurnInsertionBounds): TurnInsertionBounds | undefined => {
+    if (!pendingKeys.size) {
+      return bounds;
+    }
+    const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
     const pending = items.find(
       (item, index) => index >= minimum && index < maximum && pendingKeys.has(item.key),
     );
-    return pending ? { ...bounds, beforeKey: pending.key } : (bounds ?? undefined);
+    return pending ? { ...bounds, beforeKey: pending.key } : bounds;
   };
-  for (const { projection, preview } of toolItems) {
-    if (!preview) {
-      continue;
-    }
-    const baseIdentity = canvasPreviewBaseIdentity(projection.item.message, preview);
-    if (baseIdentity && persistedCanvasIdentities.has(baseIdentity)) {
-      continue;
-    }
-    const canvasBounds = boundToPendingInputs(
-      resolveRunInsertionBounds(
-        canvasRunBounds,
-        projection.item.message.runId,
-        currentRunId,
-        currentTurnBounds,
-      ) ?? (!projection.item.message.runId && activeInputKey ? currentTurnBounds : undefined),
-    );
-    const { minimum: canvasMinimumIndex, maximum: canvasMaximumIndex } = insertionIndexesForBounds(
-      items,
-      canvasBounds ?? undefined,
-    );
-    const assistant = findNearestAssistantMessage(
-      items,
-      preview.timestamp,
-      canvasMinimumIndex,
-      canvasMaximumIndex,
-    );
-    if (assistant) {
-      items[assistant.index] = {
-        ...assistant.item,
-        message: appendCanvasBlockToAssistantMessage(
-          assistant.item.message,
-          preview.preview,
-          preview.text,
-        ),
-      };
-      continue;
-    }
-    if (searchFiltering) {
-      continue;
-    }
-    const insertionIndex = findCanvasInsertionIndex(
-      items,
-      preview.timestamp,
-      canvasMinimumIndex,
-      canvasMaximumIndex,
-    );
-    const nextItem = items[insertionIndex];
-    const nextTimestamp =
-      nextItem?.kind === "message" ? rawMessageTimestamp(nextItem.message) : null;
-    const timestamp =
-      preview.timestamp != null && nextTimestamp != null
-        ? Math.min(preview.timestamp, nextTimestamp)
-        : preview.timestamp;
-    items.splice(insertionIndex, 0, {
-      kind: "message",
-      key: canvasAssistantItemKey(projection.item.message, preview, projection.item.key),
-      message: createCanvasAssistantMessage(preview, timestamp),
-    });
-  }
-  items = items.filter(
-    (item) => item.kind !== "message" || hasRenderableNormalizedMessage(item.message),
-  );
-  const projections: ChatProjection[] = [];
-  if (compaction && compactionKey && !hasPersistedCompaction) {
-    const timestamp = compaction.startedAt ?? compaction.completedAt ?? Date.now();
-    projections.push({
-      item: {
-        ...buildCompactionDividerItem(
-          {},
-          timestamp,
-          0,
-          compaction.phase === "complete" ? "complete" : "active",
-        ),
-        key: compactionKey,
-      },
-    });
-  }
-  const afterBoundaryBySegment = new Map<ChatStreamSegment, string>();
-  let latestBoundaryRunId: string | undefined;
-  for (const segment of segments) {
-    const afterBoundaryRunId =
-      normalizeOptionalString(segment.afterBoundaryRunId) ?? latestBoundaryRunId;
-    if (afterBoundaryRunId) {
-      afterBoundaryBySegment.set(segment, afterBoundaryRunId);
-    }
-    latestBoundaryRunId = normalizeOptionalString(segment.boundaryRunId) ?? latestBoundaryRunId;
-  }
-  const keyedSegments = segments.filter(streamSegmentHasItemId);
-  const indexedSegments = segments.filter(
-    (segment) => !streamSegmentHasItemId(segment) && segment.boundaryMarker !== true,
-  );
-  const toolLookup = createToolCallLookup<ChatProjection>();
-  for (const tool of toolItems) {
-    toolLookup.add(tool.runId, tool.callId, tool.projection);
-  }
-  // Empty user rows may have disappeared since canvas placement. Preserve the
-  // earlier current-turn fallback, but resolve exact bounds over rendered rows.
-  const projectionRunBounds = createRunTurnLookup(executionItems());
-  const resolveProjectionBounds = (
+  const resolveRunBounds = (
+    lookup: typeof canvasRunBounds,
     runId: unknown,
-    boundaryRunId?: string,
-    afterBoundaryRunId?: string,
-  ): TurnInsertionBounds | undefined => {
-    const bounds =
-      resolveRunInsertionBounds(projectionRunBounds, runId, currentRunId, currentTurnBounds) ??
-      (!runId && activeInputKey ? currentTurnBounds : undefined);
-    const boundaryKey = boundaryRunId ? projectionRunBounds(boundaryRunId)?.afterKey : undefined;
-    const afterBounds = afterBoundaryRunId ? projectionRunBounds(afterBoundaryRunId) : undefined;
-    return boundToPendingInputs(
-      bounds || boundaryKey || afterBounds
-        ? {
-            ...bounds,
-            ...(afterBounds?.afterKey ? { afterKey: afterBounds.afterKey } : {}),
-            ...(afterBounds?.beforeKey ? { beforeKey: afterBounds.beforeKey } : {}),
-            ...(boundaryKey ? { beforeKey: boundaryKey } : {}),
-          }
-        : undefined,
+    afterUserSendId?: string,
+  ) =>
+    boundToPendingInputs(
+      (typeof runId === "string" && afterUserSendId ? lookup(runId, afterUserSendId) : null) ??
+        resolveRunInsertionBounds(
+          lookup,
+          runId,
+          currentRunId,
+          currentTurnBounds,
+          historyItems[0],
+        ) ??
+        (!runId ? activeInputBounds : undefined),
     );
-  };
+  const toolLookup = createToolCallLookup<ChatProjection>();
+  const toolItems = buildMessageItems(tools).map((item) => {
+    const projection: ChatProjection<typeof item> = { item };
+    return {
+      projection,
+      runId: normalizeOptionalString(item.message.runId),
+      callId: normalizeOptionalString(item.message.toolCallId),
+      afterSend: normalizeOptionalString(item.message.openclawToolStreamAfterSendId),
+    };
+  });
+  const widgetTails: ChatProjection[] = [];
+  const completedWidgets: Array<{
+    widget: ChatProjection;
+    tool: ChatProjection;
+    runId?: string;
+    callId?: string;
+  }> = [];
+  for (const { projection, afterSend, runId, callId } of toolItems) {
+    toolLookup.add(runId, callId, projection);
+    const message = projection.item.message;
+    const source = extractChatMessagePreview(message);
+    if (!source || !claimCanvas(message, source)) {
+      continue;
+    }
+    const canvasBounds = resolveRunBounds(canvasRunBounds, message.runId, afterSend);
+    const { preview } = source;
+    const input = preview.render === "input";
+    const inputKey = input ? preview.viewId : preview.inputViewId;
+    if (inputKey && !searchFiltering) {
+      const widget: ChatProjection = {
+        item: {
+          kind: "message",
+          key: `widget:${inputKey}`,
+          message: createCanvasAssistantMessage(source, source.timestamp),
+        },
+        bounds: canvasBounds,
+      };
+      if (input) {
+        widgetTails.push(widget);
+      } else {
+        completedWidgets.push({
+          widget,
+          tool: projection,
+          runId,
+          callId: source.parentToolCallId ?? callId,
+        });
+      }
+      continue;
+    }
+    attachCanvasToTurn(items, projection.item, source, canvasBounds, searchFiltering);
+  }
+  const projections: ChatProjection[] = [];
+  const keyedSegments = segments.filter(streamSegmentHasItemId);
+  const indexedSegments = segments.filter((segment) => !streamSegmentHasItemId(segment));
+  let projectionRunBounds: typeof canvasRunBounds | undefined;
+  const resolveProjectionBounds = (runId: unknown, afterUserSendId?: string) =>
+    resolveRunBounds((projectionRunBounds ??= createExecutionLookup()), runId, afterUserSendId);
+  if (
+    liveCompaction &&
+    !hasPersistedCompaction &&
+    (liveCompaction.phase === "active" || !hasSameRunMarker)
+  ) {
+    const owner = compactionRunIdentity(compaction?.runId);
+    projections.push({
+      item: { ...liveCompaction, ...owner },
+      bounds: owner && resolveProjectionBounds(owner.runId),
+    });
+  }
   if (!searchFiltering) {
+    const recordedPermissions = new Set(
+      props.guardianNotices?.some((notice) => notice.permissionMissing)
+        ? [...props.messages, ...props.toolMessages].flatMap((message) =>
+            extractToolCardsCached(message).flatMap((card) => {
+              const request = readNodePermissionRequest(asRecord(card.details)?.permissionMissing);
+              return request ? [JSON.stringify(request)] : [];
+            }),
+          )
+        : [],
+    );
     if (props.archiveNotice) {
       projections.push({ item: props.archiveNotice });
     }
     for (const notice of props.guardianNotices ?? []) {
+      if (
+        (latestResetAt !== undefined && notice.timestamp < latestResetAt) ||
+        (notice.permissionMissing &&
+          recordedPermissions.has(JSON.stringify(notice.permissionMissing)))
+      ) {
+        continue;
+      }
       projections.push({
         item: buildGuardianNoticeItem(notice),
         bounds: resolveProjectionBounds(notice.runId),
       });
     }
   }
-  const toolBeforeBoundaries = createToolCallLookup<string>();
-  const toolAfterBoundaries = createToolCallLookup<string>();
-  for (const segment of indexedSegments) {
-    const callId = normalizeOptionalString(segment.toolCallId);
+  const appendStreamSegment = createStreamSegmentProjector(
+    items,
+    projections,
+    resolveProjectionBounds,
+  );
+  const recordedToolKey =
+    completedWidgets.length > 0 || keyedSegments.some((segment) => segment.toolCallId)
+      ? createRecordedToolKeyLookup(historyItems)
+      : undefined;
+  const appendToolPreamble = (
+    segment: (typeof segments)[number],
+    id: string | number,
+    text: string,
+  ) => {
+    const key = `stream-seg:${props.sessionKey}:${id}`;
     const runId = normalizeOptionalString(segment.runId);
-    const boundaryRunId = normalizeOptionalString(segment.boundaryRunId);
-    const afterBoundaryRunId = afterBoundaryBySegment.get(segment);
-    if (boundaryRunId) {
-      toolBeforeBoundaries.add(runId, callId, boundaryRunId);
+    const callId = segment.toolCallId?.trim();
+    appendStreamSegment(
+      segment,
+      key,
+      text,
+      undefined,
+      segment.itemId ? recordedToolKey?.(runId, callId) : undefined,
+    );
+    const tool = toolLookup.get(runId, callId);
+    if (tool) {
+      tool.predecessorKey = key;
     }
-    if (afterBoundaryRunId) {
-      toolAfterBoundaries.add(runId, callId, afterBoundaryRunId);
-    }
-  }
-  const appendStreamSegment = (segment: ChatStreamSegment, key: string, text: string) => {
-    const afterBoundaryRunId = afterBoundaryBySegment.get(segment);
-    projections.push({
-      item: {
-        kind: "stream",
-        key,
-        text,
-        startedAt: segment.ts,
-        isStreaming: false,
-        ...optionalRunIdentity(segment.runId),
-        ...optionalBoundaryIdentity(afterBoundaryRunId ?? segment.runId),
-      },
-      bounds: resolveProjectionBounds(segment.runId, segment.boundaryRunId, afterBoundaryRunId),
-    });
   };
   let previousAccumulatedStreamText: string | null = null;
   const maxLen = Math.max(indexedSegments.length, toolItems.length);
@@ -486,81 +633,114 @@ export function buildChatItems(
     const segment = indexedSegments[i];
     if (segment) {
       const text = sanitizeStreamText(segment.text);
-      const usesAccumulatedText = streamSegmentUsesAccumulatedText(segment);
-      const visibleText = usesAccumulatedText
-        ? trimAccumulatedStreamPrefix(text, previousAccumulatedStreamText)
-        : text;
-      if (usesAccumulatedText) {
-        previousAccumulatedStreamText = advanceAccumulatedStreamText(
-          previousAccumulatedStreamText,
-          text,
-        );
-      }
+      const visibleText = trimAccumulatedStreamPrefix(text, previousAccumulatedStreamText);
+      previousAccumulatedStreamText = advanceAccumulatedStreamText(
+        previousAccumulatedStreamText,
+        text,
+      );
       if (visibleText.length > 0 && segment.persisted !== true) {
-        const streamKey = `stream-seg:${props.sessionKey}:${i}`;
-        appendStreamSegment(segment, streamKey, visibleText);
-        const tool = toolLookup.get(
-          normalizeOptionalString(segment.runId),
-          segment.toolCallId?.trim(),
-        );
-        if (tool) {
-          // Gateway and browser clocks can disagree. Keep the assistant text that
-          // introduced a tool causally before its card even when timestamps do not.
-          tool.predecessorKey = streamKey;
-        }
+        appendToolPreamble(segment, i, visibleText);
       }
     }
     const tool = toolItems[i];
-    if (tool && props.showToolCalls) {
-      const before = toolBeforeBoundaries.get(tool.runId, tool.callId);
-      const after = toolAfterBoundaries.get(tool.runId, tool.callId);
-      tool.projection.bounds = resolveProjectionBounds(tool.runId, before, after);
+    if (tool && showTool(tool.projection.item.message)) {
+      tool.projection.bounds = resolveProjectionBounds(tool.runId, tool.afterSend);
       projections.push(tool.projection);
     }
   }
-  // Keyed commentary does not advance cumulative text and follows the indexed
-  // stream/tool pairs on timestamp ties.
   for (const segment of keyedSegments) {
     const text = sanitizeStreamText(segment.text);
-    if (text.length > 0) {
-      appendStreamSegment(segment, `stream-seg:${props.sessionKey}:${segment.itemId}`, text);
+    if (text) {
+      appendToolPreamble(segment, segment.itemId!, text);
     }
   }
 
-  for (const prompt of props.questionPrompts ?? []) {
-    // Pending questions live in the composer dock. Their terminal summaries are
-    // timestamped transient projections, so keep their historical placement.
-    if (prompt.status === "pending") {
-      continue;
+  const resetAt = latestResetAt;
+  const questionPrompts =
+    resetAt === undefined
+      ? props.questionPrompts
+      : props.questionPrompts?.filter((prompt) => prompt.createdAtMs >= resetAt);
+  projections.push(...projectResolvedQuestionPrompts(questionPrompts, resolveProjectionBounds));
+
+  const visibleText = trimAccumulatedStreamPrefix(
+    sanitizeStreamText(props.stream ?? ""),
+    previousAccumulatedStreamText,
+  );
+  const activeReasoning = activeChatReasoning(props.reasoning);
+  if (props.reasoning) {
+    const { runId } = props.reasoning;
+    for (const reasoning of props.reasoning.items) {
+      const { receipt } = reasoning;
+      if (
+        reasoning === activeReasoning ||
+        !reasoning.text ||
+        (props.showReasoning && receipt?.persisted)
+      ) {
+        continue;
+      }
+      const persisted = receipt?.persisted
+        ? historyItems.find(({ message }) => {
+            const identity = readChatThreadMessageIdentity(message);
+            return (
+              identity?.role === "assistant" &&
+              !identity.isImported &&
+              identity.id === receipt.messageId &&
+              identity.runId === receipt.runId
+            );
+          })
+        : undefined;
+      appendStreamSegment(
+        { runId, ts: reasoning.startedAt },
+        `reasoning:${runId}:${reasoning.itemId}`,
+        "",
+        reasoning.text,
+        persisted?.key,
+      );
     }
-    const questionItem: ChatItem = {
-      kind: "question",
-      key: `question:${prompt.id}`,
-      questionId: prompt.id,
-      startedAt: prompt.createdAtMs,
-    };
-    projections.push({
-      item: questionItem,
-      bounds: prompt.runId ? resolveProjectionBounds(prompt.runId) : undefined,
-    });
   }
 
-  // Unowned projections keep their user-turn floor despite clock skew;
-  // identified live tools stay in the canonical invocation's interval.
   applyPersistedToolInvocationBounds(
     items,
     toolItems.map((tool) => tool.projection),
   );
+  for (const { projection, runId, afterSend } of toolItems) {
+    const views = pluginInlineViewItems(projection.item, inlineInvocations);
+    let index =
+      props.showToolCalls && views.length
+        ? projections.indexOf(projection) + 1
+        : projections.length;
+    for (const item of [...(automation?.cards.get(projection.item.message) ?? []), ...views]) {
+      hideSearchMiss(item.message, item.key);
+      projections.splice(index++, 0, {
+        ...projection,
+        bounds: projection.bounds ?? resolveProjectionBounds(runId, afterSend),
+        item,
+      });
+    }
+  }
+  for (const { widget, tool, runId, callId } of completedWidgets) {
+    let bounds = tool.bounds ?? widget.bounds;
+    const invocationKey = recordedToolKey?.(runId, callId);
+    if (invocationKey) {
+      const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
+      const index = items.findIndex((item) => item.key === invocationKey);
+      if (index >= minimum && index < maximum) {
+        bounds = { ...bounds, afterKey: invocationKey };
+      }
+    }
+    projections.push({ ...widget, bounds, predecessorKey: tool.predecessorKey });
+  }
   insertChatItemsByTimestamp(items, projections);
 
-  // The active claw is telemetry, not a placeholder: it stays through visible
-  // assistant text and tool cards until the run settles. The initial-load
-  // skeleton still owns an otherwise empty thread, but not an active stream.
-  const initialHistoryLoad = props.stream === null && props.loading === true && items.length === 0;
-  // A non-null empty stream is the acknowledgement bridge before runWorking
-  // catches up.
+  const hasContentBeforeProgress = items.length > 0;
+  if (facts) {
+    facts.hasContentBeforeProgress = hasContentBeforeProgress;
+  }
+  const initialHistoryLoad =
+    props.stream === null && props.loading === true && !hasContentBeforeProgress;
   const hasEmptyLiveStream = props.stream !== null && props.stream.trim().length === 0;
   const showWorkingIndicator =
+    !props.runFinalizing &&
     (!compaction || compaction.phase === "complete") &&
     ((props.runWorking === true && !initialHistoryLoad) ||
       hasEmptyLiveStream ||
@@ -572,73 +752,63 @@ export function buildChatItems(
   if (props.runWorking !== true && props.stream === null && !showWorkingIndicator) {
     clearWorkingProgress(props.sessionKey);
   }
-  const persistedBoundary = currentRunId
-    ? latestPersistedSteerBoundary(history, currentRunId)
-    : null;
-  const activeBoundaryRunId =
-    persistedBoundary &&
-    (!latestBoundaryRunId ||
-      history.findIndex((message) => userTurnRunId(message) === latestBoundaryRunId) <=
-        persistedBoundary.index)
-      ? persistedBoundary.runId
-      : latestBoundaryRunId;
-  const activeTurnRunId = activeBoundaryRunId ?? currentRunId;
-  const activeTurnBounds = boundToPendingInputs(
-    (activeTurnRunId ? createRunTurnLookup(executionItems())(activeTurnRunId) : null) ??
-      (activeInputKey ? { afterKey: activeInputKey } : null),
-  );
-  const appendActiveRunItem = (item: ChatItem) => {
-    // Queued custody is a ceiling for the whole live response, not just its text.
-    // Moving its working indicator past that ceiling splits and remeasures the run.
-    if (activeTurnBounds) {
-      const { maximum } = insertionIndexesForBounds(items, activeTurnBounds);
-      items.splice(maximum, 0, item);
-    } else {
-      items.push(item);
-    }
-  };
-  if (props.stream !== null) {
-    const text = sanitizeStreamText(props.stream);
-    const prefix = accumulatedStreamText(segments, sanitizeStreamText);
-    const visibleText = trimAccumulatedStreamPrefix(text, prefix);
-    if (visibleText.length > 0 && !stripHeartbeatTokenForDisplay(visibleText).shouldSkip) {
-      const liveProgress = resolveProgress();
-      const liveRunId = props.runId ?? liveProgress.runId;
-      const liveStreamItem: ChatItem = {
-        kind: "stream",
-        key: activeBoundaryRunId
-          ? `${liveProgress.key}:after:${activeBoundaryRunId}`
-          : liveProgress.key,
-        text: visibleText,
-        startedAt: timestampAfterVisibleItems(items, props.streamStartedAt ?? Date.now()),
-        isStreaming: true,
-        ...optionalRunIdentity(liveRunId),
-        ...optionalBoundaryIdentity(activeBoundaryRunId ?? liveRunId),
-      };
-      appendActiveRunItem(liveStreamItem);
-    }
+  const showStream =
+    activeReasoning ||
+    (visibleText.length > 0 && !stripHeartbeatTokenForDisplay(visibleText).shouldSkip);
+  const subagentWait = initialHistoryLoad ? undefined : props.subagentWait;
+  const activeTurnBounds =
+    showStream || showWorkingIndicator || subagentWait
+      ? boundToPendingInputs(
+          (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
+        )
+      : undefined;
+  if (showStream) {
+    const liveProgress = resolveProgress();
+    const liveRunId = props.runId ?? props.reasoning?.runId ?? liveProgress.runId;
+    appendActiveRunItem(items, activeTurnBounds, {
+      kind: "stream",
+      key: liveProgress.key,
+      text: visibleText,
+      thinking: activeReasoning?.text,
+      startedAt: timestampAfterVisibleItems(
+        items,
+        props.streamStartedAt ?? activeReasoning?.startedAt ?? Date.now(),
+      ),
+      isStreaming: true,
+      ...optionalRunIdentity(liveRunId),
+    });
   }
+  for (const { item, bounds } of widgetTails) {
+    items.splice(insertionIndexesForBounds(items, bounds).maximum, 0, item);
+  }
+  let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
   if (showWorkingIndicator) {
     const workingProgress = resolveProgress();
     const workingRunId = props.runId ?? workingProgress.runId;
-    appendActiveRunItem({
+    const indicator: Extract<ChatItem, { kind: "reading-indicator" }> = {
       kind: "reading-indicator",
       key: workingProgress.key,
       startedAt: workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
-      ...optionalBoundaryIdentity(activeBoundaryRunId ?? workingRunId),
+    };
+    if (
+      facts &&
+      !activeReasoning &&
+      !searchFiltering &&
+      !widgetTails.length &&
+      !completedWidgets.length
+    ) {
+      streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
+    }
+    appendActiveRunItem(items, activeTurnBounds, indicator);
+  } else if (subagentWait) {
+    appendActiveRunItem(items, activeTurnBounds, {
+      kind: "reading-indicator",
+      key: `waiting-subagents:${props.sessionKey}`,
+      startedAt: subagentWait.startedAt,
+      waitingOn: "subagents",
+      runId: subagentWait.runId,
     });
   }
-  // Place output against the complete transcript before search hides any rows.
-  // Pending/local inputs contribute people and turn boundaries just like history;
-  // queued future inputs must remain after the live output they do not own.
-  const hidden =
-    hiddenHistoryKeys.size > 0 || hiddenKeys.size > 0
-      ? new Set([...hiddenHistoryKeys, ...hiddenKeys])
-      : undefined;
-  return groupMessages(coalesceToolActivityMessages(items, hidden), {
-    items: hidden ? coalesceToolActivityMessages(items) : undefined,
-    people: props.replyPeople,
-    localPerson: props.replyLocalPerson,
-  });
+  return group(reconcileLiveCanvasPreviews(items, hiddenKeys), streamOnset);
 }

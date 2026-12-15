@@ -19,13 +19,6 @@ import type {
 import { createWebhookReplayCache, reserveWebhookReplay } from "../webhook-replay.js";
 import type { VoiceCallProvider } from "./base.js";
 
-/**
- * Mock voice call provider for local testing.
- *
- * Events are driven via webhook POST with JSON body:
- * - { events: NormalizedEvent[] } for bulk events
- * - { event: NormalizedEvent } for single event
- */
 export class MockProvider implements VoiceCallProvider {
   readonly name = "mock" as const;
   private readonly replayCache = createWebhookReplayCache();
@@ -46,16 +39,13 @@ export class MockProvider implements VoiceCallProvider {
     try {
       const payload = JSON.parse(ctx.rawBody);
       const events: NormalizedEvent[] = [];
-
-      if (Array.isArray(payload.events)) {
-        for (const evt of payload.events) {
-          const normalized = this.normalizeEvent(evt);
-          if (normalized) {
-            events.push(normalized);
-          }
-        }
-      } else if (payload.event) {
-        const normalized = this.normalizeEvent(payload.event);
+      const candidates = Array.isArray(payload.events)
+        ? payload.events
+        : payload.event
+          ? [payload.event]
+          : [];
+      for (const evt of candidates) {
+        const normalized = this.normalizeEvent(evt);
         if (normalized) {
           events.push(normalized);
         }
@@ -68,15 +58,19 @@ export class MockProvider implements VoiceCallProvider {
   }
 
   private normalizeEvent(evt: Partial<NormalizedEvent>): NormalizedEvent | null {
-    if (!evt.type || !evt.callId) {
+    if (!evt.type || typeof evt.callId !== "string" || !evt.callId) {
       return null;
     }
 
     const base = {
       id: evt.id ?? crypto.randomUUID(),
       callId: evt.callId,
-      providerCallId: evt.providerCallId,
+      providerCallId: typeof evt.providerCallId === "string" ? evt.providerCallId : undefined,
       timestamp: evt.timestamp ?? Date.now(),
+      direction:
+        evt.direction === "inbound" || evt.direction === "outbound" ? evt.direction : undefined,
+      from: typeof evt.from === "string" ? evt.from : undefined,
+      to: typeof evt.to === "string" ? evt.to : undefined,
     };
 
     switch (evt.type) {
@@ -85,6 +79,9 @@ export class MockProvider implements VoiceCallProvider {
       case "call.answered":
       case "call.active":
         return { ...base, type: evt.type };
+
+      case "call.amd":
+        return evt.answeredBy ? { ...base, type: evt.type, answeredBy: evt.answeredBy } : null;
 
       case "call.speaking": {
         return {
@@ -112,7 +109,6 @@ export class MockProvider implements VoiceCallProvider {
           type: evt.type,
           transcript,
           isFinal: evt.isFinal ?? true,
-          confidence: evt.confidence,
         };
       }
 
@@ -161,25 +157,17 @@ export class MockProvider implements VoiceCallProvider {
     };
   }
 
-  async hangupCall(_input: HangupCallInput): Promise<void> {
-    // No-op for mock
-  }
+  async hangupCall(_input: HangupCallInput): Promise<void> {}
 
-  async playTts(_input: PlayTtsInput): Promise<void> {
-    // No-op for mock
-  }
+  async playTts(_input: PlayTtsInput): Promise<void> {}
 
-  async sendDtmf(_input: SendDtmfInput): Promise<void> {
-    // No-op for mock
-  }
+  async playMessageAndHangup(_input: PlayTtsInput): Promise<void> {}
 
-  async startListening(_input: StartListeningInput): Promise<void> {
-    // No-op for mock
-  }
+  async sendDtmf(_input: SendDtmfInput): Promise<void> {}
 
-  async stopListening(_input: StopListeningInput): Promise<void> {
-    // No-op for mock
-  }
+  async startListening(_input: StartListeningInput): Promise<void> {}
+
+  async stopListening(_input: StopListeningInput): Promise<void> {}
 
   async getCallStatus(input: GetCallStatusInput): Promise<GetCallStatusResult> {
     const id = normalizeLowercaseStringOrEmpty(input.providerCallId);

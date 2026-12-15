@@ -4,15 +4,15 @@ import {
   isUnsafeDeviceReadPath,
 } from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import type { Root } from "@openclaw/fs-safe/root";
 import { admitObservationRoot, observationPrefixKind } from "../infra/fs-observation-root.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { getOrCreatePromise } from "../shared/lazy-promise.js";
 
 type ConfigObservationRoot = {
   authority: Root;
-  /** Allowed include boundaries, not an expansion of the content reader policy. */
   boundaries: string[];
-  /** Initial caller-admitted directory aliases, never arbitrary include symlinks. */
   aliases?: ReadonlyMap<string, string>;
   primary?: { source: string; target: string };
 };
@@ -22,7 +22,6 @@ type ConfigObservationRootCache = {
   canonicalBoundaries: Map<string, Promise<string>>;
 };
 
-/** Pin observation authority once. Retry uses these same Roots, never replacement identities. */
 export async function admitConfigObservationRoots(
   configPath: string,
   includeRoots: readonly string[],
@@ -41,21 +40,14 @@ export async function admitConfigObservationRoots(
   const boundaries = new Set(lexicalBoundaries);
   const aliases = new Map<string, string>();
   let unresolvedRootFailure: { error: unknown } | undefined;
-  // Configured directory aliases admit targets; arbitrary include symlinks do not.
   for (const boundary of lexicalBoundaries) {
-    let canonical = cache.canonicalBoundaries.get(boundary);
-    if (!canonical) {
-      canonical = canonicalPathFromExistingAncestor(boundary);
-      cache.canonicalBoundaries.set(boundary, canonical);
-      const attempted = canonical;
-      void canonical.catch(() => {
-        if (cache.canonicalBoundaries.get(boundary) === attempted) {
-          cache.canonicalBoundaries.delete(boundary);
-        }
-      });
-    }
+    const canonical = getOrCreatePromise(
+      cache.canonicalBoundaries,
+      boundary,
+      () => canonicalPathFromExistingAncestor(boundary),
+      { cacheRejections: false },
+    );
     try {
-      // Retargeting an alias cannot admit a new boundary on retry.
       const target = await canonical;
       boundaries.add(target);
       if (target !== boundary) {
@@ -73,8 +65,6 @@ export async function admitConfigObservationRoots(
   const primaryBoundary = path.dirname(target);
   const candidates = configObservationCandidates(selectedPaths, aliases);
   candidates.add(target);
-  // A failed alias can hide an accepted canonical target. Preserve its error
-  // unless each selected path still has a known boundary or is the primary file.
   if (
     unresolvedRootFailure &&
     [...candidates].some(
@@ -88,18 +78,12 @@ export async function admitConfigObservationRoots(
   const admitted = new Map<string, ConfigObservationRoot>();
   for (const boundary of new Set([...boundaries, primaryBoundary])) {
     const stableParent = path.dirname(boundary);
-    let pinned = cache.roots.get(stableParent);
-    if (!pinned) {
-      pinned = admitObservationRoot(stableParent);
-      cache.roots.set(stableParent, pinned);
-      const attempted = pinned;
-      // Retry failed admission, never replace a successfully pinned Root.
-      void pinned.catch(() => {
-        if (cache.roots.get(stableParent) === attempted) {
-          cache.roots.delete(stableParent);
-        }
-      });
-    }
+    const pinned = getOrCreatePromise(
+      cache.roots,
+      stableParent,
+      () => admitObservationRoot(stableParent),
+      { cacheRejections: false },
+    );
     let authority: Root;
     try {
       authority = await pinned;
@@ -132,7 +116,6 @@ function configObservationCandidates(
   for (const candidate of paths) {
     for (const [source, target] of aliases) {
       if (isPathInside(source, candidate)) {
-        // Missing includes use the configured alias, never descendant link targets.
         candidates.add(path.resolve(target, path.relative(source, candidate)));
       }
     }
@@ -157,19 +140,13 @@ export function configObservationEntries(
       continue;
     }
     const relative = path.relative(admitted.authority.rootDir, candidate) || ".";
-    if (
-      relative &&
-      !path.isAbsolute(relative) &&
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`)
-    ) {
+    if (!isPathRelativeEscape(relative)) {
       entries.set(relative, candidate);
     }
   }
   return entries;
 }
 
-/** Rejected includes beneath links observe the link; unwatchable candidates are omitted. */
 export async function configObservationScopes(
   authority: Root,
   entries: Map<string, string>,
@@ -206,8 +183,6 @@ export async function configObservationScopes(
         }
       }
     } catch (error) {
-      // Read failures retain lexical include candidates, including names the
-      // observer cannot admit. Keep the primary and other includes observable.
       if (
         absolute !== requiredPath &&
         error instanceof FsSafeError &&

@@ -22,6 +22,7 @@ import { summarizeMigrationItems } from "../../plugin-sdk/migration.js";
 import type { MigrationItem, MigrationPlan, MigrationProviderPlugin } from "../../plugins/types.js";
 import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -43,31 +44,6 @@ type InFlightMemoryApply = {
 };
 
 const inFlightMemoryApplies = new WeakMap<object, Map<string, InFlightMemoryApply>>();
-
-function memoryApplyInflightMap(dedupe: object): Map<string, InFlightMemoryApply> {
-  let active = inFlightMemoryApplies.get(dedupe);
-  if (!active) {
-    active = new Map();
-    inFlightMemoryApplies.set(dedupe, active);
-  }
-  return active;
-}
-
-function memoryApplyRequestFingerprint(params: {
-  agentId: string;
-  providerId: string;
-  planFingerprint: string;
-  itemIds: string[];
-  overwrite?: boolean;
-}): string {
-  return stableStringify({
-    agentId: params.agentId,
-    providerId: params.providerId,
-    planFingerprint: params.planFingerprint,
-    itemIds: params.itemIds,
-    overwrite: params.overwrite === true,
-  });
-}
 
 function isCachedMemoryApply(value: unknown): value is CachedMemoryApply {
   if (!value || typeof value !== "object") {
@@ -112,7 +88,6 @@ function fingerprintMemoryPlan(params: {
       workspace: params.workspace,
       providerId: params.providerId,
       overwrite: params.overwrite === true,
-      // Apply receives the full plan, so every provider-visible field must bind to the review.
       plan: params.plan,
     }),
   );
@@ -147,12 +122,7 @@ async function planMemoryProvider(params: {
     ...(params.provider.description ? { description: params.provider.description } : {}),
   };
   try {
-    const { detection, plan } = await planProviderMemoryImport({
-      provider: params.provider,
-      config: params.config,
-      agentId: params.agentId,
-      overwrite: params.overwrite,
-    });
+    const { detection, plan } = await planProviderMemoryImport(params);
     if (detection && !detection.found) {
       return {
         ...base,
@@ -219,7 +189,6 @@ export const migrationsHandlers: GatewayRequestHandlers = {
         try {
           planned = await Promise.all(planning);
         } catch (error) {
-          // Preserve the first whole-request rejection, but keep resources until every issued plan settles.
           await Promise.allSettled(planning);
           throw error;
         }
@@ -243,17 +212,21 @@ export const migrationsHandlers: GatewayRequestHandlers = {
       if (!agentId) {
         return;
       }
-      const requestFingerprint = memoryApplyRequestFingerprint({
+      const requestFingerprint = stableStringify({
         agentId,
         providerId: params.providerId,
         planFingerprint: params.planFingerprint,
         itemIds: params.itemIds,
-        overwrite: params.overwrite,
+        overwrite: params.overwrite === true,
       });
       const dedupeKey = `${MEMORY_APPLY_DEDUPE_PREFIX}${params.idempotencyKey}`;
       const cached = context.dedupe.get(dedupeKey);
-      if (cached && isCachedMemoryApply(cached.payload)) {
-        if (cached.payload.requestFingerprint !== requestFingerprint) {
+      const previous =
+        cached && isCachedMemoryApply(cached.payload)
+          ? cached.payload
+          : getOrCreateWeakOwnerMap(inFlightMemoryApplies, context.dedupe).get(dedupeKey);
+      if (previous) {
+        if (previous.requestFingerprint !== requestFingerprint) {
           respond(
             false,
             undefined,
@@ -261,25 +234,12 @@ export const migrationsHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        respondMemoryApply(cached.payload.outcome, respond, true);
+        const outcome = "outcome" in previous ? previous.outcome : await previous.completion;
+        respondMemoryApply(outcome, respond, true);
         return;
       }
-      const inFlightMap = memoryApplyInflightMap(context.dedupe);
-      const inFlight = inFlightMap.get(dedupeKey);
-      if (inFlight) {
-        if (inFlight.requestFingerprint !== requestFingerprint) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "memory import idempotency key was reused"),
-          );
-          return;
-        }
-        respondMemoryApply(await inFlight.completion, respond, true);
-        return;
-      }
+      const inFlightMap = getOrCreateWeakOwnerMap(inFlightMemoryApplies, context.dedupe);
       const completion = createDeferredCore<MemoryApplyOutcome>();
-      // Reserve before acquisition. Once apply completes, even an unreadable result is terminal.
       inFlightMap.set(dedupeKey, { requestFingerprint, completion: completion.promise });
       let applyCompleted = false;
       let producedOutcome: MemoryApplyOutcome | undefined;
@@ -376,7 +336,6 @@ export const migrationsHandlers: GatewayRequestHandlers = {
             ...(applied.backupPath ? { backupPath: applied.backupPath } : {}),
             ...(applied.reportDir ? { reportDir: applied.reportDir } : {}),
           };
-          // Only the projected JSON transport result crosses the registration lifetime.
           return { ok: true, resultJson: JSON.stringify(result) };
         } finally {
           activeApplies.delete(applyKey);

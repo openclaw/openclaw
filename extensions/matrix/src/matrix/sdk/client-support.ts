@@ -1,11 +1,10 @@
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { formatMatrixErrorReason } from "../errors.js";
 import type {
   MatrixCryptoBootstrapOptions,
   MatrixCryptoBootstrapResult,
 } from "./crypto-bootstrap.js";
 
-// Own-device "verified" requires the Matrix cross-signing identity chain,
-// not merely a signature from the owner key.
 export type MatrixOwnDeviceVerificationStatus = MatrixDeviceVerificationStatus & {
   recoveryKeyStored: boolean;
   recoveryKeyCreatedAt: string | null;
@@ -83,25 +82,15 @@ export async function resolveMatrixDiagnostic<T>(
 export async function resolveMatrixDiagnosticResult<T>(
   promise: Promise<T>,
   timeoutMs: number,
-): Promise<{ error: unknown; timedOut: boolean; value: T | null }> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const guarded = promise
-      .then((value) => ({ error: null, timedOut: false, value }))
-      .catch((error: unknown) => ({ error, timedOut: false, value: null }));
-    const timeout = new Promise<{ error: null; timedOut: true; value: null }>((resolve) => {
-      timeoutId = setTimeout(
-        () => resolve({ error: null, timedOut: true, value: null }),
-        timeoutMs,
-      );
-      timeoutId.unref?.();
-    });
-    return await Promise.race([guarded, timeout]);
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-  }
+): Promise<{ error: unknown; value: T | null }> {
+  return await raceWithTimeout(
+    promise
+      .then((value) => ({ error: null, value }))
+      .catch((error: unknown) => ({ error, value: null })),
+    timeoutMs,
+    () => ({ error: null, value: null }),
+    { ref: false },
+  );
 }
 
 export function isMatrixAccessTokenInvalidatedError(error: unknown): boolean {

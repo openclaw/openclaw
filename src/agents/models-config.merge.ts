@@ -1,9 +1,4 @@
 import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
-/**
- * Merges generated model-provider config with explicit user config and
- * preserved secret fields. Setup and doctor flows use this boundary to update
- * model catalogs without discarding existing credentials.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -13,10 +8,11 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import {
-  modelTransportRoutesMatch,
+  hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
-} from "./model-compat-catalog.js";
+} from "./model-thinking-compat.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -30,14 +26,10 @@ export function normalizeProviderMapKeys<T>(
     }
     if (key === providerKey) {
       canonicalKeys.add(providerKey);
-      // A prior alias inserted this key at the alias's position. Reinsert it so
-      // canonical spelling also controls deterministic provider order.
       delete normalized[providerKey];
       normalized[providerKey] = value;
       continue;
     }
-    // Exact canonical spelling wins over aliases regardless of object order.
-    // Without one, the later variant wins, matching existing trim-collision behavior.
     if (!canonicalKeys.has(providerKey)) {
       normalized[providerKey] = value;
     }
@@ -45,14 +37,10 @@ export function normalizeProviderMapKeys<T>(
   return normalized;
 }
 
-/** Existing provider config shape that may carry persisted secret/base URL fields. */
 export type ExistingProviderConfig = ProviderConfig & {
   apiKey?: string;
-  baseUrl?: string;
-  api?: string;
 };
 
-/** Authored fields keyed by exact provider/model tuples, independent of display ref syntax. */
 export type SourceModelFields = ReadonlyMap<
   string,
   { inputOmitted: boolean; cost: ProviderConfig["models"][number]["cost"] | undefined }
@@ -96,15 +84,6 @@ export function buildSourceModelFields(
   );
 }
 
-function getProviderModelId(model: unknown): string {
-  if (!model || typeof model !== "object") {
-    return "";
-  }
-  const id = (model as { id?: unknown }).id;
-  return normalizeOptionalString(id) ?? "";
-}
-
-/** Merges implicit provider models with explicit config while preserving explicit fields. */
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
   implicit: TProvider,
   explicit: TProvider,
@@ -115,29 +94,21 @@ export function mergeProviderModels(
   explicit: ProviderModelCatalog,
   options?: ProviderModelMergeOptions,
 ): ProviderModelCatalog {
-  const implicitModels = Array.isArray(implicit.models) ? implicit.models : [];
-  const explicitModels = Array.isArray(explicit.models) ? explicit.models : [];
-  const implicitHeaders =
-    implicit.headers && typeof implicit.headers === "object" && !Array.isArray(implicit.headers)
-      ? implicit.headers
-      : undefined;
-  const explicitHeaders =
-    explicit.headers && typeof explicit.headers === "object" && !Array.isArray(explicit.headers)
-      ? explicit.headers
-      : undefined;
-  const mergeProviderFields = () => ({
+  const implicitModels = implicit.models ?? [];
+  const explicitModels = explicit.models ?? [];
+  const mergedProvider = {
     ...implicit,
     ...explicit,
-    ...(implicitHeaders || explicitHeaders
-      ? { headers: { ...implicitHeaders, ...explicitHeaders } }
+    ...(implicit.headers || explicit.headers
+      ? { headers: { ...implicit.headers, ...explicit.headers } }
       : {}),
-  });
+  };
   if (implicitModels.length === 0) {
-    return mergeProviderFields();
+    return mergedProvider;
   }
 
   const getModelId = (model: { id: string }) =>
-    options?.modelIdMatching === "exact" ? model.id : getProviderModelId(model);
+    options?.modelIdMatching === "exact" ? model.id : model.id.trim();
   const implicitById = new Map(
     implicitModels
       .map((model) => [getModelId(model), model] as const)
@@ -158,8 +129,6 @@ export function mergeProviderModels(
     const sourceFields = options?.sourceModelFields?.get(
       JSON.stringify([normalizeProviderId(options.providerId), id]),
     );
-    // Materialized defaults are not authored pins. Reuse raw source cost in both
-    // merge passes so the final pass cannot restore an older catalog schedule.
     const cost = mergeModelCost(
       implicitModel.cost,
       sourceFields ? sourceFields.cost : explicitModel.cost,
@@ -197,6 +166,11 @@ export function mergeProviderModels(
       configuredRoute,
       configuredCompat: explicitModel.compat,
     });
+    const catalogRouteMatches = modelTransportRoutesMatch(catalogRoute, configuredRoute);
+    const parameterCount =
+      explicitModel.parameterCount ??
+      (catalogRouteMatches ? implicitModel.parameterCount : undefined);
+    const family = explicitModel.family ?? (catalogRouteMatches ? implicitModel.family : undefined);
     const contextSelection = explicitModel.contextWindows
       ? explicitModel
       : modelTransportRoutesMatch(catalogRoute, configuredRoute)
@@ -208,11 +182,19 @@ export function mergeProviderModels(
       baseUrl: _baseUrl,
       headers: _headers,
       maxTokensSource: _maxTokensSource,
+      parameterCount: _parameterCount,
+      family: _family,
+      inference: _inference,
+      catalogReasoningEfforts: implicitCatalogReasoningEfforts,
       ...implicitMetadata
     } = implicitModel;
+    const configDeclaresEfforts = hasDeclaredModelReasoningEfforts(explicitModel);
     return Object.assign(
       {},
       implicitMetadata,
+      ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
+        ? [{ catalogReasoningEfforts: true }]
+        : []),
       explicitModel,
       {
         input,
@@ -221,9 +203,21 @@ export function mergeProviderModels(
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
+      parameterCount === undefined ? {} : { parameterCount },
+      family === undefined ? {} : { family },
       maxTokens === undefined ? {} : { maxTokens },
       maxTokensSource === undefined ? {} : { maxTokensSource },
       { compat },
+      {
+        inference:
+          explicitModel.inference ??
+          (catalogRouteMatches
+            ? implicitModel.inference
+            : implicitModel.inference &&
+                (!implicitModel.inference.chat || implicitModel.inference.decision)
+              ? { chat: false }
+              : undefined),
+      },
       {
         contextWindows: contextSelection?.contextWindows,
         contextWindowDefault: contextSelection?.contextWindowDefault,
@@ -241,12 +235,11 @@ export function mergeProviderModels(
   }
 
   return {
-    ...mergeProviderFields(),
+    ...mergedProvider,
     models: mergedModels,
   };
 }
 
-/** Merges implicit and explicit provider config maps by provider id. */
 export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
@@ -263,10 +256,6 @@ export function mergeProviders(params: {
       : explicit;
   }
   return out;
-}
-
-function resolveProviderApi(entry: { api?: unknown } | undefined): string | undefined {
-  return normalizeOptionalString(entry?.api);
 }
 
 function resolveModelApiSurface(entry: { models?: unknown } | undefined): string | undefined {
@@ -291,7 +280,7 @@ function resolveModelApiSurface(entry: { models?: unknown } | undefined): string
 function resolveProviderApiSurface(
   entry: ExistingProviderConfig | ProviderConfig | undefined,
 ): string | undefined {
-  return resolveProviderApi(entry) ?? resolveModelApiSurface(entry);
+  return normalizeOptionalString(entry?.api) ?? resolveModelApiSurface(entry);
 }
 
 function shouldPreserveExistingApiKey(params: {
@@ -327,15 +316,58 @@ function shouldPreserveExistingBaseUrl(params: {
   return !existingApi || !nextApi || existingApi === nextApi;
 }
 
-export function isWritableProviderConfig(entry: ProviderConfig): boolean {
+function findProviderModelsError(
+  providerName: string,
+  config: ProviderModelCatalog,
+  source: "catalog" | "registration",
+): string | undefined {
+  const models = config.models ?? [];
+  if (models.length > 0 && !config.baseUrl) {
+    const subject = source === "catalog" ? "custom models" : "models";
+    return `Provider ${providerName}: "baseUrl" is required when defining ${subject}.`;
+  }
+  for (const model of models) {
+    if (!model.api && !config.api) {
+      const guidance = source === "catalog" ? " Set at provider or model level." : "";
+      return `Provider ${providerName}, model ${model.id}: no "api" specified.${guidance}`;
+    }
+    if (source === "catalog") {
+      for (const field of ["contextWindow", "maxTokens"] as const) {
+        if (model[field] !== undefined && model[field] <= 0) {
+          return `Provider ${providerName}, model ${model.id}: invalid ${field}`;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function validateProviderModels(
+  ...params: Parameters<typeof findProviderModelsError>
+): void {
+  const error = findProviderModelsError(...params);
+  if (error) {
+    throw new Error(error);
+  }
+}
+
+export function findUnwritableProviderReason(
+  providerName: string,
+  entry: ProviderConfig,
+): string | undefined {
+  if (entry.apiKey === "" && entry.models?.length) {
+    return `Provider ${providerName}: "apiKey" is empty.`;
+  }
+  return findProviderModelsError(providerName, entry, "catalog");
+}
+
+function isWritableProviderConfig(entry: ProviderConfig): boolean {
   if (!Array.isArray(entry.models) || entry.models.length === 0) {
     return true;
   }
-  // AuthStorage can supply omitted keys; an explicitly empty key still violates the schema.
   return Boolean(entry.baseUrl?.trim() && (entry.apiKey === undefined || entry.apiKey));
 }
 
-/** Merges generated provider config with existing secrets safe to preserve. */
 export function mergeWithExistingProviderSecrets(params: {
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;

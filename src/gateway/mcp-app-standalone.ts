@@ -16,11 +16,12 @@ import { readJsonBodyOrError, sendJson, watchClientDisconnect } from "./http-com
 import {
   executeMcpAppOperation,
   type McpAppActiveView,
+  type McpAppPolicyContext,
   parseMcpAppOperation,
-  requireMcpAppInteraction,
+  supportsMcpAppInteraction,
   withMcpAppActiveView,
 } from "./mcp-app-operations.js";
-import { runStandaloneMcpAppHost } from "./mcp-app-standalone-host.js";
+import { MCP_APP_STANDALONE_HOST_SOURCE } from "./mcp-app-standalone-host.generated.js";
 
 const MCP_APP_STANDALONE_TICKET_SCOPE = "mcp-app-standalone-view";
 const MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS = 30_000;
@@ -47,10 +48,6 @@ type StandaloneTicketActiveView = McpAppActiveView & {
 
 const ticketBindings = new Map<string, StandaloneTicketBinding>();
 
-export const mcpAppStandaloneTesting = {
-  clearTickets: () => ticketBindings.clear(),
-};
-
 function pruneTicketBindings(nowMs: number): void {
   for (const [nonce, binding] of ticketBindings) {
     if (binding.expiresAtMs <= nowMs) {
@@ -59,23 +56,26 @@ function pruneTicketBindings(nowMs: number): void {
   }
 }
 
-function signTicket(nonce: string, expiresAtMs: number, secret: Buffer): string {
-  return createHmac("sha256", secret)
+function signTicket(nonce: string, expiresAtMs: number): string {
+  return createHmac("sha256", ticketSecret)
     .update(`${MCP_APP_STANDALONE_TICKET_SCOPE}\0${nonce}\0${expiresAtMs}`)
     .digest("base64url");
 }
 
-function formatTicket(binding: StandaloneTicketBinding, secret: Buffer): string {
-  return `v1.${binding.nonce}.${binding.expiresAtMs}.${signTicket(binding.nonce, binding.expiresAtMs, secret)}`;
+function formatTicket(binding: StandaloneTicketBinding): StandaloneTicket {
+  const ticket = `v1.${binding.nonce}.${binding.expiresAtMs}.${signTicket(binding.nonce, binding.expiresAtMs)}`;
+  return { ticket, url: `${MCP_APP_STANDALONE_PATH}#${ticket}`, expiresAtMs: binding.expiresAtMs };
 }
 
 export function createMcpAppStandaloneTicket(params: {
   sessionKey: string;
-  view: Pick<McpAppViewLease, "viewId" | "sessionId" | "expiresAtMs">;
+  view: Pick<McpAppViewLease, "viewId" | "sessionId" | "expiresAtMs" | "requesterId">;
   toolOperationsAuthorized: boolean;
   nowMs?: number;
-  secret?: Buffer;
 }): StandaloneTicket | undefined {
+  if (params.view.requesterId) {
+    return undefined;
+  }
   const nowMs = params.nowMs ?? Date.now();
   if (!Number.isSafeInteger(nowMs) || params.view.expiresAtMs <= nowMs) {
     return undefined;
@@ -104,15 +104,8 @@ export function createMcpAppStandaloneTicket(params: {
     (reusable.expiresAtMs >= expiresAtMs ||
       reusable.expiresAtMs - nowMs >= MCP_APP_STANDALONE_TICKET_MIN_REMAINING_MS)
   ) {
-    const ticket = formatTicket(reusable, params.secret ?? ticketSecret);
-    return {
-      ticket,
-      url: `${MCP_APP_STANDALONE_PATH}#${ticket}`,
-      expiresAtMs: reusable.expiresAtMs,
-    };
+    return formatTicket(reusable);
   }
-  // Standalone issuance is additive to the existing authenticated view API.
-  // At capacity, omit the link rather than failing that pre-existing path.
   if (ticketBindings.size >= MCP_APP_STANDALONE_TICKET_MAX_ENTRIES) {
     return undefined;
   }
@@ -126,28 +119,13 @@ export function createMcpAppStandaloneTicket(params: {
     expiresAtMs,
   };
   ticketBindings.set(nonce, binding);
-  const ticket = formatTicket(binding, params.secret ?? ticketSecret);
-  return {
-    ticket,
-    url: `${MCP_APP_STANDALONE_PATH}#${ticket}`,
-    expiresAtMs,
-  };
+  return formatTicket(binding);
 }
 
-export function verifyMcpAppStandaloneTicket(
+function verifyMcpAppStandaloneTicket(
   value: string,
-  expected: {
-    sessionKey?: string;
-    sessionId?: string;
-    viewId?: string;
-    nowMs?: number;
-    secret?: Buffer;
-  } = {},
+  nowMs: number,
 ): StandaloneTicketBinding | undefined {
-  const nowMs = expected.nowMs ?? Date.now();
-  if (!Number.isSafeInteger(nowMs)) {
-    return undefined;
-  }
   const parts = value.split(".");
   if (parts.length !== 4 || parts[0] !== "v1") {
     return undefined;
@@ -160,18 +138,12 @@ export function verifyMcpAppStandaloneTicket(
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) {
     return undefined;
   }
-  const expectedSignature = signTicket(nonce, expiresAtMs, expected.secret ?? ticketSecret);
+  const expectedSignature = signTicket(nonce, expiresAtMs);
   if (!safeEqualSecret(signature, expectedSignature)) {
     return undefined;
   }
   const binding = ticketBindings.get(nonce);
-  if (
-    !binding ||
-    binding.expiresAtMs !== expiresAtMs ||
-    (expected.sessionKey !== undefined && binding.sessionKey !== expected.sessionKey) ||
-    (expected.sessionId !== undefined && binding.sessionId !== expected.sessionId) ||
-    (expected.viewId !== undefined && binding.viewId !== expected.viewId)
-  ) {
+  if (!binding || binding.expiresAtMs !== expiresAtMs) {
     return undefined;
   }
   return binding;
@@ -180,9 +152,8 @@ export function verifyMcpAppStandaloneTicket(
 function resolveTicketActiveView(
   value: string,
   nowMs: number,
-  secret: Buffer,
 ): StandaloneTicketActiveView | undefined {
-  const binding = verifyMcpAppStandaloneTicket(value, { nowMs, secret });
+  const binding = verifyMcpAppStandaloneTicket(value, nowMs);
   if (!binding) {
     return undefined;
   }
@@ -193,6 +164,7 @@ function resolveTicketActiveView(
   const view = getMcpAppViewLease(binding.viewId, runtime);
   if (
     !view ||
+    view.requesterId !== undefined ||
     view.viewId !== binding.viewId ||
     view.sessionId !== binding.sessionId ||
     view.expiresAtMs <= nowMs ||
@@ -215,22 +187,11 @@ function ticketFromRequest(req: IncomingMessage): string | undefined {
 function supportsStandaloneToolOperations(
   active: Pick<StandaloneTicketActiveView, "toolOperationsAuthorized" | "view">,
 ): boolean {
-  // Tool authority is the intersection of the ticket issuer's Gateway scope and
-  // the originating run's live App-tool grant, revalidated on every request.
   return (
     active.toolOperationsAuthorized &&
     active.view.allowedAppToolNames !== undefined &&
     active.view.readOnly !== true
   );
-}
-
-async function supportsStandaloneResourceOperations(view: McpAppViewLease): Promise<boolean> {
-  try {
-    await requireMcpAppInteraction(view);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function sendJsonRepresentation(
@@ -252,7 +213,7 @@ function standaloneHostHtml(): { html: string; scriptHash: string } {
     viewPath: MCP_APP_STANDALONE_VIEW_PATH,
     initialLoadTimeoutMs: MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS,
   });
-  const clientSource = `;(() => { const __name = (target) => target; (${runStandaloneMcpAppHost.toString()})(${serializedConfig}); })();`;
+  const clientSource = `;(${MCP_APP_STANDALONE_HOST_SOURCE})(${serializedConfig});`;
   const escapedSource = clientSource.replaceAll("</script", "<\\/script");
   return {
     html: `<!doctype html>
@@ -288,9 +249,7 @@ export async function handleMcpAppStandaloneHttpRequest(
     gatewayPort?: number;
     sandboxPort?: number;
     sandboxOrigin?: string;
-    now?: () => number;
-    nowMs?: number;
-    ticketSecret?: Buffer;
+    policyContext?: McpAppPolicyContext;
   } = {},
 ): Promise<boolean> {
   const url = URL.parse(req.url ?? "/", "http://localhost");
@@ -347,10 +306,7 @@ export async function handleMcpAppStandaloneHttpRequest(
 
   res.setHeader("Vary", "Authorization");
   const ticket = ticketFromRequest(req);
-  const now = options.now ?? (() => options.nowMs ?? Date.now());
-  const nowMs = now();
-  const secret = options.ticketSecret ?? ticketSecret;
-  const active = ticket ? resolveTicketActiveView(ticket, nowMs, secret) : undefined;
+  const active = ticket ? resolveTicketActiveView(ticket, Date.now()) : undefined;
   if (!active) {
     res.setHeader("WWW-Authenticate", "MCP-App");
     respondPlainText(res, 401, "Unauthorized");
@@ -372,9 +328,7 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 400, { ok: false, error: "Invalid MCP App operation" });
           return;
         }
-        // Body parsing may consume meaningful ticket lifetime. Revalidate the
-        // authoritative runtime and view immediately before privileged work.
-        const current = ticket ? resolveTicketActiveView(ticket, now(), secret) : undefined;
+        const current = ticket ? resolveTicketActiveView(ticket, Date.now()) : undefined;
         if (!current) {
           res.setHeader("WWW-Authenticate", "MCP-App");
           sendJson(res, 401, { ok: false, error: "Unauthorized" });
@@ -387,7 +341,9 @@ export async function handleMcpAppStandaloneHttpRequest(
           sendJson(res, 403, { ok: false, error: "MCP App tool bridge is unavailable" });
           return;
         }
-        const result = await executeMcpAppOperation(current, operation);
+        const result = await executeMcpAppOperation(current, operation, {
+          context: options.policyContext,
+        });
         controller.signal.throwIfAborted();
         sendJson(res, 200, { ok: true, result });
       });
@@ -405,7 +361,7 @@ export async function handleMcpAppStandaloneHttpRequest(
     return await withMcpAppActiveView(active, "read", async () => {
       const { runtime, view } = active;
       const serverResources =
-        runtime.readResource !== undefined && (await supportsStandaloneResourceOperations(view));
+        runtime.readResource !== undefined && (await supportsMcpAppInteraction(view));
       sendJsonRepresentation(req, res, 200, {
         sandboxUrl: buildMcpAppSandboxPath(view.csp),
         sandboxPort,
@@ -414,6 +370,8 @@ export async function handleMcpAppStandaloneHttpRequest(
         ...(view.csp ? { csp: view.csp } : {}),
         toolInput: view.toolInput,
         toolResult: view.toolResult,
+        ...(view.displayModes ? { displayModes: view.displayModes } : {}),
+        ...(view.deepLink ? { hostContext: { "openai/deepLink": view.deepLink } } : {}),
         serverTools: supportsStandaloneToolOperations(active),
         serverResources,
       });

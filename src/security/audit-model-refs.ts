@@ -1,9 +1,9 @@
 import { listAgentEntries } from "../agents/agent-scope-config.js";
-// Audits configured model references for risky provider or model choices.
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   resolveModelRefFromString,
 } from "../agents/model-selection-shared.js";
 import {
@@ -12,16 +12,8 @@ import {
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/**
- * Model reference used by security audit findings.
- * `id` is the normalized provider/model key; `source` is the config path shown in diagnostics.
- */
 type AuditModelRef = { id: string; source: string };
 
-/**
- * Collect every configured primary and fallback model that security audits should classify.
- * Agent-specific refs keep source labels precise so findings point at the risky override.
- */
 export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
   const aliasIndex = buildModelAliasIndex({
     cfg,
@@ -29,7 +21,7 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
     allowPluginNormalization: false,
   });
   const out: AuditModelRef[] = [];
-  const add = (value: unknown, source: string) => {
+  const add = (value: unknown, source: string, agentId?: string) => {
     if (typeof value !== "string") {
       return;
     }
@@ -37,12 +29,18 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
     if (!raw) {
       return;
     }
-    // Audit runs before provider/plugin runtime loading, so only config-defined aliases
-    // are normalized here; unresolved values are still reported with their original text.
+    const defaultProvider = raw.includes("/")
+      ? DEFAULT_PROVIDER
+      : (inferUniqueProviderFromConfiguredModels({
+          cfg,
+          model: raw,
+          agentId,
+          allowManifestNormalization: false,
+        }) ?? DEFAULT_PROVIDER);
     const resolved = resolveModelRefFromString({
       cfg,
       raw,
-      defaultProvider: DEFAULT_PROVIDER,
+      defaultProvider,
       aliasIndex,
       allowPluginNormalization: false,
     })?.ref;
@@ -53,13 +51,6 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
   for (const fallback of resolveAgentModelFallbackValues(cfg.agents?.defaults?.model)) {
     add(fallback, "agents.defaults.model.fallbacks");
   }
-  add(
-    resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel),
-    "agents.defaults.imageModel.primary",
-  );
-  for (const fallback of resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel)) {
-    add(fallback, "agents.defaults.imageModel.fallbacks");
-  }
 
   for (const agent of listAgentEntries(cfg)) {
     if (!agent || typeof agent !== "object") {
@@ -69,13 +60,13 @@ export function collectAuditModelRefs(cfg: OpenClawConfig): AuditModelRef[] {
       typeof (agent as { id?: unknown }).id === "string" ? (agent as { id: string }).id : "";
     const model = (agent as { model?: unknown }).model;
     if (typeof model === "string") {
-      add(model, `agents.entries.${id}.model`);
+      add(model, `agents.entries.${id}.model`, id);
     } else if (model && typeof model === "object") {
-      add((model as { primary?: unknown }).primary, `agents.entries.${id}.model.primary`);
+      add((model as { primary?: unknown }).primary, `agents.entries.${id}.model.primary`, id);
       const fallbacks = (model as { fallbacks?: unknown }).fallbacks;
       if (Array.isArray(fallbacks)) {
         for (const fallback of fallbacks) {
-          add(fallback, `agents.entries.${id}.model.fallbacks`);
+          add(fallback, `agents.entries.${id}.model.fallbacks`, id);
         }
       }
     }

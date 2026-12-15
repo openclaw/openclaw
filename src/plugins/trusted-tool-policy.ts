@@ -1,6 +1,8 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
+import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
   PluginHookBeforeToolCallEvent,
   PluginHookBeforeToolCallResult,
@@ -9,7 +11,7 @@ import type {
   PluginHookToolKind,
   PluginToolMatcher,
 } from "./hook-types.js";
-import { getPluginSessionExtensionStateSync } from "./host-hook-state.js";
+import { getPluginSessionExtensionState } from "./host-hook-state.js";
 import type { PluginJsonValue, PluginTrustedToolPolicyRegistration } from "./host-hooks.js";
 import type {
   PluginRegistry,
@@ -19,7 +21,6 @@ import { getActivePluginRegistry } from "./runtime.js";
 import {
   createPluginToolMatcherScope,
   normalizePluginToolMatcher,
-  pluginToolMatcherCoversTool,
   type PluginToolMatcherScope,
 } from "./tool-hook-matcher.js";
 
@@ -29,14 +30,12 @@ type TrustedToolPolicyRegistry =
   | null
   | undefined;
 
-/** Diagnostic entry for an installed trusted tool policy. */
 type TrustedToolPolicyDiagnosticEntry = {
   id: string;
   pluginId: string;
   pluginName?: string;
 };
 
-/** True when the supplied or active plugin registry has trusted tool policies. */
 export function hasTrustedToolPolicies(
   registry: TrustedToolPolicyRegistry = getActivePluginRegistry(),
 ): boolean {
@@ -56,21 +55,14 @@ function unreadableTrustedPolicyRegistration(): TrustedPolicyRegistration {
 function copyTrustedPolicyRegistrations(
   registry: TrustedToolPolicyRegistry,
 ): TrustedPolicyRegistration[] {
-  let policies: unknown;
   try {
-    policies = registry?.trustedToolPolicies;
-  } catch {
-    return [unreadableTrustedPolicyRegistration()];
-  }
-  if (!policies) {
-    return [];
-  }
-
-  try {
-    if (!Array.isArray(policies)) {
-      return [unreadableTrustedPolicyRegistration()];
+    const policies: unknown = registry?.trustedToolPolicies;
+    if (!policies) {
+      return [];
     }
-    return policies.map((policy) => policy);
+    return Array.isArray(policies)
+      ? policies.map((policy) => policy)
+      : [unreadableTrustedPolicyRegistration()];
   } catch {
     return [unreadableTrustedPolicyRegistration()];
   }
@@ -92,31 +84,24 @@ function trustedPolicyDiagnosticPluginId(registration: TrustedPolicyRegistration
   return readTrustedPolicyPluginString(registration, "pluginId") ?? "unknown-plugin";
 }
 
-function readTrustedPolicy(registration: TrustedPolicyRegistration):
-  | {
-      ok: true;
-      policy: PluginTrustedToolPolicyRegistration;
-    }
-  | {
-      ok: false;
-    } {
+function readTrustedPolicy(
+  registration: TrustedPolicyRegistration,
+): PluginTrustedToolPolicyRegistration | undefined {
   try {
     const policy = registration.policy;
-    return policy && typeof policy.evaluate === "function" ? { ok: true, policy } : { ok: false };
+    return policy && typeof policy.evaluate === "function" ? policy : undefined;
   } catch {
-    return { ok: false };
+    return undefined;
   }
 }
 
-function readTrustedPolicyMatcher(policy: PluginTrustedToolPolicyRegistration):
-  | { ok: true; matcher: PluginToolMatcher | undefined }
-  | {
-      ok: false;
-    } {
+function readTrustedPolicyMatcher(
+  policy: PluginTrustedToolPolicyRegistration,
+): PluginToolMatcher | null | undefined {
   try {
-    return { ok: true, matcher: normalizePluginToolMatcher(policy.matcher) };
+    return normalizePluginToolMatcher(policy.matcher);
   } catch {
-    return { ok: false };
+    return null;
   }
 }
 
@@ -126,12 +111,11 @@ export function getTrustedToolPolicyMatcherScope(
   return createPluginToolMatcherScope(
     copyTrustedPolicyRegistrations(registry).map((registration) => {
       const policy = readTrustedPolicy(registration);
-      if (!policy.ok) {
+      if (!policy) {
         return undefined;
       }
-      const matcher = readTrustedPolicyMatcher(policy.policy);
-      // Relay every tool so malformed trusted policy state reaches the fail-closed runtime check.
-      return matcher.ok ? matcher.matcher : undefined;
+      const matcher = readTrustedPolicyMatcher(policy);
+      return matcher ?? undefined;
     }),
   );
 }
@@ -139,11 +123,11 @@ export function getTrustedToolPolicyMatcherScope(
 function readTrustedPolicyId(registration: TrustedPolicyRegistration): string {
   const fallback = trustedPolicyDiagnosticPluginId(registration);
   const policy = readTrustedPolicy(registration);
-  if (!policy.ok) {
+  if (!policy) {
     return fallback;
   }
   try {
-    const id = policy.policy.id;
+    const id = policy.id;
     return typeof id === "string" && id.trim() ? id.trim() : fallback;
   } catch {
     return fallback;
@@ -164,7 +148,6 @@ function trustedPolicyFailureResult(
   };
 }
 
-/** Lists trusted tool policies for status and diagnostics. */
 export function getTrustedToolPolicyDiagnosticEntries(
   registry: TrustedToolPolicyRegistry = getActivePluginRegistry(),
 ): TrustedToolPolicyDiagnosticEntry[] {
@@ -201,7 +184,6 @@ function normalizeToolIdentity(
   };
 }
 
-/** Runs trusted tool policies before a tool call and returns the first terminal decision. */
 export async function runTrustedToolPolicies(
   event: PluginHookBeforeToolCallEvent,
   ctx: PluginHookToolContext,
@@ -268,20 +250,6 @@ export async function runTrustedToolPolicies(
       // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Plugin callers type JSON reads by namespace.
       getSessionExtension: <T extends PluginJsonValue = PluginJsonValue>(namespace: string) => {
         const normalizedNamespace = namespace.trim();
-        if (!sessionExtensionStateCache.has(pluginId)) {
-          const config = ctx.sessionKey ? resolveSessionConfig() : undefined;
-          sessionExtensionStateCache.set(
-            pluginId,
-            config
-              ? getPluginSessionExtensionStateSync({
-                  cfg: config,
-                  pluginId,
-                  sessionKey: ctx.sessionKey,
-                  agentId: ctx.agentId,
-                })
-              : undefined,
-          );
-        }
         const pluginState = sessionExtensionStateCache.get(pluginId);
         if (!normalizedNamespace || !pluginState) {
           return undefined;
@@ -290,20 +258,37 @@ export async function runTrustedToolPolicies(
       },
     };
     const policy = readTrustedPolicy(registration);
-    if (!policy.ok) {
+    if (!policy) {
       return trustedPolicyFailureResult(registration, "policy is unreadable");
     }
-    const matcher = readTrustedPolicyMatcher(policy.policy);
-    if (!matcher.ok) {
+    const matcher = readTrustedPolicyMatcher(policy);
+    if (matcher === null) {
       return trustedPolicyFailureResult(registration, "policy matcher is unreadable");
     }
-    if (!pluginToolMatcherCoversTool(matcher.matcher, event.toolName)) {
+    if (matcher && !matcher.includes(normalizeLowercaseStringOrEmpty(event.toolName))) {
       continue;
     }
 
     let decision: Awaited<ReturnType<PluginTrustedToolPolicyRegistration["evaluate"]>>;
     try {
-      decision = await policy.policy.evaluate(buildEvent(adjustedParams), policyCtx);
+      if (!sessionExtensionStateCache.has(pluginId)) {
+        const config = ctx.sessionKey ? resolveSessionConfig() : undefined;
+        sessionExtensionStateCache.set(
+          pluginId,
+          config
+            ? await getPluginSessionExtensionState({
+                cfg: config,
+                pluginId,
+                sessionKey: ctx.sessionKey,
+                agentId: ctx.agentId,
+              })
+            : undefined,
+        );
+      }
+      const policyInputParams = approval
+        ? cloneHookIsolationValue("before_tool_call", adjustedParams)
+        : adjustedParams;
+      decision = await policy.evaluate(buildEvent(policyInputParams), policyCtx);
     } catch {
       return trustedPolicyFailureResult(registration, "policy evaluation failed");
     }
@@ -311,26 +296,19 @@ export async function runTrustedToolPolicies(
       continue;
     }
     try {
-      // Policies run in order; block decisions are terminal, mutations feed later policies.
       if ("allow" in decision && decision.allow === false) {
         return {
           block: true,
           blockReason: decision.reason ?? trustedPolicyDefaultBlockReason(registration),
         };
       }
-      // `block: true` is terminal; normalize a missing blockReason to a deterministic
-      // reason so downstream diagnostics match the `{ allow: false }` path above.
       if ("block" in decision && decision.block === true) {
         return {
           ...decision,
           blockReason: decision.blockReason ?? trustedPolicyDefaultBlockReason(registration),
         };
       }
-      // `block: false` is a no-op (matches the regular `before_tool_call` hook
-      // pipeline) — it does NOT short-circuit the policy chain. Params and
-      // approvals are remembered so later trusted policies can still inspect or
-      // block the final call.
-      if ("params" in decision && isPlainObject(decision.params)) {
+      if ("params" in decision && isPlainObject(decision.params) && !approval) {
         const normalized = options?.normalizeEvent?.(buildEvent(decision.params), policyCtx);
         adjustedParams = normalized?.params ?? decision.params;
         if (normalized?.event) {
@@ -346,8 +324,11 @@ export async function runTrustedToolPolicies(
           await options?.deriveEvent?.(adjustedParams),
         );
       }
-      if ("requireApproval" in decision && decision.requireApproval && !approval) {
-        approval = decision.requireApproval;
+      if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
+        approval = { ...decision.requireApproval, pluginId };
+        if (hasAdjustedParams) {
+          adjustedParams = cloneHookIsolationValue("before_tool_call", adjustedParams);
+        }
       }
     } catch {
       ctx.abortSignal?.throwIfAborted();

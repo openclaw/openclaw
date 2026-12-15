@@ -5,22 +5,25 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { wrapCurrentPluginInstance } from "./plugin-instance-scope.js";
 import type {
+  MemoryBackendRegistration,
   MemoryCorpusSupplement,
   MemoryCorpusSupplementRegistration,
-  MemoryFlushPlan,
+  MemoryFlushFilePlanDraft,
+  MemoryFlushToolsPlan,
   MemoryPluginCapability,
   MemoryPluginCapabilityRegistration,
+  MemoryProviderFlushPlanResolver,
   MemoryPluginPublicArtifact,
   MemoryPluginRuntime,
   MemoryPromptPreparationRegistration,
   MemoryPromptSectionBuilder,
   MemoryPromptSectionParams,
   MemoryPromptSectionPreparer,
-  MemoryPromptSupplementRegistration,
   PreparedMemoryPromptSection,
 } from "./registry-contribution-types.js";
 import type { PluginRegistry } from "./registry-types.js";
 import {
+  getActivePluginRegistry,
   getPluginRegistryForContext,
   getPluginRegistrationContext,
   requireActivePluginRegistry,
@@ -32,11 +35,14 @@ const log = createSubsystemLogger("plugins/memory-state");
 export type {
   MemoryCorpusSearchResult,
   MemoryCorpusSupplement,
+  MemoryFlushFilePlanDraft,
   MemoryFlushPlan,
   MemoryFlushPlanResolver,
+  MemoryFlushToolsPlan,
   MemoryPluginCapability,
   MemoryPluginPublicArtifact,
   MemoryPluginPublicArtifactsProvider,
+  MemoryProviderFlushPlanResolver,
   MemoryPluginRuntime,
   MemoryPromptSectionBuilder,
   MemoryPromptSectionParams,
@@ -44,23 +50,48 @@ export type {
   RegisteredMemorySearchManager,
 } from "./registry-contribution-types.js";
 
+type MemoryFlushPlanSource = {
+  resolve: MemoryProviderFlushPlanResolver;
+  pluginId: string;
+};
+
+type ResolvedMemoryCapabilityRegistration = MemoryPluginCapabilityRegistration & {
+  flushPlanSource?: MemoryFlushPlanSource;
+};
+
+function ownFlushPlanSource(
+  registration: MemoryPluginCapabilityRegistration,
+): MemoryFlushPlanSource | undefined {
+  const resolve =
+    registration.capability.providerFlushPlanResolver ?? registration.capability.flushPlanResolver;
+  return resolve ? { resolve, pluginId: registration.pluginId } : undefined;
+}
+
+function flushPlanSourceOf(
+  registration: MemoryPluginCapabilityRegistration | ResolvedMemoryCapabilityRegistration,
+): MemoryFlushPlanSource | undefined {
+  return "flushPlanSource" in registration
+    ? registration.flushPlanSource
+    : ownFlushPlanSource(registration);
+}
+
 export function resolveMemoryCapabilityRegistration(
   registrations: readonly MemoryPluginCapabilityRegistration[],
-): MemoryPluginCapabilityRegistration | undefined {
-  let effective: MemoryPluginCapabilityRegistration | undefined;
+): ResolvedMemoryCapabilityRegistration | undefined {
+  let effective: ResolvedMemoryCapabilityRegistration | undefined;
   for (const registration of registrations) {
     const existing = effective;
     if (!existing) {
-      effective = registration;
+      const flushPlanSource = ownFlushPlanSource(registration);
+      effective = { ...registration, ...(flushPlanSource ? { flushPlanSource } : {}) };
       continue;
     }
     const existingOwnsSlot = existing.memorySlotSelected === true;
     const registrationOwnsSlot = registration.memorySlotSelected === true;
     if (existingOwnsSlot !== registrationOwnsSlot) {
-      // A dreaming sidecar contributes consolidation fields, but the selected
-      // plugin keeps every field it declares regardless of registration order.
       const owner = existingOwnsSlot ? existing : registration;
       const contributor = existingOwnsSlot ? registration : existing;
+      const flushPlanSource = flushPlanSourceOf(owner) ?? flushPlanSourceOf(contributor);
       effective = {
         pluginId: owner.pluginId,
         capability: {
@@ -68,6 +99,7 @@ export function resolveMemoryCapabilityRegistration(
           ...owner.capability,
         },
         memorySlotSelected: true,
+        ...(flushPlanSource ? { flushPlanSource } : {}),
       };
       continue;
     }
@@ -75,7 +107,11 @@ export function resolveMemoryCapabilityRegistration(
       Boolean(registration.capability.publicArtifacts) &&
       !registration.capability.promptBuilder &&
       !registration.capability.flushPlanResolver &&
-      !registration.capability.runtime;
+      !registration.capability.providerFlushPlanResolver &&
+      !registration.capability.runtime &&
+      !registration.capability.providerRuntime;
+    const flushPlanSource =
+      ownFlushPlanSource(registration) ?? (preserveExisting ? existing.flushPlanSource : undefined);
     effective = {
       pluginId: registration.pluginId,
       capability: {
@@ -83,12 +119,12 @@ export function resolveMemoryCapabilityRegistration(
         ...registration.capability,
       },
       memorySlotSelected: registration.memorySlotSelected,
+      ...(flushPlanSource ? { flushPlanSource } : {}),
     };
   }
   return effective;
 }
 
-// Cleanup reads must not recreate the process registry after its owner has cleared it.
 const getMemoryCapability = () =>
   resolveMemoryCapabilityRegistration(getPluginRegistryForContext()?.memoryCapabilities ?? []);
 
@@ -151,10 +187,6 @@ function adoptEligibleRuntimeMemoryRegistrations<T extends { pluginId: string }>
   return adopted ?? target;
 }
 
-/**
- * Discovery scopes cannot safely rerun full memory plugin setup.
- * Reuse exact root sidecars only while activation and source ownership still match.
- */
 export function adoptRuntimeMemoryRegistrations(
   targetRegistry: PluginRegistry,
   runtimeRegistry: PluginRegistry,
@@ -236,7 +268,6 @@ function buildSynchronousMemoryPromptSection(params: MemoryPromptSectionParams):
     ) ?? [],
   );
   const supplements = registry.memoryPromptSupplements
-    // Keep supplement order stable even if plugin registration order changes.
     .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId))
     .map((registration) => ({
       pluginId: registration.pluginId,
@@ -254,6 +285,7 @@ function cloneMemoryPromptSectionParams(
     agentId: params.agentId,
     agentSessionKey: params.agentSessionKey,
     sandboxed: params.sandboxed,
+    projectKey: params.projectKey,
   };
 }
 
@@ -261,11 +293,13 @@ function snapshotMemoryPromptContext(
   params: MemoryPromptSectionParams,
 ): PreparedMemoryPromptSection["context"] {
   return Object.freeze({
-    availableTools: Object.freeze([...params.availableTools].toSorted()),
+    // oxlint-disable-next-line unicorn/no-array-sort -- The spread already owns this array.
+    availableTools: Object.freeze([...params.availableTools].sort()),
     citationsMode: params.citationsMode,
     agentId: params.agentId,
     agentSessionKey: params.agentSessionKey,
     sandboxed: params.sandboxed === true,
+    projectKey: params.projectKey,
   });
 }
 
@@ -273,18 +307,17 @@ function preparedMemoryPromptContextMatches(
   prepared: PreparedMemoryPromptSection,
   params: MemoryPromptSectionParams,
 ): boolean {
-  // The snapshot comes from a Set, so equal size and membership ignore insertion order.
   return (
     prepared.context.citationsMode === params.citationsMode &&
     prepared.context.agentId === params.agentId &&
     prepared.context.agentSessionKey === params.agentSessionKey &&
     prepared.context.sandboxed === (params.sandboxed === true) &&
+    prepared.context.projectKey === params.projectKey &&
     prepared.context.availableTools.length === params.availableTools.size &&
     prepared.context.availableTools.every((tool) => params.availableTools.has(tool))
   );
 }
 
-/** Prepare one immutable memory prompt snapshot for a run. */
 export async function prepareMemoryPromptSection(
   params: MemoryPromptSectionParams,
 ): Promise<PreparedMemoryPromptSection> {
@@ -293,9 +326,8 @@ export async function prepareMemoryPromptSection(
   const synchronous = buildSynchronousMemoryPromptSection(
     cloneMemoryPromptSectionParams(runParams),
   );
-  const preparationRegistrations = [...requireActivePluginRegistry().memoryPromptPreparations];
   const preparedSupplements = await Promise.all(
-    preparationRegistrations.map(async (registration) => ({
+    requireActivePluginRegistry().memoryPromptPreparations.map(async (registration) => ({
       pluginId: registration.pluginId,
       lines: filterStringEntries(
         await registration.prepare(cloneMemoryPromptSectionParams(runParams)),
@@ -305,7 +337,8 @@ export async function prepareMemoryPromptSection(
   const lines = Object.freeze([
     ...synchronous.primary,
     ...[...synchronous.supplements, ...preparedSupplements]
-      .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId))
+      // oxlint-disable-next-line unicorn/no-array-sort -- Sort the fresh merged array without copying it again.
+      .sort((left, right) => left.pluginId.localeCompare(right.pluginId))
       .flatMap((registration) => registration.lines),
   ]);
   const prepared = Object.freeze({
@@ -316,12 +349,19 @@ export async function prepareMemoryPromptSection(
   return prepared;
 }
 
-/** Keep async preparation run-scoped while a context engine assembles synchronously. */
 export async function runWithPreparedMemoryPromptSection<T>(
   params: MemoryPromptSectionParams,
   run: () => Promise<T>,
+  cache?: { section?: PreparedMemoryPromptSection },
 ): Promise<T> {
-  const prepared = await prepareMemoryPromptSection(params);
+  const previous = cache?.section;
+  const prepared =
+    previous && preparedMemoryPromptContextMatches(previous, params)
+      ? previous
+      : await prepareMemoryPromptSection(params);
+  if (cache) {
+    cache.section = prepared;
+  }
   return activePreparedMemoryPromptSection.run(prepared, run);
 }
 
@@ -334,7 +374,6 @@ export function buildMemoryPromptSection(
   prepared?: PreparedMemoryPromptSection,
 ): string[] {
   if (prepared) {
-    // Run-scoped prompt state must never cross agent/session/tool boundaries.
     if (
       !preparedMemoryPromptSections.has(prepared) ||
       !preparedMemoryPromptContextMatches(prepared, params)
@@ -347,9 +386,6 @@ export function buildMemoryPromptSection(
   return [...synchronous.primary, ...synchronous.supplements.flatMap((entry) => entry.lines)];
 }
 
-export function listMemoryPromptSupplements(): MemoryPromptSupplementRegistration[] {
-  return [...requireActivePluginRegistry().memoryPromptSupplements];
-}
 export function listMemoryPromptPreparations(): MemoryPromptPreparationRegistration[] {
   return [...requireActivePluginRegistry().memoryPromptPreparations];
 }
@@ -357,22 +393,97 @@ export function resolveMemoryFlushPlan(params: {
   cfg?: OpenClawConfig;
   nowMs?: number;
   contextWindowTokens?: number;
-}): MemoryFlushPlan | null {
-  return getMemoryCapability()?.capability.flushPlanResolver?.(params) ?? null;
+}): MemoryFlushPlanResolution | null {
+  const registration = getMemoryCapability();
+  const source = registration?.flushPlanSource;
+  if (!registration || !source) {
+    return null;
+  }
+  const plan = source.resolve(params);
+  if (!plan) {
+    return null;
+  }
+  return {
+    plan,
+    pluginId: source.pluginId,
+    selectedSlotOwner:
+      registration.memorySlotSelected === true && source.pluginId === registration.pluginId,
+  };
 }
+
+export function isMemoryFlushPlanNativeProviderOwned(): boolean {
+  const registration = getMemoryCapability();
+  return Boolean(
+    registration?.flushPlanSource &&
+    registration.capability.providerRuntime &&
+    registration.memorySlotSelected === true &&
+    registration.flushPlanSource.pluginId === registration.pluginId,
+  );
+}
+
+export type MemoryFlushPlanResolution = {
+  plan: MemoryFlushFilePlanDraft | MemoryFlushToolsPlan;
+  pluginId: string;
+  selectedSlotOwner: boolean;
+};
 export function getMemoryRuntime(): MemoryPluginRuntime | undefined {
   return getMemoryCapability()?.capability.runtime;
 }
 
-let standaloneMemoryManagerActive = false;
+export function getMemoryProviderRuntime() {
+  return getMemoryCapability()?.capability.providerRuntime;
+}
 
-// Standalone managers are intentionally absent from the active plugin registry.
+export function listMemoryBackendRegistrations(): readonly MemoryBackendRegistration[] {
+  return getPluginRegistryForContext()?.memoryBackends ?? [];
+}
+
+let standaloneMemoryManagerActive = false;
+let standaloneMemoryOwner: { pluginId: string; native: boolean } | undefined;
+
+export function setStandaloneMemoryOwner(
+  owner: { pluginId: string; native: boolean } | undefined,
+): void {
+  standaloneMemoryOwner = owner;
+}
+
+export function resolveLoadedMemoryProviderKind(
+  cfg: OpenClawConfig,
+): "native" | "legacy" | undefined {
+  const current = getMemoryCapability()?.capability;
+  if (current?.providerRuntime || current?.runtime) {
+    return current.providerRuntime ? "native" : "legacy";
+  }
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const slotPluginId = plugins.enabled ? plugins.slots.memory : undefined;
+  if (!slotPluginId) {
+    return undefined;
+  }
+  const processOwner = resolveMemoryCapabilityRegistration(
+    getActivePluginRegistry()?.memoryCapabilities ?? [],
+  );
+  if (
+    processOwner?.pluginId === slotPluginId &&
+    (processOwner.capability.providerRuntime || processOwner.capability.runtime)
+  ) {
+    return processOwner.capability.providerRuntime ? "native" : "legacy";
+  }
+  if (standaloneMemoryOwner?.pluginId === slotPluginId) {
+    return standaloneMemoryOwner.native ? "native" : "legacy";
+  }
+  return undefined;
+}
+
 export function setStandaloneMemoryManagerActive(active: boolean): void {
   standaloneMemoryManagerActive = active;
 }
 
 export function hasMemoryRuntime(): boolean {
-  return standaloneMemoryManagerActive || getMemoryRuntime() !== undefined;
+  return (
+    standaloneMemoryManagerActive ||
+    getMemoryRuntime() !== undefined ||
+    getMemoryProviderRuntime() !== undefined
+  );
 }
 
 function cloneMemoryPublicArtifact(
@@ -385,8 +496,6 @@ function cloneMemoryPublicArtifact(
   };
 }
 
-// The sort below dereferences these fields, so a plugin-supplied artifact
-// missing any of them would crash every status/bridge consumer.
 function isValidMemoryPublicArtifact(
   artifact: MemoryPluginPublicArtifact | null | undefined,
 ): artifact is MemoryPluginPublicArtifact {

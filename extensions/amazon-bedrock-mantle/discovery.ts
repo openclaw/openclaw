@@ -1,7 +1,3 @@
-/**
- * Amazon Bedrock Mantle discovery and bearer-token handling. It resolves
- * explicit tokens, IAM-generated tokens, model catalogs, and implicit provider config.
- */
 import { createSubsystemLogger } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -14,6 +10,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -30,10 +27,9 @@ const DEFAULT_COST = {
 
 const DEFAULT_CONTEXT_WINDOW = 32000;
 const DEFAULT_MAX_TOKENS = 4096;
-const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600; // 1 hour
+const DEFAULT_REFRESH_INTERVAL_SECONDS = 3600;
 const MANTLE_DISCOVERY_TIMEOUT_MS = 30_000;
 const MANTLE_DISCOVERY_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
-// Bedrock's introductory Sonnet 5 rate expires at the documented UTC month boundary.
 const SONNET_5_STANDARD_PRICING_START_MS = Date.UTC(2026, 8, 1);
 const SONNET_5_PROMOTIONAL_COST = {
   input: 2,
@@ -47,7 +43,6 @@ const SONNET_5_STANDARD_COST = {
   cacheRead: 0.3,
   cacheWrite: 3.75,
 };
-/** Config auth marker meaning Mantle should mint runtime bearer tokens from IAM. */
 export const MANTLE_IAM_TOKEN_MARKER = "__amazon_bedrock_mantle_iam__";
 
 export function resolveMantleSonnet5Cost(nowMs: number = Date.now()) {
@@ -75,37 +70,13 @@ function mantleEndpoint(region: string): string {
   return `https://bedrock-mantle.${region}.api.aws`;
 }
 
-type MantleBearerTokenProvider = () => Promise<string>;
-type MantleBearerTokenProviderFactory = (opts?: {
-  region?: string;
-  expiresInSeconds?: number;
-}) => MantleBearerTokenProvider;
-
-async function loadMantleBearerTokenProviderFactory(): Promise<MantleBearerTokenProviderFactory> {
-  const { getTokenProvider } = (await import("@aws/bedrock-token-generator")) as {
-    getTokenProvider: MantleBearerTokenProviderFactory;
-  };
-  return getTokenProvider;
-}
-
-/**
- * Resolve a bearer token for Mantle authentication.
- *
- * Returns the value of AWS_BEARER_TOKEN_BEDROCK if set, undefined otherwise.
- * When no explicit token is set, `resolveImplicitMantleProvider` will attempt
- * to generate one from IAM credentials via `@aws/bedrock-token-generator`.
- */
 export function resolveMantleBearerToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env.AWS_BEARER_TOKEN_BEDROCK?.trim() || undefined;
 }
 
-/** Token cache for IAM-derived bearer tokens, keyed by region. */
 const iamTokenCache = new Map<string, { token: string; expiresAt: number }>();
-/** Last emitted IAM token failure per region, retained until token generation succeeds. */
 const iamTokenFailureDetailByRegion = new Map<string, string>();
-/** Success epoch per region; failures spanning a recovery cannot restore stale diagnostics. */
-const iamTokenSuccessEpochByRegion = new Map<string, number>();
-const IAM_TOKEN_TTL_MS = 7200_000; // Matches the 2h token lifetime we request below.
+const IAM_TOKEN_TTL_MS = 7200_000;
 
 function resolveMantleRegion(env: NodeJS.ProcessEnv): string {
   return (
@@ -127,47 +98,29 @@ function getCachedIamTokenEntry(
   return undefined;
 }
 
-/**
- * Generate a bearer token from IAM credentials using `@aws/bedrock-token-generator`.
- *
- * Uses the AWS default credential chain (instance roles, SSO, access keys, EKS IRSA).
- * Returns undefined if the package is not installed or credentials are unavailable.
- */
 export async function generateBearerTokenFromIam(params: {
   region: string;
-  now?: () => number;
-  tokenProviderFactory?: MantleBearerTokenProviderFactory;
 }): Promise<string | undefined> {
-  const now = params.now?.() ?? Date.now();
+  const now = Date.now();
   const cached = getCachedIamTokenEntry(params.region, now);
 
   if (cached) {
     return cached.token;
   }
 
-  const successEpoch = iamTokenSuccessEpochByRegion.get(params.region) ?? 0;
   try {
-    const getTokenProvider =
-      params.tokenProviderFactory ?? (await loadMantleBearerTokenProviderFactory());
+    const { getTokenProvider } = await import("@aws/bedrock-token-generator");
     const token = await getTokenProvider({
       region: params.region,
-      expiresInSeconds: 7200, // 2 hours
+      expiresInSeconds: 7200,
     })();
     const expiresAt = resolveExpiresAtMsFromDurationMs(IAM_TOKEN_TTL_MS, { nowMs: now });
     if (expiresAt !== undefined) {
       iamTokenCache.set(params.region, { token, expiresAt });
     }
-    iamTokenSuccessEpochByRegion.set(
-      params.region,
-      (iamTokenSuccessEpochByRegion.get(params.region) ?? 0) + 1,
-    );
     iamTokenFailureDetailByRegion.delete(params.region);
     return token;
   } catch (error) {
-    if (successEpoch !== (iamTokenSuccessEpochByRegion.get(params.region) ?? 0)) {
-      return undefined;
-    }
-    // Keep retrying the credential chain while surfacing each distinct failure cause once.
     if (log.isEnabled("debug")) {
       const errorMessage = formatErrorMessage(error);
       if (iamTokenFailureDetailByRegion.get(params.region) !== errorMessage) {
@@ -182,40 +135,17 @@ export async function generateBearerTokenFromIam(params: {
   }
 }
 
-/**
- * Read a cached IAM bearer token for the given region (sync, no generation).
- *
- * Returns the token if it exists and has not expired, undefined otherwise.
- * Used by Mantle runtime auth and tests to inspect the current cache.
- */
-export function getCachedIamToken(region: string): string | undefined {
-  return getCachedIamTokenEntry(region)?.token;
-}
-
-/** Resolve the actual runtime bearer token for Mantle, generating IAM tokens when needed. */
 export async function resolveMantleRuntimeBearerToken(params: {
   apiKey: string;
+  authMode?: string;
   env?: NodeJS.ProcessEnv;
-  now?: () => number;
-  tokenProviderFactory?: MantleBearerTokenProviderFactory;
 }): Promise<{ apiKey: string; expiresAt?: number } | undefined> {
-  if (params.apiKey !== MANTLE_IAM_TOKEN_MARKER) {
+  if (params.apiKey !== MANTLE_IAM_TOKEN_MARKER && params.authMode !== "aws-sdk") {
     return { apiKey: params.apiKey };
   }
-  const now = params.now?.() ?? Date.now();
+  const now = Date.now();
   const region = resolveMantleRegion(params.env ?? process.env);
-  const cached = getCachedIamTokenEntry(region, now);
-  if (cached) {
-    return {
-      apiKey: cached.token,
-      expiresAt: cached.expiresAt,
-    };
-  }
-  const token = await generateBearerTokenFromIam({
-    region,
-    now: params.now,
-    tokenProviderFactory: params.tokenProviderFactory,
-  });
+  const token = await generateBearerTokenFromIam({ region });
   if (!token) {
     return undefined;
   }
@@ -231,13 +161,12 @@ interface OpenAIModelsResponse {
   data: Array<{ id: string }>;
 }
 
-/** Model ID substrings that indicate reasoning/thinking support. */
 const REASONING_PATTERNS = [
   "thinking",
   "reasoner",
   "reasoning",
   "deepseek.r",
-  "gpt-oss-120b", // GPT-OSS 120B supports reasoning
+  "gpt-oss-120b",
   "gpt-oss-safeguard-120b",
 ];
 
@@ -273,30 +202,17 @@ type MantleDiscoveryConfig = {
 
 const discoveryCache = new Map<string, MantleCacheEntry>();
 
-/**
- * Discover available models from the Mantle `/v1/models` endpoint.
- *
- * The response is in standard OpenAI format:
- * ```json
- * { "data": [{ "id": "anthropic.claude-sonnet-4-6", "object": "model", "owned_by": "anthropic" }] }
- * ```
- *
- * Results are cached per region and bearer credential for `DEFAULT_REFRESH_INTERVAL_SECONDS`.
- * Public calls retain advisory results; strict catalog calls propagate acquisition failures.
- */
 export async function discoverMantleModels(params: {
   region: string;
   bearerToken: string;
   discoveryMode?: "strict";
-  fetchFn?: typeof fetch;
-  now?: () => number;
 }): Promise<ModelDefinitionConfig[]> {
-  const { region, bearerToken, fetchFn = fetch, now = Date.now } = params;
+  const { region, bearerToken } = params;
 
   const cached = discoveryCache.get(region);
   if (
     cached?.bearerToken === bearerToken &&
-    now() - cached.fetchedAt < DEFAULT_REFRESH_INTERVAL_SECONDS * 1000
+    performance.now() - cached.fetchedAt < DEFAULT_REFRESH_INTERVAL_SECONDS * 1000
   ) {
     return cached.models;
   }
@@ -307,36 +223,50 @@ export async function discoverMantleModels(params: {
   const endpoint = `${mantleEndpoint(region)}/v1/models`;
 
   try {
-    const response = await fetchFn(endpoint, {
-      method: "GET",
-      signal: AbortSignal.timeout(MANTLE_DISCOVERY_TIMEOUT_MS),
-      headers: {
-        Authorization: `Bearer ${bearerToken}`,
-        Accept: "application/json",
+    const { response, release } = await fetchWithSsrFGuard({
+      url: endpoint,
+      timeoutMs: MANTLE_DISCOVERY_TIMEOUT_MS,
+      requireHttps: true,
+      auditContext: "amazon-bedrock-mantle.discovery",
+      init: {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          Accept: "application/json",
+        },
       },
     });
+    try {
+      if (!response.ok) {
+        throw new LiveModelCatalogHttpError("amazon-bedrock-mantle", response.status);
+      }
 
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new LiveModelCatalogHttpError("amazon-bedrock-mantle", response.status);
+      const body = await readMantleModelDiscoveryJson(response);
+      const models = body.data
+        .filter((model) => model.id?.trim())
+        .map((model) => {
+          const definition: ModelDefinitionConfig = {
+            id: model.id,
+            name: model.id,
+            reasoning: inferReasoningSupport(model.id),
+            input: ["text"],
+            cost: DEFAULT_COST,
+            contextWindow: DEFAULT_CONTEXT_WINDOW,
+            maxTokens: DEFAULT_MAX_TOKENS,
+          };
+          if (/^openai\.gpt-\d/.test(model.id)) {
+            definition.api = "openai-responses";
+            definition.baseUrl = `${mantleEndpoint(region)}/openai/v1`;
+          }
+          return definition;
+        })
+        .toSorted((left, right) => left.id.localeCompare(right.id));
+
+      discoveryCache.set(region, { bearerToken, models, fetchedAt: performance.now() });
+      return models;
+    } finally {
+      await release();
     }
-
-    const body = await readMantleModelDiscoveryJson(response);
-    const models = body.data
-      .filter((model) => model.id?.trim())
-      .map((model) => ({
-        id: model.id,
-        name: model.id,
-        reasoning: inferReasoningSupport(model.id),
-        input: ["text" as const],
-        cost: DEFAULT_COST,
-        contextWindow: DEFAULT_CONTEXT_WINDOW,
-        maxTokens: DEFAULT_MAX_TOKENS,
-      }))
-      .toSorted((left, right) => left.id.localeCompare(right.id));
-
-    discoveryCache.set(region, { bearerToken, models, fetchedAt: now() });
-    return models;
   } catch (error) {
     if (params.discoveryMode === "strict") {
       throw error;
@@ -345,22 +275,10 @@ export async function discoverMantleModels(params: {
   }
 }
 
-/**
- * Resolve an implicit Bedrock Mantle provider if authentication is available.
- *
- * Detection priority:
- * 1. AWS_BEARER_TOKEN_BEDROCK env var → use directly
- * 2. IAM credentials → generate bearer token via `@aws/bedrock-token-generator`
- * - Region from AWS_REGION / AWS_DEFAULT_REGION / default us-east-1
- * - Models discovered from `/v1/models`
- */
-/** Public resolution keeps advisory null results; strict catalog callers retain acquired empties. */
 export async function resolveImplicitMantleProvider(params: {
   env?: NodeJS.ProcessEnv;
   discoveryMode?: "strict";
   pluginConfig?: { discovery?: MantleDiscoveryConfig };
-  fetchFn?: typeof fetch;
-  tokenProviderFactory?: MantleBearerTokenProviderFactory;
 }): Promise<ModelProviderConfig | null> {
   const env = params.env ?? process.env;
   if (params.pluginConfig?.discovery?.enabled === false) {
@@ -374,12 +292,7 @@ export async function resolveImplicitMantleProvider(params: {
     return null;
   }
 
-  const bearerToken =
-    explicitBearerToken ??
-    (await generateBearerTokenFromIam({
-      region,
-      tokenProviderFactory: params.tokenProviderFactory,
-    }));
+  const bearerToken = explicitBearerToken ?? (await generateBearerTokenFromIam({ region }));
 
   if (!bearerToken) {
     return null;
@@ -389,7 +302,6 @@ export async function resolveImplicitMantleProvider(params: {
     region,
     bearerToken,
     discoveryMode: params.discoveryMode,
-    fetchFn: params.fetchFn,
   });
   if (models.length === 0 && params.discoveryMode !== "strict") {
     return null;
@@ -397,10 +309,6 @@ export async function resolveImplicitMantleProvider(params: {
 
   log.debug?.("Mantle provider resolved", { region, modelCount: models.length });
 
-  // Append Claude models available on Mantle's Anthropic Messages endpoint.
-  // Opus 4.7 currently needs the provider-owned bearer-auth path here, but we
-  // keep reasoning off until the underlying Anthropic transport learns Opus 4.7
-  // adaptive thinking semantics.
   const claudeModels = (
     [
       {
@@ -428,7 +336,8 @@ export async function resolveImplicitMantleProvider(params: {
       {
         id: "anthropic.claude-opus-4-7",
         name: "Claude Opus 4.7",
-        reasoning: false,
+        reasoning: true,
+        params: { canonicalModelId: "claude-opus-4-7" },
         cost: {
           input: 5,
           output: 25,
@@ -460,7 +369,6 @@ export async function resolveImplicitMantleProvider(params: {
       maxTokens: 128_000,
     } satisfies Partial<ModelDefinitionConfig>),
   );
-  // Replace generic discovery rows so first-match lookup sees exact Claude metadata.
   const exactClaudeModelIds = new Set(claudeModels.map((model) => model.id));
   const allModels = [
     ...models.filter((model) => !exactClaudeModelIds.has(model.id)),

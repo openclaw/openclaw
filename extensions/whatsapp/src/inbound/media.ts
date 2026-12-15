@@ -6,6 +6,8 @@ import { extractContextInfo } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
 import { downloadMediaMessage, normalizeMessageContent } from "./runtime-api.js";
 
+const NON_MEDIA_URL_HOSTS = new Set(["a.whatsapp.net", "web.whatsapp.net"]);
+
 export async function downloadInboundMedia(
   msg: proto.IWebMessageInfo,
   sock: Awaited<ReturnType<typeof createWaSocket>>,
@@ -18,20 +20,21 @@ export async function downloadInboundMedia(
   }
   const mimetype = resolveInboundMediaMimetype(message);
   const fileName = message.documentMessage?.fileName ?? undefined;
-  if (
-    !message.imageMessage &&
-    !message.videoMessage &&
-    !message.ptvMessage &&
-    !message.documentMessage &&
-    !message.audioMessage &&
-    !message.stickerMessage
-  ) {
+  const media =
+    message.imageMessage ??
+    message.videoMessage ??
+    message.ptvMessage ??
+    message.documentMessage ??
+    message.audioMessage ??
+    message.stickerMessage;
+  if (!media) {
     return undefined;
   }
+  const urlHost = media.url ? URL.parse(media.url)?.hostname : undefined;
   const stream = await downloadMediaMessage(
     msg as WAMessage,
     "stream",
-    {},
+    urlHost && NON_MEDIA_URL_HOSTS.has(urlHost) ? { host: sock.getMediaHost() } : {},
     {
       reuploadRequest: sock.updateMediaMessage,
       logger: sock.logger,
@@ -59,7 +62,6 @@ export async function downloadQuotedInboundMedia(
   }
   const quotedMessage = contextInfo.quotedMessage;
   const self = sock.user;
-  // Baileys copies fromMe into the media-reupload receipt; own quoted media must retain its author.
   const quotedFromMe = identitiesOverlap(
     { jid: contextInfo.participant },
     { jid: self?.id, lid: self?.lid, e164: self?.phoneNumber },

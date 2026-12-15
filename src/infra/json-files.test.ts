@@ -1,4 +1,3 @@
-// Covers durable JSON read/write helpers, parse failures, and atomic update behavior.
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +7,7 @@ import {
   createAsyncLock,
   readDurableJsonFile,
   readJsonFile,
+  tryReadJsonObjectSync,
   writeJsonAtomic,
   writeTextAtomic,
 } from "./json-files.js";
@@ -22,6 +22,24 @@ afterEach(() => {
 });
 
 describe("json file helpers", () => {
+  it.each([
+    { content: '{"ok":true}', expected: { ok: true } },
+    { content: "[]", expected: null },
+    { content: '"text"', expected: null },
+    { content: "1", expected: null },
+    { content: "null", expected: null },
+    { content: "{not-json}", expected: null },
+    { content: undefined, expected: null },
+  ])("reads only JSON objects synchronously from $content", async ({ content, expected }) => {
+    await withTestDir({ prefix: "openclaw-json-files-" }, async (base) => {
+      const filePath = path.join(base, "object.json");
+      if (content !== undefined) {
+        await fsPromises.writeFile(filePath, content);
+      }
+      expect(tryReadJsonObjectSync(filePath)).toEqual(expected);
+    });
+  });
+
   it.each([
     {
       name: "reads valid json",
@@ -104,10 +122,6 @@ describe("json file helpers", () => {
     await withTestDir({ prefix: "openclaw-json-files-" }, async (base) => {
       const filePath = path.join(base, "state.json");
 
-      // fs-safe 0.5.2 opens pinned descriptors even for non-durable writes, so
-      // open-call counting no longer proxies fsync work; the durable flag maps
-      // to fs-safe's syncTempFile/syncParentDir options, whose skip semantics
-      // fs-safe covers itself. Keep the behavior proof: the write lands.
       await writeTextAtomic(filePath, "new", { durable: false });
 
       await expect(fsPromises.readFile(filePath, "utf8")).resolves.toBe("new");
@@ -133,15 +147,12 @@ describe("json file helpers", () => {
   it("stages the atomic temp with a caller-provided prefix (#56827)", async () => {
     await withTestDir({ prefix: "openclaw-json-files-" }, async (base) => {
       const filePath = path.join(base, "sessions.json");
-      // Spy without mocking: rename is still performed, but we capture the staged
-      // temp path (its source) to confirm the prefix is applied.
       const renameSpy = vi.spyOn(fsPromises, "rename");
 
       await writeTextAtomic(filePath, "new", { tempPrefix: path.basename(filePath) });
 
       await expect(fsPromises.readFile(filePath, "utf8")).resolves.toBe("new");
       const stagedTemps = renameSpy.mock.calls.map((call) => path.basename(String(call[0])));
-      // The orphan a crash would leave is now identifiable as a session-store temp.
       expect(
         stagedTemps.some((name) =>
           /^sessions\.json\.\d+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i.test(
@@ -226,7 +237,7 @@ describe("json file helpers", () => {
     },
     {
       name: "releases the async lock after synchronous throws",
-      firstTask: async (events: string[]) => {
+      firstTask: (events: string[]) => {
         events.push("first:start");
         throw new Error("sync boom");
       },

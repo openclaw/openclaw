@@ -1,7 +1,7 @@
-/** Materializes trusted plugin secret-provider integrations into exec provider configs. */
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ManualExecSecretProviderConfig,
@@ -9,6 +9,7 @@ import type {
 } from "../config/types.secrets.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
 import { isActivatedManifestOwner } from "../plugins/manifest-owner-policy.js";
@@ -16,8 +17,7 @@ import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/ma
 import type { PluginManifestSecretProviderIntegration } from "../plugins/manifest.js";
 import { isValidSecretProviderAlias } from "./ref-contract.js";
 
-/** Secret provider preset exposed by an active trusted plugin integration. */
-export type SecretProviderIntegrationPreset = {
+type SecretProviderIntegrationPreset = {
   id: string;
   pluginId: string;
   providerAlias: string;
@@ -26,7 +26,6 @@ export type SecretProviderIntegrationPreset = {
   providerConfig: PluginIntegrationSecretProviderConfig;
 };
 
-/** Result of materializing a plugin integration into a manual exec provider config. */
 type SecretProviderIntegrationResolution =
   | {
       ok: true;
@@ -56,7 +55,7 @@ function isSecurePosixPathStat(stat: fs.Stats): boolean {
   if (process.platform === "win32") {
     return true;
   }
-  if ((stat.mode & 0o022) !== 0) {
+  if ((stat.mode & 0o002) !== 0) {
     return false;
   }
   if (typeof process.getuid !== "function" || typeof stat.uid !== "number") {
@@ -67,17 +66,20 @@ function isSecurePosixPathStat(stat: fs.Stats): boolean {
 }
 
 function resolveNodeEntrypointArg(params: {
-  integration: PluginManifestSecretProviderIntegration;
+  args: readonly string[];
   pluginRoot: string;
   rejectHardlinks: boolean;
 }): string | undefined {
-  const entrypoint = params.integration.args?.[0];
+  const entrypoint = params.args[0];
   if (!entrypoint?.startsWith("./")) {
     return undefined;
   }
   const resolved = resolvePluginRelativePath(entrypoint, params.pluginRoot);
   if (!resolved) {
     return undefined;
+  }
+  if (isEmbeddedStandaloneModule(resolved)) {
+    return resolved;
   }
   try {
     const opened = openRootFileSync({
@@ -94,7 +96,6 @@ function resolveNodeEntrypointArg(params: {
       if (!isSecurePosixPathStat(opened.stat)) {
         return undefined;
       }
-      // fs-safe owns alias admission; OpenClaw retains executable-parent trust policy.
       if (process.platform !== "win32") {
         for (let directory = path.dirname(opened.path); ; directory = path.dirname(directory)) {
           const stat = fs.lstatSync(directory);
@@ -121,7 +122,7 @@ function materializeExecProviderConfig(
   env: NodeJS.ProcessEnv,
 ): ManualExecSecretProviderConfig | undefined {
   const pluginRoot = record.rootDir;
-  if (integration.command !== NODE_COMMAND_PLACEHOLDER) {
+  if (integration.command !== NODE_COMMAND_PLACEHOLDER || !integration.args) {
     return undefined;
   }
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
@@ -130,23 +131,24 @@ function materializeExecProviderConfig(
     env,
   });
   const nodeEntrypoint = resolveNodeEntrypointArg({
-    integration,
+    args: integration.args,
     pluginRoot,
     rejectHardlinks,
   });
   if (!nodeEntrypoint) {
     return undefined;
   }
-  const args = integration.args
-    ?.map((arg, index) => (index === 0 ? nodeEntrypoint : resolveArg(arg, pluginRoot)))
+  const tailArgs = integration.args
+    .slice(1)
+    .map((arg) => resolveArg(arg, pluginRoot))
     .filter((arg): arg is string => arg !== undefined);
-  if (integration.args && args?.length !== integration.args.length) {
+  if (tailArgs.length !== integration.args.length - 1) {
     return undefined;
   }
   return {
     source: "exec",
     command: process.execPath,
-    ...(args ? { args } : {}),
+    args: [...resolveRuntimeArgs(), nodeEntrypoint, ...tailArgs],
     ...(integration.timeoutMs !== undefined ? { timeoutMs: integration.timeoutMs } : {}),
     ...(integration.noOutputTimeoutMs !== undefined
       ? { noOutputTimeoutMs: integration.noOutputTimeoutMs }
@@ -157,7 +159,6 @@ function materializeExecProviderConfig(
     ...(integration.jsonOnly === false ? { jsonOnly: false } : {}),
     ...(integration.env ? { env: integration.env } : {}),
     ...(integration.passEnv ? { passEnv: integration.passEnv } : {}),
-    // The Node placeholder needs both the executable and plugin entrypoint roots.
     trustedDirs: [...new Set([path.dirname(process.execPath), pluginRoot])],
   };
 }
@@ -193,7 +194,6 @@ function isValidPluginIntegrationProviderId(value: string): boolean {
   return value.length > 0 && value.length <= PLUGIN_INTEGRATION_PROVIDER_ID_MAX_LENGTH;
 }
 
-/** Narrows a secret provider config to the plugin-integration exec shape. */
 export function isPluginIntegrationSecretProviderConfig(
   value: unknown,
 ): value is PluginIntegrationSecretProviderConfig {
@@ -214,7 +214,6 @@ export function isPluginIntegrationSecretProviderConfig(
   );
 }
 
-/** Materializes an active trusted plugin secret-provider integration into an exec provider. */
 export function resolveSecretProviderIntegrationConfig(params: {
   manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
   providerAlias: string;
@@ -265,7 +264,6 @@ export function resolveSecretProviderIntegrationConfig(params: {
   };
 }
 
-/** Lists plugin secret-provider presets available to interactive configure flows. */
 export function listSecretProviderIntegrationPresets(params: {
   manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
   config?: OpenClawConfig;

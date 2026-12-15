@@ -43,16 +43,6 @@ function coverageIdsForRole(
   );
 }
 
-function statusForCategory(params: { coverageIdCount: number; fulfilledCoverageIdCount: number }) {
-  if (params.fulfilledCoverageIdCount === 0) {
-    return "missing" as const;
-  }
-  if (params.fulfilledCoverageIdCount === params.coverageIdCount) {
-    return "fulfilled" as const;
-  }
-  return "partial" as const;
-}
-
 function featureCounts(
   features: readonly { coverageIds: readonly string[] }[],
   primaryCoverageIds: ReadonlySet<string>,
@@ -83,8 +73,6 @@ function buildQaProfileScorecardEvidence(params: {
     params.evidence.schemaVersion === 3
       ? resolveQaEvidenceContainment(params.evidence.occurrences, params.evidence.entries)
       : undefined;
-  // Coverage is a qualifying projection; raw rows keep their captured roles and
-  // object identity for history, binding validation and gallery selection.
   const entries = getEffectiveQaEvidenceEntries(params.evidence).map((entry) =>
     containment && "binding" in entry
       ? Object.assign({}, entry, {
@@ -92,7 +80,6 @@ function buildQaProfileScorecardEvidence(params: {
         })
       : entry,
   );
-  // Only passing primary evidence fulfills coverage; secondary evidence remains diagnostic.
   const passingEntries = entries.filter((entry) => entry.result.status === "pass");
   const primaryCoverageIds = coverageIdsForRole(passingEntries, "primary");
   for (const requirement of qaProfileEvidencePlan.evaluateProof(
@@ -104,37 +91,41 @@ function buildQaProfileScorecardEvidence(params: {
     }
   }
   const secondaryCoverageIds = coverageIdsForRole(entries, "secondary");
-  const categoryReports = params.categories.map((category) => {
-    const coverageIds = normalizeSortedUniqueTrimmedStringList(category.coverageIds);
-    const fulfilledCoverageIdCount = coverageIds.filter((coverageId) =>
-      primaryCoverageIds.has(coverageId),
-    ).length;
-    const secondaryOnlyCoverageIdCount = coverageIds.filter(
-      (coverageId) => !primaryCoverageIds.has(coverageId) && secondaryCoverageIds.has(coverageId),
-    ).length;
-    const missingCoverageIds = coverageIds.filter(
-      (coverageId) => !primaryCoverageIds.has(coverageId),
-    );
-    const counts = fulfillmentCounts(coverageIds.length, fulfilledCoverageIdCount);
-    return {
-      id: category.id,
-      surfaceId: category.taxonomySurfaceId,
-      name: category.taxonomyCategoryName,
-      status: statusForCategory({
-        coverageIdCount: coverageIds.length,
-        fulfilledCoverageIdCount,
-      }),
-      features: featureCounts(category.features, primaryCoverageIds),
-      coverageIds: {
-        total: counts.total,
-        fulfilled: counts.fulfilled,
-        secondaryOnly: secondaryOnlyCoverageIdCount,
-        missing: counts.missing,
-        fulfillmentPercent: counts.fulfillmentPercent,
-      },
-      missingCoverageIds,
-    };
-  });
+  const categoryReports = params.categories.map(
+    (category): QaEvidenceScorecardJson["categoryReports"][number] => {
+      const coverageIds = normalizeSortedUniqueTrimmedStringList(category.coverageIds);
+      const fulfilledCoverageIdCount = coverageIds.filter((coverageId) =>
+        primaryCoverageIds.has(coverageId),
+      ).length;
+      const secondaryOnlyCoverageIdCount = coverageIds.filter(
+        (coverageId) => !primaryCoverageIds.has(coverageId) && secondaryCoverageIds.has(coverageId),
+      ).length;
+      const missingCoverageIds = coverageIds.filter(
+        (coverageId) => !primaryCoverageIds.has(coverageId),
+      );
+      const counts = fulfillmentCounts(coverageIds.length, fulfilledCoverageIdCount);
+      return {
+        id: category.id,
+        surfaceId: category.taxonomySurfaceId,
+        name: category.taxonomyCategoryName,
+        status:
+          fulfilledCoverageIdCount === 0
+            ? "missing"
+            : fulfilledCoverageIdCount === coverageIds.length
+              ? "fulfilled"
+              : "partial",
+        features: featureCounts(category.features, primaryCoverageIds),
+        coverageIds: {
+          total: counts.total,
+          fulfilled: counts.fulfilled,
+          secondaryOnly: secondaryOnlyCoverageIdCount,
+          missing: counts.missing,
+          fulfillmentPercent: counts.fulfillmentPercent,
+        },
+        missingCoverageIds,
+      };
+    },
+  );
   const profileCoverageIds = normalizeSortedUniqueTrimmedStringList(
     params.categories.flatMap((category) => category.coverageIds),
   );

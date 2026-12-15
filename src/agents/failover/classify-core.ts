@@ -1,15 +1,16 @@
-/** Classifies prepared error facts without resolving provider runtime. */
-import { matchesContextOverflowMessage } from "@openclaw/ai/internal/runtime";
-import { inspectTlsCertificateError } from "@openclaw/ai/internal/shared";
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
+import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
 import {
   extractLeadingHttpStatus,
   isGenericProviderInternalError,
   parseApiErrorInfo,
+  readPrimaryApiErrorCode,
 } from "../../shared/assistant-error-format.js";
 import { classifyOAuthRefreshFailure } from "../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -18,12 +19,14 @@ import {
 } from "../embedded-agent-helpers/image-errors.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
+  classifyAuthWrappedTransientHttpStatusReason,
   classifyCoreFailoverReasonFromErrorType,
   classifyFailoverClassificationFromHttpStatus,
   classifyFailoverReasonFrom402Text,
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
@@ -40,6 +43,7 @@ import {
   isAuthErrorMessage,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
+  isModelLoadMemoryErrorMessage,
   isOverloadedErrorMessage,
   isPeriodicUsageLimitErrorMessage,
   isProviderCompletedErrorFinishReasonMessage,
@@ -48,12 +52,18 @@ import {
   isSessionTranscriptValidationErrorMessage,
   isTimeoutErrorMessage,
   matchesFormatErrorPattern,
+  resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
+} from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
-) => FailoverReason | null;
+) => ProviderFailoverReason | null;
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
@@ -66,59 +76,71 @@ function isHtmlErrorResponse(raw: string): boolean {
   return HTML_BODY_RE.test(rest) && HTML_CLOSE_RE.test(rest);
 }
 
-// These provider phrases take precedence over the generic message tables.
-const PROVIDER_SPECIFIC_PATTERNS = [
-  {
-    test: /\bworkers_ai\b.*\bquota limit exceeded\b/i,
-    reason: "rate_limit",
-  },
-  {
-    test: /\bmodelnotreadyexception\b/i,
-    reason: "overloaded",
-  },
-  // Groq does not currently ship a bundled provider hook.
-  {
-    test: /model(?:_is)?_deactivated|model has been deactivated/i,
-    reason: "model_not_found",
-  },
-] as const;
+const PRIORITY_MESSAGE_CLASSIFIERS: ReadonlyArray<
+  readonly [(raw: string, provider?: string) => boolean, FailoverReason]
+> = [
+  [isUnsupportedImageInputErrorMessage, "format"],
+  [isClaudeCliAuthError, "auth"],
+  [isSessionTranscriptValidationErrorMessage, "format"],
+  [isCliSessionExpiredErrorMessage, "session_expired"],
+  [isModelNotFoundErrorMessage, "model_not_found"],
+  [isModelLoadMemoryErrorMessage, "route_unavailable"],
+  [(raw) => /\bworkers_ai\b.*\bquota limit exceeded\b/i.test(raw), "rate_limit"],
+  [(raw) => /\bmodelnotreadyexception\b/i.test(raw), "overloaded"],
+  [(raw) => /model(?:_is)?_deactivated|model has been deactivated/i.test(raw), "model_not_found"],
+];
+
+const GENERAL_MESSAGE_CLASSIFIERS: ReadonlyArray<
+  readonly [(raw: string) => boolean, FailoverReason]
+> = [
+  [isRateLimitErrorMessage, "rate_limit"],
+  [isOverloadedErrorMessage, "overloaded"],
+  [isProviderCompletedErrorFinishReasonMessage, "server_error"],
+  [
+    (raw) =>
+      isStructuredServerErrorMessage(raw) &&
+      !isBillingErrorMessage(raw) &&
+      !isAuthPermanentErrorMessage(raw) &&
+      !isAuthErrorMessage(raw),
+    "server_error",
+  ],
+  [isGenericProviderInternalError, "timeout"],
+  [(raw) => Boolean(classifyOAuthRefreshFailure(raw)?.reason), "auth_permanent"],
+  [isAuthPermanentErrorMessage, "auth_permanent"],
+  [isAuthErrorMessage, "auth"],
+  [
+    (raw) =>
+      isGenericUnknownStreamErrorMessage(raw) ||
+      isServerErrorMessage(raw) ||
+      isJsonApiInternalServerError(raw),
+    "timeout",
+  ],
+  [isCloudCodeAssistFormatError, "format"],
+  [isExactUnknownNoDetailsError, "no_error_details"],
+  [isTimeoutErrorMessage, "timeout"],
+  [(raw) => matchesContextOverflowMessage(raw, "assistant-error"), "context_overflow"],
+];
 function isTransportHtmlErrorStatus(status: number | undefined): boolean {
   return (
-    status === 408 ||
-    status === 499 ||
-    (typeof status === "number" && status >= 500 && status < 600)
+    status === 408 || status === 499 || (status !== undefined && status >= 500 && status < 600)
   );
 }
 function classifyFailoverClassificationFromMessage(
   raw: string,
   provider?: string,
   errorType?: string,
+  status?: number,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (isUnsupportedImageInputErrorMessage(raw)) {
-    return toReasonClassification("format");
+  const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
+    matches(raw, provider),
+  )?.[1];
+  if (priorityReason) {
+    return toReasonClassification(priorityReason);
   }
-  if (isClaudeCliAuthError(raw, provider)) {
-    return toReasonClassification("auth");
-  }
-  if (isSessionTranscriptValidationErrorMessage(raw)) {
-    return toReasonClassification("format");
-  }
-  if (isCliSessionExpiredErrorMessage(raw)) {
-    return toReasonClassification("session_expired");
-  }
-  if (isModelNotFoundErrorMessage(raw)) {
-    return toReasonClassification("model_not_found");
-  }
-  const legacyProviderReason = PROVIDER_SPECIFIC_PATTERNS.find(({ test }) =>
-    test.test(raw),
-  )?.reason;
-  if (legacyProviderReason) {
-    return toReasonClassification(legacyProviderReason);
-  }
-  if (isContextOverflowErrorFromTables(raw)) {
+  if (isContextOverflowErrorFromTables(raw, status)) {
     return { kind: "context_overflow" };
   }
   if (isReplayInvalidErrorMessage(raw)) {
@@ -132,67 +154,17 @@ function classifyFailoverClassificationFromMessage(
   if (leadingStatus?.code !== 429 && isBillingErrorMessage(raw)) {
     return toReasonClassification("billing");
   }
+  const authWrappedTransientReason = classifyAuthWrappedTransientHttpStatusReason(raw);
+  if (authWrappedTransientReason) {
+    return toReasonClassification(authWrappedTransientReason);
+  }
   if (isPeriodicUsageLimitErrorMessage(raw)) {
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
   }
-  if (isRateLimitErrorMessage(raw)) {
-    return toReasonClassification("rate_limit");
+  const generalReason = GENERAL_MESSAGE_CLASSIFIERS.find(([matches]) => matches(raw))?.[1];
+  if (generalReason) {
+    return toPluginClassification(generalReason);
   }
-  if (isOverloadedErrorMessage(raw)) {
-    return toReasonClassification("overloaded");
-  }
-  // Provider-completed `finish_reason: error` / stop-reason `error` is not a
-  // hang. Classify as server_error (failover still runs) so operators do not
-  // chase timeout knobs and user copy is not rewritten to "LLM request timed out."
-  // (#109218; keep #59524 fallback by remaining a failover reason).
-  if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return toReasonClassification("server_error");
-  }
-  if (
-    isStructuredServerErrorMessage(raw) &&
-    !isBillingErrorMessage(raw) &&
-    !isAuthPermanentErrorMessage(raw) &&
-    !isAuthErrorMessage(raw)
-  ) {
-    return toReasonClassification("server_error");
-  }
-  if (isGenericProviderInternalError(raw)) {
-    return toReasonClassification("timeout");
-  }
-  // Auth classifiers run before the broad isJsonApiInternalServerError check so that
-  // provider errors like {"type":"api_error","message":"invalid api key"} are
-  // correctly classified as "auth" rather than "timeout".
-  const oauthRefreshFailure = classifyOAuthRefreshFailure(raw);
-  if (oauthRefreshFailure?.reason) {
-    return toReasonClassification("auth_permanent");
-  }
-  if (isAuthPermanentErrorMessage(raw)) {
-    return toReasonClassification("auth_permanent");
-  }
-  if (isAuthErrorMessage(raw)) {
-    return toReasonClassification("auth");
-  }
-  if (
-    isGenericUnknownStreamErrorMessage(raw) ||
-    isServerErrorMessage(raw) ||
-    isJsonApiInternalServerError(raw)
-  ) {
-    return toReasonClassification("timeout");
-  }
-  if (isCloudCodeAssistFormatError(raw)) {
-    return toReasonClassification("format");
-  }
-  if (isExactUnknownNoDetailsError(raw)) {
-    return toReasonClassification("no_error_details");
-  }
-  if (isTimeoutErrorMessage(raw)) {
-    return toReasonClassification("timeout");
-  }
-  if (matchesContextOverflowMessage(raw, "assistant-error")) {
-    return { kind: "context_overflow" };
-  }
-  // Inspect raw and SDK-preserved types before the generic HTTP fallback, but
-  // after more-specific text so invalid-request wrappers cannot hide an outage.
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
   );
@@ -210,9 +182,15 @@ function classifyFailoverClassificationFromMessage(
 function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
+  status: number | undefined,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
-    const classification = classifyFailoverClassificationFromMessage(detail, provider);
+    const classification = classifyFailoverClassificationFromMessage(
+      detail,
+      provider,
+      undefined,
+      status,
+    );
     if (classification) {
       return classification;
     }
@@ -229,13 +207,14 @@ function mergeMessageAndDetailClassification(
   if (messageClassification.kind === "context_overflow") {
     return messageClassification;
   }
-  if (detailClassification.kind === "context_overflow") {
-    return detailClassification;
-  }
-  if (detailClassification.reason === "billing" && messageClassification.reason === "rate_limit") {
-    return detailClassification;
-  }
-  return messageClassification.reason === "format" ? detailClassification : messageClassification;
+  return detailClassification.kind === "context_overflow" ||
+    (detailClassification.reason === "billing" && messageClassification.reason === "rate_limit") ||
+    (detailClassification.reason === "route_unavailable" &&
+      (messageClassification.reason === "server_error" ||
+        messageClassification.reason === "timeout")) ||
+    messageClassification.reason === "format"
+    ? detailClassification
+    : messageClassification;
 }
 
 function hasIndependentTransientMessage(
@@ -265,32 +244,49 @@ export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
+  if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
+    return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
+  }
+  if (resolveExecutionApprovalFailureMessage(signal.message)) {
+    return null;
+  }
+  if (signal.errorType === "usage_limit_reached") {
+    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
+  }
   const inferredStatus = inferSignalStatus(signal);
-  const explicitStatus =
-    typeof signal.status === "number" && Number.isFinite(signal.status) ? signal.status : undefined;
+  const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(signal.message, signal.provider, signal.errorType)
+    ? classifyFailoverClassificationFromMessage(
+        signal.message,
+        signal.provider,
+        signal.errorType,
+        inferredStatus,
+      )
     : null;
-  const detailClassification = classifyFailoverDetailCandidates(signal.details, signal.provider);
+  const detailClassification = classifyFailoverDetailCandidates(
+    signal.details,
+    signal.provider,
+    inferredStatus,
+  );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
   );
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
-  // Provider-attributed 401/403/429 text is ambiguous enough to consult only the
-  // scoped owner hook. Passing the inferred status also fences unresolved ids
-  // from the descriptor-free broad scan in provider-runtime.
+  const responseErrorCode =
+    signal.provider &&
+    (inferredStatus === 400 || inferredStatus === undefined) &&
+    (signal.code === "400" || signal.code === undefined)
+      ? readPrimaryApiErrorCode(signal.message)
+      : undefined;
   const providerHookStatus =
     explicitStatus ??
     (signal.provider && (inferredStatus === 401 || inferredStatus === 403 || inferredStatus === 429)
       ? inferredStatus
       : undefined);
-  // Pure table matches are also the cheap runtime-load gate. Structured,
-  // context-shaped, and otherwise-unclassified signals still consult the
-  // provider once; its result remains authoritative over the prepared tables.
   const hasProviderHookSignal = Boolean(
-    signal.message || signal.code || signal.errorType || typeof inferredStatus === "number",
+    signal.message || signal.code || signal.errorType || inferredStatus !== undefined,
   );
   const hasStructuredDescriptor =
     providerHookStatus !== undefined || signal.code !== undefined || signal.errorType !== undefined;
@@ -300,16 +296,38 @@ export function classifyFailoverSignalCore(
   const shouldConsultProviderPlugin =
     hasProviderHookSignal &&
     (hasStructuredDescriptor || hasContextCandidate || !messageClassification);
-  let providerPluginReason: FailoverReason | null = null;
-  if (shouldConsultProviderPlugin) {
-    const context = {
-      errorMessage: signal.message ?? "",
-      provider: signal.provider,
-      status: providerHookStatus,
-      code: signal.code,
-      errorType: signal.errorType,
-    };
+  const context = {
+    errorMessage: signal.message ?? "",
+    provider: signal.provider,
+    status: providerHookStatus,
+    code: signal.code,
+    errorType: signal.errorType,
+  };
+  let providerPluginReason =
+    responseErrorCode === undefined
+      ? null
+      : (classifyProviderError?.({ ...context, responseErrorCode }) ?? null);
+  if (!providerPluginReason && shouldConsultProviderPlugin) {
     providerPluginReason = classifyProviderError?.(context) ?? null;
+    if (!providerPluginReason) {
+      for (const detail of signal.details ?? []) {
+        providerPluginReason =
+          classifyProviderError?.({ ...context, errorMessage: detail }) ?? null;
+        if (providerPluginReason) {
+          break;
+        }
+      }
+    }
+  }
+  if (
+    isRefusedProviderRoute(
+      typeof providerPluginReason === "object" && providerPluginReason
+        ? providerPluginReason.reason
+        : providerPluginReason,
+      signal,
+    )
+  ) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {
@@ -321,7 +339,6 @@ export function classifyFailoverSignalCore(
     isTransportHtmlErrorStatus(inferredStatus) &&
     isHtmlErrorResponse(signal.message)
   ) {
-    // CDN page text is not a provider signal; classify its HTTP status through the shared owner.
     return classifyFailoverClassificationFromHttpStatus(
       inferredStatus,
       undefined,
@@ -330,13 +347,9 @@ export function classifyFailoverSignalCore(
       signal.provider,
     );
   }
-  // Message/detail semantics stay ahead of generic structured types so an
-  // invalid-request wrapper cannot hide billing, context, or provider policy.
   const codeReason =
     classifyFailoverReasonFromCode(signal.code) ??
     classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code);
-  // A validation code identifies the rejected operation; arbitrary parameter
-  // text must not turn it into an unrelated failure through message matching.
   const effectiveMessageClassification = providerPluginReason
     ? toPluginClassification(providerPluginReason)
     : codeReason === "format"
@@ -354,7 +367,10 @@ export function classifyFailoverSignalCore(
     effectiveMessageClassification,
     signal.status,
     signal.provider,
-    { preserveProviderSignalClassification: providerPluginReason !== null },
+    {
+      preserveProviderSignalClassification: providerPluginReason !== null,
+      details: signal.details,
+    },
   );
   const classification =
     statusClassification ??
@@ -373,8 +389,6 @@ export function classifyFailoverSignalCore(
     classification.reason === codeReason &&
     (codeReason === "rate_limit" || codeReason === "overloaded" || codeReason === "timeout")
   ) {
-    // Inspect prose, not the JSON code that supplied the presentation reason.
-    // Bedrock throttling text and provider-owned decisions remain retryable.
     const info = parseApiErrorInfo(signal.message);
     const hasTransientProse =
       hasIndependentTransientMessage(signal.message, codeReason, signal.provider) ||
@@ -391,29 +405,17 @@ export function isCloudCodeAssistFormatError(raw: string): boolean {
   return !isImageDimensionErrorMessage(raw) && matchesFormatErrorPattern(raw);
 }
 
-// Transient signal patterns for api_error payloads. Only treat an api_error as
-// retryable when the message text itself indicates a transient server issue.
-// Non-transient api_error payloads (context overflow, validation/schema errors)
-// must NOT be classified as timeout.
 const API_ERROR_TRANSIENT_SIGNALS_RE =
   /internal server error|overload|temporarily unavailable|service unavailable|unknown error|server error|bad gateway|gateway timeout|upstream error|backend error|try again later|temporarily.+unable|unexpected error/i;
 
 function isJsonApiInternalServerError(raw: string): boolean {
   const value = normalizeLowercaseStringOrEmpty(raw);
-  // Providers wrap transient 5xx errors in JSON payloads like:
-  // {"type":"error","error":{"type":"api_error","message":"Internal server error"}}
-  // Non-standard providers (e.g. MiniMax) may use different message text:
-  // {"type":"api_error","message":"unknown error, 520 (1000)"}
   if (!value.includes('"type":"api_error"')) {
     return false;
   }
-  // Leading 429 wrappers defer billing classification to the HTTP policy below.
   if (isBillingErrorMessage(raw)) {
     return false;
   }
-  // Only match when the message contains a transient signal. api_error payloads
-  // with non-transient messages (e.g. context overflow, schema validation) should
-  // fall through to more specific classifiers or remain unclassified.
   return API_ERROR_TRANSIENT_SIGNALS_RE.test(raw);
 }
 

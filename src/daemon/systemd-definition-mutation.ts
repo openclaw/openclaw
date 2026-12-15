@@ -1,15 +1,17 @@
-/** Systemd service-definition authority and atomic, cross-process publication. */
 import { randomUUID } from "node:crypto";
-import { constants, promises as fs, type Stats } from "node:fs";
+import { constants, promises as fs, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { readFileHandleBounded } from "@openclaw/fs-safe/advanced";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { resolveStateDir } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { withFileLock } from "../infra/file-lock.js";
 import { canonicalPathFromExistingAncestor, findExistingAncestor } from "../infra/fs-safe.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
   readServiceFileState,
   type GatewayServiceDefinitionTransactionHooks,
@@ -39,7 +41,7 @@ import {
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
 import { splitSystemdLogicalLines } from "./systemd-unit.js";
 
-type Snapshot = { contents: Buffer; mode: number } | null;
+type Snapshot = { contents: Buffer; mode: number; requiresRegeneration?: boolean } | null;
 type SystemdDefinitionMutation = {
   snapshots: Map<string, Snapshot>;
   publish: (file: string, contents: string | Buffer, mode: number) => Promise<void>;
@@ -47,7 +49,7 @@ type SystemdDefinitionMutation = {
   restoreAll: () => Promise<boolean>;
   remove: (file: string) => Promise<void>;
 };
-const identity = (stat: Stats, contents?: Buffer) =>
+const identity = (stat: BigIntStats, contents?: Buffer) =>
   [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, contents && sha256Hex(contents)].join(":");
 
 function resolveMutationTargets(
@@ -65,7 +67,7 @@ function resolveMutationTargets(
 
 async function readStableFile(
   file: string,
-  stat: Stats,
+  stat: BigIntStats,
   requireReplacement: boolean,
 ): Promise<{ contents: Buffer } | { sealed: true }> {
   const handle = await fs.open(
@@ -73,13 +75,11 @@ async function readStableFile(
     constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
   );
   try {
-    const opened = await handle.stat();
+    const opened = await handle.stat({ bigint: true });
     if (!opened.isFile() || identity(opened) !== identity(stat)) {
       throw new Error("changed artifact");
     }
     if (requireReplacement && process.platform === "linux") {
-      // fdinfo selects the opened file's actual mount, including stacked mounts.
-      // W_OK alone misses read-only mounts when DAC denies an otherwise replaceable 0400 file.
       const fdinfo = await fs.readFile(`/proc/self/fdinfo/${handle.fd}`, "utf8");
       const mountId = /^mnt_id:\s+(\d+)$/m.exec(fdinfo)?.[1];
       const mount = (await fs.readFile("/proc/self/mountinfo", "utf8"))
@@ -96,10 +96,24 @@ async function readStableFile(
         return { sealed: true };
       }
     }
-    return { contents: await handle.readFile() };
+    return { contents: await readFileHandleBounded(handle, Infinity) };
   } finally {
     await handle.close();
   }
+}
+
+async function readWaitingUnitDropIns(unit: string): Promise<string[]> {
+  const directory = `${unit}.d`;
+  const names = await fs.readdir(directory).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      return [];
+    }
+    throw error;
+  });
+  return names
+    .filter((name) => name.endsWith(".conf") && !name.startsWith("."))
+    .toSorted()
+    .map((name) => path.join(directory, name));
 }
 
 async function inspect(
@@ -113,15 +127,17 @@ async function inspect(
   let shared = new Set<string>();
   let sourcePath: string | undefined;
   let artifactPath: string | undefined;
+  let repairStateDirectory = false;
   const result = (capability: ServiceDefinitionMutationCapability) => ({
     capability:
-      capability.kind !== "writable" && capability.artifact === "service-file" && artifactPath
+      capability.kind !== "writable" && artifactPath
         ? { ...capability, path: artifactPath }
         : capability,
     snapshots,
     fingerprint,
     shared,
     sourcePath,
+    repairStateDirectory,
   });
   let artifact: ServiceDefinitionMutationArtifact | undefined;
   try {
@@ -131,9 +147,9 @@ async function inspect(
     });
     sourcePath = command?.sourcePath;
     const targets = new Set([unit, generated, `${unit}.bak`]);
-    const definitions = new Set(command?.definitionPaths ?? []);
-    // Type-wide service.d defaults are shared read-only inputs. Selected fragments
-    // and unit-specific overrides still require authority; never shadow a sealed unit.
+    const definitions = new Set(
+      command ? (command.definitionPaths ?? []) : await readWaitingUnitDropIns(unit),
+    );
     shared = new Set(
       [...definitions].filter(
         (file) =>
@@ -160,7 +176,7 @@ async function inspect(
       const inspected =
         directory && !required ? ((await findExistingAncestor(file)) ?? file) : file;
       artifactPath = inspected;
-      const stat = await fs.lstat(inspected).catch((error: unknown) => {
+      const stat = await fs.lstat(inspected, { bigint: true }).catch((error: unknown) => {
         if (required || !hasErrnoCode(error, "ENOENT")) {
           throw error;
         }
@@ -169,20 +185,28 @@ async function inspect(
         fingerprint.set(file, "missing");
         continue;
       }
-      // systemd retains lexical directory aliases; fingerprint both alias and target.
       if (!directory && stat.isSymbolicLink()) {
         return result({ kind: "unknown", reason: "symlink", artifact });
       }
-      const actual = directory && stat.isSymbolicLink() ? await fs.stat(inspected) : stat;
-      if (!shared.has(file) && actual.uid !== process.geteuid?.()) {
+      const actual =
+        directory && stat.isSymbolicLink() ? await fs.stat(inspected, { bigint: true }) : stat;
+      if (!shared.has(file) && actual.uid !== BigInt(process.geteuid?.() ?? -1)) {
         return result({ kind: "sealed", reason: "foreign-owner", artifact });
       }
       if (directory && !actual.isDirectory()) {
         return result({ kind: "unknown", reason: "invalid-artifact", artifact });
       }
-      if (actual.mode & 0o022) {
+      const repairableGeneratedFile = actual.isFile() && (file === unit || file === `${unit}.bak`);
+      const repairableStateDirectory =
+        directory &&
+        file === path.dirname(generated) &&
+        inspected === file &&
+        !stat.isSymbolicLink();
+      const requiresRegeneration = Boolean(actual.mode & 0o022n);
+      if (requiresRegeneration && !repairableGeneratedFile && !repairableStateDirectory) {
         return result({ kind: "unknown", reason: "unsafe-permissions", artifact });
       }
+      repairStateDirectory ||= requiresRegeneration && repairableStateDirectory;
       if (directory) {
         await fs.access(inspected, constants.W_OK | constants.X_OK);
         fingerprint.set(file, `${inspected}:${identity(stat)}:${identity(actual)}`);
@@ -195,12 +219,16 @@ async function inspect(
       const { contents } = snapshot;
       fingerprint.set(file, identity(stat, contents));
       if (targets.has(file)) {
-        snapshots.set(file, { contents, mode: stat.mode & 0o777 });
+        snapshots.set(file, {
+          contents,
+          mode: Number(stat.mode & 0o777n),
+          ...(requiresRegeneration ? { requiresRegeneration: true } : {}),
+        });
       }
     }
     return result({ kind: "writable" });
   } catch (error) {
-    if (error instanceof GatewayServiceAuthorityError) {
+    if (error instanceof GatewayServiceAuthorityError || hasCommandProcessCleanupError(error)) {
       throw error;
     }
     return result({ kind: "unknown", reason: "inspection-failed", artifact });
@@ -217,66 +245,80 @@ export async function readSystemdDefinitionMutationCapability(
     systemdReadTarget?: SystemdServiceReadTarget;
   },
 ): Promise<ServiceDefinitionMutationCapability> {
-  if (options?.systemdReadTarget?.scope === "system") {
-    return { kind: "sealed", reason: "system-owned" };
-  }
-  const selected =
-    options?.systemdReadTarget?.unitName ?? path.basename(resolveSystemdUnitPath(env));
-  const { environment = env, ...readOptions } = options ?? {};
-  const names =
-    selected === "openclaw-gateway.service" ? [selected, "openclaw.service"] : [selected];
-  const budget =
-    options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? options.timeoutMs
-      : options?.requireLoaded
-        ? 5000
-        : undefined;
-  const deadlineAt = budget === undefined ? undefined : performance.now() + budget;
-  const remaining = () => {
-    if (deadlineAt === undefined) {
-      return undefined;
-    }
-    const value = deadlineAt - performance.now();
-    if (value <= 0) {
-      throw new Error("Definition inspection deadline expired.");
-    }
-    return value;
-  };
-  for (const name of names) {
-    try {
-      await assertNoSystemSystemdOwnership(
-        name,
-        remaining(),
-        ...(options?.requireLoaded ? [{ requireLoaded: true }] : []),
-      );
-    } catch (error) {
-      const owned =
-        isSystemSystemdOwnershipError(error) && error.ownership.status !== "unverifiable";
-      if (owned) {
+  return await withServiceInspectionBudget<Promise<ServiceDefinitionMutationCapability>>(
+    async (inspectionBudget) => {
+      if (options?.systemdReadTarget?.scope === "system") {
         return { kind: "sealed", reason: "system-owned" };
       }
-      const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
-      // A loaded user unit whose artifacts this account owns is the manager in
-      // charge; an unreachable system manager cannot make it a competing owner.
-      if (!options?.requireLoaded || !isSystemSystemdOwnershipError(error)) {
-        return unverified;
+      const selected =
+        options?.systemdReadTarget?.unitName ?? path.basename(resolveSystemdUnitPath(env));
+      const { environment = env, ...readOptions } = options ?? {};
+      const names =
+        selected === "openclaw-gateway.service" ? [selected, "openclaw.service"] : [selected];
+      const budget =
+        options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+          ? options.timeoutMs
+          : options?.requireLoaded
+            ? 5000
+            : undefined;
+      const deadlineAt = budget === undefined ? undefined : inspectionBudget.now() + budget;
+      const remaining = () => {
+        if (deadlineAt === undefined) {
+          return undefined;
+        }
+        const value = deadlineAt - inspectionBudget.now();
+        if (value <= 0) {
+          throw new Error("Definition inspection deadline expired.");
+        }
+        return value;
+      };
+      for (const name of names) {
+        try {
+          await assertNoSystemSystemdOwnership(
+            name,
+            remaining(),
+            ...(options?.requireLoaded ? [{ requireLoaded: true }] : []),
+          );
+        } catch (error) {
+          if (hasCommandProcessCleanupError(error)) {
+            throw error;
+          }
+          const owned =
+            isSystemSystemdOwnershipError(error) && error.ownership.status !== "unverifiable";
+          if (owned) {
+            return { kind: "sealed", reason: "system-owned" };
+          }
+          const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
+          if (!options?.requireLoaded || !isSystemSystemdOwnershipError(error)) {
+            return unverified;
+          }
+          const loaded = await inspect(env, environment, {
+            ...readOptions,
+            timeoutMs: remaining(),
+            requireLoaded: true,
+          }).then(
+            (inspection) => inspection.capability,
+            (inspectionError: unknown) => {
+              if (hasCommandProcessCleanupError(inspectionError)) {
+                throw inspectionError;
+              }
+              return undefined;
+            },
+          );
+          return loaded?.kind === "writable" ? loaded : unverified;
+        }
       }
-      const loaded = await inspect(env, environment, {
-        ...readOptions,
-        timeoutMs: remaining(),
-        requireLoaded: true,
-      }).then(
-        (inspection) => inspection.capability,
-        () => undefined,
-      );
-      return loaded?.kind === "writable" ? loaded : unverified;
-    }
-  }
-  try {
-    return (await inspect(env, environment, { ...readOptions, timeoutMs: remaining() })).capability;
-  } catch {
-    return { kind: "unknown", reason: "inspection-failed" };
-  }
+      try {
+        return (await inspect(env, environment, { ...readOptions, timeoutMs: remaining() }))
+          .capability;
+      } catch (error) {
+        if (hasCommandProcessCleanupError(error)) {
+          throw error;
+        }
+        return { kind: "unknown", reason: "inspection-failed" };
+      }
+    },
+  );
 }
 
 export async function withSystemdDefinitionMutation<T>(
@@ -300,11 +342,26 @@ export async function withSystemdDefinitionMutation<T>(
     async () => {
       const initial = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
       assertServiceDefinitionWritable(initial.capability);
-      // Group-writable umasks must not create directories that inspect() would reject.
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(path.dirname(unit), { recursive: true, mode: 0o755 });
       assertGatewayServiceUpdateCurrent();
       await fs.mkdir(path.dirname(generated), { recursive: true, mode: 0o700 });
+      if (initial.repairStateDirectory) {
+        const directory = await fs.open(
+          path.dirname(generated),
+          constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+        );
+        try {
+          const stat = await directory.stat();
+          if (stat.uid !== process.geteuid?.()) {
+            throw new Error("Cannot repair a foreign-owned service state directory.");
+          }
+          assertGatewayServiceUpdateCurrent();
+          await directory.chmod(0o700);
+        } finally {
+          await directory.close();
+        }
+      }
       return { initial, lockedTargets: await canonicalTargets() };
     },
     async () => false,
@@ -319,8 +376,6 @@ export async function withSystemdDefinitionMutation<T>(
       const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
       assertServiceDefinitionWritable(current.capability);
       const expected = new Map(initial.fingerprint);
-      // LoadUnit can reveal shared defaults only after the first base publication.
-      // Admit only new shared inputs; every observed artifact must still match exactly.
       if (firstUnitPublication && !initial.sourcePath && current.sourcePath === unit) {
         for (const [file, fingerprint] of current.fingerprint) {
           if (current.shared.has(file) && !expected.has(file)) {
@@ -328,15 +383,21 @@ export async function withSystemdDefinitionMutation<T>(
           }
         }
       }
-      if (unchanged && !isDeepStrictEqual(current.fingerprint, expected)) {
-        throw new Error("Managed service artifacts changed during publication.");
+      if (unchanged) {
+        const changed = [...new Set([...expected.keys(), ...current.fingerprint.keys()])]
+          .filter((file) => current.fingerprint.get(file) !== expected.get(file))
+          .toSorted();
+        if (changed.length > 0) {
+          throw new Error(
+            `Service files changed during installation: ${changed.join(", ")}. Wait for other service-file changes to finish, then retry installation.`,
+          );
+        }
       }
       initial = current;
     };
     await withGatewayServiceInstallationRecovery(
       async () => {
         await refresh();
-        // Waiting may admit another writer's artifacts, never another directory's locks.
         if (!isDeepStrictEqual(await canonicalTargets(), lockedTargets)) {
           throw new Error("Managed service lock targets changed during acquisition.");
         }
@@ -353,7 +414,6 @@ export async function withSystemdDefinitionMutation<T>(
       }
       try {
         await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
-        assertGatewayServiceUpdateCurrent();
         const result = await execSystemctlUser(
           env,
           ["daemon-reload"],
@@ -390,31 +450,23 @@ export async function withSystemdDefinitionMutation<T>(
       const directory = await fs.realpath(path.dirname(file));
       const temporary = path.join(directory, `${path.basename(file)}.${randomUUID()}.tmp`);
       try {
-        // Keep owner-write during preparation so the descriptor can be reopened
-        // even when the final snapshot mode is read-only.
         assertGatewayServiceUpdateCurrent();
         await fs.writeFile(temporary, contents, { flag: "wx", mode: mode | 0o200 });
         const temporaryHandle = await fs.open(temporary, constants.O_WRONLY | constants.O_NOFOLLOW);
         try {
-          // Creation mode is filtered by umask. Apply the admitted mode through
-          // the already-open inode so rollback restores the exact snapshot mode.
           await temporaryHandle.chmod(mode);
         } finally {
           await temporaryHandle.close();
         }
-        const written = await fs.lstat(temporary);
+        const written = await fs.lstat(temporary, { bigint: true });
         if (file === unit || file === generated) {
           await options?.definitionTransaction?.filePrepared(file, temporary);
         }
         await refresh(true);
-        // Locks coordinate OpenClaw writers, not external editors: POSIX rename
-        // has no expected-inode check. Quiesce administrative edits during installation.
         assertGatewayServiceUpdateCurrent();
         options?.definitionTransaction?.assertCurrent();
         await fs.rename(temporary, file);
         reloadPending ||= file === unit;
-        // Re-read every artifact against this inode/payload. Canonical temp paths
-        // keep cleanup in the original directory even if the publication alias moves.
         const published = identity(written, Buffer.from(contents));
         initial.fingerprint.set(file, published);
         publications.set(file, published);
@@ -423,8 +475,8 @@ export async function withSystemdDefinitionMutation<T>(
           const after = await readServiceFileState(file);
           if (
             !after ||
-            after.dev !== written.dev ||
-            after.ino !== written.ino ||
+            after.dev !== written.dev.toString() ||
+            after.ino !== written.ino.toString() ||
             after.sha256 !== sha256Hex(Buffer.from(contents)) ||
             after.mode !== mode
           ) {
@@ -435,7 +487,6 @@ export async function withSystemdDefinitionMutation<T>(
             await options?.definitionTransaction?.fileWritten(file, contents);
           }
         };
-        // Receipt recovery owns ordering across files; standalone rollback must not recurse.
         if (options?.definitionTransaction) {
           await recordPublication();
         } else {
@@ -470,7 +521,6 @@ export async function withSystemdDefinitionMutation<T>(
         return false;
       }
       const current = await inspect(env, environment, { timeoutMs: remainingTimeoutMs() });
-      // A refreshed global snapshot never grants ownership of another artifact's edit.
       if (current.capability.kind !== "writable" || current.fingerprint.get(file) !== published) {
         return false;
       }
@@ -493,7 +543,6 @@ export async function withSystemdDefinitionMutation<T>(
       if (snapshot) {
         await publish(file, snapshot.contents, snapshot.mode, false);
       } else if (file === generated) {
-        // Disk restoration does not invalidate systemd's cached candidate definition.
         await reloadRestoredDefinition();
         await remove(file);
       } else {
@@ -514,8 +563,6 @@ export async function withSystemdDefinitionMutation<T>(
         let restored = false;
         let failure: Error | undefined;
         const files = [unit, `${unit}.bak`, ...(isNodeSystemdEnvironment(env) ? [] : [generated])];
-        // Restore existing inputs, then reload their restored unit before retiring new inputs.
-        // A superseded artifact is preserved; a failed unit restore still owns its references.
         const order = files.toSorted(
           (a, b) =>
             (a === unit ? 1 : snapshots.has(a) ? 0 : 2) -

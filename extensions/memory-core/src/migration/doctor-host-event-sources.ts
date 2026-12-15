@@ -3,8 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { normalizeMemoryCoreWorkspaceKey } from "../dreaming-state.js";
-// Doctor enumeration cold-loads this closure; memory-host-events pulls the
-// event-store/kysely graph, so the path resolver loads lazily in async bodies.
 import { resolveConfiguredWorkspaces } from "./doctor-workspaces.js";
 
 export type LegacyMemoryHostEventSource =
@@ -59,7 +57,6 @@ export async function collectLegacyMemoryHostEventSources(
     try {
       const workspaceRoot = await root(workspaceDir, {
         hardlinks: "reject",
-        // Legacy doctor import previously read the complete JSONL source.
         maxBytes: Number.MAX_SAFE_INTEGER,
         mkdir: false,
         symlinks: "reject",
@@ -73,8 +70,6 @@ export async function collectLegacyMemoryHostEventSources(
       const relativePath = path.relative(canonicalWorkspaceDir, filePath);
       const directoryRelativePath = path.dirname(relativePath);
       const { archivePattern, claimPattern } = legacyMemoryHostEventPatterns(relativePath);
-      // Discover names before containment checks: shared notes without legacy
-      // events need no repair. Each actual source still goes through guarded stat/read.
       const entries = await fs.readdir(path.join(workspaceRoot.rootReal, directoryRelativePath));
       const candidates: Array<{
         entry: string;
@@ -87,13 +82,13 @@ export async function collectLegacyMemoryHostEventSources(
           continue;
         }
         const claim = claimPattern.exec(entry);
-        if (claim) {
-          candidates.push({ entry, storage: "claim", generation: BigInt(claim[1] ?? "1") });
-          continue;
-        }
-        const archive = archivePattern.exec(entry);
-        if (archive) {
-          candidates.push({ entry, storage: "archive", generation: BigInt(archive[1] ?? "1") });
+        const match = claim ?? archivePattern.exec(entry);
+        if (match) {
+          candidates.push({
+            entry,
+            storage: claim ? "claim" : "archive",
+            generation: BigInt(match[1] ?? "1"),
+          });
         }
       }
       candidates.sort((left, right) => {
@@ -134,14 +129,12 @@ export async function collectLegacyMemoryHostEventSources(
       if (code === "ENOENT" || code === "ENOTDIR" || code === "not-found") {
         continue;
       }
-      if (!seenWorkspaces.has(canonicalWorkspaceDir)) {
-        seenWorkspaces.add(canonicalWorkspaceDir);
-      }
+      seenWorkspaces.add(canonicalWorkspaceDir);
       sources.push({
         kind: "rejected",
         workspaceDir: canonicalWorkspaceDir,
         filePath,
-        reason: `Skipped unsafe Memory Core host event source ${filePath}: ${String(error)}. Check permissions and use regular files and directories inside the workspace, then rerun openclaw doctor --fix. For shared notes, use canonical paths in memory.search.extraPaths; this does not migrate legacy events.`,
+        reason: `Skipped unsafe Memory Core host event source ${filePath}: ${String(error)}. Check permissions and use regular files and directories inside the workspace, then rerun openclaw doctor --fix. For shared notes, use resolved paths in memory.search.extraPaths; this does not migrate legacy events.`,
       });
     }
   }
@@ -181,7 +174,6 @@ export async function resolveMemoryHostEventArchivePath(
       path.dirname(activeRelativePath),
       `.${path.basename(activeRelativePath)}.doctor-importing${generationSuffix}`,
     ),
-    // Fixed-width decimal order keeps key-range reads chronological across archives.
     generationKey: generationText.padStart(20, "0"),
   };
 }

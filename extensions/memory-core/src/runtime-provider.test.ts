@@ -1,4 +1,3 @@
-// Memory Core provider tests cover plugin runtime integration.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { describe, expect, it, vi } from "vitest";
@@ -33,7 +32,12 @@ vi.mock("./dreaming-state.js", () => ({
   configureMemoryCoreDreamingState: configureMemoryCoreDreamingStateMock,
 }));
 
-import { createMemoryRuntime, memoryRuntime } from "./runtime-provider.js";
+import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
+import { createMemoryRuntime } from "./runtime-provider.js";
+
+const memoryRuntime = createMemoryRuntime({
+  runInBackgroundContext: runInMemoryTestBackgroundContext,
+});
 
 describe("memoryRuntime", () => {
   it("preserves manager debug metadata", async () => {
@@ -48,6 +52,7 @@ describe("memoryRuntime", () => {
     expect(getMemorySearchManagerMock).toHaveBeenCalledWith({
       cfg,
       agentId: "main",
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
     });
   });
 
@@ -66,6 +71,7 @@ describe("memoryRuntime", () => {
       agentId: "main",
       purpose: "status",
       inspectSources: true,
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
     });
   });
 

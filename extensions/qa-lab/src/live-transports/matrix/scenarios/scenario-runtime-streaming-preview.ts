@@ -1,6 +1,5 @@
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
 import {
-  advanceMatrixQaActorCursor,
   buildMatrixQaToken,
   buildMatrixPartialStreamingPrompt,
   buildMatrixQuietStreamingPrompt,
@@ -9,7 +8,6 @@ import {
   doesMatrixQaReplyBodyMatchToken,
   isMatrixQaMessageLikeKind,
   primeMatrixQaDriverScenarioClient,
-  truncateMatrixQaPreview,
   type MatrixQaScenarioContext,
 } from "./scenario-runtime-shared.js";
 import type { MatrixQaScenarioExecution } from "./scenario-types.js";
@@ -37,9 +35,6 @@ const MATRIX_REPLACEMENT_FAULT_RULE_ID = "matrix-streaming-replacement-failure";
 export async function runStreamingReplacementRetentionScenario(
   context: MatrixQaScenarioContext,
 ): Promise<MatrixQaScenarioExecution> {
-  if (!context.installFaultRule) {
-    throw new Error("Matrix streaming replacement QA requires in-place fault injection");
-  }
   const { client, startSince } = await primeMatrixQaDriverScenarioClient(context);
   const waitForReplacementEvent = (
     predicate: (event: MatrixQaObservedEvent) => boolean,
@@ -59,8 +54,6 @@ export async function runStreamingReplacementRetentionScenario(
       });
   const firstText = `@room ${buildMatrixStreamingPreviewFinalText("MATRIX_QA_RETAINED_DRAFT")}`;
   const firstToken = firstText.split(" ")[1]!;
-  // Keep the first replacement unavailable throughout both turns. HTTP 400 is
-  // terminal in the Matrix SDK; 503 would retry after a timed fault was removed.
   const faultRule = context.installFaultRule({
     id: MATRIX_REPLACEMENT_FAULT_RULE_ID,
     match: (request) =>
@@ -73,7 +66,7 @@ export async function runStreamingReplacementRetentionScenario(
     }),
   });
   try {
-    const firstDriverEventId = await client.sendTextMessage({
+    await client.sendTextMessage({
       body: buildMatrixReplacementPrompt(context.sutUserId, firstText),
       mentionUserIds: [context.sutUserId],
       roomId: context.roomId,
@@ -107,7 +100,7 @@ export async function runStreamingReplacementRetentionScenario(
 
     const secondText = `@room ${buildMatrixStreamingPreviewFinalText("MATRIX_QA_SUPERSEDED_DRAFT")}`;
     const secondToken = secondText.split(" ")[1]!;
-    const secondDriverEventId = await client.sendTextMessage({
+    await client.sendTextMessage({
       body: buildMatrixReplacementPrompt(context.sutUserId, secondText),
       mentionUserIds: [context.sutUserId],
       roomId: context.roomId,
@@ -166,25 +159,7 @@ export async function runStreamingReplacementRetentionScenario(
     if (context.observedEvents.some((event) => event.redactsEventId === firstDraftEventId)) {
       throw new Error(`Matrix healthy turn redacted retained draft ${firstDraftEventId}`);
     }
-    advanceMatrixQaActorCursor({
-      actorId: "driver",
-      syncState: context.syncState,
-      nextSince: duplicateRedaction.since,
-      startSince,
-    });
     return {
-      artifacts: {
-        faultHitCount: faultRule.hits().length,
-        faultRuleId: MATRIX_REPLACEMENT_FAULT_RULE_ID,
-        firstDriverEventId,
-        previewEventId: firstDraftEventId,
-        redactionCount: 1,
-        redactionEventId: secondRedaction.event.eventId,
-        redactionTargetEventId: secondRedaction.event.redactsEventId,
-        secondDriverEventId,
-        secondReply: buildMatrixReplyArtifact(secondReply.event),
-        secondToken,
-      },
       details: [
         `retained draft event: ${firstDraftEventId}`,
         `replacement fault hits: ${faultRule.hits().length}`,
@@ -201,8 +176,6 @@ export async function runStreamingReplacementRetentionScenario(
 }
 
 function buildMatrixReplacementPrompt(sutUserId: string, finalText: string) {
-  // This fixture emits a short preview separately before the oversized final;
-  // generic partial streaming can finish before Matrix creates any draft.
   return `${sutUserId} Final-only marker streaming QA check: reply exactly \`${finalText}\`.`;
 }
 
@@ -260,28 +233,8 @@ async function runMatrixStreamingPreviewScenario(
         since: preview.since,
         timeoutMs: context.timeoutMs,
       });
-  advanceMatrixQaActorCursor({
-    actorId: "driver",
-    syncState: context.syncState,
-    nextSince: finalized.since,
-    startSince,
-  });
   const finalReply = buildMatrixReplyArtifact(finalized.event, params.finalText);
   return {
-    artifacts: {
-      driverEventId,
-      ...(finalWithoutPreview
-        ? { previewEventId: undefined }
-        : {
-            previewFormattedBodyPreview: truncateMatrixQaPreview(preview.event.formattedBody),
-            previewBodyPreview: truncateMatrixQaPreview(preview.event.body),
-            previewEventId: preview.event.eventId,
-            previewMentions: preview.event.mentions,
-          }),
-      reply: finalReply,
-      token: params.finalText,
-      triggerBody,
-    },
     details: [
       `driver event: ${driverEventId}`,
       `scenario: ${params.label}`,

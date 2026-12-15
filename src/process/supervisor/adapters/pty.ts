@@ -20,8 +20,6 @@ export async function createPtyAdapter(
     name?: string;
   },
 ): Promise<SpawnProcessAdapter> {
-  // Worker deploys are portable JavaScript artifacts; exec falls back to the child adapter
-  // instead of binding the Gateway host's native PTY binary into the bundle.
   if (typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) {
     throw new Error("PTY is unavailable in the portable worker runtime");
   }
@@ -38,16 +36,13 @@ export async function createPtyAdapter(
     : process.platform === "win32"
       ? toStringEnv(process.env)
       : undefined;
-  // Unix node-pty rewrites child TERM from name; Windows forwards env unchanged.
   if (spawnEnv) {
     setPtyTerminalName({ env: spawnEnv, name: terminalName, platform: process.platform });
   }
-  params.assertCurrent?.();
-  if (params.abortSignal?.aborted) {
-    throw new Error("PTY construction aborted");
-  }
   const pty = await spawnTerminalPty(
     {
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       file: preparedSpawn.command,
       args: preparedSpawn.args,
       cwd: params.cwd,
@@ -58,6 +53,7 @@ export async function createPtyAdapter(
     },
     {
       abortSignal: params.abortSignal,
+      initiateSpawn: params.initiateSpawn,
       assertCurrent: () => {
         params.assertCurrent?.();
         params.beforeSpawn?.();
@@ -72,9 +68,7 @@ export async function createPtyAdapter(
   } catch (error) {
     try {
       pty.kill();
-    } catch {
-      // The stale PTY may already have exited while the ownership check ran.
-    }
+    } catch {}
     throw error;
   }
   const cleanup = createDeferredCore();
@@ -112,8 +106,6 @@ export async function createPtyAdapter(
 
   const scheduleForceKillWaitFallback = (signal: NodeJS.Signals) => {
     clearForceKillWaitFallback();
-    // Some PTY hosts fail to emit onExit after kill; use a delayed fallback
-    // so callers can still unblock without marking termination immediately.
     forceKillWaitFallbackTimer = setTimeout(() => {
       cleanup.reject(new Error("PTY cleanup could not be confirmed before the kill deadline"));
       settleWait({ code: null, signal });
@@ -128,7 +120,9 @@ export async function createPtyAdapter(
       settleWait({ code: event.exitCode ?? null, signal });
     }) ?? null;
 
+  let partialLine = false;
   const stdin: ManagedRunStdin = {
+    terminalName,
     get destroyed() {
       return stdinDestroyed;
     },
@@ -144,19 +138,19 @@ export async function createPtyAdapter(
     write: (data, cb) => {
       try {
         pty.write(data);
+        if (data.length > 0) {
+          const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
+          partialLine = last !== 0x0a && last !== 0x0d;
+        }
         cb?.(null);
       } catch (err) {
         cb?.(err as Error);
       }
     },
     end: () => {
-      try {
-        stdinEnded = true;
-        const eof = process.platform === "win32" ? "\x1a" : "\x04";
-        pty.write(eof);
-      } catch {
-        // ignore EOF errors
-      }
+      stdinEnded = true;
+      const eof = process.platform === "win32" ? "\x1a" : partialLine ? "\x04\x04" : "\x04";
+      pty.write(eof);
     },
     destroy: () => {
       stdinDestroyed = true;
@@ -172,8 +166,8 @@ export async function createPtyAdapter(
     onStdout: (listener) => {
       dataListener = pty.onData(listener) ?? null;
     },
-    onStderr: () => {}, // PTY output is unified.
-    wait: async () => await completion.promise,
+    onStderr: () => {},
+    wait: () => completion.promise,
     kill: (signal = "SIGKILL") => {
       signalTerminalPtyTree(pty.pid, signal, (directSignal) => pty.kill(directSignal));
 
@@ -187,9 +181,7 @@ export async function createPtyAdapter(
       for (const listener of [dataListener, exitListener]) {
         try {
           listener?.dispose();
-        } catch {
-          // Both subscriptions must be released even if one disposal fails.
-        }
+        } catch {}
       }
       clearForceKillWaitFallback();
       dataListener = null;

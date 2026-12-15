@@ -1,15 +1,14 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionCreateOutcome } from "./create.ts";
 import type { readSessionChangedEvent, SessionChangedResult } from "./reconcile.ts";
-import type { SessionGateway } from "./session-capability.ts";
 import {
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
 } from "./session-key.ts";
+import type { SessionGateway } from "./session-types.ts";
 
-/** Created thinking choices remain claimed until their canonical row catches up. */
 export function createSessionThinkingClaims(
   gateway: Pick<SessionGateway, "snapshot">,
   readRequestRevision: () => number,
@@ -72,7 +71,6 @@ export function createSessionThinkingClaims(
     settle(row: GatewaySessionRow, requestRevision: number, agentId?: string) {
       const key = claimKey(row.key, agentId);
       const claim = claims.get(key);
-      // Equal clocks need a read dispatched after the claim, not a held older response.
       const newer =
         claim?.[1] !== undefined
           ? (row.updatedAt ?? -1) > claim[1] ||
@@ -83,7 +81,10 @@ export function createSessionThinkingClaims(
       }
     },
     observeEvent(
-      reconciled: Pick<SessionChangedResult, "applied" | "key" | "row" | "deletedKey">,
+      reconciled: Pick<
+        SessionChangedResult,
+        "applied" | "key" | "row" | "admittedRow" | "deletedKey"
+      >,
       eventInfo: ReturnType<typeof readSessionChangedEvent>,
     ): boolean {
       let claimChanged = false;
@@ -115,7 +116,12 @@ export function createSessionThinkingClaims(
           if (claimChanged) {
             claims.set(key, nextClaim);
           }
-        } else if (claim && claimEventIsCurrent && thinkingLevel !== undefined) {
+        } else if (
+          claim &&
+          claimEventIsCurrent &&
+          thinkingLevel !== undefined &&
+          (!reconciled.row || reconciled.admittedRow)
+        ) {
           claimChanged = claims.delete(key);
         }
       }

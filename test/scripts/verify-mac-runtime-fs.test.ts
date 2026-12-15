@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { build } from "tsdown";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -14,8 +14,6 @@ const builds = useAutoCleanupTempDirTracker(afterAll);
 const fixtures = useAutoCleanupTempDirTracker(afterEach);
 const helper = path.resolve("scripts/verify-mac-runtime-fs.mjs");
 const testNodeExecPath = resolveTestNodeExecPath();
-// Native package containment runs on the test runtime; the packager repeats
-// this proof on the bundled Bun for each shipped architecture.
 describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem proof", () => {
   let compiled: string;
   beforeAll(async () => {
@@ -27,14 +25,37 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem p
       config: false,
       entry: {
         "plugin-sdk/memory-core-host-engine-fs": "src/plugin-sdk/memory-core-host-engine-fs.ts",
-        // A second real entry keeps the shared loader at the package's dist root,
-        // as in the production unified graph. No replacement SDK facade.
         "fs-safe": "src/infra/fs-safe.ts",
       },
       outDir: path.join(compiled, "dist"),
       dts: false,
       logLevel: "silent",
     });
+    const chunks = bundles.flatMap((bundle) =>
+      bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+    );
+    const emittedFiles = new Set(chunks.map((chunk) => chunk.fileName));
+    const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
+    for (const specifier of new Set(
+      chunks.flatMap((chunk) => chunk.imports.concat(chunk.dynamicImports)),
+    )) {
+      if (isBuiltin(specifier) || specifier.startsWith(".") || emittedFiles.has(specifier)) {
+        continue;
+      }
+      const packageName = specifier
+        .split("/")
+        .slice(0, specifier.startsWith("@") ? 2 : 1)
+        .join("/");
+      expect(Object.hasOwn(dependencies, packageName), specifier).toBe(true);
+      if (packageName === "@openclaw/fs-safe") {
+        continue;
+      }
+      const destination = path.join(compiled, "node_modules", packageName);
+      if (!fs.existsSync(destination)) {
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.symlinkSync(fs.realpathSync(path.join("node_modules", packageName)), destination, "dir");
+      }
+    }
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();
     }
@@ -107,7 +128,6 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime bundled filesystem p
     const result = probe(packageRoot, home);
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain("fs-safe native package is outside the runtime payload");
-    // The SDK operation succeeded; the package provenance check rejects its source.
     expect(fs.readFileSync(path.join(home, "native-write-proof"), "utf8")).toBe(
       "bundled runtime write proof\n",
     );

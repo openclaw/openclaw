@@ -14,15 +14,17 @@ import {
   describePluginInstallSource,
   type PluginInstallSourceInfo,
 } from "../../plugins/install-source-info.js";
-import type {
-  OpenClawPackageManifest,
-  PluginPackageChannel,
-  PluginPackageInstall,
-} from "../../plugins/manifest.js";
+import type { PluginPackageChannel, PluginPackageInstall } from "../../plugins/manifest.js";
 import { listOfficialExternalChannelCatalogEntries } from "../../plugins/official-external-plugin-catalog.js";
 import { readPluginCacheJsonFile } from "../../plugins/plugin-cache-files.js";
+import {
+  parseExternalPluginCatalogEntries,
+  resolveExternalPluginCatalogPaths,
+  type ExternalPluginCatalogEntry,
+} from "../../plugins/plugin-catalog-source.js";
 import type { PluginOrigin } from "../../plugins/plugin-origin.types.js";
-import { isRecord, resolveConfigDir, resolveUserPath } from "../../utils.js";
+import { PLUGIN_ORIGIN_PRIORITIES } from "../../plugins/record-groups.js";
+import { resolveUserPath } from "../../utils.js";
 import { buildManifestChannelMeta } from "./channel-meta.js";
 import type { ChannelMeta } from "./types.public.js";
 
@@ -31,15 +33,6 @@ type ChannelUiMetaEntry = {
   label: string;
   detailLabel: string;
   systemImage?: string;
-};
-
-export type ChannelUiCatalog = {
-  entries: ChannelUiMetaEntry[];
-  order: string[];
-  labels: Record<string, string>;
-  detailLabels: Record<string, string>;
-  systemImages: Record<string, string>;
-  byId: Record<string, ChannelUiMetaEntry>;
 };
 
 type ChannelPluginCatalogInstall = PluginPackageInstall &
@@ -52,7 +45,6 @@ export type ChannelPluginCatalogEntry = {
   trustedSourceLinkedOfficialInstall?: boolean;
   channel?: PluginPackageChannel;
   meta: ChannelMeta;
-  /** Validated docs from the official metadata owner, never a local plugin URL. */
   officialDocsPath?: string;
   install: ChannelPluginCatalogInstall;
   installSource?: PluginInstallSourceInfo;
@@ -69,13 +61,6 @@ type CatalogOptions = {
   excludePluginRefs?: Array<{ pluginId: string; origin?: PluginOrigin }>;
   installRecords?: Record<string, PluginInstallRecord>;
   discovery?: PluginDiscoveryResult;
-};
-
-const ORIGIN_PRIORITY: Record<PluginOrigin, number> = {
-  config: 0,
-  workspace: 1,
-  global: 2,
-  bundled: 3,
 };
 
 function shouldExcludeCatalogEntry(
@@ -98,55 +83,17 @@ function shouldExcludeCatalogEntry(
   );
 }
 
-const EXTERNAL_CATALOG_PRIORITY = ORIGIN_PRIORITY.bundled + 1;
+const EXTERNAL_CATALOG_PRIORITY = PLUGIN_ORIGIN_PRIORITIES.bundled.explicit + 1;
 const FALLBACK_CATALOG_PRIORITY = EXTERNAL_CATALOG_PRIORITY + 1;
 
-type ExternalCatalogEntry = {
-  name?: string;
-  version?: string;
-  description?: string;
-} & Partial<Record<ManifestKey, OpenClawPackageManifest>>;
-
-const ENV_CATALOG_PATHS = ["OPENCLAW_PLUGIN_CATALOG_PATHS", "OPENCLAW_MPM_CATALOG_PATHS"];
 const OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH = path.join("dist", "channel-catalog.json");
-type ManifestKey = typeof MANIFEST_KEY;
 
-function parseCatalogEntries(raw: unknown): ExternalCatalogEntry[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : isRecord(raw)
-      ? (raw.entries ?? raw.packages ?? raw.plugins)
-      : undefined;
-  return Array.isArray(list)
-    ? list.filter((entry): entry is ExternalCatalogEntry => isRecord(entry))
-    : [];
-}
-
-function resolveExternalCatalogPaths(options: CatalogOptions): string[] {
-  if (options.catalogPaths && options.catalogPaths.length > 0) {
-    return normalizeStringEntries(options.catalogPaths);
-  }
-  const env = options.env ?? process.env;
-  for (const key of ENV_CATALOG_PATHS) {
-    const raw = env[key];
-    if (raw?.trim()) {
-      return normalizeStringEntries(
-        raw.split(/[;,]/g).flatMap((chunk) => chunk.split(path.delimiter)),
-      );
-    }
-  }
-  const configDir = resolveConfigDir(env);
-  return ["mpm/plugins.json", "mpm/catalog.json", "plugins/catalog.json"].map((relativePath) =>
-    path.join(configDir, relativePath),
-  );
-}
-
-function loadCatalogEntriesFromPaths(paths: Iterable<string>): ExternalCatalogEntry[] {
-  const entries: ExternalCatalogEntry[] = [];
+function loadCatalogEntriesFromPaths(paths: Iterable<string>): ExternalPluginCatalogEntry[] {
+  const entries: ExternalPluginCatalogEntry[] = [];
   for (const resolvedPath of paths) {
     const payload = readPluginCacheJsonFile(resolvedPath);
     if (payload.ok) {
-      entries.push(...parseCatalogEntries(payload.value));
+      entries.push(...parseExternalPluginCatalogEntries(payload.value));
     }
   }
   return entries;
@@ -157,16 +104,10 @@ function resolveOfficialCatalogPaths(options: CatalogOptions): string[] {
     return normalizeStringEntries(options.officialCatalogPaths);
   }
 
-  const packageRoots = uniqueStrings(
-    [
-      resolveOpenClawPackageRootSync({ cwd: process.cwd() }),
-      resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }),
-    ].filter((entry): entry is string => Boolean(entry)),
-  );
-
-  const candidates = packageRoots.map((packageRoot) =>
-    path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH),
-  );
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  const candidates = packageRoot
+    ? [path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH)]
+    : [];
 
   if (process.execPath) {
     const execDir = path.dirname(process.execPath);
@@ -185,12 +126,12 @@ function resolveInstallInfo(params: {
   workspaceDir?: string;
 }): ChannelPluginCatalogEntry["install"] | null {
   const clawhubSpec = normalizeOptionalString(params.install?.clawhubSpec);
+  const expectedPackageName = normalizeOptionalString(params.packageName);
   let npmSpec =
     normalizeOptionalString(params.install?.npmSpec) ??
-    (clawhubSpec ? undefined : normalizeOptionalString(params.packageName));
+    (clawhubSpec ? undefined : expectedPackageName);
   const packageVersion = normalizeOptionalString(params.packageVersion);
   const parsedNpmSpec = npmSpec ? parseRegistryNpmSpec(npmSpec) : null;
-  const expectedPackageName = normalizeOptionalString(params.packageName);
   const parsedPackageName = expectedPackageName ? parseRegistryNpmSpec(expectedPackageName) : null;
   if (
     npmSpec &&
@@ -288,7 +229,7 @@ function buildCatalogEntryFromManifest(params: {
 }
 
 function buildExternalCatalogEntry(
-  entry: ExternalCatalogEntry,
+  entry: ExternalPluginCatalogEntry,
   trustedSourceLinkedOfficialInstall = false,
 ): ChannelPluginCatalogEntry | null {
   const manifest = entry[MANIFEST_KEY];
@@ -317,8 +258,6 @@ function resolveOfficialCatalogDocsPath(
     (entry.origin === "global" || entry.origin === "config") &&
     trustedOfficialPackageName
   ) {
-    // Installed packages shadow the fallback row. Bind its official guide to both
-    // declared channel/plugin identity and the package verified by the install owner.
     official = officialEntries.find(
       (candidate) =>
         candidate.id === entry.id &&
@@ -336,15 +275,12 @@ function resolveOfficialCatalogDocsPath(
   }
   const origin = "https://docs.openclaw.ai";
   const url = new URL(value, origin);
-  // Dot-segment normalization can turn a single-slash path into a network-path reference.
   return url.origin === origin && !url.pathname.startsWith("//")
     ? `${url.pathname}${url.search}${url.hash}`
     : undefined;
 }
 
-export function buildChannelUiCatalog(
-  plugins: Array<{ id: string; meta: ChannelMeta }>,
-): ChannelUiCatalog {
+export function buildChannelUiCatalog(plugins: Array<{ id: string; meta: ChannelMeta }>) {
   const entries: ChannelUiMetaEntry[] = plugins.map((plugin) => {
     const detailLabel = plugin.meta.detailLabel ?? plugin.meta.selectionLabel ?? plugin.meta.label;
     return {
@@ -358,16 +294,14 @@ export function buildChannelUiCatalog(
   const labels: Record<string, string> = {};
   const detailLabels: Record<string, string> = {};
   const systemImages: Record<string, string> = {};
-  const byId: Record<string, ChannelUiMetaEntry> = {};
   for (const entry of entries) {
     labels[entry.id] = entry.label;
     detailLabels[entry.id] = entry.detailLabel;
     if (entry.systemImage) {
       systemImages[entry.id] = entry.systemImage;
     }
-    byId[entry.id] = entry;
   }
-  return { entries, order, labels, detailLabels, systemImages, byId };
+  return { entries, order, labels, detailLabels, systemImages };
 }
 
 /**
@@ -431,7 +365,7 @@ export function listRawChannelPluginCatalogEntries(
     }
     rememberCatalogEntry(
       entry,
-      ORIGIN_PRIORITY[candidate.origin] ?? 99,
+      PLUGIN_ORIGIN_PRIORITIES[candidate.origin]?.explicit ?? 99,
       candidate.trustedOfficialInstall ? candidate.packageName : undefined,
     );
   }
@@ -440,11 +374,9 @@ export function listRawChannelPluginCatalogEntries(
     rememberCatalogEntry(entry, FALLBACK_CATALOG_PRIORITY);
   }
 
-  const externalCatalogPaths = resolveExternalCatalogPaths(options).map((rawPath) =>
+  const externalCatalogPaths = resolveExternalPluginCatalogPaths(options).map((rawPath) =>
     resolveUserPath(rawPath, options.env ?? process.env),
   );
-  // External catalogs are the supported override seam for shipped fallback
-  // metadata, but discovered plugins should still win when they are present.
   for (const candidate of loadCatalogEntriesFromPaths(externalCatalogPaths)) {
     const entry = buildExternalCatalogEntry(candidate);
     if (entry) {

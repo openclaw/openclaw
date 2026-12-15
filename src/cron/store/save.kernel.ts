@@ -1,13 +1,26 @@
-import type { DatabaseSync } from "node:sqlite";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, toUSVString } from "node:util";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { createSqliteSchemaEnsurer } from "../../infra/sqlite-schema-ensure.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
+import { ensureStatePostgresFragment } from "../../state/openclaw-state-db-engine.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { normalizeCronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronJobState, CronStoredJob, CronStoreFile } from "../types.js";
-import { deleteCronQuarantinedJobsFromDatabase, saveCronQuarantinedJobs } from "./quarantine.js";
+import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
+import {
+  deleteCronQuarantinedJobsFromDatabase,
+  prepareCronQuarantineRegistration,
+  registerCronQuarantineInDatabase,
+} from "./quarantine.kernel.js";
 import {
   deleteCronJobRowInDatabase,
   loadedCronStoreFromRows,
   loadCronRows,
+  projectCronJobThroughStorageCodec,
   replaceCronRows,
   upsertCronJobRow,
   updateCronRuntimeRows,
@@ -15,7 +28,12 @@ import {
 import {
   loadCronRuntimeAuthorities,
   repairCronRuntimeAuthorityRows,
-  replaceCronRuntimeAuthorityRows,
+  applyCronRuntimeAuthorityRow,
+  CRON_RUNTIME_AUTHORITY_TABLE,
+  cronRuntimeAuthorityInputFingerprint,
+  getCronAuthorityKysely,
+  loadCronRuntimeAuthorityRows,
+  writeRecoveryRow,
 } from "./runtime-authority-store.js";
 import { CronJobsStoreChangedError } from "./save-error.js";
 import type {
@@ -24,6 +42,11 @@ import type {
   PreparedCronStoreChanges,
 } from "./save.types.js";
 import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.types.js";
+
+const ensureCronRuntimeAuthorityTable = createSqliteSchemaEnsurer(
+  () => getOpenClawStateFeatureSchemaSql(CRON_RUNTIME_AUTHORITY_TABLE),
+  { tables: [CRON_RUNTIME_AUTHORITY_TABLE] },
+);
 
 function mergeCronRuntimeChanges(
   previous: CronJobState,
@@ -86,8 +109,7 @@ export function prepareCronStoreChanges(
   return { previousById, nextById, changedIds };
 }
 
-/** Both save modes fence only the definitions this mutation intends to change. */
-export function assertCronStoreChangesCurrent(
+function assertCronStoreChangesCurrent(
   prepared: PreparedCronStoreChanges,
   currentById: ReadonlyMap<string, CronStoredJob>,
   resolvedStorePath: string,
@@ -109,19 +131,10 @@ export function assertCronStoreChangesCurrent(
   }
 }
 
-/** Applies prepared changes inside the caller's synchronous write transaction. */
-export function saveCronStoreChangesInDatabase(
-  db: DatabaseSync,
-  storeKey: string,
-  resolvedStorePath: string,
-  prepared: PreparedCronStoreChanges,
-  opts?: CronStoreChangesOptions,
-  hooks?: CronAdmittedStoreTransactionHooks,
-): CronStoreFile {
-  const { previousById, nextById, changedIds } = prepared;
-  const rows = loadCronRows(db, storeKey);
-  const rowsById = new Map(rows.map((row) => [row.job_id, row] as const));
-  const currentJobs = loadedCronStoreFromRows(rows).store.jobs;
+export function loadCronStoreForChanges(db: EngineConnection, storeKey: string) {
+  const rows = loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
+  const store = loadedCronStoreFromRows(rows).store;
+  const currentJobs = store.jobs;
   const authority = loadCronRuntimeAuthorities({ db, storeKey, jobs: currentJobs });
   if (authority.repairJobIds.length > 0) {
     repairCronRuntimeAuthorityRows({
@@ -131,7 +144,23 @@ export function saveCronStoreChangesInDatabase(
       jobIds: authority.repairJobIds,
     });
   }
-  const currentById = new Map(currentJobs.map((job) => [job.id, job] as const));
+  const names = new Map(rows.map((row) => [row.job_id, normalizeOptionalString(row.name)]));
+  return { rows, store, names };
+}
+
+export function saveCronStoreChangesInDatabase(
+  db: EngineConnection,
+  storeKey: string,
+  resolvedStorePath: string,
+  prepared: PreparedCronStoreChanges,
+  inventory: ReturnType<typeof loadCronStoreForChanges>,
+  opts?: CronStoreChangesOptions,
+  hooks?: CronAdmittedStoreTransactionHooks,
+): CronStoreFile {
+  const { previousById, nextById, changedIds } = prepared;
+  const { rows, store, names } = inventory;
+  const rowsById = new Map(rows.map((row) => [row.job_id, row] as const));
+  const currentById = new Map(store.jobs.map((job) => [job.id, job] as const));
   hooks?.hooks.beforeWrite?.(db, hooks.receiptSchema);
   assertCronStoreChangesCurrent(prepared, currentById, resolvedStorePath, opts);
   let nextSortOrder = rows.reduce((max, row) => Math.max(max, row.sort_order), -1) + 1;
@@ -142,6 +171,7 @@ export function saveCronStoreChangesInDatabase(
     if (!after) {
       if (current) {
         deleteCronJobRowInDatabase(db, storeKey, jobId);
+        names.delete(jobId);
       }
       currentById.delete(jobId);
       continue;
@@ -156,21 +186,33 @@ export function saveCronStoreChangesInDatabase(
           updatedAtMs: Math.max(after.updatedAtMs, current.updatedAtMs),
         }
       : after;
+    const existingRow =
+      rowsById.get(toUSVString(normalizeOptionalString(merged.id) ?? merged.id)) ?? null;
     const persisted = upsertCronJobRow(
       db,
       storeKey,
       merged,
       rowsById.get(jobId)?.sort_order ?? nextSortOrder++,
+      { knownExistingRow: existingRow },
     );
-    replaceCronRuntimeAuthorityRows({ db, storeKey, jobs: [persisted] });
-    currentById.set(jobId, persisted);
+    if (hasCanonicalCronDeliveryMode(persisted.delivery)) {
+      replaceCronRuntimeAuthorityRows({ db, storeKey, jobs: [persisted] });
+      const postimage = projectCronJobThroughStorageCodec(persisted);
+      if (persisted.runtimeAuthorityRecoveryRequired === true) {
+        postimage.runtimeAuthorityRecoveryRequired = true;
+      } else if (persisted.runtimeAuthority) {
+        postimage.runtimeAuthority = persisted.runtimeAuthority;
+      }
+      currentById.set(jobId, postimage);
+      names.set(toUSVString(persisted.id), normalizeOptionalString(toUSVString(persisted.name)));
+    }
   }
   hooks?.hooks.afterWrite?.(db, hooks.receiptSchema);
   return { version: 1, jobs: [...currentById.values()] } satisfies CronStoreFile;
 }
 
 function replaceCronStoreRowsInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   storeKey: string,
   store: CronStoreFile,
   preserveRuntimeState: boolean,
@@ -179,7 +221,7 @@ function replaceCronStoreRowsInDatabase(
   replaceCronRuntimeAuthorityRows({
     db,
     storeKey,
-    jobs: replaced.jobs,
+    jobs: replaced.jobs.filter((job) => hasCanonicalCronDeliveryMode(job.delivery)),
     preserveExistingForJobIds: preserveRuntimeState ? replaced.existingJobIds : undefined,
     writeMissingForJobIds: preserveRuntimeState ? replaced.legacyAuthorityJobIds : undefined,
   });
@@ -193,7 +235,6 @@ export function isCronRuntimeOnlySave(opts?: CronStoreSaveOptions): boolean {
   );
 }
 
-/** Persists a validated store inside the caller's synchronous write transaction. */
 export function saveCronStoreInDatabase(
   database: OpenClawStateDatabase,
   storeKey: string,
@@ -204,12 +245,10 @@ export function saveCronStoreInDatabase(
   const stateOnly = isCronRuntimeOnlySave(opts);
   hooks?.hooks.beforeWrite?.(database.db, hooks.receiptSchema);
   if (opts?.quarantine?.entries.length) {
-    saveCronQuarantinedJobs({
-      storePath: storeKey,
-      entries: opts.quarantine.entries,
-      nowMs: opts.quarantine.nowMs,
-      database,
-    });
+    registerCronQuarantineInDatabase(
+      database.db,
+      prepareCronQuarantineRegistration({ storePath: storeKey, ...opts.quarantine }),
+    );
   }
   if (opts?.deleteQuarantineEntries?.length) {
     deleteCronQuarantinedJobsFromDatabase({
@@ -218,8 +257,6 @@ export function saveCronStoreInDatabase(
       entries: opts.deleteQuarantineEntries,
     });
   }
-  // Hot-path timer updates mutate runtime columns only; malformed-row
-  // quarantine and full replacement commit together or roll back together.
   if (stateOnly) {
     updateCronRuntimeRows(database.db, storeKey, store);
     hooks?.hooks.afterWrite?.(database.db, hooks.receiptSchema);
@@ -227,4 +264,84 @@ export function saveCronStoreInDatabase(
   }
   replaceCronStoreRowsInDatabase(database.db, storeKey, store, opts?.preserveRuntimeState === true);
   hooks?.hooks.afterWrite?.(database.db, hooks.receiptSchema);
+}
+
+export function replaceCronRuntimeAuthorityRows(params: {
+  db: EngineConnection;
+  storeKey: string;
+  jobs: readonly CronStoredJob[];
+  preserveExistingForJobIds?: ReadonlySet<string>;
+  writeMissingForJobIds?: ReadonlySet<string>;
+}): void {
+  const hasPersistedAuthority = params.jobs.some(
+    (job) => job.runtimeAuthority || job.runtimeAuthorityRecoveryRequired === true,
+  );
+  if (!hasPersistedAuthority && !tableExists(params.db, CRON_RUNTIME_AUTHORITY_TABLE)) {
+    return;
+  }
+  if (isPostgresSqlConnection(params.db)) {
+    ensureStatePostgresFragment(params.db, CRON_RUNTIME_AUTHORITY_TABLE);
+  } else {
+    ensureCronRuntimeAuthorityTable(params.db);
+  }
+  const database = getCronAuthorityKysely(params.db);
+  const existingRowsByJobId = params.preserveExistingForJobIds
+    ? new Map(
+        loadCronRuntimeAuthorityRows(
+          params.db,
+          params.storeKey,
+          params.jobs.map((job) => job.id),
+        ).map((row) => [row.job_id, row]),
+      )
+    : undefined;
+  for (const job of params.jobs) {
+    if (params.preserveExistingForJobIds?.has(job.id)) {
+      const existingRow = existingRowsByJobId?.get(job.id);
+      if (existingRow) {
+        if (applyCronRuntimeAuthorityRow(job, existingRow) === "repair") {
+          writeRecoveryRow(params.db, params.storeKey, job.id);
+        }
+        continue;
+      }
+      if (!params.writeMissingForJobIds?.has(job.id)) {
+        continue;
+      }
+    }
+    if (job.runtimeAuthorityRecoveryRequired === true) {
+      writeRecoveryRow(params.db, params.storeKey, job.id);
+      continue;
+    }
+    const authority = normalizeCronRuntimeAuthority(job.runtimeAuthority);
+    if (authority) {
+      const authorityJson = JSON.stringify(authority);
+      const authorityInputFingerprint = cronRuntimeAuthorityInputFingerprint(job);
+      executeSqliteQuerySync(
+        params.db,
+        database
+          .insertInto("cron_job_runtime_authorities")
+          .values({
+            store_key: params.storeKey,
+            job_id: job.id,
+            authority_json: authorityJson,
+            authority_input_fingerprint: authorityInputFingerprint,
+            recovery_required: 0,
+          })
+          .onConflict((conflict) =>
+            conflict.columns(["store_key", "job_id"]).doUpdateSet({
+              authority_json: authorityJson,
+              authority_input_fingerprint: authorityInputFingerprint,
+              recovery_required: 0,
+            }),
+          ),
+      );
+      continue;
+    }
+    executeSqliteQuerySync(
+      params.db,
+      database
+        .deleteFrom("cron_job_runtime_authorities")
+        .where("store_key", "=", params.storeKey)
+        .where("job_id", "=", job.id),
+    );
+  }
 }

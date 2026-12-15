@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-// Prevents direct pairing-store group auth reads outside resolver helpers.
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { createPairingGuardContext } from "./lib/pairing-guard-context.mts";
 import {
   collectFileViolations,
@@ -15,7 +14,6 @@ const { repoRoot, sourceRoots, resolveFromRepo } = createPairingGuardContext(imp
 const allowedFiles = new Set([
   resolveFromRepo("src/channels/message-access/legacy-policy.ts"),
   resolveFromRepo("src/channels/allow-from.ts"),
-  // Config migration/audit logic may intentionally reference store + group fields.
   resolveFromRepo("src/security/fix.ts"),
   resolveFromRepo("src/security/audit-channel.ts"),
 ]);

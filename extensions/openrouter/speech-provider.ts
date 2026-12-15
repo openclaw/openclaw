@@ -15,12 +15,8 @@ const OPENROUTER_TTS_MODELS = [
 ] as const;
 const OPENROUTER_TTS_RESPONSE_FORMATS = ["mp3", "pcm"] as const;
 
-type OpenRouterTtsExtraConfig = {
-  provider?: Record<string, unknown>;
-};
-
 export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
-  return createOpenAiCompatibleSpeechProvider<OpenRouterTtsExtraConfig>({
+  return createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
     label: "OpenRouter",
     autoSelectOrder: 35,
@@ -29,7 +25,10 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_OPENROUTER_TTS_MODEL,
     defaultVoice: DEFAULT_OPENROUTER_TTS_VOICE,
     defaultBaseUrl: OPENROUTER_BASE_URL,
+    defaultTimeoutMs: 120_000,
     envKey: "OPENROUTER_API_KEY",
+    normalizeSpeed: (speed, model) =>
+      model.startsWith("elevenlabs/") ? Math.min(1.2, Math.max(0.7, speed)) : speed,
     responseFormats: OPENROUTER_TTS_RESPONSE_FORMATS,
     defaultResponseFormat: "mp3",
     voiceCompatibleResponseFormats: ["mp3"],

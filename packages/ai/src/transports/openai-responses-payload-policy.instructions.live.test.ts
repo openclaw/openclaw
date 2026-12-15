@@ -1,10 +1,11 @@
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { writerState } from "../provider-state.test-support.js";
+import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { captureOpenAIResponses } from "./openai-responses-live-capture.test-support.js";
 
-// Capture the real native endpoint: a proxy base URL would disable continuation eligibility.
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
@@ -23,6 +24,7 @@ async function runTurn(
   const stream = await createOpenAIResponsesTransportStreamFn()(model, context, {
     apiKey: OPENAI_KEY,
     sessionId,
+    ...writerState(sessionId),
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
@@ -39,18 +41,12 @@ describeLive("instructions-field default on the real native OpenAI Responses API
   it(
     "carries the system prompt via top-level instructions and still continues via previous_response_id",
     async () => {
-      const model: Model<"openai-responses"> = {
-        id: LIVE_MODEL_ID,
-        name: LIVE_MODEL_ID,
-        api: "openai-responses",
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        reasoning: true,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 200_000,
-        maxTokens: 8192,
-      } satisfies Model<"openai-responses">;
+      const model: Model<"openai-responses"> = makeProviderModel(
+        "openai-responses",
+        "openai",
+        LIVE_MODEL_ID,
+        { baseUrl: "https://api.openai.com/v1", contextWindow: 200_000 },
+      ) satisfies Model<"openai-responses">;
 
       const sessionId = "live-instructions-default-continuation";
       const secretCode = "GRANITE-ORBIT-4127";
@@ -69,8 +65,6 @@ describeLive("instructions-field default on the real native OpenAI Responses API
       );
       expect(first.stopReason).toBe("stop");
       expect(firstRequests).toHaveLength(1);
-      // The actual claim under test: the real native API request carries
-      // instructions at top level, not the system prompt embedded in input.
       expect(firstRequests[0]?.instructions).toBe("You are a terse test assistant.");
       expect(firstRequests[0]).not.toHaveProperty("previous_response_id");
 
@@ -94,20 +88,12 @@ describeLive("instructions-field default on the real native OpenAI Responses API
         .filter((block) => block.type === "text")
         .map((block) => block.text)
         .join("");
-      // Structural proof (previous_response_id present) is not behavioral
-      // proof -- a silent full-history fallback would look identical on the
-      // wire shape alone. The model can only produce this secret if the
-      // real API actually resolved server-side state through
-      // previous_response_id, since the trimmed turn-2 input never repeats it.
       expect(secondText).toContain(secretCode);
       expect(secondRequests).toHaveLength(1);
       expect(secondRequests[0]).toHaveProperty("previous_response_id");
       expect(typeof secondRequests[0]?.previous_response_id).toBe("string");
       const previousResponseId = secondRequests[0]?.previous_response_id as string | undefined;
       expect(previousResponseId?.length).toBeGreaterThan(0);
-      // Instructions keep flowing on every request regardless of
-      // continuation status (they are not part of the continuation
-      // comparator -- see openai-responses-continuation.ts).
       expect(secondRequests[0]?.instructions).toBe("You are a terse test assistant.");
       const secondInput = secondRequests[0]?.input as Array<{ role?: string }> | undefined;
       expect(secondInput?.every((item) => item.role !== "system")).toBe(true);

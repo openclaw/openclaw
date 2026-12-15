@@ -1,12 +1,12 @@
 import {
-  createChannelApprovalNativeRuntimeAdapter,
+  createChannelApprovalNativeRuntimeAdapterAsync,
   type ChannelApprovalCapabilityHandlerContext,
-  type ChannelApprovalKind,
   type ExpiredApprovalView,
   type PendingApprovalView,
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
+import { resolveExecApprovalReviewUrl } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   formatChannelApprovalResolvedLabel,
   type ExecApprovalDecision,
@@ -24,8 +24,10 @@ import {
   unregisterGoogleChatManualApprovalFollowupSuppression,
 } from "./approval-card-actions.js";
 import {
+  buildGoogleChatApprovalCodeWidget as buildCodeWidget,
   buildGoogleChatApprovalTextWidget as buildTextWidget,
   escapeGoogleChatApprovalCardText as escapeGoogleChatText,
+  GOOGLECHAT_APPROVAL_COMMAND_LIMIT,
 } from "./approval-card-text.js";
 import {
   isGoogleChatNativeApprovalClientEnabled,
@@ -46,15 +48,6 @@ type GoogleChatApprovalActionToken = {
   decision: ExecApprovalDecision;
 };
 
-type GoogleChatPendingDelivery = {
-  approvalId: string;
-  approvalKind: ChannelApprovalKind;
-  expiresAtMs: number;
-  cardsV2: GoogleChatCardV2[];
-  actionTokens: GoogleChatApprovalActionToken[];
-  allowedDecisions: readonly ExecApprovalDecision[];
-};
-
 type PreparedGoogleChatTarget = {
   to: string;
   threadName?: string;
@@ -66,10 +59,6 @@ type GoogleChatPendingEntry = {
   messageName: string;
   threadName?: string;
   actionTokens: GoogleChatApprovalActionToken[];
-};
-
-type GoogleChatFinalDelivery = {
-  cardsV2: GoogleChatCardV2[];
 };
 
 function resolveHandlerAccount(
@@ -92,20 +81,12 @@ function resolveHandlerAccount(
   return account;
 }
 
-function buildMetadataText(metadata: readonly { label: string; value: string }[]): string {
-  return metadata
-    .map(
-      (item) => `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
-    )
-    .join("<br>");
-}
-
 function buildPendingSections(view: PendingApprovalView) {
   if (view.approvalKind === "exec") {
     return [
-      { header: "Command", widgets: [buildTextWidget(view.commandText)] },
+      { header: "Command", widgets: [buildCodeWidget(view.commandText)] },
       ...(view.commandPreview && view.commandPreview !== view.commandText
-        ? [{ header: "Preview", widgets: [buildTextWidget(view.commandPreview)] }]
+        ? [{ header: "Preview", widgets: [buildCodeWidget(view.commandPreview)] }]
         : []),
     ];
   }
@@ -134,18 +115,25 @@ function buildMetadataSection(
     header: "Details",
     widgets: [
       buildTextWidget(
-        buildMetadataText([{ label: "Approval ID", value: view.approvalId }, ...view.metadata]),
+        [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
+          .map(
+            (item) =>
+              `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
+          )
+          .join("<br>"),
         "html",
       ),
     ],
   };
 }
 
-function buildActionSection(params: { actionFunction: string; view: PendingApprovalView }): {
-  section: NonNullable<GoogleChatCardV2["card"]["sections"]>[number];
-  actionTokens: GoogleChatApprovalActionToken[];
-} {
-  const { actionFunction, view } = params;
+function buildPendingPayload(params: {
+  actionFunction: string;
+  nowMs: number;
+  view: PendingApprovalView;
+  reviewUrl?: string;
+}) {
+  const { actionFunction, nowMs, view, reviewUrl } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
   const buttons = view.actions.map((action) => {
     const token = googleChatApprovalControls.createToken();
@@ -161,19 +149,6 @@ function buildActionSection(params: { actionFunction: string; view: PendingAppro
       },
     };
   });
-  return {
-    actionTokens,
-    section: { widgets: [{ buttonList: { buttons } }] },
-  };
-}
-
-function buildPendingPayload(params: {
-  actionFunction: string;
-  nowMs: number;
-  view: PendingApprovalView;
-}): GoogleChatPendingDelivery {
-  const { actionFunction, nowMs, view } = params;
-  const { section: actionSection, actionTokens } = buildActionSection({ actionFunction, view });
   const title =
     view.approvalKind === "plugin"
       ? "Plugin Approval Required"
@@ -185,7 +160,24 @@ function buildPendingPayload(params: {
     cardId: GOOGLECHAT_APPROVAL_CARD_ID,
     card: {
       header: { title, subtitle },
-      sections: [...buildPendingSections(view), buildMetadataSection(view), actionSection],
+      sections: [
+        ...buildPendingSections(view),
+        buildMetadataSection(view),
+        ...(reviewUrl
+          ? [
+              {
+                widgets: [
+                  {
+                    textParagraph: {
+                      text: `<a href="${escapeGoogleChatText(reviewUrl).replace(/"/g, "&quot;")}">Review in OpenClaw</a>`,
+                    },
+                  },
+                ],
+              },
+            ]
+          : []),
+        { widgets: [{ buttonList: { buttons } }] },
+      ],
     },
   };
   return {
@@ -211,7 +203,7 @@ function buildFinalPayload(
   view: ResolvedApprovalView | ExpiredApprovalView,
   outcome: string,
   subtitle: string,
-): GoogleChatFinalDelivery {
+) {
   const kindLabel =
     view.approvalKind === "plugin"
       ? "Plugin"
@@ -231,12 +223,12 @@ function buildFinalPayload(
   };
 }
 
-export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapter<
-  GoogleChatPendingDelivery,
+export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
+  ReturnType<typeof buildPendingPayload>,
   PreparedGoogleChatTarget,
   GoogleChatPendingEntry,
   readonly string[],
-  GoogleChatFinalDelivery
+  ReturnType<typeof buildFinalPayload>
 >({
   eventKinds: ["exec", "plugin", "system-agent"],
   availability: {
@@ -249,6 +241,12 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         actionFunction: resolveApprovalActionFunction({ cfg, accountId, context }),
         nowMs,
         view,
+        reviewUrl:
+          view.approvalKind === "exec" &&
+          (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+            (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT)
+            ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
+            : undefined,
       }),
     buildResolvedResult: ({ view }) => {
       const resolvedBy = normalizeOptionalString(view.resolvedBy);
@@ -288,8 +286,6 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         account,
         target: preparedTarget.to,
       });
-      // Native delivery can race the model's message tool follow-up; register before
-      // the send awaits so the channel-local outbound filter can suppress duplicates.
       registerGoogleChatManualApprovalFollowupSuppression({
         approvalId: pendingPayload.approvalId,
         approvalKind: pendingPayload.approvalKind,

@@ -1,4 +1,4 @@
-import { fetchGraphJson, type GraphResponse } from "./graph.js";
+import { fetchAllGraphPages, fetchGraphJson } from "./graph.js";
 import { htmlToPlainText } from "./inbound.js";
 import type { MSTeamsRequestDeadline } from "./request-timeout.js";
 
@@ -12,18 +12,20 @@ export type GraphThreadMessage = {
   createdDateTime?: string;
 };
 
-/**
- * Strip HTML tags from Teams message content, preserving @mention display names.
- * Teams wraps mentions in <at>Name</at> tags.
- */
+const MAX_REPLY_PAGES = 50;
+
+function compareThreadMessagesChronologically(
+  a: GraphThreadMessage,
+  b: GraphThreadMessage,
+): number {
+  const timeDelta = Date.parse(a.createdDateTime ?? "") - Date.parse(b.createdDateTime ?? "");
+  return timeDelta || (a.id ?? "").localeCompare(b.id ?? "");
+}
+
 export function stripHtmlFromTeamsMessage(html: string): string {
   return htmlToPlainText(html.replace(/<at[^>]*>(.*?)<\/at>/gi, "@$1"));
 }
 
-/**
- * Fetch a single channel message (the parent/root of a thread).
- * Returns undefined on error so callers can degrade gracefully.
- */
 export async function fetchChannelMessage(
   token: string,
   groupId: string,
@@ -43,25 +45,12 @@ export async function fetchChannelMessage(
   }
 }
 
-/**
- * Fetch a single chat message's full text via Graph and return plain text.
- *
- * Used to recover the complete quoted message for Teams quote replies: the
- * inbound blockquote only carries a Teams-truncated `preview` snippet. The
- * app-only `GET /chats/{chatId}/messages/{messageId}` endpoint IS permitted
- * with the `Chat.Read.All` application permission.
- *
- * Returns undefined on any failure so callers degrade to the truncated preview.
- */
 export async function fetchChatMessageText(
   token: string,
   chatId: string,
   messageId: string,
   deadline?: MSTeamsRequestDeadline,
 ): Promise<string | undefined> {
-  // The get-chatMessage endpoint does not support OData query params (e.g.
-  // `$select`); tenants that enforce the documented contract reject the request,
-  // which would silently fall back to the truncated preview. Request it plainly.
   const path = `/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`;
   try {
     const msg = await fetchGraphJson<GraphThreadMessage>({
@@ -77,32 +66,34 @@ export async function fetchChatMessageText(
   }
 }
 
-/**
- * Fetch thread replies for a channel message, ordered chronologically.
- *
- * **Limitation:** The Graph API replies endpoint (`/messages/{id}/replies`) does not
- * support `$orderby`, so results are always returned in ascending (oldest-first) order.
- * Combined with the `$top` cap of 50, this means only the **oldest 50 replies** are
- * returned for long threads — newer replies are silently omitted. There is currently no
- * Graph API workaround for this; pagination via `@odata.nextLink` can retrieve more
- * replies but still in ascending order only.
- */
 export async function fetchThreadReplies(
   token: string,
   groupId: string,
   channelId: string,
   messageId: string,
-  limit = 50,
   deadline?: MSTeamsRequestDeadline,
 ): Promise<GraphThreadMessage[]> {
-  const top = Math.min(Math.max(limit, 1), 50);
-  const path = `/teams/${encodeURIComponent(groupId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/replies?$top=${top}`;
-  const res = await fetchGraphJson<GraphResponse<GraphThreadMessage>>({
+  const path = `/teams/${encodeURIComponent(groupId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/replies?$top=50`;
+  const { items, truncated } = await fetchAllGraphPages<GraphThreadMessage>({
     token,
     path,
+    maxPages: MAX_REPLY_PAGES,
     ...(deadline ? { deadline } : {}),
   });
-  return res.value ?? [];
+  if (truncated) {
+    throw new Error("MS Teams thread replies pagination did not reach the newest replies");
+  }
+
+  if (items.length <= 50) {
+    return items;
+  }
+  const hasCompleteTimestamps = items.every((item) =>
+    Number.isFinite(Date.parse(item.createdDateTime ?? "")),
+  );
+  if (!hasCompleteTimestamps) {
+    throw new Error("MS Teams thread replies have incomplete timestamps");
+  }
+  return items.toSorted(compareThreadMessagesChronologically).slice(-50);
 }
 
 type ThreadContextMessage = {

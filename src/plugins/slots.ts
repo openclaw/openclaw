@@ -1,4 +1,3 @@
-/** Applies mutually exclusive plugin slot selection for memory and context-engine plugins. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -21,7 +20,6 @@ const DEFAULT_SLOT_BY_KEY: Record<PluginSlotKey, string> = {
 
 const PLUGIN_SLOT_KEYS = Object.keys(DEFAULT_SLOT_BY_KEY) as PluginSlotKey[];
 
-/** Normalize a kind field to an array for uniform iteration. */
 function normalizeKinds(kind?: PluginKind | PluginKind[]): PluginKind[] {
   if (!kind) {
     return [];
@@ -29,15 +27,10 @@ function normalizeKinds(kind?: PluginKind | PluginKind[]): PluginKind[] {
   return Array.isArray(kind) ? kind : [kind];
 }
 
-/** Check whether a plugin's kind field includes a specific kind. */
 export function hasKind(kind: PluginKind | PluginKind[] | undefined, target: PluginKind): boolean {
-  if (!kind) {
-    return false;
-  }
-  return Array.isArray(kind) ? kind.includes(target) : kind === target;
+  return normalizeKinds(kind).includes(target);
 }
 
-/** Order-insensitive equality check for two kind values (string or array). */
 export function kindsEqual(
   a: PluginKind | PluginKind[] | undefined,
   b: PluginKind | PluginKind[] | undefined,
@@ -47,19 +40,16 @@ export function kindsEqual(
   return aN.length === bN.length && aN.every((k, i) => k === bN[i]);
 }
 
-/** Return all slot keys that a plugin's kind field maps to. */
 function slotKeysForPluginKind(kind?: PluginKind | PluginKind[]): PluginSlotKey[] {
   return normalizeKinds(kind)
     .map((k) => SLOT_BY_KIND[k])
     .filter((k): k is PluginSlotKey => k != null);
 }
 
-/** Returns the implicit plugin id that owns a slot before config overrides it. */
 export function defaultSlotIdForKey(slotKey: PluginSlotKey): string {
   return DEFAULT_SLOT_BY_KEY[slotKey];
 }
 
-/** Raw `plugins.slots[key]`: `none` turns the slot off, blank leaves it unset. */
 export function normalizeSlotValue(value: unknown): string | null | undefined {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed) {
@@ -71,11 +61,6 @@ export function normalizeSlotValue(value: unknown): string | null | undefined {
   return trimmed;
 }
 
-/**
- * How a configured slot reads. The single owner of the rule: an unset slot is
- * the implicit default owner, never "whichever plugin happens to be enabled".
- * Config normalization and the Control UI both resolve slots through this.
- */
 type SlotSelection =
   | { kind: "default"; pluginId: string }
   | { kind: "off" }
@@ -89,10 +74,26 @@ export function resolveSlotSelection(slotKey: PluginSlotKey, value: unknown): Sl
   return normalized === null ? { kind: "off" } : { kind: "pinned", pluginId: normalized };
 }
 
-/** Resets every slot currently owned by a plugin to its implicit default. */
+export function resolveRetainedContextEngineIds(
+  config: OpenClawConfig,
+  pluginId: string,
+  removedPluginIds: readonly string[] = [pluginId],
+): string[] {
+  const owners = Object.values(config.plugins?.installs ?? {}).flatMap((record) =>
+    Object.entries(record.contextEngineIdsByPlugin ?? {}),
+  );
+  const declarations = owners.filter(([id]) => id === pluginId);
+  const ids = declarations.length ? declarations.flatMap(([, values]) => values) : [pluginId];
+  return [...new Set(ids)].filter(
+    (id) =>
+      !owners.some(([owner, values]) => !removedPluginIds.includes(owner) && values.includes(id)),
+  );
+}
+
 export function resetPluginSlotsToDefaults(
   slots: PluginSlotsConfig | undefined,
   pluginId: string,
+  contextEngineIds?: readonly string[],
 ): PluginSlotsConfig | undefined {
   if (!slots) {
     return slots;
@@ -100,7 +101,8 @@ export function resetPluginSlotsToDefaults(
   const next = { ...slots };
   let changed = false;
   for (const slotKey of PLUGIN_SLOT_KEYS) {
-    if (slots[slotKey] !== pluginId) {
+    const ownedIds = slotKey === "contextEngine" ? (contextEngineIds ?? [pluginId]) : [pluginId];
+    if (!ownedIds.includes(slots[slotKey] ?? "")) {
       continue;
     }
     delete next[slotKey];
@@ -109,21 +111,17 @@ export function resetPluginSlotsToDefaults(
   return changed ? (Object.keys(next).length === 0 ? undefined : next) : slots;
 }
 
-type SlotSelectionResult = {
-  config: OpenClawConfig;
-  warnings: string[];
-  changed: boolean;
-};
-
-/** Updates config so the selected plugin owns all slots implied by its kind. */
 export function applyExclusiveSlotSelection(params: {
   config: OpenClawConfig;
   selectedId: string;
   selectedKind?: PluginKind | PluginKind[];
-}): SlotSelectionResult {
+  contextEngineIds?: readonly string[];
+  legacyContextEngineOwnerId?: string;
+  warn?: (message: string) => void;
+}): OpenClawConfig {
   const slotKeys = slotKeysForPluginKind(params.selectedKind);
   if (slotKeys.length === 0) {
-    return { config: params.config, warnings: [], changed: false };
+    return params.config;
   }
 
   const pluginsConfig = params.config.plugins ?? {};
@@ -133,8 +131,32 @@ export function applyExclusiveSlotSelection(params: {
 
   for (const slotKey of slotKeys) {
     const prevSlot = slots[slotKey];
-    const nextSlot =
-      params.selectedId === defaultSlotIdForKey(slotKey) ? undefined : params.selectedId;
+    let selectedSlotId = params.selectedId;
+    if (slotKey === "contextEngine" && params.contextEngineIds !== undefined) {
+      const engineIds = params.contextEngineIds;
+      const onlyEngineId = engineIds[0];
+      if (prevSlot && engineIds.includes(prevSlot)) {
+        continue;
+      }
+      if (engineIds.length !== 1 || !onlyEngineId) {
+        params.warn?.(
+          `Plugin "${params.selectedId}" declares multiple context engines. Set plugins.slots.contextEngine explicitly to one of: ${engineIds.join(", ")}. The current selection is unchanged.`,
+        );
+        continue;
+      }
+      if (
+        prevSlot &&
+        prevSlot !== defaultSlotIdForKey(slotKey) &&
+        (prevSlot !== params.selectedId || params.legacyContextEngineOwnerId !== params.selectedId)
+      ) {
+        params.warn?.(
+          `Preserved explicit context engine selection "${prevSlot}". To use "${params.selectedId}", set plugins.slots.contextEngine to "${engineIds[0]}".`,
+        );
+        continue;
+      }
+      selectedSlotId = onlyEngineId;
+    }
+    const nextSlot = selectedSlotId === defaultSlotIdForKey(slotKey) ? undefined : selectedSlotId;
     if (nextSlot === undefined) {
       delete slots[slotKey];
     } else {
@@ -147,21 +169,17 @@ export function applyExclusiveSlotSelection(params: {
   }
 
   if (!anyChanged) {
-    return { config: params.config, warnings: [], changed: false };
+    return params.config;
   }
 
   const { slots: _previousSlots, ...pluginsWithoutSlots } = pluginsConfig;
 
   return {
-    config: {
-      ...params.config,
-      plugins: {
-        ...pluginsWithoutSlots,
-        ...(Object.keys(slots).length > 0 ? { slots } : {}),
-        entries,
-      },
+    ...params.config,
+    plugins: {
+      ...pluginsWithoutSlots,
+      ...(Object.keys(slots).length > 0 ? { slots } : {}),
+      entries,
     },
-    warnings: [],
-    changed: true,
   };
 }

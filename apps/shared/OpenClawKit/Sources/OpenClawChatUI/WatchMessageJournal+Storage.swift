@@ -9,11 +9,7 @@ extension OpenClawWatchMessageJournal {
     }
 
     static func encode(_ value: some Encodable) throws -> String {
-        let data = try OpenClawWatchChatDeliveryCodec.canonicalData(value)
-        guard let result = String(bytes: data, encoding: .utf8) else {
-            throw CocoaError(.fileWriteInapplicableStringEncoding)
-        }
-        return result
+        try String(bytes: OpenClawWatchChatDeliveryCodec.canonicalData(value), encoding: .utf8)!
     }
 
     static func fingerprint(_ command: OpenClawWatchChatDeliveryCommand) throws -> Data {
@@ -36,6 +32,7 @@ extension OpenClawWatchMessageJournal {
         _ db: Database,
         entry: OpenClawWatchMessageEntry,
         outcome: OpenClawWatchChatDeliveryOutcome,
+        isSideAnswer: Bool = false,
         nowMs: Int64) throws
     {
         guard let command = entry.command else { throw DatabaseError(message: "The Watch command is missing.") }
@@ -43,7 +40,10 @@ extension OpenClawWatchMessageJournal {
             context: command.context,
             commandId: command.commandId,
             state: .terminal(OpenClawWatchChatDeliveryTerminal(
-                receiptId: UUID().uuidString, outcome: outcome, runId: entry.acceptedRunID, completedAtMs: nowMs)))
+                receiptId: OpenClawWatchChatDeliveryTerminal.makeReceiptID(isSideAnswer: isSideAnswer),
+                outcome: outcome,
+                runId: entry.acceptedRunID,
+                completedAtMs: nowMs)))
         try OpenClawWatchChatDeliveryCodec.validateReceipt(receipt)
         try db.execute(
             sql: """
@@ -63,6 +63,9 @@ extension OpenClawWatchMessageJournal {
         }
     }
 
+    static let gatewayRemovalPending = OpenClawWatchChatDeliveryError(
+        code: "gateway_removal_pending", message: "Finish removing or restoring this Gateway on iPhone.")
+
     static func requireGatewayAvailable(_ db: Database, gatewayID: String) throws {
         let pending = try Bool.fetchOne(
             db,
@@ -71,10 +74,7 @@ extension OpenClawWatchMessageJournal {
                 WHERE gateway_hash = ? AND cleanup_phase IN (1, 2, 3))
             """,
             arguments: [OpenClawClientDatabases.gatewayIdentityHash(gatewayID)]) == true
-        guard !pending else {
-            throw OpenClawWatchChatDeliveryError(
-                code: "gateway_removal_pending", message: "Finish removing or restoring this Gateway on iPhone.")
-        }
+        guard !pending else { throw self.gatewayRemovalPending }
     }
 
     static func requireContext(
@@ -206,6 +206,7 @@ extension OpenClawWatchMessageJournal {
             gatewayStableID: $0,
             routeGeneration: row["route_generation"]) }
         return OpenClawWatchMessageEntry(
+            kind: row["kind"],
             commandId: row["command_id"],
             owner: owner,
             command: command,

@@ -1,13 +1,11 @@
-// Test fixtures create isolated agent/session store directories for session tests.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { applySessionEntryLifecycleMutation, replaceSessionEntrySync } from "./session-accessor.js";
-import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 
-/** Creates and cleans a temporary session store fixture around each test. */
 export function useTempSessionsFixture(prefix: string) {
   let tempDir = "";
   let storePath = "";
@@ -34,7 +32,6 @@ export function useTempSessionsFixture(prefix: string) {
 export async function runByteLimitedArchiveCleanupFixture(storePath: string): Promise<string[]> {
   const sessionIds = ["worker-byte-session-0", "worker-byte-session-1"];
   const largeContent = "x".repeat(33 * 1024 * 1024);
-  // Seed without automatic maintenance competing with the explicit cleanup's batch observer.
   for (const [index, sessionId] of sessionIds.entries()) {
     const sessionKey = `agent:main:hook:worker-byte-${index}`;
     replaceSessionEntrySync({ sessionKey, storePath }, { sessionId, updatedAt: index });

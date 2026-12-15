@@ -12,24 +12,24 @@ import {
   type SlackQaMessageScenarioRun,
 } from "./slack-live.contracts.js";
 
-export function buildSlackChartMessageToolArgs(summaryText: string) {
+function buildSlackPresentationMessageToolArgs<T>(summaryText: string, block: T) {
   return {
     action: "send",
     message: summaryText,
-    presentation: {
-      blocks: [
-        {
-          type: "chart",
-          chartType: "line",
-          title: SLACK_QA_CHART_TITLE,
-          categories: [...SLACK_QA_CHART_CATEGORIES],
-          series: [{ name: SLACK_QA_CHART_SERIES_NAME, values: [...SLACK_QA_CHART_VALUES] }],
-          xLabel: SLACK_QA_CHART_X_LABEL,
-          yLabel: SLACK_QA_CHART_Y_LABEL,
-        },
-      ],
-    },
+    presentation: { blocks: [block] },
   };
+}
+
+export function buildSlackChartMessageToolArgs(summaryText: string) {
+  return buildSlackPresentationMessageToolArgs(summaryText, {
+    type: "chart",
+    chartType: "line",
+    title: SLACK_QA_CHART_TITLE,
+    categories: [...SLACK_QA_CHART_CATEGORIES],
+    series: [{ name: SLACK_QA_CHART_SERIES_NAME, values: [...SLACK_QA_CHART_VALUES] }],
+    xLabel: SLACK_QA_CHART_X_LABEL,
+    yLabel: SLACK_QA_CHART_Y_LABEL,
+  });
 }
 
 export function renderSlackChartAccessibleText(summaryText: string) {
@@ -44,21 +44,13 @@ export function renderSlackChartAccessibleText(summaryText: string) {
 }
 
 export function buildSlackTableMessageToolArgs(summaryText: string) {
-  return {
-    action: "send",
-    message: summaryText,
-    presentation: {
-      blocks: [
-        {
-          type: "table",
-          caption: SLACK_QA_TABLE_CAPTION,
-          headers: [...SLACK_QA_TABLE_HEADERS],
-          rows: SLACK_QA_TABLE_ROWS.map((row) => [...row]),
-          rowHeaderColumnIndex: 0,
-        },
-      ],
-    },
-  };
+  return buildSlackPresentationMessageToolArgs(summaryText, {
+    type: "table",
+    caption: SLACK_QA_TABLE_CAPTION,
+    headers: [...SLACK_QA_TABLE_HEADERS],
+    rows: SLACK_QA_TABLE_ROWS.map((row) => [...row]),
+    rowHeaderColumnIndex: 0,
+  });
 }
 
 export function renderSlackTableAccessibleText(summaryText: string) {
@@ -84,7 +76,6 @@ function hasSlackCommentaryLaneMarker(
   message: { blockText?: string[]; text: string },
   marker: string,
 ) {
-  // A progress card can contain several authored rows within one Slack message.
   if (
     message.text
       .split(/\r?\n/u)
@@ -101,22 +92,15 @@ function hasSlackCommentaryLaneMarker(
 }
 
 function isSlackSafeExecSummary(message: { text: string }) {
-  // Slack history converts Unicode emoji to colon names; captured writes retain Unicode.
-  return /^(?:🛠️|:hammer_and_wrench:) Exec$/u.test(message.text.trim());
+  return message.text.trim() === "Exec";
 }
 
 function hasSlackExecHeader(message: { blockText?: string[]; text: string }) {
-  // Full output includes the runtime's command-derived label after the Exec glyph.
-  if (/^(?:🛠️|:hammer_and_wrench:) \S.*$/u.test(message.text.split(/\r?\n/u)[0]?.trim() ?? "")) {
+  if (/^Exec(?:$|[:\s])/u.test(message.text.split(/\r?\n/u)[0]?.trim() ?? "")) {
     return true;
   }
-  // Compact progress cards keep the native tool row in Block Kit while their
-  // fallback text remains a generic status headline. Command-derived suffixes
-  // can be truncated, so identify the row by its stable native label.
   return (message.blockText ?? []).some((text) =>
-    text
-      .split(/\r?\n/u)
-      .some((line) => /^(?:(?:•|🛠️|:hammer_and_wrench:) \*Exec\*|Exec) — \S/u.test(line.trim())),
+    text.split(/\r?\n/u).some((line) => /^(?:• \*Exec\*|Exec) — \S/u.test(line.trim())),
   );
 }
 
@@ -165,8 +149,6 @@ export function buildSlackProgressCommentaryRun(
   expectation: SlackProgressCommentaryExpectation,
 ): SlackQaMessageScenarioRun {
   const suffix = randomUUID().slice(0, 8).toUpperCase();
-  // Slack mrkdwn escapes underscores in progress drafts. Hyphenated markers
-  // stay byte-identical across draft edits and final-message reads.
   const commentaryMarker = `SLACK-QA-COMMENTARY-${suffix}`;
   const toolMarker = `SLACK-QA-TOOL-${suffix}`;
   const outputMarker = `SLACK-QA-OUTPUT-${suffix}`;
@@ -184,8 +166,6 @@ export function buildSlackProgressCommentaryRun(
     verifyObserved: ({ finalMessage, messages }) => {
       function fail(reason: string): never {
         const identities = new Map<string, number>();
-        // Failure artifacts may be public. Emit only closed presentation facts,
-        // never message text, platform ids, command text, or credential fields.
         const presentation = new Set<string>();
         for (const message of messages) {
           if (message.ts && !identities.has(message.ts)) {
@@ -213,8 +193,6 @@ export function buildSlackProgressCommentaryRun(
                   ? "sleep-without-marker"
                   : "other",
           });
-          // Repeated history polls must not crowd the distinct captured writes
-          // out of the bounded failure artifact. Assertions still see every write.
           presentation.delete(facts);
           presentation.add(facts);
           if (presentation.size > 16) {
@@ -245,8 +223,6 @@ export function buildSlackProgressCommentaryRun(
       if (commentaryTs === finalMessage.ts) {
         fail("expected Slack progress commentary to stay separate from the fresh final");
       }
-      // Slack prefixes durable standalone commentary with the same glyph used by
-      // draft-lane rendering, so message identity—not that marker—owns dedupe proof.
       if (expectation.commentary !== "standalone") {
         const commentaryLaneTimestamps = new Set(
           commentaryMessages
@@ -271,7 +247,8 @@ export function buildSlackProgressCommentaryRun(
                 observedSlackText(message).includes(marker),
               ) ||
               hasSlackExecHeader(message) ||
-              /\bsleep\s+5\b/u.test(observedSlackText(message)),
+              /\bsleep\s+5\b/u.test(observedSlackText(message)) ||
+              message.ts !== commentaryTs,
           )
           .map((message) => message.ts),
       );
@@ -283,6 +260,9 @@ export function buildSlackProgressCommentaryRun(
                 observedSlackText(message).includes(marker),
               ) ||
               (hasSlackExecHeader(message) && !isSlackSafeExecSummary(message)),
+          ) ||
+          progressMessages.some(
+            (message) => message.ts !== commentaryTs && !isSlackSafeExecSummary(message),
           )
         ) {
           fail("command details and output must stay hidden in verbose-on progress");
@@ -305,16 +285,14 @@ export function buildSlackProgressCommentaryRun(
           fail("expected commentary and tool progress on one Slack draft identity");
         }
       } else if (expectation.toolProgress === "standalone") {
-        const toolMessages = progressMessages.filter(hasSlackExecHeader);
+        const toolMessages = progressMessages.filter((message) => message.ts !== commentaryTs);
         const hasOutputLine = (message: (typeof toolMessages)[number]) =>
           observedSlackText(message)
             .split(/\r?\n/u)
             .some((line) => line.trim() === outputMarker);
-        // Slack's delivery transform can strip command headers while retaining output.
         const outputTimestamps = new Set(
           progressMessages.filter(hasOutputLine).map((message) => message.ts),
         );
-        // The built-in runtime sends a summary at tool start and output at completion.
         const summaryTimestamps = new Set(
           toolMessages
             .filter((message) => !hasOutputLine(message) && !/[\r\n]/u.test(message.text.trim()))

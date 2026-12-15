@@ -1,4 +1,3 @@
-// Approval kind is shared by exec and plugin approval routing surfaces.
 import type { ExecApprovalRequest, ExecApprovalResolved } from "./exec-approvals-core.js";
 import type { PluginApprovalRequest, PluginApprovalResolved } from "./plugin-approvals.js";
 import type {
@@ -9,7 +8,6 @@ import type {
 export type ChannelApprovalKind = "exec" | "plugin" | "system-agent";
 export type ApprovalRequestChannelRouteClass = "bound-or-explicit" | "unbound";
 
-/** Backward-compatible request shape accepted from Gateway events and replay. */
 export type ApprovalRequestInput =
   | ExecApprovalRequest
   | PluginApprovalRequest
@@ -20,7 +18,6 @@ export type ApprovalResolved =
   | PluginApprovalResolved
   | SystemAgentApprovalResolved;
 
-/** Canonical request shape used after the Gateway read boundary. */
 export type ApprovalRequest =
   | (ExecApprovalRequest & { approvalKind: "exec" })
   | (PluginApprovalRequest & { approvalKind: "plugin" })
@@ -35,33 +32,34 @@ export type NormalizedApprovalRequest<TRequest extends ApprovalRequestInput> =
         ? TRequest & { approvalKind: "system-agent" }
         : never;
 
-function deriveApprovalRequestKind(request: { request: object }): ChannelApprovalKind {
+export function resolveApprovalRequestKind(request: { request: object }): ChannelApprovalKind {
   const isSystemAgent = "proposalHash" in request.request && "sessionId" in request.request;
   if (isSystemAgent) {
     return "system-agent";
   }
   const isExec = "command" in request.request;
   const isPlugin = "title" in request.request && "description" in request.request;
-  if ([isSystemAgent, isExec, isPlugin].filter(Boolean).length !== 1) {
+  if (isExec === isPlugin) {
     throw new Error("approval request payload does not identify exactly one owner");
   }
   return isExec ? "exec" : "plugin";
 }
 
+export function isApprovalRequestKind(
+  request: Pick<ApprovalRequestInput, "id" | "request" | "createdAtMs" | "expiresAtMs">,
+  kind: ChannelApprovalKind,
+): request is ApprovalRequestInput {
+  return resolveApprovalRequestKind(request) === kind;
+}
+
 function isExecApprovalRequest(request: ApprovalRequestInput): request is ExecApprovalRequest {
-  return deriveApprovalRequestKind(request) === "exec";
+  return resolveApprovalRequestKind(request) === "exec";
 }
 
 export function isPluginApprovalRequest(request: {
   request: object;
 }): request is PluginApprovalRequest {
-  return deriveApprovalRequestKind(request) === "plugin";
-}
-
-function isSystemAgentApprovalRequest(
-  request: ApprovalRequestInput,
-): request is SystemAgentApprovalRequest {
-  return deriveApprovalRequestKind(request) === "system-agent";
+  return resolveApprovalRequestKind(request) === "plugin";
 }
 
 function hasExecApprovalKind(
@@ -76,11 +74,6 @@ function hasPluginApprovalKind(
   return request.approvalKind === "plugin";
 }
 
-/**
- * Normalizes old wire/persisted requests at the read boundary. The payload remains
- * authoritative so untrusted descriptive metadata can never select an approval owner.
- * Return a copy so deriving metadata never changes legacy serialized input.
- */
 export function normalizeApprovalRequest<TRequest extends ApprovalRequestInput>(
   request: TRequest,
 ): NormalizedApprovalRequest<TRequest>;
@@ -94,13 +87,5 @@ export function normalizeApprovalRequest(request: ApprovalRequestInput): Approva
   if (isPluginApprovalRequest(request)) {
     return hasPluginApprovalKind(request) ? request : { ...request, approvalKind: "plugin" };
   }
-  if (isSystemAgentApprovalRequest(request)) {
-    return { ...request, approvalKind: "system-agent" };
-  }
-  throw new Error("approval request payload does not identify exactly one owner");
-}
-
-/** Resolve approval ownership from the typed request payload, never from id spelling. */
-export function resolveApprovalRequestKind(request: { request: object }): ChannelApprovalKind {
-  return deriveApprovalRequestKind(request);
+  return { ...request, approvalKind: "system-agent" };
 }

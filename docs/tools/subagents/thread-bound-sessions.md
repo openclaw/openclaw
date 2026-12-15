@@ -14,6 +14,11 @@ its own new thread. Follow-up user messages in that thread keep routing to the
 same sub-agent session, while the conversation you spawned it from stays with
 your agent.
 
+Embedded and CLI-backed agents use the current conversation for thread spawning.
+The runtime advertises thread-bound spawning only when it can identify that
+conversation and the channel policy permits spawning. Caller-provided MCP
+conversation headers do not authorize a thread binding.
+
 ### Thread supporting channels
 
 `sessions_spawn` with `thread: true` always opens a new child thread; it never
@@ -101,11 +106,11 @@ remain spawnable while inheriting defaults.
 
 ### Auto-archive
 
-- Sub-agent sessions are automatically archived after `agents.defaults.subagents.archiveAfterMinutes` (default `60`).
-- Archive uses `sessions.delete` and renames the transcript to `*.deleted.<timestamp>` (same folder).
-- `cleanup: "delete"` archives immediately after announce (still keeps the transcript via rename).
-- Auto-archive is best-effort; pending timers are lost if the gateway restarts.
-- Configured run timeouts do **not** auto-archive; they only stop the run. The session remains until auto-archive.
+- `agents.defaults.subagents.archiveAfterMinutes` sets the retention window for completed swarm collector results and provides a fallback for one-shot runs with `cleanup: "delete"`. The default is `60`; `0` disables the deadline, not immediate cleanup. A collector group is eligible only when all its members are ready for archive.
+- Ordinary runs with `cleanup: "keep"` (the default) and persistent sessions do not get this auto-archive deadline. They remain subject to separate [session maintenance](/concepts/session#session-maintenance).
+- With `cleanup: "delete"`, OpenClaw normally removes the session and archives its transcript after the completion handoff.
+- Auto-archive is best-effort. The Gateway restores retention deadlines and sweeps overdue runs after startup, then continues sweeping periodically.
+- A run timeout stops execution; it does not itself archive the session.
 - Auto-archive applies equally at every sub-agent depth.
 - Browser cleanup is separate from archive cleanup: tracked browser tabs/processes are best-effort closed when the run finishes, even if the transcript/session record is kept.
 
@@ -115,3 +120,7 @@ captured ownership; it does not remove a later registration.
 
 The `subagent_ended` plugin hook is best-effort. Hook execution or plugin runtime
 loading failures are logged and do not abort sub-agent cleanup.
+
+Periodic context-engine cleanup continues after the request that started it ends.
+Best-effort context-engine cleanup failures log the redacted error, cleanup reason,
+and masked child session key.

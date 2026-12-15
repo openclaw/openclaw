@@ -1,128 +1,161 @@
-/**
- * In-memory registry for bash exec sessions.
- * Tracks running/backgrounded sessions, bounded pending output, finished
- * session retention, and process cleanup for reconnect/poll flows.
- */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
+import type { ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
   TerminationReason,
 } from "../process/supervisor/types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { notifyListeners } from "../shared/listeners.js";
+import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
-import { readEnvInt } from "./bash-tools.shared.js";
+import {
+  finishPendingReplay,
+  type PendingStreams,
+  ProcessOutput,
+  renderPendingOutput,
+} from "./bash-process-output.js";
+import { hasExitWake } from "./bash-tools.exec-output.js";
+import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
-const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const MIN_JOB_TTL_MS = 60 * 1000; // 1 minute
-const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
+export { tail } from "./bash-process-output.js";
+
+const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
+const MIN_JOB_TTL_MS = 60 * 1000;
+const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
 
 function clampTtl(value: number | undefined) {
-  if (value === undefined || Number.isNaN(value)) {
-    return DEFAULT_JOB_TTL_MS;
-  }
-  return Math.min(Math.max(value, MIN_JOB_TTL_MS), MAX_JOB_TTL_MS);
+  return clampWithDefault(value, DEFAULT_JOB_TTL_MS, MIN_JOB_TTL_MS, MAX_JOB_TTL_MS);
 }
 
 const defaultJobTtlMs = clampTtl(readEnvInt("OPENCLAW_BASH_JOB_TTL_MS", "PI_BASH_JOB_TTL_MS"));
 
-/** Resolves the retention duration captured by one admitted exec process. */
 export function resolveProcessCleanupMs(value?: number): number {
   return value === undefined ? defaultJobTtlMs : clampTtl(value);
 }
 
-/** Lifecycle status recorded for background process sessions. */
 type ProcessStatus = "running" | "completed" | "failed" | "killed";
 
-/** Removes one queued notify-on-exit event, if it is still pending. */
 type NotifyOnExitRemoval = () => boolean;
 
-type PendingOutputChunk = {
-  stream: "stdout" | "stderr";
-  text: string;
-};
+type PollOutput = { output: string; outputDropped: boolean };
 
-type PendingPollDelivery = {
-  output: string;
-  outputDropped: boolean;
+type PendingPollDelivery = PollOutput & {
   scope: object;
+  recovery?: PendingStreams | PollOutput;
 };
 
-/** One process record from execution through completed retention. */
 export interface ProcessSession {
   id: string;
   command: string;
+  title?: string;
   scopeKey?: string;
   sessionKey?: string;
-  /** Admission-owned duration; another agent's tools cannot change this result's lifetime. */
+  sandboxContainerName?: string;
   readonly cleanupMs: number;
-  /** Agent owner frozen when the exec process starts. */
   agentId?: string;
-  /** Start-time routing policy for detached exec system events. */
+  durable?: {
+    observe: () => Promise<void>;
+    setWakeRetired?: (retired: boolean) => Promise<void>;
+    cancel: (assertCurrent?: () => void) => void;
+    remove: () => void;
+    finalize: () => Promise<void>;
+    drain: () => Promise<void>;
+  };
+  startedByRunId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  notifySessionTarget?: SessionEventTarget;
+  operatorSource?: QueuedOperatorRecoverySource;
+  exitWakeAfterYield?: true;
+  resumesYieldedRun?: boolean;
+  yieldWaiterRunId?: string;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
-  /** Set only after a terminal poll result is delivered or persisted. */
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
-  // Deprecated declaration-closure compatibility only; runtime never uses this.
-  // ProcessSupervisor owns raw processes. Remove when the public Plugin SDK closure no
-  // longer reaches registry types, or at the next compatible boundary change.
   child?: ChildProcessWithoutNullStreams;
-  /** Retain the exact process producer while backend finalization is pending. */
   processActivity?: ProcessRunActivity;
   stdin?: ManagedRunStdin;
   pid?: number;
   startedAt: number;
-  /** Set only on admission to completed retention; survives index removal. */
   endedAt?: number;
   expiresAt?: number;
   cwd?: string;
   maxOutputChars: number;
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
-  /** Live chunks become frozen text at completion, releasing the chunk graph. */
-  pendingOutput: PendingOutputChunk[] | string;
+  pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
-  /** Output was dropped from the pending poll buffers since their last drain. */
   pendingOutputDropped: boolean;
-  /** Output prepared for a poll but not yet attached to the agent transcript. */
   pendingPollDelivery?: PendingPollDelivery;
-  aggregated: string;
-  tail: string;
+  output: ProcessOutput;
+  outputFile?: PrivateTempFileStream;
+  logPath?: string;
+  readonly aggregated: string;
+  readonly tail: string;
   exitCode?: number | null;
   exitSignal?: NodeJS.Signals | number | null;
   exitReason?: TerminationReason;
-  /** Explicit process/task stop intent; the terminal reason still owns confirmation. */
   cancellationRequested?: boolean;
-  /** Cleanup failure prevents an intentional stop from being treated as successful observation. */
+  requiredSubagentHandoff?: true;
+  retainAfterExit?: boolean;
+  requestCancelled?: boolean;
+  cleanupUncertain?: boolean;
   finalizationFailed?: boolean;
-  /** Preserve the lifecycle owner's verdict for polls that captured the running session. */
   terminalStatus?: Exclude<ProcessStatus, "running">;
   noOutputTimedOut?: boolean;
   exited: boolean;
-  /** Process exit observed; backend cleanup still owns the terminal transition. */
   finalizing?: boolean;
   truncated: boolean;
   backgrounded: boolean;
-  /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
+  independentService?: true;
+  accessLossOwners?: readonly ExecRequestOwner[];
+  adopted?: {
+    stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
+  };
   cursorKeyMode: "unknown" | "normal" | "application";
+  bracketedPasteEnabled?: boolean;
 }
 
+export function createProcessSession(
+  params: Omit<ProcessSession, "output" | "aggregated" | "tail" | "pendingOutput">,
+): ProcessSession {
+  const output = new ProcessOutput();
+  return {
+    ...params,
+    output,
+    pendingOutput: { stdout: new ProcessOutput(), stderr: new ProcessOutput() },
+    get aggregated() {
+      return output.text();
+    },
+    get tail() {
+      return output.text(2000);
+    },
+  };
+}
+
+const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
+const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
-// Display uses start chronology; retained records are evicted in completion order.
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
-// Promotion stays live when process removal clears its presentation state.
+const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
 const activeExecSessions = new Map<
   string,
   { session: ProcessSession; promoted: boolean; settled?: Deferred }
@@ -130,20 +163,176 @@ const activeExecSessions = new Map<
 let finishedSessionOutputChars = 0;
 
 let sweeper: NodeJS.Timeout | null = null;
+let sweeperDueAt = 0;
+let observeDurableProcesses: (() => Promise<void>) | undefined;
 
-/** Return whether a process session id is live, retained, or reserved for notification. */
+export function setDurableProcessObserver(observer: (() => Promise<void>) | undefined) {
+  observeDurableProcesses = observer;
+  scheduleSweeper();
+}
+
+type ExitWakeRecorder = {
+  backgrounded: (session: ProcessSession) => void;
+  exited: (session: ProcessSession) => void;
+  hasPendingWake?: (chat: { agentId: string; sessionKey: string }) => boolean;
+};
+let exitWakeRecorder: ExitWakeRecorder | undefined;
+
+export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
+  exitWakeRecorder = recorder;
+}
+
+function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
+  return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+type ExecChat = { agentId: string; sessionKey: string };
+const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
+const processChat = (session: ProcessSession) =>
+  session.sessionKey && session.agentId
+    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
+    : undefined;
+
+export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
+  const key = execChatKey(chat);
+  return listRunningSessions().filter((session) => processChat(session) === key);
+}
+
+export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
+  if (!chat?.sessionKey) {
+    return [];
+  }
+  return listChatRunningSessions(chat).filter(
+    (session) =>
+      !session.cancellationRequested &&
+      (hasExitWake(session) ||
+        (session.resumesYieldedRun !== undefined &&
+          session.notifyOnExit === true &&
+          session.notifySessionTarget !== undefined)),
+  );
+}
+
+export function hasExecYieldWake(chat: ExecChat): boolean {
+  if (
+    hasPendingExitWake(chat) ||
+    listYieldAwaitableExecs(chat).some((session) => session.resumesYieldedRun !== false)
+  ) {
+    return true;
+  }
+  const key = execChatKey(chat);
+  return listFinishedSessions().some(
+    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
+  );
+}
+type ProcessChange = { sessionKey: string; agentId?: string };
+const changeListeners = new Set<(target: ProcessChange) => void>();
+const pendingChanges = new Map<string, Set<string | undefined>>();
+let changeTimer: NodeJS.Timeout | undefined;
+
+export function onBackgroundProcessesChanged(listener: (target: ProcessChange) => void) {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+    if (changeListeners.size === 0) {
+      clearTimeout(changeTimer);
+      changeTimer = undefined;
+      pendingChanges.clear();
+    }
+  };
+}
+
+function queueProcessChange(session: ProcessSession) {
+  const sessionKey = session.scopeKey ?? session.sessionKey;
+  if (!sessionKey || changeListeners.size === 0) {
+    return;
+  }
+  const agents = pendingChanges.get(sessionKey);
+  if (agents) {
+    agents.add(session.agentId);
+  } else {
+    pendingChanges.set(sessionKey, new Set([session.agentId]));
+  }
+  changeTimer ??= runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      changeTimer = undefined;
+      const changes = [...pendingChanges];
+      pendingChanges.clear();
+      for (const [changedSessionKey, agentIds] of changes) {
+        for (const agentId of agentIds) {
+          notifyListeners(changeListeners, { sessionKey: changedSessionKey, agentId });
+        }
+      }
+    }, 5_000).unref(),
+  );
+}
+
+function releaseYieldWaiter(session: ProcessSession) {
+  const runId = session.yieldWaiterRunId;
+  if (!runId) {
+    return;
+  }
+  const waiters = yieldWaiters.get(runId);
+  waiters?.delete(session);
+  if (!waiters?.size) {
+    yieldWaiters.delete(runId);
+  }
+  delete session.yieldWaiterRunId;
+}
+
+export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+  releaseYieldWaiter(session);
+  if (runId) {
+    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
+    waiters.add(session);
+    yieldWaiters.set(runId, waiters);
+    session.yieldWaiterRunId = runId;
+  }
+  const rearm = session.resumesYieldedRun === false;
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
+  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  const writes: Promise<void>[] = [];
+  for (const session of yieldWaiters.get(runId) ?? []) {
+    if (!matchesProcessOwner(session, { agentId, sessionKey })) {
+      continue;
+    }
+    releaseYieldWaiter(session);
+    session.resumesYieldedRun = false;
+    const write = session.durable?.setWakeRetired?.(true);
+    if (write) {
+      writes.push(write);
+    }
+    removeNotifyOnExit(session);
+    queueProcessChange(session);
+  }
+  return writes;
+}
+
 export function isProcessSessionIdTaken(id: string): boolean {
   return runningSessions.has(id) || finishedSessions.has(id) || activeExecSessions.has(id);
 }
 
-/** Adds a running session; retention starts only after background completion. */
 export function addSession(session: ProcessSession) {
   processSessionStartOrders.set(session, nextProcessSessionStartOrder++);
+  processInstances.set(session, {
+    id: randomUUID(),
+    ownerDigest: session.sessionKey ? sha256Hex(session.sessionKey) : undefined,
+  });
   runningSessions.set(session.id, session);
   activeExecSessions.set(session.id, { session, promoted: session.backgrounded });
+  if (session.backgrounded) {
+    queueProcessChange(session);
+  }
+  if (session.durable) {
+    scheduleSweeper();
+  }
 }
 
-/** Sorts registered process records newest-first, including same-millisecond starts. */
 export function compareProcessSessionStartOrder(
   left: { startedAt: number },
   right: { startedAt: number },
@@ -154,12 +343,18 @@ export function compareProcessSessionStartOrder(
   );
 }
 
-/** Returns a running session by id. */
+export function processSessionInstanceId(session: ProcessSession): string {
+  const id = processInstances.get(session)?.id;
+  if (!id) {
+    throw new Error("Process is not registered");
+  }
+  return id;
+}
+
 export function getSession(id: string) {
   return runningSessions.get(id);
 }
 
-/** Returns a retained finished background session by id. */
 export function getFinishedSession(id: string) {
   return finishedSessions.get(id);
 }
@@ -170,18 +365,23 @@ function deleteFinishedSession(id: string): boolean {
     return false;
   }
   finishedSessions.delete(id);
-  finishedSessionOutputChars -= session.aggregated.length;
+  finishedSessionOutputChars -= session.output.length;
+  session.durable?.remove();
+  queueProcessChange(session);
   return true;
 }
 
-/** Removes visible session records without changing live-process activity. */
 export function deleteSession(id: string) {
+  const session = runningSessions.get(id);
   runningSessions.delete(id);
+  session?.durable?.remove();
+  if (session && (session.backgrounded || activeExecSessions.get(id)?.promoted)) {
+    queueProcessChange(session);
+  }
   deleteFinishedSession(id);
   scheduleSweeper();
 }
 
-/** Removes completed process records belonging to retired session identities. */
 export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): void {
   const retiredScopes = new Set<string>();
   for (const scopeKey of scopeKeys) {
@@ -201,22 +401,30 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   scheduleSweeper();
 }
 
-/** Appends process output while enforcing aggregate and pending-output caps. */
-export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
-  if (typeof session.pendingOutput === "string") {
-    return;
-  }
-  const streamChars = stream === "stdout" ? session.pendingStdoutChars : session.pendingStderrChars;
-  const pendingCap = Math.min(
+function pendingStreamCap(session: ProcessSession) {
+  return Math.min(
     session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
     session.maxOutputChars,
   );
-  session.pendingOutput.push({ stream, text: chunk });
-  let pendingChars = streamChars + chunk.length;
-  if (pendingChars > pendingCap) {
+}
+
+export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
+  if (!chunk || typeof session.pendingOutput === "string") {
+    return;
+  }
+  const ownedChunk = {
+    order: session.totalOutputChars,
+    text: encodeOwnedBuffer(
+      sliceUtf16Safe(chunk, Math.max(0, chunk.length - session.maxOutputChars)),
+      "utf16le",
+    ),
+  };
+  const pending = session.pendingOutput[stream];
+  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
+  const pendingChars = pending.length;
+  if (pending.dropped) {
     session.truncated = true;
     session.pendingOutputDropped = true;
-    pendingChars = capPendingStream(session.pendingOutput, stream, pendingChars, pendingCap);
   }
   if (stream === "stdout") {
     session.pendingStdoutChars = pendingChars;
@@ -224,72 +432,111 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     session.pendingStderrChars = pendingChars;
   }
   session.totalOutputChars += chunk.length;
-  const aggregated = tail(session.aggregated + chunk, session.maxOutputChars);
-  session.truncated =
-    session.truncated || aggregated.length < session.aggregated.length + chunk.length;
-  session.aggregated = aggregated;
-  session.tail = tail(session.aggregated, 2000);
+  session.outputFile?.write(chunk);
+  session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
+  session.truncated ||= session.output.dropped;
+  wakeSessionPolls(session);
+  if (session.backgrounded) {
+    queueProcessChange(session);
+  }
 }
 
-/** Drains pending chunks in producer callback order for a process poll. */
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
-  const output =
-    typeof pending === "string" ? pending : pending.map((chunk) => chunk.text).join("");
+  const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
   const outputDropped = session.pendingOutputDropped;
-  // Draining a terminal record must not reopen it to late producer callbacks.
-  session.pendingOutput = typeof pending === "string" ? "" : [];
+  session.pendingOutput =
+    typeof pending === "string" ? "" : { stdout: new ProcessOutput(), stderr: new ProcessOutput() };
   session.pendingStdoutChars = 0;
   session.pendingStderrChars = 0;
   session.pendingOutputDropped = false;
   return { output, outputDropped };
 }
 
-/** Stages one poll result until the agent transcript acknowledges its attachment. */
 export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
+  let delivery = session.pendingPollDelivery;
   if (!scope) {
+    if (delivery && typeof session.pendingOutput === "string") {
+      delivery.recovery = undefined;
+    }
     return { ...drainSession(session), acknowledge() {} };
   }
-  const pending = session.pendingPollDelivery;
-  if (pending) {
-    // The first retry claims the staged bytes for its turn. Parallel siblings then
-    // observe that scope and cannot duplicate the recovery result.
-    if (pending.scope === scope) {
+  if (delivery) {
+    if (delivery.scope === scope) {
       return { output: "", outputDropped: false, acknowledge() {} };
     }
-    pending.scope = scope;
-    return {
-      output: pending.output,
-      outputDropped: pending.outputDropped,
-      acknowledge() {
-        if (session.pendingPollDelivery === pending) {
-          session.pendingPollDelivery = undefined;
-        }
-      },
-    };
+    delivery.scope = scope;
+    const recovery = delivery.recovery;
+    if (recovery && "output" in recovery) {
+      delivery.recovery = undefined;
+      drainSession(session);
+      session.truncated ||= recovery.outputDropped;
+      delivery = { ...recovery, scope };
+      session.pendingPollDelivery = delivery;
+    }
+  } else {
+    const pending = session.pendingOutput;
+    const drained = drainSession(session);
+    if (drained.output.length === 0 && !drained.outputDropped) {
+      return { ...drained, acknowledge() {} };
+    }
+    delivery = { ...drained, scope, recovery: typeof pending === "string" ? undefined : pending };
+    session.pendingPollDelivery = delivery;
   }
-  const drained = drainSession(session);
-  if (drained.output.length === 0 && !drained.outputDropped) {
-    return { ...drained, acknowledge() {} };
-  }
-  const delivery = { ...drained, scope };
-  session.pendingPollDelivery = delivery;
+  const receipt = delivery;
   return {
-    ...drained,
+    output: receipt.output,
+    outputDropped: receipt.outputDropped,
     acknowledge() {
-      if (session.pendingPollDelivery === delivery) {
+      if (session.pendingPollDelivery === receipt) {
+        receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
       }
     },
   };
 }
 
-/** Returns whether a prior poll has output ready for immediate replay. */
-export function hasPendingPollDelivery(session: ProcessSession): boolean {
-  return session.pendingPollDelivery !== undefined;
+function wakeSessionPolls(session: ProcessSession) {
+  const waiters = pollWaiters.get(session);
+  if (waiters) {
+    for (const wake of waiters) {
+      wake();
+    }
+  }
 }
 
-/** Moves a session to finished state and records exit metadata. */
+export function waitForSessionPoll(
+  session: ProcessSession,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (
+    session.exited ||
+    session.pendingPollDelivery ||
+    session.pendingStdoutChars + session.pendingStderrChars > 0 ||
+    session.pendingOutputDropped ||
+    signal?.aborted
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const waiters = pollWaiters.get(session) ?? new Set<() => void>();
+    const wake = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", wake);
+      waiters.delete(wake);
+      if (waiters.size === 0) {
+        pollWaiters.delete(session);
+      }
+      resolve();
+    };
+    const timer = setTimeout(wake, timeoutMs);
+    waiters.add(wake);
+    pollWaiters.set(session, waiters);
+    signal?.addEventListener("abort", wake, { once: true });
+  });
+}
+
 export function markExited(
   session: ProcessSession,
   exitCode: number | null,
@@ -298,8 +545,6 @@ export function markExited(
   exitReason?: TerminationReason,
   noOutputTimedOut?: boolean,
 ) {
-  // Visibility can be cleared before process termination. Keep suspension
-  // blocked until the process owner reports the actual terminal transition.
   session.terminalStatus = status;
   session.exited = true;
   delete session.processActivity;
@@ -307,21 +552,34 @@ export function markExited(
   session.exitSignal = exitSignal;
   session.exitReason = exitReason;
   session.noOutputTimedOut = noOutputTimedOut;
-  session.tail = tail(session.aggregated, 2000);
-  // Finalizer diagnostics are already appended. Freeze output before retention
-  // accounts for its size, and release the live per-callback chunk objects.
+  const delivery = session.pendingPollDelivery;
+  const staged = delivery?.recovery;
+  if (delivery && staged && "stdout" in staged && typeof session.pendingOutput !== "string") {
+    delivery.recovery =
+      session.pendingStdoutChars || session.pendingStderrChars || session.pendingOutputDropped
+        ? finishPendingReplay(staged, session.pendingOutput, pendingStreamCap(session))
+        : undefined;
+  }
   const pending = drainSession(session);
   session.pendingOutput = pending.output;
   session.pendingOutputDropped = pending.outputDropped;
+  session.output.freeze();
   moveToFinished(session);
+  wakeSessionPolls(session);
+  if (session.backgrounded) {
+    queueProcessChange(session);
+  }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }
 }
 
-/** Releases scope joins after the process owner's task and notification work settles. */
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  if (!pendingYieldWakes.has(session)) {
+    releaseYieldWaiter(session);
+  }
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
     activeExecSessions.delete(session.id);
@@ -329,8 +587,21 @@ export function settleExecSessionFinalization(session: ProcessSession): void {
   }
 }
 
-/** Marks a running session as reconnectable after the exec call returns. */
+export function markCancellationRequested(session: ProcessSession) {
+  if (session.cancellationRequested) {
+    return;
+  }
+  session.cancellationRequested = true;
+  if (session.backgrounded) {
+    queueProcessChange(session);
+  }
+}
+
 export function markBackgrounded(session: ProcessSession) {
+  if (!session.backgrounded) {
+    queueProcessChange(session);
+    exitWakeRecorder?.backgrounded(session);
+  }
   session.backgrounded = true;
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
@@ -338,24 +609,56 @@ export function markBackgrounded(session: ProcessSession) {
   }
 }
 
-/** Retains the precise completion-event removal handle on its process owner. */
 export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (session.terminalPollObserved) {
+  if (
+    session.terminalPollObserved ||
+    session.requestCancelled ||
+    session.resumesYieldedRun === false
+  ) {
     remove();
     return;
   }
   session.notifyOnExitRemoval = remove;
 }
 
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
-  record.terminalPollObserved = true;
+export function beginNotifyOnExit(session: ProcessSession) {
+  if (session.yieldWaiterRunId) {
+    pendingYieldWakes.add(session);
+  }
+}
+
+export function settleNotifyOnExit(session: ProcessSession) {
+  pendingYieldWakes.delete(session);
+  releaseYieldWaiter(session);
+  delete session.notifyOnExitRemoval;
+}
+
+function matchesProcessOwner(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): boolean {
+  const instance = processInstances.get(session);
+  return (
+    instance !== undefined &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  );
+}
+
+export function acknowledgeNotifyOnExitFrom(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): void {
+  if (matchesProcessOwner(session, reader)) {
+    session.terminalPollObserved = true;
+    removeNotifyOnExit(session);
+  }
+}
+
+export function removeNotifyOnExit(record: { notifyOnExitRemoval?: NotifyOnExitRemoval }): void {
   const remove = record.notifyOnExitRemoval;
   if (!remove) {
     return;
@@ -364,22 +667,29 @@ export function acknowledgeNotifyOnExit(record: {
   record.notifyOnExitRemoval = undefined;
 }
 
-/** Returns the number of live background exec sessions without exposing process details. */
 export function getActiveBackgroundExecSessionCount(): number {
   let count = 0;
-  for (const { promoted } of activeExecSessions.values()) {
-    if (promoted) {
+  for (const { promoted, session } of activeExecSessions.values()) {
+    if (promoted && !session.durable) {
       count += 1;
     }
   }
   return count;
 }
 
-/** Joins registered exec cleanup, including foreground and hidden processes. */
+const releasedSessions = new WeakSet<ProcessSession>();
+
+export function markExecSessionReleased(session: ProcessSession): void {
+  releasedSessions.add(session);
+}
+
 export async function waitForExecScope(scopeKey: string): Promise<void> {
   while (true) {
     const pending = Array.from(activeExecSessions.values())
-      .filter(({ session }) => session.scopeKey === scopeKey)
+      .filter(
+        ({ session }) =>
+          session.scopeKey === scopeKey && !session.adopted && !releasedSessions.has(session),
+      )
       .map((active) => (active.settled ??= createDeferredCore()).promise);
     if (pending.length === 0) {
       return;
@@ -388,33 +698,46 @@ export async function waitForExecScope(scopeKey: string): Promise<void> {
   }
 }
 
+export function listExecSessionsForCancellation(): ProcessSession[] {
+  return [
+    ...new Set(
+      [...activeExecSessions.values()]
+        .map(({ session }) => session)
+        .concat([...finishedSessions.values()]),
+    ),
+  ];
+}
+
+export async function waitForExecSession(session: ProcessSession): Promise<void> {
+  const active = activeExecSessions.get(session.id);
+  if (active?.session === session) {
+    await (active.settled ??= createDeferredCore()).promise;
+  }
+}
+
 function moveToFinished(session: ProcessSession) {
   runningSessions.delete(session.id);
 
-  // The supervisor owns the raw process. The registry releases only the
-  // prepared stdin wrapper retained for process-tool input.
   const stdin = session.stdin;
   if (stdin) {
     if (typeof stdin.destroy === "function") {
       stdin.destroy();
-    } else if (typeof stdin.end === "function") {
+    } else {
       stdin.end();
     }
     delete session.stdin;
   }
 
-  if (!session.backgrounded) {
+  if (!session.backgrounded && !session.retainAfterExit) {
     return;
   }
-  // Keep full completed logs; evict older records rather than silently
-  // truncating the process poll/log contract or dropping the newest result.
   deleteFinishedSession(session.id);
-  const endedAt = Date.now();
+  const endedAt = session.endedAt ?? Date.now();
   finishedSessions.set(
     session.id,
     Object.assign(session, { endedAt, expiresAt: endedAt + session.cleanupMs }),
   );
-  finishedSessionOutputChars += session.aggregated.length;
+  finishedSessionOutputChars += session.output.length;
   while (
     finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
     (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
@@ -428,62 +751,28 @@ function moveToFinished(session: ProcessSession) {
   scheduleSweeper();
 }
 
-/** Returns the last `max` characters of text without adding ellipses. */
-export function tail(text: string, max = 2000) {
-  if (text.length <= max) {
-    return text;
-  }
-  return sliceUtf16Safe(text, text.length - max);
-}
-
-function capPendingStream(
-  output: PendingOutputChunk[],
-  stream: PendingOutputChunk["stream"],
-  pendingCharsInput: number,
-  cap: number,
-) {
-  let pendingChars = pendingCharsInput;
-  let overflow = pendingChars - cap;
-  let writeIndex = 0;
-  let index = 0;
-  for (; index < output.length && overflow > 0; index += 1) {
-    const chunk = output[index];
-    if (!chunk || chunk.stream !== stream) {
-      if (writeIndex !== index) {
-        output.copyWithin(writeIndex, index, index + 1);
-      }
-      writeIndex += 1;
-      continue;
-    }
-    if (chunk.text.length <= overflow) {
-      overflow -= chunk.text.length;
-      pendingChars -= chunk.text.length;
-      continue;
-    }
-    const trimmed = sliceUtf16Safe(chunk.text, overflow);
-    const removedChars = chunk.text.length - trimmed.length;
-    pendingChars -= removedChars;
-    chunk.text = trimmed;
-    break;
-  }
-  if (writeIndex !== index) {
-    output.splice(writeIndex, index - writeIndex);
-  }
-  return pendingChars;
-}
-
-/** Lists backgrounded running sessions visible to reconnect/poll callers. */
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
 }
 
-/** Lists retained finished background sessions. */
 export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
 }
 
-/** Test-only reset for in-memory registry state and retention timers. */
+const adoptedExitNotices = new WeakSet<ProcessSession>();
+
+export function markExitNoticeAdopted(session: ProcessSession): void {
+  adoptedExitNotices.add(session);
+}
+
+export function hasDeliveredExit(session: ProcessSession): boolean {
+  return session.terminalPollObserved === true || adoptedExitNotices.has(session);
+}
+
 function resetProcessRegistryForTests() {
+  clearTimeout(changeTimer);
+  changeTimer = undefined;
+  pendingChanges.clear();
   runningSessions.clear();
   finishedSessions.clear();
   processSessionStartOrders = new WeakMap();
@@ -493,6 +782,8 @@ function resetProcessRegistryForTests() {
     active.settled?.resolve();
   }
   activeExecSessions.clear();
+  yieldWaiters.clear();
+  observeDurableProcesses = undefined;
   stopSweeper();
 }
 
@@ -502,7 +793,6 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 }
 
 function scheduleSweeper() {
-  stopSweeper();
   const now = Date.now();
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
@@ -512,11 +802,33 @@ function scheduleSweeper() {
       nextExpiration = Math.min(nextExpiration, session.expiresAt);
     }
   }
+  if (
+    observeDurableProcesses &&
+    [...activeExecSessions.values()].some(({ session }) => session.durable)
+  ) {
+    nextExpiration = Math.min(nextExpiration, now + 5_000);
+  }
   if (!Number.isFinite(nextExpiration)) {
+    stopSweeper();
     return;
   }
-  sweeper = setTimeout(scheduleSweeper, nextExpiration - now);
-  sweeper.unref?.();
+  if (sweeper && sweeperDueAt <= nextExpiration) {
+    return;
+  }
+  stopSweeper();
+  sweeperDueAt = nextExpiration;
+  sweeper = runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      sweeper = null;
+      const observation = observeDurableProcesses?.();
+      if (observation) {
+        void observation.then(scheduleSweeper, scheduleSweeper);
+      } else {
+        scheduleSweeper();
+      }
+    }, nextExpiration - now),
+  );
+  sweeper.unref();
 }
 
 function stopSweeper() {

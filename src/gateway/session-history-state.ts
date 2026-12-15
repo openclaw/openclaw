@@ -1,8 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import type {
   PaginatedSessionHistory,
+  PendingTurnBoundary,
   SessionHistoryMessage,
   SessionHistoryReadParams,
   SessionHistorySnapshot,
@@ -14,6 +17,7 @@ import {
   projectChatDisplayMessagesWithState,
   createCurrentUserProfileMessageProjector,
 } from "./chat-display-projection.core.js";
+import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS } from "./chat-display-projection.helpers.js";
 import {
   createSubagentCoordinationHistoryProjection,
@@ -21,16 +25,21 @@ import {
 } from "./chat-display-projection.history.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import {
+  createPreparedSessionHistorySubagentProjection,
+  readSessionHistorySubagentLookup,
+} from "./session-history-delta-visibility.js";
+import { readSessionHistorySnapshotKernel } from "./session-history-snapshot.js";
+import {
   buildPaginatedSessionHistory,
-  readSessionHistorySnapshotKernel,
-} from "./session-history-snapshot.js";
-import { createSessionHistorySubagentProjection } from "./session-history-subagent-projection.js";
-import { readChatHistoryMessageSeq as resolveMessageSeq } from "./session-history-tail.js";
+  readChatHistoryMessageSeq as resolveMessageSeq,
+} from "./session-history-tail.js";
 import {
   readTranscriptMessageIdempotencyKey,
   attachOpenClawTranscriptMeta,
 } from "./session-transcript-entry-message.js";
+import { createSessionActorTranscriptReader } from "./session-transcript-memory-reader.js";
 import { resolveTranscriptPathForComparison } from "./session-transcript-path.js";
+import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 import * as sessionTranscriptReaders from "./session-transcript-readers.js";
 
 type InlineSessionHistoryAppend = {
@@ -42,6 +51,21 @@ type InlineSessionHistoryAppend = {
 export async function readSessionHistorySnapshotAsync(
   params: SessionHistoryReadParams,
 ): Promise<SessionHistorySnapshot> {
+  const memory = captureSessionActorTranscriptRead(params.target);
+  if (memory) {
+    const snapshot = await readSessionHistorySnapshotKernel(params, {
+      readers: createSessionActorTranscriptReader(memory),
+      readOnly: true,
+      resolveCurrentUserProfileDisplay,
+      resolveCronJobName: () => undefined,
+    });
+    const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
+      snapshot.history.messages,
+    );
+    const messages = projectForwardedMessages(snapshot.history.messages, resolveCronJobName);
+    memory.assertCurrent();
+    return { ...snapshot, history: { ...snapshot.history, items: messages, messages } };
+  }
   if (
     !params.target.storePath ||
     params.target.sessionEntry?.incognito ||
@@ -50,8 +74,12 @@ export async function readSessionHistorySnapshotAsync(
     const snapshot = await readSessionHistorySnapshotKernel(params, {
       readers: sessionTranscriptReaders,
       resolveCurrentUserProfileDisplay,
+      resolveCronJobName: () => undefined,
     });
-    const messages = projectForwardedMessages(snapshot.history.messages);
+    const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
+      snapshot.history.messages,
+    );
+    const messages = projectForwardedMessages(snapshot.history.messages, resolveCronJobName);
     return { ...snapshot, history: { ...snapshot.history, items: messages, messages } };
   }
   const { readSessionHistoryPageInWorker } =
@@ -73,12 +101,16 @@ export async function readSessionHistorySnapshotAsync(
       },
     },
   });
+  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
+    snapshot.history.messages,
+  );
   const project = createCurrentUserProfileMessageProjector(resolveCurrentUserProfileDisplay);
-  const messages = projectForwardedMessages(snapshot.history.messages).map(project);
+  const messages = projectForwardedMessages(snapshot.history.messages, resolveCronJobName).map(
+    project,
+  );
   return { ...snapshot, history: { ...snapshot.history, items: messages, messages } };
 }
 
-/** Tracks session-history SSE state and decides when inline appends are still valid. */
 export class SessionHistorySseState {
   private readonly target: SessionHistoryTranscriptTarget;
   private readonly maxChars: number;
@@ -86,17 +118,23 @@ export class SessionHistorySseState {
   private cursor: string | undefined;
   private sentHistory: PaginatedSessionHistory;
   private rawTranscriptSeq: number;
-  private turnBoundaryPending: boolean;
+  private turnBoundaryPending: PendingTurnBoundary;
   private assistantErrorPending: boolean;
   private transcriptPath: string | undefined;
 
   static fromSnapshot(
-    params: SessionHistoryReadParams & { snapshot: SessionHistorySnapshot },
+    params: SessionHistoryReadParams & {
+      snapshot: SessionHistorySnapshot;
+    },
   ): SessionHistorySseState {
     return new SessionHistorySseState(params);
   }
 
-  private constructor(params: SessionHistoryReadParams & { snapshot: SessionHistorySnapshot }) {
+  private constructor(
+    params: SessionHistoryReadParams & {
+      snapshot: SessionHistorySnapshot;
+    },
+  ) {
     this.target = params.target;
     this.maxChars = params.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
     this.limit = params.limit;
@@ -128,73 +166,109 @@ export class SessionHistorySseState {
     return this.snapshot();
   }
 
-  appendInlineMessage(update: {
+  async prepareInlineMessage(update: {
     message: unknown;
     messageId?: string;
     messageSeq?: number;
-  }): InlineSessionHistoryAppend | null {
+  }): Promise<() => InlineSessionHistoryAppend | null> {
     if (this.limit !== undefined || this.cursor !== undefined) {
-      return null;
+      return () => null;
     }
     const carriedSeq = asPositiveSafeInteger(update.messageSeq);
-    if (carriedSeq !== undefined) {
-      if (carriedSeq <= this.rawTranscriptSeq) {
-        return { shouldRefresh: true };
-      }
-      this.rawTranscriptSeq = carriedSeq;
-    } else {
-      this.rawTranscriptSeq += 1;
+    if (carriedSeq !== undefined && carriedSeq <= this.rawTranscriptSeq) {
+      return () => ({ shouldRefresh: true });
     }
+    const messageSeq = carriedSeq ?? this.rawTranscriptSeq + 1;
     const idempotencyKey = readTranscriptMessageIdempotencyKey(update.message);
-    let nextMessage = attachOpenClawTranscriptMeta(update.message, {
+    const message = attachOpenClawTranscriptMeta(update.message, {
       ...(typeof update.messageId === "string" ? { id: update.messageId } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      seq: this.rawTranscriptSeq,
+      seq: messageSeq,
     });
-    const hadPendingTurnBoundary = this.turnBoundaryPending;
-    const subagentCoordination =
+    const memory = captureSessionActorTranscriptRead(this.target);
+    const readers = memory && createSessionActorTranscriptReader(memory);
+    let subagentCoordination: SubagentCoordinationDisplayResolver | undefined;
+    const lookup = readSessionHistorySubagentLookup(message);
+    if (readers && lookup) {
+      await readers.prepareVisibility([message]);
+      subagentCoordination = readers.subagentCoordination;
+    }
+    if (
+      lookup &&
       this.target.storePath &&
       !this.target.sessionEntry?.incognito &&
       !isIncognitoSessionKey(this.target.sessionKey)
-        ? createSessionHistorySubagentProjection(this.target, { deferSources: true })
-        : undefined;
-    nextMessage = createSubagentCoordinationHistoryProjection(subagentCoordination)([
-      nextMessage,
+    ) {
+      const { readSessionHistoryPageInWorker } =
+        await import("../config/sessions/session-history-worker-runtime.js");
+      const prepared = await readSessionHistoryPageInWorker({
+        kind: "inline-visibility",
+        params: { target: this.target, lookup },
+      });
+      subagentCoordination = createPreparedSessionHistorySubagentProjection(
+        prepared.subagentCoordination,
+        prepared.assertCurrent,
+      );
+    }
+    const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver([
+      ...this.sentHistory.messages,
+      message,
+    ]);
+    return () => {
+      memory?.assertCurrent();
+      return this.appendInlineMessage(
+        message,
+        messageSeq,
+        subagentCoordination,
+        resolveCronJobName,
+      );
+    };
+  }
+
+  private appendInlineMessage(
+    message: unknown,
+    messageSeq: number,
+    subagentCoordination: SubagentCoordinationDisplayResolver | undefined,
+    resolveCronJobName: (jobId: string) => string | undefined,
+  ): InlineSessionHistoryAppend | null {
+    subagentCoordination?.assertCurrent?.();
+    const hadPendingTurnBoundary = this.turnBoundaryPending;
+    const nextMessage = createSubagentCoordinationHistoryProjection(subagentCoordination)([
+      message,
     ])[0];
     const nextProjection = projectChatDisplayMessagesWithState([nextMessage], {
       includeCommentaryFallbacks: true,
       maxChars: this.maxChars,
       turnBoundaryPending: hadPendingTurnBoundary,
       assistantErrorPending: this.assistantErrorPending,
+      resolveCronJobName,
     });
-    this.turnBoundaryPending = nextProjection.turnBoundaryPending;
-    this.assistantErrorPending = nextProjection.assistantErrorPending;
-    if (nextProjection.assistantErrorRecoveryObserved) {
-      // Keep only the pending bit here: retaining raw transcript context would
-      // undo the bounded SSE memory contract. The caller rereads canonical
-      // history so full projection can remove the already-emitted placeholder.
-      return { shouldRefresh: true };
-    }
-    // Projection can split, drop, or rewrite raw transcript messages. When one
-    // raw append changes multiple visible rows, callers must refresh instead of
-    // emitting a misleading single SSE item.
     const projectedMessages = projectChatDisplayMessages(
       [...this.sentHistory.messages, nextMessage],
       {
         includeCommentaryFallbacks: true,
         maxChars: this.maxChars,
         resolveCurrentUserProfileDisplay,
+        resolveCronJobName,
       },
     );
     subagentCoordination?.assertCurrent?.();
+    this.rawTranscriptSeq = messageSeq;
+    this.turnBoundaryPending = nextProjection.turnBoundaryPending;
+    this.assistantErrorPending = nextProjection.assistantErrorPending;
+    if (nextProjection.assistantErrorRecoveryObserved) {
+      return { shouldRefresh: true };
+    }
     const projectedPrefix = projectedMessages.slice(0, this.sentHistory.messages.length);
-    // A rewritten prefix needs a full refresh; only an unchanged prefix can append inline.
     if (
       projectedMessages.length > this.sentHistory.messages.length &&
       isDeepStrictEqual(projectedPrefix, this.sentHistory.messages)
     ) {
       const addedMessages = projectedMessages.slice(this.sentHistory.messages.length);
-      if (hadPendingTurnBoundary && !this.turnBoundaryPending) {
+      const attachedPendingBoundary = nextProjection.messages.some(
+        (projected) => asOptionalRecord(projected["__openclaw"])?.turnBoundary === true,
+      );
+      if (attachedPendingBoundary) {
         const firstAdded = attachOpenClawTranscriptMeta(addedMessages[0], {
           turnBoundary: true,
         }) as SessionHistoryMessage;
@@ -218,7 +292,7 @@ export class SessionHistorySseState {
     }
     if (
       nextProjection.messages.length === 0 &&
-      projectedMessages.length === this.sentHistory.messages.length
+      isDeepStrictEqual(projectedMessages, this.sentHistory.messages)
     ) {
       return null;
     }

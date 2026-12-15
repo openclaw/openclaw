@@ -5,6 +5,7 @@ import {
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { queueAgentHarnessMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { AttemptTranscriptJournal } from "./attempt-transcript-journal.js";
 import type { AttemptParamsLike } from "./attempt-types.js";
 import type { attachEventBridge, SessionLike } from "./event-bridge.js";
@@ -40,10 +41,14 @@ export function registerCopilotActiveRun(params: {
     text: string,
     options?: CopilotQueueMessageOptions,
   ) => {
-    if (options?.isInboundUserMessage !== true || options.images?.length) {
+    if (
+      options?.isInboundUserMessage !== true ||
+      options.allowPendingUserInputAnswer === false ||
+      options.images?.length
+    ) {
       return false;
     }
-    const claimed = await claimPendingAgentQuestionAnswer({
+    return await claimPendingAgentQuestionAnswer({
       sessionKey: params.input.sessionKey ?? params.input.sessionId,
       text,
       persist: options.userTurnTranscriptRecorder
@@ -52,12 +57,9 @@ export function registerCopilotActiveRun(params: {
           }
         : undefined,
     });
-    return claimed;
   };
   const queueMessage = async (text: string, options?: CopilotQueueMessageOptions) => {
     let acceptanceReported = false;
-    // Acceptance transfers fallback ownership irrevocably. A later transcript
-    // receipt failure must remain accepted-unconfirmed instead of reopening it.
     const reportAcceptance = (accepted: boolean) => {
       if (acceptanceReported) {
         return;
@@ -65,7 +67,6 @@ export function registerCopilotActiveRun(params: {
       acceptanceReported = true;
       options?.onQueueAccepted?.(accepted);
     };
-    // The host owns question uncertainty; SDK-send rejection must not reopen it.
     const claimed = await claimPendingUserInputAnswer(text, options).catch((error: unknown) => {
       options?.onQueueSettled?.();
       throw error;
@@ -77,8 +78,6 @@ export function registerCopilotActiveRun(params: {
     }
     let messageId: string;
     try {
-      // Keep reply context model-only; SDK user.message echoes displayPrompt.
-      // Source preparation may await, so it must precede the live-run checks.
       const recorder = options?.userTurnTranscriptRecorder;
       const sourceMessage = recorder ? await recorder.resolveMessage() : undefined;
       if (params.isSettled() || params.isAborted()) {
@@ -108,7 +107,6 @@ export function registerCopilotActiveRun(params: {
         ? params.transcriptJournal.waitForSdkUserPersisted(messageId)
         : undefined;
     if (receipt && options?.onQueueSettled) {
-      // Admission-only callers retain custody until this exact input commits or fails.
       void receipt.then(options.onQueueSettled, options.onQueueSettled);
     }
     if (receipt && options?.waitForTranscriptCommit === true) {
@@ -134,8 +132,6 @@ export function registerCopilotActiveRun(params: {
     claimPendingUserInputAnswer,
     cancelPendingUserInput,
     queueMessage,
-    // SDK 1.0.11 awaits after send entry with no final-dispatch assertion. Keep
-    // shipped unscoped V1 only until upstream supports a guarded final dispatch.
     messageInjection: {
       isAvailable: () => params.canAcceptSteering() && !params.isSettled() && !params.isAborted(),
       queueMessage,
@@ -143,8 +139,6 @@ export function registerCopilotActiveRun(params: {
     isStreaming: () => params.canAcceptSteering() && !params.isSettled() && !params.isAborted(),
     isAborted: params.isAborted,
     isCompacting: () => params.bridge?.isCompacting() ?? false,
-    // session.send resolves with the injected user-message id; the journal
-    // receipt resolves only after that exact SDK event reaches canonical history.
     supportsTranscriptCommitWait: true,
     sourceReplyDeliveryMode: params.input.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: params.input.taskSuggestionDeliveryMode,
@@ -159,15 +153,14 @@ export function registerCopilotActiveRun(params: {
       params.abortActiveSession();
     },
   };
-  setActiveEmbeddedRun(
+  const attachment = setActiveEmbeddedRun(
     params.input.sessionId,
     activeRunHandle,
     params.input.sessionKey,
     params.input.sessionFile,
     params.agentId,
   );
-  params.input.replyOperation?.attachBackend(activeRunHandle);
-  return activeRunHandle;
+  return { handle: activeRunHandle, attachment };
 }
 
 async function waitForPersistenceReceipt(
@@ -175,26 +168,17 @@ async function waitForPersistenceReceipt(
   requestedTimeoutMs: number | undefined,
 ): Promise<void> {
   const timeoutMs =
-    typeof requestedTimeoutMs === "number" &&
+    requestedTimeoutMs !== undefined &&
     Number.isFinite(requestedTimeoutMs) &&
     requestedTimeoutMs > 0
       ? requestedTimeoutMs
       : DEFAULT_STEERING_DELIVERY_TIMEOUT_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      receipt,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("Copilot steering transcript receipt timed out")),
-          timeoutMs,
-        );
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
+  await raceWithTimeout(
+    receipt,
+    timeoutMs,
+    () => {
+      throw new Error("Copilot steering transcript receipt timed out");
+    },
+    { ref: false },
+  );
 }

@@ -1,5 +1,5 @@
 import {
-  loadTranscriptEventsSync,
+  loadTranscriptEvents,
   resolveStorePath,
   type SessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
@@ -10,6 +10,7 @@ import {
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asFiniteNumber as readFiniteNumber,
+  asOptionalRecord,
   isRecord as isMessageRecord,
   normalizeOptionalString as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -19,19 +20,27 @@ import {
   type GatewayLogSentinelFinding,
 } from "./gateway-log-sentinel.js";
 import { readQaJsonResponse } from "./ignored-response-body.js";
+import { safeParseQaJson } from "./json.js";
 import * as parity from "./parity-shared.js";
-import type { RuntimeId } from "./runtime-id.js";
-import {
-  buildRuntimeParityCacheDiagnostics,
-  type RuntimeParityCacheDiagnostics,
-} from "./runtime-parity-cache-diagnostics.js";
+import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
+import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
-import { readQaMessageFunctionCalls, readQaTranscriptMessages } from "./runtime-transcript.js";
+import type {
+  RuntimeParityCell,
+  RuntimeParityResult,
+  RuntimeParityResultCell,
+  RuntimeParityScenarioExecution,
+  RuntimeParityStatus,
+  RuntimeParityToolCall,
+  RuntimeParityUsagePolicy,
+} from "./runtime-parity.types.js";
+import {
+  extractQaMessageText,
+  readQaMessageToolCalls,
+  readQaTranscriptMessages,
+} from "./runtime-transcript.js";
 import { readRawQaSessionStore } from "./suite-runtime-agent-session.js";
-
-export type { RuntimeParityUsage } from "./runtime-parity-usage.js";
-
-type RuntimeParityStatus = "pass" | "fail" | "skip";
+import type { QaSuiteScenarioResult } from "./suite-types.js";
 
 const CANONICAL_RUNTIME_IDS = ["openclaw", "codex"] as const satisfies readonly RuntimeId[];
 
@@ -44,41 +53,6 @@ export function normalizeRuntimePair(
   return ["openclaw", "codex"];
 }
 
-export type RuntimeParityToolCall = {
-  tool: string;
-  argsHash: string;
-  resultHash: string;
-  errorClass?: string;
-};
-
-export type RuntimeParityUsagePolicy =
-  | { expectation: "assistant-message-required" }
-  | { expectation: "not-applicable"; reason: string };
-
-export type RuntimeParityCell = {
-  runtime: RuntimeId;
-  transcriptBytes: string;
-  toolCalls: RuntimeParityToolCall[];
-  providerPlanToolCalls?: RuntimeParityToolCall[];
-  finalText: string;
-  usage: RuntimeParityUsage;
-  cacheDiagnostics?: RuntimeParityCacheDiagnostics;
-  wallClockMs: number;
-  bootstrapWallClockMs?: number;
-  transportErrorClass?: string;
-  runtimeErrorClass?: string;
-  bootStateLines: string[];
-  sentinelFindings?: GatewayLogSentinelFinding[];
-  modelSwitchEvidence?: Record<string, unknown>;
-};
-
-type RuntimeParityResultCell = RuntimeParityCell & {
-  status: RuntimeParityStatus;
-  details?: string;
-};
-
-// Runtime-tool fixtures reserve this prefix for tracked harness limitations.
-// Matching only that explicit skip keeps unexpected coverage loss blocking.
 const KNOWN_HARNESS_GAP_DETAILS_PREFIX = "known-harness-gap ";
 
 function isKnownHarnessGapSkip(
@@ -90,24 +64,7 @@ function isKnownHarnessGapSkip(
   );
 }
 
-export type RuntimeParityDrift =
-  | "none"
-  | "text-only"
-  | "tool-call-shape"
-  | "tool-result-shape"
-  | "structural"
-  | "failure-mode";
-
-export type RuntimeParityResult = {
-  scenarioId: string;
-  runtimeParityUsage?: RuntimeParityUsagePolicy;
-  cells: Record<RuntimeId, RuntimeParityResultCell>;
-  drift: RuntimeParityDrift;
-  driftDetails?: string;
-};
-
 export function resolveRuntimeParityUsagePolicy(value: unknown): RuntimeParityUsagePolicy {
-  // Legacy or malformed summaries must not silently disable live-usage proof.
   if (!value || typeof value !== "object") {
     return { expectation: "assistant-message-required" };
   }
@@ -121,12 +78,6 @@ export function resolveRuntimeParityUsagePolicy(value: unknown): RuntimeParityUs
   }
   return { expectation: "assistant-message-required" };
 }
-
-export type RuntimeParityScenarioExecution = {
-  status: RuntimeParityStatus;
-  details?: string;
-  cell: RuntimeParityCell;
-};
 
 export function runtimeParityCellStatus(cell: RuntimeParityResultCell): RuntimeParityStatus {
   return isRuntimeParityCellPassable(cell) ? cell.status : "fail";
@@ -153,7 +104,7 @@ type QaGatewayLike = {
   tempRoot: string;
 };
 
-type QaSuiteScenarioLike = {
+type QaSuiteScenarioLike = Pick<QaSuiteScenarioResult, "runtimeParitySessionKeys"> & {
   details?: string;
   status: "pass" | "fail" | "skip";
   steps?: Array<{ details?: string; status?: "pass" | "fail" | "skip" }>;
@@ -162,12 +113,15 @@ type QaSuiteScenarioLike = {
 
 type RuntimeParityCaptureParams = {
   runtime: RuntimeId;
+  runtimeSelection?: QaRuntimeSelection;
   gateway: QaGatewayLike;
   scenarioResult: QaSuiteScenarioLike;
   wallClockMs: number;
   bootstrapWallClockMs?: number;
   agentId?: string;
   mockBaseUrl?: string;
+  pendingToolResultPoll?: () => Promise<void>;
+  pendingToolResultWaitMs?: number;
 };
 
 type RuntimeParitySessionCandidate = {
@@ -194,12 +148,11 @@ type RuntimeParityObservedToolCall = RuntimeParityToolCall & {
   hasResult?: boolean;
 };
 
-type RuntimeParityPendingToolCall = RuntimeParityObservedToolCall & {
-  resolved: boolean;
-};
-
 type RuntimeParityCaptureSources = {
+  incompleteSelectedTranscript: boolean;
   sessions: Array<{
+    sessionId: string;
+    events: unknown[];
     transcriptBytes: string;
     trajectoryToolCalls: RuntimeParityObservedToolCall[];
   }>;
@@ -212,7 +165,7 @@ const HEARTBEAT_TRANSCRIPT_PROMPT = "[OpenClaw heartbeat poll]";
 const HEARTBEAT_TASK_PROMPT_PREFIX =
   "Run the following periodic tasks (only those due based on their intervals):";
 const TOOL_RESULT_MISSING_ERROR_CLASS = "tool-result-missing";
-const RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX = "RUNTIME_PARITY_SESSION_KEY=";
+const PENDING_TOOL_RESULT_POLL_MS = 25;
 const BOOT_STATE_LINE_RE =
   /\b(?:FailoverError|No API key found|Codex app-server|agent harness selected|auth profile|runtime policy|restart mode:|plugin|doctor)\b/i;
 const TOOL_RESULT_ERROR_RE = /\b(?:error|failed|failure|timeout|denied|enoent|not found)\b/i;
@@ -266,104 +219,17 @@ function readAssistantUsage(message: Record<string, unknown>): RuntimeParityUsag
     usage.cacheRead === 0 &&
     usage.cacheWrite === 0
   ) {
-    // Transcripts written before cacheTelemetry was added contain Ollama's
-    // required placeholder zeros. Explicit current provenance always wins.
     delete usage.cacheRead;
     delete usage.cacheWrite;
   }
   return usage;
 }
 
-function addUsage(target: RuntimeParityUsage, next: RuntimeParityUsage) {
-  target.inputTokens += next.inputTokens;
-  target.outputTokens += next.outputTokens;
-  target.totalTokens += next.totalTokens;
-  if (next.cacheRead !== undefined) {
-    target.cacheRead = (target.cacheRead ?? 0) + next.cacheRead;
-  }
-  if (next.cacheWrite !== undefined) {
-    target.cacheWrite = (target.cacheWrite ?? 0) + next.cacheWrite;
-  }
-}
-
 function extractAssistantText(message: Record<string, unknown>) {
-  const rawContent = message.content;
-  if (typeof rawContent === "string") {
-    return rawContent.trim();
-  }
-  if (!Array.isArray(rawContent)) {
-    return "";
-  }
-  const parts: string[] = [];
-  for (const block of rawContent) {
-    if (typeof block === "string") {
-      if (block.trim()) {
-        parts.push(block.trim());
-      }
-      continue;
-    }
-    if (!isMessageRecord(block)) {
-      continue;
-    }
-    const text = readNonEmptyString(block.text);
-    if (text) {
-      parts.push(text);
-      continue;
-    }
-    const nestedText = readNonEmptyString(block.content);
-    if (
-      nestedText &&
-      (block.type === "output_text" || block.type === "text" || block.type === "message")
-    ) {
-      parts.push(nestedText);
-    }
-  }
-  return parts.join("\n").trim();
-}
-
-function parseJsonRecord(value: string): Record<string, unknown> | undefined {
-  if (!value.trim()) {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return isMessageRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function extractToolCalls(message: Record<string, unknown>): Array<{
-  id?: string;
-  tool: string;
-  args: unknown;
-}> {
-  const calls: Array<{ id?: string; tool: string; args: unknown }> = [];
-  const rawContent = message.content;
-  if (Array.isArray(rawContent)) {
-    for (const block of rawContent) {
-      if (!isMessageRecord(block)) {
-        continue;
-      }
-      const type = readNonEmptyString(block.type)?.toLowerCase();
-      if (type !== "tool_use" && type !== "toolcall" && type !== "tool_call") {
-        continue;
-      }
-      const tool = readNonEmptyString(block.name) ?? "unknown";
-      calls.push({
-        id:
-          readNonEmptyString(block.id) ??
-          readNonEmptyString(block.toolCallId) ??
-          readNonEmptyString(block.toolUseId),
-        tool,
-        args: block.input ?? block.arguments ?? block.args ?? block.payload ?? null,
-      });
-    }
-  }
-  for (const call of readQaMessageFunctionCalls(message)) {
-    calls.push({ ...call, tool: call.tool ?? "unknown" });
-  }
-  return calls;
+  return extractQaMessageText(
+    message,
+    (type) => type === "output_text" || type === "text" || type === "message",
+  );
 }
 
 function extractToolResults(message: Record<string, unknown>): Array<{
@@ -379,11 +245,11 @@ function extractToolResults(message: Record<string, unknown>): Array<{
     readNonEmptyString(message.name) ??
     readNonEmptyString(message.tool);
   if ((message.role === "tool" || message.role === "toolResult") && message.content !== undefined) {
-    const contentText = extractAssistantText(message);
     results.push({
       tool: toolName,
       result: message.content,
-      ...(message.isError === true || TOOL_RESULT_ERROR_RE.test(contentText)
+      ...(message.isError === true ||
+      (message.isError !== false && TOOL_RESULT_ERROR_RE.test(extractAssistantText(message)))
         ? { errorClass: "tool-result-error" }
         : {}),
     });
@@ -401,12 +267,7 @@ function extractToolResults(message: Record<string, unknown>): Array<{
       continue;
     }
     const content = block.content ?? block.result ?? block.output ?? block.text ?? null;
-    const contentText =
-      typeof content === "string"
-        ? content
-        : Array.isArray(content)
-          ? JSON.stringify(content)
-          : JSON.stringify(content ?? "");
+    const contentText = typeof content === "string" ? content : JSON.stringify(content ?? "");
     results.push({
       id:
         readNonEmptyString(block.tool_use_id) ??
@@ -417,7 +278,7 @@ function extractToolResults(message: Record<string, unknown>): Array<{
       result: content,
       ...(block.is_error === true ||
       type === "tool_result_error" ||
-      TOOL_RESULT_ERROR_RE.test(contentText)
+      (block.is_error !== false && TOOL_RESULT_ERROR_RE.test(contentText))
         ? { errorClass: "tool-result-error" }
         : {}),
     });
@@ -454,9 +315,13 @@ function classifyToolResultError(params: {
 }
 
 function createToolCallCapture() {
-  const ordered: RuntimeParityPendingToolCall[] = [];
+  const ordered: RuntimeParityObservedToolCall[] = [];
   return {
     ordered,
+    pending(tool?: string) {
+      const index = ordered.findIndex((call) => !call.hasResult && (!tool || call.tool === tool));
+      return index < 0 ? undefined : index;
+    },
     call(tool: string, args: unknown, callId?: string) {
       return (
         ordered.push({
@@ -466,7 +331,6 @@ function createToolCallCapture() {
           callId,
           hasArguments: true,
           hasResult: false,
-          resolved: false,
         }) - 1
       );
     },
@@ -480,14 +344,13 @@ function createToolCallCapture() {
       },
     ) {
       const pending = index === undefined ? undefined : ordered[index];
-      const resolved: RuntimeParityPendingToolCall = {
+      const resolved: RuntimeParityObservedToolCall = {
         tool: result.tool ?? pending?.tool ?? "unknown",
         argsHash: pending?.argsHash ?? parity.stableHash(null),
         resultHash: parity.stableHash(result.value),
         callId: result.callId,
         hasArguments: pending?.hasArguments === true,
         hasResult: true,
-        resolved: true,
         ...(result.errorClass ? { errorClass: result.errorClass } : {}),
       };
       if (index === undefined || !pending) {
@@ -497,12 +360,12 @@ function createToolCallCapture() {
       }
     },
     finish(): RuntimeParityObservedToolCall[] {
-      return ordered.map(({ resolved, ...toolCall }) => {
-        if (!resolved) {
+      for (const toolCall of ordered) {
+        if (!toolCall.hasResult) {
           toolCall.errorClass ??= TOOL_RESULT_MISSING_ERROR_CLASS;
         }
-        return toolCall;
-      });
+      }
+      return ordered;
     },
   };
 }
@@ -513,52 +376,22 @@ function resolveToolCallOrder(
   const capture = createToolCallCapture();
   const { ordered } = capture;
   const byId = new Map<string, number>();
-  const unresolvedByTool = new Map<string, Set<number>>();
-  const unresolvedOrder = new Set<number>();
-
-  const enqueueUnresolved = (tool: string, index: number) => {
-    const indices = unresolvedByTool.get(tool) ?? new Set<number>();
-    indices.add(index);
-    unresolvedByTool.set(tool, indices);
-    unresolvedOrder.add(index);
-  };
-
-  const removeUnresolved = (index: number) => {
-    const tool = ordered[index]!.tool;
-    unresolvedOrder.delete(index);
-    const toolIndices = unresolvedByTool.get(tool);
-    toolIndices?.delete(index);
-    if (toolIndices?.size === 0) {
-      unresolvedByTool.delete(tool);
-    }
-  };
-
-  const matchPendingIndex = (result: { id?: string; tool?: string }) => {
-    if (result.id && byId.has(result.id)) {
-      return byId.get(result.id);
-    }
-    if (result.tool) {
-      const toolIndices = unresolvedByTool.get(result.tool);
-      if (toolIndices && toolIndices.size > 0) {
-        return toolIndices.values().next().value;
-      }
-    }
-    return unresolvedOrder.values().next().value;
-  };
 
   for (const record of records) {
     if (record.role === "assistant") {
-      for (const call of extractToolCalls(record.message)) {
-        const index = capture.call(call.tool, call.args, call.id);
+      for (const call of readQaMessageToolCalls(record.message)) {
+        const index = capture.call(call.tool ?? "unknown", call.args, call.id);
         if (call.id) {
           byId.set(call.id, index);
         }
-        enqueueUnresolved(call.tool, index);
       }
     }
     if (record.role === "user" || record.role === "tool" || record.role === "toolResult") {
       for (const result of extractToolResults(record.message)) {
-        const pendingIndex = matchPendingIndex(result);
+        const pendingIndex =
+          (result.id ? byId.get(result.id) : undefined) ??
+          capture.pending(result.tool) ??
+          capture.pending();
         const pendingCall = pendingIndex === undefined ? undefined : ordered[pendingIndex];
         capture.result(pendingIndex, {
           tool: result.tool,
@@ -566,10 +399,6 @@ function resolveToolCallOrder(
           callId: pendingIndex !== undefined ? pendingCall?.callId : result.id,
           errorClass: result.errorClass,
         });
-        if (pendingIndex === undefined) {
-          continue;
-        }
-        removeUnresolved(pendingIndex);
       }
     }
   }
@@ -584,17 +413,17 @@ function resolveToolCallOrderFromMockRequests(
   const unresolvedOrder: number[] = [];
 
   for (const request of requests) {
-    const rawToolOutput = readNonEmptyString(request.toolOutput) ?? "";
+    const rawToolOutput = request.toolOutput ?? "";
     if (rawToolOutput) {
       const pendingIndex = unresolvedOrder.shift();
-      const parsedOutput = parseJsonRecord(rawToolOutput);
+      const parsedOutput = asOptionalRecord(safeParseQaJson(rawToolOutput));
       capture.result(pendingIndex, {
         value: parsedOutput ?? rawToolOutput,
         errorClass: classifyToolResultError({ rawOutput: rawToolOutput, parsedOutput }),
       });
     }
 
-    const plannedToolName = readNonEmptyString(request.plannedToolName);
+    const plannedToolName = request.plannedToolName;
     if (!plannedToolName) {
       continue;
     }
@@ -657,13 +486,7 @@ function resolveTrajectoryToolCallOrder(
       }
       return undefined;
     }
-    const toolMatch = ordered.findIndex(
-      (pending) => !pending.resolved && (!tool || pending.tool === tool),
-    );
-    if (toolMatch >= 0) {
-      return toolMatch;
-    }
-    return undefined;
+    return capture.pending(tool);
   };
 
   for (const event of events) {
@@ -890,7 +713,8 @@ function extractFinalAssistantText(records: RuntimeParityTranscriptRecord[]) {
   return parity.normalizeTextForParity(lastAssistantText);
 }
 
-function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParityUsage {
+function aggregateUsage(records: RuntimeParityTranscriptRecord[]) {
+  const usageRuntimes = new Set<RuntimeId>();
   const totals: RuntimeParityUsage = {
     inputTokens: 0,
     outputTokens: 0,
@@ -901,9 +725,49 @@ function aggregateUsage(records: RuntimeParityTranscriptRecord[]): RuntimeParity
       continue;
     }
     const usage = readAssistantUsage(record.message);
-    addUsage(totals, usage);
+    if (usage.totalTokens > 0) {
+      const metadata = asOptionalRecord(record.message["__openclaw"]);
+      usageRuntimes.add(metadata?.mirrorOrigin === "codex-app-server" ? "codex" : "openclaw");
+    }
+    totals.inputTokens += usage.inputTokens;
+    totals.outputTokens += usage.outputTokens;
+    totals.totalTokens += usage.totalTokens;
+    if (usage.cacheRead !== undefined) {
+      totals.cacheRead = (totals.cacheRead ?? 0) + usage.cacheRead;
+    }
+    if (usage.cacheWrite !== undefined) {
+      totals.cacheWrite = (totals.cacheWrite ?? 0) + usage.cacheWrite;
+    }
   }
-  return totals;
+  return { usage: totals, usageRuntimes: [...usageRuntimes] };
+}
+
+export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
+  const yieldCount = cell.toolCalls.filter((call) => call.tool === "sessions_yield").length;
+  if (!yieldCount) {
+    return true;
+  }
+  const billedTurns = new Set<string>();
+  const yieldedTurns: string[] = [];
+  for (const message of readQaTranscriptMessages(cell.transcriptBytes ?? "")) {
+    const metadata = asOptionalRecord(message["__openclaw"]);
+    if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
+      continue;
+    }
+    const turnId = readNonEmptyString(metadata.mirrorIdentity)?.split(":", 1)[0];
+    if (!turnId) {
+      continue;
+    }
+    if (readAssistantUsage(message).totalTokens > 0) {
+      billedTurns.add(turnId);
+    }
+    for (const call of readQaMessageToolCalls(message)) {
+      if (call.tool === "sessions_yield") {
+        yieldedTurns.push(turnId);
+      }
+    }
+  }
+  return yieldedTurns.length === yieldCount && yieldedTurns.every((id) => billedTurns.has(id));
 }
 
 function isHardFailureRuntimeError(errorClass: string | undefined) {
@@ -945,10 +809,10 @@ function resolveRuntimeParityToolCalls(params: {
   transcriptToolCalls: RuntimeParityToolCall[];
   terminalImageResultProven?: boolean;
 }): RuntimeParityToolCall[] {
-  let selected = params.transcriptToolCalls;
+  const selected = params.transcriptToolCalls;
   const imageCalls = selected.filter((toolCall) => toolCall.tool === "image_generate");
   if (params.terminalImageResultProven && imageCalls.length === 1) {
-    selected = selected.map((toolCall) => {
+    return selected.map((toolCall) => {
       if (
         toolCall.tool !== "image_generate" ||
         (toolCall.errorClass !== undefined &&
@@ -968,8 +832,7 @@ function resolveRuntimeParityToolCalls(params: {
 
 function filterMockRequestsForParentPrompt(
   requests: RuntimeParityMockRequestSnapshot[],
-  parentPrompt: string,
-  parentPrompts: readonly string[] = [parentPrompt],
+  parentPrompts: readonly string[],
 ) {
   const normalizedParentPrompts = parentPrompts
     .map(parity.normalizeTextForParity)
@@ -1085,48 +948,11 @@ function classifyRuntimeParityCells(params: {
     };
   }
 
-  const toolCallShapeDetails = parity.compareToolCallShape(
-    params.openclaw.toolCalls,
-    params.codex.toolCalls,
-  );
-  if (toolCallShapeDetails) {
-    return { drift: "tool-call-shape", driftDetails: toolCallShapeDetails };
-  }
-
-  const toolResultShapeDetails = parity.compareToolResultShape(
-    params.openclaw.toolCalls,
-    params.codex.toolCalls,
-    "tool-result-error",
-  );
-  if (toolResultShapeDetails) {
-    return { drift: "tool-result-shape", driftDetails: toolResultShapeDetails };
-  }
-
-  const openclawTranscriptLines = params.openclaw.transcriptBytes.trim().length
-    ? params.openclaw.transcriptBytes.trim().split(/\r?\n/u).length
-    : 0;
-  const codexTranscriptLines = params.codex.transcriptBytes.trim().length
-    ? params.codex.transcriptBytes.trim().split(/\r?\n/u).length
-    : 0;
-  if (
-    openclawTranscriptLines !== codexTranscriptLines ||
-    (!params.openclaw.finalText && Boolean(params.codex.finalText)) ||
-    (Boolean(params.openclaw.finalText) && !params.codex.finalText)
-  ) {
-    return {
-      drift: "structural",
-      driftDetails: `transcript/final-text structure differs (${openclawTranscriptLines} lines vs ${codexTranscriptLines})`,
-    };
-  }
-
-  if (
-    parity.normalizeTextForParity(params.openclaw.finalText) ===
-    parity.normalizeTextForParity(params.codex.finalText)
-  ) {
-    return { drift: "none" };
-  }
-
-  return { drift: "text-only", driftDetails: "final text differs after whitespace normalization" };
+  return parity.compareParityBehavior({
+    left: params.openclaw,
+    right: params.codex,
+    allowedSharedErrorClass: "tool-result-error",
+  });
 }
 
 function isRuntimeParityRootSession(entry: SessionEntry) {
@@ -1142,17 +968,14 @@ function isRuntimeParityRootSession(entry: SessionEntry) {
   return true;
 }
 
-function runtimeParitySessionEnv(stateDir: string): NodeJS.ProcessEnv {
-  return { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-}
-
 async function readRuntimeParitySessionEntries(params: {
   gateway: QaGatewayLike;
   agentId: string;
   preferredSessionKeys?: ReadonlySet<string>;
-}): Promise<RuntimeParitySessionCandidate[]> {
-  // This feeds release evidence: after bounded FTS-settle retries, a persistent
-  // store failure must fail capture instead of becoming an empty false green.
+}): Promise<{
+  sessionEntries: RuntimeParitySessionCandidate[];
+  incompleteSelectedTranscript: boolean;
+}> {
   const store = await readRawQaSessionStore(
     { gateway: params.gateway },
     { agentId: params.agentId },
@@ -1169,11 +992,23 @@ async function readRuntimeParitySessionEntries(params: {
     : entries;
   const rootEntries = selectedEntries.filter(({ entry }) => isRuntimeParityRootSession(entry));
   const candidates = rootEntries.length > 0 ? rootEntries : selectedEntries;
-  return candidates.toSorted((left, right) => {
-    const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
-    const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
-    return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+  const incompleteSelectedTranscript = [...(params.preferredSessionKeys ?? [])].some((key) => {
+    const entry = store[key];
+    return (
+      !entry ||
+      (!readNonEmptyString(entry.sessionId) &&
+        (rootEntries.length === 0 || isRuntimeParityRootSession(entry)) &&
+        !readNonEmptyString(entry.heartbeatIsolatedBaseSessionKey))
+    );
   });
+  return {
+    incompleteSelectedTranscript,
+    sessionEntries: candidates.toSorted((left, right) => {
+      const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
+      const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
+      return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+    }),
+  };
 }
 
 async function loadRuntimeParityCaptureSources(params: {
@@ -1181,25 +1016,27 @@ async function loadRuntimeParityCaptureSources(params: {
   agentId: string;
   preferredSessionKeys?: readonly string[];
 }): Promise<RuntimeParityCaptureSources> {
-  const stateDir = `${params.gateway.tempRoot}/state`;
-  const env = runtimeParitySessionEnv(stateDir);
+  const env = { ...process.env, OPENCLAW_STATE_DIR: `${params.gateway.tempRoot}/state` };
   const storePath = resolveStorePath(undefined, { agentId: params.agentId, env });
-  const sessionEntries = await readRuntimeParitySessionEntries({
-    gateway: params.gateway,
-    agentId: params.agentId,
-    ...(params.preferredSessionKeys?.length
-      ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
-      : {}),
-  });
+  const { sessionEntries, incompleteSelectedTranscript: unresolvedSelectedTranscript } =
+    await readRuntimeParitySessionEntries({
+      gateway: params.gateway,
+      agentId: params.agentId,
+      ...(params.preferredSessionKeys?.length
+        ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
+        : {}),
+    });
   const sessions: RuntimeParityCaptureSources["sessions"] = [];
+  let incompleteSelectedTranscript = unresolvedSelectedTranscript;
   for (const { entry, sessionKey } of sessionEntries) {
     const sessionId = readNonEmptyString(entry.sessionId);
     if (!sessionId) {
       continue;
     }
     let transcriptBytes = "";
+    let events: unknown[] = [];
     try {
-      const events = loadTranscriptEventsSync({
+      events = await loadTranscriptEvents({
         agentId: params.agentId,
         env,
         sessionId,
@@ -1212,9 +1049,9 @@ async function loadRuntimeParityCaptureSources(params: {
       if (transcriptBytes && isHeartbeatOnlyRuntimeTranscript(transcriptBytes)) {
         continue;
       }
-    } catch {
-      // Ignore missing transcript files so failed cells still render.
-    }
+    } catch {}
+    incompleteSelectedTranscript ||=
+      !transcriptBytes && params.preferredSessionKeys?.includes(sessionKey) === true;
     let trajectoryToolCalls: RuntimeParityObservedToolCall[] = [];
     try {
       const trajectoryEvents = await loadSqliteTrajectoryRuntimeEvents({
@@ -1224,14 +1061,13 @@ async function loadRuntimeParityCaptureSources(params: {
         storePath,
       });
       trajectoryToolCalls = resolveTrajectoryToolCallOrder(trajectoryEvents);
-    } catch {
-      // Transcript evidence remains authoritative when diagnostics are unavailable.
-    }
+    } catch {}
     if (transcriptBytes || trajectoryToolCalls.length > 0) {
-      sessions.push({ transcriptBytes, trajectoryToolCalls });
+      sessions.push({ sessionId, events, transcriptBytes, trajectoryToolCalls });
     }
   }
   return {
+    incompleteSelectedTranscript,
     sessions,
     transcriptBytes: sessions
       .map((session) => session.transcriptBytes)
@@ -1240,29 +1076,37 @@ async function loadRuntimeParityCaptureSources(params: {
   };
 }
 
-function runtimeParitySessionKeysFromScenarioResult(result: QaSuiteScenarioLike) {
-  const sessionKeys = new Set<string>();
-  const detailBlocks = [result.details, ...(result.steps ?? []).map((step) => step.details)];
-  for (const detailBlock of detailBlocks) {
-    for (const line of detailBlock?.split(/\r?\n/u) ?? []) {
-      if (!line.startsWith(RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX)) {
-        continue;
-      }
-      const sessionKey = readNonEmptyString(
-        line.slice(RUNTIME_PARITY_SESSION_KEY_DETAIL_PREFIX.length),
-      );
-      if (sessionKey) {
-        sessionKeys.add(sessionKey);
-      }
-    }
+function captureSourcesHavePendingToolResults(sources: RuntimeParityCaptureSources) {
+  return sources.sessions.some((session) =>
+    mergeRuntimeParityToolCalls({
+      transcriptToolCalls: resolveToolCallOrder(buildTranscriptRecords(session.transcriptBytes)),
+      trajectoryToolCalls: session.trajectoryToolCalls,
+    }).some((toolCall) => toolCall.hasArguments === true && toolCall.hasResult !== true),
+  );
+}
+
+async function loadSettledRuntimeParityCaptureSources(params: {
+  gateway: QaGatewayLike;
+  agentId: string;
+  preferredSessionKeys: readonly string[];
+  poll?: () => Promise<void>;
+  waitMs: number;
+}) {
+  const deadline = Date.now() + Math.max(0, params.waitMs);
+  let sources = await loadRuntimeParityCaptureSources(params);
+  while (captureSourcesHavePendingToolResults(sources) && Date.now() < deadline) {
+    await (params.poll?.() ??
+      new Promise((resolve) => {
+        setTimeout(resolve, PENDING_TOOL_RESULT_POLL_MS);
+      }));
+    sources = await loadRuntimeParityCaptureSources(params);
   }
-  return [...sessionKeys];
+  return sources;
 }
 
 async function loadRuntimeParityMockToolCalls(
   mockBaseUrl: string | undefined,
-  parentPrompt: string,
-  parentPrompts: readonly string[] = [parentPrompt],
+  parentPrompts: readonly string[],
 ): Promise<RuntimeParityToolCall[] | null> {
   const normalizedBaseUrl = mockBaseUrl?.trim().replace(/\/+$/u, "");
   if (!normalizedBaseUrl) {
@@ -1288,7 +1132,7 @@ async function loadRuntimeParityMockToolCalls(
         toolOutput: readNonEmptyString(entry.toolOutput) ?? "",
       }));
     return resolveToolCallOrderFromMockRequests(
-      filterMockRequestsForParentPrompt(requests, parentPrompt, parentPrompts),
+      filterMockRequestsForParentPrompt(requests, parentPrompts),
     );
   } catch {
     return null;
@@ -1299,14 +1143,16 @@ export async function captureRuntimeParityCell(
   params: RuntimeParityCaptureParams,
 ): Promise<RuntimeParityCell> {
   const agentId = params.agentId ?? DEFAULT_AGENT_ID;
-  const { sessions, transcriptBytes } = await loadRuntimeParityCaptureSources({
-    gateway: params.gateway,
-    agentId,
-    preferredSessionKeys: runtimeParitySessionKeysFromScenarioResult(params.scenarioResult),
-  });
+  const preferredSessionKeys = params.scenarioResult.runtimeParitySessionKeys ?? [];
+  const { sessions, transcriptBytes, incompleteSelectedTranscript } =
+    await loadSettledRuntimeParityCaptureSources({
+      gateway: params.gateway,
+      agentId,
+      poll: params.pendingToolResultPoll,
+      preferredSessionKeys,
+      waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
+    });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
-  // Runtime-tool fixtures split happy and failure paths across root sessions.
-  // Resolve each session separately so repeated tool-call ids cannot cross-link.
   const runtimeToolCalls = removeRuntimeParityToolCallIdentity(
     sessions.flatMap((session) =>
       mergeRuntimeParityToolCalls({
@@ -1319,19 +1165,12 @@ export async function captureRuntimeParityCell(
     .filter((record) => record.role === "user")
     .map((record) => extractAssistantText(record.message))
     .filter((prompt) => prompt.length > 0);
-  const parentPrompt = parentPrompts[0] ?? "";
-  const mockToolCalls = await loadRuntimeParityMockToolCalls(
-    params.mockBaseUrl,
-    parentPrompt,
-    parentPrompts,
-  );
+  const mockToolCalls = await loadRuntimeParityMockToolCalls(params.mockBaseUrl, parentPrompts);
   const gatewayLogs = params.gateway.logs?.();
   const sentinelFindings = [
     ...scanGatewayLogSentinels(gatewayLogs),
     ...scanDirectReplyTranscriptSentinels(transcriptBytes),
   ];
-  // Retry passes retain first-attempt diagnostics; only terminal failures may
-  // classify that historical text as the cell's runtime error.
   const scenarioErrorClass =
     params.scenarioResult.status === "fail"
       ? classifyScenarioError(params.scenarioResult.details)
@@ -1343,6 +1182,123 @@ export async function captureRuntimeParityCell(
     (OPENCLAW_FALLBACK_SELECTION_RE.test(gatewayLogs ?? "") ||
       hasForcedCodexOpenClawResponsesRecord(transcriptRecords));
   const terminalImageResultProven = hasProvenTerminalImageResult(params.scenarioResult);
+  const usage = aggregateUsage(transcriptRecords);
+  let cacheEvidenceComplete = !incompleteSelectedTranscript && sessions.length > 0;
+  const cacheTurns = sessions.flatMap(({ sessionId, events }) => {
+    let compaction = 0;
+    let nativeCompactionTurnId: string | undefined;
+    return events.flatMap((event) => {
+      if (!isMessageRecord(event)) {
+        cacheEvidenceComplete = false;
+        return [];
+      }
+      const message = asOptionalRecord(event.message);
+      if (event.type === "compaction") {
+        if (
+          readNonEmptyString(event.id) &&
+          typeof event.summary === "string" &&
+          readNonEmptyString(event.firstKeptEntryId) &&
+          readFiniteNumber(event.tokensBefore) !== undefined
+        ) {
+          compaction += 1;
+          nativeCompactionTurnId = undefined;
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      } else if (
+        message?.role === "custom" &&
+        message.customType === "openclaw.context-compaction"
+      ) {
+        const details = asOptionalRecord(message.details);
+        if (
+          details?.kind === "context_compaction" &&
+          details.backend === "codex-app-server" &&
+          readNonEmptyString(details.threadId) &&
+          readNonEmptyString(details.turnId) &&
+          readNonEmptyString(details.itemId)
+        ) {
+          compaction += 1;
+          nativeCompactionTurnId = readNonEmptyString(details.turnId);
+        } else {
+          cacheEvidenceComplete = false;
+        }
+      }
+      if (message?.role !== "assistant") {
+        return [];
+      }
+      const provider = readNonEmptyString(message.provider);
+      const model = readNonEmptyString(message.model);
+      if (!provider || !model) {
+        cacheEvidenceComplete = false;
+      }
+      const mirrorIdentity = readNonEmptyString(
+        asOptionalRecord(message["__openclaw"])?.mirrorIdentity,
+      );
+      if (nativeCompactionTurnId !== undefined && !mirrorIdentity) {
+        cacheEvidenceComplete = false;
+      }
+      const rawUsage = asOptionalRecord(message.usage);
+      if (
+        ![
+          rawUsage?.input,
+          rawUsage?.inputTokens,
+          rawUsage?.input_tokens,
+          rawUsage?.output,
+          rawUsage?.outputTokens,
+          rawUsage?.output_tokens,
+          rawUsage?.total,
+          rawUsage?.totalTokens,
+          rawUsage?.total_tokens,
+          rawUsage?.cacheRead,
+          rawUsage?.cache_read_tokens,
+          rawUsage?.cacheWrite,
+          rawUsage?.cache_write_tokens,
+        ].every(
+          (count) =>
+            count === undefined ||
+            (typeof count === "number" && Number.isSafeInteger(count) && count >= 0),
+        )
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      const turnUsage = readAssistantUsage(message);
+      const measured =
+        [
+          rawUsage?.input ?? rawUsage?.inputTokens ?? rawUsage?.input_tokens,
+          rawUsage?.output ?? rawUsage?.outputTokens ?? rawUsage?.output_tokens,
+        ].every(
+          (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+        ) &&
+        Object.values(turnUsage).every(
+          (count) => count === undefined || (Number.isSafeInteger(count) && count >= 0),
+        );
+      const accounted =
+        turnUsage.inputTokens +
+        turnUsage.outputTokens +
+        (turnUsage.cacheRead ?? 0) +
+        (turnUsage.cacheWrite ?? 0);
+      if (
+        !measured ||
+        asOptionalRecord(rawUsage?.usageReport)?.state === "unavailable" ||
+        accounted > turnUsage.totalTokens ||
+        (turnUsage.cacheRead !== undefined &&
+          turnUsage.cacheWrite !== undefined &&
+          accounted !== turnUsage.totalTokens)
+      ) {
+        cacheEvidenceComplete = false;
+      }
+      return [
+        {
+          ...turnUsage,
+          cacheScope: JSON.stringify([sessionId, provider, model, compaction]),
+          cacheWarmthEligible:
+            nativeCompactionTurnId === undefined ||
+            (mirrorIdentity !== undefined &&
+              !mirrorIdentity.startsWith(`${nativeCompactionTurnId}:`)),
+        },
+      ];
+    });
+  });
   return {
     runtime: params.runtime,
     transcriptBytes,
@@ -1352,12 +1308,12 @@ export async function captureRuntimeParityCell(
     }),
     ...(mockToolCalls ? { providerPlanToolCalls: mockToolCalls } : {}),
     finalText: extractFinalAssistantText(transcriptRecords),
-    usage: aggregateUsage(transcriptRecords),
-    cacheDiagnostics: buildRuntimeParityCacheDiagnostics(
-      transcriptRecords
-        .filter((record) => record.role === "assistant")
-        .map((record) => readAssistantUsage(record.message)),
-    ),
+    runtimeSelection: params.runtimeSelection ?? "forced",
+    ...usage,
+    cacheDiagnostics: {
+      ...buildRuntimeParityCacheDiagnostics(cacheTurns),
+      evidenceComplete: cacheEvidenceComplete,
+    },
     wallClockMs: params.wallClockMs,
     ...(params.bootstrapWallClockMs === undefined
       ? {}
@@ -1416,5 +1372,3 @@ export async function runRuntimeParityScenario(params: {
     ...(drift.driftDetails ? { driftDetails: drift.driftDetails } : {}),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

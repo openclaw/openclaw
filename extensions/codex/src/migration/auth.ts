@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createMigrationItem,
@@ -9,6 +8,7 @@ import {
   resolveMigrationConfigRuntime,
 } from "openclaw/plugin-sdk/migration";
 import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { MigrationItem, MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   applyAuthProfileConfig,
@@ -26,8 +26,7 @@ import {
   normalizeOptionalString as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  findMatchingApiKeyProfile,
-  findMatchingOAuthProfile,
+  findMatchingAuthProfile,
   itemProfileTarget,
   LEGACY_CODEX_PROFILE_ID,
   type CodexAuthCredential,
@@ -65,7 +64,6 @@ type CodexAuthConfigApplyResult = "configured" | "conflict" | "unavailable";
 class CodexAuthConfigConflict extends Error {}
 
 function authItemId(credential: CodexAuthCredential): string {
-  // Keep the shipped OAuth id while giving the API-key candidate its own selectable identity.
   return credential.kind === "oauth" ? OPENAI_OAUTH_ITEM_ID : OPENAI_API_KEY_ITEM_ID;
 }
 
@@ -79,9 +77,7 @@ function sourceCredentialFingerprint(credential: CodexAuthCredential): string {
           credential.credential.accountId,
           credential.credential.idToken,
         ];
-  return createHash("sha256")
-    .update(JSON.stringify([credential.kind, source]))
-    .digest("hex");
+  return sha256Hex(JSON.stringify([credential.kind, source]));
 }
 
 async function readModelRefs(source: CodexAuthSource): Promise<string[]> {
@@ -213,9 +209,7 @@ function hasCurrentAuthProfileConfigConflict(
   try {
     config =
       (resolveMigrationConfigRuntime(ctx)?.current?.() as OpenClawConfig | undefined) ?? config;
-  } catch {
-    // Fall back to the planning snapshot; direct config writes recheck inside mutate.
-  }
+  } catch {}
   return hasAuthProfileConfigConflict(config, profile, Boolean(ctx.overwrite));
 }
 
@@ -266,19 +260,14 @@ function authProfileConfigForCredential(
   credential: CodexAuthCredential,
   profileId: string,
 ): CodexAuthProfileConfig {
-  if (credential.kind === "api_key") {
-    return {
-      profileId,
-      provider: credential.provider,
-      mode: "api_key",
-      displayName: CODEX_IMPORT_DISPLAY_NAME,
-    };
-  }
-  const profile = credential.credential;
+  const profile: Pick<CodexAuthProfileConfig, "provider" | "email" | "displayName"> =
+    credential.kind === "oauth"
+      ? credential.credential
+      : { provider: credential.provider, displayName: CODEX_IMPORT_DISPLAY_NAME };
   return {
     profileId,
     provider: profile.provider,
-    mode: "oauth",
+    mode: credential.kind,
     ...(profile.email ? { email: profile.email } : {}),
     ...(profile.displayName ? { displayName: profile.displayName } : {}),
   };
@@ -319,7 +308,7 @@ function applyCredentialConfig(
     credential.kind === "oauth"
       ? (mergeMigrationConfigValue(config, credential.configPatch) as OpenClawConfig)
       : config,
-    { ...authProfileConfigForCredential(credential, profileId), preferProfileFirst: false },
+    authProfileConfigForCredential(credential, profileId),
   );
   return credential.kind === "oauth" ? applyDefaultModelIfMissing(next) : next;
 }
@@ -392,8 +381,6 @@ export async function buildCodexAuthItems(params: {
       kind: "auth",
       action: skipped || unavailable ? "skip" : "create",
       source: params.source.codexHome,
-      // Credentials land in the agent's SQLite auth profile store; naming the
-      // retired JSON file here promised operators a file that is never created.
       target: `${params.targets.agentDir}/openclaw-agent.sqlite#auth_profile_store:${profileId}`,
       status: skipped || unavailable ? "skipped" : conflict ? "conflict" : "planned",
       sensitive: true,
@@ -443,7 +430,6 @@ export function createCodexAuthItemApplier(
       .map((item) => item.details?.credentialKind),
   );
   const selectedKind = selectedKinds.size === 1 ? selectedKinds.values().next().value : undefined;
-  // Read afresh for this apply invocation, then share it across selected sibling items.
   let snapshot: Promise<CodexAuthCredential[]> | undefined;
   const readCredentials = () =>
     (snapshot ??= readCodexAuthCredentials(context.source, {
@@ -519,12 +505,8 @@ async function applyCodexAuthItem(
       }
       const existing = effectiveStore.profiles[profileId];
       if (!ctx.overwrite && existing) {
-        const matchedProfileId =
-          credential.kind === "oauth"
-            ? findMatchingOAuthProfile(effectiveStore, credential.credential)
-            : findMatchingApiKeyProfile(effectiveStore, credential.provider, credential.key);
+        const matchedProfileId = findMatchingAuthProfile(effectiveStore, credential);
         if (matchedProfileId === profileId) {
-          // A matching account cannot turn an expired or fenced profile into a successful login.
           unusable = existing.type === "oauth" && !hasUsableOAuthCredential(existing);
           return false;
         }

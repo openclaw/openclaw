@@ -33,10 +33,8 @@ export function normalizeViewerBaseUrl(
   raw: string,
   fieldName: ViewerBaseUrlFieldName = "baseUrl",
 ): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
+  const parsed = URL.parse(raw);
+  if (!parsed) {
     throw new Error(`Invalid ${fieldName}: ${raw}`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -48,8 +46,7 @@ export function normalizeViewerBaseUrl(
   parsed.search = "";
   parsed.hash = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");
-  const withoutTrailingSlash = parsed.toString().replace(/\/+$/, "");
-  return withoutTrailingSlash;
+  return parsed.toString().replace(/\/+$/, "");
 }
 
 function resolveGatewayBaseUrl(config: OpenClawConfig): string {
@@ -61,7 +58,5 @@ function resolveGatewayBaseUrl(config: OpenClawConfig): string {
     return `${scheme}://${customHost}:${port}`;
   }
 
-  // Viewer links are used by local canvas/clients; default to loopback to avoid
-  // container/bridge interfaces that are often unreachable from the caller.
   return `${scheme}://127.0.0.1:${port}`;
 }

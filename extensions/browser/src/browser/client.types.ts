@@ -1,15 +1,9 @@
-/**
- * Browser client response types.
- *
- * Shared by the browser control client, CLI, and Browser agent tool.
- */
 import type { lookup as dnsLookupCb } from "node:dns";
 import type { BrowserEngineDescriptor, BrowserEngineId } from "./engines/types.js";
 import type { ManagedBrowserHeadlessSource } from "./profile.types.js";
 
 type BrowserCdpLookup = typeof dnsLookupCb;
 
-/** Browser transport backing the selected profile. */
 export type BrowserTransport = "cdp" | "chrome-mcp" | "extension";
 
 export type ProfileStatus = {
@@ -29,26 +23,13 @@ export type ProfileStatus = {
 
 export type BrowserGraphicsAcceleration = "hardware" | "software" | "unknown";
 
-export type BrowserGraphicsDevice = {
+type BrowserGraphicsDevice = {
   vendorId: number;
   deviceId: number;
   vendor: string;
   device: string;
   driverVendor: string;
   driverVersion: string;
-};
-
-export type BrowserVideoDecodeCapability = {
-  profile: string;
-  minResolution: { width: number; height: number };
-  maxResolution: { width: number; height: number };
-};
-
-export type BrowserVideoEncodeCapability = {
-  profile: string;
-  maxResolution: { width: number; height: number };
-  maxFramerateNumerator: number;
-  maxFramerateDenominator: number;
 };
 
 export type BrowserGraphicsDiagnostics =
@@ -64,8 +45,17 @@ export type BrowserGraphicsDiagnostics =
       featureStatus: Record<string, string>;
       disabledFeatures: Array<{ feature: string; status: string }>;
       driverBugWorkarounds: string[];
-      videoDecoding: BrowserVideoDecodeCapability[];
-      videoEncoding: BrowserVideoEncodeCapability[];
+      videoDecoding: {
+        profile: string;
+        minResolution: { width: number; height: number };
+        maxResolution: { width: number; height: number };
+      }[];
+      videoEncoding: {
+        profile: string;
+        maxResolution: { width: number; height: number };
+        maxFramerateNumerator: number;
+        maxFramerateDenominator: number;
+      }[];
     }
   | {
       status: "unavailable";
@@ -91,7 +81,6 @@ export type BrowserTabOwnership =
         | "browser-identity-lookup-failed";
     };
 
-/** Browser status response returned by the control server. */
 export type BrowserStatus = {
   enabled: boolean;
   profile?: string;
@@ -104,12 +93,6 @@ export type BrowserStatus = {
   running: boolean;
   cdpReady?: boolean;
   cdpHttp?: boolean;
-  /**
-   * For Chrome MCP existing-session profiles, true only if a page-level tool
-   * round-trip (`list_pages`) completes; for managed CDP profiles, mirrors
-   * `cdpReady`. Distinguishes "transport handshake passed" from "page tools
-   * are actually usable".
-   */
   pageReady?: boolean;
   pid: number | null;
   cdpPort: number | null;
@@ -125,40 +108,28 @@ export type BrowserStatus = {
   noSandbox?: boolean;
   executablePath?: string | null;
   attachOnly: boolean;
-  /**
-   * Cached process-lifetime diagnostics for a locally launched managed browser.
-   * Passive status calls never launch a browser to populate this field.
-   */
   graphics?: BrowserGraphicsDiagnostics | null;
 };
 
-/** Browser tab record exposed by tab listing and tab mutation endpoints. */
 export type BrowserTab = {
-  /** Best handle for agents to pass back as targetId: label, then tabId, then raw targetId. */
   suggestedTargetId?: string;
   targetId: string;
-  /** Stable, human-friendly tab handle for this profile runtime (for example t1). */
   tabId?: string;
-  /** Runtime-scoped native Chrome tab id exposed only by the browser-extension driver. */
   webExtensionTabId?: number;
-  /** Optional user-assigned tab label. */
   label?: string;
   title: string;
   url: string;
-  /** Listing-time observation; unavailable URLs stay redacted, not implicitly trusted. */
   urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
   wsUrl?: string;
-  /** Internal CDP lookup pin paired with wsUrl; omitted from model-facing summaries. */
   wsLookup?: BrowserCdpLookup;
+  crashed?: true;
   type?: string;
 };
 
-/** Availability and page enumeration returned by the tab-list boundary. */
 export type BrowserTabsResult =
   | { running: true; tabs: BrowserTab[] }
   | { running: false; tabs: [] };
 
-/** Internal tab-open result. Browser tools must remove internal metadata before model output. */
 export type BrowserOpenResult = BrowserTab & {
   ownership?: BrowserTabOwnership;
   resolvedProfile?: string;

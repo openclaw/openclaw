@@ -1,44 +1,27 @@
-// Doctor-only import for retired workspace setup and attestation files.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { root, type Root } from "@openclaw/fs-safe";
+import type { Root } from "@openclaw/fs-safe";
 import {
   LEGACY_WORKSPACE_ATTESTATION_DIRNAME,
-  LEGACY_WORKSPACE_STATE_CURRENT_FILENAME,
   WORKSPACE_DOCTOR_CLAIM_SUFFIX,
   legacyWorkspaceSiblingAttestationMayExist,
   resolveLegacyWorkspaceSourcePaths,
 } from "../agents/workspace-legacy-state.js";
 import { listWorkspaceStateDirs } from "../agents/workspace-state-dirs.js";
 import { resolveWorkspaceStateIdentity } from "../agents/workspace-state-identity.js";
-import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { resolveLegacyStateDirs } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveUserPath } from "./home-dir.js";
 import { pathMayExistSync } from "./path-existence.js";
-import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import {
   type LegacyMigrationSourceClaim,
   legacyMigrationSourceOrClaimMayExist as sourceOrClaimMayExist,
   legacyMigrationSourceSnapshotsMatch as snapshotsMatch,
 } from "./state-migrations.source-snapshot.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
-import {
-  archiveWorkspaceSetupSource,
-  createLegacySourceClaim,
-} from "./state-migrations.workspace-setup-files.js";
-import {
-  markLegacyMigrationSourceRemoved,
-  readReceipt,
-  type MigrationReceipt,
-} from "./state-migrations.workspace-setup-receipts.js";
-import {
-  canonicalCoversParsedSource,
-  importAndRecordReceipt,
-  parseSource,
-} from "./state-migrations.workspace-setup-store.js";
+import type { MigrationReceipt } from "./state-migrations.workspace-setup-receipts.js";
 import type {
   LegacyWorkspaceStateDetection,
   LegacyWorkspaceStateSource,
@@ -80,16 +63,15 @@ function listOrphanAttestationSources(params: {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         continue;
       }
-      // Preserve a path-shaped detection so Doctor reports the unsafe directory.
-      sources.push({
-        ...createLegacySource({
+      sources.push(
+        createLegacySource({
           kind: "attestation",
           rootDir: stateDir,
           sourcePath: attestationDir,
           workspaceKey: "unreadable-attestation-directory",
           priority,
         }),
-      });
+      );
       continue;
     }
     for (const entry of entries) {
@@ -125,72 +107,48 @@ function addLegacyWorkspaceSources(params: {
     env: params.env,
     homedir: params.homedir,
   });
-  for (const [priority, sourcePath] of paths.setupStatePaths.entries()) {
-    if (sourceOrClaimMayExist(sourcePath)) {
+  for (const [kind, sourcePaths, sibling] of [
+    ["setup", paths.setupStatePaths, false],
+    ["attestation", paths.stateDirAttestationPaths, false],
+    ["attestation", paths.siblingAttestationPaths, true],
+  ] as const) {
+    for (const [index, sourcePath] of sourcePaths.entries()) {
+      const present = sibling
+        ? pathMayExistSync(`${sourcePath}${CLAIM_SUFFIX}`) ||
+          legacyWorkspaceSiblingAttestationMayExist(sourcePath)
+        : sourceOrClaimMayExist(sourcePath);
+      if (!present) {
+        continue;
+      }
       params.add(
         createLegacySource({
-          kind: "setup",
-          rootDir: sourcePath.endsWith(LEGACY_WORKSPACE_STATE_CURRENT_FILENAME)
-            ? path.dirname(sourcePath)
-            : path.dirname(path.dirname(sourcePath)),
+          kind,
+          rootDir:
+            kind === "setup" || sibling
+              ? path.dirname(sourcePath)
+              : path.dirname(path.dirname(sourcePath)),
           sourcePath,
           workspaceKey: identity.workspaceKey,
           workspaceDir: identity.workspacePath,
           workspaceAliasPath: paths.workspacePath,
-          priority,
+          priority: sibling ? paths.stateDirAttestationPaths.length + index : index,
         }),
       );
     }
-  }
-  for (const [priority, sourcePath] of paths.stateDirAttestationPaths.entries()) {
-    if (sourceOrClaimMayExist(sourcePath)) {
-      params.add(
-        createLegacySource({
-          kind: "attestation",
-          rootDir: path.dirname(path.dirname(sourcePath)),
-          sourcePath,
-          workspaceKey: identity.workspaceKey,
-          workspaceDir: identity.workspacePath,
-          workspaceAliasPath: paths.workspacePath,
-          priority,
-        }),
-      );
-    }
-  }
-  for (const [index, sourcePath] of paths.siblingAttestationPaths.entries()) {
-    if (
-      !pathMayExistSync(`${sourcePath}${CLAIM_SUFFIX}`) &&
-      !legacyWorkspaceSiblingAttestationMayExist(sourcePath)
-    ) {
-      continue;
-    }
-    params.add(
-      createLegacySource({
-        kind: "attestation",
-        rootDir: path.dirname(sourcePath),
-        sourcePath,
-        workspaceKey: identity.workspaceKey,
-        workspaceDir: identity.workspacePath,
-        workspaceAliasPath: paths.workspacePath,
-        priority: paths.stateDirAttestationPaths.length + index,
-      }),
-    );
   }
 }
 
-/** Detect retired workspace files only when an explicit Doctor flow opts in. */
 export async function detectLegacyWorkspaceState(params: {
   cfg: OpenClawConfig;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   doctorOnlyStateMigrations?: boolean;
+  inspectSessions?: Parameters<typeof listWorkspaceStateDirs>[0]["inspectSessions"];
 }): Promise<LegacyWorkspaceStateDetection> {
   if (params.doctorOnlyStateMigrations !== true) {
     return { sources: [], hasLegacy: false };
   }
-  const { listLegacySkillWorkshopWorkspaceDirs } =
-    await import("../commands/doctor-skill-workshop-sources.js");
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const homedir = params.homedir ?? os.homedir;
   const byPath = new Map<string, LegacyWorkspaceStateSource>();
@@ -223,24 +181,12 @@ export async function detectLegacyWorkspaceState(params: {
       env,
       homedir,
       stateDir: params.stateDir,
+      inspectSessions: params.inspectSessions,
     }),
   );
-  // Explicit fleets may use only subdirectories of this still-configured root.
-  // Doctor must discover its retired state without making it a runtime workspace.
   const sharedWorkspace = params.cfg.agents?.defaults?.workspace?.trim();
   if (sharedWorkspace) {
     workspaceDirs.add(resolveUserPath(sharedWorkspace, env, homedir));
-  }
-  const configuredPaths = new Set(
-    [...workspaceDirs].map((directory) => resolveWorkspaceStateIdentity(directory).workspacePath),
-  );
-  const historicalWorkspaceDirs = [];
-  for (const workspaceDir of await listLegacySkillWorkshopWorkspaceDirs(params.cfg, env)) {
-    const canonicalPath = resolveWorkspaceStateIdentity(workspaceDir).workspacePath;
-    if (!configuredPaths.has(canonicalPath) && !isUpdateRehearsalReadOnlyPath(workspaceDir, env)) {
-      historicalWorkspaceDirs.push(workspaceDir);
-    }
-    workspaceDirs.add(workspaceDir);
   }
   for (const workspaceDir of workspaceDirs) {
     addLegacyWorkspaceSources({ workspaceDir, env, homedir, add });
@@ -257,9 +203,7 @@ export async function detectLegacyWorkspaceState(params: {
   );
   return {
     sources,
-    hasLegacy:
-      sources.length > 0 || historicalWorkspaceDirs.length > 0 || rehearsalInventoryPaths.size > 0,
-    ...(historicalWorkspaceDirs.length > 0 ? { historicalWorkspaceDirs } : {}),
+    hasLegacy: sources.length > 0 || rehearsalInventoryPaths.size > 0,
     ...(rehearsalInventoryPaths.size > 0
       ? { rehearsalInventoryPaths: [...rehearsalInventoryPaths] }
       : {}),
@@ -292,6 +236,15 @@ async function cleanupReceiptSource(params: {
   hasClaim: boolean;
 }): Promise<MigrationMessages> {
   try {
+    const [
+      { markLegacyMigrationSourceRemoved },
+      { archiveWorkspaceSetupSource },
+      { canonicalCoversParsedSource, importAndRecordReceipt, parseSource },
+    ] = await Promise.all([
+      import("./state-migrations.receipts.js"),
+      import("./state-migrations.workspace-setup-files.js"),
+      import("./state-migrations.workspace-setup-store.js"),
+    ]);
     assertConfiguredWorkspaceIdentity(params.source);
     const sourceClaim = params.sourceClaim;
     const { hasSource, hasClaim } = params;
@@ -344,13 +297,11 @@ async function cleanupReceiptSource(params: {
         params.receipt.archivePath,
       );
       if (!params.receipt.archivePath) {
-        // Receipts written before setup backups still need an archive before cleanup.
         const imported = importAndRecordReceipt({
           source: params.source,
           snapshot,
           parsed,
           env: params.env,
-          previousReceipt: params.receipt,
           archivePath,
         });
         notices.push(
@@ -390,23 +341,32 @@ async function cleanupReceiptSource(params: {
 async function migrateOneSource(params: {
   source: LegacyWorkspaceStateSource;
   env: NodeJS.ProcessEnv;
-  historical?: boolean;
   beforeClaim?: (source: LegacyWorkspaceStateSource) => void;
   removeSource?: (sourcePath: string) => Promise<void> | void;
 }): Promise<MigrationMessages> {
+  const [
+    { root },
+    { markLegacyMigrationSourceRemoved },
+    { archiveWorkspaceSetupSource, createLegacySourceClaim },
+    { readReceipt },
+    { importAndRecordReceipt, parseSource },
+  ] = await Promise.all([
+    import("@openclaw/fs-safe"),
+    import("./state-migrations.receipts.js"),
+    import("./state-migrations.workspace-setup-files.js"),
+    import("./state-migrations.workspace-setup-receipts.js"),
+    import("./state-migrations.workspace-setup-store.js"),
+  ]);
   let sourceClaim: LegacyMigrationSourceClaim;
   let sourceRoot: Root;
   const unreadable = (error: unknown): MigrationMessages => ({
     changes: [],
     warnings: [
-      params.historical
-        ? `Preserved historical Workshop workspace setup at ${params.source.sourcePath} for manual review: ${formatErrorMessage(error)}.`
-        : formatDoctorStateRepairFailure(
-            `Failed reading legacy workspace state at ${params.source.sourcePath}: ${formatErrorMessage(error)}`,
-            "Stop the Gateway. Restore this source or its .doctor-importing claim from a verified backup, or rename the unreadable source or claim with a .rejected-<timestamp> suffix to retain its bytes if its setup/attestation history can be discarded. Then rerun openclaw doctor --fix against the same state/config.",
-          ),
+      formatDoctorStateRepairFailure(
+        `Failed reading legacy workspace state at ${params.source.sourcePath}: ${formatErrorMessage(error)}`,
+        "Stop the Gateway. Restore this source or its .doctor-importing claim from a verified backup, or rename the unreadable source or claim with a .rejected-<timestamp> suffix to retain its bytes if its setup/attestation history can be discarded. Then rerun openclaw doctor --fix against the same state/config.",
+      ),
     ],
-    ...(params.historical ? { warningDisposition: "recoverable" as const } : {}),
   });
   try {
     if (isUpdateRehearsalReadOnlyPath(params.source.sourcePath, params.env)) {
@@ -414,6 +374,7 @@ async function migrateOneSource(params: {
     }
     assertConfiguredWorkspaceIdentity(params.source);
     sourceRoot = await root(params.source.rootDir, {
+      allowDrvfsRenameRecovery: true,
       hardlinks: "reject",
       symlinks: "reject",
     });
@@ -431,8 +392,6 @@ async function migrateOneSource(params: {
   } catch (error) {
     return unreadable(error);
   }
-  // One artifact after verified removal is a new generation, including a source
-  // already renamed before a crash. Collisions keep the stricter receipt check.
   if (receipt && !(receipt.removedSource && hasSource !== hasClaim)) {
     return cleanupReceiptSource({
       sourceRoot,
@@ -445,9 +404,6 @@ async function migrateOneSource(params: {
     });
   }
   if (hasSource && hasClaim) {
-    if (params.historical) {
-      return unreadable(new Error("source and interrupted claim both exist"));
-    }
     return {
       changes: [],
       warnings: [
@@ -465,9 +421,6 @@ async function migrateOneSource(params: {
   let archivePath: string | undefined;
   try {
     let snapshot = await sourceClaim.read(!hasSource);
-    // Empty reserved hashed markers have no importable state. The runtime gate is
-    // presence-only, so leaving them in place blocks agent turns forever.
-    // Nonempty, linked, sibling, and unreadable sources stay fail-closed.
     const discardEmptyAttestation =
       params.source.kind === "attestation" &&
       path.basename(path.dirname(params.source.sourcePath)) ===
@@ -479,8 +432,6 @@ async function migrateOneSource(params: {
       : "migrating legacy workspace state";
 
     if (hasSource) {
-      // A failed claim may already have renamed the source; restore it on any
-      // pre-import failure, but retain committed imports for receipt-based retry.
       claimAttempted = true;
       snapshot = await sourceClaim.claim({
         snapshot,
@@ -502,7 +453,6 @@ async function migrateOneSource(params: {
         snapshot,
         parsed,
         env: params.env,
-        previousReceipt: receipt ?? undefined,
         archivePath,
       });
     }
@@ -560,18 +510,18 @@ async function migrateOneSource(params: {
   };
 }
 
-/** Import retired workspace files while excluding Gateways that can recreate them. */
 export async function migrateLegacyWorkspaceState(params: {
   detected?: LegacyWorkspaceStateDetection;
   stateDir: string;
   env?: NodeJS.ProcessEnv;
   beforeClaim?: (source: LegacyWorkspaceStateSource) => void;
   removeSource?: (sourcePath: string) => Promise<void> | void;
-}): Promise<MigrationMessages & { unavailableWorkshopWorkspaces?: ReadonlyMap<string, string> }> {
+}): Promise<MigrationMessages> {
   const detected = params.detected;
   if (!detected?.hasLegacy) {
     return { changes: [], warnings: [] };
   }
+  const { withLegacyMigrationStateLock } = await import("./state-migrations.lock.js");
   return await withLegacyMigrationStateLock({
     stateDir: params.stateDir,
     env: params.env,
@@ -588,51 +538,22 @@ export async function migrateLegacyWorkspaceState(params: {
               `rehearsal: ${outsideRootLegacyFileCount} legacy files outside the rehearsal root left untouched`,
             ]
           : [];
-      const historical = new Map(
-        (detected.historicalWorkspaceDirs ?? []).map((directory) => [
-          resolveWorkspaceStateIdentity(directory).workspacePath,
-          directory,
-        ]),
-      );
-      const unavailableWorkshopWorkspaces = new Map<string, string>();
-      let blockingWarnings = 0;
       for (const source of detected.sources) {
         const result = await migrateOneSource({
           source,
           env,
-          historical: source.workspaceDir !== undefined && historical.has(source.workspaceDir),
           ...(params.beforeClaim ? { beforeClaim: params.beforeClaim } : {}),
           ...(params.removeSource ? { removeSource: params.removeSource } : {}),
         });
         changes.push(...result.changes);
         warnings.push(...result.warnings);
         notices.push(...(result.notices ?? []));
-        if (result.warningDisposition === "recoverable" && source.workspaceDir) {
-          unavailableWorkshopWorkspaces.set(source.workspaceDir, result.warnings.join("\n"));
-        } else {
-          blockingWarnings += result.warnings.length;
-        }
-      }
-      for (const [workspacePath, workspaceDir] of historical) {
-        if (unavailableWorkshopWorkspaces.has(workspacePath)) {
-          continue;
-        }
-        const snapshot = await readWorkspaceStateSnapshot(workspaceDir, { env, readOnly: true });
-        if (!snapshot.setupExists && !snapshot.attestation) {
-          const warning = `Historical Workshop workspace ${workspaceDir} has no usable setup state. Preserved its files; obsolete proposals will be retired and unfinished recovery retained for manual review.`;
-          unavailableWorkshopWorkspaces.set(workspacePath, warning);
-          warnings.push(warning);
-        }
       }
       return {
         changes,
         warnings,
         ...(notices.length > 0 ? { notices } : {}),
         ...(outsideRootLegacyFileCount > 0 ? { rehearsal: { outsideRootLegacyFileCount } } : {}),
-        ...(warnings.length > 0 && blockingWarnings === 0
-          ? { warningDisposition: "recoverable" as const }
-          : {}),
-        ...(unavailableWorkshopWorkspaces.size > 0 ? { unavailableWorkshopWorkspaces } : {}),
       };
     },
   });

@@ -64,19 +64,11 @@ function isMainSessionAlias(params: {
   }
   const agentId = normalizeAgentId(params.agentId);
   const mainKey = normalizeMainKey(params.cfg?.session?.mainKey);
-  const agentMainSessionKey = buildAgentMainSessionKey({
-    agentId,
-    mainKey,
-  });
-  const agentMainAliasKey = buildAgentMainSessionKey({
-    agentId,
-    mainKey: "main",
-  });
   return (
     raw === "main" ||
     raw === mainKey ||
-    raw === agentMainSessionKey ||
-    raw === agentMainAliasKey ||
+    raw === buildAgentMainSessionKey({ agentId, mainKey }) ||
+    raw === buildAgentMainSessionKey({ agentId, mainKey: "main" }) ||
     raw === buildAgentMainSessionKey({ agentId: "main", mainKey }) ||
     raw === buildAgentMainSessionKey({ agentId: "main", mainKey: "main" }) ||
     (params.cfg?.session?.scope === "global" && raw === "global")
@@ -122,7 +114,6 @@ export function resolveRuntimePolicySessionKey(params: {
     return sessionKey;
   }
 
-  // Direct main-session replies use a peer-scoped key so policy does not leak across DMs.
   return buildAgentPeerSessionKey({
     agentId,
     channel,

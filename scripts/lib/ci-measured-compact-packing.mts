@@ -4,11 +4,12 @@ import { mergeVitestPretestBuildModes } from "./vitest-build-prerequisites.mts";
 import { VITEST_PRETEST_BUILD_SECONDS } from "./vitest-shard-metadata.mts";
 
 const FIXED_JOB_SECONDS = 60;
-const MAX_PACKED_JOB_SECONDS = { native: 360, "hosted-hourly": 720 } as const;
+const MAX_PACKED_JOB_SECONDS = {
+  native: 360,
+  "main-validation": 480,
+  "hosted-hourly": 720,
+} as const;
 
-// Complete serial BS8/two-worker child observations from 35702479645,
-// 35702772380, 35707408465 and native Testbox run 35722202780.
-// Failed children are not successful wall samples.
 const TOOLING_WALLS: Record<string, { fingerprint: string; seconds: number }> = {
   "core-tooling-1": {
     fingerprint: "cc58959ec5a174f28b70f4d5da588926b0a5304826dc91e0be424211ff9f63fe",
@@ -133,8 +134,6 @@ function serialTwoWorkerJob(
 }
 
 function executedGroupFingerprint(group: NodeTestShardGroup): string {
-  // Parent timing generations can change when a sibling changes. Only the
-  // executed child contract owns this observation; preserve selector order.
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -172,12 +171,11 @@ function isNumberedToolingGroup(group: NodeTestShardGroup): boolean {
   );
 }
 
-/** Reuse measured serial placement without replacing the general capacity-pricing owner. */
 export function rebalanceMeasuredSerialJobs(
   jobs: CompactNodeTestShard[],
   options: {
     runner: string;
-    profile?: "native" | "hosted-hourly";
+    profile?: "native" | "main-validation" | "hosted-hourly";
     estimateGroup: (group: NodeTestShardGroup) => { seconds: number; complete: boolean };
     canShare: (groups: NodeTestShardGroup[]) => boolean;
     testSecondsLimit?: (groups: NodeTestShardGroup[]) => number;
@@ -243,8 +241,6 @@ export function rebalanceMeasuredSerialJobs(
           ? nativeSeconds.reduce<number>((sum, value) => sum + value!, 0)
           : seconds.reduce((sum, value) => sum + value, 0)) + Math.max(...buildSeconds),
       ) + FIXED_JOB_SECONDS;
-    // Complete child walls identify existing tails more directly than summed
-    // file estimates. Packing still retains the higher canonical price below.
     const limit = packedJobLimit(job.groups);
     if (!pair && (!tooling || completeWall <= limit)) {
       return [job];

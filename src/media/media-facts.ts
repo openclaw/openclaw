@@ -11,16 +11,15 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-/** One ordered runtime attachment; array position is its alignment identity. */
 export type MediaFact = {
   path?: string;
   url?: string;
   contentType?: string;
   kind?: MediaKind;
   fileName?: string;
-  /** Composer attachment provenance for display; never part of model input. */
   origin?: "paste" | "file";
   sizeBytes?: number;
   durationMs?: number;
@@ -28,13 +27,11 @@ export type MediaFact = {
   height?: number;
   transcribed?: boolean;
   messageId?: string;
+  source?: "quote";
   workspaceDir?: string;
-  /** Internal proof that this exact fact was covered by a legacy staged projection. */
   staged?: boolean;
-  // Declared field, not a symbol: suppression must survive every fact copy or
-  // reprojection boundary; described images otherwise rehydrate or count failed.
-  // Structured persistence may retain it; legacy Media* projections never emit it.
   hydrationSuppressed?: boolean;
+  unresolvedThisTurn?: boolean;
 };
 
 export type MediaFactInput = {
@@ -43,7 +40,6 @@ export type MediaFactInput = {
 
 const RUNTIME_PROMPT_MEDIA_FACTS = Symbol.for("openclaw.runtimePromptMediaFacts");
 
-/** Attaches facts to a runtime prompt message without changing serialized/model-visible bytes. */
 export function attachRuntimePromptMediaFacts<T extends object>(
   message: T,
   media: readonly MediaFact[],
@@ -55,6 +51,8 @@ export function attachRuntimePromptMediaFacts<T extends object>(
   }
   Object.defineProperty(message, RUNTIME_PROMPT_MEDIA_FACTS, {
     configurable: true,
+    enumerable: true,
+    writable: true,
     value: normalized,
   });
   return message;
@@ -65,7 +63,26 @@ export function readRuntimePromptMediaFacts(message: object): MediaFact[] | unde
   return Array.isArray(media) ? (media as MediaFact[]) : undefined;
 }
 
-/** Reads the canonical persisted media envelope without consulting legacy top-level fields. */
+export function applyRunHydrationSuppression(
+  recorded: readonly MediaFact[],
+  run: readonly MediaFact[] | undefined,
+): MediaFact[] {
+  const runFlagsByKey = new Map<string, boolean[]>();
+  for (const fact of run ?? []) {
+    const key = fact.url ?? fact.path;
+    if (key) {
+      const flags = runFlagsByKey.get(key) ?? [];
+      flags.push(fact.unresolvedThisTurn === true);
+      runFlagsByKey.set(key, flags);
+    }
+  }
+  return recorded.map((fact) => {
+    const key = fact.url ?? fact.path;
+    const suppressed = key ? runFlagsByKey.get(key)?.shift() : undefined;
+    return suppressed ? { ...fact, hydrationSuppressed: true } : fact;
+  });
+}
+
 export function readPersistedMediaFacts(message: object): MediaFact[] | undefined {
   const media = readPersistedMediaFactInputs(message);
   return media?.map((entry, index) => normalizeMediaFact<MediaFactInput>(entry, index));
@@ -104,7 +121,6 @@ export const PERSISTED_LEGACY_MEDIA_KEYS = [
   "MediaWorkspaceDir",
 ] as const;
 
-/** Returns whether a top-level retired carrier contains an attachment fact worth migrating. */
 export function hasMeaningfulRetiredMediaCarrier(message: object): boolean {
   const record = message as Record<string, unknown>;
   const retired: Record<string, unknown> = {};
@@ -135,53 +151,24 @@ export function hasMeaningfulRetiredMediaCarrier(message: object): boolean {
   );
 }
 
-const LEGACY_MEDIA_KINDS = new Set<MediaKind>([
+const MEDIA_KINDS = [
   "image",
   "audio",
   "video",
   "document",
   "sticker",
   "unknown",
-]);
+] as const satisfies readonly MediaKind[];
 
-function hasAmbiguousSparseLegacyMediaAlignment(source: MediaFactSource): boolean {
-  const paths = Array.isArray(source.MediaPaths) ? source.MediaPaths : [];
-  const urls = Array.isArray(source.MediaUrls) ? source.MediaUrls : [];
-  const types = Array.isArray(source.MediaTypes) ? source.MediaTypes : [];
-  const canonical = normalizeMediaFacts(source.media);
-  const slotCount = Math.max(paths.length, urls.length);
-  if (types.length === 0 || types.length >= slotCount) {
-    return false;
-  }
-  return Array.from({ length: slotCount }, (_, index) =>
-    Boolean(normalizeOptionalString(paths[index]) ?? normalizeOptionalString(urls[index])),
-  ).some((meaningful, index) => {
-    if (!meaningful) {
-      return false;
-    }
-    const fact = canonical[index];
-    const canonicalIdentity =
-      normalizeOptionalString(fact?.path) ?? normalizeOptionalString(fact?.url);
-    const canonicalClassification = normalizeOptionalString(fact?.contentType) ?? fact?.kind;
-    return !canonicalIdentity || !canonicalClassification;
-  });
-}
-
-function hasUnderCardinalLegacyTypes(source: MediaFactSource): boolean {
-  const paths = Array.isArray(source.MediaPaths) ? source.MediaPaths : [];
-  const urls = Array.isArray(source.MediaUrls) ? source.MediaUrls : [];
-  const types = Array.isArray(source.MediaTypes) ? source.MediaTypes : [];
-  const slotCount = Math.max(paths.length, urls.length);
-  return types.length > 0 && types.length < slotCount;
+export function isMediaKind(kind: string | undefined): kind is MediaKind {
+  return MEDIA_KINDS.some((candidate) => candidate === kind);
 }
 
 type CanonicalizedPersistedMediaMessage<T extends object> = {
   changed: boolean;
-  hadLegacy: boolean;
   message: T;
 };
 
-/** Canonicalizes persisted user-message media; ambiguous sparse legacy arrays are rejected. */
 export function canonicalizePersistedUserMessageMedia<T extends object>(
   message: T,
 ): CanonicalizedPersistedMediaMessage<T> {
@@ -190,41 +177,55 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
   const hadTopLevelMedia = Object.hasOwn(record, "media");
   const canonical = readPersistedMediaFactInputs(message);
   if (!hadLegacy && !hadTopLevelMedia && canonical === undefined) {
-    return { changed: false, hadLegacy: false, message };
+    return { changed: false, message };
   }
 
   const topLevelMedia = Array.isArray(record.media)
     ? (record.media as readonly MediaFactInput[])
     : undefined;
-  const source: MediaFactSource = {
+  let source: MediaFactSource = {
     ...record,
     media: (canonical ?? topLevelMedia) as readonly MediaFactInput[] | undefined,
   };
-  const hasAmbiguousLegacyAlignment = hasAmbiguousSparseLegacyMediaAlignment(source);
-  if (hadLegacy && hasAmbiguousLegacyAlignment) {
-    throw new Error("legacy media arrays have ambiguous sparse positional alignment");
+  const paths = Array.isArray(source.MediaPaths) ? source.MediaPaths : [];
+  const urls = Array.isArray(source.MediaUrls) ? source.MediaUrls : [];
+  const types = Array.isArray(source.MediaTypes) ? source.MediaTypes : [];
+  const slotCount = Math.max(paths.length, urls.length);
+  if (types.length > 0 && types.length < slotCount) {
+    const facts = normalizeMediaFacts(source.media);
+    let ambiguous = false;
+    for (let index = 0; index < slotCount; index += 1) {
+      const meaningful =
+        normalizeOptionalString(paths[index]) ?? normalizeOptionalString(urls[index]);
+      const fact = facts[index];
+      if (meaningful && (!(fact?.path ?? fact?.url) || !(fact?.contentType ?? fact?.kind))) {
+        ambiguous = true;
+        break;
+      }
+    }
+    if (hadLegacy && ambiguous) {
+      throw new Error("legacy media arrays have ambiguous sparse positional alignment");
+    }
+    if (!ambiguous) {
+      source = { ...source, MediaType: undefined, MediaTypes: [] };
+    }
   }
-  const resolvedSource =
-    hasUnderCardinalLegacyTypes(source) && !hasAmbiguousLegacyAlignment
-      ? { ...source, MediaType: undefined, MediaTypes: [] }
-      : source;
-  const resolvedMedia = resolveMediaFacts(resolvedSource);
-  const stagedMedia =
-    resolvedSource.MediaStaged === true ? resolveStagedMediaFacts(resolvedSource) : undefined;
-  const legacyTypes = Array.isArray(resolvedSource.MediaTypes) ? resolvedSource.MediaTypes : [];
-  const canonicalInputs = Array.isArray(resolvedSource.media) ? resolvedSource.media : [];
+  const resolvedMedia = resolveMediaFacts(source);
+  const stagedMedia = source.MediaStaged === true ? resolveStagedMediaFacts(source) : undefined;
+  const legacyTypes = Array.isArray(source.MediaTypes) ? source.MediaTypes : [];
+  const canonicalInputs = Array.isArray(source.media) ? source.media : [];
   const media: MediaFact[] = [];
   for (const [index, fact] of resolvedMedia.entries()) {
     const legacyType = normalizeOptionalString(
-      legacyTypes[index] ?? (index === 0 ? resolvedSource.MediaType : undefined),
+      legacyTypes[index] ?? (index === 0 ? source.MediaType : undefined),
     );
     const existing = canonicalInputs[index];
     const bareLegacyKind =
       legacyType &&
-      LEGACY_MEDIA_KINDS.has(legacyType as MediaKind) &&
+      isMediaKind(legacyType) &&
       !normalizeOptionalString(existing?.contentType) &&
       existing?.kind === undefined;
-    const explicitKind = existing?.kind ?? (bareLegacyKind ? (legacyType as MediaKind) : undefined);
+    const explicitKind = existing?.kind ?? (bareLegacyKind ? legacyType : undefined);
     media.push({
       ...(fact.path ? { path: fact.path } : {}),
       ...(fact.url ? { url: fact.url } : {}),
@@ -244,7 +245,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
     });
   }
 
-  const next: Record<string, unknown> = { ...record };
+  const next = cloneTranscriptEnvelope(record);
   delete next.media;
   for (const key of PERSISTED_LEGACY_MEDIA_KEYS) {
     delete next[key];
@@ -260,7 +261,6 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
   }
   return {
     changed: JSON.stringify(next) !== JSON.stringify(record),
-    hadLegacy,
     message: next as T,
   };
 }
@@ -271,16 +271,6 @@ export function stripLegacyMediaContextFields(ctx: Record<string, unknown>): voi
   }
 }
 
-export function readRuntimePromptImageOrder(message: object): PromptImageOrderEntry[] | undefined {
-  const imageOrder = (
-    readRuntimePromptMediaFacts(message) as
-      | (MediaFact[] & { imageOrder?: PromptImageOrderEntry[] })
-      | undefined
-  )?.imageOrder;
-  return Array.isArray(imageOrder) ? (imageOrder as PromptImageOrderEntry[]) : undefined;
-}
-
-/** Returns whether a declared MIME only describes otherwise unclassified binary bytes. */
 function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
   const normalizedContentType = normalizeMimeType(contentType);
   return (
@@ -289,7 +279,6 @@ function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
   );
 }
 
-/** Resolves attachment kind from authoritative facts before source or filename hints. */
 export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefined {
   if (fact.kind && fact.kind !== "unknown") {
     return fact.kind;
@@ -300,10 +289,7 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
     if (mimeKind) {
       return mimeKind;
     }
-    // Legacy channel-mode projections persist bare image or sticker kind as MediaType.
-    return LEGACY_MEDIA_KINDS.has(normalizedContentType as MediaKind)
-      ? (normalizedContentType as MediaKind)
-      : undefined;
+    return isMediaKind(normalizedContentType) ? normalizedContentType : undefined;
   }
   const source = normalizeOptionalString(fact.path) ?? normalizeOptionalString(fact.url);
   if (!source) {
@@ -312,7 +298,6 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
   for (const candidate of [fact.path, fact.url, fact.fileName, source]) {
     const inferredMime = mimeTypeFromFilePath(candidate);
     if (inferredMime !== undefined) {
-      // A recognized source, including SVG, takes precedence over later filename hints.
       return inferredMime === "image/svg+xml" ? undefined : kindFromMime(inferredMime);
     }
     const extension = getFileExtension(candidate);
@@ -323,13 +308,11 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
   return undefined;
 }
 
-/** Returns whether a fact can produce native image input. */
 export function isImageMediaFact(fact: MediaFactInput): boolean {
   const kind = resolveMediaFactKind(fact);
   return kind === "image" || kind === "sticker";
 }
 
-/** Returns whether a fact can produce native video input. */
 export function isVideoMediaFact(fact: MediaFactInput): boolean {
   return resolveMediaFactKind(fact) === "video";
 }
@@ -369,8 +352,6 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   index: number,
   defaults: MediaFactDefaults<TInput> = {},
 ): MediaFact {
-  // Sparse arrays serialize missing attachment positions as null; persisted
-  // slots must remain empty facts instead of crashing transcript hydration.
   const input = asNonArrayRecord(media) as TInput;
   const workspaceDir = normalizeOptionalString(input.workspaceDir) ?? defaults.workspaceDir;
   const contentType = normalizeOptionalString(input.contentType);
@@ -382,7 +363,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     url: normalizeOptionalString(input.url),
     contentType,
     kind:
-      input.kind ??
+      (typeof input.kind === "string" ? input.kind : undefined) ??
       defaults.kind ??
       (isGenericBinaryMediaContentType(contentType) ? undefined : kindFromMime(contentType)),
     fileName: normalizeOptionalString(input.fileName),
@@ -393,13 +374,13 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(height ? { height } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
+    ...(input.source === "quote" ? { source: "quote" } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
   };
 }
 
-/** True when every path-bearing canonical fact has explicit staging proof. */
 export function hasStagedMediaFacts(media: readonly MediaFactInput[] | null | undefined): boolean {
   const stageable = normalizeMediaFacts(media).filter((fact) => Boolean(fact.path));
   return (
@@ -417,9 +398,6 @@ export function normalizeMediaFacts<TInput extends MediaFactInput>(
     : [];
 }
 
-// Empty slots exist only to keep legacy parallel-array positions aligned;
-// presence/counting sites must ignore them or blank projections ({MediaPaths: [""]})
-// route media-less messages into inbound-media handling.
 export function isMeaningfulMediaFact(fact: MediaFact): boolean {
   return Boolean(
     fact.path?.trim() ||
@@ -483,12 +461,10 @@ function resolveMediaFactsWithPrecedence(
   });
 }
 
-/** Normalizes canonical facts or, for compatibility callers, legacy parallel fields. */
 export function resolveMediaFacts(source: MediaFactSource): MediaFact[] {
   return resolveMediaFactsWithPrecedence(source, false);
 }
 
-/** Adopts staged legacy paths positionally while retaining canonical fact metadata and count. */
 export function resolveStagedMediaFacts(source: MediaFactSource): MediaFact[] {
   return resolveMediaFactsWithPrecedence(source, true);
 }

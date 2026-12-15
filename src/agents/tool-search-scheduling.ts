@@ -1,5 +1,6 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { AsyncContext } from "../shared/async-context.js";
+import { AsyncWorkScopeClosedError, type AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { ToolInputError } from "./tool-input-error.js";
 import type {
@@ -16,22 +17,43 @@ type CatalogSchedule = {
   closed: AbortController;
 };
 type ExecutionScope = {
-  schedule: CatalogSchedule;
-  exclusive: boolean;
   active: boolean;
   settlement?: Promise<void>;
-  parent?: ExecutionScope;
 };
 
-// Refs survive client-tool append and are shared by every cell in an admitted run.
 const schedules = new WeakMap<ToolSearchCatalogRef, CatalogSchedule>();
-const executionScope = new AsyncLocalStorage<ExecutionScope>();
+const executionScope = new AsyncContext<ExecutionScope>(Symbol("toolSearchExecution"));
 
-/** Observer cancellation must not release a slot still owned by implementation work. */
+const inFlightExec = new AsyncContext<{ work: AsyncWorkScope; pending?: Deferred }>(
+  Symbol.for("openclaw.inFlightExecWork"),
+);
+
+export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): T {
+  return inFlightExec.run({ work }, run);
+}
+
+export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T> {
+  const work = inFlightExec.getStore()?.work;
+  if (!work) {
+    return run();
+  }
+  if (work.isClosing) {
+    throw new AsyncWorkScopeClosedError();
+  }
+  const pending = createDeferredCore();
+  void work.track(() => pending.promise);
+  try {
+    return await inFlightExec.run({ work, pending }, run);
+  } finally {
+    pending.resolve();
+  }
+}
+
 export function retainToolSearchImplementation<T>(implementation: Promise<T>): Promise<T> {
   const scope = executionScope.getStore();
   if (scope?.active) {
     scope.settlement = Promise.allSettled([scope.settlement, implementation]).then(() => undefined);
+    inFlightExec.getStore()?.pending?.resolve(scope.settlement);
   }
   return implementation;
 }
@@ -48,7 +70,6 @@ function createSchedule(owner: ToolSearchCatalogRef): CatalogSchedule {
   return schedule;
 }
 
-/** Catalog teardown owns cancellation without retaining another run listener. */
 export function disposeToolSearchSchedule(owner: ToolSearchCatalogRef): void {
   const schedule = schedules.get(owner);
   if (!schedule) {
@@ -83,22 +104,8 @@ export async function runScheduledToolSearchCall<T>(params: {
     throw new ToolInputError("Tool Search catalog is unavailable for this run.");
   }
   const schedule = schedules.get(owner) ?? createSchedule(owner);
-  const mode = params.entry.tool.executionMode;
-  const exclusive = mode === "sequential";
-  const parent = executionScope.getStore();
-  let ancestor = parent;
-  while (ancestor && (!ancestor.active || ancestor.schedule !== schedule)) {
-    ancestor = ancestor.parent;
-  }
-  if (
-    ancestor &&
-    (ancestor.exclusive || exclusive || schedule.queue.some((entry) => entry.exclusive))
-  ) {
-    throw new ToolInputError("Reentrant tool call would wait on its own catalog execution.");
-  }
+  const exclusive = params.entry.tool.executionMode === "sequential";
   const admission: Admission = { ready: createDeferredCore(), exclusive, started: false };
-  // Admit before schema compilation or hooks can reorder callers. Only the
-  // contiguous parallel prefix may pass a queued exclusive invocation.
   schedule.queue.push(admission);
   drainSchedule(schedule);
   const signals = [schedule.closed.signal];
@@ -109,18 +116,19 @@ export async function runScheduledToolSearchCall<T>(params: {
     signals.push(params.signal);
   }
   const signal = AbortSignal.any(signals);
-  const scope: ExecutionScope = { schedule, exclusive, active: false, parent };
+  const scope: ExecutionScope = { active: false };
   try {
-    // Queued cancellation must settle even if a predecessor ignores abort.
     await racePromiseWithAbortSignal(admission.ready.promise, signal);
     signal.throwIfAborted();
     const current = owner.current?.entries.find((entry) => entry.id === params.entry.id);
-    if (!current || current.tool !== params.entry.tool || current.tool.executionMode !== mode) {
+    if (
+      !current ||
+      current.tool !== params.entry.tool ||
+      (current.tool.executionMode === "sequential") !== exclusive
+    ) {
       throw new ToolInputError("Queued tool changed or is no longer available in this run.");
     }
     scope.active = true;
-    // Do not race active execution against abort again: accepted results and
-    // finalization own release, not an observer that stops waiting early.
     return await executionScope.run(scope, () => params.execute(current, signal));
   } finally {
     const release = () => {
@@ -142,8 +150,6 @@ export async function runScheduledToolSearchCall<T>(params: {
         schedules.delete(owner);
       }
     };
-    // Return cancellation promptly, but keep FIFO exclusion until the producer
-    // settles. A late completion only releases its own catalog generation.
     if (scope.settlement) {
       void scope.settlement.then(release);
     } else {

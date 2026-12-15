@@ -16,21 +16,21 @@ export { normalizeOptionalString as normalizeText } from "@openclaw/normalizatio
 
 export type ConfiguredAcpBindingChannel = ChannelId;
 
-export type ConfiguredAcpBindingSpec = {
+export type ConfiguredAcpTarget = {
+  agentId: string;
+  acpAgentId?: string;
+  mode: AcpRuntimeSessionMode;
+  model?: string;
+  thinking?: string;
+  cwd?: string;
+  backend?: string;
+};
+
+export type ConfiguredAcpBindingSpec = ConfiguredAcpTarget & {
   channel: ConfiguredAcpBindingChannel;
   accountId: string;
   conversationId: string;
   parentConversationId?: string;
-  /** Owning OpenClaw agent id (used for session identity/storage). */
-  agentId: string;
-  /** ACP harness agent id override (falls back to agentId when omitted). */
-  acpAgentId?: string;
-  mode: AcpRuntimeSessionMode;
-  model?: string;
-  /** Owner agent's effective thinking default, forwarded as the ACP session's thinking runtime option. */
-  thinking?: string;
-  cwd?: string;
-  backend?: string;
   label?: string;
 };
 
@@ -100,26 +100,22 @@ export function toConfiguredAcpBindingRecord(spec: ConfiguredAcpBindingSpec): Se
 export function parseConfiguredAcpSessionKey(
   sessionKey: string,
 ): { channel: ConfiguredAcpBindingChannel; accountId: string } | null {
-  const trimmed = sessionKey.trim();
-  if (!trimmed.startsWith("agent:")) {
+  const tokens = sessionKey.trim().split(":");
+  if (
+    tokens.length !== 7 ||
+    tokens[0] !== "agent" ||
+    tokens[2] !== "acp" ||
+    tokens[3] !== "binding"
+  ) {
     return null;
   }
-  const rest = trimmed.slice(trimmed.indexOf(":") + 1);
-  const nextSeparator = rest.indexOf(":");
-  if (nextSeparator === -1) {
-    return null;
-  }
-  const tokens = rest.slice(nextSeparator + 1).split(":");
-  if (tokens.length !== 5 || tokens[0] !== "acp" || tokens[1] !== "binding") {
-    return null;
-  }
-  const channel = normalizeOptionalLowercaseString(tokens[2]);
+  const channel = normalizeOptionalLowercaseString(tokens[4]);
   if (!channel) {
     return null;
   }
   return {
     channel: channel as ConfiguredAcpBindingChannel,
-    accountId: normalizeAccountId(tokens[3] ?? "default"),
+    accountId: normalizeAccountId(tokens[5] ?? "default"),
   };
 }
 
@@ -152,18 +148,5 @@ export function resolveConfiguredAcpBindingSpecFromRecord(
     cwd: normalizeText(record.metadata?.cwd),
     backend: normalizeText(record.metadata?.backend),
     label: normalizeText(record.metadata?.label),
-  };
-}
-
-export function toResolvedConfiguredAcpBinding(
-  record: SessionBindingRecord,
-): ResolvedConfiguredAcpBinding | null {
-  const spec = resolveConfiguredAcpBindingSpecFromRecord(record);
-  if (!spec) {
-    return null;
-  }
-  return {
-    spec,
-    record,
   };
 }

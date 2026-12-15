@@ -66,8 +66,6 @@ export async function closeQaGatewayLogStream(
     if (!signal.aborted) {
       throw error;
     }
-    // Gateway logs are diagnostic only. Never let a stuck filesystem flush
-    // retain the stopped child runtime and its live transport credentials.
     process.stderr.write(
       `[qa-suite] ${label} gateway log flush exceeded ${timeoutMs}ms; forcing close\n`,
     );
@@ -138,8 +136,6 @@ export function createQaGatewayChildLogCollector() {
     },
     readRedactedSince(mark: number) {
       const read = resolveRedactedRead(mark);
-      // Redaction can change string length. Expose only a complete suffix so a
-      // raw cursor can never reconstruct a command or credential across lines.
       return withTruncationMarker(redactQaGatewayDebugText(read.text), read.wasTruncated);
     },
     text() {
@@ -160,7 +156,7 @@ export function createQaGatewayChildLogAccess(output: {
 
 function formatQaGatewayChildFailure(failure: QaChildFailure) {
   return failure.source === "process"
-    ? `gateway failed to spawn: ${formatErrorMessage(failure.error)}`
+    ? `gateway child process failed: ${formatErrorMessage(failure.error)}`
     : `gateway child ${failure.source} stream failed: ${formatErrorMessage(failure.error)}`;
 }
 
@@ -182,19 +178,28 @@ export function throwQaGatewayChildFailure(
 export function monitorQaGatewayChildFailure(
   child: ChildProcess,
   output: { push(source: QaGatewayChildLogSource, chunk: Buffer): void },
+  shouldReportExit?: () => boolean,
 ) {
   let childFailure: QaChildFailure | null = null;
-  monitorQaChildFailure(child, (failure) => {
+  const report = (failure: QaChildFailure) => {
+    if (childFailure) {
+      return;
+    }
     childFailure = failure;
-    const description =
-      failure.source === "process"
-        ? `gateway child process error: ${formatErrorMessage(failure.error)}`
-        : formatQaGatewayChildFailure(failure);
-    output.push("internal", Buffer.from(`[qa-lab] ${description}\n`));
+    output.push("internal", Buffer.from(`[qa-lab] ${formatQaGatewayChildFailure(failure)}\n`));
     if (failure.source !== "process" && !hasQaGatewayChildExited(child)) {
-      // A broken parent-side pipe means QA can no longer observe the Gateway.
-      // Stop the detached process tree so the existing lifecycle reports the failure.
       signalQaGatewayChildProcessTree(child, "SIGTERM");
+    }
+  };
+  monitorQaChildFailure(child, report);
+  child.once("exit", (exitCode, signal) => {
+    if (shouldReportExit?.() !== false) {
+      report({
+        source: "process",
+        error: new Error(
+          `gateway child exited unexpectedly (exitCode=${exitCode}, signal=${signal})`,
+        ),
+      });
     }
   });
   return () => childFailure;
@@ -237,9 +242,7 @@ function signalQaGatewayChildProcessTree(child: ChildProcess, signal: NodeJS.Sig
   } catch {
     try {
       child.kill(signal);
-    } catch {
-      // The child already exited.
-    }
+    } catch {}
   }
 }
 

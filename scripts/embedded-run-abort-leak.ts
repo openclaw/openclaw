@@ -1,26 +1,9 @@
-/**
- * Heap-leak harness for the runEmbeddedAttempt abort path. Loops aborted runs
- * in a function-shaped scope that mimics the runner, snapshots the heap, and
- * computes a PASS/FAIL verdict from RSS delta + tracked-instance retention.
- *
- * Usage:
- *   node --import tsx --expose-gc scripts/embedded-run-abort-leak.ts \
- *     --mode production --iters 50 --batches 5
- *
- * Modes:
- *   production (default):        imports the real abortable from src; PASS proves the fix works.
- *   closure-extracted:           self-contained module-scope helper (mirrors production shape).
- *   closure-inline:              pre-fix shape (closure inside runner scope).
- *   synthetic-leak:              deliberately retains via module-level bucket
- *                                (sanity check that the harness detects leaks).
- *
- * Exit code: 0 if PASS, 1 if FAIL (leak detected).
- */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import * as v8 from "node:v8";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
-import { toErrorObject as toLintErrorObject } from "./lib/error-format.mts";
+import { coerceErrorMessage, toErrorObject as toLintErrorObject } from "./lib/error-format.mts";
 import { parseNonNegativeInt, parsePositiveInt } from "./lib/numeric-options.mjs";
 
 type Mode = "production" | "closure-extracted" | "closure-inline" | "synthetic-leak";
@@ -235,14 +218,10 @@ function runOnce(mode: Mode, scopeBytes: number, iter: number): void {
 
 async function settleAndGc(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {
-    await new Promise<void>((r) => {
-      setImmediate(r);
-    });
+    await setImmediate();
     globalThis.gc?.();
   }
-  await new Promise<void>((r) => {
-    setTimeout(r, 100);
-  });
+  await setTimeout(100);
   globalThis.gc?.();
 }
 
@@ -276,7 +255,7 @@ async function main(): Promise<void> {
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
+    fail(coerceErrorMessage(error));
   }
   if (opts.mode === "production") {
     productionAbortable = (await import("../src/agents/embedded-agent-runner/run/abortable.js"))
@@ -323,8 +302,6 @@ async function main(): Promise<void> {
   }
 
   const rssGrowthMb = (final.rssBytes - baseline.rssBytes) / 1024 / 1024;
-  // Tracked retention: how many iter-allocated transcripts are STILL alive
-  // (have not been finalized). Lower is better.
   const trackedRetention = final.totalIters - final.trackedFinalized;
 
   const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);

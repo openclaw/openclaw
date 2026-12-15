@@ -1,5 +1,4 @@
-// Shared legacy runtime policy projection for selected canonical model refs.
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getRecord } from "../../../config/legacy.shared.js";
 import {
@@ -7,11 +6,13 @@ import {
   hasModelPolicyAllowlistMigrationMarker,
   materializeModelPolicyAllowlist,
 } from "../../../config/model-policy-allowlist-migration.js";
+import { parseModelPolicyWildcardRef } from "../../../config/model-policy-ref.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { DoctorMaintenancePending } from "../../doctor-maintenance-pending.js";
+import type { DoctorPrompter } from "../../doctor-prompter.js";
 import { isRecord } from "./legacy-config-record-shared.js";
 
 export function collectLegacyDefaultModelAllowRefs(raw: Record<string, unknown>): string[] | null {
-  // Marker seeding at the config write boundary ships atomically with metadata-only
-  // model maps. Therefore an unmarked map is legacy even if a general write version advanced.
   const defaults = getRecord(getRecord(raw.agents)?.defaults);
   return computeModelPolicyAllowlist({ root: raw, defaults });
 }
@@ -43,45 +44,150 @@ export function migrateExplicitDefaultModelAllowPolicy(
   );
 }
 
-/** Select canonical refs owned by a provider, preserving config order and duplicates. */
-export function selectedCanonicalModelRefsForRuntimePolicy(
-  rawModel: unknown,
-  provider: string,
-): string[] {
-  const refs: string[] = [];
-  const addRef = (rawRef: unknown) => {
-    if (typeof rawRef !== "string") {
-      return;
-    }
-    const ref = rawRef.trim();
-    const slash = ref.indexOf("/");
-    if (
-      slash <= 0 ||
-      slash >= ref.length - 1 ||
-      normalizeProviderId(ref.slice(0, slash)) !== normalizeProviderId(provider)
-    ) {
-      return;
-    }
-    refs.push(ref);
-  };
+type ModelAllowlistWildcardOffer = {
+  agentId?: string;
+  before: string[];
+  after: string[];
+};
 
-  if (typeof rawModel === "string") {
-    addRef(rawModel);
-    return refs;
+function familyWildcard(ref: string): string | null {
+  if (parseModelPolicyWildcardRef(ref)) {
+    return null;
   }
-  if (!isRecord(rawModel)) {
-    return refs;
+  const parsed = parseModelCatalogRef(ref.trim());
+  if (!parsed) {
+    return null;
   }
-  addRef(rawModel.primary);
-  if (Array.isArray(rawModel.fallbacks)) {
-    for (const fallback of rawModel.fallbacks) {
-      addRef(fallback);
-    }
-  }
-  return refs;
+  const family = parsed.modelId.split("/").slice(0, -1);
+  return parseModelPolicyWildcardRef([parsed.provider, ...family, "*"].join("/"))?.key ?? null;
 }
 
-/** Add runtime policy unless the model entry already selects an explicit non-auto runtime. */
+function wildcardOffer(
+  allow: unknown,
+  modelKeys: ReadonlySet<string>,
+): Omit<ModelAllowlistWildcardOffer, "agentId"> | null {
+  if (!Array.isArray(allow) || allow.length === 0) {
+    return null;
+  }
+  const before = allow.filter((ref): ref is string => typeof ref === "string");
+  const refs = new Set(before.map((ref) => ref.trim()));
+  if (
+    before.length !== allow.length ||
+    refs.size !== modelKeys.size ||
+    [...refs].some((ref) => !modelKeys.has(ref))
+  ) {
+    return null;
+  }
+  const after = new Set<string>();
+  for (const ref of before) {
+    const wildcard = familyWildcard(ref);
+    if (!wildcard) {
+      return null;
+    }
+    after.add(wildcard);
+  }
+  return { before, after: [...after] };
+}
+
+function collectModelAllowlistWildcardOffers(cfg: OpenClawConfig): ModelAllowlistWildcardOffer[] {
+  const modelKeys = new Set(
+    Object.keys(cfg.agents?.defaults?.models ?? {})
+      .map((key) => key.trim())
+      .filter(Boolean),
+  );
+  if (modelKeys.size === 0) {
+    return [];
+  }
+  const offers: ModelAllowlistWildcardOffer[] = [];
+  const defaultOffer = wildcardOffer(cfg.agents?.defaults?.modelPolicy?.allow, modelKeys);
+  if (defaultOffer) {
+    offers.push(defaultOffer);
+  }
+  for (const [agentId, entry] of Object.entries(cfg.agents?.entries ?? {})) {
+    const offer = wildcardOffer(entry?.modelPolicy?.allow, modelKeys);
+    if (offer) {
+      offers.push({ agentId, ...offer });
+    }
+  }
+  return offers;
+}
+
+function applyModelAllowlistWildcardOffers(
+  cfg: OpenClawConfig,
+  offers: readonly ModelAllowlistWildcardOffer[],
+): OpenClawConfig {
+  const agents = { ...cfg.agents };
+  for (const { agentId, after } of offers) {
+    if (agentId === undefined) {
+      agents.defaults = {
+        ...agents.defaults,
+        modelPolicy: { ...agents.defaults?.modelPolicy, allow: after },
+      };
+      continue;
+    }
+    const entry = agents.entries?.[agentId];
+    agents.entries = {
+      ...agents.entries,
+      [agentId]: { ...entry, modelPolicy: { ...entry?.modelPolicy, allow: after } },
+    };
+  }
+  return { ...cfg, agents };
+}
+
+function collectPromptableModelAllowlistWildcardOffers(params: {
+  cfg: OpenClawConfig;
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}) {
+  const { repairMode } = params.prompter;
+  return !repairMode.canPrompt || repairMode.updateInProgress
+    ? []
+    : collectModelAllowlistWildcardOffers(params.cfg);
+}
+
+export function checkModelAllowlistWildcardsPending(params: {
+  cfg: OpenClawConfig;
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}): DoctorMaintenancePending {
+  return collectPromptableModelAllowlistWildcardOffers(params).length > 0 ? "work" : "none";
+}
+
+export async function maybeOfferModelAllowlistWildcards(params: {
+  cfg: OpenClawConfig;
+  prompter: DoctorPrompter;
+}): Promise<{ config: OpenClawConfig; changes: string[] }> {
+  const unchanged = { config: params.cfg, changes: [] };
+  const offers = collectPromptableModelAllowlistWildcardOffers(params);
+  if (offers.length === 0) {
+    return unchanged;
+  }
+  const { note } = await import("../../../../packages/terminal-core/src/note.js");
+  note(
+    [
+      "Your allowed-models list matches your per-model settings, so new models from these providers stay hidden.",
+      ...offers.map(
+        ({ agentId, before, after }) =>
+          `${agentId === undefined ? "agents.defaults" : `agents.entries.${agentId}`}.modelPolicy.allow\n  now: ${before.join(", ")}\n  new: ${after.join(", ")}`,
+      ),
+    ].join("\n"),
+    "Model policy",
+  );
+  const accepted = await params.prompter.confirmRuntimeRepair({
+    message: "Allow all models from these providers instead?",
+    initialValue: false,
+    requiresInteractiveConfirmation: true,
+  });
+  if (!accepted) {
+    return unchanged;
+  }
+  return {
+    config: applyModelAllowlistWildcardOffers(params.cfg, offers),
+    changes: offers.map(
+      ({ agentId, after }) =>
+        `- ${agentId === undefined ? "agents.defaults" : `agents.entries.${agentId}`}.modelPolicy.allow: ${after.join(", ")}`,
+    ),
+  };
+}
+
 export function modelEntryWithRuntimePolicy(
   entry: unknown,
   runtime: string,

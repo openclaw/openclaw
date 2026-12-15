@@ -1,5 +1,5 @@
 import { createChannelAdmissionAudit } from "../../channels/message-access/admission-evidence.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import type { AnyChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
@@ -11,10 +11,9 @@ import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-reques
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 
-/** Exercise native registration, activation, and retirement without a live Gateway. */
 export async function withRegisteredChannelIngress<T>(
   params: {
-    plugin: ChannelPlugin;
+    plugin: AnyChannelPlugin;
     config: OpenClawConfig;
     setRuntime: (runtime: PluginRuntime) => void;
   },
@@ -46,7 +45,6 @@ export async function withRegisteredChannelIngress<T>(
   try {
     instance.run(() => {
       api.registerChannel({ plugin: params.plugin });
-      // defineBundledChannelEntry injects runtime before registry activation.
       params.setRuntime(api.runtime);
     });
     builder.registry.plugins.push(record);

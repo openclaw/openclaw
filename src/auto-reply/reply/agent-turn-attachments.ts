@@ -14,26 +14,13 @@ import { hasInboundMedia } from "./inbound-media.js";
 export const loadAgentTurnMediaRuntime = createLazyPromise(
   () => import("./dispatch-acp-media.runtime.js"),
 );
-type AgentTurnAttachmentRuntime = Pick<
-  Awaited<ReturnType<typeof loadAgentTurnMediaRuntime>>,
-  | "MediaAttachmentCache"
-  | "isImageAttachment"
-  | "isMediaUnderstandingSkipError"
-  | "normalizeAttachments"
-  | "resolveMediaAttachmentLocalRoots"
->;
-
 const AGENT_TURN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 const AGENT_TURN_ATTACHMENT_TIMEOUT_MS = 1_000;
 
 function hasInboundHistoryMedia(ctx: MsgContext): boolean {
-  return (
-    Array.isArray(ctx.InboundHistory) &&
-    ctx.InboundHistory.some((entry) => Array.isArray(entry.media) && entry.media.length > 0)
-  );
+  return ctx.InboundHistory?.some((entry) => (entry.media?.length ?? 0) > 0) ?? false;
 }
 
-/** Current-turn image indexes already represented by media-understanding text. */
 export function collectDescribedImageAttachmentIndexes(ctx: MsgContext): Set<number> {
   return new Set(
     ctx.MediaUnderstanding?.filter((output) => output.kind === "image.description").map(
@@ -45,9 +32,7 @@ export function collectDescribedImageAttachmentIndexes(ctx: MsgContext): Set<num
 export async function resolveAgentTurnAttachments(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
-  runtime?: AgentTurnAttachmentRuntime;
   includeRecentHistoryImages?: boolean;
-  includeAttachmentIndexes?: boolean;
 }): Promise<{
   attachments: AgentTurnAttachment[];
   attachmentIndexes?: number[];
@@ -60,9 +45,9 @@ export async function resolveAgentTurnAttachments(params: {
   ) {
     return { attachments: [], recentHistoryImages: [] };
   }
-  const runtime = params.runtime ?? (await loadAgentTurnMediaRuntime());
+  const runtime = await loadAgentTurnMediaRuntime();
   const currentAttachments = runtime
-    .normalizeAttachments(params.ctx)
+    .normalizeAttachments(params.ctx.media)
     .map((attachment) =>
       normalizeOptionalString(attachment.path)
         ? Object.assign({}, attachment, { url: undefined })
@@ -74,39 +59,26 @@ export async function resolveAgentTurnAttachments(params: {
         isImageAttachment: runtime.isImageAttachment,
       })
     : [];
-  const firstHistoryAttachmentIndex =
-    currentAttachments.reduce(
-      (maxIndex, attachment) =>
-        Number.isFinite(attachment.index) ? Math.max(maxIndex, attachment.index) : maxIndex,
-      -1,
-    ) + 1;
+  const firstHistoryAttachmentIndex = (currentAttachments.at(-1)?.index ?? -1) + 1;
   const historyAttachments: MediaAttachment[] = recentHistoryImages.map((image, index) => ({
     path: image.path,
     mime: image.contentType,
     kind: image.kind,
     index: firstHistoryAttachmentIndex + index,
   }));
-  const historyAttachmentByIndex = new Map(
-    historyAttachments.map((attachment, index) => [attachment.index, recentHistoryImages[index]]),
-  );
   const mediaAttachments = [...currentAttachments, ...historyAttachments];
   const cache = new runtime.MediaAttachmentCache(mediaAttachments, {
     localPathRoots: runtime.resolveMediaAttachmentLocalRoots({
       cfg: params.cfg,
       ctx: params.ctx,
     }),
-    // The scoped root set is authoritative: merging sessionless defaults back in would restore
-    // the shared workspace/sandbox parents for sandboxed sessions.
     includeDefaultLocalPathRoots: false,
   });
   const results: AgentTurnAttachment[] = [];
   const resultIndexes: number[] = [];
   const resolvedHistoryImages: RecentInboundHistoryImage[] = [];
   const resolveImageAttachment = async (attachment: MediaAttachment): Promise<boolean> => {
-    if (!runtime.isImageAttachment(attachment)) {
-      return false;
-    }
-    if (!normalizeOptionalString(attachment.path)) {
+    if (!runtime.isImageAttachment(attachment) || !normalizeOptionalString(attachment.path)) {
       return false;
     }
     try {
@@ -115,7 +87,6 @@ export async function resolveAgentTurnAttachments(params: {
         maxBytes: AGENT_TURN_ATTACHMENT_MAX_BYTES,
         timeoutMs: AGENT_TURN_ATTACHMENT_TIMEOUT_MS,
       });
-      // Declared image kind selects the candidate; byte-aware cache detection owns the provider MIME.
       if (!mediaType?.startsWith("image/")) {
         return false;
       }
@@ -124,7 +95,7 @@ export async function resolveAgentTurnAttachments(params: {
         data: buffer.toString("base64"),
       });
       resultIndexes.push(attachment.index);
-      const historyImage = historyAttachmentByIndex.get(attachment.index);
+      const historyImage = recentHistoryImages[attachment.index - firstHistoryAttachmentIndex];
       if (historyImage) {
         resolvedHistoryImages.push(historyImage);
       }
@@ -149,7 +120,6 @@ export async function resolveAgentTurnAttachments(params: {
   const hasCurrentImageCandidate = currentAttachments.some(runtime.isImageAttachment);
   for (const attachment of currentAttachments) {
     if (describedImageIndexes.has(attachment.index) && runtime.isImageAttachment(attachment)) {
-      // A described image satisfies this turn without rehydrating it or reviving image history.
       currentImageResolved = true;
       continue;
     }
@@ -160,14 +130,13 @@ export async function resolveAgentTurnAttachments(params: {
     !currentImageResolved &&
     (currentAttachments.length === 0 || hasCurrentImageCandidate)
   ) {
-    // History images are only used when the current turn did not already provide an image.
     for (const attachment of historyAttachments) {
       await resolveImageAttachment(attachment);
     }
   }
   return {
     attachments: results,
-    ...(params.includeAttachmentIndexes ? { attachmentIndexes: resultIndexes } : {}),
+    attachmentIndexes: resultIndexes,
     recentHistoryImages: resolvedHistoryImages,
   };
 }
@@ -175,10 +144,7 @@ export async function resolveAgentTurnAttachments(params: {
 export function resolveInlineAgentImageAttachments(
   images: Array<{ data: string; mimeType: string }> | undefined,
 ): AgentTurnAttachment[] {
-  if (!Array.isArray(images)) {
-    return [];
-  }
-  return images
+  return (images ?? [])
     .map((image) => ({
       mediaType: image.mimeType,
       data: image.data,

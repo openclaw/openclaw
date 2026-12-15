@@ -6,9 +6,6 @@ import { listBundledPluginMetadata } from "./bundled-plugin-metadata.js";
 
 function collectRootPackageExcludedRuntimeSidecarPluginDirs(rootDir: string): Set<string> {
   const packageJsonPath = path.join(rootDir, "package.json");
-  if (!fs.existsSync(packageJsonPath)) {
-    return new Set();
-  }
   const packageJson = tryReadJsonSync<{ files?: unknown }>(packageJsonPath);
   if (!Array.isArray(packageJson?.files)) {
     return new Set();
@@ -18,10 +15,6 @@ function collectRootPackageExcludedRuntimeSidecarPluginDirs(rootDir: string): Se
     if (typeof entry !== "string") {
       continue;
     }
-    // The root package intentionally excludes externalized official plugin
-    // runtime trees. Do not put their runtime sidecars in the root package
-    // baseline: packaged installs must load those files from the plugin's own
-    // npm package-local dist directory instead.
     const match = /^!dist\/extensions\/([^/]+)\/\*\*$/u.exec(entry);
     if (match?.[1]) {
       excluded.add(match[1]);
@@ -30,7 +23,6 @@ function collectRootPackageExcludedRuntimeSidecarPluginDirs(rootDir: string): Se
   return excluded;
 }
 
-/** Collects bundled runtime sidecar paths that should ship with the root package. */
 function collectBundledRuntimeSidecarPaths(rootDir: string): readonly string[] {
   const excludedRuntimeSidecarPluginDirs = new Set([
     ...NON_PACKAGED_BUNDLED_PLUGIN_DIRS,
@@ -49,7 +41,6 @@ function collectBundledRuntimeSidecarPaths(rootDir: string): readonly string[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Writes or checks the bundled runtime sidecar path baseline JSON file. */
 export async function writeBundledRuntimeSidecarPathBaseline(params: {
   repoRoot: string;
   check: boolean;

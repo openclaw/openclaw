@@ -3,8 +3,13 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AgentsListResult,
   ModelsListResult,
+  ModelChoice,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import {
@@ -13,13 +18,20 @@ import {
 } from "../agents/model-selection-shared.js";
 import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import {
+  isOperatorAccessProgramAllowed,
+  resolveAgentHarnessOperatorPolicyError,
+} from "../agents/operator-access-program.js";
+import {
   prepareOperatorModelPolicy,
   readOperatorModelPolicyMembership,
   resolveOperatorModelDefault,
 } from "../agents/operator-model-policy.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { resolveOperatorRolePolicy } from "./operator-role-policy.js";
 import { SerializedJsonArray } from "./serialized-json.js";
@@ -29,10 +41,10 @@ import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js
 import { getSessionDefaults } from "./session-utils-model.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "./session-utils.types.js";
 
-/** Inventory/auth changes do not retire choices; changed selection authority does. */
 export function modelSelectionPoliciesMatch(
   previous: OpenClawConfig,
   next: OpenClawConfig,
+  publishedMetadata?: PluginMetadataSnapshot,
 ): boolean {
   if (
     (previous.models?.mode ?? "merge") !== (next.models?.mode ?? "merge") ||
@@ -40,7 +52,7 @@ export function modelSelectionPoliciesMatch(
   ) {
     return false;
   }
-  const manifestPlugins = getGatewayPluginMetadataSnapshot() ?? [];
+  const manifestPlugins = publishedMetadata ?? getGatewayPluginMetadataSnapshot() ?? [];
   for (const role of Object.values(next.gateway?.roles?.definitions ?? {})) {
     const before = prepareOperatorModelPolicy({
       cfg: previous,
@@ -56,19 +68,34 @@ export function modelSelectionPoliciesMatch(
       return false;
     }
   }
+  const { entries: previousEntries = {}, ...previousAgents } = previous.agents ?? {};
+  const { entries: nextEntries = {}, ...nextAgents } = next.agents ?? {};
+  const sameInputs = (before: unknown, after: unknown) =>
+    JSON.stringify(before) === JSON.stringify(after);
+  const sharedInputsMatch = sameInputs(
+    { ...previous, agents: { ...previousAgents, entries: Object.keys(previousEntries) } },
+    { ...next, agents: { ...nextAgents, entries: Object.keys(nextEntries) } },
+  );
   const agentIds = new Set([
     undefined,
-    ...Object.keys(previous.agents?.entries ?? {}),
-    ...Object.keys(next.agents?.entries ?? {}),
+    ...Object.keys(previousEntries),
+    ...Object.keys(nextEntries),
   ]);
   for (const agentId of agentIds) {
+    if (
+      sharedInputsMatch &&
+      agentId !== undefined &&
+      sameInputs(previousEntries[agentId], nextEntries[agentId])
+    ) {
+      continue;
+    }
     const policy = (cfg: OpenClawConfig) => {
-      const model = resolveDefaultModelForAgent({ cfg, agentId });
+      const model = resolveDefaultModelForAgent({ cfg, agentId, manifestPlugins });
       return createModelVisibilityPolicy({
         cfg,
         agentId,
         catalog: [],
-        defaultProvider: model.provider,
+        defaultProvider: model?.provider ?? DEFAULT_PROVIDER,
         defaultModel: model,
         manifestPlugins,
       });
@@ -88,12 +115,12 @@ export function modelSelectionPoliciesMatch(
 type HistoricalModelFields = {
   model?: unknown;
   modelProvider?: unknown;
+  modelDisplayName?: unknown;
   activeModel?: unknown;
   activeModelProvider?: unknown;
   contextBudgetStatus?: unknown;
 };
 
-/** History and startup share a final projection without changing any persisted session facts. */
 export function projectOperatorModelRead<
   T extends {
     defaults?: GatewaySessionsDefaults;
@@ -121,7 +148,7 @@ export function projectOperatorModelRead<
     policyConfig: scope.context.getCommittedRuntimeConfig?.() ?? cfg,
     client: scope.client,
   });
-  if (!presentation) {
+  if (!presentation || (!presentation.restrictsModels && !result.metadata)) {
     return result;
   }
   const policy =
@@ -133,49 +160,147 @@ export function projectOperatorModelRead<
     ...(result.defaults && policy ? { defaults: policy.defaults(result.defaults) } : {}),
     ...(result.metadata && policy ? { metadata: policy.metadata(result.metadata) } : {}),
     ...(result.sessionInfo ? { sessionInfo: presentation.session(result.sessionInfo) } : {}),
-    ...(result.messages
+    ...(result.messages && presentation.restrictsModels
       ? {
-          messages: (result.messages instanceof SerializedJsonArray
-            ? result.messages.materialize()
-            : result.messages
-          ).map(result.kind === "delta" ? presentation.deltaMessage : presentation.message),
+          messages:
+            result.messages instanceof SerializedJsonArray && result.kind !== "delta"
+              ? result.messages.mapIndexedRows(presentation.message)
+              : (result.messages instanceof SerializedJsonArray
+                  ? result.messages.materialize()
+                  : result.messages
+                ).map(result.kind === "delta" ? presentation.deltaMessage : presentation.message),
         }
       : {}),
     ...(Object.hasOwn(result, "message") ? { message: presentation.message(result.message) } : {}),
   };
 }
 
-/** Build after read preparation; responses consume current role and prepared metadata together. */
 export function prepareOperatorModelPresentation(params: {
   cfg: OpenClawConfig;
   policyConfig: OpenClawConfig;
   client: GatewayClient | null;
-  metadataSnapshot?: PluginMetadataSnapshot;
+  metadataSnapshot?: PluginMetadataSnapshot | null;
 }) {
   const { cfg, policyConfig, client } = params;
-  // Catalog facts retain their runtime owner; permissions exclude tentative config activation.
-  const modelPolicy = resolveOperatorRolePolicy(client, policyConfig)?.modelPolicy;
-  if (!modelPolicy) {
+  const role = resolveOperatorRolePolicy(client, policyConfig);
+  if (!role) {
     return undefined;
   }
-  const metadataSnapshot = params.metadataSnapshot ?? getGatewayPluginMetadataSnapshot();
+  const metadataSnapshot =
+    params.metadataSnapshot === undefined
+      ? getGatewayPluginMetadataSnapshot()
+      : params.metadataSnapshot;
   const manifestPlugins = metadataSnapshot ?? [];
   const policy = prepareOperatorModelPolicy({
     cfg: policyConfig,
-    policy: modelPolicy,
+    policy: role.modelPolicy,
     manifestPlugins,
   });
-  if (!policy) {
+  const clientScopes = client?.connect.scopes ?? [];
+  const scopes = intersectOperatorScopes(
+    client?.internal?.operatorRunAuthority?.scopes ?? clientScopes,
+    intersectOperatorScopes(clientScopes, role.scopes),
+  );
+  return prepareOperatorModelPolicyPresentation({
+    cfg,
+    policy,
+    rolePolicy: role,
+    scopes,
+    metadataSnapshot,
+  });
+}
+
+export function prepareOperatorModelPolicyPresentation(params: {
+  cfg: OpenClawConfig;
+  policy?: PreparedOperatorModelPolicy;
+  rolePolicy?: Pick<NonNullable<AdmittedRunOperatorAuthority["rolePolicy"]>, "accessPrograms">;
+  scopes?: readonly string[];
+  metadataSnapshot?: PluginMetadataSnapshot | null;
+}) {
+  const { cfg, policy, rolePolicy, metadataSnapshot } = params;
+  const accessPolicy = { rolePolicy, scopes: params.scopes ?? [] };
+  if (!policy && !rolePolicy) {
     return undefined;
   }
-  const filterModels = <T extends { provider: string; id: string }>(models: T[]) =>
-    models.filter((model) => policy.allows({ provider: model.provider, model: model.id }));
+  const manifestPlugins = metadataSnapshot ?? [];
+  const projectAccess = <T extends Pick<ModelChoice, "availableAccessPrograms">>(entry: T): T =>
+    entry.availableAccessPrograms
+      ? {
+          ...entry,
+          availableAccessPrograms: {
+            cyber: entry.availableAccessPrograms.cyber.filter((program) =>
+              isOperatorAccessProgramAllowed(accessPolicy, program),
+            ),
+          },
+        }
+      : entry;
+  const filterModels = <T extends ModelChoice>(models: T[]): T[] => {
+    const harnesses = new Map(
+      listRegisteredAgentHarnesses().map(({ harness }) => [harness.id, harness]),
+    );
+    const projectRuntime = <
+      R extends Pick<ModelChoice, "agentRuntime" | "availableAccessPrograms">,
+    >(
+      entry: R,
+    ): R => {
+      const projected = projectAccess(entry);
+      const harness = entry.agentRuntime && harnesses.get(entry.agentRuntime.id);
+      return resolveAgentHarnessOperatorPolicyError(harness || undefined, {
+        modelPolicy: policy,
+        ...accessPolicy,
+      })
+        ? { ...projected, available: false, unavailableReason: "unsupported-runtime" }
+        : projected;
+    };
+    const visible: T[] = [];
+    for (const model of models) {
+      if (policy && !policy.allows({ provider: model.provider, model: model.id })) {
+        continue;
+      }
+      const projected = projectRuntime(model);
+      const defaults = model.defaultModelRuntimes;
+      visible.push(
+        model.runtimeChoices || defaults
+          ? {
+              ...projected,
+              ...(model.runtimeChoices
+                ? { runtimeChoices: model.runtimeChoices.map(projectRuntime) }
+                : {}),
+              ...(defaults
+                ? {
+                    defaultModelRuntimes: {
+                      base: projectRuntime(defaults.base),
+                      alternatives: defaults.alternatives.map(projectRuntime),
+                    },
+                  }
+                : {}),
+            }
+          : projected,
+      );
+    }
+    return visible;
+  };
+  const projectUtilitySelection = (result: ModelsListResult) => {
+    const selection = result.utilityModel;
+    if (!selection?.modelRef) {
+      return selection;
+    }
+    const { model, profile } = splitTrailingAuthProfile(selection.modelRef);
+    const disclosedProfileId =
+      result.accountSelection?.kind === "automatic"
+        ? undefined
+        : result.accountSelection?.authProfileId;
+    return profile && profile !== disclosedProfileId
+      ? { ...selection, modelRef: model }
+      : selection;
+  };
   const hidden = (provider: unknown, model: unknown) =>
+    policy !== undefined &&
     (provider != null || model != null) &&
     (typeof provider !== "string" ||
       typeof model !== "string" ||
       !policy.allows({ provider, model }));
-  const projectSession = <T extends HistoricalModelFields>(row: T): T => {
+  const projectSession = <T extends HistoricalModelFields>(row: T, variants?: T[]): T => {
     const hideModel = hidden(row.modelProvider, row.model);
     const hideActiveModel = hidden(row.activeModelProvider, row.activeModel);
     const budget = asOptionalRecord(row.contextBudgetStatus);
@@ -183,9 +308,26 @@ export function prepareOperatorModelPresentation(params: {
     if (!hideModel && !hideActiveModel && !hideBudget) {
       return row;
     }
+    if (variants) {
+      for (const existing of variants) {
+        if (
+          existing.modelProvider ===
+            (hideModel && row.modelProvider != null ? undefined : row.modelProvider) &&
+          existing.model === (hideModel && row.model != null ? undefined : row.model) &&
+          existing.activeModelProvider ===
+            (hideActiveModel && row.activeModelProvider != null
+              ? undefined
+              : row.activeModelProvider) &&
+          existing.activeModel ===
+            (hideActiveModel && row.activeModel != null ? undefined : row.activeModel) &&
+          existing.contextBudgetStatus === (hideBudget ? undefined : row.contextBudgetStatus)
+        ) {
+          return existing;
+        }
+      }
+    }
     const projected = { ...row };
-    // Nulls clear merge-event state; omit identifiers without replacing those clearing facts.
-    for (const field of ["modelProvider", "model"] as const) {
+    for (const field of ["modelProvider", "model", "modelDisplayName"] as const) {
       if (hideModel && projected[field] != null) {
         delete projected[field];
       }
@@ -197,6 +339,10 @@ export function prepareOperatorModelPresentation(params: {
     }
     if (hideBudget) {
       delete projected.contextBudgetStatus;
+    }
+    if (variants) {
+      Object.freeze(projected);
+      variants.push(projected);
     }
     return projected;
   };
@@ -220,6 +366,7 @@ export function prepareOperatorModelPresentation(params: {
   };
 
   return {
+    restrictsModels: policy !== undefined,
     session: projectSession,
     message: projectMessage,
     deltaMessage(this: void, value: unknown): unknown {
@@ -228,17 +375,37 @@ export function prepareOperatorModelPresentation(params: {
         return value;
       }
       const session = asOptionalRecord(envelope.session);
-      // Delta copies were budgeted before the last readiness await. Recheck all three
-      // concrete disclosure sites at publication; removing fields only shrinks that budget.
+      const projected = projectSession(envelope);
+      const projectedSession = session ? projectSession(session) : session;
+      const message = projectMessage(envelope.message);
+      if (projected === envelope && projectedSession === session && message === envelope.message) {
+        return value;
+      }
       return {
-        ...projectSession(envelope),
-        ...(session ? { session: projectSession(session) } : {}),
-        ...(Object.hasOwn(envelope, "message")
-          ? { message: projectMessage(envelope.message) }
-          : {}),
+        ...projected,
+        ...(session ? { session: projectedSession } : {}),
+        ...(Object.hasOwn(envelope, "message") ? { message } : {}),
       };
     },
     forAgent(agentId: string, catalog: ModelCatalogEntry[] = []) {
+      if (!policy) {
+        return {
+          catalog: (result: ModelsListResult): ModelsListResult => ({
+            ...result,
+            models: filterModels(result.models),
+            ...(result.utilityModel ? { utilityModel: projectUtilitySelection(result) } : {}),
+            ...(result.decisionModels
+              ? { decisionModels: filterModels(result.decisionModels) }
+              : {}),
+          }),
+          metadata: (result: ChatMetadataResult): ChatMetadataResult => ({
+            ...result,
+            ...(result.models ? { models: filterModels(result.models) } : {}),
+          }),
+          defaults: (defaults: GatewaySessionsDefaults) => defaults,
+          agent: (row: AgentsListResult["agents"][number]) => row,
+        };
+      }
       const normalization = {
         cfg,
         agentId,
@@ -247,7 +414,10 @@ export function prepareOperatorModelPresentation(params: {
         allowPluginNormalization: false,
       };
       const configuredDefault = resolveDefaultModelForAgent(normalization);
-      const selection = { ...normalization, defaultProvider: configuredDefault.provider };
+      const selection = {
+        ...normalization,
+        defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+      };
       let aliasIndex: ReturnType<typeof buildModelAliasIndex> | undefined;
       const allowedReference = (raw: string) => {
         const ref = resolveModelRefFromString({
@@ -266,8 +436,8 @@ export function prepareOperatorModelPresentation(params: {
           (manualPolicy ??= createModelVisibilityPolicy({
             ...normalization,
             catalog,
-            defaultProvider: configuredDefault.provider,
-            defaultModel: configuredDefault,
+            defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+            ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
           })).allows(ref),
       });
       const modelSelectionPolicy = {
@@ -306,11 +476,24 @@ export function prepareOperatorModelPresentation(params: {
       };
       return {
         catalog(result: ModelsListResult): ModelsListResult {
+          const { utilityModel: selectedUtilityModel, ...catalogResult } = result;
+          const visibleUtilitySelection =
+            !selectedUtilityModel?.modelRef || allowedReference(selectedUtilityModel.modelRef)
+              ? projectUtilitySelection(result)
+              : undefined;
           const models = filterModels(result.models);
           const decisionModels = result.decisionModels && filterModels(result.decisionModels);
           const utilityModel = result.defaultModels?.automaticUtilityModel
             ? allowedReference(result.defaultModels.automaticUtilityModel)
             : undefined;
+          const utilitySetting = result.defaultModels?.utilityRuntime
+            ? readUtilityModelSetting(cfg)
+            : undefined;
+          const utilityRuntimeVisible =
+            utilitySetting?.kind === "auto"
+              ? utilityModel !== undefined
+              : utilitySetting?.kind === "explicit" &&
+                allowedReference(utilitySetting.modelRef) !== undefined;
           const visibleProviders = new Set(models.map(({ provider }) => provider));
           for (const model of decisionModels ?? []) {
             visibleProviders.add(model.provider);
@@ -321,7 +504,6 @@ export function prepareOperatorModelPresentation(params: {
           if (utilityModel) {
             visibleProviders.add(utilityModel.provider);
           }
-          // The account-selection owner already limits credential locators to this reader.
           const disclosedProfileId =
             result.accountSelection?.kind === "automatic"
               ? undefined
@@ -331,8 +513,9 @@ export function prepareOperatorModelPresentation(params: {
               visibleProviders.has(provider) && (!profileId || profileId === disclosedProfileId),
           );
           return {
-            ...result,
+            ...catalogResult,
             models,
+            ...(visibleUtilitySelection ? { utilityModel: visibleUtilitySelection } : {}),
             modelSelectionPolicy,
             pendingProviders: (result.pendingProviders ?? []).filter((provider) =>
               visibleProviders.has(provider),
@@ -348,6 +531,9 @@ export function prepareOperatorModelPresentation(params: {
                     automaticUtilityModel: utilityModel
                       ? result.defaultModels.automaticUtilityModel
                       : null,
+                    ...(utilityRuntimeVisible && result.defaultModels.utilityRuntime
+                      ? { utilityRuntime: result.defaultModels.utilityRuntime }
+                      : {}),
                   },
                 }
               : {}),
@@ -369,6 +555,7 @@ export function prepareOperatorModelPresentation(params: {
             thinkingLevels: _levels,
             thinkingOptions: _options,
             thinkingDefault: _thinking,
+            thinkingInheritedDefault: _inheritedThinking,
             ...identity
           } = row;
           const defaults = projectDefaults({

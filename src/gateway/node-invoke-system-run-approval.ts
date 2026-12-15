@@ -1,5 +1,3 @@
-// system.run approval sanitizer.
-// Verifies forwarded node exec approvals against stored operator decisions.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -7,20 +5,16 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ExecApprovalDecision, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
+import {
+  buildSystemRunApprovalBinding,
+  missingSystemRunApprovalBinding,
+  matchSystemRunApprovalBinding,
+  toSystemRunApprovalMismatchError,
+} from "../infra/system-run-approval-binding.js";
 import { resolveSystemRunApprovalRuntimeContext } from "../infra/system-run-approval-context.js";
 import { resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
-import {
-  EXEC_APPROVAL_RESOLVED_ENTRY_GRACE_MS,
-  type ExecApprovalRecord,
-} from "./exec-approval-manager.js";
-import {
-  systemRunApprovalGuardError,
-  systemRunApprovalRequired,
-} from "./node-invoke-system-run-approval-errors.js";
-import {
-  evaluateSystemRunApprovalMatch,
-  toSystemRunApprovalMismatchError,
-} from "./node-invoke-system-run-approval-match.js";
+import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 
 type ApprovalLookup = {
   getSnapshot: (recordId: string) => Promise<ExecApprovalRecord | null>;
@@ -48,6 +42,14 @@ const BACKEND_BRIDGEABLE_NO_DEVICE_REQUEST_CLIENT_IDS = new Set<string>([
   GATEWAY_CLIENT_NAMES.WEBCHAT,
   GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
 ]);
+
+function systemRunApprovalGuardError(code: string, message: string, runId?: string) {
+  return { ok: false as const, message, details: { code, ...(runId ? { runId } : {}) } };
+}
+
+function systemRunApprovalRequired(runId: string) {
+  return systemRunApprovalGuardError("APPROVAL_REQUIRED", "approval required", runId);
+}
 
 function normalizeApprovalDecision(value: unknown): "allow-once" | "allow-always" | null {
   const s = normalizeNullableString(value);
@@ -137,8 +139,6 @@ function canBridgeNoDeviceChatApprovalFromBackend(params: {
     matchesReplayBinding(request.turnSourceChannel, params.rawParams.turnSourceChannel, {
       lowercase: true,
     }) &&
-    // Webchat/control-ui have no recipient. Channel and session remain required;
-    // optional bindings constrain replay only when recorded on the approval.
     matchesReplayBinding(request.turnSourceTo, params.rawParams.turnSourceTo, { optional: true }) &&
     matchesReplayBinding(plan?.sessionKey ?? request.sessionKey, params.rawParams.sessionKey) &&
     matchesReplayBinding(plan?.agentId ?? request.agentId, params.rawParams.agentId, {
@@ -154,8 +154,6 @@ function canBridgeNoDeviceChatApprovalFromBackend(params: {
 }
 
 function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unknown> {
-  // Defensive allowlist: only forward fields that the node-host `system.run` handler understands.
-  // This prevents future internal control fields from being smuggled through the gateway.
   const next: Record<string, unknown> = {};
   for (const key of [
     "command",
@@ -163,6 +161,7 @@ function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unkno
     "systemRunPlan",
     "cwd",
     "env",
+    "executionContext",
     "timeoutMs",
     "needsScreenRecording",
     "agentId",
@@ -182,8 +181,6 @@ function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
   if (!preview) {
     return plan.commandText;
   }
-  // Legacy nodes need the shell payload for local allowlist parsing. Forward it
-  // only when it is an exact preview of the already-bound canonical argv.
   const resolved = resolveSystemRunCommandRequest({
     command: plan.argv,
     rawCommand: preview,
@@ -191,17 +188,12 @@ function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
   return resolved.ok && resolved.previewText === preview ? preview : plan.commandText;
 }
 
-/**
- * Gate `system.run` approval flags (`approved`, `approvalDecision`) behind a real
- * `exec.approval.*` record. This prevents users with only `operator.write` from
- * bypassing node-host approvals by injecting control fields into `node.invoke`.
- */
 export async function sanitizeSystemRunParamsForForwarding(opts: {
   nodeId?: string | null;
+  caps?: readonly string[];
   rawParams: unknown;
   client: ApprovalClient | null;
   execApprovalManager?: ApprovalLookup;
-  nowMs?: number;
 }): Promise<
   | {
       ok: true;
@@ -219,23 +211,21 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   const requestedDecision = normalizeApprovalDecision(p.approvalDecision);
   const hasApprovalSource = p.approvalSource != null;
   if (hasApprovalSource && p.approvalSource !== "ask-fallback") {
-    return systemRunApprovalGuardError({
-      code: "INVALID_APPROVAL_SOURCE",
-      message: "approval source invalid",
-    });
+    return systemRunApprovalGuardError("INVALID_APPROVAL_SOURCE", "approval source invalid");
   }
   const approvalSource = p.approvalSource === "ask-fallback" ? "ask-fallback" : null;
   if (approvalSource !== null && (p.approved !== undefined || p.approvalDecision !== undefined)) {
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_SOURCE_MISMATCH",
-      message: "approval source cannot be combined with explicit approval",
-    });
+    return systemRunApprovalGuardError(
+      "APPROVAL_SOURCE_MISMATCH",
+      "approval source cannot be combined with explicit approval",
+    );
   }
   const wantsApprovalOverride = approved || requestedDecision !== null || approvalSource !== null;
 
-  // Always strip control fields from user input. If the override is allowed,
-  // we re-add trusted fields based on the gateway approval record.
   const next = pickSystemRunParams(p);
+  if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
+    next.pty = true;
+  }
 
   if (!wantsApprovalOverride) {
     const cmdTextResolution = resolveSystemRunCommandRequest({
@@ -254,45 +244,39 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
 
   const runId = normalizeNullableString(p.runId);
   if (!runId) {
-    return systemRunApprovalGuardError({
-      code: "MISSING_RUN_ID",
-      message: "approval override requires params.runId",
-    });
+    return systemRunApprovalGuardError("MISSING_RUN_ID", "approval override requires params.runId");
   }
 
   const manager = opts.execApprovalManager;
   if (!manager) {
-    return systemRunApprovalGuardError({
-      code: "APPROVALS_UNAVAILABLE",
-      message: "exec approvals unavailable",
-    });
+    return systemRunApprovalGuardError("APPROVALS_UNAVAILABLE", "exec approvals unavailable");
   }
 
   const snapshot = await manager.getSnapshot(runId);
   if (!snapshot) {
-    return systemRunApprovalGuardError({
-      code: "UNKNOWN_APPROVAL_ID",
-      message: "unknown or expired approval id",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "UNKNOWN_APPROVAL_ID",
+      "unknown or expired approval id",
+      runId,
+    );
   }
   const recordedResolutionSource = snapshot.resolutionSource ?? "operator";
   if (recordedResolutionSource !== "operator" && recordedResolutionSource !== "auto-review") {
-    return systemRunApprovalGuardError({
-      code: "INVALID_APPROVAL_SOURCE",
-      message: "approval record source invalid",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "INVALID_APPROVAL_SOURCE",
+      "approval record source invalid",
+      runId,
+    );
   }
   if (recordedResolutionSource === "auto-review" && snapshot.decision !== "allow-once") {
     if (snapshot.consumedDecision === "allow-once") {
       return systemRunApprovalRequired(runId);
     }
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_SOURCE_MISMATCH",
-      message: "auto-review source does not match approval decision",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "APPROVAL_SOURCE_MISMATCH",
+      "auto-review source does not match approval decision",
+      runId,
+    );
   }
 
   const timedOut =
@@ -300,57 +284,36 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     snapshot.decision === undefined &&
     snapshot.consumedDecision === undefined &&
     snapshot.askFallbackConsumed !== true;
-  const nowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
-  const timeoutReplayExpiresAtMs =
-    snapshot.resolvedAtMs === undefined
-      ? snapshot.expiresAtMs
-      : snapshot.resolvedAtMs + EXEC_APPROVAL_RESOLVED_ENTRY_GRACE_MS;
-  const approvalExpired = timedOut
-    ? nowMs > timeoutReplayExpiresAtMs
-    : nowMs > snapshot.expiresAtMs;
-  if (approvalExpired) {
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_EXPIRED",
-      message: "approval expired",
-      details: { runId },
-    });
-  }
 
   const targetNodeId = normalizeNullableString(opts.nodeId);
   if (!targetNodeId) {
-    return systemRunApprovalGuardError({
-      code: "MISSING_NODE_ID",
-      message: "node.invoke requires nodeId",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError("MISSING_NODE_ID", "node.invoke requires nodeId", runId);
   }
   const approvalNodeId = normalizeNullableString(snapshot.request.nodeId);
   if (!approvalNodeId) {
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_NODE_BINDING_MISSING",
-      message: "approval id missing node binding",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "APPROVAL_NODE_BINDING_MISSING",
+      "approval id missing node binding",
+      runId,
+    );
   }
   if (approvalNodeId !== targetNodeId) {
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_NODE_MISMATCH",
-      message: "approval id not valid for this node",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "APPROVAL_NODE_MISMATCH",
+      "approval id not valid for this node",
+      runId,
+    );
   }
 
-  // Prefer binding by device identity (stable across reconnects / per-call clients like callGateway()).
-  // Fallback to connId only when device identity is not available.
   const snapshotDeviceId = snapshot.requestedByDeviceId ?? null;
   const clientDeviceId = opts.client?.connect?.device?.id ?? null;
   if (snapshotDeviceId) {
     if (snapshotDeviceId !== clientDeviceId) {
-      return systemRunApprovalGuardError({
-        code: "APPROVAL_DEVICE_MISMATCH",
-        message: "approval id not valid for this device",
-        details: { runId },
-      });
+      return systemRunApprovalGuardError(
+        "APPROVAL_DEVICE_MISMATCH",
+        "approval id not valid for this device",
+        runId,
+      );
     }
   } else if (
     snapshot.requestedByConnId &&
@@ -358,11 +321,11 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     !canBridgeNoDeviceApprovalFromBackend({ snapshot, client: opts.client }) &&
     !canBridgeNoDeviceChatApprovalFromBackend({ snapshot, rawParams: p, client: opts.client })
   ) {
-    return systemRunApprovalGuardError({
-      code: "APPROVAL_CLIENT_MISMATCH",
-      message: "approval id not valid for this client",
-      details: { runId },
-    });
+    return systemRunApprovalGuardError(
+      "APPROVAL_CLIENT_MISMATCH",
+      "approval id not valid for this client",
+      runId,
+    );
   }
 
   const runtimeContext = resolveSystemRunApprovalRuntimeContext({
@@ -393,16 +356,34 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     }
   }
 
-  const approvalMatch = evaluateSystemRunApprovalMatch({
+  const approvalRequest = snapshot.request;
+  if (approvalRequest.host !== "node") {
+    return toSystemRunApprovalMismatchError({
+      runId,
+      match: {
+        ok: false,
+        code: "APPROVAL_REQUEST_MISMATCH",
+        message: "approval id does not match request",
+      },
+    });
+  }
+  const actualBinding = buildSystemRunApprovalBinding({
     argv: runtimeContext.argv,
-    request: snapshot.request,
-    binding: {
-      cwd: runtimeContext.cwd,
-      agentId: runtimeContext.agentId,
-      sessionKey: runtimeContext.sessionKey,
-      env: p.env,
-    },
+    cwd: runtimeContext.cwd,
+    agentId: runtimeContext.agentId,
+    sessionKey: runtimeContext.sessionKey,
+    env: p.env,
   });
+  const expectedBinding = approvalRequest.systemRunBinding;
+  const approvalMatch = expectedBinding
+    ? matchSystemRunApprovalBinding({
+        expected: expectedBinding,
+        actual: actualBinding.binding,
+        actualEnvKeys: actualBinding.envKeys,
+      })
+    : missingSystemRunApprovalBinding({
+        actualEnvKeys: actualBinding.envKeys,
+      });
   if (!approvalMatch.ok) {
     return toSystemRunApprovalMismatchError({ runId, match: approvalMatch });
   }
@@ -417,26 +398,25 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     return systemRunApprovalRequired(runId);
   }
 
-  // Normal path: enforce the decision and provenance recorded by the Gateway.
   const approvalDecision = snapshot.decision;
   if (approvalDecision === "allow-once" || approvalDecision === "allow-always") {
     if (approvalSource !== null) {
-      return systemRunApprovalGuardError({
-        code: "APPROVAL_SOURCE_MISMATCH",
-        message: "approval source does not match approval record",
-        details: { runId },
-      });
+      return systemRunApprovalGuardError(
+        "APPROVAL_SOURCE_MISMATCH",
+        "approval source does not match approval record",
+        runId,
+      );
     }
     if (
       approvalDecision === "allow-once" &&
       recordedResolutionSource === "auto-review" &&
       !runtimeContext.plan
     ) {
-      return systemRunApprovalGuardError({
-        code: "APPROVAL_PLAN_REQUIRED",
-        message: "auto-review approval requires an approved execution plan",
-        details: { runId },
-      });
+      return systemRunApprovalGuardError(
+        "APPROVAL_PLAN_REQUIRED",
+        "auto-review approval requires an approved execution plan",
+        runId,
+      );
     }
     if (
       approvalDecision === "allow-once" &&
@@ -445,8 +425,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
       return systemRunApprovalRequired(runId);
     }
     if (approvalDecision === "allow-once" && recordedResolutionSource === "auto-review") {
-      // Source is derived only from the consumed server-side record. Never
-      // forward caller-supplied explicit flags as auto-review authority.
       next.approvalSource = "auto-review";
     } else {
       next.approved = true;
@@ -459,8 +437,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     };
   }
 
-  // If the approval request timed out (decision=null), allow askFallback-driven
-  // "allow-once" ONLY for clients that are allowed to use exec approvals.
   if (
     timedOut &&
     approvalSource === "ask-fallback" &&
@@ -469,11 +445,11 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     clientHasApprovals(opts.client)
   ) {
     if (!runtimeContext.plan) {
-      return systemRunApprovalGuardError({
-        code: "APPROVAL_PLAN_REQUIRED",
-        message: "ask fallback requires an approved execution plan",
-        details: { runId },
-      });
+      return systemRunApprovalGuardError(
+        "APPROVAL_PLAN_REQUIRED",
+        "ask fallback requires an approved execution plan",
+        runId,
+      );
     }
     if (typeof manager.consumeAskFallback !== "function" || !manager.consumeAskFallback(runId)) {
       return systemRunApprovalRequired(runId);

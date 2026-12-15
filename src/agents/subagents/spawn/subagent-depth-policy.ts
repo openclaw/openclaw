@@ -31,10 +31,7 @@ export function getSubagentDepthFromEntryLookup(
 
   const depthFromStore = (key: string): number | undefined => {
     const normalizedKey = normalizeOptionalString(key);
-    if (!normalizedKey) {
-      return undefined;
-    }
-    if (visited.has(normalizedKey)) {
+    if (!normalizedKey || visited.has(normalizedKey)) {
       return undefined;
     }
     visited.add(normalizedKey);
@@ -45,29 +42,28 @@ export function getSubagentDepthFromEntryLookup(
       return storedDepth;
     }
 
-    // parentSessionKey also links operator UI threads; only spawnedBy carries lineage.
     const parentKey = normalizeOptionalString(entry?.spawnedBy);
     if (!parentKey) {
       return undefined;
     }
 
-    const parentDepth = depthFromStore(parentKey);
-    if (parentDepth !== undefined) {
-      return parentDepth + 1;
-    }
-
-    return getSubagentDepth(parentKey) + 1;
+    return (depthFromStore(parentKey) ?? getSubagentDepth(parentKey)) + 1;
   };
 
   return depthFromStore(raw) ?? fallbackDepth;
 }
 
-/** Classifies coordination from the exact session entry and its canonical ACP metadata. */
 export function isSubagentSessionFromEntry(
   sessionKey: string,
-  entry: SessionEntry | null | undefined,
+  entry:
+    | Pick<SessionEntry, "spawnDepth" | "spawnedBy" | "parentSessionKey" | "createdIndependently">
+    | null
+    | undefined,
   acpMeta?: unknown,
 ): boolean {
+  if (entry?.createdIndependently === true) {
+    return false;
+  }
   const spawnDepth = normalizeSpawnDepth(entry?.spawnDepth);
   return (
     (spawnDepth === undefined

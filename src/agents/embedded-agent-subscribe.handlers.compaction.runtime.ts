@@ -1,10 +1,6 @@
-/**
- * Runtime helpers for reconciling compaction counts after subscribe events.
- */
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { updateSessionEntry } from "../config/sessions/session-accessor.js";
 
-/** Persist the highest observed compaction count after a successful subscribed run. */
 export default async function reconcileSessionStoreCompactionCountAfterSuccess(params: {
   sessionKey?: string;
   agentId?: string;
@@ -18,8 +14,6 @@ export default async function reconcileSessionStoreCompactionCountAfterSuccess(p
   }
   const storePath = resolveSessionStorePathCore(configStore, { agentId });
   const nextEntry = await updateSessionEntry({ sessionKey, storePath }, async (entry) => {
-    // The live stream and store can both observe compactions. Keep the max so
-    // late lower-count updates cannot make future resume labels regress.
     const currentCount = Math.max(0, entry.compactionCount ?? 0);
     const nextCount = Math.max(currentCount, observedCompactionCount);
     if (nextCount === currentCount) {

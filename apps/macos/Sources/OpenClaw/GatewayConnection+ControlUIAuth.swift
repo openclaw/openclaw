@@ -10,14 +10,7 @@ extension GatewayConnection {
         endpoint: EndpointSnapshot) async throws -> DashboardNativeGatewayAuth.LegacyCredentials
     {
         _ = try await self.controlUiBrowserIdentityURL(config: endpoint.config)
-        guard self.includeDeviceIdentity, endpoint.browserSession == nil,
-              let lease = await self.captureServerLease(),
-              lease.route.matches(config: endpoint.config), lease.route.browserSession == nil,
-              GatewayTLSRoute.hasSameConnectionIdentity(lease.route.tls, endpoint.tls),
-              endpoint.routeAuthority == nil || endpoint.routeAuthority == lease.route.authority,
-              endpoint.revision == nil || endpoint.revision == lease.endpointRevision,
-              endpoint.deviceAuthGatewayID == nil || endpoint.deviceAuthGatewayID == lease.route.deviceAuthGatewayID
-        else { throw CancellationError() }
+        let lease = try await self.controlUiServerLease(endpoint: endpoint)
         let binding = try await self.controlUiAuthBinding(ifCurrentServerLease: lease)
         guard let snapshot = self.lastSnapshot,
               snapshot.auth["role"]?.value as? String == "operator",
@@ -52,15 +45,7 @@ extension GatewayConnection {
         nonce: String,
         signedAt: Int64) async throws -> DashboardNativeGatewayAuth
     {
-        guard self.includeDeviceIdentity, endpoint.browserSession == nil,
-              let lease = await self.captureServerLease(),
-              lease.route.matches(config: endpoint.config),
-              lease.route.browserSession == nil,
-              GatewayTLSRoute.hasSameConnectionIdentity(lease.route.tls, endpoint.tls),
-              endpoint.routeAuthority == nil || endpoint.routeAuthority == lease.route.authority,
-              endpoint.revision == nil || endpoint.revision == lease.endpointRevision,
-              endpoint.deviceAuthGatewayID == nil || endpoint.deviceAuthGatewayID == lease.route.deviceAuthGatewayID
-        else { throw CancellationError() }
+        let lease = try await self.controlUiServerLease(endpoint: endpoint)
         let binding = try await self.controlUiAuthBinding(ifCurrentServerLease: lease)
         guard let snapshot = self.lastSnapshot,
               snapshot.auth["role"]?.value as? String == "operator",
@@ -82,9 +67,13 @@ extension GatewayConnection {
             // binding identifies its selected credential, not merely saved config.
             method = binding.source == .sharedToken ? "token" : binding.source.rawValue
         }
-        guard let credential = Self.controlUiCredential(
-            method: method, source: binding.source, config: endpoint.config, token: deviceToken)
-        else { throw CancellationError() }
+        let credential: DashboardNativeGatewayAuth.Credential? = if lease.route.isOpenClawIDTunnel {
+            .ingress
+        } else {
+            Self.controlUiCredential(
+                method: method, source: binding.source, config: endpoint.config, token: deviceToken)
+        }
+        guard let credential else { throw CancellationError() }
         let client = [
             "id": "openclaw-macos", "mode": "ui",
             "displayName": InstanceIdentity.displayName,
@@ -113,6 +102,18 @@ extension GatewayConnection {
         return DashboardNativeGatewayAuth(json: json, isCurrent: isCurrent)
     }
 
+    private func controlUiServerLease(endpoint: EndpointSnapshot) async throws -> ServerLease {
+        guard self.includeDeviceIdentity, endpoint.browserSession == nil,
+              let lease = await self.captureServerLease(),
+              lease.route.matches(config: endpoint.config), lease.route.browserSession == nil,
+              GatewayTLSRoute.hasSameConnectionIdentity(lease.route.tls, endpoint.tls),
+              endpoint.routeAuthority == nil || endpoint.routeAuthority == lease.route.authority,
+              endpoint.revision == nil || endpoint.revision == lease.endpointRevision,
+              endpoint.deviceAuthGatewayID == nil || endpoint.deviceAuthGatewayID == lease.route.deviceAuthGatewayID
+        else { throw CancellationError() }
+        return lease
+    }
+
     private static func controlUiCredential(
         method: String,
         source: GatewayAuthSource,
@@ -126,6 +127,10 @@ extension GatewayConnection {
         case "password":
             guard source == .password else { return nil }
             return config.password?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map { .password($0) }
+        case "remote-ingress":
+            // Ingress issues no reusable device token; its live grant authorizes the signed proof.
+            guard source == .none else { return nil }
+            return .ingress
         case "device-token", "bootstrap-token", "tailscale", "trusted-proxy", "none":
             // Nonshared native authentication can authorize a reusable device
             // grant, but never permits exporting bootstrap or rejected config.

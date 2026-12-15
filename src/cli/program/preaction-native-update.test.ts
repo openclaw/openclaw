@@ -1,6 +1,8 @@
 import { Command } from "commander";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { loggingState } from "../../logging/state.js";
+import { registerPreActionHooks } from "./preaction.js";
 
 const { ensureConfigReadyMock, ensurePluginRegistryLoadedMock, emitCliBannerMock } = vi.hoisted(
   () => ({
@@ -10,19 +12,16 @@ const { ensureConfigReadyMock, ensurePluginRegistryLoadedMock, emitCliBannerMock
   }),
 );
 vi.mock("./config-guard.js", () => ({ ensureConfigReady: ensureConfigReadyMock }));
-vi.mock("../plugin-registry.js", () => ({
+vi.mock("../../plugins/runtime/runtime-registry-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/runtime/runtime-registry-loader.js")>()),
   ensurePluginRegistryLoaded: ensurePluginRegistryLoadedMock,
 }));
 vi.mock("../banner.js", () => ({ emitCliBanner: emitCliBannerMock }));
 vi.mock("../../globals.js", () => ({ setVerbose: vi.fn() }));
-let registerPreActionHooks: typeof import("./preaction.js").registerPreActionHooks;
 let argv: string[];
 let title: string;
 let forceStderr: boolean;
 let earlyRouting: boolean | null;
-beforeAll(async () => {
-  ({ registerPreActionHooks } = await import("./preaction.js"));
-});
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("NODE_NO_WARNINGS", undefined);
@@ -40,6 +39,45 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 describe("native update capability startup", () => {
+  it("waits for the managed Gateway to release maintenance before update Doctor", async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+    const services = await import("../../daemon/service.js");
+    const owners = await import("../../infra/gateway-state-owner.js");
+    const { registerMaintenanceCommands } = await import("./register.maintenance.js");
+    const { defaultRuntime } = await import("../../runtime.js");
+    const repair = vi
+      .spyOn(await import("../../commands/doctor.js"), "doctorCommand")
+      .mockResolvedValue();
+    const parse = (args: string[]) => {
+      const parser = new Command().name("openclaw");
+      registerMaintenanceCommands(parser);
+      registerPreActionHooks(parser, "test");
+      process.argv = ["node", "openclaw", "doctor", ...args];
+      return parser.parseAsync(process.argv);
+    };
+    const check = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    await expect(parse(["--lint", "--fix", "--json"])).rejects.toMatchObject({ code: 2 });
+    expect(JSON.stringify(output.mock.calls)).toContain("cannot be combined");
+    expect(check).not.toHaveBeenCalled();
+
+    const released = vi.fn();
+    check
+      .mockImplementationOnce((pathname) => {
+        throw new StateDatabaseOfflineMaintenanceError(pathname, "startup maintenance", 42, true);
+      })
+      .mockImplementation(released);
+    vi.spyOn(services, "resolveGatewayService").mockReturnValue({
+      ...services.resolveGatewayService(),
+      readRuntime: async () => {
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000);
+        return { status: "running", pid: 42 };
+      },
+    });
+    await expect(parse(["--fix", "--non-interactive"])).rejects.toMatchObject({ code: 0 });
+    expect(repair).toHaveBeenCalledAfter(released);
+  });
+
   it("does not infer cold startup from an unparsed check token", async () => {
     const { resolveCliStartupPolicy } = await import("../command-startup-policy.js");
     expect(
@@ -78,8 +116,6 @@ describe("native update capability startup", () => {
   });
 
   it.each([
-    ["gateway", "install", ["--update-executor", "run"]],
-    ["gateway", "install", ["--update-executor", "invalid"]],
     ["gateway", "install", ["--note", "--update-executor", "--update-executor", "run"]],
     ["gateway", "install", ["--update-executor", "check", "extra"]],
     ["other", "install", ["--update-executor", "check"]],

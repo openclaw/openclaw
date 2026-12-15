@@ -1,4 +1,3 @@
-// Whatsapp tests cover login.coverage plugin behavior.
 import { rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -24,16 +23,15 @@ vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async () => {
   >("openclaw/plugin-sdk/runtime-config-snapshot");
   return {
     ...actual,
-    getRuntimeConfig: () =>
-      ({
-        channels: {
-          whatsapp: {
-            accounts: {
-              default: { enabled: true, authDir: resolveTestAuthDir() },
-            },
+    captureRuntimeConfigAsyncReader: () => async () => ({
+      channels: {
+        whatsapp: {
+          accounts: {
+            default: { enabled: true, authDir: resolveTestAuthDir() },
           },
         },
-      }) as never,
+      },
+    }),
   };
 });
 

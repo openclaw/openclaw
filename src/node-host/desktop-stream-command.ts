@@ -15,7 +15,6 @@ const PROBE_TIMEOUT_MS = 1_500;
 const TICKET_PATTERN = /^[a-f0-9]{48}$/u;
 const MAX_VNC_PASSWORD_BYTES = 4 * 1024;
 
-/** One node-local decision serves both the declaration and stream invocation. */
 export function resolveNodeDesktopHostConfig(params: {
   config?: DesktopHostConfig;
   desktopSharingEnabled?: boolean;
@@ -24,7 +23,6 @@ export function resolveNodeDesktopHostConfig(params: {
 }): DesktopHostConfig {
   return {
     ...params.config,
-    // Disposable worker desktops stay behind their provider-attested carrier.
     enabled:
       params.ephemeral !== true &&
       (params.platform === "darwin" ||
@@ -34,12 +32,7 @@ export function resolveNodeDesktopHostConfig(params: {
   };
 }
 
-type NodeDesktopStreamCommandParams = {
-  ticket: string;
-  attachPath: string;
-};
-
-function decodeDesktopStreamParams(raw?: string | null): NodeDesktopStreamCommandParams {
+function decodeDesktopStreamParams(raw?: string | null) {
   let value: unknown;
   try {
     value = raw ? JSON.parse(raw) : undefined;
@@ -102,9 +95,8 @@ async function readVncPassword(
   }
 }
 
-/** Splices a node-local loopback RFB socket to a ticket-authenticated Gateway WebSocket. */
 async function runNodeDesktopStreamCommand(params: {
-  command: NodeDesktopStreamCommandParams;
+  command: ReturnType<typeof decodeDesktopStreamParams>;
   gatewayUrl: string;
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
@@ -117,7 +109,7 @@ async function runNodeDesktopStreamCommand(params: {
   if (!Number.isInteger(params.port) || params.port < 1 || params.port > 65535) {
     throw new Error("desktop stream target port is invalid");
   }
-  void params.emitStatus?.("probing local RFB server\n").catch(() => undefined);
+  void params.emitStatus?.("checking local RFB server\n").catch(() => undefined);
   const probe = await connectRfbServer({
     host: "127.0.0.1",
     port: params.port,
@@ -173,7 +165,6 @@ async function runNodeDesktopStreamCommand(params: {
   }
 }
 
-/** Runs the built-in command against the node-local desktop configuration. */
 export async function invokeNodeDesktopStream(params: {
   paramsJSON?: string | null;
   gatewayUrl?: string;
@@ -193,20 +184,15 @@ export async function invokeNodeDesktopStream(params: {
   await runNodeDesktopStreamCommand({
     command,
     gatewayUrl: params.gatewayUrl,
-    ...(params.gatewayTlsFingerprint
-      ? { gatewayTlsFingerprint: params.gatewayTlsFingerprint }
-      : {}),
-    ...(params.gatewayCloudflareAccess
-      ? { gatewayCloudflareAccess: params.gatewayCloudflareAccess }
-      : {}),
+    gatewayTlsFingerprint: params.gatewayTlsFingerprint,
+    gatewayCloudflareAccess: params.gatewayCloudflareAccess,
     port: params.config.port ?? DEFAULT_DESKTOP_PORT,
-    ...(params.config.passwordFile ? { passwordFile: params.config.passwordFile } : {}),
+    passwordFile: params.config.passwordFile,
     signal: params.signal,
-    ...(params.emitStatus ? { emitStatus: params.emitStatus } : {}),
+    emitStatus: params.emitStatus,
   });
 }
 
-/** Runs the private worker command against provider-attested loopback RFB facts. */
 export async function invokeNodeWorkerDesktopStream(params: {
   paramsJSON?: string | null;
   gatewayUrl?: string;
@@ -221,15 +207,11 @@ export async function invokeNodeWorkerDesktopStream(params: {
   await runNodeDesktopStreamCommand({
     command,
     gatewayUrl: params.gatewayUrl,
-    ...(params.gatewayTlsFingerprint
-      ? { gatewayTlsFingerprint: params.gatewayTlsFingerprint }
-      : {}),
-    ...(params.gatewayCloudflareAccess
-      ? { gatewayCloudflareAccess: params.gatewayCloudflareAccess }
-      : {}),
+    gatewayTlsFingerprint: params.gatewayTlsFingerprint,
+    gatewayCloudflareAccess: params.gatewayCloudflareAccess,
     port: command.port,
-    ...(command.passwordFilePath ? { passwordFile: command.passwordFilePath } : {}),
-    ...(command.username ? { username: command.username } : {}),
+    passwordFile: command.passwordFilePath,
+    username: command.username,
     signal: params.signal,
   });
 }

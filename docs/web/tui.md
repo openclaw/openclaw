@@ -71,8 +71,10 @@ openclaw tui --local
 - If the session has a [goal](/tools/goal), the footer shows its compact state:
   `Pursuing goal`, `Goal paused (/goal resume)`, `Goal blocked (/goal resume)`, or `Goal achieved`.
 - When started without `--session`, gateway-mode TUI resumes the last selected session. The gateway, agent, and session scope must match, and that session must still exist. Passing `--session`, `/session`, `/new`, or `/reset` remains explicit.
+- If the remembered chat cannot be checked, the TUI temporarily shows Home without forgetting that chat. A healthy reconnect tries it again. Choosing a session explicitly, including Home, cancels that retry. An initial `--message` waits for the remembered chat and is sent once after a healthy reconnect restores it. If that reconnect finds the remembered chat no longer exists, the TUI stays on Home and reports that the initial message was not sent. An explicit session selection still takes precedence.
 - Session details and remembered-session restoration keep the selected agent and exact conversation, even when another agent has the same session name. After reconnecting, metadata from the previous connection is discarded.
 - Bare `global` selects the agent's Home: `agent:<id>:main` in per-sender scope, or `global` in global scope. An explicit `agent:<id>:global` selects that stored conversation when it exists. If an exact history read confirms it is absent, the legacy alias selects the same agent's Home. History errors never select a fallback conversation.
+- Unsent drafts stay with their chat while the TUI is open. Switch back to continue a draft. Text typed after a picker selection goes to the selected chat; text typed while `/new` opens a chat stays in the new chat’s editor.
 - Messages submitted while a new session selection is loading stay in the editor. Press Enter again after it is ready. If history fails to load, retry `/session <key>` or select another session; session-dependent commands also remain unavailable until the selection is ready.
 
 ## Sending + delivery
@@ -80,20 +82,28 @@ openclaw tui --local
 - Messages always go to the Gateway (or embedded runtime in local mode). Delivering the assistant's reply back out to a chat provider is a separate, off-by-default step.
 - The TUI is an internal source surface like WebChat, not a generic outbound channel. Harnesses that require `tools.message` for visible replies can satisfy the active TUI turn with a targetless `message.send`. Explicit provider delivery still uses normal configured channels and never falls back to `lastChannel`.
 - Delivery is fixed for the whole TUI session when it starts. Start with `openclaw tui --deliver` to turn it on. There is no `/deliver` slash command or Settings toggle to flip it mid-session. Restart the TUI to change it.
+- Delivered turns return to idle when their persisted completion arrives, even without a chat reply event. Escape clears stale local busy state after confirming that the session is idle; a run that is still finishing keeps its completion tracking.
 
 ## Pickers + overlays
 
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
-Esc or Ctrl+C closes a picker. In the session picker, the first press clears a nonempty filter. Press again to close it.
+Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
+
+Picker searches and [`openclaw resume`](/cli/resume) match canonically equivalent
+Unicode text, so composed and decomposed names can find the same entries.
+Session keys and selected model or agent values retain their original spelling.
 
 The model picker opens immediately, showing a checking state if no models are known yet.
 In Gateway mode, it reuses the selected agent's last known list while refreshing in the
 background. Catalog changes update an open picker without clearing its search or
 moving its highlighted choice when that model is still present.
+It lists the current model and each provider's
+[recommended models](/concepts/recommended-models) first. Choose **All models (N)**
+to show the rest; typing a search always matches every model.
 
 ## Questions
 
@@ -127,14 +137,14 @@ prompt, never in the composer.
 
 - Enter: send message
 - Shift+Enter or Ctrl+J: insert a newline without sending
-- Esc: collapse an open question prompt, or abort the active run from the composer
+- Esc: collapse an open question prompt, or abort the active run from the composer. When connected to a Gateway, Esc also stops the subagents that run started; if subagents from earlier turns are still running, the chat log says how many, and `/stop` stops them
 - Ctrl+C: clear input and show an exit hint in the chat log (press twice to exit); the active run status stays visible
 - Ctrl+D: exit
 - Ctrl+L: model picker
 - Ctrl+G: agent picker
 - Ctrl+P: session picker
 - Ctrl+O: toggle tool output expansion
-- Ctrl+T: toggle thinking visibility (reloads history)
+- Ctrl+T: show or hide thinking without dismissing a visible `/btw` answer
 
 ## Slash commands
 
@@ -166,26 +176,37 @@ Session controls:
 - `/reasoning <on|off|stream>`
 - `/usage <off|tokens|full|cost|reset>` (`cost` shows session, today, and 30-day costs). `reset`/`inherit`/`clear`/`default` clears the session override.
 - `/goal <objective> | /goal [status] | /goal start <objective> | /goal edit <objective> | /goal pause|resume|complete|block|clear`
-- `/btw <side question>` (alias: `/side`) asks without changing future session context.
+- `/btw <side question>` (alias: `/side`) asks without changing future session context. If the Gateway is disconnected or a session change is still in progress, a blocked question stays in the editor. Press Return once the Gateway reconnects or the session change finishes to send it. An answer already on screen stays visible when the TUI reconnects to the same session. Reopening the TUI does not restore it.
+  Multiline questions follow the same ephemeral path in local mode; neither the
+  question nor its answer is added to the main session transcript.
 - `/elevated <on|off|ask|full>` (alias: `/elev`)
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
 - `/queue default` (or `/queue reset`) clears the session override
+- `/followup <message>` starts a separate turn without changing the queue mode. If you submit it during `/reset`, the message stays in the editor. Press Return after the reset to send it.
 
 Session lifecycle:
 
 - `/new` (spawn a fresh, isolated session under a new key). It does not affect other TUI clients on the old session.
-- `/reset` (reset the current session key in place)
+- `/reset` (reset the current session key in place). `/reset soft [message]` is forwarded to the Gateway, which keeps the transcript and reruns startup; it is not available in local mode.
 - `/abort` (abort the active run)
-- `/stop` (stop the active or queued run)
+- `/stop` (stop all work in the session: the active or queued run, background subagents from earlier turns and `/btw` side answers. A participant who is not the session's creator or an admin stops only the current turn, and the chat log says so. In local mode `/stop` stops the current turn, like Esc)
 - `/settings`
 - `/exit` (or `/quit`)
+
+During Gateway startup, messages and `/new` wait up to five minutes. Stop cancels
+requests that are still waiting for startup admission. Once a request is sent, the
+TUI keeps its response and original deadline; repeated input cannot submit a
+second copy while that response is pending. Stop still asks the Gateway to abort
+active runs.
 
 When the current session is reset, the TUI reports it after refreshing the transcript. This includes resets started by another client.
 
 Local mode only:
 
 - `/auth [provider]` opens the provider auth/login flow inside the TUI.
+  After sign-in, the TUI resumes and uses the saved credentials for subsequent
+  messages without changing the selected model. Canceling sign-in returns to the TUI.
 
 Local mode implements the same queue modes inside the embedded runtime. A
 mid-run prompt follows the session's `/queue` policy: `steer` injects when the
@@ -210,7 +231,7 @@ No pairing code is requested for supported local native bootstrap. Chrome still
 requires its own extension installation and permission approval, and existing
 pairings and automatic-setup opt-outs are preserved.
 
-These commands are deterministic local CLI operations, not messages to the agent.
+These commands are local CLI operations, not messages to the agent.
 Do not paste credentials into them. `/stop`, `/abort`, Escape, or exiting the TUI
 cancels a pending setup command. After interruption, inspect again to reconcile
 any preparation that already completed. When the TUI runs through SSH, setup runs
@@ -354,7 +375,7 @@ No output after sending a message:
 
 ## Connection troubleshooting
 
-- `disconnected`: ensure the Gateway is running and your `--url/--token/--password` are correct.
+- `disconnected`: check that the Gateway is running and your `--url/--token/--password` are correct.
 - No agents in picker: check `openclaw agents list` and your routing config.
 - Empty session picker: you might be in global scope or have no sessions yet.
 

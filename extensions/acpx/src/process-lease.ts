@@ -3,13 +3,12 @@ import type {
   OpenKeyedStoreOptions,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { asOptionalObjectRecord, asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { renderAgentCommand, splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
 import { ACPX_PROCESS_LEASE_MAX_ENTRIES, ACPX_PROCESS_LEASE_NAMESPACE } from "./state.js";
 
 export const OPENCLAW_ACPX_LEASE_ID_ARG = "--openclaw-acpx-lease-id";
 export const OPENCLAW_GATEWAY_INSTANCE_ID_ARG = "--openclaw-gateway-instance-id";
-/** Synthetic session identity for generated-wrapper health probes. */
 export const ACPX_PROBE_LEASE_SESSION_KEY = "openclaw:acpx:probe";
 
 export type AcpxProcessLeaseIdentity = {
@@ -20,8 +19,6 @@ export type AcpxProcessLeaseIdentity = {
 export function readAcpxProcessLeaseIdentity(
   command: AcpxAgentCommand | undefined,
 ): AcpxProcessLeaseIdentity | undefined {
-  // ps displays arguments verbatim. Parse only our fields so quotes and
-  // backslashes in unrelated arguments cannot swallow the lease identity.
   const parts =
     typeof command === "string"
       ? Array.from(
@@ -42,7 +39,6 @@ export function readAcpxProcessLeaseIdentity(
 
 type AcpxProcessLeaseState = "open" | "closing" | "closed" | "lost";
 
-/** Persisted identity and command metadata for one ACPX wrapper process. */
 export type AcpxProcessLease = {
   leaseId: string;
   gatewayInstanceId: string;
@@ -61,11 +57,6 @@ export type AcpxProcessLeaseStore = {
   listOpen(gatewayInstanceId?: string): Promise<AcpxProcessLease[]>;
   save(lease: AcpxProcessLease): Promise<void>;
   markState(leaseId: string, state: AcpxProcessLeaseState): Promise<void>;
-};
-
-type AcpxProcessLeaseFile = {
-  version: 1;
-  leases: AcpxProcessLease[];
 };
 
 export function normalizeAcpxProcessLease(value: unknown): AcpxProcessLease | undefined {
@@ -96,16 +87,6 @@ export function normalizeAcpxProcessLease(value: unknown): AcpxProcessLease | un
     startedAt: record.startedAt,
     state: record.state as AcpxProcessLeaseState,
   };
-}
-
-export function normalizeAcpxProcessLeaseFile(value: unknown): AcpxProcessLeaseFile {
-  const root = asRecord(value);
-  const leases = Array.isArray(root.leases)
-    ? root.leases
-        .map(normalizeAcpxProcessLease)
-        .filter((lease): lease is AcpxProcessLease => Boolean(lease))
-    : [];
-  return { version: 1, leases };
 }
 
 export function openAcpxProcessLeaseStateStore(
@@ -170,12 +151,10 @@ export function createAcpxProcessLeaseStore(params: {
   };
 }
 
-/** Hash a wrapper command so process leases can detect command drift. */
 export function hashAcpxProcessCommand(command: AcpxAgentCommand): string {
   return createHash("sha256").update(renderAgentCommand(command)).digest("hex");
 }
 
-/** Append portable wrapper arguments without changing the executable or argument bytes. */
 export function withAcpxLeaseArgs(params: {
   command: AcpxAgentCommand;
   leaseId: string;
@@ -188,4 +167,13 @@ export function withAcpxLeaseArgs(params: {
     OPENCLAW_GATEWAY_INSTANCE_ID_ARG,
     params.gatewayInstanceId,
   ];
+}
+
+/** Remove the trailing arguments added by `withAcpxLeaseArgs`. */
+export function withoutAcpxLeaseArgs(command: AcpxAgentCommand): string[] {
+  const parts = splitCommandParts(command);
+  const tail = parts.slice(-4);
+  return tail[0] === OPENCLAW_ACPX_LEASE_ID_ARG && tail[2] === OPENCLAW_GATEWAY_INSTANCE_ID_ARG
+    ? parts.slice(0, -4)
+    : parts;
 }

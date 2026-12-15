@@ -1,19 +1,8 @@
 import { normalizeStringEntries } from "../../../packages/normalization-core/src/string-normalization.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 
-/** Derived sendability facts for text/media outbound payload delivery. */
-export type SendableOutboundReplyParts = {
-  text: string;
-  trimmedText: string;
-  /** Normalized non-empty media URLs. */
-  mediaUrls: string[];
-  mediaCount: number;
-  hasText: boolean;
-  hasMedia: boolean;
-  hasContent: boolean;
-};
+export type SendableOutboundReplyParts = ReturnType<typeof resolveSendableOutboundReplyParts>;
 
-/** Prepared payload entry that keeps source indexing plus reusable projections. */
 export type OutboundPayloadPlan = {
   sourceIndex: number;
   payload: ReplyPayload;
@@ -23,7 +12,6 @@ export type OutboundPayloadPlan = {
   hasChannelData: boolean;
 };
 
-/** Prefer multi-attachment payloads, then fall back to the legacy single-media field. */
 export function resolveOutboundMediaUrls(payload: {
   mediaUrls?: string[];
   mediaUrl?: string;
@@ -47,11 +35,10 @@ export function hasOutboundText(payload: { text?: string }, options?: { trim?: b
   return Boolean(text);
 }
 
-/** Normalize reply payload text/media into a trimmed, sendable shape for delivery paths. */
 export function resolveSendableOutboundReplyParts(
   payload: { text?: string; mediaUrls?: string[]; mediaUrl?: string },
   options?: { text?: string },
-): SendableOutboundReplyParts {
+) {
   const text = options?.text ?? payload.text ?? "";
   const trimmedText = text.trim();
   const mediaUrls = normalizeStringEntries(resolveOutboundMediaUrls(payload));

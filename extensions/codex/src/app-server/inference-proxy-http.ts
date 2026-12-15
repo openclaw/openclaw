@@ -1,13 +1,38 @@
-import type { IncomingHttpHeaders } from "node:http";
-import type { Duplex } from "node:stream";
+import { createHash } from "node:crypto";
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
+import { Writable, type Duplex } from "node:stream";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { rejectWebSocketUpgrade } from "openclaw/plugin-sdk/websocket-runtime";
+import { transportFailureReason } from "./inference-transport.js";
+
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+export type CodexInferenceTransportStage =
+  | "request"
+  | "admission"
+  | "prepare"
+  | "authorization"
+  | "upstream"
+  | "response";
+
+export function logInferenceTransportFailure(
+  stage: CodexInferenceTransportStage,
+  error: unknown,
+  responseStarted: boolean,
+): void {
+  embeddedAgentLog.warn("codex inference HTTP relay failed", {
+    stage,
+    reason: transportFailureReason(error),
+    responseStarted,
+  });
+}
 
 const OVERLOADED = "Codex inference relay is busy; retry on a fresh connection.";
 export const OVERLOAD_HEADERS = { "content-type": "application/json", "retry-after": "1" };
 export const OVERLOAD_BODY = JSON.stringify({
   type: "error",
   status: 503,
-  // Native treats backend server_is_overloaded as terminal; local saturation must retry.
   error: { type: "server_error", code: "inference_relay_busy", message: OVERLOADED },
   headers: { "retry-after": "1" },
 });
@@ -32,7 +57,10 @@ export function rejectBusyUpgrade(socket: Duplex) {
   });
 }
 
-export function relayHeaders(input: IncomingHttpHeaders): Record<string, string> {
+export function relayHeaders(
+  input: IncomingHttpHeaders,
+  cacheRoute?: string,
+): Record<string, string> {
   const excluded = new Set(HOP_HEADERS);
   for (const token of (input.connection ?? "").split(",")) {
     excluded.add(token.trim().toLowerCase());
@@ -43,5 +71,94 @@ export function relayHeaders(input: IncomingHttpHeaders): Record<string, string>
       output[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
     }
   }
+  const accountId = output["chatgpt-account-id"];
+  if (accountId && cacheRoute) {
+    output["session-id"] = cacheRouteId(accountId, cacheRoute);
+  }
   return output;
+}
+
+function cacheRouteId(accountId: string, cacheRoute: string): string {
+  const hex = createHash("sha256")
+    .update(JSON.stringify([accountId, cacheRoute]))
+    .digest("hex");
+  const variant = ((Number.parseInt(hex[16] ?? "0", 16) & 3) | 8).toString(16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "8" + hex.slice(13, 16),
+    variant + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+export function isCodexCatalogRequest(
+  request: IncomingMessage,
+  path: string,
+  query: URLSearchParams,
+): boolean {
+  return (
+    request.method === "GET" &&
+    path === "/models" &&
+    [...query.keys()].every((key) => key === "client_version") &&
+    query.getAll("client_version").length <= 1 &&
+    !request.headers["transfer-encoding"] &&
+    (!request.headers["content-length"] || request.headers["content-length"] === "0")
+  );
+}
+
+export function rejectUnsupportedHttpOperation(response: ServerResponse): void {
+  response.writeHead(400, { "content-type": "application/json" }).end(
+    JSON.stringify({
+      error: {
+        type: "invalid_request_error",
+        code: "unsupported_relay_operation",
+        message: "This operation is not supported by the Codex inference relay.",
+      },
+    }),
+  );
+}
+
+export async function relayCodexCatalogRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  target: URL,
+  policy: Parameters<typeof fetchWithSsrFGuard>[0]["policy"],
+  requestSignal: AbortSignal,
+  assertCurrent: () => void,
+): Promise<void> {
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  const guarded = await fetchWithSsrFGuard({
+    url: target.toString(),
+    init: { method: "GET", headers: relayHeaders(request.headers), signal },
+    signal,
+    beforeRequest: assertCurrent,
+    requireHttps: true,
+    maxRedirects: 0,
+    capture: false,
+    mode: "trusted_env_proxy",
+    policy,
+    auditContext: "codex-parent-local-catalog",
+  });
+  try {
+    assertCurrent();
+    await relayHttpResponse(guarded.response, response, signal);
+  } finally {
+    await guarded.release().catch(() => undefined);
+  }
+}
+
+export async function relayHttpResponse(
+  upstream: Response,
+  response: ServerResponse,
+  signal: AbortSignal,
+): Promise<void> {
+  const headers = Object.fromEntries(upstream.headers);
+  delete headers["content-encoding"];
+  response.writeHead(upstream.status, relayHeaders(headers));
+  if (upstream.body) {
+    await upstream.body.pipeTo(Writable.toWeb(response), { signal });
+  } else {
+    response.end();
+  }
 }

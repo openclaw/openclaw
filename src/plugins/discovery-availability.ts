@@ -1,11 +1,10 @@
-import type fs from "node:fs";
 import path from "node:path";
-import {
-  extractErrorCode,
-  formatErrorMessageWithCode,
-  isMissingPathError,
-} from "../infra/errors.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { extractErrorCode, formatErrorMessageWithCode, hasErrnoCode } from "../infra/errors.js";
+import { isPathInside } from "../infra/path-guards.js";
+import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
+import { normalizePluginId } from "./config-state.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import type { OpenClawPackageManifest } from "./manifest.js";
 import { resolvePackagePluginApiRange, satisfiesPluginApiRange } from "./package-compat.js";
@@ -14,6 +13,7 @@ import {
   pluginCacheStatSync,
   readPluginCacheDirectory,
 } from "./plugin-cache-files.js";
+import type { PluginStatFacts } from "./plugin-cache-files.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { PLUGIN_AVAILABILITY_POLICY } from "./runtime-degraded-state.js";
 
@@ -21,6 +21,7 @@ const CONFIGURED_PLUGIN_PATH_UNAVAILABLE = "configured-plugin-path-unavailable";
 const CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED = "configured-plugin-path-inspection-failed";
 
 export function shouldSkipIncompatiblePackagePluginApi(params: {
+  inspectingPreviousArtifact?: boolean;
   origin: PluginOrigin;
   packageManifest: OpenClawPackageManifest | undefined;
   pluginId: string;
@@ -43,7 +44,7 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     return true;
   }
   const packagePluginApiRange = packagePluginApiRangeCheck.range;
-  if (!packagePluginApiRange) {
+  if (!packagePluginApiRange || params.inspectingPreviousArtifact) {
     return false;
   }
   const compatibilityHostVersion = resolveCompatibilityHostVersion(params.env);
@@ -71,7 +72,7 @@ export function pluginPathFailureDiagnostic(
   origin: PluginOrigin,
   error: unknown,
 ): PluginDiagnostic {
-  if (origin === "config" && !isMissingPathError(error)) {
+  if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
     const errorCode = extractErrorCode(error) ?? "UNKNOWN";
     const recovery =
       errorCode === "EACCES" || errorCode === "EPERM"
@@ -82,12 +83,15 @@ export function pluginPathFailureDiagnostic(
     const fixHint = `${recovery}, then run \`${PLUGIN_AVAILABILITY_POLICY.repairCommand}\`.`;
     return {
       level: "warn",
-      code: CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED,
-      configDisposition: "preserve",
+      code:
+        origin === "config"
+          ? CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED
+          : "plugin-discovery-inspection-failed",
+      ...(origin === "config" ? { configDisposition: "preserve" as const } : {}),
       errorCode,
       source,
       fixHint,
-      message: `Configured plugin load path inspection failed: ${source} (${formatErrorMessageWithCode(error)}). Uninspected plugin configuration is preserved. ${fixHint}`,
+      message: `${origin === "config" ? "Configured plugin load path" : "Plugin discovery path"} inspection failed: ${source} (${formatErrorMessageWithCode(error)}). Uninspected plugin configuration is preserved. ${fixHint}`,
     };
   }
   return origin === "config"
@@ -105,13 +109,12 @@ export function inspectPluginLoadPath(
   source: string,
   origin: PluginOrigin,
   diagnostics: PluginDiagnostic[],
-): fs.Stats | null {
+): PluginStatFacts | null {
   try {
-    const stat = pluginCacheStatSync(source, origin === "config");
+    const stat = pluginCacheStatSync(source, true);
     if (!stat && !pluginCacheExistsSync(source)) {
       diagnostics.push(pluginPathFailureDiagnostic(source, origin, undefined));
     }
-    // Inspect selected directories before bundled provenance can replace their config origin.
     if (origin === "config" && stat) {
       if (stat.isDirectory()) {
         readPluginCacheDirectory(source);
@@ -128,12 +131,10 @@ export function inspectPluginLoadPath(
   }
 }
 
-/** Consumers consult discovery's disposition without reclassifying availability. */
 export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiagnostic[]) {
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
-/** Project the recorded fact onto a config surface whose owner could not be inspected. */
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
   return {
     path: configPath,
@@ -145,9 +146,84 @@ export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, co
   };
 }
 
-/** Missing metadata cannot prove that authored plugin configuration is stale. */
 export function hasIncompletePluginDiscovery(diagnostics: readonly PluginDiagnostic[]): boolean {
   return diagnostics.some(
     (diagnostic) => diagnostic.level === "error" || diagnostic.configDisposition === "preserve",
   );
+}
+
+export function createBlockedPluginDiagnosticLookup(params: {
+  diagnostics: readonly PluginDiagnostic[];
+  config?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+}) {
+  const BLOCKED_PLUGIN_CANDIDATE_PREFIX = "blocked plugin candidate:";
+  const blockedPluginDiagnostics = new Map<string, { message: string; source?: string }>();
+  const blockedPluginDiagnosticsWithSource: Array<{ message: string; source: string }> = [];
+  const normalizeBlockedDiagnosticPath = (value: string | undefined): string => {
+    const trimmed = value?.trim();
+    if (!trimmed) {
+      return "";
+    }
+    try {
+      return path.resolve(resolveUserPath(trimmed, params.env ?? process.env));
+    } catch {
+      return path.resolve(trimmed);
+    }
+  };
+  for (const diag of params.diagnostics) {
+    if (!diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)) {
+      continue;
+    }
+    if (!diag.pluginId && diag.source) {
+      blockedPluginDiagnosticsWithSource.push({ message: diag.message, source: diag.source });
+    }
+    if (diag.pluginId) {
+      const normalizedPluginId = normalizePluginId(diag.pluginId);
+      for (const key of [diag.pluginId, normalizedPluginId]) {
+        if (key && !blockedPluginDiagnostics.has(key)) {
+          blockedPluginDiagnostics.set(key, {
+            message: diag.message,
+            ...(diag.source ? { source: diag.source } : {}),
+          });
+        }
+      }
+    }
+  }
+  const blockedDiagnosticSourceMatchesPluginId = (
+    diagnostic: { message: string; source: string },
+    pluginId: string,
+  ): boolean => {
+    const normalizedPluginId = normalizePluginId(pluginId);
+    if (!normalizedPluginId) {
+      return false;
+    }
+    const sourcePath = normalizeBlockedDiagnosticPath(diagnostic.source);
+    if (!sourcePath) {
+      return false;
+    }
+    if (
+      normalizePluginId(path.basename(sourcePath)) === normalizedPluginId ||
+      normalizePluginId(path.basename(path.dirname(sourcePath))) === normalizedPluginId
+    ) {
+      return true;
+    }
+    for (const loadPath of params.config?.plugins?.load?.paths ?? []) {
+      const resolvedLoadPath = normalizeBlockedDiagnosticPath(loadPath);
+      if (
+        resolvedLoadPath &&
+        normalizePluginId(path.basename(resolvedLoadPath)) === normalizedPluginId &&
+        (isPathInside(resolvedLoadPath, sourcePath) || isPathInside(sourcePath, resolvedLoadPath))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return (pluginId: string) =>
+    blockedPluginDiagnostics.get(pluginId) ??
+    blockedPluginDiagnostics.get(normalizePluginId(pluginId)) ??
+    blockedPluginDiagnosticsWithSource.find((diagnostic) =>
+      blockedDiagnosticSourceMatchesPluginId(diagnostic, pluginId),
+    );
 }

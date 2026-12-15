@@ -2,17 +2,17 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   createTimeZoneDayKeyFormatter,
   resolveTimezone,
-  resolveTimeZoneDayStartMs,
 } from "../../infra/format-time/format-datetime.js";
-import type { UsageDailyBucket } from "../../infra/session-cost-usage.js";
+import type { UsageDailyBucket, UsageCivilDays } from "../../infra/session-cost-usage.types.js";
+import { createUsageCalendar, type UsageCalendar } from "../../shared/usage-calendar.js";
 
-export type DateRange = { startMs: number; endMs: number; includeUntimestamped?: boolean };
-// Keep validation and parsed timestamps in one result so handlers cannot forward
-// an invalid or backwards window to the usage loaders.
+export type DateRange = {
+  startMs: number;
+  endMs: number;
+  civilDays?: UsageCivilDays;
+  includeUntimestamped?: boolean;
+};
 type DateRangeResolution = { ok: true; value: DateRange } | { ok: false; error: string };
-// 100 years: callers requesting unbounded history should use `range: "all"`.
-// Larger explicit day counts would overflow ECMAScript Date arithmetic and
-// surface as a misleading "calendar day does not exist" error from the resolver.
 const MAX_USAGE_DAYS = 366 * 100;
 export type DateInterpretation =
   | { mode: "utc" | "gateway" }
@@ -22,8 +22,6 @@ type DateInterpretationResolution =
   | { ok: true; value: DateInterpretation }
   | { ok: false; error: string };
 type DateParts = { year: number; monthIndex: number; day: number };
-
-const MAX_CONSECUTIVE_SKIPPED_TIME_ZONE_DAYS = 1;
 
 const parseDateParts = (raw: unknown): DateParts | undefined => {
   if (typeof raw !== "string" || !raw.trim()) {
@@ -37,9 +35,6 @@ const parseDateParts = (raw: unknown): DateParts | undefined => {
   const year = Number(yearStr);
   const monthIndex = Number(monthStr) - 1;
   const day = Number(dayStr);
-  // The regex only checks shape; Date.* silently rolls impossible calendar dates over
-  // (e.g. 2026-02-30 -> 2026-03-02), so a typo'd day would return usage for the wrong day.
-  // Reject parts that don't round-trip through a UTC probe (also catches the JS 2-digit-year remap).
   const probe = new Date(Date.UTC(year, monthIndex, day));
   if (
     probe.getUTCFullYear() !== year ||
@@ -60,64 +55,39 @@ const shiftDateParts = (parts: DateParts, days: number): DateParts => {
   };
 };
 
-const datePartsToStartMs = (
-  parts: DateParts,
-  interpretation: DateInterpretation,
-): number | undefined => {
-  const { year, monthIndex, day } = parts;
-  if (interpretation.mode === "gateway") {
-    return new Date(year, monthIndex, day).getTime();
-  }
-  if (interpretation.mode === "time-zone") {
-    return resolveTimeZoneDayStartMs(
-      formatDateParts(year, monthIndex, day),
-      interpretation.timeZone,
-    );
-  }
-  if (interpretation.mode === "utc-offset") {
-    return Date.UTC(year, monthIndex, day) - interpretation.utcOffsetMinutes * 60 * 1000;
-  }
-  return Date.UTC(year, monthIndex, day);
-};
+const DAY_MS = 86_400_000;
 
-const datePartsToEndMs = (
-  parts: DateParts,
-  interpretation: DateInterpretation,
-): number | undefined => {
-  const lookaheadDays =
-    interpretation.mode === "time-zone" ? 1 + MAX_CONSECUTIVE_SKIPPED_TIME_ZONE_DAYS : 1;
-  // A 24-hour date-line transition can remove one civil date entirely. Range
-  // resolution separately verifies the requested day; this only finds its end.
-  for (let daysAhead = 1; daysAhead <= lookaheadDays; daysAhead += 1) {
-    const nextDayStartMs = datePartsToStartMs(shiftDateParts(parts, daysAhead), interpretation);
-    if (nextDayStartMs !== undefined) {
-      return nextDayStartMs - 1;
+function zonedDayBounds(midnight: number, calendar: UsageCalendar) {
+  const low = midnight - DAY_MS;
+  const high = midnight + 2 * DAY_MS;
+  const before = calendar.at(low).offset;
+  const after = calendar.at(high).offset;
+  const firstStart = midnight - before;
+  const lastEnd = midnight + DAY_MS - after - 1;
+  if (before === after) {
+    return { startMs: firstStart, endMs: lastEnd };
+  }
+  let left = low;
+  let right = high;
+  while (left < right) {
+    const middle = left + Math.floor((right - left) / 2);
+    if (calendar.at(middle).offset === before) {
+      left = middle + 1;
+    } else {
+      right = middle;
     }
   }
-  return undefined;
-};
-
-// Invalid explicit dates must not fall through to the unrelated default range.
-const findInvalidExplicitDate = (params: {
-  startDate?: unknown;
-  endDate?: unknown;
-}): "startDate" | "endDate" | undefined => {
-  for (const field of ["startDate", "endDate"] as const) {
-    const raw = params[field];
-    if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) {
-      continue;
-    }
-    if (parseDateParts(raw) === undefined) {
-      return field;
-    }
+  const firstEnd = Math.min(left - 1, firstStart + DAY_MS - 1);
+  const lastStart = Math.max(left, midnight - after);
+  if (firstStart > firstEnd) {
+    return lastStart <= lastEnd ? { startMs: lastStart, endMs: lastEnd } : undefined;
   }
-  return undefined;
-};
+  if (lastStart > lastEnd) {
+    return { startMs: firstStart, endMs: firstEnd };
+  }
+  return { startMs: firstStart, endMs: lastEnd, disjoint: firstEnd + 1 < lastStart };
+}
 
-/**
- * Parse a UTC offset string in the format UTC+H, UTC-H, UTC+HH, UTC-HH, UTC+H:MM, UTC-HH:MM.
- * Returns the UTC offset in minutes (east-positive), or undefined if invalid.
- */
 const parseUtcOffsetToMinutes = (raw: unknown): number | undefined => {
   if (typeof raw !== "string" || !raw.trim()) {
     return undefined;
@@ -148,10 +118,11 @@ export const resolveDateInterpretation = (params: {
     const utcOffsetMinutes = parseUtcOffsetToMinutes(params.utcOffset);
     if (params.timeZone !== undefined && params.timeZone !== null) {
       const requestedTimeZone = normalizeOptionalString(params.timeZone);
+      if (requestedTimeZone === "UTC") {
+        return { ok: true, value: { mode: "utc" } };
+      }
       const timeZone = requestedTimeZone ? resolveTimezone(requestedTimeZone) : undefined;
       if (!timeZone) {
-        // Browser tzdata can lead Gateway ICU. Preserve legacy fixed-offset
-        // reporting when the concurrently supplied offset is still usable.
         if (utcOffsetMinutes !== undefined) {
           return { ok: true, value: { mode: "utc-offset", utcOffsetMinutes } };
         }
@@ -169,7 +140,6 @@ export const resolveDateInterpretation = (params: {
     if (utcOffsetMinutes !== undefined) {
       return { ok: true, value: { mode: "utc-offset", utcOffsetMinutes } };
     }
-    // Only omission or blank text requests UTC; malformed offsets must not select another day.
     if (
       params.utcOffset != null &&
       (typeof params.utcOffset !== "string" || params.utcOffset.trim() !== "")
@@ -177,18 +147,24 @@ export const resolveDateInterpretation = (params: {
       return { ok: false, error: "invalid utcOffset: expected UTC-12:00 through UTC+14:00" };
     }
   }
-  // Backward compatibility: when mode is missing (or invalid), keep current UTC interpretation.
   return { ok: true, value: { mode: "utc" } };
 };
 
 export const resolveDayBucket = (
   interpretation: DateInterpretation,
+  civilDays?: UsageCivilDays,
 ): UsageDailyBucket | undefined => {
   if (interpretation.mode === "gateway") {
-    return undefined;
+    return civilDays
+      ? { mode: "time-zone", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, civilDays }
+      : undefined;
   }
   if (interpretation.mode === "time-zone") {
-    return { mode: "time-zone", timeZone: interpretation.timeZone };
+    return {
+      mode: "time-zone",
+      timeZone: interpretation.timeZone,
+      ...(civilDays && { civilDays }),
+    };
   }
   return {
     mode: "utc-offset",
@@ -224,7 +200,7 @@ export const formatDateLabel = (ms: number, interpretation: DateInterpretation):
 };
 
 const formatDateParts = (year: number, monthIndex: number, day: number): string =>
-  `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  `${String(year).padStart(4, "0")}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
 const parseDays = (raw: unknown): number | undefined => {
   const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
@@ -233,27 +209,14 @@ const parseDays = (raw: unknown): number | undefined => {
     : undefined;
 };
 
-const resolveRangeDays = (raw: unknown): number | "all" | undefined => {
-  switch (raw) {
-    case "all":
-      return "all";
-    case "7d":
-      return 7;
-    case "30d":
-      return 30;
-    case "90d":
-      return 90;
-    case "1y":
-      return 365;
-    default:
-      return undefined;
-  }
-};
+const RANGE_DAYS = new Map<unknown, number | "all">([
+  ["all", "all"],
+  ["7d", 7],
+  ["30d", 30],
+  ["90d", 90],
+  ["1y", 365],
+]);
 
-/**
- * Get date range from params (startDate/endDate or days).
- * Falls back to last 30 days if not provided.
- */
 export const resolveDateRange = (
   params: {
     startDate?: unknown;
@@ -266,12 +229,22 @@ export const resolveDateRange = (
   },
   resolvedInterpretation?: DateInterpretation,
 ): DateRangeResolution => {
-  const invalidDate = findInvalidExplicitDate(params);
-  if (invalidDate) {
-    return {
-      ok: false,
-      error: `invalid ${invalidDate}: expected a valid YYYY-MM-DD calendar date`,
-    };
+  const dates = {
+    startDate: parseDateParts(params.startDate),
+    endDate: parseDateParts(params.endDate),
+  };
+  for (const field of ["startDate", "endDate"] as const) {
+    const raw = params[field];
+    if (
+      raw != null &&
+      (typeof raw !== "string" || raw.trim() !== "") &&
+      dates[field] === undefined
+    ) {
+      return {
+        ok: false,
+        error: `invalid ${field}: expected a valid YYYY-MM-DD calendar date`,
+      };
+    }
   }
 
   const now = new Date();
@@ -282,44 +255,66 @@ export const resolveDateRange = (
     return interpretationResolution;
   }
   const interpretation = interpretationResolution.value;
-  const todayDateParts = getDateParts(now, interpretation);
-  const todayEndMs = datePartsToEndMs(todayDateParts, interpretation);
-  if (todayEndMs === undefined) {
-    return { ok: false, error: "calendar day does not exist in requested time zone" };
-  }
-
-  const startDateParts = parseDateParts(params.startDate);
-  const endDateParts = parseDateParts(params.endDate);
-  // Explicit date windows are atomic. A single boundary must not silently
-  // fall through to the unrelated default 30-day range.
-  if ((startDateParts === undefined) !== (endDateParts === undefined)) {
+  const { startDate: explicitStart, endDate: explicitEnd } = dates;
+  if ((explicitStart === undefined) !== (explicitEnd === undefined)) {
     return { ok: false, error: "startDate and endDate must be provided together" };
   }
-
-  if (startDateParts && endDateParts) {
-    const startMs = datePartsToStartMs(startDateParts, interpretation);
-    const endStartMs = datePartsToStartMs(endDateParts, interpretation);
-    const endMs = datePartsToEndMs(endDateParts, interpretation);
-    if (startMs === undefined || endStartMs === undefined || endMs === undefined) {
-      return { ok: false, error: "calendar day does not exist in requested time zone" };
+  const rangeDays = RANGE_DAYS.get(params.range);
+  const all = !explicitStart && rangeDays === "all";
+  const end = explicitEnd ?? getDateParts(now, interpretation);
+  const days =
+    typeof rangeDays === "number" ? rangeDays : Math.max(1, parseDays(params.days) ?? 30);
+  const start = explicitStart ?? (all ? end : shiftDateParts(end, 1 - days));
+  const calendarBucket = resolveDayBucket(interpretation);
+  const calendar =
+    calendarBucket?.mode === "utc-offset"
+      ? undefined
+      : createUsageCalendar(
+          calendarBucket ?? {
+            mode: "time-zone",
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          },
+        );
+  const bounds = (
+    parts: DateParts,
+  ): { startMs: number; endMs: number; disjoint?: boolean } | undefined => {
+    const midnight = Date.UTC(parts.year, parts.monthIndex, parts.day);
+    if (calendar) {
+      return zonedDayBounds(midnight, calendar);
     }
-    if (startMs > endStartMs) {
-      return { ok: false, error: "startDate must not be after endDate" };
-    }
-    return { ok: true, value: { startMs, endMs } };
+    const startMs =
+      midnight -
+      (interpretation.mode === "utc-offset" ? interpretation.utcOffsetMinutes * 60_000 : 0);
+    return { startMs, endMs: startMs + DAY_MS - 1 };
+  };
+  let startDay = bounds(start);
+  if (!startDay && !explicitStart && !all) {
+    startDay = bounds(shiftDateParts(start, 1));
   }
-
-  const rangeDays = resolveRangeDays(params.range);
-  if (rangeDays === "all") {
-    return {
-      ok: true,
-      value: { startMs: 0, endMs: todayEndMs, includeUntimestamped: true },
-    };
-  }
-  const days = Math.max(1, rangeDays ?? parseDays(params.days) ?? 30);
-  const startMs = datePartsToStartMs(shiftDateParts(todayDateParts, -(days - 1)), interpretation);
-  if (startMs === undefined) {
+  const endDay =
+    start.year === end.year && start.monthIndex === end.monthIndex && start.day === end.day
+      ? startDay
+      : bounds(end);
+  if (!startDay || !endDay) {
     return { ok: false, error: "calendar day does not exist in requested time zone" };
   }
-  return { ok: true, value: { startMs, endMs: todayEndMs } };
+  if (startDay.startMs > endDay.startMs) {
+    return { ok: false, error: "startDate must not be after endDate" };
+  }
+  return {
+    ok: true,
+    value: {
+      startMs: all ? 0 : startDay.startMs,
+      endMs: endDay.endMs,
+      ...(all ? { includeUntimestamped: true } : {}),
+      ...(startDay.disjoint || endDay.disjoint
+        ? {
+            civilDays: {
+              from: all ? "" : formatDateParts(start.year, start.monthIndex, start.day),
+              through: formatDateParts(end.year, end.monthIndex, end.day),
+            },
+          }
+        : {}),
+    },
+  };
 };

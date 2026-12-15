@@ -1,5 +1,4 @@
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
-// Human and JSON rendering for gathered daemon status diagnostics.
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import { formatHostDesktopStatus } from "../../commands/status-overview-values.js";
 import { formatConfigIssueLine } from "../../config/issue-format.js";
@@ -8,7 +7,6 @@ import {
   resolveGatewaySystemdServiceName,
 } from "../../daemon/constants.js";
 import { formatGatewayHeapLimitReport } from "../../daemon/gateway-heap.js";
-import { renderGatewayServiceCleanupHints } from "../../daemon/inspect.js";
 import { formatForeignLaunchdJobs } from "../../daemon/launchd-foreign-jobs.js";
 import {
   resolveGatewayRestartLogPath,
@@ -16,6 +14,7 @@ import {
 } from "../../daemon/restart-logs.js";
 import { buildGatewayRuntimeRecoveryHints } from "../../daemon/runtime-hints.js";
 import { SERVICE_RUNTIME_AUDIT_CODES } from "../../daemon/service-audit-runtime.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { formatServiceInspectionReason } from "../../daemon/service-inspection-error.js";
 import { isSystemdStartLimitHit } from "../../daemon/service-runtime.js";
 import {
@@ -24,6 +23,7 @@ import {
 } from "../../daemon/systemd-hints.js";
 import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailable.js";
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
+import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
 import {
@@ -31,51 +31,32 @@ import {
   resolvePluginVersionDriftUpdateCommand,
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
-import { shortenHomePath } from "../../utils.js";
+import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
+  formatGatewayCrashHistory,
   formatRuntimeStatus,
   projectDaemonServiceForJson,
   resolveDaemonInstallBlockMessage,
+  resolveDaemonServiceInstallGuidance,
+  resolveLaunchdInspectionWarnings,
   resolveRuntimeStatusColor,
   safeDaemonEnv,
 } from "./shared.js";
+import type { DaemonStatus } from "./status.gather.js";
 import {
-  type DaemonStatus,
   renderPortDiagnosticsForCli,
   resolvePortListeningAddresses,
-} from "./status.gather.js";
-import { printDaemonStatusVersions } from "./status.print.version.js";
-
-function formatConnectionLine(
-  connection: NonNullable<DaemonStatus["connections"]>["established"][number],
-) {
-  const pid = connection.pid ? `pid=${connection.pid}` : "pid=?";
-  const ppid = connection.ppid ? ` ppid=${connection.ppid}` : "";
-  const direction = ` ${connection.direction}`;
-  const command = connection.command ? ` ${connection.command}` : "";
-  const address = connection.address ? ` ${connection.address}` : "";
-  const commandLine = connection.commandLine
-    ? ` cmd=${shortenHomePath(connection.commandLine)}`
-    : "";
-  return `${pid}${ppid}${direction}${command}${address}${commandLine}`;
-}
-
-function formatProbeEventLoop(
-  eventLoop: NonNullable<NonNullable<DaemonStatus["rpc"]>["eventLoop"]>,
-) {
-  const state = eventLoop.degraded ? "degraded" : "ok";
-  return `${state} max=${Math.round(eventLoop.delayMaxMs)}ms p99=${Math.round(
-    eventLoop.delayP99Ms,
-  )}ms util=${eventLoop.utilization} cpu=${eventLoop.cpuCoreRatio}`;
-}
+} from "./status.port-format.js";
+import { printExtraGatewayServices } from "./status.print-extra-services.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
     defaultRuntime.writeJson({
       ...status,
+      extraServices: status.extraServices.map(({ sourcePath: _sourcePath, ...service }) => service),
       service: projectDaemonServiceForJson(status.service, { includeDefinitionPaths: false }),
     });
     return;
@@ -88,7 +69,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const printWarning = (message: string) => defaultRuntime.error(warnText(message));
   const printInfo = (name: string, value: string) =>
     defaultRuntime.log(`${label(name)} ${infoText(value)}`);
-  // Advice belongs to this shell, not the stored service environment or probe target.
   const installBlock = resolveDaemonInstallBlockMessage("gateway");
   const installCommand = formatCliCommand("openclaw gateway install");
   const reinstallCommand = formatCliCommand("openclaw gateway install --force");
@@ -98,13 +78,20 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const serviceTargetsProbe = service.targetRole !== "diagnostic-only";
   const diagnosticOnlySuffix = serviceTargetsProbe
     ? ""
-    : ` ${infoText("(diagnostic only, not the probe target)")}`;
+    : ` ${infoText("(diagnostic only, not the check target)")}`;
   const serviceLoaded = service.loadState.status === "loaded";
-  const serviceStatus = serviceLoaded
-    ? okText(service.loadedText)
-    : warnText(service.loadState.status === "not-loaded" ? service.notLoadedText : "unknown");
+  const runtimeStatus = service.runtime?.status;
+  const systemd = service.runtime?.systemd;
+  const commandEnv = service.command?.environment ?? process.env;
+  const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";
+  const serviceText = serviceLoaded
+    ? service.loadedText
+    : service.loadState.status === "not-loaded"
+      ? service.notLoadedText
+      : "unknown";
+  const serviceStatus = (serviceLoaded ? okText : warnText)(terminalText`${serviceText}`);
   defaultRuntime.log(
-    `${label("Service:")} ${accent(service.label)}${managerUnavailable ? "" : ` (${serviceStatus})`}${diagnosticOnlySuffix}`,
+    `${label("Service:")} ${accent(terminalText`${service.label}`)}${managerUnavailable ? "" : ` (${serviceStatus})`}${diagnosticOnlySuffix}`,
   );
   if (
     managerUnavailable &&
@@ -113,48 +100,59 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   ) {
     defaultRuntime.log(warnText("The recorded service unit is stale and was left unchanged."));
   }
-  const transport = service.runtime?.systemd?.transport;
+  const transport = systemd?.transport;
   if (opts.deep && transport) {
     printInfo(
       "Systemd transport:",
-      `${transport.kind} (${transport.kind === "machine" ? transport.user : transport.address})`,
+      terminalText`${transport.kind} (${transport.kind === "machine" ? transport.user : transport.address})`,
     );
   }
   if (status.logFile) {
-    printInfo("File logs:", shortenHomePath(status.logFile));
+    printInfo("File logs:", displayPath(status.logFile));
   }
   if (service.command?.programArguments?.length) {
     printInfo(
       managerUnavailable ? "Recorded command:" : "Command:",
-      service.command.programArguments.join(" "),
+      terminalText`${service.command.programArguments.join(" ")}`,
     );
   }
   if (service.command?.sourcePath) {
-    printInfo("Service file:", shortenHomePath(service.command.sourcePath));
+    printInfo("Service file:", displayPath(service.command.sourcePath));
   }
   if (service.command?.reloadPending) {
-    const systemctl =
-      service.runtime?.systemd?.scope === "system" ? "sudo systemctl --system" : "systemctl --user";
+    const systemctl = systemd?.scope === "system" ? "sudo systemctl --system" : "systemctl --user";
     defaultRuntime.log(warnText(`Systemd reload: pending (run ${systemctl} daemon-reload)`));
   }
   if (service.command?.workingDirectory) {
-    printInfo("Working dir:", shortenHomePath(service.command.workingDirectory));
+    printInfo("Working dir:", displayPath(service.command.workingDirectory));
   }
   const daemonEnvLines = safeDaemonEnv(service.command?.environment);
   if (daemonEnvLines.length > 0) {
-    defaultRuntime.log(`${label("Service env:")} ${daemonEnvLines.join(" ")}`);
+    defaultRuntime.log(
+      `${label("Service env:")} ${daemonEnvLines.map((line) => terminalText`${line}`).join(" ")}`,
+    );
   }
   if (service.gatewayHeap) {
-    printInfo("Gateway heap:", formatGatewayHeapLimitReport(service.gatewayHeap));
+    printInfo("Gateway heap:", terminalText`${formatGatewayHeapLimitReport(service.gatewayHeap)}`);
+  }
+  if (service.installationDrift) {
+    printWarning(terminalText`${service.installationDrift}`);
   }
   printInfo("Host desktop:", formatHostDesktopStatus(status.hostDesktop));
   spacer();
 
+  if (service.configAudit?.definitionDriftError) {
+    printWarning(
+      terminalText`Service definition inspection incomplete: ${service.configAudit.definitionDriftError}`,
+    );
+  }
   if (service.configAudit?.issues.length) {
     printWarning("Service config looks out of date or non-standard.");
     for (const issue of service.configAudit.issues) {
       const detail = issue.detail ? ` (${issue.detail})` : "";
-      defaultRuntime.error(`${warnText("Service config issue:")} ${issue.message}${detail}`);
+      defaultRuntime.error(
+        `${warnText("Service config issue:")} ${terminalText`${issue.message}${detail}`}`,
+      );
     }
     const runtimeNeedsAttention = service.configAudit.issues.some((issue) =>
       Object.values(SERVICE_RUNTIME_AUDIT_CODES).some((code) => code === issue.code),
@@ -165,7 +163,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         (runtimeNeedsAttention
           ? `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively to resolve the runtime findings before reinstalling. Reinstalling alone may select the same runtime.`
           : `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively for guided checks, or reinstall with "${reinstallCommand}".`));
-    printWarning(recommendation);
+    if (service.configAudit.issues.some((issue) => issue.repair !== "host")) {
+      printWarning(recommendation);
+    }
   }
 
   if (status.config) {
@@ -176,13 +176,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       if (!config) {
         continue;
       }
-      const configPath = `${shortenHomePath(config.path)}${config.exists ? "" : " (missing)"}${config.valid ? "" : " (invalid)"}`;
+      const configPath = `${displayPath(config.path)}${config.exists ? "" : " (missing)"}${config.valid ? "" : " (invalid)"}`;
       printInfo(`Config (${kind}):`, configPath);
       if (!config.valid && config.issues?.length) {
-        const issueLabel = kind === "cli" ? "Config issue:" : "Service config issue:";
+        const issueLabel =
+          kind === "cli" ? "Warning: Config issue:" : "Warning: Service config issue:";
         for (const issue of config.issues.slice(0, 5)) {
-          defaultRuntime.error(
-            `${errorText(issueLabel)} ${formatConfigIssueLine(issue, "", { normalizeRoot: true })}`,
+          printWarning(
+            terminalText`${issueLabel} ${formatConfigIssueLine(issue, "", { normalizeRoot: true })}`,
           );
         }
       }
@@ -191,9 +192,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           config.path === status.config.cli.path ? "Config warnings:" : "Service config warnings:";
         printWarning(warningsLabel);
         for (const warning of config.warnings.slice(0, 5)) {
-          printWarning(formatConfigIssueLine(warning, "-", { normalizeRoot: true }));
+          printWarning(
+            terminalText`${formatConfigIssueLine(warning, "-", { normalizeRoot: true })}`,
+          );
         }
       }
+    }
+    if (!status.config.cli.valid || status.config.daemon?.valid === false) {
+      printWarning(`Run \`${formatCliCommand("openclaw doctor --fix")}\` to repair configuration.`);
     }
     if (status.config.mismatch) {
       printError(
@@ -210,9 +216,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (status.gateway) {
     const bindHost = status.gateway.bindHost ?? "n/a";
     defaultRuntime.log(
-      `${label("Gateway:")} bind=${infoText(status.gateway.bindMode)} (${infoText(bindHost)}), port=${infoText(String(status.gateway.port))} (${infoText(status.gateway.portSource)})`,
+      `${label("Gateway:")} bind=${infoText(terminalText`${status.gateway.bindMode}`)} (${infoText(terminalText`${bindHost}`)}), port=${infoText(String(status.gateway.port))} (${infoText(terminalText`${status.gateway.portSource}`)})`,
     );
-    printInfo("Probe target:", status.gateway.probeUrl);
+    printInfo("Check target:", terminalText`${status.gateway.probeUrl}`);
     const controlUiEnabled = status.config?.daemon?.controlUi?.enabled ?? true;
     if (!controlUiEnabled) {
       defaultRuntime.log(`${label("Dashboard:")} ${warnText("disabled")}`);
@@ -226,27 +232,73 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           basePath: status.config?.daemon?.controlUi?.basePath,
           tlsEnabled: status.gateway.tlsEnabled === true,
         });
-      printInfo("Dashboard:", links.httpUrl);
+      printInfo("Dashboard:", terminalText`${links.httpUrl}`);
     }
     if (status.gateway.probeNote) {
-      printInfo("Probe note:", status.gateway.probeNote);
+      printInfo("Check note:", terminalText`${status.gateway.probeNote}`);
     }
     if (status.gateway.windowsFirewall?.severity === "warning") {
-      printWarning(`Windows firewall: ${status.gateway.windowsFirewall.message}`);
+      printWarning(terminalText`Windows firewall: ${status.gateway.windowsFirewall.message}`);
       for (const detail of status.gateway.windowsFirewall.details) {
-        printWarning(`  ${detail}`);
+        printWarning(terminalText`  ${detail}`);
       }
     }
     spacer();
   }
 
-  printDaemonStatusVersions(status, { label, infoText, warnText });
+  const gatewayVersion = status.rpc?.server?.version?.trim() || status.gateway?.version?.trim();
+  const cliVersionLine = status.cli
+    ? status.cli.entrypoint
+      ? terminalText`${status.cli.version} (${displayPath(status.cli.entrypoint)})`
+      : terminalText`${status.cli.version}`
+    : null;
+  const serviceInstallVersion = status.service.layout?.packageVersion?.trim();
+  const serviceInstallLine = serviceInstallVersion
+    ? status.service.layout?.packageRoot
+      ? terminalText`${serviceInstallVersion} (${displayPath(status.service.layout.packageRoot)})`
+      : terminalText`${serviceInstallVersion}`
+    : null;
+  if (gatewayVersion || serviceInstallLine) {
+    if (cliVersionLine) {
+      printInfo("CLI version:", cliVersionLine);
+    }
+    if (gatewayVersion) {
+      printInfo("Gateway version:", terminalText`${gatewayVersion}`);
+      if (status.cli?.version && status.cli.version !== gatewayVersion) {
+        printWarning(
+          terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
+        );
+        printWarning(
+          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`; use the CLI matching the running Gateway before repairing shared config or plugins.",
+        );
+      }
+    } else if (serviceInstallLine) {
+      printInfo("Gateway service version:", serviceInstallLine);
+      defaultRuntime.log(infoText("The Gateway did not report its own version."));
+      if (
+        !status.service.installationDrift &&
+        status.service.targetRole !== "diagnostic-only" &&
+        status.cli?.version &&
+        serviceInstallVersion &&
+        status.cli.version !== serviceInstallVersion
+      ) {
+        printWarning(
+          terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the installed Gateway service is version ${serviceInstallVersion}.`,
+        );
+        const guidance = resolveDaemonServiceInstallGuidance(undefined, process.env, service);
+        if (guidance) {
+          printWarning(guidance);
+        }
+      }
+    }
+    spacer();
+  }
 
   const runtimeLine = formatRuntimeStatus(
     service.inspectionReason ? { ...service.runtime, detail: undefined } : service.runtime,
   );
   if (runtimeLine) {
-    const runtimeColor = resolveRuntimeStatusColor(service.runtime?.status);
+    const runtimeColor = resolveRuntimeStatusColor(runtimeStatus);
     defaultRuntime.log(
       `${label("Runtime:")} ${colorize(rich, runtimeColor, runtimeLine)}${diagnosticOnlySuffix}`,
     );
@@ -257,44 +309,42 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (status.gateway?.lastShutdown) {
     const { reason, completedAtMs } = status.gateway.lastShutdown;
     defaultRuntime.log(
-      `${label("Last shutdown:")} ${infoText(sanitizeTerminalText(reason ?? "unknown"))} at ${new Date(completedAtMs).toISOString()}`,
+      `${label("Last shutdown:")} ${infoText(terminalText`${reason ?? "unknown"}`)} at ${new Date(completedAtMs).toISOString()}`,
     );
   }
+  for (const line of formatGatewayCrashHistory(status.gateway)) {
+    printWarning(line);
+  }
   if (status.gateway?.duelingScopesWarning) {
-    printWarning(sanitizeTerminalText(status.gateway.duelingScopesWarning));
+    printWarning(terminalText`${status.gateway.duelingScopesWarning}`);
   }
 
-  if (
-    rpc &&
-    !rpc.ok &&
-    serviceTargetsProbe &&
-    serviceLoaded &&
-    service.runtime?.status === "running"
-  ) {
-    // Port ownership proves the process is listening, not that startup completed.
-    if (rpc.timedOut && rpc.gatewayReached) {
-      defaultRuntime.log(
-        warnText(
-          "Gateway accepted the connection, but the read probe timed out. Inspect event-loop load and retry before treating the service as unreachable.",
-        ),
-      );
-    } else if (status.health?.healthy === true && status.health.staleGatewayPids.length === 0) {
-      defaultRuntime.log(
-        warnText(
-          "Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try openclaw gateway status --deep again shortly; check the probe credentials/config and logs if it stays unresponsive.",
-        ),
-      );
-    } else {
-      defaultRuntime.log(
-        warnText("Warm-up: launch agents can take a few seconds. Try again shortly."),
-      );
-    }
-  }
   if (rpc) {
-    const probeLabel = rpc.kind === "read" ? "Read probe:" : "Connectivity probe:";
+    const probeLabel = rpc.kind === "read" ? "Read check:" : "Connectivity check:";
     if (rpc.ok) {
       defaultRuntime.log(`${label(probeLabel)} ${okText("ok")}`);
     } else {
+      if (targetServiceRunning) {
+        if (rpc.timedOut && rpc.gatewayReached) {
+          defaultRuntime.log(
+            warnText(
+              "Gateway accepted the connection, but the read check timed out. Inspect event-loop load and retry before treating the service as unreachable.",
+            ),
+          );
+        } else if (status.health?.healthy === true && status.health.staleGatewayPids.length === 0) {
+          defaultRuntime.log(
+            warnText(
+              "Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try openclaw gateway status --deep again shortly; check the connection credentials/config and logs if it stays unresponsive.",
+            ),
+          );
+        } else {
+          defaultRuntime.log(
+            warnText(
+              "Readiness is not confirmed. A running service process does not prove the Gateway is available; inspect the service logs and openclaw gateway status --deep.",
+            ),
+          );
+        }
+      }
       const timeoutStatus = rpc.gatewayReached
         ? rpc.eventLoop?.degraded
           ? "timed out under event-loop load"
@@ -304,27 +354,27 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         `${label(probeLabel)} ${rpc.timedOut ? warnText(timeoutStatus) : errorText("failed")}`,
       );
       if (rpc.timedOut && rpc.eventLoop) {
-        defaultRuntime.error(
-          `${label("Gateway event loop:")} ${warnText(formatProbeEventLoop(rpc.eventLoop))}`,
-        );
+        const eventLoop = rpc.eventLoop;
+        const state = eventLoop.degraded ? "degraded" : "ok";
+        const eventLoopLine = `${state} max=${Math.round(eventLoop.delayMaxMs)}ms p99=${Math.round(
+          eventLoop.delayP99Ms,
+        )}ms util=${eventLoop.utilization} cpu=${eventLoop.cpuCoreRatio}`;
+        defaultRuntime.error(`${label("Gateway event loop:")} ${warnText(eventLoopLine)}`);
       }
       if (rpc.url) {
-        defaultRuntime.error(`${label("Probe target:")} ${rpc.url}`);
+        defaultRuntime.error(`${label("Check target:")} ${terminalText`${rpc.url}`}`);
       }
       const lines = (rpc.error ?? "unknown").split(/\r?\n/).filter(Boolean);
       for (const line of lines.slice(0, 12)) {
-        defaultRuntime.error(`  ${errorText(line)}`);
-      }
-      if (status.port?.status === "busy" && status.lastError) {
-        defaultRuntime.error(`${errorText("Last gateway error:")} ${status.lastError}`);
+        defaultRuntime.error(`  ${errorText(terminalText`${line}`)}`);
       }
     }
     if (rpc.authWarning) {
-      defaultRuntime.error(`${label("Probe auth:")} ${warnText(rpc.authWarning)}`);
+      defaultRuntime.error(`${label("Check auth:")} ${warnText(terminalText`${rpc.authWarning}`)}`);
     }
     const capability = rpc.capability ? rpc.capability.replaceAll("_", "-") : null;
     if (capability) {
-      printInfo("Capability:", capability);
+      printInfo("Capability:", terminalText`${capability}`);
     }
     spacer();
   }
@@ -332,8 +382,8 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (
     status.health &&
     status.health.staleGatewayPids.length > 0 &&
-    service.runtime?.status === "running" &&
-    typeof service.runtime.pid === "number"
+    runtimeStatus === "running" &&
+    typeof service.runtime?.pid === "number"
   ) {
     printError(
       `Gateway runtime PID does not own the listening port. Other gateway process(es) are listening: ${status.health.staleGatewayPids.join(", ")}`,
@@ -347,7 +397,16 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (status.connections?.established.length) {
     printInfo("Established clients:", String(status.connections.established.length));
     for (const connection of status.connections.established.slice(0, 8)) {
-      defaultRuntime.log(`  ${infoText(formatConnectionLine(connection))}`);
+      const pid = connection.pid ? `pid=${connection.pid}` : "pid=?";
+      const ppid = connection.ppid ? ` ppid=${connection.ppid}` : "";
+      const direction = ` ${connection.direction}`;
+      const command = connection.command ? ` ${connection.command}` : "";
+      const address = connection.address ? ` ${connection.address}` : "";
+      const commandLine = connection.commandLine
+        ? ` cmd=${displayPath(connection.commandLine)}`
+        : "";
+      const connectionLine = terminalText`${pid}${ppid}${direction}${command}${address}${commandLine}`;
+      defaultRuntime.log(`  ${infoText(connectionLine)}`);
     }
     if (status.connections.established.length > 8) {
       defaultRuntime.log(
@@ -364,14 +423,13 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   const serviceInspectionDetail = service.inspectionReason
     ? formatServiceInspectionReason(service.inspectionReason)
-    : service.loadState.status === "unknown"
-      ? service.loadState.detail
-      : undefined;
+    : (service.runtime?.inspectionFailure?.detail ??
+      (service.loadState.status === "unknown" ? service.loadState.detail : undefined));
   if (serviceInspectionDetail) {
     defaultRuntime.error(
       managerUnavailable
-        ? warnText(serviceInspectionDetail)
-        : errorText(`Service inspection failed: ${serviceInspectionDetail}`),
+        ? warnText(terminalText`${serviceInspectionDetail}`)
+        : errorText(terminalText`Service inspection failed: ${serviceInspectionDetail}`),
     );
     if (!managerUnavailable) {
       printError(`Retry: ${formatCliCommand("openclaw gateway status --deep")}`);
@@ -388,18 +446,19 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     (serviceInspectionDetail !== undefined || rpc?.ok !== true) &&
     isSystemdUnavailableDetail(systemdUnavailableDetail);
   if (systemdUnavailable) {
-    const serviceEnv = service.command?.environment ?? process.env;
     printError("systemd user services unavailable.");
     for (const hint of renderSystemdUnavailableHints({
-      wsl: isWSLEnv(serviceEnv),
+      wsl: isWSLEnv(commandEnv),
       kind: classifySystemdUnavailableDetail(systemdUnavailableDetail),
-      env: serviceEnv,
+      env: commandEnv,
     })) {
       printError(hint);
     }
     spacer();
   }
 
+  const disabledTask = process.platform === "win32" && service.runtime?.state === "Disabled";
+  const missingGuiSession = service.runtime?.missingGuiSession;
   if (service.runtime?.missingUnit) {
     if (serviceTargetsProbe) {
       printError("Service unit not found.");
@@ -407,33 +466,31 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       printError(recovery);
     } else {
       defaultRuntime.log(
-        infoText("Native service is not installed; diagnostic only, not the probe target."),
+        infoText("Native service is not installed; diagnostic only, not the check target."),
       );
     }
   } else if (
-    service.runtime?.missingGuiSession ||
-    (serviceLoaded && service.runtime?.status === "stopped")
+    missingGuiSession ||
+    (serviceLoaded && (disabledTask || runtimeStatus === "stopped"))
   ) {
-    const missingGuiSession = service.runtime.missingGuiSession;
     const startLimitHit = process.platform === "linux" && isSystemdStartLimitHit(service.runtime);
-    printError(
-      missingGuiSession
-        ? "LaunchAgent plist exists, but macOS has no usable GUI session for this user."
-        : startLimitHit
-          ? // systemd gave up restarting after repeated crashes; sending the operator
-            // to restart (which now clears the failed latch) beats "exited immediately".
-            `systemd stopped restarting the gateway after repeated crashes; run ${formatCliCommand(
-              "openclaw gateway restart",
-            )} or inspect logs.`
-          : "Service is loaded but not running (likely exited immediately).",
-    );
-    const env = service.command?.environment ?? process.env;
+    if (!disabledTask) {
+      printError(
+        missingGuiSession
+          ? "LaunchAgent plist exists, but macOS has no usable GUI session for this user."
+          : startLimitHit
+            ? `systemd stopped restarting the gateway after repeated crashes; run ${formatCliCommand(
+                "openclaw gateway restart",
+              )} or inspect logs.`
+            : "Service is loaded but not running (likely exited immediately).",
+      );
+    }
     for (const hint of buildGatewayRuntimeRecoveryHints({
-      kind: missingGuiSession ? "gui-session" : "stopped",
-      restartCommand: formatCliCommand("openclaw gateway restart", env),
-      env,
+      kind: missingGuiSession ? "gui-session" : disabledTask ? "disabled-task" : "stopped",
+      restartCommand: formatCliCommand("openclaw gateway restart", commandEnv),
+      env: commandEnv,
       logFile: status.logFile,
-      systemd: service.runtime?.systemd,
+      systemd,
     })) {
       printError(hint);
     }
@@ -443,19 +500,16 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   if (service.runtime?.cachedLabel) {
-    const env = service.command?.environment ?? process.env;
-    const labelValue = resolveGatewayLaunchAgentLabel(env.OPENCLAW_PROFILE);
+    const labelValue = resolveGatewayLaunchAgentLabel(commandEnv.OPENCLAW_PROFILE);
     const recovery =
       installBlock ??
-      `Clear with: launchctl bootout gui/$UID/${labelValue}\nThen reinstall: ${installCommand}`;
+      `Clear with: ${terminalText`launchctl bootout gui/$UID/${labelValue}`}\nThen reinstall: ${installCommand}`;
     printError(`LaunchAgent label cached but plist missing. ${recovery}`);
     spacer();
   }
 
-  if (service.foreignLaunchdInspectionError) {
-    printWarning(
-      `Could not inspect foreign launchd jobs: ${sanitizeTerminalText(service.foreignLaunchdInspectionError)}`,
-    );
+  for (const warning of resolveLaunchdInspectionWarnings(service)) {
+    printWarning(warning);
     spacer();
   }
   if (service.foreignLaunchdJobs?.length) {
@@ -492,7 +546,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const exitStatus =
         job.lastExitStatus !== undefined ? `, last exit ${job.lastExitStatus}` : "";
       const pid = job.pid !== undefined ? `, pid ${job.pid}` : "";
-      printError(`- ${job.label}${pid}${exitStatus}`);
+      printError(terminalText`- ${job.label}${pid}${exitStatus}`);
     }
     printError(
       `Fix after confirming no update is running: launchctl remove <label>, then run ${formatCliCommand("openclaw gateway restart")}.`,
@@ -503,11 +557,16 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   for (const line of renderPortDiagnosticsForCli(status, rpc?.ok)) {
     printError(line);
   }
+  if (status.lastError) {
+    defaultRuntime.error(
+      `${errorText("Recent Gateway log error (may be from an earlier run):")} ${terminalText`${status.lastError}`}`,
+    );
+  }
 
   if (status.port) {
     const addrs = resolvePortListeningAddresses(status);
     if (addrs.length > 0) {
-      printInfo("Listening:", addrs.join(", "));
+      printInfo("Listening:", terminalText`${addrs.join(", ")}`);
     }
   }
 
@@ -517,57 +576,39 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     );
   }
 
-  if (
-    serviceTargetsProbe &&
-    serviceLoaded &&
-    service.runtime?.status === "running" &&
-    status.port &&
-    status.port.status === "free"
-  ) {
+  if (targetServiceRunning && status.port?.status === "free") {
     printError(`Gateway port ${status.port.port} is not listening (service appears running).`);
-    const serviceEnv = { ...process.env, ...service.command?.environment };
-    if (status.lastError) {
-      defaultRuntime.error(`${errorText("Last gateway error:")} ${status.lastError}`);
-    }
+    const serviceEnv = mergeGatewayServiceEnv(process.env, service.command ?? null);
     if (process.platform === "linux") {
       const unit =
-        service.runtime?.systemd?.unit ??
-        `${resolveGatewaySystemdServiceName(serviceEnv.OPENCLAW_PROFILE)}.service`;
-      const scope = service.runtime?.systemd?.scope === "system" ? "--system" : "--user";
-      printError(`Logs: journalctl ${scope} -u ${quoteCliArg(unit)} -n 200 --no-pager`);
+        systemd?.unit ?? `${resolveGatewaySystemdServiceName(serviceEnv.OPENCLAW_PROFILE)}.service`;
+      const scope = systemd?.scope === "system" ? "--system" : "--user";
+      printError(terminalText`Logs: journalctl ${scope} -u ${quoteCliArg(unit)} -n 200 --no-pager`);
     } else if (process.platform === "darwin") {
-      const logs = resolveGatewaySupervisorLogPaths(serviceEnv, { platform: "darwin" });
-      // The plist points both launchd handles at this file, so startup crashes that
-      // never reached the logger land here too; do not advertise a separate stderr.
+      const logs = resolveGatewaySupervisorLogPaths(serviceEnv);
       defaultRuntime.error(
-        `${errorText("Logs (stdout and stderr):")} ${shortenHomePath(logs.stdoutPath)}`,
+        `${errorText("Logs (stdout and stderr):")} ${displayPath(logs.stdoutPath)}`,
       );
     }
     defaultRuntime.error(
-      `${errorText("Restart log:")} ${shortenHomePath(resolveGatewayRestartLogPath(serviceEnv))}`,
+      `${errorText("Restart log:")} ${displayPath(resolveGatewayRestartLogPath(serviceEnv))}`,
     );
     spacer();
   }
 
-  if (extraServices.length > 0) {
-    defaultRuntime.log(warnText("Other gateway-like services detected (best effort):"));
-    for (const svc of extraServices) {
-      defaultRuntime.log(`- ${warnText(svc.label)} (${svc.scope}, ${svc.detail})`);
-    }
-    for (const svc of extraServices) {
-      const hintLabel = svc.platform === "darwin" ? "Cleanup hint:" : "Inspection hint:";
-      for (const hint of renderGatewayServiceCleanupHints([svc])) {
-        defaultRuntime.log(`${infoText(hintLabel)} ${hint}`);
-      }
-    }
-    spacer();
-  }
+  printExtraGatewayServices(status, {
+    log: (line) => defaultRuntime.log(line),
+    error: (line) => defaultRuntime.error(line),
+    warnText,
+    infoText,
+    errorText,
+  });
 
   const drift = status.pluginVersionDrift;
   if (drift && drift.drifts.length > 0) {
     defaultRuntime.log(
       warnText(
-        `Plugin version drift: ${drift.drifts.length} active official plugin${
+        terminalText`Plugin version drift: ${drift.drifts.length} active official plugin${
           drift.drifts.length === 1 ? "" : "s"
         } not on gateway ${drift.gatewayVersion}`,
       ),
@@ -575,63 +616,62 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     if (opts.deep) {
       for (const entry of drift.drifts) {
         const sourceLabel = entry.source === "clawhub" ? "clawhub" : "npm";
-        const resolvedTarget =
-          entry.targetResolution?.status === "resolved"
-            ? `; ${sourceLabel} target ${entry.targetResolution.packageName}@${entry.targetResolution.version}`
-            : "";
-        // A registry-confirmed version is the only target an update can actually reach.
-        const expectedVersion =
-          entry.targetResolution?.status === "resolved"
-            ? entry.targetResolution.version
-            : drift.gatewayVersion;
+        const target =
+          entry.targetResolution?.status === "resolved" ? entry.targetResolution : undefined;
+        const resolvedTarget = target
+          ? `; ${sourceLabel} target ${target.packageName}@${target.version}`
+          : "";
+        const expectedVersion = target?.version ?? drift.gatewayVersion;
         defaultRuntime.log(
-          `- ${warnText(entry.pluginId)}: ${entry.installedVersion} (${sourceLabel}) → expected ${expectedVersion}${resolvedTarget}`,
+          `- ${warnText(terminalText`${entry.pluginId}`)}${terminalText`: ${entry.installedVersion} (${sourceLabel}) → expected ${expectedVersion}${resolvedTarget}`}`,
         );
       }
-      const repairs = drift.drifts.map((entry) => ({
-        entry,
-        command: resolvePluginVersionDriftUpdateCommand(entry),
-      }));
-      const updateCommands = repairs
-        .map(({ command }) => command)
-        .filter((command): command is string => Boolean(command))
-        .map((command) => formatCliCommand(command));
-      const unresolvedRepairs = repairs.filter(
-        ({ entry, command }) => !command && !resolvePluginVersionDriftRegistryLag(entry),
-      );
-      for (const { entry } of repairs) {
+      const updateCommands: string[] = [];
+      const unresolvedRepairs: typeof drift.drifts = [];
+      for (const entry of drift.drifts) {
+        const command = resolvePluginVersionDriftUpdateCommand(entry);
         const registryLag = resolvePluginVersionDriftRegistryLag(entry);
+        if (command) {
+          updateCommands.push(formatCliCommand(terminalText`${command}`));
+        } else if (!registryLag) {
+          unresolvedRepairs.push(entry);
+        }
         if (registryLag) {
           defaultRuntime.log(
-            `- ${entry.pluginId}: registry version ${registryLag.registryVersion} is already installed; no release reaches ${registryLag.expectedVersion} yet, so no update command applies.`,
+            terminalText`- ${entry.pluginId}: registry version ${registryLag.registryVersion} is already installed; no release reaches ${registryLag.expectedVersion} yet, so no update command applies.`,
           );
         }
       }
-      if (unresolvedRepairs.length > 0) {
+      const hasUnresolvedTargets = unresolvedRepairs.length > 0;
+      if (hasUnresolvedTargets) {
         printError("Plugin repair target resolution failed:");
-        for (const { entry } of unresolvedRepairs) {
+        for (const entry of unresolvedRepairs) {
           const targetResolution = entry.targetResolution;
           const detail =
             targetResolution?.status === "unresolved"
               ? targetResolution.error
               : "npm registry target was not resolved";
-          defaultRuntime.error(`- ${entry.pluginId}: ${detail}`);
+          defaultRuntime.error(terminalText`- ${entry.pluginId}: ${detail}`);
         }
         printError(
           "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
         );
       }
-      if (updateCommands.length === 1 && unresolvedRepairs.length === 0) {
+      if (updateCommands.length === 1 && !hasUnresolvedTargets) {
         defaultRuntime.log(
-          `${label("Fix:")} ${updateCommands[0]} && ${formatCliCommand("openclaw gateway restart")}.`,
+          `${label("Fix:")} ${formatCliCommand("openclaw gateway stop")} && ${updateCommands[0]} && ${formatCliCommand("openclaw gateway start")}.`,
         );
       } else if (updateCommands.length > 0) {
-        defaultRuntime.log(`${label("Fix:")} update each drifted plugin:`);
+        defaultRuntime.log(
+          hasUnresolvedTargets
+            ? "Confirmed plugin updates. Wait to apply them until every target above resolves:"
+            : `${label("Fix:")} run ${formatCliCommand("openclaw gateway stop")}, then update each drifted plugin:`,
+        );
         for (const command of updateCommands) {
           defaultRuntime.log(`- ${command}`);
         }
-        if (unresolvedRepairs.length === 0) {
-          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway restart")}.`);
+        if (!hasUnresolvedTargets) {
+          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
         }
       }
     } else {
@@ -644,7 +684,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     spacer();
   }
 
-  if (extraServices.length > 0) {
+  if (extraServices.length > 0 && !isGatewayExternallySupervised(process.env)) {
     defaultRuntime.log(
       infoText(
         "Recommendation: run a single gateway per machine for most setups. One gateway supports multiple agents (see docs: /gateway#multiple-gateways-same-host).",
@@ -660,4 +700,5 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   defaultRuntime.log(`${label("Troubles:")} run ${formatCliCommand("openclaw status")}`);
   defaultRuntime.log(`${label("Troubleshooting:")} https://docs.openclaw.ai/troubleshooting`);
+  defaultRuntime.log(`${label("Support:")} https://community.openclaw.ai/`);
 }

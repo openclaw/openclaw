@@ -10,7 +10,7 @@ title: "How active memory works"
 
 ```mermaid
 flowchart LR
-  U["User Message"] --> D["Deterministic Trigger Recall"]
+  U["User Message"] --> D["Rule-Based Trigger Recall"]
   D -->|strong trusted match| I["Inject Bounded Hidden Context"]
   D -->|weak or empty| H["Check Recall Intent"]
   H -->|no| O["Inject Bounded Recall Outcome"]
@@ -76,7 +76,7 @@ for that turn, and the main reply is unaffected.
 | `always`   | Preserve the previous behavior and run on every eligible targeted turn. |
 | `off`      | Disable deep recall without unloading the plugin.                       |
 
-The deterministic trusted-trigger lane remains available in `off` mode.
+The rule-based trusted-trigger lane remains available in `off` mode.
 `rememberAcrossConversations` is unchanged: it still controls whether deep
 recall may search other private conversations.
 
@@ -119,8 +119,14 @@ case-insensitive. If `allowedChatIds` is non-empty and OpenClaw cannot
 resolve a conversation id for the session, active memory skips the turn
 instead of guessing.
 
+For WebChat Home and dashboard chats, add the chat's exact session key to
+`allowedChatIds`. Find **Key** in the Control UI's session details. For example,
+`agent:main:main` allows the default Home chat for the `main` agent. To allow a
+dashboard chat too, add its full `agent:main:dashboard:<id>` key as a separate
+entry. The name `webchat` does not allow all WebChat chats.
+
 ```json5
 allowedChatTypes: ["direct", "group"],
-allowedChatIds: ["ou_operator_open_id", "oc_small_ops_group"],
+allowedChatIds: ["agent:main:main", "ou_operator_open_id", "oc_small_ops_group"],
 deniedChatIds: ["oc_large_public_group"]
 ```

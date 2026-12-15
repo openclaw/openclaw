@@ -6,12 +6,17 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, vi } from "vitest";
 import { readArtifactRecord } from "../../scripts/lib/build-artifact-cache.mts";
+import { createDeclarationInputBoundary } from "../../scripts/lib/local-check-runtime.mts";
+import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import {
-  TSDOWN_NON_SDK_DTS_CONFIG_GROUPS,
+  TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
+  TSDOWN_UNIFIED_CONFIG_GROUP,
   TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS,
 } from "../../scripts/lib/tsdown-config-groups.mts";
-import { runtimeProcessDeclarationEntries } from "../../scripts/lib/vitest-worker-declarations.mts";
+import { resolveTsdownDeclarationGeneratorInputs } from "../../scripts/lib/tsdown-declaration-generator-inputs.mts";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
+import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { materializeDeclarationPackages } from "./declaration-fixture-packages.js";
 
 const sourceRoot = process.cwd();
@@ -31,7 +36,6 @@ export const declarationInputs = [
 export function createDeclarationTest() {
   const test = createCommandTest();
   test.beforeAll(() => {
-    // Each writer can own multiple native compilers, including on small Windows runners.
     vi.setConfig({ maxConcurrency: Math.min(2, availableParallelism()) });
     return () => vi.resetConfig();
   });
@@ -50,9 +54,7 @@ function fixtureOptions(root: string, privateQa = false, env: NodeJS.ProcessEnv 
       ...env,
       OPENCLAW_BUILD_PRIVATE_QA: privateQa ? "1" : "0",
       OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "0",
-      // This synthetic graph fits a small heap; the full-repository floor does not apply.
       OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "1024",
-      // Use the build owner's existing direct-tool path, without a fixture pnpm shim.
       OPENCLAW_BUILD_ALL_NO_PNPM: "1",
     },
   };
@@ -65,7 +67,7 @@ export function runFixture(
   privateQa = false,
   env: NodeJS.ProcessEnv = {},
 ) {
-  return command.run(process.execPath, args, fixtureOptions(root, privateQa, env));
+  return command.run(requireNodeTool("node"), args, fixtureOptions(root, privateQa, env));
 }
 
 export function runFixtureModule(
@@ -82,8 +84,48 @@ type ConfigEntries = {
   selected: Record<string, string>;
   declarations: Record<string, string[]>;
 };
-// Share canonical input metadata; every case still compiles in a fresh fixture tree.
 const configEntries = new Map<string, { production: ConfigEntries; qa: ConfigEntries }>();
+
+const fixtureSources = new Map<string, Set<string>>();
+
+function resolveFixtureSources(extraEntrypoints: readonly string[]) {
+  const root = fs.realpathSync(sourceRoot);
+  const key = JSON.stringify([root, [...extraEntrypoints].toSorted()]);
+  let sources = fixtureSources.get(key);
+  if (!sources) {
+    const relativeInputs = (inputs: readonly string[]) =>
+      inputs
+        .map((file) => path.relative(root, path.resolve(root, file)))
+        .filter(
+          (file) =>
+            file !== ".." &&
+            !file.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(file) &&
+            !file.split(path.sep).includes("node_modules"),
+        )
+        .map((file) => file.split(path.sep).join("/"))
+        .filter((file) => !["package.json", "tsconfig.json", "pnpm-lock.yaml"].includes(file));
+    const generatorInputs = relativeInputs(
+      ["scripts/write-plugin-sdk-entry-dts.ts", "scripts/write-unified-entry-dts.ts"].flatMap(
+        (writer) => resolveTsdownDeclarationGeneratorInputs(root, writer),
+      ),
+    );
+    sources = new Set([
+      ...generatorInputs,
+      ...relativeInputs(
+        collectRuntimeImportClosure(root, [
+          ...generatorInputs.filter((file) => /\.[cm]?[jt]s$/.test(file)),
+          "scripts/build-all.mts",
+          "scripts/lib/dist-artifact-ownership.mts",
+          "scripts/lib/managed-windows-job-launcher.mts",
+          ...extraEntrypoints,
+        ]),
+      ),
+    ]);
+    fixtureSources.set(key, sources);
+  }
+  return sources;
+}
 
 function readConfigEntries(
   root: string,
@@ -91,7 +133,7 @@ function readConfigEntries(
   groups: readonly string[],
 ): ConfigEntries {
   const result = spawnSync(
-    process.execPath,
+    requireNodeTool("node"),
     [
       "--input-type=module",
       "--eval",
@@ -129,26 +171,42 @@ export function createDeclarationFixture(
   command: Pick<CommandFixture, "createTempDir">,
   groups: readonly string[] = TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS,
   root = path.join(fs.realpathSync(command.createTempDir("openclaw-sdk-declarations-")), "Project"),
+  extraEntrypoints: readonly string[] = [],
 ) {
-  return createFixture(groups, root);
+  return createFixture(groups, root, extraEntrypoints);
 }
 
-export function createFixture(groups: readonly string[], root: string) {
+export function createDeclarationFixtureWriter(root: string) {
+  const boundary = createDeclarationInputBoundary(root);
+  return (source: string, contents: string) => {
+    const target = boundary.assert(source);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, contents);
+  };
+}
+
+export function createFixture(
+  groups: readonly string[],
+  root: string,
+  extraEntrypoints: readonly string[] = [],
+) {
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(path.join(root, ".artifacts"));
-  // Link the selected graph's real toolchain and runtime packages: each writer
-  // validates the fixture's entire dependency topology before and after emit.
   for (const name of [
     ".bin",
+    "@babel/parser",
     "@openclaw/fs-safe",
+    "@openclaw/proc-safe",
     "@silvia-odwyer/photon-node",
-    "koffi",
+    "highlight.js",
     "playwright-core",
     "web-tree-sitter",
     "tree-sitter-bash",
     "tsx",
     "esbuild",
     "import-meta-resolve",
+    "tar",
+    "yaml",
   ]) {
     const target = path.join(root, "node_modules", name);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -158,97 +216,66 @@ export function createFixture(groups: readonly string[], root: string) {
       "junction",
     );
   }
-  materializeDeclarationPackages(root, groups === TSDOWN_NON_SDK_DTS_CONFIG_GROUPS);
-  const write = (source: string, contents: string) => {
-    const relative = path.relative(root, path.resolve(root, source));
-    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new Error(`Fixture input escapes its root: ${source}`);
-    }
-    const target = path.join(root, relative);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, contents);
-  };
+  fs.symlinkSync(
+    fs.realpathSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/node_modules/quickjs-wasi"),
+    ),
+    path.join(root, "node_modules/quickjs-wasi"),
+    "junction",
+  );
+  materializeDeclarationPackages(root, groups === TSDOWN_UNIFIED_DTS_CONFIG_GROUPS);
+  const write = createDeclarationFixtureWriter(root);
   write(
     "package.json",
     '{"name":"sdk-declaration-fixture","version":"0.0.0","private":true,"type":"module"}',
   );
   write("pnpm-workspace.yaml", "packages: []\n");
-  write("tsdown.config.ts", fs.readFileSync(path.join(sourceRoot, "tsdown.config.ts"), "utf8"));
-  fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+  write("pnpm-lock.yaml", fs.readFileSync(path.join(sourceRoot, "pnpm-lock.yaml"), "utf8"));
+  write(
+    "tsconfig.packages.json",
+    fs.readFileSync(path.join(sourceRoot, "tsconfig.packages.json"), "utf8"),
+  );
   fs.mkdirSync(path.join(root, "extensions"));
-  fs.mkdirSync(path.join(root, "scripts/lib"));
-  for (const script of [
-    "build-all.mts",
-    "tsdown-build.mts",
-    "pnpm-runner.mts",
-    "windows-cmd-helpers.mjs",
-    "write-plugin-sdk-entry-dts.ts",
-    "write-unified-entry-dts.ts",
-    "tsx.mjs",
-  ]) {
-    const source = path.join(sourceRoot, "scripts", script);
-    if (fs.existsSync(source)) {
-      fs.copyFileSync(source, path.join(root, "scripts", script));
-    }
-  }
-  // Generator imports must resolve inside the same tree whose bytes are cached.
-  fs.cpSync(path.join(sourceRoot, "scripts/lib"), path.join(root, "scripts/lib"), {
-    recursive: true,
-  });
-  // Keep the generator's source owners and import.meta.url lookups inside the fixture.
-  const runtimeEntryOwners = new Set([
-    ...Object.values(runtimeProcessDeclarationEntries),
-    "scripts/lib/managed-windows-job-launcher.mts",
-    "src/process/supervisor/service-child-windows-job-native.ts",
-    "src/process/exec-result.ts",
-    "src/infra/update-managed-service-handoff-runtime-assets.ts",
-    "src/infra/update-managed-service-handoff-native-loader.ts",
-    "src/shared/deferred.ts",
-    "src/shared/freebsd-process-identity.ts",
-    "src/shared/freebsd-process-identity-native.ts",
-    "src/shared/pid-alive.ts",
-    "src/infra/errno.ts",
-    "src/infra/process-env.ts",
-    "src/infra/windows-process-start.ts",
-    "src/infra/format-time/duration-units.ts",
-    "src/infra/format-time/format-duration-exact.ts",
-    "src/infra/format-time/format-duration-internal.ts",
-    "src/infra/node-runtime-executable.ts",
-    "src/infra/runtime-dependency-ownership.ts",
-    "src/shared/non-packaged-plugin-dirs.ts",
-    "src/infra/package-update-activation-runtime-assets.ts",
-    "packages/normalization-core/src/error-coercion.ts",
-    "packages/normalization-core/src/mountinfo-path.ts",
-    "packages/normalization-core/src/record-coerce.ts",
-  ]);
-  for (const source of runtimeEntryOwners) {
+  write(
+    "extensions/code-mode-quickjs/openclaw.plugin.json",
+    fs.readFileSync(
+      path.join(sourceRoot, "extensions/code-mode-quickjs/openclaw.plugin.json"),
+      "utf8",
+    ),
+  );
+  const sources = resolveFixtureSources(extraEntrypoints);
+  for (const source of sources) {
     write(source, fs.readFileSync(path.join(sourceRoot, source), "utf8"));
   }
-  // The unmodified config reads workspace export metadata before selecting its SDK groups.
   for (const entry of fs.readdirSync(path.join(sourceRoot, "packages"), { withFileTypes: true })) {
     const metadata = path.join(sourceRoot, "packages", entry.name, "package.json");
     if (entry.isDirectory() && fs.existsSync(metadata)) {
       write(`packages/${entry.name}/package.json`, fs.readFileSync(metadata, "utf8"));
     }
   }
-  // The full config resolves these runtime inputs before selecting declaration groups.
   for (const source of [
     "src/worker/worker-deploy-browser-runtime.ts",
+    "src/plugins/code-mode-executor.ts",
+    "extensions/code-mode-quickjs/src/executor.ts",
+    "src/agents/utils/syntax-highlight.ts",
     "src/plugin-sdk/facade-runtime.ts",
     "extensions/browser/src/browser/playwright-core.runtime.ts",
     "src/infra/net/undici-dispatcher-options.ts",
+    "src/infra/sealed-runtime-bootstrap.ts",
     "src/infra/command-explainer/tree-sitter-runtime.ts",
     "packages/gateway-client/src/websocket.ts",
     "src/gateway/desktop/node-stream-broker.ts",
     "src/gateway/desktop/observe-bridge.ts",
+    "src/gateway/control-ui-public-session-card-render.ts",
     "src/gateway/server-runtime-state.ts",
     "src/realtime-transcription/websocket-session.ts",
   ]) {
-    write(source, "export {};\n");
+    if (!sources.has(source)) {
+      write(source, "export {};\n");
+    }
   }
-  if (groups === TSDOWN_NON_SDK_DTS_CONFIG_GROUPS) {
-    // Exercise every real extension partition, even in the small compiler fixture.
-    for (const id of ["fixture-a", "fixture-b", "fixture-c", "fixture-d", "fixture-e"]) {
+  if (groups === TSDOWN_UNIFIED_DTS_CONFIG_GROUPS) {
+    for (const id of ["fixture-a", "fixture-b"]) {
       write(`extensions/${id}/openclaw.plugin.json`, JSON.stringify({ id }));
       write(
         `extensions/${id}/package.json`,
@@ -270,11 +297,12 @@ export function createFixture(groups: readonly string[], root: string) {
   const selectedSources = new Set(
     Object.values(qa.selected).map((source) => source.replaceAll(path.sep, "/")),
   );
-  // Rolldown resolves the complete canonical entry graph even for declaration-only groups.
-  // Only unselected inputs need placeholders; selected sources receive their final contracts below.
   for (const source of new Set(qa.inputs)) {
     const relative = path.relative(root, path.resolve(root, source)).replaceAll(path.sep, "/");
-    if (!runtimeEntryOwners.has(relative) && !selectedSources.has(relative)) {
+    if (relative.split("/").includes("node_modules")) {
+      continue;
+    }
+    if (!sources.has(relative) && !selectedSources.has(relative)) {
       write(source, "export {};\n");
     }
   }
@@ -310,10 +338,11 @@ export function createFixture(groups: readonly string[], root: string) {
   write("test/unrelated.test.ts", "export const test = 1;\n");
   write("ui/unrelated.ts", "export const view = 1;\n");
   write(".github/workflows/unrelated.yml", "name: unrelated before\n");
+  write("scripts/lib/ci-node-test-plan.mts", "export {};\n");
   write("src/schema.d.ts", 'declare module "*.sql" { const text: string; export default text; }');
   write("src/schema.sql", "CREATE TABLE fixture (value TEXT NOT NULL);");
   for (const source of selectedSources) {
-    if (runtimeEntryOwners.has(source)) {
+    if (sources.has(source)) {
       continue;
     }
     if (groups === TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS && source === "src/plugin-sdk/core.ts") {
@@ -369,7 +398,7 @@ export function runWriter(
   );
 }
 
-export function runUnifiedBuild(command: CommandFixture, root: string) {
+export function runUnifiedBuild(command: CommandFixture, root: string, runtimeConfig: string) {
   return runFixtureModule(
     command,
     root,
@@ -378,7 +407,11 @@ import { resolveBuildAllSteps, runBuildAllSteps } from ${JSON.stringify(pathToFi
 import { withDistArtifactOwnership } from ${JSON.stringify(pathToFileURL(path.join(root, "scripts/lib/dist-artifact-ownership.mts")).href)};
 await withDistArtifactOwnership(process.cwd(), async () => {
   const steps = resolveBuildAllSteps("full").filter(step =>
-    ["tsdown-unified", "write-unified-entry-dts"].includes(step.label));
+    ["tsdown", "write-unified-entry-dts"].includes(step.label)).map(step =>
+      step.label === "tsdown"
+        // Keep runtime compilation on the caller-selected fixture graph.
+        ? { ...step, args: [...step.args, "--config", ${JSON.stringify(runtimeConfig)}, "--filter", ${JSON.stringify(TSDOWN_UNIFIED_CONFIG_GROUP)}] }
+        : step);
   const result = await runBuildAllSteps("full", { steps });
   process.exitCode = result.exitCode;
 });
@@ -402,8 +435,8 @@ export function runUnifiedWriter(
 
 export function treeHashes(root: string) {
   return Object.fromEntries(
-    fs
-      .readdirSync(root, { recursive: true, encoding: "utf8" })
+    listDirectoryTreeStrictSync(root)
+      .map((walkEntry) => walkEntry.relativePath)
       .filter((name) => fs.statSync(path.join(root, name)).isFile())
       .toSorted()
       .map((name) => [

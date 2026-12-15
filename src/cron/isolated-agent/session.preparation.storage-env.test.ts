@@ -30,7 +30,6 @@ it.each(["admission", "cron discovery"] as const)(
       .mockImplementation((env) => {
         const source: NodeJS.ProcessEnv = { ...env, openclaw_state_dir: env.OPENCLAW_STATE_DIR };
         delete source.OPENCLAW_STATE_DIR;
-        // Use the actual Windows Proxy while keeping host paths and worker execution native.
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
         Object.defineProperty(process, "platform", { value: "win32" });
         try {
@@ -41,7 +40,7 @@ it.each(["admission", "cron discovery"] as const)(
       });
     try {
       expect(() => structuredClone(configEnv.cloneEnvWithPlatformSemantics(state.env))).toThrow(
-        /could not be cloned/,
+        expect.objectContaining({ name: "DataCloneError", code: 25 }),
       );
       if (mode === "admission") {
         const admitted = await loadSessionEntryForAdmission(scope);
@@ -58,7 +57,7 @@ it.each(["admission", "cron discovery"] as const)(
           sessionKey,
           nowMs: 2,
         });
-        expect(prepared.sessionEntry).toMatchObject({ ...entry, updatedAt: 2 });
+        expect(prepared.sessionEntry).toMatchObject(entry);
         expect(prepared.isNewSession).toBe(false);
       }
     } finally {

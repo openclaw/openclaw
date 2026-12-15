@@ -41,9 +41,13 @@ export async function executeWorkerSessionSend(operation: {
     await assertCurrentTarget();
     const tool = createSessionsSendTool({
       agentSessionKey: operation.source.sessionKey,
+      agentId: operation.source.agentId,
+      agentSessionId: operation.source.sessionId,
+      assertSourceCurrent: operation.assertSource,
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,
       expectedTargetStorePath: operation.target.storePath,
+      completionOwner: "caller",
       idempotencyKey: operation.idempotencyKey,
       config,
       ...(operation.signal ? { signal: operation.signal } : {}),
@@ -65,8 +69,6 @@ export async function executeWorkerSessionSend(operation: {
   if (!topologyParent) {
     return await executeFencedSend();
   }
-  // Sibling authority exists only while the exact shared parent exists. Hold
-  // that third incarnation through target admission and the message effect.
   return await runWithScopedSessionAccess({
     cfg: config,
     agentId: topologyParent.agentId,

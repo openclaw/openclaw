@@ -1,6 +1,6 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { sleep } from "../utils/sleep.js";
-import { runMeetingBrowserAct } from "./browser-act-lock.js";
+import { evaluateMeetingBrowser, runMeetingBrowserAct } from "./browser-act-lock.js";
 import { asMeetingBrowserTabs } from "./browser-request.js";
 import type {
   MeetingBrowserRequestCaller,
@@ -13,19 +13,14 @@ import type {
 } from "./session-types.js";
 
 type BrowserAdapter<
-  Session,
-  Mode extends string,
-  Health extends MeetingBrowserHealth,
-  Transcript extends MeetingTranscriptSnapshot,
+  Session = never,
+  Mode extends string = string,
+  Health extends MeetingBrowserHealth = MeetingBrowserHealth,
+  Transcript extends MeetingTranscriptSnapshot = MeetingTranscriptSnapshot,
 > = Pick<MeetingPlatformAdapter<Session, Mode, Health, Transcript>, "browser" | "browserLabel">;
 
-async function leaveMeetingInPage<
-  Session,
-  Mode extends string,
-  Health extends MeetingBrowserHealth,
-  Transcript extends MeetingTranscriptSnapshot,
->(params: {
-  adapter: BrowserAdapter<Session, Mode, Health, Transcript>;
+async function leaveMeetingInPage(params: {
+  adapter: BrowserAdapter;
   callBrowser: MeetingBrowserRequestCaller;
   meetingSessionId?: string;
   meetingUrl: string;
@@ -101,8 +96,6 @@ async function leaveMeetingInPage<
   };
 }
 
-// Leaving acts on the persisted tab identity. Reused tabs remain user-owned;
-// plugin-opened tabs close only after the adapter's page-level leave attempt.
 export async function leaveMeetingWithBrowser<
   Session,
   Mode extends string,
@@ -188,8 +181,6 @@ export async function leaveMeetingWithBrowser<
         note: `${params.adapter.browserLabel} tab moved away from this session; left its current page untouched.`,
       };
     }
-    // A verified Leave click happened under this target lock. A later document
-    // can lose its page marker without transferring ownership.
     if (leaveResult.sessionMatched === false && leaveResult.ownershipRetained !== true) {
       if (leaveResult.sessionConflict !== true) {
         return {
@@ -243,23 +234,15 @@ export async function readMeetingTranscriptWithBrowser<
   tab: MeetingBrowserTab;
   timeoutMs: number;
 }): Promise<Transcript> {
-  const result = await runMeetingBrowserAct({
+  const result = await evaluateMeetingBrowser({
+    callBrowser: params.callBrowser,
     deadline: performance.now() + Math.max(1, params.timeoutMs),
     targetId: params.tab.targetId,
-    operation: async (remainingMs) =>
-      await params.callBrowser({
-        method: "POST",
-        path: "/act",
-        body: {
-          kind: "evaluate",
-          targetId: params.tab.targetId,
-          fn: params.adapter.browser.captions.buildTranscriptScript({
-            finalize: params.finalize,
-            meetingSessionId: params.meetingSessionId,
-            meetingUrl: params.meetingUrl,
-          }),
-        },
-        timeoutMs: remainingMs,
+    script: () =>
+      params.adapter.browser.captions.buildTranscriptScript({
+        finalize: params.finalize,
+        meetingSessionId: params.meetingSessionId,
+        meetingUrl: params.meetingUrl,
       }),
   });
   const snapshot = params.adapter.browser.captions.parseTranscript(result);

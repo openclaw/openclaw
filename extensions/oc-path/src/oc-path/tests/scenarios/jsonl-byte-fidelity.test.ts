@@ -1,10 +1,10 @@
-// OC Path tests cover jsonl byte fidelity plugin behavior.
 import { describe, expect, it } from "vitest";
-import { renderJsonl } from "../../jsonl/emit.js";
+import { setJsonlOcPath } from "../../jsonl/edit.js";
 import { parseJsonl } from "../../jsonl/parse.js";
+import { parseOcPath } from "../../oc-path.js";
 
 function rt(raw: string): string {
-  return parseJsonl(raw).ast.raw;
+  return parseJsonl(raw).raw;
 }
 
 describe("jsonl byte-fidelity", () => {
@@ -12,20 +12,15 @@ describe("jsonl byte-fidelity", () => {
     expect(rt('{"a":1}')).toBe('{"a":1}');
   });
 
-  it("CRLF input preserves CRLF after a structural edit (render mode)", () => {
-    const raw = '{"a":1}\r\n{"b":2}\r\n';
-    const { ast } = parseJsonl(raw);
-    const rendered = renderJsonl(ast);
-    expect(rendered).toBe('{"a":1}\r\n{"b":2}');
-    expect((rendered.match(/\r\n/g) ?? []).length).toBe(1);
-    expect((rendered.match(/(?<!\r)\n/g) ?? []).length).toBe(0);
-  });
-
-  it("LF input preserves LF after a structural edit (render mode)", () => {
-    // Symmetric: a Unix-authored log doesn't mysteriously gain CRLF.
-    const raw = '{"a":1}\n{"b":2}\n';
-    const { ast } = parseJsonl(raw);
-    const rendered = renderJsonl(ast);
-    expect(rendered).toBe('{"a":1}\n{"b":2}');
+  it.each([
+    { ending: "CRLF", raw: '{"a":1}\r\n{"b":2}\r\n', expected: '{"a":2}\r\n{"b":2}\r\n' },
+    { ending: "LF", raw: '{"a":1}\n{"b":2}\n', expected: '{"a":2}\n{"b":2}\n' },
+  ])("$ending input preserves $ending after a structural edit", ({ raw, expected }) => {
+    const ast = parseJsonl(raw);
+    const result = setJsonlOcPath(ast, parseOcPath("oc://events/L1/a"), {
+      kind: "number",
+      value: 2,
+    });
+    expect(result.raw).toBe(expected);
   });
 });

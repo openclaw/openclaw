@@ -1,5 +1,5 @@
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
 import { normalizeAccountId } from "../../routing/session-key.js";
@@ -27,8 +27,6 @@ export async function resolveMessageOperationAccountRoute(params: {
     throw new Error(params.conflictMessage);
   }
   const accountId = accountIds.values().next().value;
-  // Missing input remains host-derived authority; this value only canonicalizes
-  // idempotency and is not forwarded as a caller-supplied explicit selection.
   const effectiveAccountId =
     accountId ??
     normalizeAccountId(resolveChannelDefaultAccountId({ plugin: params.plugin, cfg: params.cfg }));

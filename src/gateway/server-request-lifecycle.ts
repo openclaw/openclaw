@@ -1,18 +1,41 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+} from "../../packages/gateway-protocol/src/index.js";
 import {
   GATEWAY_RESTART_UNAVAILABLE_REASON,
   GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
   GATEWAY_SUSPEND_UNAVAILABLE_REASON,
 } from "../../packages/gateway-protocol/src/restart-unavailable.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
   isGatewayRestartDraining,
+  retainGatewayRootWorkAdmissionContinuation,
 } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { canSelectQuestion } from "./question-access.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./server-methods/types.js";
+
+const SUSPEND_CONTROL_METHODS = new Set([
+  "gateway.suspend.prepare",
+  "gateway.suspend.status",
+  "gateway.suspend.resume",
+  "gateway.suspend.handoff",
+]);
+
+export function isGatewayRootlessRequestAllowed(method: string): boolean {
+  return (
+    SUSPEND_CONTROL_METHODS.has(method) ||
+    (method === "update.runs.get" &&
+      getGatewayRestartDrainSignal().aborted &&
+      getGatewaySuspendAdmissionPhase() === "accepting")
+  );
+}
 
 export function runGatewayPendingWorkContinuation<T>(params: {
   method: string;
@@ -25,15 +48,12 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   if (!isRecord(params.requestParams)) {
     return null;
   }
+  const suspendDrainActive = isGatewaySuspendDrainActive();
+  if (params.admission !== "continuation" && !suspendDrainActive && !isGatewayRestartDraining()) {
+    return null;
+  }
   const request = params.requestParams;
   if (params.client?.connect.role === "node") {
-    if (
-      params.admission !== "continuation" &&
-      getGatewaySuspendAdmissionPhase() !== "draining" &&
-      !isGatewayRestartDraining()
-    ) {
-      return null;
-    }
     const invokeId =
       params.method === "node.invoke.progress"
         ? request.invokeId
@@ -52,7 +72,6 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   }
   if (
     params.admission === "continuation" ||
-    (getGatewaySuspendAdmissionPhase() !== "draining" && !isGatewayRestartDraining()) ||
     params.client?.connect.role !== "operator" ||
     typeof request.id !== "string"
   ) {
@@ -63,6 +82,14 @@ export function runGatewayPendingWorkContinuation<T>(params: {
     return questionManager && canSelectQuestion(questionManager, request.id, params.client)
       ? questionManager.runPendingContinuation(request.id, params.run)
       : null;
+  }
+  if (params.method === "approval.get" && suspendDrainActive) {
+    return (
+      params.context.execApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.pluginApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.systemAgentApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      null
+    );
   }
   const manager =
     params.method === "exec.approval.resolve"
@@ -103,13 +130,26 @@ export function workAdmissionUnavailableError(method: string) {
   );
 }
 
-/** Cancels passive waiters without abandoning their owner's admitted writes. */
 export async function runWithGatewayObservationScope<T>(
-  run: () => T | Promise<T>,
+  method: string,
+  run: (retainRoot: () => void) => T | Promise<T>,
   requestSignals: (AbortSignal | undefined)[],
-  cancelled: () => T | Promise<T>,
+  cancelled: (error: ErrorShape) => T | Promise<T>,
+  timeoutMs?: number,
 ): Promise<T> {
   const work = new AsyncWorkScope();
+  const timeoutError =
+    timeoutMs === undefined ? undefined : new Error(`${method} timed out. Retry the request.`);
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => work.beginClose(timeoutError), timeoutMs);
+  timer?.unref?.();
+  const rootHold: { release: (() => void) | null } = { release: null };
+  const retainRoot = () => {
+    work.signal.throwIfAborted();
+    rootHold.release ??= retainGatewayRootWorkAdmissionContinuation();
+  };
   const signal = AbortSignal.any(
     [getGatewayRestartDrainSignal(), getAsyncWorkSignal(), ...requestSignals].filter(
       (candidate): candidate is AbortSignal => candidate !== undefined,
@@ -122,16 +162,34 @@ export async function runWithGatewayObservationScope<T>(
   }
   try {
     work.signal.throwIfAborted();
-    const result = await work.track(run);
+    const pending = work.track(() => run(retainRoot));
+    const result = await (timer ? racePromiseWithAbortSignal(pending, work.signal) : pending);
     work.signal.throwIfAborted();
     return result;
   } catch (error) {
     if (!work.signal.aborted) {
       throw error;
     }
-    return await cancelled();
+    return await cancelled(
+      getGatewayRestartDrainSignal().aborted
+        ? workAdmissionUnavailableError(method)
+        : errorShape(
+            ErrorCodes.UNAVAILABLE,
+            timeoutError && work.signal.reason === timeoutError
+              ? timeoutError.message
+              : `${method} observation cancelled`,
+            {
+              retryable: true,
+            },
+          ),
+    );
   } finally {
+    clearTimeout(timer);
     signal.removeEventListener("abort", close);
-    await work.drain();
+    try {
+      await work.drain();
+    } finally {
+      rootHold.release?.();
+    }
   }
 }

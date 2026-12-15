@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
+import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
@@ -55,8 +56,13 @@ export type ModuleExports = {
   valueDefinitions: Map<string, ExportedValueDefinition>;
 };
 
-const failurePrefix = "check-export-name-collisions";
-const extraExcludedFileSuffixes = [".test-support.ts", ".test-helpers.ts", ".d.ts"];
+const extraExcludedFileSuffixes = [
+  ".test-support.ts",
+  ".test-helpers.ts",
+  ".d.ts",
+  ".d.mts",
+  ".d.cts",
+];
 
 function normalizeRelativePath(filePath: string) {
   return filePath.replaceAll(path.sep, "/");
@@ -191,8 +197,6 @@ function isAwaitedModuleLoad(expression: ts.Expression) {
   if (!ts.isCallExpression(awaited)) {
     return false;
   }
-  // Literal imports and zero-argument loaders acquire the same lazy boundary;
-  // forwarding its unchanged arguments does not define a second behavior.
   const [specifier] = awaited.arguments;
   return (
     awaited.arguments.length === 0 ||
@@ -214,13 +218,13 @@ function returnCall(statement: ts.Statement | undefined) {
 function isStaticImportForwarder(
   call: ts.CallExpression,
   functionName: string,
-  importedNamesByLocalName: ReadonlyMap<string, string>,
+  importedSymbolsByLocalName: ReadonlyMap<string, ImportedSymbolReference>,
 ) {
   const callee = unwrapExpression(call.expression);
   return (
     ts.isIdentifier(callee) &&
     callee.text !== functionName &&
-    importedNamesByLocalName.get(callee.text) === functionName
+    importedSymbolsByLocalName.get(callee.text)?.importedName === functionName
   );
 }
 
@@ -243,7 +247,7 @@ function isLazyModuleForwarderCall(
 function isForwardingOnlyFunction(
   declaration: ts.FunctionDeclaration | ts.ArrowFunction,
   functionName: string,
-  importedNamesByLocalName: ReadonlyMap<string, string>,
+  importedSymbolsByLocalName: ReadonlyMap<string, ImportedSymbolReference>,
 ) {
   const body = declaration.body;
   if (!body) {
@@ -281,7 +285,8 @@ function isForwardingOnlyFunction(
   return Boolean(
     call &&
     parametersAreForwarded(declaration.parameters, call.arguments) &&
-    ((!moduleObjectName && isStaticImportForwarder(call, functionName, importedNamesByLocalName)) ||
+    ((!moduleObjectName &&
+      isStaticImportForwarder(call, functionName, importedSymbolsByLocalName)) ||
       isLazyModuleForwarderCall(call, functionName, moduleObjectName)),
   );
 }
@@ -289,7 +294,7 @@ function isForwardingOnlyFunction(
 function isForwardingOnlyConst(
   declaration: ts.VariableDeclaration,
   exportName: string,
-  importedNamesByLocalName: ReadonlyMap<string, string>,
+  importedSymbolsByLocalName: ReadonlyMap<string, ImportedSymbolReference>,
   lazyRuntimeMethods: ReadonlyMap<string, number>,
 ) {
   if (!ts.isIdentifier(declaration.name) || !declaration.initializer) {
@@ -297,7 +302,7 @@ function isForwardingOnlyConst(
   }
   const initializer = unwrapExpression(declaration.initializer);
   if (ts.isIdentifier(initializer)) {
-    return importedNamesByLocalName.get(initializer.text) === exportName;
+    return importedSymbolsByLocalName.get(initializer.text)?.importedName === exportName;
   }
   if (ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression)) {
     const arity = lazyRuntimeMethods.get(initializer.expression.text);
@@ -326,17 +331,14 @@ function isForwardingOnlyConst(
   }
   return (
     ts.isArrowFunction(initializer) &&
-    isForwardingOnlyFunction(initializer, exportName, importedNamesByLocalName)
+    isForwardingOnlyFunction(initializer, exportName, importedSymbolsByLocalName)
   );
 }
 
-/** Collects value exports and locally defined exported functions/consts from one module. */
 export function collectModuleExportNames(
-  _content: string,
   fileName: string,
   sourceFile: ts.SourceFile,
 ): ModuleExports {
-  const importedNamesByLocalName = new Map<string, string>();
   const importedSymbolsByLocalName = new Map<string, ImportedSymbolReference>();
   const namespaceImportsByLocalName = new Map<string, string>();
   const localConstDeclarations = new Map<string, ts.VariableDeclaration[]>();
@@ -362,7 +364,6 @@ export function collectModuleExportNames(
             const moduleSpecifier = ts.isStringLiteral(statement.moduleSpecifier)
               ? statement.moduleSpecifier.text
               : "";
-            importedNamesByLocalName.set(specifier.name.text, importedName);
             importedSymbolsByLocalName.set(specifier.name.text, {
               importedName,
               localName: specifier.name.text,
@@ -494,8 +495,6 @@ export function collectModuleExportNames(
     }
   }
 
-  // Only the shared helpers guarantee transparent argument forwarding; a same-named
-  // factory from another module or a selector that adds behavior remains a definition.
   const lazyRuntimeMethods = new Map<string, number>();
   for (const reference of importedSymbolsByLocalName.values()) {
     const source = reference.moduleSpecifier.startsWith(".")
@@ -558,8 +557,6 @@ export function collectModuleExportNames(
           );
           if (aliasSource) {
             if (ts.isIdentifier(constDeclaration.name) && aliasSource.importedName === name) {
-              // Const aliases keep runtime identity even when their declared type narrows.
-              // Retain the edge so real wrappers still resolve through this facade.
               namedReExports.push({
                 exportedName: name,
                 importedName: aliasSource.importedName,
@@ -582,7 +579,12 @@ export function collectModuleExportNames(
       if (
         constDeclarations.length === 1 &&
         constDeclaration &&
-        isForwardingOnlyConst(constDeclaration, name, importedNamesByLocalName, lazyRuntimeMethods)
+        isForwardingOnlyConst(
+          constDeclaration,
+          name,
+          importedSymbolsByLocalName,
+          lazyRuntimeMethods,
+        )
       ) {
         continue;
       }
@@ -604,11 +606,9 @@ export function collectModuleExportNames(
         name,
       });
     }
-    // Lazy runtime facades are mandated by AGENTS.md. Exempt only exact same-name
-    // argument forwarding so those boundaries do not become duplicate behavior.
     if (
       implementation &&
-      isForwardingOnlyFunction(implementation, name, importedNamesByLocalName)
+      isForwardingOnlyFunction(implementation, name, importedSymbolsByLocalName)
     ) {
       continue;
     }
@@ -659,7 +659,6 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   const reachablePaths = new Set(
     [...modulesByPath.keys()].filter((modulePath) => modulePath.startsWith("src/plugin-sdk/")),
   );
-  // Set iteration visits newly added targets once, including shared and cyclic barrels.
   for (const modulePath of reachablePaths) {
     const moduleExports = modulesByPath.get(modulePath);
     if (!moduleExports) {
@@ -678,19 +677,21 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   return names;
 }
 
-// Per-module test-hook namespaces are an intentional same-name family: each module
-// exports its own `testing`/`testApi` object and tests import it qualified from that
-// exact module. Flagging them would push burn-down work to "fix" a deliberate idiom.
 const intentionalSameNameFamilies = new Set(["testing", "testApi"]);
-// The handoff build substitutes this exact module pair, so both loaders must
-// implement the same export. A third implementation is still a collision.
-const managedHandoffNativeLoaderModules = [
+const sealedRecoveryNativeLoaderModules = [
+  "src/infra/package-update-activation-native-loader.ts",
   "src/infra/update-managed-service-handoff-native-loader.ts",
   "src/shared/freebsd-process-identity-native.ts",
 ];
-// These module owners implement fixed names required by the worker loaders.
-// Other modules remain collisions, including while these consumers land separately.
-const sqliteWorkerProtocolModules = new Map<string, ReadonlySet<string>>([
+const workerProtocolModules = new Map<string, ReadonlySet<string>>([
+  [
+    "createNativeWorkerResource",
+    new Set([
+      "src/infra/container-env-file.resource.ts",
+      "src/infra/sqlite-readonly-native-resource.ts",
+      "src/plugins/plugin-capture-native-resource.ts",
+    ]),
+  ],
   [
     "createSqliteWorkerBackend",
     new Set(["src/state/openclaw-state.worker.ts", "src/state/openclaw-agent-execution.worker.ts"]),
@@ -704,12 +705,28 @@ const sqliteWorkerProtocolModules = new Map<string, ReadonlySet<string>>([
     new Set([
       "src/agents/auth-profiles/inline-usage.worker.ts",
       "src/agents/harness/context-engine-turn-outbox.worker.ts",
+      "src/agents/plugin-model-catalog.worker.ts",
       "src/boards/sqlite-board-store.worker.ts",
       "src/agents/sessions/session-manager-metadata.worker.ts",
+      "src/config/sessions/goals-operations.worker.ts",
       "src/config/sessions/session-accessor.sqlite-transcript-reports.worker.ts",
+      "src/config/sessions/session-fork-domain.worker.ts",
+      "src/config/sessions/session-lifecycle-projection.worker.ts",
+      "src/config/sessions/session-message-rewrite.worker.ts",
       "src/config/sessions/session-sharing-store.worker.ts",
+      "src/config/sessions/session-transcript-active-facts-backfill.worker.ts",
       "src/config/sessions/session-transcript-projection-publication.worker.ts",
-      "src/infra/heartbeat-outcome-store.worker.ts",
+      "src/gateway/worker-environments/transcript-commit.worker.ts",
+      "src/session-cards/progress-card-store.worker.ts",
+    ]),
+  ],
+  [
+    "startHostedWorker",
+    new Set([
+      "src/agents/plugin-model-catalog-read.worker.ts",
+      "src/config/sessions/session-transcript.worker.ts",
+      "src/infra/sqlite-store.worker.ts",
+      "src/state/openclaw-state-read.worker.ts",
     ]),
   ],
 ]);
@@ -724,7 +741,6 @@ function analyzeExportNames(modules: SourceModule[]) {
   )) {
     const relativePath = normalizeRelativePath(sourceModule.path);
     const moduleExports = collectModuleExportNames(
-      sourceModule.content,
       relativePath,
       parser.parseSourceFile(relativePath, sourceModule.content),
     );
@@ -749,13 +765,13 @@ function analyzeExportNames(modules: SourceModule[]) {
 
   const collisions: ExportNameCollision[] = [];
   for (const [name, fileSet] of filesByName) {
-    const protocolModules = sqliteWorkerProtocolModules.get(name);
+    const protocolModules = workerProtocolModules.get(name);
     if (
       fileSet.size < 2 ||
       intentionalSameNameFamilies.has(name) ||
       (name === "loadFreeBsdProcessIdentityNative" &&
-        fileSet.size === managedHandoffNativeLoaderModules.length &&
-        managedHandoffNativeLoaderModules.every((file) => fileSet.has(file))) ||
+        fileSet.size === sealedRecoveryNativeLoaderModules.length &&
+        sealedRecoveryNativeLoaderModules.every((file) => fileSet.has(file))) ||
       (protocolModules !== undefined && [...fileSet].every((file) => protocolModules.has(file)))
     ) {
       continue;
@@ -780,12 +796,10 @@ function analyzeExportNames(modules: SourceModule[]) {
   };
 }
 
-/** Finds direct renamed re-exports outside the Plugin SDK boundary. */
 export function findAliasingReExports(modules: SourceModule[]) {
   return analyzeExportNames(modules).aliasingReExports;
 }
 
-/** Finds duplicate exported function/const definitions across source modules. */
 export function findExportNameCollisions(modules: SourceModule[]): ExportNameCollision[] {
   return analyzeExportNames(modules).collisions;
 }
@@ -798,8 +812,6 @@ async function collectRepositoryModules(repoRoot: string) {
       scanExtensions: new Set([".ts", ".mts", ".js", ".mjs"]),
       includeDefinitions: true,
     },
-    // Package modules are resolution-only: Plugin SDK barrels can export their
-    // names, but the collision rule itself remains scoped to src/ definitions.
     {
       scanRoots: ["packages"],
       scanExtensions: new Set([".ts", ".mts"]),
@@ -865,15 +877,8 @@ export async function main(
   return 1;
 }
 
-runAsScript(import.meta.url, async () => {
-  let exitCode = 1;
-  try {
-    exitCode = await main();
-  } catch (error) {
-    console.error(error);
-  }
-  if (exitCode !== 0) {
-    process.exitCode = exitCode;
-    console.error(`[${failurePrefix}] FAILED (exit ${exitCode})`);
-  }
-});
+runAsScript(import.meta.url, () =>
+  runWithFailedTrailer("check-export-name-collisions", async () => {
+    process.exitCode = await main();
+  }),
+);

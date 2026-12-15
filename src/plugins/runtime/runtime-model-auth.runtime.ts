@@ -1,7 +1,10 @@
-// Runtime model auth helpers expose provider auth resolution to plugin runtimes.
 import { getApiKeyForModelCore } from "../../agents/model-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import {
+  attachProviderAuthAuthority,
+  getProviderAuthAuthority,
+} from "../provider-auth-authority.js";
 import { prepareProviderRuntimeAuth } from "../provider-runtime.runtime.js";
 import type { ResolvedProviderRuntimeAuth } from "./model-auth-types.js";
 
@@ -10,10 +13,6 @@ export {
   resolveApiKeyForProviderCore as resolveProviderRuntimeApiKey,
 } from "../../agents/model-auth.js";
 
-/**
- * Resolve request-ready auth for a runtime model, applying any provider-owned
- * `prepareRuntimeAuth` exchange on top of the standard credential lookup.
- */
 export async function getRuntimeAuthForModelCore(params: {
   model: Model;
   cfg?: OpenClawConfig;
@@ -40,7 +39,7 @@ export async function getRuntimeAuthForModelCore(params: {
       env: process.env,
       provider: params.model.provider,
       modelId: params.model.id,
-      model: params.model,
+      model: attachProviderAuthAuthority(params.model, getProviderAuthAuthority(resolvedAuth)),
       apiKey: resolvedAuth.apiKey,
       authMode: resolvedAuth.mode,
       profileId: resolvedAuth.profileId,

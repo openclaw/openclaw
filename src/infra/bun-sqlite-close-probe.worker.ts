@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
 const retained: unknown[] = [];
-// Keep native wrappers and live cursors reachable until the parent joins this worker.
 parentPort?.on("message", () => retained.length);
 
 function probe(): string {
@@ -17,7 +16,7 @@ function probe(): string {
     const db = new DatabaseSync(path);
     retained.push(db);
     if (db.prepare("PRAGMA journal_mode=WAL").get()?.journal_mode !== "wal") {
-      return "SQLite close probe cannot establish WAL mode";
+      return "SQLite close check cannot establish WAL mode";
     }
     db.exec(
       "PRAGMA wal_autocheckpoint=0; CREATE TABLE data(x); INSERT INTO data VALUES (1),(2),(3)",
@@ -32,7 +31,7 @@ function probe(): string {
     const pageSize = db.prepare("PRAGMA page_size").get()?.page_size;
     const sidecars = ["-wal", "-shm"].map((suffix) => path + suffix);
     if (!sidecars.every(existsSync) || typeof pages !== "number" || typeof pageSize !== "number") {
-      return "SQLite close probe WAL preconditions are unavailable";
+      return "SQLite close check WAL preconditions are unavailable";
     }
     if (mode === "close") {
       db.close();
@@ -58,5 +57,5 @@ function probe(): string {
 try {
   parentPort?.postMessage(probe(), []);
 } catch (error) {
-  parentPort?.postMessage(`SQLite close probe failed: ${String(error)}`, []);
+  parentPort?.postMessage(`SQLite close check failed: ${String(error)}`, []);
 }

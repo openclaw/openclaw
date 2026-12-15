@@ -22,7 +22,17 @@ export function normalizeProfileName(raw?: string | null): string | null {
   return profile;
 }
 
-/** Resolve the canonical home-scoped state root for a validated CLI profile. */
+export function resolveProfileGatewayPort(profile: string): number {
+  if (profile === "dev") {
+    return 19001;
+  }
+  let hash = 2_166_136_261;
+  for (const byte of Buffer.from(profile, "utf8")) {
+    hash = Math.imul(hash ^ byte, 16_777_619) >>> 0;
+  }
+  return 20_000 + (hash % 40_000);
+}
+
 export function resolveProfileStateDir(
   profile: string,
   env: NodeJS.ProcessEnv,

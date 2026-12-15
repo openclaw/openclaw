@@ -4,7 +4,6 @@ import {
   consumePreExecutionBlockedToolCall,
 } from "../agent-tools.before-tool-call.state.js";
 
-/** Retains the exact execution promise, including failure, for each native call tuple. */
 export function createAgentHarnessToolExecutionRegistry<TIdentity, TResult>(
   correlationKey: (call: TIdentity) => readonly string[],
 ) {
@@ -27,7 +26,6 @@ export function createAgentHarnessToolExecutionRegistry<TIdentity, TResult>(
   };
 }
 
-/** Records the tool boundary independently of backend result presentation. */
 export function createAgentHarnessToolExecutionBoundaryRegistry() {
   const states = new Map<string, ToolExecutionBoundaryState>();
 
@@ -46,7 +44,7 @@ export function createAgentHarnessToolExecutionBoundaryRegistry() {
       arguments: Record<string, unknown>;
       retainAfterCompletion?: boolean;
     }) {
-      let executedArguments = structuredClone(params.arguments);
+      let executedArguments: Readonly<Record<string, unknown>> = structuredClone(params.arguments);
       let didDispatchExecution = false;
       let didStartExecution = false;
       let executionPrevented = false;
@@ -90,11 +88,9 @@ export function createAgentHarnessToolExecutionBoundaryRegistry() {
           if (isRecord(adjustedArguments)) {
             executedArguments = adjustedArguments;
           }
-          // Consumption closes this invocation's publication even if its body or
-          // middleware completes after the timeout owner has detached the row.
           if (!state.consumed) {
             state.snapshot = {
-              executedArguments: structuredClone(executedArguments),
+              executedArguments,
               executionStarted: didStartExecution && !executionPrevented,
             };
           }
@@ -115,8 +111,8 @@ export function createAgentHarnessToolExecutionBoundaryRegistry() {
 }
 
 export type AgentHarnessToolExecutionSnapshot = {
-  executedArguments: Record<string, unknown>;
-  executionStarted: boolean;
+  readonly executedArguments: Readonly<Record<string, unknown>>;
+  readonly executionStarted: boolean;
 };
 
 type ToolExecutionBoundaryState = {

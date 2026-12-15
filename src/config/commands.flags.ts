@@ -1,7 +1,6 @@
 import { isPlainObject } from "../infra/plain-object.js";
 import type { CommandsConfig } from "./types.js";
 
-/** Boolean command flags accepted by the normalized commands config. */
 export type CommandFlagKey = {
   [K in keyof CommandsConfig]-?: Exclude<CommandsConfig[K], undefined> extends boolean ? K : never;
 }[keyof CommandsConfig];
@@ -17,7 +16,6 @@ function getOwnCommandFlagValue(
   return commands[key];
 }
 
-/** Returns true only when a command flag is explicitly enabled. */
 export function isCommandFlagEnabled(
   config: { commands?: unknown } | undefined,
   key: CommandFlagKey,
@@ -25,7 +23,6 @@ export function isCommandFlagEnabled(
   return getOwnCommandFlagValue(config, key) === true;
 }
 
-/** Returns the public restart command state; restart defaults on and is disabled only by false. */
 export function isRestartEnabled(config?: { commands?: unknown }): boolean {
   return getOwnCommandFlagValue(config, "restart") !== false;
 }

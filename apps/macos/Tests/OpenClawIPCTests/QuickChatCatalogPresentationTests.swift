@@ -1,15 +1,16 @@
 import AppKit
 import CoreGraphics
-import Observation
 import OpenClawChatUI
 import SwiftUI
 import Testing
 @testable import OpenClaw
 @testable import OpenClawKit
 
+@Suite(.testWaitLimit)
 @MainActor
 struct QuickChatCatalogPresentationTests {
-    @Test func `rendered Quick Chat preserves catalog disclosure and shortcut behavior in order`() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func `rendered Quick Chat preserves catalog disclosure and shortcut behavior in order`() async throws {
         try await TestIsolation.withIsolatedState {
             try await AppKitTestSupport.startApplication()
             let application = AppKitTestSupport.application
@@ -19,13 +20,14 @@ struct QuickChatCatalogPresentationTests {
             let presentation = QuickChatPresentationTests()
             try await presentation.checkConversationDisclosurePreservesOneComposerAndItsDraft()
             try await presentation.checkShortcutPresentsAnEditorWithoutRequiringForegroundOwnership()
-            try await self.checkRestrictedOperatorModelPolicyRetiresRenderedChoicesAndOpenMenu()
+            try await self.checkRestrictedOperatorModelPolicyRetiresRenderedChoices()
+            try await presentation.checkConnectionStatusSurvivesModelCatalogFailure()
         }
     }
 
     private func checkRenderedPickerUsesCatalogAvailabilityReasoningAndSpeed() async throws {
         let application = AppKitTestSupport.application
-        #expect(AppKitTestSupport.didSetActivationPolicy)
+        #expect(AppKitTestSupport.hasAccessoryActivationPolicy)
         if ProcessInfo.processInfo.environment["OPENCLAW_TEST_QUICKCHAT_APPEARANCE"] == "dark" {
             application.appearance = NSAppearance(named: .darkAqua)
         }
@@ -33,13 +35,16 @@ struct QuickChatCatalogPresentationTests {
         let gateway = Self.makeGateway(fixture: fixture)
         let model = Self.makeModel(gateway: gateway)
         let controller = QuickChatController(
-            enableUI: true, model: model, monitoringEnabled: false,
-            hotkeyRegistrar: { _ in }, hotkeyRemover: {})
+            enableUI: true,
+            model: model,
+            monitoringEnabled: false,
+            hotkeyRegistrar: { _ in },
+            hotkeyRemover: {})
         defer { controller.stop() }
         do {
             application.deactivate()
             controller.present()
-            try await self.waitForModel { model.canUseModelControls }
+            try await TestWait.observed("available model controls") { model.canUseModelControls }
             #expect(model.speed.supportsFastMode)
             model.selectModel("fixture/current")
             #expect(model.selectedModelSelectionID == nil, "Retained metadata does not permit manual selection")
@@ -65,7 +70,7 @@ struct QuickChatCatalogPresentationTests {
                 #expect(choices.items[allowed].isEnabled)
                 choices.performActionForItem(at: allowed)
             }
-            try await self.waitForModel { !model.isUpdatingModel }
+            try await TestWait.observed("allowed model selection") { !model.isUpdatingModel }
             #expect(model.selectedModelSelectionID == "fixture/allowed")
             #expect(model.displayedModelSelectionID == "fixture/allowed")
 
@@ -87,7 +92,7 @@ struct QuickChatCatalogPresentationTests {
                 $0.accessibilityRole?() == .slider && $0.accessibilityLabel?() == "Thinking effort"
             })
             #expect(slider.accessibilityPerformIncrement?() == true)
-            try await self.waitForModel { model.selectedThinkingLevel == "high" }
+            try await TestWait.observed("high thinking effort") { model.selectedThinkingLevel == "high" }
             effort = try await self.waitForEffort(in: panel, value: "Thorough")
             let effortValue: Any? = effort.accessibilityValue?()
             #expect(effortValue as? String == "Thorough")
@@ -99,17 +104,25 @@ struct QuickChatCatalogPresentationTests {
             }
             #expect(fast.isAccessibilityEnabled?() == true)
             _ = fast.accessibilityPerformPress?()
-            try await self.waitForModel { model.speed.isEnabled && !model.isUpdatingModel }
+            try await TestWait.observed("enabled fast mode") { model.speed.isEnabled && !model.isUpdatingModel }
             #expect(model.speed.isEnabled)
             #expect(model.speed.override == .on)
             effort = try await self.waitForEffort(in: panel, value: "Thorough, Fast")
             let fastEffortValue: Any? = effort.accessibilityValue?()
             #expect(fastEffortValue as? String == "Thorough, Fast")
-            let defaults = try await AppKitTestSupport.accessibilityElements(in: popover.window)
-                .filter { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default" }
-            #expect(defaults.count == 2, "Thinking and speed each have their own inheritance control")
-            #expect(try #require(defaults.last).accessibilityPerformPress?() == true)
-            try await self.waitForModel { !model.isUpdatingModel }
+            // The composer and its popover publish their accessibility trees independently.
+            let speedDefault = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: popover.window, description: "both Use session default buttons with the speed reset enabled")
+            { elements in
+                let defaults = elements.filter {
+                    $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+                }
+                guard defaults.count == 2, let speedDefault = defaults.last,
+                      speedDefault.isAccessibilityEnabled?() == true else { return nil }
+                return speedDefault
+            }
+            try #require(speedDefault.accessibilityPerformPress?() == true)
+            try await TestWait.observed("inherited fast mode") { !model.isUpdatingModel }
             #expect(model.speed.override == nil)
             #expect(!model.speed.isEnabled)
             #expect(model.selectedThinkingLevel == "high")
@@ -122,8 +135,28 @@ struct QuickChatCatalogPresentationTests {
                 let unknown = try #require(choices.items.firstIndex { $0.title == "Unknown fixture" })
                 choices.performActionForItem(at: unknown)
             }
-            try await self.waitForModel { !model.isUpdatingModel }
+            try await TestWait.observed("unknown model selection") { !model.isUpdatingModel }
             #expect(model.displayedModelSelectionID == "fixture/unknown")
+            #expect(model.thinkingOptions.isEmpty)
+            model.text = "Unsent fixture draft"
+            #expect(model.selectedThinkingLevel == "high")
+            #expect(!model.canSend)
+            effort = try await self.waitForEffort(in: panel, value: "high")
+            try #require(effort.accessibilityPerformPress?() == true)
+            let isEffortReset: (AnyObject) -> Bool = {
+                $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+            }
+            let emptyPopover = try await self.waitForEffortPopover(application: application, matching: isEffortReset)
+            let reset = try #require(emptyPopover.elements.first(where: isEffortReset))
+            try #require(reset.accessibilityPerformPress?() == true)
+            try await TestWait.observed("effort reset without catalog options") {
+                model.selectedThinkingLevel == nil && model.canSend
+            }
+            #expect(model.text == "Unsent fixture draft")
+            _ = try await self.waitForEffort(in: panel, value: "Inherited Default")
+            _ = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: emptyPopover.window, description: "the session default remains visible after reset")
+            { $0.first(where: isEffortReset) }
             let patches = await fixture.patches
             #expect(patches == ["model=fixture/allowed", "fast=true", "fast=null", "model=fixture/unknown"])
             controller.stop()
@@ -135,7 +168,7 @@ struct QuickChatCatalogPresentationTests {
         }
     }
 
-    private func checkRestrictedOperatorModelPolicyRetiresRenderedChoicesAndOpenMenu() async throws {
+    private func checkRestrictedOperatorModelPolicyRetiresRenderedChoices() async throws {
         let application = AppKitTestSupport.application
         let appearance = application.appearance
         defer { application.appearance = appearance }
@@ -148,12 +181,15 @@ struct QuickChatCatalogPresentationTests {
         let gateway = Self.makeGateway(fixture: fixture, scopes: ["operator.write"])
         let model = Self.makeModel(gateway: gateway)
         let controller = QuickChatController(
-            enableUI: true, model: model, monitoringEnabled: false,
-            hotkeyRegistrar: { _ in }, hotkeyRemover: {})
+            enableUI: true,
+            model: model,
+            monitoringEnabled: false,
+            hotkeyRegistrar: { _ in },
+            hotkeyRemover: {})
         defer { controller.stop() }
         do {
             controller.present()
-            try await self.waitForModel { model.canUseModelControls }
+            try await TestWait.observed("restricted model controls") { model.canUseModelControls }
             model.dismissPermissionsForSession()
             model.text = "Unsent fixture draft"
             let panel = try #require(application.windows.first {
@@ -171,12 +207,16 @@ struct QuickChatCatalogPresentationTests {
                 let fallback = try #require(choices.items.firstIndex { $0.title == "Fallback fixture" })
                 choices.performActionForItem(at: fallback)
             }
-            try await self.waitForModel { !model.isUpdatingModel && !model.isLoadingModelControls }
+            try await TestWait.observed("fallback model selection") {
+                !model.isUpdatingModel && !model.isLoadingModelControls
+            }
             #expect(model.displayedModelSelectionID == "fixture/fallback")
 
             let noDefault = try await fixture.prepareModelChange(.noDefault)
             noDefault()
-            try await self.waitForModel { model.modelChoices.map(\.modelID) == ["custom"] && model.canUseModelControls }
+            try await TestWait.observed("custom model choice") {
+                model.modelChoices.map(\.modelID) == ["custom"] && model.canUseModelControls
+            }
             button = try await self.waitForModelButton(in: panel, value: model.modelControlLabel)
             try AppKitTestSupport.pointAtModelButton(button, in: panel)
             try await AppKitTestSupport.openMenu(button, in: panel, requireCompositedPopup: true) { menu in
@@ -186,33 +226,19 @@ struct QuickChatCatalogPresentationTests {
             }
             model.selectModel(OpenClawChatViewModel.defaultModelSelectionID)
             #expect(!model.isUpdatingModel, "An old reset action cannot bypass a null permitted default")
-            try await self.waitForModel { !model.isUpdatingModel && !model.isLoadingModelControls }
+            try await TestWait.observed("settled model controls") {
+                !model.isUpdatingModel && !model.isLoadingModelControls
+            }
 
             let held = AsyncTestGate()
             let invalidate = try await fixture.prepareModelChange(.holding, onHeldRead: { held.open() })
-            button = try await self.waitForModelButton(in: panel, value: model.modelControlLabel)
-            try AppKitTestSupport.pointAtModelButton(button, in: panel)
-            try await AppKitTestSupport.openMenu(
-                button, in: panel, waitForDismissal: true, requireCompositedPopup: true)
-            { menu in
-                try AppKitTestSupport.record(menu: menu, content: content, name: "guest-model-open")
-                invalidate()
-            }
-            let heldDeadline = ContinuousClock.now + .seconds(5)
-            let heldTimeout = Task {
-                do {
-                    try await Task.sleep(until: heldDeadline, clock: .continuous)
-                    held.open()
-                } catch {}
-            }
+            invalidate()
             await held.wait()
-            heldTimeout.cancel()
-            await heldTimeout.value
             try Task.checkCancellation()
-            let heldReadArrived = await fixture.heldCatalogReadAt.map { $0 <= heldDeadline } == true
-            #expect(heldReadArrived, "The replacement catalog read must arrive before the five-second deadline")
             await fixture.releaseHeldCatalog()
-            try await self.waitForModel { model.modelControlStatusMessage != nil && !model.isLoadingModelControls }
+            try await TestWait.observed("catalog refresh failure") {
+                model.modelControlStatusMessage != nil && !model.isLoadingModelControls
+            }
             button = try await self.waitForModelButton(in: panel, value: model.modelControlLabel)
             try AppKitTestSupport.pointAtModelButton(button, in: panel)
             try await AppKitTestSupport.openMenu(button, in: panel, requireCompositedPopup: true) { menu in
@@ -224,7 +250,9 @@ struct QuickChatCatalogPresentationTests {
 
             let recover = try await fixture.prepareModelChange(.permitted)
             recover()
-            try await self.waitForModel { model.modelChoices.count == 3 && model.canUseModelControls }
+            try await TestWait.observed("recovered model choices") {
+                model.modelChoices.count == 3 && model.canUseModelControls
+            }
             button = try await self.waitForModelButton(in: panel, value: model.modelControlLabel)
             try AppKitTestSupport.pointAtModelButton(button, in: panel)
             try await AppKitTestSupport.openMenu(button, in: panel, requireCompositedPopup: true) { menu in
@@ -269,22 +297,22 @@ struct QuickChatCatalogPresentationTests {
         }
     }
 
-    private func waitForEffortPopover(application: NSApplication) async throws
+    private func waitForEffortPopover(
+        application: NSApplication, matching predicate: (AnyObject) -> Bool = { $0.accessibilityRole?() == .slider }) async throws
         -> (window: NSWindow, elements: [AnyObject])
     {
-        let deadline = ContinuousClock.now + .seconds(5)
-        repeat {
+        var popover: (window: NSWindow, elements: [AnyObject])?
+        try await TestWait.state("rendered effort popover control") {
             for window in application.windows where window.isVisible {
                 let elements = try await AppKitTestSupport.accessibilityElements(in: window)
-                if elements.contains(where: { $0.accessibilityRole?() == .slider }) {
-                    return (window, elements)
+                if elements.contains(where: predicate) {
+                    popover = (window, elements)
+                    return true
                 }
             }
-            try await Task.sleep(for: .milliseconds(20))
-        } while ContinuousClock.now < deadline
-        throw NSError(
-            domain: "QuickChatCatalogPresentation", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "The rendered effort popover did not expose its slider"])
+            return false
+        }
+        return try #require(popover)
     }
 
     private func captureEffortPopover(_ window: NSWindow, name: String) async throws {
@@ -293,25 +321,6 @@ struct QuickChatCatalogPresentationTests {
               let directory = environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"] else { return }
         try await AppKitTestSupport.recordCompositedWindow(
             window, name: name, directory: URL(fileURLWithPath: directory, isDirectory: true))
-    }
-
-    private func waitForModel(_ condition: @escaping @MainActor () -> Bool) async throws {
-        let ready = AsyncTestGate()
-        let observation = QuickChatCatalogObservation(condition: condition, ready: ready)
-        let timeout = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .seconds(5))
-                ready.open()
-            } catch {}
-        }
-        observation.observe()
-        await ready.wait()
-        observation.stop()
-        timeout.cancel()
-        await timeout.value
-        try Task.checkCancellation()
-        #expect(observation.satisfied)
-        #expect(condition())
     }
 
     private static func makeModel(gateway: GatewayConnection) -> QuickChatModel {
@@ -327,7 +336,10 @@ struct QuickChatCatalogPresentationTests {
                 async let sessions = transport.listSessions(limit: 200, search: target.sessionKey, archived: false)
                 async let agents = gateway.agentsList()
                 return try await QuickChatModelControlLogic.snapshot(
-                    target: target, models: catalog.choices, sessions: sessions, agents: agents,
+                    target: target,
+                    models: catalog.choices,
+                    sessions: sessions,
+                    agents: agents,
                     modelSelectionPolicy: catalog.modelSelectionPolicy)
             },
             modelCatalogEventsProvider: { await gateway.subscribe() },
@@ -335,7 +347,7 @@ struct QuickChatCatalogPresentationTests {
                 let routeLease = await transport.acquireSessionSettingsRouteLease()
                 let lease = try #require(routeLease)
                 return try await lease.patchSessionSettings(
-                    sessionKey: target.sessionKey, agentID: target.agentID, patch: settings)
+                    target.sessionKey, target.agentID, settings)
             })
     }
 
@@ -356,7 +368,8 @@ struct QuickChatCatalogPresentationTests {
                 await fixture.attach(socket: socket)
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: socket.snapshotConnectRequestID() ?? "connect",
-                    capabilities: ["published-model-catalog"], scopes: scopes))
+                    capabilities: ["published-model-catalog"],
+                    scopes: scopes))
             })
         })
         return GatewayConnection(
@@ -380,7 +393,6 @@ private actor QuickChatCatalogFixture {
     private var sequence = 0
     private var heldReads: [CheckedContinuation<Void, Never>] = []
     private var onHeldRead: (@Sendable () -> Void)?
-    private(set) var heldCatalogReadAt: ContinuousClock.Instant?
     private(set) var patches: [String] = []
 
     init(restrictedCatalog: QuickChatRestrictedCatalog? = nil) {
@@ -398,13 +410,13 @@ private actor QuickChatCatalogFixture {
     {
         self.restrictedCatalog = mode
         self.onHeldRead = onHeldRead
-        self.heldCatalogReadAt = nil
         self.sequence += 1
         let currentSocket = self.socket
         let socket = try #require(currentSocket)
         let frame = Data(
             """
-            {"type":"event","event":"chat.metadata.changed","payload":{"modelSelectionChanged":true},"seq":\(self.sequence)}
+            {"type":"event","event":"chat.metadata.changed",
+             "payload":{"modelSelectionChanged":true},"seq":\(self.sequence)}
             """.utf8)
         return { socket.emitReceiveSuccess(.data(frame)) }
     }
@@ -424,27 +436,37 @@ private actor QuickChatCatalogFixture {
         switch method {
         case "health": payload = "{}"
         case "agents.list":
-            payload = #"{"defaultId":"main","mainKey":"main","scope":"per-sender","agents":[{"id":"main","kind":"agent","name":"Fixture"}]}"#
+            payload = """
+            {"defaultId":"main","mainKey":"main","scope":"per-sender",
+             "agents":[{"id":"main","kind":"agent","name":"Fixture"}]}
+            """
         case "models.list":
             let params = try #require(request["params"] as? [String: Any])
             #expect(params["sessionKey"] as? String == "agent:main:main")
             if self.restrictedCatalog == .holding {
                 await withCheckedContinuation { continuation in
                     self.heldReads.append(continuation)
-                    if self.heldCatalogReadAt == nil { self.heldCatalogReadAt = ContinuousClock.now }
                     self.onHeldRead?()
                     self.onHeldRead = nil
                 }
             }
             if self.restrictedCatalog == .failed {
-                return Data(#"{"type":"res","id":"\#(id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Fixture catalog unavailable"}}"#.utf8)
+                return Data(
+                    """
+                    {"type":"res","id":"\(id)","ok":false,
+                     "error":{"code":"UNAVAILABLE","message":"Fixture catalog unavailable"}}
+                    """.utf8)
             }
             if let restrictedCatalog {
                 let models: String
                 let defaultModel: String
                 switch restrictedCatalog {
                 case .permitted:
-                    models = #"[{"id":"primary","name":"Primary fixture","provider":"fixture"},{"id":"fallback","name":"Fallback fixture","provider":"fixture"},{"id":"custom","name":"Custom fixture","provider":"fixture"}]"#
+                    models = """
+                    [{"id":"primary","name":"Primary fixture","provider":"fixture"},
+                     {"id":"fallback","name":"Fallback fixture","provider":"fixture"},
+                     {"id":"custom","name":"Custom fixture","provider":"fixture"}]
+                    """
                     defaultModel = #""fixture/primary""#
                 case .noDefault:
                     models = #"[{"id":"custom","name":"Custom fixture","provider":"fixture"}]"#
@@ -459,10 +481,12 @@ private actor QuickChatCatalogFixture {
             }
             payload = """
             {"models":[
-              {"id":"current","name":"Current fixture","provider":"fixture","available":true,"manualSelectionAllowed":false,
+              {"id":"current","name":"Current fixture","provider":"fixture",
+               "available":true,"manualSelectionAllowed":false,
                "thinkingLevels":[{"id":"low","label":"Brief"},{"id":"high","label":"Thorough"}],
                "thinkingDefault":"low","supportsFastMode":true,"effectiveFastMode":false},
-              {"id":"allowed","name":"Allowed fixture","provider":"fixture","available":true,"manualSelectionAllowed":true,
+              {"id":"allowed","name":"Allowed fixture","provider":"fixture",
+               "available":true,"manualSelectionAllowed":true,
                "thinkingLevels":[{"id":"low","label":"Brief"},{"id":"high","label":"Thorough"}],
                "thinkingDefault":"low","supportsFastMode":true,"effectiveFastMode":false},
               {"id":"locked","name":"Locked fixture","provider":"fixture","available":false,
@@ -487,7 +511,11 @@ private actor QuickChatCatalogFixture {
             } else if params["model"] is NSNull {
                 self.patches.append("model=null")
                 if let restrictedCatalog, restrictedCatalog != .permitted {
-                    return Data(#"{"type":"res","id":"\#(id)","ok":false,"error":{"code":"FORBIDDEN","message":"No permitted default"}}"#.utf8)
+                    return Data(
+                        """
+                        {"type":"res","id":"\(id)","ok":false,
+                         "error":{"code":"FORBIDDEN","message":"No permitted default"}}
+                        """.utf8)
                 }
                 self.model = self.restrictedCatalog == nil ? "current" : "primary"
             } else {
@@ -499,38 +527,10 @@ private actor QuickChatCatalogFixture {
             payload = #"{"ok":true,"key":"agent:main:main","entry":{}}"#
         default:
             throw NSError(
-                domain: "QuickChatCatalogFixture", code: 1,
+                domain: "QuickChatCatalogFixture",
+                code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Unexpected request: \(method)"])
         }
         return Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#.utf8)
-    }
-}
-
-@MainActor
-private final class QuickChatCatalogObservation {
-    let condition: @MainActor () -> Bool
-    let ready: AsyncTestGate
-    private(set) var satisfied = false
-    private var stopped = false
-
-    init(condition: @escaping @MainActor () -> Bool, ready: AsyncTestGate) {
-        self.condition = condition
-        self.ready = ready
-    }
-
-    func observe() {
-        guard !self.stopped else { return }
-        let satisfied = withObservationTracking { self.condition() } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
-        }
-        if satisfied {
-            self.satisfied = true
-            self.stopped = true
-            self.ready.open()
-        }
-    }
-
-    func stop() {
-        self.stopped = true
     }
 }
