@@ -38,6 +38,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -204,8 +205,7 @@ export async function handleAgentExecutionError(params: {
       }),
       ...(!payload.text &&
         isGenericRunnerFailure &&
-        run.inputProvenance?.kind === "internal_system" &&
-        run.inputProvenance.sourceTool === "session_state" && { suppressErrorNotice: true }),
+        isHostGeneratedInputProvenance(run.inputProvenance) && { suppressErrorNotice: true }),
       ...terminalMetadata,
     });
     turn.replyOperation?.fail("run_failed", err);

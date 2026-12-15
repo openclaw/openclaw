@@ -89,7 +89,7 @@ it.for([
             {
               ...scope,
               source: "session_state",
-              replyExpectation: optional ? "optional" : undefined,
+              replyExpectation: optional || sequence === 2 ? "optional" : undefined,
               expectedTarget: await captureSessionEventTargetForHost(
                 scope.agentId,
                 scope.sessionKey,
@@ -116,7 +116,7 @@ it.for([
         }
         expect(events).toHaveLength(1);
         await persistGatewaySessionLifecycleEvent({ ...scope, event: events[0]! });
-        if (optional) {
+        if (optional || (!wake && visible)) {
           runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
             await startEmbeddedTurn(params, "successful reconciliation");
             return {
