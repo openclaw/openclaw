@@ -426,3 +426,53 @@ it.each(["down", "down in text", "modified down", "edit", "replace edge"] as con
     }
   },
 );
+
+it("recovers the complete selected prompt from loaded and unloaded history", async () => {
+  const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
+  const excerpt = {
+    role: "user",
+    content: "Excerpt",
+    __openclaw: { id: "older-id", truncated: true },
+  };
+  const prompt = { ...excerpt, __openclaw: { id: "loaded-id", truncated: true } };
+  const full = "Complete prompt with final instruction.";
+  const request = vi.fn(async (method: string, params: { messageId?: string }) => {
+    if (method === "chat.history") {
+      return { messages: [excerpt], hasMore: false, sessionId: "session-id" };
+    }
+    if (method === "chat.message.get" && params.messageId === "loaded-id") {
+      return response.promise;
+    }
+    if (method === "chat.message.get" && params.messageId === "older-id") {
+      return { ok: true, message: { role: "user", content: "Older complete prompt" } };
+    }
+    throw new Error(`Unexpected recall request: ${method}`);
+  });
+  const { state } = createNativeShowEarlierPane(request, 203);
+  state.connected = true;
+  state.currentSessionId = "session-id";
+  state.chatMessage = "Unsent draft";
+  state.chatMessages = [prompt];
+  const initial = state.chatMessages;
+  const press = (key: "ArrowUp" | "ArrowDown") => {
+    const caret = key === "ArrowUp" ? 0 : state.chatMessage.length;
+    return state.handleChatInputHistoryKey({ key, selectionStart: caret, selectionEnd: caret });
+  };
+  const pending = press("ArrowUp");
+  expect(state.chatMessage).toBe("Unsent draft");
+  response.resolve({ ok: true, message: { role: "user", content: full } });
+  await pending;
+  expect(state.chatMessage).toBe(full);
+  await press("ArrowUp");
+  expect(state.chatMessage).toBe("Older complete prompt");
+  expect(state.chatMessages).toBe(initial);
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "chat.message.get",
+    "chat.history",
+    "chat.message.get",
+  ]);
+  await press("ArrowDown");
+  expect(state.chatMessage).toBe(full);
+  await press("ArrowDown");
+  expect(state.chatMessage).toBe("Unsent draft");
+});

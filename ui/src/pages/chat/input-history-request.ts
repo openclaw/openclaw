@@ -1,5 +1,9 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { lazyModule } from "solid-js";
+import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   captureOlderHistoryClaim,
   chatHistoryBoundarySelector,
@@ -7,7 +11,13 @@ import {
 } from "./chat-history-request.ts";
 import { acceptsHistoryResult, setChatError } from "./chat-history-state.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import type { ChatInputHistoryRound, ChatInputHistoryState } from "./input-history.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+import { resolveChatAgentId } from "./chat-state-route.ts";
+import {
+  handleChatInputHistoryKey,
+  type ChatInputHistoryRound,
+  type ChatInputHistoryState,
+} from "./input-history.ts";
 
 const olderPrompts = lazyModule(() => import("./input-history-older.ts"));
 
@@ -84,4 +94,38 @@ export function extendInputHistory(
   };
   round.older = older;
   return older.next();
+}
+
+export function createInputHistoryNavigation(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+): ChatPageHost["handleChatInputHistoryKey"] {
+  const recovery: NonNullable<Parameters<typeof handleChatInputHistoryKey>[3]> = {
+    load: async (messageId, sessionId, current) => {
+      const sessionKey = state.sessionKey;
+      const agentId = resolveChatAgentId(state);
+      const { createSidebarFullMessageLoader } = await import("./chat-pane-sidebar-layout.ts");
+      if (!current()) return null;
+      setChatError(state, null);
+      const result = await createSidebarFullMessageLoader(
+        state,
+        gateway,
+      )?.({
+        messageId,
+        sessionId: sessionId ?? undefined,
+        sessionKey,
+        agentId,
+        maxChars: CHAT_MESSAGE_MAX_CHARS,
+      });
+      const message = asOptionalRecord(result?.message);
+      return result?.ok &&
+        message?.role === "user" &&
+        asOptionalRecord(message["__openclaw"])?.truncated !== true
+        ? (extractText(message) ?? null)
+        : null;
+    },
+    unavailable: () => setChatError(state, t("chat.messages.fullContentLoadExhausted")),
+  };
+  return (input) =>
+    handleChatInputHistoryKey(state, input, (round) => extendInputHistory(state, round), recovery);
 }

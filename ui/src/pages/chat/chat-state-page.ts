@@ -58,12 +58,8 @@ import {
   clearSessionWorkspacePreviews,
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
-import { extendInputHistory } from "./input-history-request.ts";
-import {
-  handleChatDraftChange,
-  handleChatInputHistoryKey,
-  resetChatInputHistoryNavigation,
-} from "./input-history.ts";
+import { createInputHistoryNavigation } from "./input-history-request.ts";
+import { handleChatDraftChange, resetChatInputHistoryNavigation } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -305,8 +301,7 @@ export function createPageState(
   };
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
-  state.handleChatInputHistoryKey = (input) =>
-    handleChatInputHistoryKey(state, input, (round) => extendInputHistory(state, round));
+  state.handleChatInputHistoryKey = createInputHistoryNavigation(state, context.gateway);
   initializeChatPaneSettings(state, page);
   attachChatRealtimeActions(
     state,

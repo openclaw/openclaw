@@ -18,11 +18,16 @@ import type { ChatState } from "./chat-state-contract.ts";
 import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
+  selectChatInput,
   type ChatInputHistoryState,
   type ChatInputHistoryRound,
 } from "./input-history.ts";
 
-function appendOlderInputs(items: string[], messages: unknown[], end = messages.length) {
+function appendOlderInputs(
+  items: ChatInputHistoryRound["items"],
+  messages: unknown[],
+  end = messages.length,
+) {
   if (end <= 0) {
     return;
   }
@@ -56,19 +61,13 @@ export async function recallOlderInput(
     }
   }
   input.recallError = undefined;
-  const select = (text: string) => {
-    round.index = index + 1;
-    input.chatMessage = text;
-    input.chatMentions = [];
-    return "up" as const;
-  };
   const messages = input.chatMessages;
   if (round.firstMessage !== messages[0]) {
     appendOlderInputs(items, messages, messages.indexOf(round.firstMessage));
     round.firstMessage = messages[0];
     const next = items[index + 1];
     if (next !== undefined) {
-      return select(next);
+      return selectChatInput(input, round, index + 1, current);
     }
   }
   if (!claim) {
@@ -109,7 +108,7 @@ export async function recallOlderInput(
       }
       const older = items[index + 1];
       if (older !== undefined) {
-        return select(older);
+        return selectChatInput(input, round, index + 1, current);
       }
     }
   } catch (error) {
