@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-case "${CONTROL_INCLUDE_ALERT:-false}" in true|false) ;; *) exit 2 ;; esac
+case "${CONTROL_INCLUDE_ALERT:-false}" in true) ;; *) exit 2 ;; esac
 export CONTROL_INCLUDE_ALERT="${CONTROL_INCLUDE_ALERT:-false}"
 
 fixture_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +17,7 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'post-authorization-propagation-control',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'explicit-permission-scheduling-control',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
                'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_REFERENCE_GUI_PRESENT')),
                'qualifiesCurrentTarget':False, 'status': 'failed',
@@ -105,7 +105,7 @@ p.write_text(json.dumps(d,indent=2))
 OBS
 }
 
-cp "$fixture_dir/App.swift" "$fixture_dir/project.yml" "$work/"
+cp "$fixture_dir/App.swift" "$fixture_dir/project.yml" "$fixture_dir/UITests.swift" "$work/"
 xcodebuild -version > "$work/xcode.txt"
 xcrun simctl list runtimes --json > "$work/runtimes.json"
 python3 - <<'PY'
@@ -133,7 +133,7 @@ if ! xcodebuild -project "$work/NotificationAuthorizationControl.xcodeproj" \
   -scheme NotificationAuthorizationControl -configuration Debug -sdk iphonesimulator \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/build" \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual PROVISIONING_PROFILE= PROVISIONING_PROFILE_SPECIFIER= \
-  build > "$work/build.log" 2>&1; then
+  build-for-testing > "$work/build.log" 2>&1; then
   python3 - <<'PY'
 import os, pathlib, re
 lines=(pathlib.Path(os.environ['CONTROL_WORK'])/'build.log').read_text(errors='replace').splitlines()
@@ -148,20 +148,50 @@ xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
 capture_services before-launch || true
-stage launch
-if [[ "$CONTROL_INCLUDE_ALERT" == true ]]; then
-  xcrun simctl launch --terminate-running-process "$sim" "$bundle" --include-alert >/dev/null
-else
-  xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
+stage ui-test
+test_run="$(CONTROL_PRODUCTS="$work/build/Build/Products" python3 - <<'TEST_RUN'
+import os,pathlib
+paths=list(pathlib.Path(os.environ['CONTROL_PRODUCTS']).glob('*.xctestrun'))
+assert len(paths)==1, 'expected one owned xctestrun'
+print(paths[0])
+TEST_RUN
+)"
+ui_exit=0
+ui_tests_validated=0
+if ! xcodebuild -xctestrun "$test_run" -parallel-testing-enabled NO   -destination "platform=iOS Simulator,id=$sim"   -only-testing:NotificationPermissionUITests/NotificationPermissionUITests   -resultBundlePath "$work/permission.xcresult" -collect-test-diagnostics never   test-without-building > "$work/ui.log" 2>&1; then
+  ui_exit=1
 fi
+if [[ "$ui_exit" == 0 ]] && xcrun xcresulttool get test-results tests   --path "$work/permission.xcresult" --compact > "$work/tests.json"; then
+  repo_root="$(cd "$fixture_dir/../../.." && pwd)"
+  if node --input-type=module - "$work/tests.json" "$repo_root/scripts/lib/ios-test-results.mjs" <<'TEST_RESULTS'
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const {requireExactTestResults}=await import(pathToFileURL(process.argv[3]).href);
+requireExactTestResults(JSON.parse(readFileSync(process.argv[2],'utf8')), [
+  'NotificationPermissionUITests/NotificationPermissionUITests/testExplicitPermissionAllowsPendingNotification',
+]);
+TEST_RESULTS
+  then ui_tests_validated=1; else ui_exit=1; fi
+else
+  ui_exit=1
+fi
+if [[ "$ui_exit" != 0 ]]; then
+  python3 - <<'UI_ERRORS'
+import os,pathlib,re
+lines=(pathlib.Path(os.environ['CONTROL_WORK'])/'ui.log').read_text(errors='replace').splitlines()
+for line in [x for x in lines if any(s in x for s in ['error:','failed','XCTAssert'])][-10:]:
+    print(re.sub(r'/[^\s:]+/', '<path>/', line)[:300])
+UI_ERRORS
+fi
+export CONTROL_UI_EXIT="$ui_exit" CONTROL_UI_TESTS_VALIDATED="$ui_tests_validated"
 container="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
 probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','schedulingAttemptCount','firstSchedulingErrorCode'}
-states={'schedule-refused','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing','passed-after-refusal'}
-terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing','passed-after-refusal'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting','authorizationMode'}
+states={'ready-for-permission','initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
+terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
 latest=None
 deadline=time.monotonic()+90
 while time.monotonic()<deadline:
@@ -169,33 +199,32 @@ while time.monotonic()<deadline:
         value=json.loads(result.read_text())
         assert set(value)<=allowed and value['state'] in states
         assert value['schema']==1 and type(value['schema']) is int
+        assert value['authorizationMode']=='explicit-alert'
         assert value['errorCategory'] in {'none','user-notifications','other'}
         assert value['schedulingErrorCategory'] in {'none','user-notifications','other'}
         assert type(value['includeAlert']) is bool and value['includeAlert']==(os.environ['CONTROL_INCLUDE_ALERT']=='true')
         assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','schedulingCallbackReceived','pendingObserved','pendingRemoved'])
-        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,90000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,90000),('initialReadinessMs',0,90000),('schedulingElapsedMs',0,90000),('alertSetting',0,2),('schedulingErrorCode',-1000000,1000000),('schedulingAttemptCount',0,40),('firstSchedulingErrorCode',-1000000,1000000)]:
+        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,180000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,90000),('initialReadinessMs',0,90000),('schedulingElapsedMs',0,90000),('alertSetting',0,2),('schedulingErrorCode',-1000000,1000000)]:
             if key in value: assert type(value[key]) is int and lower<=value[key]<=upper
         assert {'applicationState','elapsedMs'} <= set(value)
         if 'granted' in value: assert type(value['granted']) is bool
-        if value['state'] in {'passed','passed-after-refusal'}:
+        if value['state']=='passed':
             assert value['callbackReceived'] and value['callbackArrived'] and value.get('granted') is True
             assert value['initialSettingsReceived'] and value['initialSettingsArrived'] and value.get('initialAuthorizationStatus')==0
-            assert value.get('authorizationStatus')==3 and value['errorCategory']=='none'
+            assert value.get('authorizationStatus')==2 and value['errorCategory']=='none'
             assert 'errorCode' not in value
             assert value['schedulingCallbackReceived'] and value['pendingObserved'] and value['pendingRemoved']
-            assert value['initialReadinessMs']<=60000 and value['authorizationElapsedMs']<=10000 and value['schedulingElapsedMs']<=10000
+            assert value['initialReadinessMs']<=60000 and value['authorizationElapsedMs']<=30000 and value['schedulingElapsedMs']<=10000
             assert value['schedulingErrorCategory']=='none' and 'schedulingErrorCode' not in value
-            if value['state']=='passed-after-refusal':
-                assert value['schedulingAttemptCount']>1 and value.get('firstSchedulingErrorCode')==2003
-            else:
-                assert value['schedulingAttemptCount']==1 and 'firstSchedulingErrorCode' not in value
         latest=value
         if value['state'] in terminal: break
     time.sleep(0.2)
 d=json.loads(p.read_text()); d['app']=latest; d['stage']='complete'
 if latest and latest.get('initialSettingsReceived') and 'initialReadinessMs' in latest:
     d['initialReadinessMs']=latest['initialReadinessMs']
-d['status']='passed' if latest and latest['state'] in {'passed','passed-after-refusal'} else 'failed'
+d['uiTestExitCode']=int(os.environ['CONTROL_UI_EXIT'])
+d['uiTestsValidated']=os.environ['CONTROL_UI_TESTS_VALIDATED']=='1'
+d['status']='passed' if latest and latest['state']=='passed' and d['uiTestExitCode']==0 and d['uiTestsValidated'] else 'failed'
 if not latest or latest['state'] not in terminal: d['failure']='host-deadline'
 p.write_text(json.dumps(d,indent=2))
 raise SystemExit(0 if d['status']=='passed' else 1)

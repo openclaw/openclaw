@@ -33,6 +33,9 @@ final class ControlAppDelegate: UIResponder, UIApplicationDelegate {
 @MainActor
 final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var requestButton: UIButton?
+    private var resultLabel: UILabel?
+    private var initialSettingsCompletedAt: Double?
     private var started = false
     private var finished = false
     private var initialSettingsReceived = false
@@ -46,8 +49,6 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let notificationIdentifier = "openclaw-notification-control"
     private var schedulingStartedAt: Double?
     private var schedulingCallbackReceived = false
-    private var schedulingAttemptCount = 0
-    private var firstSchedulingErrorCode: Int?
     private var schedulingErrorCategory = "none"
     private var schedulingErrorCode: Int?
     private var pendingObserved = false
@@ -71,6 +72,27 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene)
         let controller = UIViewController()
         controller.view.backgroundColor = .systemBackground
+        let label = UILabel()
+        label.text = "waiting"
+        label.isAccessibilityElement = true
+        label.accessibilityIdentifier = "NotificationControl.Result"
+        label.accessibilityLabel = "Notification control result"
+        self.resultLabel = label
+        let button = UIButton(type: .system)
+        button.setTitle("Request notifications", for: .normal)
+        button.accessibilityIdentifier = "NotificationControl.Request"
+        button.isEnabled = false
+        button.addTarget(self, action: #selector(self.requestPermission), for: .touchUpInside)
+        self.requestButton = button
+        let stack = UIStackView(arrangedSubviews: [label, button])
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: controller.view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: controller.view.centerYAnchor),
+        ])
         window.rootViewController = controller
         window.makeKeyAndVisible()
         self.window = window
@@ -103,23 +125,31 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     self.write("initial-state-unexpected")
                     return
                 }
-                self.requestAuthorization()
+                self.initialSettingsCompletedAt = ProcessInfo.processInfo.systemUptime
+                self.requestButton?.isEnabled = true
+                self.write("ready-for-permission")
             }
         }
+    }
+
+    @objc private func requestPermission() {
+        guard self.initialSettingsReceived, !self.finished, self.authorizationStartedAt == nil else { return }
+        self.requestButton?.isEnabled = false
+        self.requestAuthorization()
     }
 
     private func requestAuthorization() {
         self.authorizationStartedAt = ProcessInfo.processInfo.systemUptime
         self.authorizationTimerActive = true
         self.write("request-started")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
             guard !self.finished, self.authorizationTimerActive else { return }
             self.finished = true
             self.write(self.callbackReceived ? "final-settings-timeout" : "authorization-timeout")
         }
         let center = UNUserNotificationCenter.current()
         let arrival = self.callbackArrival
-        let options: UNAuthorizationOptions = self.includeAlert ? [.alert, .provisional] : [.provisional]
+        let options: UNAuthorizationOptions = [.alert]
         center.requestAuthorization(options: options) { @Sendable [weak self, arrival] ok, error in
             arrival.mark()
             let category: String
@@ -142,7 +172,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     let authorization = settings.authorizationStatus.rawValue
                     let center = settings.notificationCenterSetting.rawValue
                     let alert = settings.alertSetting.rawValue
-                    let provisional = settings.authorizationStatus == .provisional
+                    let authorized = settings.authorizationStatus == .authorized
                     DispatchQueue.main.async {
                         guard let self, !self.finished else { return }
                         self.authorizationTimerActive = false
@@ -150,7 +180,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                         self.authorizationStatus = authorization
                         self.notificationCenterSetting = center
                         self.alertSetting = alert
-                        guard ok, provisional, self.errorCategory == "none" else {
+                        guard ok, authorized, self.errorCategory == "none" else {
                             self.finished = true
                             self.write("failed")
                             return
@@ -172,18 +202,6 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
             self.write("schedule-timeout")
         }
-        self.attemptSchedule()
-    }
-
-    private func attemptSchedule() {
-        guard !self.finished, let started = self.schedulingStartedAt else { return }
-        guard ProcessInfo.processInfo.systemUptime - started < 10 else {
-            self.finished = true
-            self.write("schedule-timeout")
-            return
-        }
-        self.schedulingAttemptCount += 1
-        let identifier = self.notificationIdentifier
         let content = UNMutableNotificationContent()
         content.title = "OpenClaw simulator fidelity"
         content.body = "Synthetic notification delivery probe"
@@ -211,16 +229,8 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 self.schedulingErrorCategory = category
                 self.schedulingErrorCode = code
                 guard category == "none" else {
-                    if category == "user-notifications", code == 2003 {
-                        if self.firstSchedulingErrorCode == nil { self.firstSchedulingErrorCode = code }
-                        self.write("schedule-refused")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
-                            self?.attemptSchedule()
-                        }
-                    } else {
-                        self.finished = true
-                        self.write("schedule-failed")
-                    }
+                    self.finished = true
+                    self.write("schedule-failed")
                     return
                 }
                 UNUserNotificationCenter.current().getPendingNotificationRequests { @Sendable [weak self] requests in
@@ -234,9 +244,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                                 self.pendingObserved = observed
                                 self.pendingRemoved = removed
                                 self.finished = true
-                                self.write(observed && removed
-                                    ? (self.firstSchedulingErrorCode == nil ? "passed" : "passed-after-refusal")
-                                    : "schedule-missing")
+                                self.write(observed && removed ? "passed" : "schedule-missing")
                             }
                         }
                 }
@@ -245,8 +253,11 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func write(_ state: String) {
+        self.resultLabel?.text = state
+        self.resultLabel?.accessibilityValue = state
         var result: [String: Any] = [
             "schema": 1,
+            "authorizationMode": "explicit-alert",
             "state": state,
             "applicationState": UIApplication.shared.applicationState.rawValue,
             "initialSettingsReceived": self.initialSettingsReceived,
@@ -256,7 +267,6 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "errorCategory": self.errorCategory,
             "includeAlert": self.includeAlert,
             "schedulingCallbackReceived": self.schedulingCallbackReceived,
-            "schedulingAttemptCount": self.schedulingAttemptCount,
             "schedulingErrorCategory": self.schedulingErrorCategory,
             "pendingObserved": self.pendingObserved,
             "pendingRemoved": self.pendingRemoved,
@@ -266,14 +276,13 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             result["initialAuthorizationStatus"] = status
         }
         if let start = authorizationStartedAt {
-            result["initialReadinessMs"] = Int((start - self.startedAt) * 1000)
+            result["initialReadinessMs"] = Int(((self.initialSettingsCompletedAt ?? start) - self.startedAt) * 1000)
             result["authorizationElapsedMs"] =
                 Int(((self.authorizationCompletedAt ?? ProcessInfo.processInfo.systemUptime) - start) * 1000)
         }
         if let start = schedulingStartedAt {
             result["schedulingElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
-        if let code = firstSchedulingErrorCode { result["firstSchedulingErrorCode"] = code }
         if let code = schedulingErrorCode {
             result["schedulingErrorCode"] = code
         }

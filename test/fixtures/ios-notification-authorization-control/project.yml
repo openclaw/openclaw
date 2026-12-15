@@ -23,8 +23,28 @@ targets:
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+  NotificationPermissionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests.swift
+    dependencies:
+      - target: NotificationAuthorizationControl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openclaw.notification-permission-tests
+        TEST_TARGET_NAME: NotificationAuthorizationControl
+        SWIFT_VERSION: "6.0"
+        CODE_SIGNING_ALLOWED: "YES"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        GENERATE_INFOPLIST_FILE: "YES"
 schemes:
   NotificationAuthorizationControl:
     build:
       targets:
         NotificationAuthorizationControl: all
+        NotificationPermissionUITests: [test]
+    test:
+      targets:
+        - NotificationPermissionUITests

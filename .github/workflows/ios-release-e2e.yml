@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include_alert: [false]
+        include_alert: [true]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +29,7 @@ jobs:
           import json, os, pathlib, platform, re, subprocess
           proof=pathlib.Path(os.environ['RUNNER_TEMP'])/'notification-authorization-control.json'
           d={'schema':1,'kind':'installed-sdk-admission','sourceSha':os.environ['GITHUB_SHA'],
-             'comparisonRole':'post-authorization-propagation-control','qualifiesCurrentTarget':False,'status':'failed',
+             'comparisonRole':'explicit-permission-scheduling-control','qualifiesCurrentTarget':False,'status':'failed',
              'architecture':platform.machine()}
           proof.write_text(json.dumps(d))
           def output(args):
