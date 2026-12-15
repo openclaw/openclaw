@@ -17,8 +17,19 @@ export function resolveTelegramAutoThreadId(params: {
     return undefined;
   }
   const parsedChannel = parseTelegramTarget(context.currentChannelId);
-  return normalizeLowercaseStringOrEmpty(parsedTo.chatId) ===
-    normalizeLowercaseStringOrEmpty(parsedChannel.chatId)
-    ? String(threadId)
-    : undefined;
+  const targetChatId = normalizeLowercaseStringOrEmpty(parsedTo.chatId);
+  if (targetChatId !== normalizeLowercaseStringOrEmpty(parsedChannel.chatId)) {
+    return undefined;
+  }
+  // A chat-scoped thread token (for example "1234:42") may only be inherited by
+  // the chat it was scoped to; account markers such as "telegram-account-b" are
+  // not scoped tokens and never reach this point.
+  const scopedThread = parseTelegramTarget(context.currentThreadTs);
+  if (
+    scopedThread.messageThreadId != null &&
+    targetChatId !== normalizeLowercaseStringOrEmpty(scopedThread.chatId)
+  ) {
+    return undefined;
+  }
+  return String(threadId);
 }

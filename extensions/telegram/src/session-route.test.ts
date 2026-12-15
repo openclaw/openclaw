@@ -455,6 +455,8 @@ describe("telegramPlugin reply threading", () => {
     ["telegram:-1001", "telegram:-1001", "42.5", undefined],
     ["telegram:-1001", "telegram:-1001", "-1001:42", "42"],
     ["telegram:-1001", "telegram:-1001", "-1001:topic:42", "42"],
+    ["telegram:1234", "telegram:1234", "1234:42", "42"],
+    ["telegram:-1001", "telegram:-1001", "-1002:42", undefined],
   ] as const)(
     "respects the registered thread selection for %s",
     (to, currentChannelId, currentThreadTs, expected) => {
