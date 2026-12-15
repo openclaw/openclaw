@@ -401,6 +401,43 @@ describe("sendPoll channel normalization", () => {
   );
 
   it.each(["send", "poll"] as const)(
+    "honors the selected Gateway endpoint for %s without enabling local delivery",
+    async (method) => {
+      setDemoPollRegistry({ deliveryMode: "gateway" });
+      const cfg = { channels: { "demo-alias-channel": { enabled: false } } };
+      const dispatch = (gateway: OutboundMessageGatewayOptionsInput) => {
+        const params = { cfg, gateway, channel: "demo-alias-channel" };
+        return method === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(dispatch({ config: { gateway: { mode: "local" } } })).rejects.toThrow(
+        "Channel demo-alias-channel is disabled",
+      );
+      await expect(
+        dispatch({ url: "wss://gateway.example", mode: GATEWAY_CLIENT_MODES.BACKEND }),
+      ).rejects.toThrow("Channel demo-alias-channel is disabled");
+      expect(callGatewayMock).not.toHaveBeenCalled();
+      for (const gateway of [
+        {
+          config: {
+            gateway: { mode: "remote" as const, remote: { url: "wss://gateway.example" } },
+          },
+        },
+        { localPortOverride: 18789, ignoreEnvUrlOverride: true },
+        { url: "wss://gateway.example" },
+      ]) {
+        callGatewayMock.mockResolvedValueOnce({ messageId: "delegated" });
+        await expect(dispatch(gateway)).resolves.toMatchObject({
+          result: { messageId: "delegated" },
+        });
+        expect(callGatewayMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({ method, ...gateway }),
+        );
+      }
+      expect(callGatewayMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "keeps hosted %s delivery on its bound Gateway",
     async (method) => {
       setDemoPollRegistry({ deliveryMode: "gateway" });

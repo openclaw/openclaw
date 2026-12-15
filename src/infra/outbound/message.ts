@@ -285,11 +285,16 @@ async function resolveSendChannel(
   >,
   cfg: OpenClawConfig,
 ) {
+  const gateway =
+    params.gateway && !params.gatewayOwnedDelivery && !params.dryRun
+      ? resolveOutboundMessageGatewayOptions(params.gateway)
+      : undefined;
   const boundGateway =
-    params.gateway &&
-    !params.gatewayOwnedDelivery &&
-    !params.dryRun &&
-    (params.gateway?.request || resolveOutboundMessageGatewayOptions(params.gateway).url?.trim());
+    gateway &&
+    (params.gateway?.request ||
+      gateway.url?.trim() ||
+      gateway.localPortOverride !== undefined ||
+      (gateway.config?.gateway?.mode === "remote" && gateway.config.gateway.remote?.url?.trim()));
   let plugin = params.preparedPlugin;
   if (!plugin && boundGateway) {
     const channel = normalizeMessageChannel(params.channel);
