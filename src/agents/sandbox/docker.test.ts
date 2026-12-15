@@ -21,6 +21,7 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     podmanMachineExitCode: 0,
     podmanDnsAddress: "192.0.2.10",
     podmanDnsAdditionalAddress: undefined as string | undefined,
+    podmanDnsUnresolvableHost: undefined as string | undefined,
     podmanSshHost: undefined as string | null | undefined,
     gatewayContainerized: false,
     podmanClientVersion: "podman version 5.0.0\n",
@@ -142,7 +143,10 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 }));
 vi.mock("node:dns/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:dns/promises")>()),
-  lookup: vi.fn(async (_hostname: string, options?: { all?: boolean }) => {
+  lookup: vi.fn(async (hostname: string, options?: { all?: boolean }) => {
+    if (hostname === spawnState.podmanDnsUnresolvableHost) {
+      throw Object.assign(new Error("hostname not found"), { code: "ENOTFOUND" });
+    }
     const address = { address: spawnState.podmanDnsAddress, family: 4 };
     return options?.all
       ? [
@@ -375,6 +379,24 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
           .catch((cause: unknown) => cause);
         expect(error).toMatchObject({ code: "INVALID_CONFIG" });
         expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+      },
+    );
+  });
+
+  it("classifies a nonlocal SSH-only alias before contacting it", async () => {
+    spawnState.podmanDnsUnresolvableHost = "remote-alias";
+    spawnState.podmanSshHost = "192.0.2.10";
+    spawnState.infoAvailable.podman = false;
+    await withEnvAsync(
+      {
+        CONTAINER_CONNECTION: "",
+        CONTAINER_HOST: "ssh://remote-alias/run/user/1000/podman/podman.sock",
+      },
+      async () => {
+        await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toBeInstanceOf(
+          podmanRuntime.UnsupportedPodmanRemoteConnectionError,
+        );
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(false);
       },
     );
   });

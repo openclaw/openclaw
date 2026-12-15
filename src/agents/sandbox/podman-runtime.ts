@@ -177,9 +177,6 @@ async function isPodmanMachineConnection(params: {
   }
   const sameHost = await isSameHostPodmanEndpoint(hostname);
   if (sameHost !== true) {
-    if (sameHost !== false) {
-      return undefined;
-    }
     if (uri.protocol === "ssh:") {
       const ssh = await resolveSshConfig(
         {
@@ -195,7 +192,7 @@ async function isPodmanMachineConnection(params: {
       );
       return ssh?.host && (await isSameHostPodmanEndpoint(ssh.host)) === false ? false : undefined;
     }
-    return false;
+    return sameHost === false ? false : undefined;
   }
   const machineHost =
     parseHostForAddressChecks(hostname)?.isLocalhost || isLoopbackIpAddress(hostname);
