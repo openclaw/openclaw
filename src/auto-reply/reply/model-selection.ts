@@ -52,7 +52,7 @@ import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
 import {
   applyModelOverrideToSessionEntry,
-  isRunModelSelectionLocked,
+  isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
 import * as storedModelOverrides from "../../sessions/stored-model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -214,7 +214,7 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
-  const modelSelectionLocked = isRunModelSelectionLocked(sessionEntry);
+  const modelSelectionLocked = isModelSelectionLocked(sessionEntry, "run");
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>

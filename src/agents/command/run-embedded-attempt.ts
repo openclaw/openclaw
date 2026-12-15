@@ -14,7 +14,6 @@ import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
   isModelSelectionLocked,
-  isRunModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
@@ -306,7 +305,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         provider,
         model,
       };
-      const effectiveFallbacksOverride = isRunModelSelectionLocked(sessionEntry)
+      const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry, "run")
         ? []
         : (params.opts.modelFallbacksOverride ??
           resolveEffectiveModelFallbacks({
@@ -331,7 +330,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           prompt: body,
           images: params.opts.images,
           cwd,
-          modelSelectionLocked: isRunModelSelectionLocked(sessionEntry),
+          modelSelectionLocked: isModelSelectionLocked(sessionEntry, "run"),
           context: {
             trigger: "user",
             ...buildAgentHookContextChannelFields({

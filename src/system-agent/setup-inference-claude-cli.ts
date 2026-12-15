@@ -1,5 +1,13 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareProviderSyntheticAuthWithPlugin } from "../plugins/provider-runtime.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
+
+export function claudeSetupCommands() {
+  return loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+    resolveClaudeCommand: () => string;
+    claudeLoginInstructions: (env: NodeJS.ProcessEnv) => { setup: string; login: string };
+  }>({ dirName: "anthropic", artifactCandidates: ["cli-auth-api.js"] });
+}
 
 export async function describeClaudeCliAuthFailure(
   config: OpenClawConfig,
@@ -22,10 +30,14 @@ export async function describeClaudeCliAuthFailure(
   if (login && login.nativeAuth?.display?.kind !== "subscription") {
     return { error };
   }
+  const guidance = claudeSetupCommands()?.claudeLoginInstructions(process.env);
+  const reason = login
+    ? "Claude Code’s sign-in expired or was revoked."
+    : "Claude Code isn’t signed in.";
   return {
-    error: login
-      ? "Claude Code’s sign-in expired or was revoked. Run claude auth login, then try again."
-      : "Claude Code isn’t signed in. Run claude auth login, then try again.",
+    error: guidance
+      ? `${reason} ${guidance.setup}Run ${guidance.login}, then try again.`
+      : `${reason} Reconnect Claude in Settings → Models.`,
     activationRecovery: "claude-code-sign-in",
   };
 }

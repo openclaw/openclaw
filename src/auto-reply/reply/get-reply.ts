@@ -29,7 +29,7 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
-  isRunModelSelectionLocked,
+  isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -407,7 +407,10 @@ async function resolveReplyFromConfig(
           )))
         : undefined;
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
-    const utilityModelSelectionLocked = isRunModelSelectionLocked(preprocessingState?.sessionEntry);
+    const utilityModelSelectionLocked = isModelSelectionLocked(
+      preprocessingState?.sessionEntry,
+      "run",
+    );
 
     if (mediaUnderstandingRequested) {
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
@@ -492,7 +495,7 @@ async function resolveReplyFromConfig(
     } = sessionState;
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
-    const sessionModelSelectionLocked = isRunModelSelectionLocked(sessionEntry);
+    const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry, "run");
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,

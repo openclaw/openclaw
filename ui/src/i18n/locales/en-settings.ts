@@ -1181,12 +1181,12 @@ const enSettings = {
       noAccounts: "No saved accounts for this provider yet.",
       connectAccount: "Add an account",
       apiKeyHint: "Use an API key from your provider account.",
-      claudeApiHint: "Anthropic bills API usage separately from your Claude subscription.",
+      claudeDescription: "How would you like to use Claude?",
+      claudeApiHint: "API usage is billed separately from your Claude subscription.",
       claudeVerified:
-        "Tested {model} through Claude Code. Your default is unchanged. Start a chat below to use this connection.",
+        "{model} is ready to use with your Claude subscription. Your default is unchanged.",
       claudeSubscription: "Claude subscription",
-      claudeSubscriptionHint:
-        "Use Claude Code on the Gateway computer. Plan limits and extra usage charges may apply.",
+      claudeSubscriptionHint: "Sign in with your Claude account. No API key needed.",
       apiKeyFor: "{provider} API key",
       compareMethods: "Compare sign-in methods",
       noProviders: "No providers available yet.",

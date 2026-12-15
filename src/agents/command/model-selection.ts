@@ -20,7 +20,7 @@ import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessi
 import {
   applyModelOverrideToSessionEntry,
   ModelSelectionLockedError,
-  isRunModelSelectionLocked,
+  isModelSelectionLocked,
   repairProviderWrappedModelOverride,
 } from "../../sessions/model-overrides.js";
 import {
@@ -139,7 +139,7 @@ export async function resolveEmbeddedModelSelection(params: {
       : undefined;
   const explicitModelOverride = explicitModelSelection?.model;
   const hasExplicitRunOverride = Boolean(explicitProviderOverride || explicitModelOverride);
-  if (hasExplicitRunOverride && isRunModelSelectionLocked(sessionEntry)) {
+  if (hasExplicitRunOverride && isModelSelectionLocked(sessionEntry, "run")) {
     throw new ModelSelectionLockedError();
   }
   if (hasExplicitRunOverride && params.opts.allowModelOverride !== true) {
@@ -162,7 +162,7 @@ export async function resolveEmbeddedModelSelection(params: {
 
   if (
     (!hasExplicitRunOverride || !operatorAuthority?.modelPolicy) &&
-    !isRunModelSelectionLocked(sessionEntry) &&
+    !isModelSelectionLocked(sessionEntry, "run") &&
     sessionEntry &&
     params.sessionKey &&
     hasStoredOverride &&
@@ -236,7 +236,7 @@ export async function resolveEmbeddedModelSelection(params: {
     hasStoredOverride && hasSessionAutoModelFallbackProvenance(sessionEntry);
   const hasLegacyAutoFallbackOverrideWithoutOrigin =
     hasStoredOverride &&
-    !isRunModelSelectionLocked(sessionEntry) &&
+    !isModelSelectionLocked(sessionEntry, "run") &&
     hasLegacyAutoFallbackWithoutOrigin(sessionEntry);
 
   const effectiveStoredOverride = hasLegacyAutoFallbackOverrideWithoutOrigin
@@ -331,7 +331,7 @@ export async function resolveEmbeddedModelSelection(params: {
     producingRunModel &&
     !normalizedChannelOverride &&
     !hasEffectiveStoredOverride &&
-    !isRunModelSelectionLocked(sessionEntry)
+    !isModelSelectionLocked(sessionEntry, "run")
   ) {
     provider = producingRunModel.provider;
     model = producingRunModel.model;
@@ -359,7 +359,7 @@ export async function resolveEmbeddedModelSelection(params: {
       model: storedModelOverride,
     };
     if (
-      isRunModelSelectionLocked(sessionEntry) ||
+      isModelSelectionLocked(sessionEntry, "run") ||
       hasStoredAutomaticSelection ||
       visibilityPolicy.allows(normalizedStored)
     ) {
@@ -369,7 +369,7 @@ export async function resolveEmbeddedModelSelection(params: {
   }
   const autoFallbackPrimaryProbe =
     !hasExplicitRunOverride &&
-    !isRunModelSelectionLocked(sessionEntry) &&
+    !isModelSelectionLocked(sessionEntry, "run") &&
     (!primaryModel ||
       (operatorAuthority?.modelPolicy?.allows({ provider: primaryProvider, model: primaryModel }) ??
         true))
@@ -429,7 +429,7 @@ export async function resolveEmbeddedModelSelection(params: {
     throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
   }
   const allowedInitialSelection =
-    isRunModelSelectionLocked(sessionEntry) ||
+    isModelSelectionLocked(sessionEntry, "run") ||
     (hasStoredAutomaticSelection && !hasExplicitRunOverride && !autoFallbackPrimaryProbe)
       ? { provider, model }
       : visibilityPolicy.resolveSelection({ provider, model, routeResolution: "resolved" });
@@ -440,7 +440,7 @@ export async function resolveEmbeddedModelSelection(params: {
     );
   }
   const operatorSelection =
-    hasExplicitRunOverride || isRunModelSelectionLocked(sessionEntry)
+    hasExplicitRunOverride || isModelSelectionLocked(sessionEntry, "run")
       ? allowedInitialSelection
       : resolveOperatorModelDefault({
           cfg: params.cfg,

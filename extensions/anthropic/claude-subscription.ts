@@ -16,6 +16,7 @@ import {
 } from "./cli-auth-seam.js";
 import { claudeInstallLocation, claudeLoginInstructions } from "./cli-command.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF } from "./cli-constants.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const packageName = "@anthropic-ai/claude-code";
 
@@ -118,16 +119,16 @@ export async function connectClaudeSubscription(
       checkCurrent();
     };
     const env = ctx.env ?? process.env;
-    const host = `the Gateway computer (${hostname()})`;
+    const host = hostname();
     let status = await probe();
     if (status.status === "not-installed") {
       const location = claudeInstallLocation(env);
       await confirm(
-        `Install Claude Code on ${host} for the Gateway user? npm will download and run Anthropic’s @anthropic-ai/claude-code package from npmjs.org. The installation stays if you cancel later. This does not sign you in.`,
+        `Install Claude Code on ${host}? OpenClaw needs this app to use your subscription. It will download and run Anthropic’s installer for the account that runs OpenClaw. If you cancel later, Claude Code will stay installed.`,
       );
       status = await probe();
       if (status.status === "not-installed") {
-        const progress = ctx.prompter.progress("Installing Claude Code on the Gateway computer…");
+        const progress = ctx.prompter.progress(`Installing Claude Code on ${host}…`);
         try {
           await installClaudeCode(ctx, location);
         } finally {
@@ -138,17 +139,17 @@ export async function connectClaudeSubscription(
     }
     if (status.status === "missing") {
       const { setup, login } = claudeLoginInstructions(env);
-      const recovery = `${setup}Run ${login} as the Gateway user on ${host}, follow Claude Code’s browser instructions in that terminal, then retry. Do not paste codes into OpenClaw.`;
+      const recovery = `${setup}Run ${login} on ${host} using the account that runs OpenClaw, follow Claude Code’s browser instructions in that terminal, then retry. Do not paste codes into OpenClaw.`;
       if (process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
-        throw new Error(`Claude Code is signed out and no desktop display was found. ${recovery}`);
+        throw new Error(`OpenClaw couldn’t open a browser on ${host}. ${recovery}`);
       }
       await confirm(
-        `Open Claude Code sign-in in a browser on ${host}? Claude Code saves the login for the Gateway user, so other apps can use it too.${ctx.isRemote ? ` Without desktop access, cancel first. ${recovery}` : ""}`,
+        `Open a browser on ${host} to sign in to Claude? Claude Code saves your sign-in so other apps running under the same account can use it too.${ctx.isRemote ? ` Without desktop access, cancel first. ${recovery}` : ""}`,
       );
       status = await probe();
       if (status.status === "missing") {
         const progress = ctx.prompter.progress(
-          `Finish Claude Code sign-in in the browser on ${host}.`,
+          `Finish signing in to Claude in the browser on ${host}.`,
         );
         try {
           checkCurrent();
@@ -170,17 +171,20 @@ export async function connectClaudeSubscription(
     }
     if (status.status !== "available") {
       throw new Error(
-        "Could not verify Claude Code on the Gateway computer. Check the installation and try again.",
+        `OpenClaw couldn’t check your sign-in on ${host}. Check that Claude Code is installed and try again.`,
       );
     }
     const account = verifiedClaudeSubscription(status);
     if (!account) {
       throw new Error(
-        `Claude Code on ${host} did not confirm an email and a supported subscription plan. Check your Claude account in Claude Code and retry. No API key was selected.`,
+        `We couldn’t confirm your email and a supported subscription plan. Sign in to Claude Code on ${host} with the account you use for Claude, then try again. No API key was used.`,
       );
     }
+    const model = manifest.modelCatalog.providers.anthropic.models.find(
+      (item) => `anthropic/${item.id}` === CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF,
+    );
     await confirm(
-      `Test ${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF.split("/")[1]} with ${account.email} (Claude ${account.subscriptionType[0]!.toUpperCase() + account.subscriptionType.slice(1)}) through Claude Code on ${host}? This uses your Claude account. Plan limits and extra usage charges may apply.`,
+      `Send a test message to ${model?.name ?? "Claude"} using ${account.email} (Claude ${account.subscriptionType[0]!.toUpperCase() + account.subscriptionType.slice(1)}) on ${host}? This counts toward your plan limits. Extra usage may cost more.`,
     );
     const current = verifiedClaudeSubscription(await probe());
     if (
@@ -189,7 +193,7 @@ export async function connectClaudeSubscription(
       current.subscriptionType !== account.subscriptionType ||
       current.configDirectory !== account.configDirectory
     ) {
-      throw new Error("The Claude Code account changed. Check the account and try again.");
+      throw new Error("The Claude account changed. Check the account and try again.");
     }
     return {
       profiles: [],

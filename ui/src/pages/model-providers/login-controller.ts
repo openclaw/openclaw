@@ -393,11 +393,13 @@ export function createModelProviderLogin(options: {
       discoverDisabled: !picker.isCurrent(),
       description: recovery
         ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
-        : picker.allowSetup
-          ? t("modelProviders.login.setupDescription")
-          : provider?.choices.some((choice) => choice.requiresSetup)
-            ? t("modelProviders.login.nativeDescription")
-            : t("modelProviders.login.description"),
+        : provider?.id === "anthropic"
+          ? t("modelProviders.login.claudeDescription")
+          : picker.allowSetup
+            ? t("modelProviders.login.setupDescription")
+            : provider?.choices.some((choice) => choice.requiresSetup)
+              ? t("modelProviders.login.nativeDescription")
+              : t("modelProviders.login.description"),
       onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);

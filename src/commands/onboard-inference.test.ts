@@ -70,6 +70,15 @@ function probeDeps(found: Record<string, boolean>) {
 }
 
 describe("detectInferenceBackends", () => {
+  it("discovers the guided Claude installation without a PATH entry", async () => {
+    const launcher = path.join(os.homedir(), ".openclaw/tools/claude-code/bin/claude");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    vi.mocked(probes.probeLocalCommand).mockImplementation(probeDeps({ [launcher]: true }));
+    expect(await detectInferenceBackends()).toContainEqual(
+      expect.objectContaining({ kind: "claude-cli" }),
+    );
+  });
   it.each([false, true])(
     "keeps native detection passive with stored Codex credentials: %s",
     async (stored) => {

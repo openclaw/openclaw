@@ -19,14 +19,13 @@ export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
 export const MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE =
   "Model-selection-locked sessions cannot create child sessions from parent context.";
 
-export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean {
-  return entry?.modelSelectionLocked === true;
-}
-
-export function isRunModelSelectionLocked(
+export function isModelSelectionLocked(
   entry: Pick<SessionEntry, "modelSelectionLocked" | "subscriptionOnly"> | undefined,
+  scope: "selection" | "run" = "selection",
 ): boolean {
-  return entry?.modelSelectionLocked === true || entry?.subscriptionOnly === true;
+  return (
+    entry?.modelSelectionLocked === true || (scope === "run" && entry?.subscriptionOnly === true)
+  );
 }
 
 export function assertModelSelectionUnlocked(

@@ -10,7 +10,7 @@ import {
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isRunModelSelectionLocked } from "../../sessions/model-overrides.js";
+import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveSessionModelRef } from "../session-utils.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -36,7 +36,7 @@ export function chatSendPreparationConfig(
         hasSessionModelOverride: Boolean(entry?.modelOverride),
         modelOverrideSource:
           entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-        modelSelectionLocked: isRunModelSelectionLocked(entry),
+        modelSelectionLocked: isModelSelectionLocked(entry, "run"),
       }),
     ) ?? [];
   const modelRefs = [

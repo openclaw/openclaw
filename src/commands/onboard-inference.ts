@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOsHomeDir } from "../infra/home-dir.js";
 import { probeLocalCommand, type LocalCommandProbe } from "../system-agent/probes.js";
+import { claudeSetupCommands } from "../system-agent/setup-inference-claude-cli.js";
 import {
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CODEX_APP_SERVER_DEFAULT_MODEL_REF,
@@ -110,7 +111,7 @@ export async function detectInferenceBackends(
   const envCandidates = detectAmbientInferenceBackends();
 
   const [claudeProbe, codexProbe, geminiProbe] = await Promise.all([
-    probeLocalCommand("claude"),
+    probeLocalCommand(claudeSetupCommands()?.resolveClaudeCommand() ?? "claude"),
     probeCodexCommand(),
     probeLocalCommand("gemini"),
   ]);
