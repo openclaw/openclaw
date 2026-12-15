@@ -416,6 +416,41 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
+    it.each(["/bin/true", "true"])(
+      "preserves the directory after a pinned command carrier: %s",
+      async (target) => {
+        const cwd = makeExecApprovalsTempDir();
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: `command ${target} && /bin/pwd`,
+          cwd,
+          env: { PATH: "/bin" },
+          safeBins: new Set(),
+          enforceDirectoryAtLaunch: true,
+          allowlist: [
+            { pattern: realpathSync("/bin/true") },
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
+            },
+          ],
+        });
+        expect(result.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
+        const rendered = buildAuthorizedShellCommandFromPlan({
+          plan: expectDefined(result.authorizationPlan, "expected plan"),
+          mode: "enforced",
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+        });
+        if (!rendered.ok) {
+          throw new Error(rendered.reason);
+        }
+        expect(rendered.command.startsWith(realpathSync("/bin/true") + " && ")).toBe(true);
+        expect(
+          execFileSync("/bin/sh", ["-c", rendered.command], { cwd, encoding: "utf8" }).trim(),
+        ).toBe(cwd);
+      },
+    );
+
     it("runs a quoted directory no-op under the original grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({
         command: "cd '.' && /bin/pwd",

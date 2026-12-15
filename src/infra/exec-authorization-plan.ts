@@ -13,6 +13,7 @@ import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
   resolveCommandResolutionFromArgv,
+  resolvePlannedSegmentArgv,
   type ShellChainOperator,
 } from "./exec-approvals-analysis.js";
 import {
@@ -542,6 +543,20 @@ export async function applyDirectoryContext(
         : isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform });
       if (head === "cd" && !builtin && !context.remoteExecution) {
         continue;
+      }
+      // Gateway replaces the carrier with the resolved external command.
+      // A pinned child process cannot change its parent shell's directory.
+      if (
+        head === "command" &&
+        !context.remoteExecution &&
+        !context.nodeDirectory &&
+        !builtin &&
+        candidate.sourceSegment.resolution?.wrapperChain?.length
+      ) {
+        const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
+        if (target && path.posix.isAbsolute(target)) {
+          continue;
+        }
       }
       const literalNoOp =
         step.argv.length === 2 && step.argv[1] === "." && !/[$`]/u.test(step.text);
