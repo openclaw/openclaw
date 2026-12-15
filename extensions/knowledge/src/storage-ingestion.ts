@@ -513,8 +513,13 @@ export class StorageIngestion extends StorageLifecycle {
     const verified = "memoryImport" in submission ? submission.verified : undefined;
     const submitted = "memoryImport" in submission ? submission.memoryImport : submission;
     const importEntries = verified ? memoryImportEntries(submitted.excerpt, verified) : undefined;
-    const importQuotes = importEntries
-      ? submitted.items.map((item) => memoryImportQuote(item, importEntries))
+    // A line in the submitted excerpt identifies the entry even when its date cannot be verified.
+    const quoteLines =
+      "memoryImport" in submission
+        ? (importEntries ?? submitted.excerpt.split(/\r?\n/u))
+        : undefined;
+    const importQuotes = quoteLines
+      ? submitted.items.map((item) => memoryImportQuote(item, quoteLines))
       : undefined;
     const input: RememberInput =
       "memoryImport" in submission

@@ -272,11 +272,19 @@ it.each(["event", "commitment", "mixed", "dashes"])(
     const dash = scenario === "mixed" || scenario === "dashes";
     const right = dash ? "- 2025-04-02 — " : "2025-04-02: ";
     const excerpt = [left + text, right + text, extra.text].join("\n");
-    const { f, file } = await openImport(excerpt);
+    const { f, file, workspace } = await openImport(excerpt);
     const save = (items: { kind: string; text: string }[]) =>
-      f.tool(progress, { operation: "save", file, result: { excerpt, items } });
+      f.tool(progress, {
+        operation: "save",
+        file: { path: file.path },
+        result: { excerpt, items },
+      });
     if (kind === "event") {
+      if (scenario === "event") {
+        f.context.workspaceDir = undefined;
+      }
       expect(await save([first])).toMatchObject({ saved: 1, unresolvedDate: true });
+      f.context.workspaceDir = workspace;
       const saved = await save([second]);
       expect(saved.saved).toBe(1);
       expect(saved.unresolvedDate).toBe(scenario === "mixed" ? undefined : true);
@@ -328,7 +336,7 @@ const shared = labeled + " Keep the receipt.";
 const repeated = datedOpening + "\n" + opening + " It rained.";
 it.each([
   ["undated", shared + "\nOld", shared + "\nNew", false],
-  ["wrapped", "The gallery\nopened.\n\nOld", "The gallery\nopened.\n\nNew", false],
+  ["wrapped", "The gallery\nopened.\n\nOld", opening + "\n\nNew", false],
   ["identical quote", april, april, false],
   ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
   ["explicit date", datedOpening + "\nOld", "New\n" + datedOpening, false],
@@ -363,7 +371,7 @@ it.each([
     f.context.resolveUserMessageExcerpt = (quote: string) => (quote === source ? quote : undefined);
     const original = await f.write("knowledge_remember", {
       excerpt: source,
-      items: [item],
+      items: [scenario === "wrapped" ? { ...item, text: "The gallery\nopened." } : item],
       attribution: file.path,
     });
     f.context.toolBindings = bindings;

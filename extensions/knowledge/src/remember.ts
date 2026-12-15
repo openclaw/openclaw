@@ -375,6 +375,10 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
+      const sameImport =
+        submitted &&
+        r.metadata.attribution === input.attribution &&
+        importSentenceText(r.body.trim()) === importSentenceText(item.text.trim());
       const prior = submitted && recorded === undated ? occurrenceEvidence(r.metadata) : undefined;
       if (submitted && recorded === undated && !datedImport) {
         if (quote || prior?.quote) {
@@ -396,8 +400,7 @@ export function planRemember(
         datedImport &&
         recorded === undated &&
         input.importSource &&
-        r.metadata.attribution === input.attribution &&
-        r.body.trim() === item.text.trim() &&
+        sameImport &&
         (!prior?.quote || prior.quote === quote) &&
         sameImportPassage(
           input.importSource,
@@ -415,7 +418,7 @@ export function planRemember(
         !datedImport &&
         (item.kind === "event" || (item.kind === "commitment" && omitted) || recorded !== assertion)
       ) {
-        if (r.metadata.attribution !== input.attribution || r.body.trim() !== item.text.trim()) {
+        if (!sameImport) {
           continue;
         }
         const sameAssertion =
