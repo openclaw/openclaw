@@ -570,123 +570,126 @@
   margin-top: 0.2em;
 }
 
-:is(.chat-text, .chat-thinking) :where(ul > li:not(.task-list-item)) {
-  list-style: none;
-}
-
-:is(.chat-text, .chat-thinking) :where(ul > .task-list-item) {
-  list-style: none;
-  margin-inline-start: calc(-1 * var(--chat-markdown-indent));
-  padding-inline-start: calc(var(--space-4) + var(--chat-markdown-marker-gap));
-}
-
-:is(.chat-text, .chat-thinking) :where(ol > li)::marker {
-  font-variant-numeric: tabular-nums;
-}
-
-:is(.chat-text, .chat-thinking) :where(ul > li) {
-  position: relative;
-}
-
-:is(.chat-text, .chat-thinking) :where(ul > li:not(.task-list-item))::before {
-  position: absolute;
-  inset-inline-start: calc(-1 * var(--chat-markdown-indent));
-  content: "•";
-  inset-block-start: 0;
-  inline-size: calc(var(--chat-markdown-indent) - var(--chat-markdown-marker-gap));
-  text-align: end;
-  color: var(--muted);
-  font-size: calc(1em + 1px);
-}
-
-:is(.chat-text, .chat-thinking) :where(details) {
-  padding-inline-start: var(--space-6);
-}
-:is(.chat-text, .chat-thinking) :where(details > summary) {
-  position: relative;
-  margin-inline-start: calc(-1 * var(--space-6));
-  padding-block: 6px;
-  padding-inline-start: var(--space-6);
-  border-radius: var(--radius-sm);
-  list-style: none;
-  cursor: var(--cursor-action);
-}
-
-:is(.chat-text, .chat-thinking) :where(details > summary:hover) {
-  background: var(--surface-hover);
-}
-
-:is(.chat-text, .chat-thinking) :where(details > summary:focus-visible) {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-:is(.chat-text, .chat-thinking) :where(details > summary)::-webkit-details-marker {
-  display: none;
-}
-
-:is(.chat-text, .chat-thinking) :where(details > summary)::before {
-  position: absolute;
-  content: "";
-  inset-block-start: calc(6px + (1lh - var(--space-4)) / 2);
-  inset-inline-start: 0;
-  inline-size: var(--space-4);
-  block-size: var(--space-4);
-  background-image: var(--select-chevron);
-  background-position:
-    3px center,
-    7px center;
-  background-size: 5px 5px;
-  background-repeat: no-repeat;
-  transform: rotate(-90deg);
-  transition: transform var(--duration-normal) var(--ease-out);
-}
-
-:is(.chat-text, .chat-thinking) :where(details[open] > summary)::before {
-  transform: rotate(0deg);
-}
-
-@media (forced-colors: active) {
-  :is(.chat-text, .chat-thinking) :where(details > summary)::before {
-    background-image: none;
-    background-position: initial;
-    background-size: auto;
-    border-inline-end: 2px solid ButtonText;
-    border-block-end: 2px solid ButtonText;
-    inline-size: 7px;
-    block-size: 7px;
-    inset-inline-start: 3px;
-    transform: rotate(-45deg);
+:is(.chat-text),
+:is(.chat-thinking) {
+  :where(ul > li:not(.task-list-item)) {
+    list-style: none;
   }
 
-  :is(.chat-text, .chat-thinking) :where(details[open] > summary)::before {
-    transform: rotate(45deg);
+  :where(ul > .task-list-item) {
+    list-style: none;
+    margin-inline-start: calc(-1 * var(--chat-markdown-indent));
+    padding-inline-start: calc(var(--space-4) + var(--chat-markdown-marker-gap));
   }
 
-  :is(.chat-text, .chat-thinking) :where(details > summary):dir(rtl)::before {
-    transform: rotate(45deg);
+  :where(ol > li)::marker {
+    font-variant-numeric: tabular-nums;
   }
 
-  :is(.chat-text, .chat-thinking) :where(details[open] > summary):dir(rtl)::before {
-    transform: rotate(-45deg);
+  :where(ul > li) {
+    position: relative;
   }
-}
 
-:is(.chat-text, .chat-thinking) :where(.task-list-item-checkbox) {
-  position: absolute;
-  inset-block-start: calc((1lh - var(--space-4)) / 2);
-  inset-inline-start: 0;
-  margin: 0;
-  opacity: 1;
-}
+  :where(ul > li:not(.task-list-item))::before {
+    position: absolute;
+    inset-inline-start: calc(-1 * var(--chat-markdown-indent));
+    content: "•";
+    inset-block-start: 0;
+    inline-size: calc(var(--chat-markdown-indent) - var(--chat-markdown-marker-gap));
+    text-align: end;
+    color: var(--muted);
+    font-size: calc(1em + 1px);
+  }
 
-:is(.chat-text, .chat-thinking) :where(details[open] > summary) {
-  margin-bottom: var(--space-2);
-}
+  :where(details) {
+    padding-inline-start: var(--space-6);
+  }
+  :where(details > summary) {
+    position: relative;
+    margin-inline-start: calc(-1 * var(--space-6));
+    padding-block: 6px;
+    padding-inline-start: var(--space-6);
+    border-radius: var(--radius-sm);
+    list-style: none;
+    cursor: var(--cursor-action);
+  }
 
-@media (prefers-reduced-motion: reduce) {
-  :is(.chat-text, .chat-thinking) :where(details > summary)::before {
-    transition: none;
+  :where(details > summary:hover) {
+    background: var(--surface-hover);
+  }
+
+  :where(details > summary:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  :where(details > summary)::-webkit-details-marker {
+    display: none;
+  }
+
+  :where(details > summary)::before {
+    position: absolute;
+    content: "";
+    inset-block-start: calc(6px + (1lh - var(--space-4)) / 2);
+    inset-inline-start: 0;
+    inline-size: var(--space-4);
+    block-size: var(--space-4);
+    background-image: var(--select-chevron);
+    background-position:
+      3px center,
+      7px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+    transform: rotate(-90deg);
+    transition: transform var(--duration-normal) var(--ease-out);
+  }
+
+  :where(details[open] > summary)::before {
+    transform: rotate(0deg);
+  }
+
+  @media (forced-colors: active) {
+    :where(details > summary)::before {
+      background-image: none;
+      background-position: initial;
+      background-size: auto;
+      border-inline-end: 2px solid ButtonText;
+      border-block-end: 2px solid ButtonText;
+      inline-size: 7px;
+      block-size: 7px;
+      inset-inline-start: 3px;
+      transform: rotate(-45deg);
+    }
+
+    :where(details[open] > summary)::before {
+      transform: rotate(45deg);
+    }
+
+    :where(details > summary):dir(rtl)::before {
+      transform: rotate(45deg);
+    }
+
+    :where(details[open] > summary):dir(rtl)::before {
+      transform: rotate(-45deg);
+    }
+  }
+
+  :where(.task-list-item-checkbox) {
+    position: absolute;
+    inset-block-start: calc((1lh - var(--space-4)) / 2);
+    inset-inline-start: 0;
+    margin: 0;
+    opacity: 1;
+  }
+
+  :where(details[open] > summary) {
+    margin-bottom: var(--space-2);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :where(details > summary)::before {
+      transition: none;
+    }
   }
 }
 

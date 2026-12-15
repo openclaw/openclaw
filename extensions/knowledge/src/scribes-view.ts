@@ -271,6 +271,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   const attempt = crypto.randomUUID();
   openStartDialog({
     scribe: snapshot.scribe,
+    memorySources: snapshot.memorySources,
     agentName,
     detection,
     canWrite: host.connection.canWrite,

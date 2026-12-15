@@ -166,11 +166,7 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   void collectReleases(prefix)
-    .then(({ warnings }) => {
-      for (const warning of warnings) {
-        log.warn(warning);
-      }
-    })
+    .then(({ warnings }) => warnings.forEach((warning) => log.warn(warning)))
     .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
@@ -178,12 +174,15 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     run &&
     (!trial.reported || run.status === "running" || !run.verification.coreReady)
   ) {
-    const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
-    if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
+    if (trial.outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
       return;
     }
-    if (outcome.status === "succeeded") {
+    if (trial.outcome.status === "succeeded") {
+      const { writeLauncher } = await import("./launcher.js");
+      await writeLauncher(prefix).catch((e: unknown) =>
+        log.warn(`Launcher refresh failed: ${String(e)}`),
+      );
       await attachInstallerGitWrapper(trial.previous, prefix);
     }
     if (!trial.reported) {
@@ -200,7 +199,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       booted: true,
       serviceRunning: true,
       coreReady: true,
-      ...(outcome.status === "succeeded" ? { versionMatch: true } : {}),
+      ...(trial.outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
     if (!finished) {
       return;

@@ -3746,9 +3746,14 @@ async function applyRunTransforms(
     provider: string;
   },
 ) {
-  const testboxWorkspace = canonicalProviderName(options.provider) === "blacksmith-testbox";
-  const boatSource =
-    canonicalProviderName(options.provider) === "ascii-box" ? options.capsule : null;
+  const provider = canonicalProviderName(options.provider);
+  const testboxWorkspace = provider === "blacksmith-testbox";
+  const inPlaceSource =
+    provider === "ascii-box" ||
+    (provider === "aws" &&
+      ["", "linux", "ubuntu"].includes(effectiveTargetContext(initialInvocation.args).target))
+      ? options.capsule
+      : null;
   const sourceBootstrap = options.capsule
     ? remoteSourceBootstrap(options.capsule, options.changedGateAlias, testboxWorkspace)
     : "";
@@ -3781,8 +3786,8 @@ async function applyRunTransforms(
         sourceScriptCleanup = () => rmSync(scriptRoot, { recursive: true, force: true });
         writeFileSync(
           scriptPath,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 script,
                 delimiter: uniqueHereDocDelimiter(script),
               })
@@ -3797,8 +3802,8 @@ async function applyRunTransforms(
       ) {
         transformedArgs = replaceRunCommandWithShell(
           invocation,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 command: renderRunShellCommand(invocation),
               })
             : `${sourceBootstrap} || exit $?; ${renderRunShellCommand(invocation)}`,

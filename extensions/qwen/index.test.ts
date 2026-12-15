@@ -174,7 +174,8 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen3.8-flash", level: undefined, requested: undefined },
     { owner: "qwen", modelId: "qwen3.8-max", level: "xhigh", requested: "xhigh" },
     { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
-    { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: "low" },
+    { owner: TOKEN_PLAN, modelId: "QWEN3.8-FLASH", level: "low", requested: undefined },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
@@ -205,6 +206,46 @@ describe("qwen provider plugin", () => {
       });
     },
   );
+
+  it.each([GLOBAL_URL, CN_URL, "https://example.test/v1", undefined])(
+    "keeps Token Plan ladders while forwarding profile defaults on %s",
+    (baseUrl) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      for (const [modelId, defaultLevel, levels] of [
+        ["glm-5", "high", ["off", "minimal", "low", "medium", "high", "xhigh"]],
+        ["qwen3.8-flash", "xhigh", ["off", "low", "medium", "xhigh"]],
+      ] as const) {
+        const route = { provider: TOKEN_PLAN, modelId, api: "openai-completions", baseUrl };
+        const fallback = { levels: levels.map((id) => ({ id })), defaultLevel };
+        expect(resolve(route)).toStrictEqual(fallback);
+        for (const level of [defaultLevel, "low", "off"] as const) {
+          expect(resolve({ ...route, modelProfileDefaultThinkingLevel: level })).toStrictEqual({
+            ...fallback,
+            requestedDefaultLevel: level,
+          });
+        }
+        expect(
+          resolve({ ...route, api: "anthropic-messages", modelProfileDefaultThinkingLevel: "low" }),
+        ).toStrictEqual(fallback);
+      }
+    },
+  );
+
+  it("keeps Token Plan GLM requests separate from other provider and model policies", () => {
+    const request = { modelId: "glm-5", modelProfileDefaultThinkingLevel: "low" } as const;
+    const standard = getProvider().resolveThinkingProfile;
+    expect(standard?.({ provider: "qwen", ...request })).toBeUndefined();
+    const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+    assert(resolve, "Missing Token Plan thinking policy");
+    expect(resolve({ provider: TOKEN_PLAN, ...request })?.requestedDefaultLevel).toBe("low");
+    for (const modelId of ["deepseek-v4-pro", "kimi-k2.7-code", "MiniMax-M2.5"]) {
+      const route = { provider: TOKEN_PLAN, modelId };
+      expect(resolve({ ...route, modelProfileDefaultThinkingLevel: "low" })).toStrictEqual(
+        resolve(route),
+      );
+    }
+  });
 
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");

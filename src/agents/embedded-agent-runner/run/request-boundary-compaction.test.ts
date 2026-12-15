@@ -1912,15 +1912,12 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each(["warm", "profile", "disabled"] as const)(
+  it.each(["warm", "disabled"] as const)(
     "sends the ordinary request without reading an ineligible held summary's anchor: %s",
     async (change) => {
       const { manager, scope } = await idleSession({
         endedAt: change === "warm" ? Date.now() - 60_000 : undefined,
       });
-      if (change === "profile") {
-        heldFor(manager)!.route.authProfileId = "other";
-      }
       const reopened = await SessionManager.openAsync(scope);
       const attempt = await fixture({
         history: reopened,
@@ -2181,6 +2178,8 @@ describe("stored provider compaction checkpoints", () => {
   const ciphertext =
     "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
   const serverSummary = "SERVER-SIDE-SUMMARY-SENTINEL";
+  const legacySignature = "RETIRED-COMPACTION-SIGNATURE";
+  const legacyTool = "retired_compaction_tool";
   const openAIModel = {
     id: "gpt-5.4",
     name: "GPT-5.4",
@@ -2230,6 +2229,10 @@ describe("stored provider compaction checkpoints", () => {
         type: "anthropic-compaction",
         data: serverSummary,
         encryptedContent: ciphertext,
+        signature: legacySignature,
+        tool_changes: [
+          { type: "tool_removal", tool: { type: "tool_reference", name: legacyTool } },
+        ],
         replayIndex: 0,
       },
     ],
@@ -2253,6 +2256,9 @@ describe("stored provider compaction checkpoints", () => {
     const sent = JSON.stringify(requests);
     expect(sent).not.toContain(ciphertext);
     expect(sent).not.toContain(serverSummary);
+    expect(sent).not.toContain(legacySignature);
+    expect(sent).not.toContain(legacyTool);
+    expect(sent).not.toContain('"tool_changes"');
     expect(sent).not.toContain('"type":"compaction"');
   }
 

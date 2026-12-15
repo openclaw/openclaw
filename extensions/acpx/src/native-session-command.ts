@@ -1,7 +1,3 @@
-import {
-  resolveActiveEmbeddedRunSessionId,
-  resolveUserPath,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   OpenClawPluginCommandDefinition,
   PluginCommandContext,
@@ -11,6 +7,7 @@ import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
 
@@ -127,6 +124,8 @@ export function createAcpxNativeSessionCommand(params: {
   }
 
   async function resumeSession(ctx: PluginCommandContext, args: string[]): Promise<string> {
+    const { resolveActiveEmbeddedRunSessionId } =
+      await import("openclaw/plugin-sdk/agent-harness-runtime");
     const resolved = await resolveChat(ctx, args);
     if (typeof resolved === "string") {
       return resolved;

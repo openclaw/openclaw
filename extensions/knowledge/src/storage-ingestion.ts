@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
@@ -24,6 +25,7 @@ import {
   type WriteKind,
 } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { memoryVersion } from "./publication-request-id.js";
 import {
   RelinkInput,
   RELINK_EXAMPLES_MAX,
@@ -155,8 +157,119 @@ const CLAIM_GROUP_INPUT_MIB = 32;
 
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
 
+function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
+  if (plan.actor !== "agent" || plan.agentId !== agent) {
+    return undefined;
+  }
+  if (plan.memoryImportRows) {
+    return plan.memoryImportRows;
+  }
+  if (!plan.records?.length || !plan.members) {
+    return undefined;
+  }
+  const rows = [];
+  for (const [index, record] of plan.records.entries()) {
+    const { attribution, evidence, assertion_origin } = record.metadata;
+    const original = evidence?.[0];
+    const parts = /^(lancedb:.+) \((.*), saved ([^ ]+)\)$/su.exec(attribution ?? "");
+    if (
+      !parts ||
+      assertion_origin !== "source" ||
+      !original ||
+      original.attribution !== attribution
+    ) {
+      return undefined;
+    }
+    const row = memoryVersion(
+      vault,
+      agent,
+      parts[1]!,
+      original.sha256,
+      Date.parse(parts[3]!),
+      parts[2]!,
+    );
+    if (
+      original.path !== `artifacts/${row.requestId}/memory.txt` ||
+      row.requestId !== plan.members[index]
+    ) {
+      return undefined;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 export class StorageIngestion extends StorageLifecycle {
-  async createClaims(inputs: ClaimInput[], access: VaultAccess, actor: string): Promise<Receipt[]> {
+  private acceptedImport(access: VaultAccess, requestId: string) {
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      if (this.row(db, scope, requestId)?.state !== "bulk") {
+        return undefined;
+      }
+      const plan = this.claimPlan(db, scope, this.claimOwner(db, scope, requestId));
+      return acceptedMemoryRows(plan, this.config.vaultId, access.agentId);
+    });
+  }
+
+  async memoryImportPending(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private") {
+      throw blocked();
+    }
+    await this.initialize(access);
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state === "accepted" && this.acceptedImport(access, latest.requestId)) {
+      return true;
+    }
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      const groups = getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("claim_publications_v1")
+        .select("plan")
+        .where("scope", "=", scope)
+        .where("ordinal", "=", 0);
+      for (const { plan } of iterateSqliteQuerySync(db, groups)) {
+        access.assertCurrent();
+        if (plan === null) {
+          throw blocked();
+        }
+        const group: Pick<Plan, "agentId" | "memoryImportRows"> = JSON.parse(plan);
+        if (group.agentId !== access.agentId) {
+          continue;
+        }
+        for (const row of group.memoryImportRows ?? []) {
+          if (row.partial && this.row(db, scope, row.requestId)?.state !== "published") {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+  }
+
+  async resumeMemoryImport(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private" || !this.config.writesEnabled) {
+      throw blocked();
+    }
+    await this.initialize(access);
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state !== "accepted") {
+      return [];
+    }
+    const rows = this.acceptedImport(access, latest.requestId);
+    if (!rows || this.resume(access, latest.requestId).state !== "published") {
+      throw blocked();
+    }
+    return rows;
+  }
+
+  async createClaims(
+    inputs: ClaimInput[],
+    access: VaultAccess,
+    actor: string,
+    memoryImportRows?: Plan["memoryImportRows"],
+  ): Promise<Receipt[]> {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
@@ -192,16 +305,32 @@ export class StorageIngestion extends StorageLifecycle {
         const query = db.prepare(
           "SELECT intent,receipt,state FROM mutations WHERE scope=? AND request=?",
         );
-        for (const [request, { intent }] of claims) {
+        for (const [request, { input, intent }] of claims) {
           const row = query.get(scope, request);
           if (!row) {
             continue;
           }
+          const receipt =
+            row.state === "published"
+              ? this.sourceReceipt(db, scope, String(row.receipt))
+              : undefined;
           if (row.intent !== intent) {
-            throw new Error("Request ID already belongs to a different payload.");
+            const fingerprint = memoryImportRows && receipt?.ontologyFingerprint;
+            if (
+              !fingerprint ||
+              row.intent !==
+                digest(
+                  canonical({
+                    operation: "claim",
+                    input: { ...input, expectedOntologyFingerprint: fingerprint },
+                  }),
+                )
+            ) {
+              throw new Error("Request ID already belongs to a different payload.");
+            }
           }
-          if (row.state === "published") {
-            receipts.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          if (receipt) {
+            receipts.set(request, receipt);
           } else {
             pending = request;
           }
@@ -242,6 +371,9 @@ export class StorageIngestion extends StorageLifecycle {
         actor,
       );
       prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
+      prepared.memoryImportRows = memoryImportRows?.filter(
+        ({ requestId, partial }) => partial || (claims.has(requestId) && !saved.has(requestId)),
+      );
       const first = fresh[0]!;
       if (
         this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==

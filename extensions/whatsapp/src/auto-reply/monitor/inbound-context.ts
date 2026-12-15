@@ -12,15 +12,19 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
+import type { GroupHistorySnapshot } from "../../inbound/durable-receive.js";
 import type {
   AdmittedWebInboundMessage,
   WhatsAppGroupText,
   groupText,
 } from "../../inbound/types.js";
 
+type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  batchedMessages?: WhatsAppGroupText[];
+  batchedMessages?: GroupHistoryPart[];
+  pendingWithdrawals?: Set<string>;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -28,10 +32,11 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
+type SaveHistory = () => void | Promise<void>;
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Set<PendingWindow>>;
+  windows: Map<string, Map<PendingWindow, SaveHistory | undefined>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -59,10 +64,11 @@ export function groupHistoryScope(
     owner: id,
     key: scope,
     senders,
-    retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
-      const active = windows.get(scope) ?? new Set<PendingWindow>();
+    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
+      const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);
-      active.add(pending);
+      active.set(pending, onEdit);
       until.addEventListener(
         "abort",
         () => {
@@ -90,44 +96,68 @@ export function groupHistoryScope(
   };
 }
 
+export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEntry[] {
+  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
+    sender,
+    timestamp,
+    id: parts.at(-1)?.id,
+    media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...joinGroupText(parts),
+    batchedMessages: parts.map((part) => ({ ...part })),
+    senderJid: senderIds.find((value) => value.includes("@")),
+  }));
+}
+
+type GroupHistoryEdit = {
+  messageId: string;
+  sender: Parameters<typeof identitiesOverlap>[1];
+  authDir?: string;
+};
+
 function matchesGroupHistoryEdit(
-  entry: GroupHistoryEntry,
-  messageId: string,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  authDir?: string,
-): boolean {
-  const matchesId = entry.batchedMessages
-    ? entry.batchedMessages.some((part) => part.id === messageId)
-    : entry.id === messageId;
+  row: GroupHistoryEntry,
+  { messageId, sender, authDir }: GroupHistoryEdit,
+  withdrawing = false,
+) {
+  const matchesId =
+    (withdrawing && row.pendingWithdrawals?.has(messageId)) ||
+    (row.batchedMessages
+      ? row.batchedMessages.some((part) => part.id === messageId)
+      : row.id === messageId);
   return (
-    matchesId &&
-    identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, sender, authDir)
+    matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
   );
 }
 
-export function editGroupHistory(
+export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  authDir: string | undefined,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  messageId: string,
+  edit: GroupHistoryEdit,
   replacement: ReturnType<typeof groupText> | null,
 ) {
-  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  const { messageId, authDir } = edit;
+  const matches = (row: GroupHistoryEntry) =>
+    matchesGroupHistoryEdit(row, edit, replacement === null);
+  const rows = new Set(
+    histories.get(key)?.filter((row) => !inFlightHistory.has(row) && matches(row)),
+  );
+  const writes = new Set<SaveHistory>();
   const owner = historyOwners.get(histories);
-  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+  for (const [pending, onEdit] of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
     for (const entry of pending()) {
       const row = owner?.sources.get(entry);
-      if (row) {
+      if (row && matches(row)) {
         rows.add(row);
+        if (onEdit) {
+          if (replacement === null) {
+            (row.pendingWithdrawals ??= new Set()).add(messageId);
+          }
+          writes.add(onEdit);
+        }
       }
     }
   }
-  let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
   for (const row of rows) {
-    if (!matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      continue;
-    }
     if (replacement !== null) {
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
@@ -153,14 +183,24 @@ export function editGroupHistory(
         }
       }
     }
-    edited ??= { row, messageId };
   }
-  return edited;
+  for (const write of writes) {
+    await write();
+  }
+  if (replacement === null) {
+    for (const row of rows) {
+      row.pendingWithdrawals?.delete(messageId);
+    }
+  }
+  return rows.size > 0;
 }
 
-function joinGroupText(parts: WhatsAppGroupText[]) {
+function joinGroupText(parts: GroupHistoryPart[]) {
+  const gap = parts.find((part) => part.omission);
   return {
-    body: parts.map((part) => part.body).join("\n"),
+    body: parts
+      .map((part) => (part === gap && part.omission === "hidden" ? "…[omitted]…" : "") + part.body)
+      .join("\n"),
     structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
   };
 }
@@ -177,6 +217,7 @@ function editGroupHistoryEntry(
   for (const part of entry.batchedMessages) {
     if (part.id === messageId) {
       Object.assign(part, replacement);
+      delete part.omission;
     }
   }
   Object.assign(entry, joinGroupText(entry.batchedMessages));
@@ -186,16 +227,15 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
-  edit?: ReturnType<typeof editGroupHistory>,
+  edit?: GroupHistoryEdit,
 ) {
-  const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
-  if (!entries?.length) {
-    return undefined;
-  }
+  const entries =
+    histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
   let contextEntries = entries;
-  const rowIndex = edit ? entries.indexOf(edit.row) : -1;
+  const rowIndex = edit ? entries.findIndex((row) => matchesGroupHistoryEdit(row, edit)) : -1;
   if (edit && rowIndex >= 0) {
-    const { row, messageId } = edit;
+    const { messageId } = edit;
+    const row = entries[rowIndex]!;
     const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
@@ -213,8 +253,16 @@ export function snapshotGroupHistory(
     }
   }
   let consumed = false;
+  let unread: { rows: GroupHistoryEntry[]; limit: number } | undefined;
   return {
     entries: contextEntries,
+    keepUnread(rows: GroupHistoryEntry[], limit: number) {
+      const local = new Set(contextEntries);
+      const restored = rows.filter((row) => !local.has(row));
+      if (restored.length) {
+        unread = { rows: [...entries, ...restored], limit };
+      }
+    },
     markConsumed: () => {
       consumed = true;
     },
@@ -225,11 +273,12 @@ export function snapshotGroupHistory(
         }
       }
       const current = histories.get(key);
-      if (consumed && current) {
+      if ((consumed && current) || unread) {
         const read = new Set(entries);
+        const remaining = current?.filter((entry) => !read.has(entry)) ?? [];
         histories.set(
           key,
-          current.filter((entry) => !read.has(entry)),
+          !consumed && unread ? [...unread.rows, ...remaining].slice(-unread.limit) : remaining,
         );
       }
     },
