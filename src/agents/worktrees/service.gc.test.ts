@@ -343,10 +343,20 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
   });
 
-  it("resumes only verified retired checkouts in a previous custom root", async () => {
-    const worktreeRoot = path.join(root, "custom");
-    const custom = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
-    const record = await custom.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+  it.each(["ancestor", "symlink"])("resumes retired checkouts with %s root", async (layout) => {
+    const ancestor = path.join(root, "custom");
+    let worktreeRoot: string | undefined;
+    if (layout === "ancestor") {
+      worktreeRoot = path.join(ancestor, "old");
+    } else {
+      await fs.mkdir(stateDir);
+      const alias = path.join(root, "alias");
+      await fs.symlink(stateDir, alias, process.platform === "win32" ? "junction" : "dir");
+      env.OPENCLAW_STATE_DIR = alias;
+    }
+    const getConfig = () => ({ worktreeRoot });
+    const initial = new ManagedWorktreeService({ env, getConfig });
+    const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
     const run = commandRunner.runCommandWithTimeout;
     {
@@ -365,18 +375,26 @@ describe("ManagedWorktreeService garbage collection", () => {
           stderr: "interrupted",
         };
       });
-      await custom.remove({ id: record.id, reason: "manual" });
+      await initial.remove({ id: record.id, reason: "manual" });
     }
     const [retired] = await fs.readdir(parent);
     const unrelated = path.join(
       parent,
       `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
     );
-    await fs.mkdir(unrelated);
-    await fs.writeFile(path.join(unrelated, "keep"), "private");
-    expect((await service.gc()).orphansDeleted).toBe(1);
+    if (layout === "ancestor") {
+      worktreeRoot = ancestor;
+      await fs.mkdir(unrelated);
+      await fs.writeFile(path.join(unrelated, "keep"), "private");
+    } else {
+      await fs.rename(repo, path.join(root, "offline"));
+    }
+    const restarted = new ManagedWorktreeService({ env, getConfig });
+    expect((await restarted.gc()).orphansDeleted).toBe(1);
+    if (layout === "ancestor") {
+      expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
+    }
     await expect(fs.stat(path.join(parent, retired!))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
   });
 
   it("resumes a registered retirement only after removal is recorded", async () => {

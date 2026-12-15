@@ -24,7 +24,12 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey, retiredCheckoutName, worktreePathKey } from "./orphan-paths.js";
+import {
+  canonicalPathKey,
+  defaultWorktreeRootKey,
+  retiredCheckoutName,
+  worktreePathKey,
+} from "./orphan-paths.js";
 import { RetiredCheckoutInUseError, WorktreeBranchMovedError } from "./removal-errors.js";
 import {
   RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
@@ -35,7 +40,6 @@ import {
 } from "./retired-worktree-cleanup-contract.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
-import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
@@ -113,7 +117,7 @@ export async function deleteRetiredCheckout(
         throw new Error(reason);
       }
     }
-    if (!path.relative(resolveManagedWorktreeRoot(env), path.dirname(path.dirname(retired)))) {
+    if (path.dirname(path.dirname(key)) === (await defaultWorktreeRootKey(env))) {
       await fs.unlink(marker).catch(missingPathOrThrow);
     }
     onQueued?.();

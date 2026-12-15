@@ -6,6 +6,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees } from "./git.js";
 import { isWorktreePermissionError } from "./removal-errors.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const REMOVING_PREFIX = ".openclaw-removing-";
@@ -30,6 +31,17 @@ export function worktreePathKey(target: string): string {
 
 export async function canonicalPathKey(target: string): Promise<string> {
   return worktreePathKey(await fs.realpath(target));
+}
+
+export async function defaultWorktreeRootKey(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  try {
+    return await canonicalPathKey(resolveManagedWorktreeRoot(env));
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+    return undefined;
+  }
 }
 
 export async function resolveManagedWorktreePathKeys(
