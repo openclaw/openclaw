@@ -1499,8 +1499,9 @@ metadata, and recovery outcomes without copying assistant replies from transcrip
 `logging.redactPatterns` replaces the default regex string list for logs and
 diagnostics. Built-in structural protections for form bodies, structured
 authorization headers, and bare AWS secret access keys always apply, including
-when this list is customized. Redaction is best-effort; review diagnostic
-exports before sharing them.
+when this list is customized. Text and JSON console output also keep built-in
+masking for credential headers, URL credentials, token flags, and Telegram bot
+tokens. Review diagnostic exports before sharing them.
 
 If the list contains malformed or rejected patterns, OpenClaw skips those entries,
 keeps valid patterns, and adds the default protections. It warns once per process

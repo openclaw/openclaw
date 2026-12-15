@@ -12,6 +12,7 @@ import { replacePatternBounded, visitPatternBounded } from "./redact-bounded.js"
 import {
   applyRedactionEdits,
   composeRedactionEdits,
+  mergeRedactionEdits,
   type RedactionEdit,
 } from "./redact-edit-composition.js";
 import { isPlainRedactableObject, serializeRedactionRecord } from "./redact-json-tokens.js";
@@ -23,10 +24,12 @@ import {
 } from "./redact-json.js";
 import { LINEAR_MATCHER_SOURCES } from "./redact-linear-matchers.js";
 import {
+  createFormMasking,
+  type PreparationEditSink,
+  type SensitiveAssignmentKind,
   maskToken,
   maskSecretValue,
   splitSecretValueForMask,
-  splitFormAwareCredentialValue,
 } from "./redact-mask.js";
 import {
   getSecretCaptureStart,
@@ -86,6 +89,7 @@ const canonicalBuiltInSources = new Set<string>(
 );
 const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
+let consolePatterns: ResolvedRedactPattern[] | undefined;
 let warnedInvalidPatterns = false;
 
 const FORM_BODY_KEY_OBFUSCATION_RE = new RegExp(
@@ -95,6 +99,7 @@ const FORM_BODY_KEY_OBFUSCATION_RE = new RegExp(
 const FORM_BODY_KEY_SEPARATOR_RE = /[\p{C}\p{Z}\u115F\u1160\u3164\uFFA0+]/gu;
 const FORM_BODY_PERCENT_ESCAPE_RE = /%[0-9A-Fa-f]{2}/u;
 const FORM_BODY_KEY = String.raw`[${FORM_BODY_KEY_INVISIBLE_CHARS}+]*(?:[A-Za-z_]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2}|[${FORM_BODY_KEY_INVISIBLE_CHARS}+])*`;
+const NEXT_FORM_PAIR_RE = new RegExp(String.raw`&${FORM_BODY_KEY}=`, "u");
 const FORM_BODY_VALUE = "[^&\\s<>]*";
 const URL_QUERY_VALUE = "[^&#\\s<>]*";
 const FORM_BODY_PAIR = String.raw`${FORM_BODY_KEY}=${FORM_BODY_VALUE}`;
@@ -115,8 +120,6 @@ const URL_QUERY_PAIR_RE = new RegExp(
   String.raw`([?&])(${FORM_BODY_KEY})=(${URL_QUERY_VALUE})`,
   "gu",
 );
-const FORM_BODY_LINE_BREAK_SPLIT_RE = /(\r\n|\r|\n)/u;
-const FORM_BODY_LINE_BREAK_SEGMENT_RE = /^(?:\r\n|\r|\n)$/u;
 const STRUCTURED_SECRET_FIELD_RE = new RegExp(
   String.raw`^(?:api[-_]?key|apiKey|api[-_]?token|apiToken|bearer[-_]?token|bearerToken|token|secret|password|passwd|${AWS_SECRET_ACCESS_KEY_FIELD_KEYS}|credential|authorization|private[-_]?key|privateKey|access[-_]?token|accessToken|refresh[-_]?token|refreshToken|id[-_]?token|idToken|auth[-_]?token|authToken|client[-_]?secret|clientSecret|app[-_]?secret|appSecret|secret[-_]?value|secretValue|raw[-_]?secret|rawSecret|secret[-_]?input|secretInput|key|key[-_]?material|keyMaterial|jwt|session|signature|cookie|set[-_]?cookie|${PAYMENT_CREDENTIAL_QUERY_KEYS}|${PAYMENT_CREDENTIAL_JSON_KEYS})$`,
   "i",
@@ -301,8 +304,6 @@ function hasEncodedOrInvisibleFormKey(key: string): boolean {
   );
 }
 
-type SensitiveAssignmentKind = "form" | "url" | "encoded" | "context";
-
 // Visit one grammar pass in source order. The sinks keep replacement and original-offset
 // coverage separate; later text passes still detect assignments in the rewritten text.
 function visitSensitiveAssignments(
@@ -368,109 +369,11 @@ function visitSensitiveAssignments(
   }
 }
 
-type PreparationEditSink = (edits: RedactionEdit[]) => void;
-
-function redactAssignmentValues(
-  text: string,
-  kind: SensitiveAssignmentKind,
-  onEdits?: PreparationEditSink,
-): string {
-  const parts: string[] = [];
-  const edits: RedactionEdit[] = [];
-  let cursor = 0;
-  visitSensitiveAssignments(text, kind, (start, end, maskable) => {
-    const replacement = kind === "url" ? maskToken(maskable) : "***";
-    parts.push(text.slice(cursor, start), replacement);
-    if (onEdits) {
-      edits.push({ start, end, replacement });
-    }
-    cursor = end;
-  });
-  if (edits.length > 0) {
-    onEdits?.(edits);
-  }
-  return parts.length > 0 ? parts.join("") + text.slice(cursor) : text;
-}
-
-function redactFormBodyLine(text: string, onEdits?: PreparationEditSink): string {
-  if (!text.includes("=")) {
-    return text;
-  }
-  const contextRedacted = redactAssignmentValues(
-    redactAssignmentValues(text, "encoded", onEdits),
-    "context",
-    onEdits,
-  );
-  if (!contextRedacted.includes("&")) {
-    return contextRedacted;
-  }
-  if (FORM_BODY_RE.test(contextRedacted)) {
-    return redactAssignmentValues(contextRedacted, "form", onEdits);
-  }
-  const substringEdits: RedactionEdit[] = [];
-  const redacted = contextRedacted.replace(
-    FORM_BODY_SUBSTRING_RE,
-    (match, prefix: string, body: string, offset: number) => {
-      const redactedBody = redactAssignmentValues(
-        body,
-        "form",
-        onEdits
-          ? (edits) => {
-              for (const edit of edits) {
-                substringEdits.push({
-                  ...edit,
-                  start: offset + prefix.length + edit.start,
-                  end: offset + prefix.length + edit.end,
-                });
-              }
-            }
-          : undefined,
-      );
-      return redactedBody === body ? match : `${prefix}${redactedBody}`;
-    },
-  );
-  if (substringEdits.length > 0) {
-    onEdits?.(substringEdits);
-  }
-  return redactAssignmentValues(
-    redactAssignmentValues(redacted, "encoded", onEdits),
-    "context",
-    onEdits,
-  );
-}
-
-function redactFormBody(text: string, onEdits?: PreparationEditSink): string {
-  // Every form grammar requires a literal assignment separator, including encoded keys.
-  if (!text.includes("=")) {
-    return text;
-  }
-  if (FORM_BODY_LINE_BREAK_SPLIT_RE.test(text)) {
-    let offset = 0;
-    return text
-      .split(FORM_BODY_LINE_BREAK_SPLIT_RE)
-      .map((segment) => {
-        const result = FORM_BODY_LINE_BREAK_SEGMENT_RE.test(segment)
-          ? segment
-          : redactFormBodyLine(
-              segment,
-              onEdits
-                ? (edits) =>
-                    onEdits(
-                      edits.map((edit) => ({
-                        ...edit,
-                        start: offset + edit.start,
-                        end: offset + edit.end,
-                      })),
-                    )
-                : undefined,
-            );
-        offset += result.length;
-        return result;
-      })
-      .join("");
-  }
-  return redactFormBodyLine(text, onEdits);
-}
+const { redactAssignmentValues, redactFormBody } = createFormMasking(
+  visitSensitiveAssignments,
+  FORM_BODY_RE,
+  FORM_BODY_SUBSTRING_RE,
+);
 
 function isShellReferenceToKey(key: string, value: string): boolean {
   if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
@@ -528,18 +431,19 @@ function prepareRedactionCapture(
     return undefined;
   }
   const start = sourceOffset + offset + tokenIndex;
+  const pairBoundary = formAwareEqualsAssignmentPatterns.has(pattern)
+    ? selected.value.search(NEXT_FORM_PAIR_RE)
+    : -1;
+  const value = pairBoundary < 0 ? selected.value : selected.value.slice(0, pairBoundary);
   return {
     start,
-    end: start + selected.value.length,
-    value: selected.value,
+    end: start + value.length,
+    value,
     redact: (target) => {
       const token = target.value;
-      const formAwareValue = formAwareEqualsAssignmentPatterns.has(pattern)
-        ? splitFormAwareCredentialValue(token)
-        : { secret: token, suffix: "" };
       // An earlier pass (form-body or quoted-assignment masking) may already have replaced this
       // value with ***; re-masking would strip its quote wrapper around the placeholder.
-      if (splitSecretValueForMask(formAwareValue.secret).maskable === "***") {
+      if (splitSecretValueForMask(token).maskable === "***") {
         return undefined;
       }
       const isShellReferencePattern = shellReferencePreservingPatterns.has(pattern);
@@ -557,10 +461,7 @@ function prepareRedactionCapture(
       // (e.g. `${VAR:-default}`); mask the captured token whole so those characters count toward the
       // retained hint instead of being exposed by delimiter-aware masking.
       const masked =
-        policyReplacement ??
-        (isShellReferencePattern
-          ? maskToken(token)
-          : `${maskSecretValue(formAwareValue.secret)}${formAwareValue.suffix}`);
+        policyReplacement ?? (isShellReferencePattern ? maskToken(token) : maskSecretValue(token));
       return { start: target.start, end: target.end, replacement: masked };
     },
   };
@@ -589,6 +490,7 @@ export function redactText(
   patterns: ResolvedRedactPattern[],
   options?: {
     fullContext?: boolean;
+    independentPatterns?: ResolvedRedactPattern[];
   },
 ): string {
   const finishMeasurement = startRedactionMeasurement("text");
@@ -597,6 +499,16 @@ export function redactText(
     let next = redactFormBody(
       redactAssignmentValues(redactStructuredAuthHeaders(text, "***"), "url"),
     );
+    if (options?.independentPatterns) {
+      // Masking with one policy can remove matching context for the other. Keep
+      // ordering within each policy, then merge their edits against the same input.
+      const result = applyRedactionEdits(next, [
+        ...collectTextPatternEdits(next, patterns),
+        ...collectTextPatternEdits(next, options.independentPatterns),
+      ]);
+      outcome = "ok";
+      return result;
+    }
     let pattern: ResolvedRedactPattern;
     const replace = (match: RedactMatch) => redactMatch(match, pattern);
     const replaceRegex = (...args: unknown[]) => replace(readRedactMatch(args));
@@ -626,7 +538,11 @@ export function redactText(
     outcome = "ok";
     return next;
   } finally {
-    finishMeasurement?.(outcome, text.length, patterns.length);
+    finishMeasurement?.(
+      outcome,
+      text.length,
+      patterns.length + (options?.independentPatterns?.length ?? 0),
+    );
   }
 }
 
@@ -641,6 +557,10 @@ function redactAppSpecificPasswords(text: string): string {
   return text.replace(APP_SPECIFIC_PASSWORD_RE, (match: string, token: string) =>
     looksLikeAppSpecificPassword(token) ? maskToken(token) : match,
   );
+}
+
+function resolveConsolePatterns() {
+  return (consolePatterns ??= resolvePatterns(backendPatterns.alwaysOnText));
 }
 
 function resolveConfigRedaction(): RedactOptions {
@@ -662,7 +582,17 @@ export function redactSensitiveText(text: string, options?: RedactOptions): stri
     return text;
   }
   const exactRedacted = redactRegisteredSecretValues(text, maskToken);
-  return redactSensitiveTextWithOptions(exactRedacted, options ?? resolveConfigRedaction());
+  if (options) {
+    return redactSensitiveTextWithOptions(exactRedacted, options);
+  }
+  const config = resolveConfigRedaction();
+  const patterns = config.patterns;
+  if (Array.isArray(patterns) && patterns.length > 0) {
+    return redactText(exactRedacted, resolvePatterns(patterns), {
+      independentPatterns: resolveConsolePatterns(),
+    });
+  }
+  return redactSensitiveTextWithOptions(exactRedacted, config);
 }
 
 function redactSensitiveTextWithOptions(
@@ -710,7 +640,7 @@ export function redactToolPayloadTextWithConfig(
   return redactSensitiveText(text, resolveToolPayloadRedaction(loggingConfig));
 }
 
-function visitToolPayloadMatches(
+function visitTextPatternMatches(
   text: string,
   pattern: ResolvedRedactPattern,
   visit: Parameters<typeof visitRedactMatches>[2],
@@ -720,6 +650,33 @@ function visitToolPayloadMatches(
   } else {
     visitRedactMatches(text, pattern, visit);
   }
+}
+
+function collectTextPatternEdits(text: string, patterns: ResolvedRedactPattern[]): RedactionEdit[] {
+  let value = text;
+  let edits: RedactionEdit[] = [];
+  for (const pattern of patterns) {
+    const added: RedactionEdit[] = [];
+    visitTextPatternMatches(value, pattern, (match) => {
+      const capture = prepareRedactionCapture(match, pattern);
+      const edit = capture?.redact(capture);
+      if (edit) {
+        added.push(edit);
+      }
+    });
+    if (added.length > 0) {
+      const merged = mergeRedactionEdits(added);
+      const parts: string[] = [];
+      let offset = 0;
+      for (const { start, end, replacement } of merged) {
+        parts.push(value.slice(offset, start), replacement);
+        offset = end;
+      }
+      value = parts.join("") + value.slice(offset);
+      edits = composeRedactionEdits(text.length, edits, merged);
+    }
+  }
+  return edits;
 }
 
 /** Final protection for structured-redacted bundle JSON preserves its delimiters. */
@@ -735,7 +692,7 @@ export function redactDiagnosticSupportBundleFile(
     content: redactJsonRecord(
       file.content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
-      [[], [{ patterns, visitMatches: visitToolPayloadMatches }]],
+      [[], [{ patterns, visitMatches: visitTextPatternMatches }]],
       prepareRedactionCapture,
       () => [],
       () => [],
@@ -1087,6 +1044,10 @@ export function redactLogRecordForTransport(
   let inputChars: number | undefined;
   try {
     const resolved = tail?.redaction ?? resolveRedactOptions();
+    const independentPatterns =
+      !tail && resolved.patterns !== defaultResolvedPatterns ? resolveConsolePatterns() : undefined;
+    const isConsoleStructuralField = (field: RedactionField) =>
+      field.path.length === 1 && CONSOLE_STRUCTURAL_FIELDS.has(field.key);
     const { json, origins } = serializeRedactionRecord(
       record,
       ({ key, path, objectPath }) =>
@@ -1101,7 +1062,20 @@ export function redactLogRecordForTransport(
         [
           [{ patterns: resolved.patterns }],
           [
-            { patterns: preparationPatterns },
+            {
+              patterns: preparationPatterns,
+              visitMatches(input, pattern, visit) {
+                const text =
+                  independentPatterns &&
+                  pattern.source === "URL query assignments" &&
+                  input.includes("\\")
+                    ? input.replace(/\\(\\|[nrt])/gu, (escape) =>
+                        escape === "\\\\" ? escape : "  ",
+                      )
+                    : input;
+                visitRedactMatches(text, pattern, visit);
+              },
+            },
             {
               patterns: resolved.patterns,
               ...(resolved.patterns === defaultResolvedPatterns ? { couldMatch } : {}),
@@ -1110,10 +1084,28 @@ export function redactLogRecordForTransport(
         ],
         prepareRedactionCapture,
         tail ? getLegacyFieldRecordEdits : () => [],
-        (field) => getFieldRecordEdits(field, resolved.mode),
+        (field, prepared) => {
+          const edits = getFieldRecordEdits(field, resolved.mode);
+          if (
+            !independentPatterns ||
+            field.isKey ||
+            !field.string ||
+            edits.length > 0 ||
+            isConsoleStructuralField(field)
+          ) {
+            return edits;
+          }
+          const masks = collectTextPatternEdits(
+            prepared?.value ?? field.value,
+            independentPatterns,
+          );
+          return prepared && masks.length > 0
+            ? composeRedactionEdits(field.value.length, prepared.edits, masks)
+            : masks;
+        },
         (field) => getTextRecordEdits(field, resolved.mode, tail !== undefined),
         (field, currentValue) =>
-          (field.path.length === 1 && CONSOLE_STRUCTURAL_FIELDS.has(field.key)) ||
+          isConsoleStructuralField(field) ||
           (resolved.patterns === defaultResolvedPatterns && !couldMatch(currentValue)),
         tail?.message,
       ),

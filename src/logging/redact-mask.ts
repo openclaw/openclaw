@@ -1,4 +1,5 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { RedactionEdit } from "./redact-edit-composition.js";
 
 const DEFAULT_REDACT_MIN_LENGTH = 18;
 const DEFAULT_REDACT_KEEP_START = 6;
@@ -48,14 +49,128 @@ export function splitSecretValueForMask(token: string) {
   };
 }
 
-export function splitFormAwareCredentialValue(token: string): { secret: string; suffix: string } {
-  const pairBoundary = token.search(/&[A-Za-z_][A-Za-z0-9_.-]*=/u);
-  return pairBoundary < 0
-    ? { secret: token, suffix: "" }
-    : { secret: token.slice(0, pairBoundary), suffix: token.slice(pairBoundary) };
-}
-
 export function maskSecretValue(token: string): string {
   const { maskable, suffix } = splitSecretValueForMask(token);
   return `${maskToken(maskable)}${suffix}`;
+}
+
+const FORM_BODY_LINE_BREAK_SPLIT_RE = /(\r\n|\r|\n)/u;
+const FORM_BODY_LINE_BREAK_SEGMENT_RE = /^(?:\r\n|\r|\n)$/u;
+
+export type SensitiveAssignmentKind = "form" | "url" | "encoded" | "context";
+
+export type PreparationEditSink = (edits: RedactionEdit[]) => void;
+
+export function createFormMasking(
+  visitSensitiveAssignments: (
+    text: string,
+    kind: SensitiveAssignmentKind,
+    visit: (start: number, end: number, maskable: string) => void,
+  ) => void,
+  formBody: RegExp,
+  formBodySubstring: RegExp,
+) {
+  function redactAssignmentValues(
+    text: string,
+    kind: SensitiveAssignmentKind,
+    onEdits?: PreparationEditSink,
+  ): string {
+    const parts: string[] = [];
+    const edits: RedactionEdit[] = [];
+    let cursor = 0;
+    visitSensitiveAssignments(text, kind, (start, end, maskable) => {
+      const replacement = kind === "url" ? maskToken(maskable) : "***";
+      parts.push(text.slice(cursor, start), replacement);
+      if (onEdits) {
+        edits.push({ start, end, replacement });
+      }
+      cursor = end;
+    });
+    if (edits.length > 0) {
+      onEdits?.(edits);
+    }
+    return parts.length > 0 ? parts.join("") + text.slice(cursor) : text;
+  }
+
+  function redactFormBodyLine(text: string, onEdits?: PreparationEditSink): string {
+    if (!text.includes("=")) {
+      return text;
+    }
+    const contextRedacted = redactAssignmentValues(
+      redactAssignmentValues(text, "encoded", onEdits),
+      "context",
+      onEdits,
+    );
+    if (!contextRedacted.includes("&")) {
+      return contextRedacted;
+    }
+    if (formBody.test(contextRedacted)) {
+      return redactAssignmentValues(contextRedacted, "form", onEdits);
+    }
+    const substringEdits: RedactionEdit[] = [];
+    const redacted = contextRedacted.replace(
+      formBodySubstring,
+      (match, prefix: string, body: string, offset: number) => {
+        const redactedBody = redactAssignmentValues(
+          body,
+          "form",
+          onEdits
+            ? (edits) => {
+                for (const edit of edits) {
+                  substringEdits.push({
+                    ...edit,
+                    start: offset + prefix.length + edit.start,
+                    end: offset + prefix.length + edit.end,
+                  });
+                }
+              }
+            : undefined,
+        );
+        return redactedBody === body ? match : `${prefix}${redactedBody}`;
+      },
+    );
+    if (substringEdits.length > 0) {
+      onEdits?.(substringEdits);
+    }
+    return redactAssignmentValues(
+      redactAssignmentValues(redacted, "encoded", onEdits),
+      "context",
+      onEdits,
+    );
+  }
+
+  function redactFormBody(text: string, onEdits?: PreparationEditSink): string {
+    // Every form grammar requires a literal assignment separator, including encoded keys.
+    if (!text.includes("=")) {
+      return text;
+    }
+    if (FORM_BODY_LINE_BREAK_SPLIT_RE.test(text)) {
+      let offset = 0;
+      return text
+        .split(FORM_BODY_LINE_BREAK_SPLIT_RE)
+        .map((segment) => {
+          const result = FORM_BODY_LINE_BREAK_SEGMENT_RE.test(segment)
+            ? segment
+            : redactFormBodyLine(
+                segment,
+                onEdits
+                  ? (edits) =>
+                      onEdits(
+                        edits.map((edit) => ({
+                          ...edit,
+                          start: offset + edit.start,
+                          end: offset + edit.end,
+                        })),
+                      )
+                  : undefined,
+              );
+          offset += result.length;
+          return result;
+        })
+        .join("");
+    }
+    return redactFormBodyLine(text, onEdits);
+  }
+
+  return { redactAssignmentValues, redactFormBody };
 }
