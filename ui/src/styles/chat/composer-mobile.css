@@ -43,11 +43,7 @@
     display: contents;
   }
 
-  .agent-chat__disabled-banner-title {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
+  .agent-chat__disabled-banner-title,
   .agent-chat__disabled-banner-detail {
     grid-column: 2;
     grid-row: 1;

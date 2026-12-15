@@ -12,6 +12,7 @@ import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../app/operato
 import { getCanvasWidgetFrameConnectionGeneration } from "../lib/chat/canvas-widget-frame-generation.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { isAwaitingGatewayFailure, isGatewayAvailable } from "../lib/gateway-availability.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeWindowMessage } from "../lib/reactive/window-message.ts";
@@ -639,6 +640,9 @@ export function createCanvasWidget(
         !Number.isFinite(messageTimestamp) ||
         Date.now() - messageTimestamp > WIDGET_RUNTIME_ERROR_REPORT_WINDOW_MS
       ) {
+        return;
+      }
+      if (!canCallGatewayMethod(context.gateway.snapshot, "wake", "operator.write")) {
         return;
       }
       const key = `error\0${props.sessionKey}\0${binding.docId}`;

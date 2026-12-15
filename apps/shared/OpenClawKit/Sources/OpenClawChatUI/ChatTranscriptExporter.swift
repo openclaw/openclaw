@@ -21,7 +21,7 @@ public enum ChatTranscriptExporter {
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
                 sections.append([heading, body].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-            case .completedWork:
+            case .completedWork, .delegatedActivity:
                 continue
             case let .systemNotice(notice):
                 let timestamp = self.timestamp(notice.timestamp, formatter: timestampFormatter)

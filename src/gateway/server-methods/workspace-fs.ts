@@ -85,7 +85,7 @@ export async function statWorkspacePath(
       : undefined;
   }
   try {
-    return await workspaceRoot.stat(browserPath || ".");
+    return await workspaceRoot.stat(literalHomeRelativePath(browserPath) || ".");
   } catch {
     return undefined;
   }
@@ -140,7 +140,9 @@ export async function listWorkspacePath(
     return result;
   }
   try {
-    return await workspaceRoot.list(browserPath || ".", { withFileTypes: true });
+    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
+      withFileTypes: true,
+    });
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "invalid-path") {
       throw new FsSafeError(
@@ -194,7 +196,9 @@ export async function readWorkspaceFile(
     };
   }
   try {
-    const read = await workspaceRoot.read(browserPath, { maxBytes: opts?.maxBytes });
+    const read = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+      maxBytes: opts?.maxBytes,
+    });
     return {
       ...read,
       canonicalPath: workspaceRelativePath(workspaceRoot.rootReal, read.realPath),
@@ -223,7 +227,7 @@ export async function readWorkspaceFilePrefix(
     return "unsupported";
   }
   try {
-    const opened = await workspaceRoot.open(browserPath);
+    const opened = await workspaceRoot.open(literalHomeRelativePath(browserPath));
     await using handle = opened.handle;
     const buffer = Buffer.allocUnsafe(Math.min(maxBytes, opened.stat.size));
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
@@ -260,7 +264,9 @@ export async function updateWorkspaceFile(
   return await enqueueWorkspaceFileUpdate<WorkspaceFileUpdateResult>(async () => {
     let current: ReadResult;
     try {
-      current = await workspaceRoot.read(browserPath, { maxBytes: options?.maxBytes });
+      current = await workspaceRoot.read(literalHomeRelativePath(browserPath), {
+        maxBytes: options?.maxBytes,
+      });
     } catch {
       return { status: "unsafe" };
     }
@@ -272,12 +278,12 @@ export async function updateWorkspaceFile(
       return { status: "conflict", currentHash };
     }
     assertCurrent?.();
-    await workspaceRoot.write(browserPath, content, {
+    await workspaceRoot.write(literalHomeRelativePath(browserPath), content, {
       ...(typeof content === "string" ? { encoding: "utf8" as const } : {}),
       renameIdentity: "strict",
       assertBeforeMutation: assertCurrent,
     });
-    const stat = await workspaceRoot.stat(browserPath);
+    const stat = await workspaceRoot.stat(literalHomeRelativePath(browserPath));
     if (!stat.isFile) {
       return { status: "unsafe" };
     }
@@ -370,6 +376,24 @@ export function normalizeRelativePath(value: string | undefined): string {
     .join("/");
 }
 
+export function normalizeWorkspaceRelativePath(value: string | undefined): string {
+  if (!value) {
+    return "";
+  }
+  return (path.sep === "\\" ? value.replaceAll("\\", "/") : value)
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+}
+
+export function literalHomeRelativePath(value: string): string {
+  return /^~(?:$|[\\/])/.test(value) ? `./${value}` : value;
+}
+
+export function literalWorkspaceRelativePath(value: string): string {
+  return value.startsWith("@") ? `./${value}` : literalHomeRelativePath(value);
+}
+
 export function resolveWorkspacePath(
   root: string | undefined,
   filePath: string,
@@ -404,7 +428,7 @@ export function toWorkspaceBrowserEntry(
     }
   }
   return {
-    path: browserPath,
+    path: literalWorkspaceRelativePath(browserPath),
     name: dirent.name,
     kind,
     ...(kind === "file" ? { size: dirent.size } : {}),

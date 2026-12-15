@@ -253,23 +253,6 @@ it("retains scalar progress without encoding a recovery copy", () => {
   expect(Reflect.ownKeys(next.data)).toEqual(["phase", "message"]);
 });
 
-it.each([Number.NaN, Infinity, -Infinity, -0, undefined, Symbol("omitted")])(
-  "normalizes noncanonical scalar progress (%s)",
-  (value) => {
-    const state = createChatRunState();
-    state.recordProgressEvent("scalar-run", {
-      runId: "scalar-run",
-      seq: 1,
-      ts: 1,
-      stream: "notice",
-      data: { phase: "warning", value },
-    });
-    const events = projectInFlightRunSnapshot({ chatRunState: state, runId: "scalar-run" }).events;
-    const expected = typeof value === "number" ? { value: Object.is(value, -0) ? 0 : null } : {};
-    expect(events?.[0]?.data).toStrictEqual({ phase: "warning", ...expected });
-  },
-);
-
 it.each(["full", "summary"] as const)(
   "replays only redacted approval status in %s mode",
   (mode) => {

@@ -102,7 +102,6 @@ const ledgerStates = (...states: string[]) =>
       : { status: state },
   );
 
-// Polls advance external state; stubbed sleep advances Bash's clock without wall waits.
 function fixture(config: Fixture = {}) {
   const root = tempDirs.make("release-publish-parent-");
   const harness = join(root, ".release-harness/scripts/lib");
@@ -120,7 +119,6 @@ function fixture(config: Fixture = {}) {
     join(harness, "release-publish-children.sh"),
     `source "$HELPER_SCRIPT"\nunset SECONDS; SECONDS=0\nsleep() { SECONDS=$((SECONDS + ${config.sleepSeconds ?? "$1"})); }\n${config.harness ?? ""}\n`,
   );
-  // Inventory polling must not pay a Node startup for every fake gh read.
   const fake = `#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -673,7 +671,6 @@ it("cleans up recorded ClawHub children after a later dispatch fails", () => {
   const cleanup = f.run(`${source}source "$GITHUB_ENV"\ncleanup_clawhub_children`);
   expect(cleanup.status, cleanup.stderr).toBe(0);
   expect(cancellations(cleanup)).toContain("92");
-  // Cancellation alone leaves a gated bootstrap child waiting; reject its gate first.
   const rejection = cleanup.calls.findIndex((call) => call.args.includes("state=rejected"));
   expect([rejection >= 0, rejection < cleanup.calls.findIndex(isCancel)]).toEqual([true, true]);
 });
@@ -717,7 +714,6 @@ it.each(["in_progress", "completed"])(
     );
     expect(result.status, result.stderr).toBe(0);
     expect(cancellations(result)).toEqual(["91"]);
-    // Same-tooling npm children publish in npm-publish and have no gate to reject.
     expect(result.calls.some((call) => call.args.includes("state=rejected"))).toBe(false);
   },
 );
@@ -876,7 +872,6 @@ describe("core roster readback loader", () => {
       .replace(/<<'NODE'$/u, "")
       .trim()
       .split(/\s+/u);
-    // The publish job runs Node with only these flags; the test worker may be Bun.
     const { NODE_OPTIONS: _nodeOptions, ...env } = process.env;
     const result = spawnSync(resolveTestNodeExecPath(), flags, {
       encoding: "utf8",

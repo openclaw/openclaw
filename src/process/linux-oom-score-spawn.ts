@@ -94,17 +94,22 @@ export function resolveOomScoreWrappedCommand(
     : undefined;
 }
 
+export type OomSpawnOptions = SpawnOptions & { sandboxTransport?: true };
+
 export function spawnWithInheritedOomScore(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
 ): ChildProcess {
+  if (options.sandboxTransport) {
+    return spawn(command, args, options);
+  }
+  const wrappedTarget = isWrapped(command, args) && args[2];
   if (
     process.platform !== "linux" ||
-    !isWrapped(command, args) ||
-    !args[2] ||
     options.shell ||
-    options.argv0 !== undefined
+    options.argv0 !== undefined ||
+    (!wrappedTarget && !shouldAdjustChildOomScore(options))
   ) {
     return spawnOomScoreAdjusted(command, args, options);
   }
@@ -118,10 +123,14 @@ export function spawnWithInheritedOomScore(
     if (scoreFd !== undefined) {
       fs.closeSync(scoreFd);
     }
-    return spawn(command, args, options);
+    return wrappedTarget
+      ? spawn(command, args, options)
+      : spawnOomScoreAdjusted(command, args, options);
   }
   try {
-    return spawn(args[2], args.slice(3), options);
+    return wrappedTarget
+      ? spawn(wrappedTarget, args.slice(3), options)
+      : spawn(command, args, options);
   } finally {
     try {
       fs.writeSync(scoreFd, original, 0, "utf8");

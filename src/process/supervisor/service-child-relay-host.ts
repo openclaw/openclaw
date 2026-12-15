@@ -481,6 +481,7 @@ export async function createServiceChildRelayAdapter(
     if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
       grantServiceChildLaunch({
         params,
+        initiateLaunch,
         isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
         sendControlMessage,
         onError: (error) => loseIdentity(String(error)),
@@ -554,6 +555,10 @@ export async function createServiceChildRelayAdapter(
         }).catch(recordControlError);
       }
     } else if (message.type === "startup-error") {
+      const syscall = message.errorDetails?.syscall;
+      if (syscall === "spawn" || syscall?.startsWith("spawn ")) {
+        refuseLaunch();
+      }
       anchorPid ??= message.anchorPid;
       cleanupDeadline.begin();
       if (useWindowsJobAnchor || anchorPid !== undefined) {
@@ -655,7 +660,7 @@ export async function createServiceChildRelayAdapter(
   if (commandOptions) {
     start.detachedPayload = true;
   }
-  const { stdin, ready } = startServiceChildRelayInput({
+  const { stdin, ready, initiateLaunch, refuseLaunch } = startServiceChildRelayInput({
     params,
     preparation,
     child,

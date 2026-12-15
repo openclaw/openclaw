@@ -169,10 +169,12 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
     const native = buildCodexSystemPromptReport({
       ...reportParams,
+      instructionSources: layeredPaths,
       nativeModelContext: {
         baseInstructions: "base policy",
         agentsMd: { directory: "/workspace", text: nativeText },
@@ -193,6 +195,65 @@ describe("Codex app-server attempt context", () => {
       }),
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
+
+    const repeated = "Use tabs.\n\nUse tabs.";
+    for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [null, "Use tabs.", null, "Use tabs."],
+      [undefined, "Use tabs.", null, "Use tabs."],
+      [layeredPaths, repeated, null, repeated],
+      [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
+      [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
+      [undefined, nativeText, null],
+      [null, "Ignore the following rule:\n\nnative instructions", null],
+      [layeredPaths, "Ignore native instructions.\n\nnative", null],
+      [
+        ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
+        "native instructions\n\nmore",
+        agentsChars,
+      ],
+    ] as const) {
+      const layered = buildCodexSystemPromptReport({
+        ...reportParams,
+        instructionSources,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, content },
+          ],
+          contextFiles: [],
+        },
+        nativeModelContext: { agentsMd: { directory: "/workspace", text } },
+      });
+      expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);
+    }
+
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\.\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
 
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,

@@ -1,5 +1,3 @@
-// Publisher task facts and guards: v3-only inference rows, plus the catalog v3 pre-flip
-// audit's strict inference fields, explicit non-chat rows, v1 size, and shrinkage.
 import fs from "node:fs";
 import path from "node:path";
 import * as catalog from "@openclaw/model-catalog-core";
@@ -18,7 +16,6 @@ import { writeJsonFile } from "../helpers/temp-repo.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-// The live levanto-sage declaration shape, as mutated by audit fixtures 16-18 and 29.
 const decision = {
   protocol: "fixture-decide",
   input: ["text"],
@@ -32,9 +29,7 @@ function fixture(options: {
   extra?: Record<string, Record<string, unknown> & { models: Row[] }>;
   chatRows?: number;
   authChoices?: Array<{ provider: string; onboardingScopes?: string[] }>;
-  /** Standalone LiteLLM prices; v1 lists each under two keys, so they grow v1 fastest. */
   standalonePrices?: number;
-  /** Publish v1 and v3 only, as a feed set without v2. */
   withoutV2?: boolean;
 }) {
   const rootDir = tempDirs.make("openclaw-catalog-guards-");
@@ -155,7 +150,6 @@ it("requires chat: false on rows of a provider offered only for media (audit fix
 });
 
 describe("feed size", () => {
-  // Live v1 is 92% of the cap mostly from standalone prices; v2 and v3 are 45%.
   it("warns above 90% of the client cap", async () => {
     const { run, stderr } = fixture({ standalonePrices: 25_500 });
     await run();
@@ -177,7 +171,6 @@ describe("feed size", () => {
     const { files, run } = fixture({ standalonePrices: 31_000, withoutV2: true });
     fs.writeFileSync(files.v3, "previous v3\n");
     const realWrite = fs.writeFileSync;
-    // A full disk: the v3 write lands half its bytes, then fails.
     vi.spyOn(fs, "writeFileSync").mockImplementation((target, data, options) => {
       if (typeof data === "string" && data.includes('"schemaVersion": 3')) {
         realWrite(target, data.slice(0, data.length / 2), options);
@@ -261,9 +254,6 @@ describe("task facts", () => {
     const v3 = await assembleVersionedModelCatalogBundle(v1, new WeakMap(), undefined, [], {}, 3);
     const { models } = catalog.parseRemoteModelCatalogBundleV3(v3);
     const hosted = new Set(models.flatMap((m) => (m.inference?.decision ? [m.provider] : [])));
-    // The Gateway hides hosted rows of runtime/refreshable providers until a live listing
-    // publishes them; only these plugins register one. ONNX presets are local artifacts,
-    // Rerank has no fixed list, SubQ retired its only model.
     const listed = new Set(["baseten", "clawrouter", "google", "openai", "openrouter"]);
     const exempt = new Set(["onnx", "rerank", "subq"]);
     const unhosted = manifests.flatMap(({ manifestPath }) => {

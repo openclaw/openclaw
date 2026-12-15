@@ -13,6 +13,7 @@ import {
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { boundedJsonUtf8Bytes, jsonStringByteLengthUpToLimit } from "../infra/json-utf8-bytes.js";
 import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { isCompletedModelFallback } from "../shared/model-fallback-notice.js";
 
 const STARTUP_PHASES = new Set<string>(ChatRunStartupPhaseSchema.anyOf.map((phase) => phase.const));
 const CHAT_RUN_PROGRESS_MAX_EVENTS = 50;
@@ -241,7 +242,25 @@ export function updateChatRunProgressSnapshot(
     event.stream === "lifecycle" &&
     Boolean(approvalId) &&
     (phase === "waiting-approval" || phase === "approval-resolved");
-  const isFallbackStatus = event.stream === "lifecycle" && phase === "fallback_step";
+  const isFallbackResult = event.stream === "lifecycle" && isCompletedModelFallback(data);
+  const isFallbackCall =
+    event.stream === "lifecycle" &&
+    phase === "fallback" &&
+    !isFallbackResult &&
+    typeof data.selectedModel === "string" &&
+    Boolean(data.selectedModel.trim()) &&
+    typeof data.activeModel === "string" &&
+    Boolean(data.activeModel.trim());
+  const endsFallbackCall =
+    event.stream === "lifecycle" &&
+    (phase === "fallback_cleared" || isFallbackResult) &&
+    snapshot?.entries.some(
+      ({ facts }) => facts.stream === "lifecycle" && facts.data.phase === "fallback",
+    );
+  const isFallbackStatus =
+    isFallbackCall ||
+    endsFallbackCall ||
+    (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
@@ -251,7 +270,9 @@ export function updateChatRunProgressSnapshot(
         ({ facts: candidate }) =>
           candidate.stream === "run_status" ||
           (candidate.stream === "lifecycle" &&
-            (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing")),
+            (candidate.data.phase === "fallback" ||
+              candidate.data.phase === "fallback_step" ||
+              candidate.data.phase === "finishing")),
       ),
     );
   const preambleItemId =
@@ -393,6 +414,9 @@ export function updateChatRunProgressSnapshot(
     isItem
   ) {
     removeWhere((candidate) => {
+      if (candidate.stream === "lifecycle" && candidate.data.phase === "fallback") {
+        return !isModelWait;
+      }
       if (
         candidate.stream === "run_status" ||
         candidate.stream === "assistant" ||
@@ -422,7 +446,10 @@ export function updateChatRunProgressSnapshot(
       }
       return asNullableRecord(candidate.data.review)?.id === reviewId;
     });
-    if (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim())) {
+    if (
+      endsFallbackCall ||
+      (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim()))
+    ) {
       return next;
     }
   } else if ((isStandaloneGuardian || resolvesStrictReview) && typeof data.reviewId === "string") {
@@ -458,7 +485,17 @@ export function updateChatRunProgressSnapshot(
               itemId: preambleItemId || undefined,
               progressText: data.progressText,
             }
-          : { ...previousUsage?.data, ...data };
+          : isFallbackCall
+            ? {
+                phase,
+                selectedProvider:
+                  typeof data.selectedProvider === "string" ? data.selectedProvider : undefined,
+                selectedModel: data.selectedModel,
+                activeProvider:
+                  typeof data.activeProvider === "string" ? data.activeProvider : undefined,
+                activeModel: data.activeModel,
+              }
+            : { ...previousUsage?.data, ...data };
   if (isTool && mode === "full") {
     for (const field of toolFields) {
       storedData[field] = data[field];

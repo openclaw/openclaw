@@ -101,7 +101,27 @@ keep the existing synchronous fallback.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
-    `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
+    `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
+
+    **Check host support before enqueueing.** Older hosts, including the
+    `2026.12.10` release, can accept the call while ignoring `presentation`
+    and `idempotencyKey`, making the event visible and allowing duplicate runs.
+    If your plugin requires internal events, set the enforced [package compatibility
+    floors](/plugins/manifest/package-json) `openclaw.compat.pluginApi` and
+    `openclaw.install.minHostVersion` to the first host release that ships internal
+    presentation or later. If you support older hosts, skip the event when support
+    is absent or uncertain. Do not probe by sending it or fall back to an ordinary
+    event. The presence of `enqueueSessionEvent` alone does not establish support.
+
+    To review a result in the original session without posting the event or the
+    agent's automatic response to chat, set `presentation: "internal"` with a
+    captured `expectedTarget` and a stable `idempotencyKey`. Omit `deliveryContext`
+    and `createIfMissing`. The turn retains its normal tool permissions. The input
+    and successful execution messages remain in the transcript for inspection.
+    This is a display policy, not a confidentiality boundary. Explicit sends and
+    approval requests are separate effects. Check `settled` for failure.
+
+    Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.
@@ -280,7 +300,9 @@ keep the existing synchronous fallback.
 
     Retained stores use the existing shared-state table under an internal `@retained.` namespace prefix, which cannot collide with a valid caller-supplied namespace. They do not consume bounded-store row quotas. They reject `maxEntries`, `overflowPolicy`, default TTL, and per-write TTL; records remain until explicitly deleted or cleared. The per-value JSON limit still applies, and the plugin owns disk growth and deletion policy. Caller-supplied namespaces keep their existing validation and length limits.
 
-    `entriesInKeyRange({ keyStartInclusive, keyEndExclusive, limit, order })` reads a lexical key range, including the lower bound and excluding the upper bound. `limit` must be a positive safe integer; `order` is `"asc"` by default or `"desc"`. Storage applies ordering and the limit before returning values. Encode sortable keys when native identifiers do not sort lexically. Use bounded pages rather than `entries()` to read a growing retained store.
+    `entriesInKeyRange({ keyStartInclusive, keyEndExclusive, limit, order })` reads a lexical key range, including the lower bound and excluding the upper bound. Set `exclusiveStart: true` to continue an ascending scan after the last key. An optional `valueFilter: { path: "$.field.name", equals: "value" }` selects rows with a matching JSON string before applying the row limit. Paths accept dot-separated object field names made of ASCII letters, digits, and underscores and starting with a letter or underscore. `limit` must be a positive safe integer. `order` is `"asc"` by default or `"desc"`. Encode sortable keys when native identifiers do not sort lexically.
+
+    Async `entries()` returns `PLUGIN_STATE_LIMIT_EXCEEDED` when the live namespace exceeds the worker read budget. Use keyed reads or small key ranges for growing stores.
 
     `moveEntriesFrom({ namespace, entries: [{ sourceKey, targetKey }] })` promotes at most 10,000 rows from a bounded namespace owned by the same plugin into the receiving retained store. One transaction rereads and moves the source records without decoding or rewriting their payloads. Existing destination records win, missing source records are no-ops, and a retry after a completed move has no additional effect. Live source records with TTL reject the whole operation; expired records are not revived. The returned number counts settled source rows. This operation does not create another table or require a Doctor step.
 

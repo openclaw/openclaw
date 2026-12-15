@@ -40,11 +40,16 @@ import {
   workerRequestSchema,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
+import { WorkerRuntimeContextFragmentsSchema } from "./worker-runtime-context.js";
 import {
   WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "./worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "./worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+} from "./worker-turn-steer.js";
 
 export * from "./worker-session-tools.js";
 export {
@@ -86,9 +91,12 @@ export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-ret
 export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
+export const WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE = "worker-terminal-evidence-v1";
 export const WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE = "worker-local-inference-v1";
 export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
   WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
@@ -107,6 +115,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
   NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
@@ -262,14 +271,11 @@ export const WorkerTranscriptUserMessageSchema = closedObject({
   content: transcriptSchemas.userContent,
   timestamp: Type.Integer({ minimum: 0 }),
   operatorMessage: Type.Optional(transcriptSchemas.operatorMessage),
+  /** Receipt for a `worker.turn.steer` input; never stored. */
+  steerIdentity: Type.Optional(WorkerIdentifierSchema),
 });
 
-export const WorkerRuntimeContextFragmentsSchema = Type.Array(
-  closedObject({
-    kind: Type.Enum(["runtime-instruction", "conversation-data", "heartbeat-outcome"]),
-    text: Type.String(),
-  }),
-);
+export { WorkerRuntimeContextFragmentsSchema };
 
 const workerRuntimeContextFields = {
   role: Type.Literal("custom"),

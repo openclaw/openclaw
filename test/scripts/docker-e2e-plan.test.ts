@@ -174,16 +174,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(plan.omittedUnsupportedLanes).toEqual([]);
   });
 
-  it("rejects execution of the retired Teams JSON migration scenario", () => {
-    expect(() =>
-      planFor({
-        selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.5",
-        upgradeSurvivorScenarios: "msteams-polls",
-      }),
-    ).toThrow("invalid published upgrade survivor scenario");
-  });
-
   it.each(["committed", "unapproved checkout"])(
     "reads declared JSON capabilities without executing its %s modules",
     (mode) => {

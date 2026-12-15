@@ -15,6 +15,7 @@ import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-list
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import {
   createColdPluginFixture,
@@ -102,6 +103,37 @@ export async function activateDecisionRegistry(
   });
   expect(registry.diagnostics.filter((item) => item.level === "error")).toEqual([]);
   return registry;
+}
+
+export async function warmRegisteredDecisionProvider(
+  registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
+  provider: string,
+) {
+  const entry = registry.decisionProviders.find(({ host }) => host.provider.id === provider);
+  const evaluator = entry?.host.provider;
+  const record = registry.plugins.find((plugin) => plugin.id === entry?.pluginId);
+  const instance = record && getPluginInstance(record);
+  if (!instance || evaluator?.contractVersion !== 2) {
+    throw new Error(`Decision fixture did not activate ${provider}`);
+  }
+  await expect(
+    instance.runInRegistry(registry, () =>
+      evaluator.evaluate(
+        {
+          state: { type: "text", text: "Fixture setup" },
+          questions: { ready: { type: "boolean" } },
+        },
+        {
+          model: { id: "fixture-unsupported", name: "Fixture setup", provider },
+          config: {},
+          auth: { mode: "api-key" },
+          signal: new AbortController().signal,
+          deadlineMonotonicMs: Number.POSITIVE_INFINITY,
+          isAdmissible: () => false,
+        },
+      ),
+    ),
+  ).resolves.toEqual(unavailable("unsupported-input"));
 }
 
 export function prepareDecisionRuntime(

@@ -352,6 +352,27 @@ it("maintains Git while a cleanup sweep is still waiting under load", async () =
   release.resolve(completedResult());
 });
 
+it("schedules unattended cleanup and Git maintenance as automatic, but not requested cleanup", async () => {
+  await using fixture = maintenanceFixture();
+  const gc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());
+  const maintain = vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue();
+  fixture.start();
+  await fixture.run();
+  await fixture.run();
+  expect(gc).toHaveBeenCalledOnce();
+  expect(gc.mock.calls[0]?.[0]).toMatchObject({ automatic: true });
+
+  await fixture.clock.advanceBy(5 * 60_000);
+  expect(maintain).toHaveBeenCalledOnce();
+  expect(maintain.mock.calls[0]?.[0]).toMatchObject({ automatic: true });
+
+  requestGatewayWorktreeMaintenance(fixture.getRuntimeConfig, { retryDeferred: true });
+  await fixture.run();
+  expect(gc).toHaveBeenCalledTimes(2);
+  expect(gc.mock.calls[1]?.[0]).toMatchObject({ retryDeferred: true });
+  expect(gc.mock.calls[1]?.[0]?.automatic).toBeUndefined();
+});
+
 afterEach(() => {
   resetConfigRuntimeState();
   resetGatewayWorkAdmission();
@@ -371,6 +392,7 @@ it("refills serially in maintenance context, coalescing bounded latest repositor
       entered.resolve();
       await release.promise;
     }
+    return true;
   });
   context.run("maintenance", () => fixture.start());
   context.run("request", () => {
@@ -408,6 +430,7 @@ it.each(["stop", "configuration"])("withdraws refill authority on %s", async (ch
       entered.resolve(guard);
       await release.promise;
       guard.commitGuard?.();
+      return true;
     });
   const owner = fixture.start();
   demand.notify("first");

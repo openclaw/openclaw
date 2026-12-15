@@ -7,6 +7,7 @@ import {
   resolveTrajectoryPointerPath,
 } from "../config/sessions/artifacts.js";
 import {
+  isEmptyLegacySessionIndex,
   isLegacySessionRecordOwnedByTarget,
   shouldFilterLegacySessionRecordsByTarget,
 } from "../config/sessions/legacy-store-inspection.js";
@@ -47,6 +48,7 @@ import {
   type SessionSqliteMigrationMoveKind,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
+  projectExistingAgentDatabaseTargets,
   readOnlySqliteValidationSnapshot,
   readSqliteEntryCount,
   resolveTargetSqlitePath,
@@ -135,16 +137,50 @@ export async function runDoctorSessionSqlite(
   options: DoctorSessionSqliteOptions,
   authority?: DoctorSqliteMaintenanceAuthority,
 ): Promise<DoctorSessionSqliteReport> {
+  const assertCurrent =
+    authority &&
+    (() => {
+      authority.assertCurrent();
+      return undefined;
+    });
+  assertCurrent?.();
   const env = options.env ?? process.env;
   const cfg = resolveDoctorSessionSqliteConfig(options);
   const configuredAgentIds = new Set(listAgentIds(cfg));
   const pendingPlugins = readDeferredPluginMigrations({ env });
   const verifyMissingIndex = createMissingSessionIndexVerifier({ cfg, env });
   const {
-    targets: candidates,
+    targets: resolvedTargets,
     knownTargets,
     repairEntryStates,
   } = await prepareDoctorSessionSqliteTargets({ ...options, cfg, env, authority });
+  let candidates = resolvedTargets;
+  if (options.mode === "import" && options.invocationPurpose === "startup") {
+    const historical = collectHistoricalArchiveSources({ cfg, env });
+    const settlingStores = new Set(
+      historical.claims.map((group) => group[0]![0]!.target.storePath),
+    );
+    const selected = filterLegacySessionStoreTargets(
+      candidates,
+      options.mode,
+      historical.sources,
+      settlingStores,
+    ).filter(({ storePath }) => {
+      const canonical = canonicalMigrationFilePath(storePath);
+      return (
+        historical.sources.has(canonical) ||
+        settlingStores.has(canonical) ||
+        !isEmptyLegacySessionIndex(storePath) ||
+        listUnreferencedJsonlFiles(storePath, []).length > 0
+      );
+    });
+    const inputs = selected.map((target) => ({
+      ...createMigrationTargetInput(target),
+      sqlitePath: canonicalMigrationFilePath(resolveTargetSqlitePath(target, env)),
+    }));
+    const included = new Set(options.selectStartupTargets?.(inputs) ?? inputs);
+    candidates = selected.filter((_, index) => included.has(inputs[index]!));
+  }
   const settlements =
     options.mode === "import" || options.mode === "recover"
       ? await settleDuplicateSessionSqliteArchives({
@@ -219,6 +255,9 @@ export async function runDoctorSessionSqlite(
     });
   }
   if (options.mode === "import") {
+    if (options.invocationPurpose === "startup" && targets.length > 0) {
+      await repairEntryStates(targets);
+    }
     await reconcileSessionSqliteMigrationPublications({
       env,
       trustedTargets: targets.map(createMigrationTargetInput),
@@ -237,14 +276,17 @@ export async function runDoctorSessionSqlite(
   const reports: DoctorSessionSqliteTargetReport[] = [];
   const archiveTargets: LegacyArchiveTarget[] = [];
   for (const target of targets) {
+    assertCurrent?.();
     reports.push(
       await inspectOrMigrateTarget({
+        assertCurrent,
         configuredAgentIds,
         activeRun,
         archiveTargets,
         verifyMissingIndex,
         cfg,
         env,
+        startup: options.invocationPurpose === "startup",
         mode: options.mode,
         target,
         historicalArchives,
@@ -263,7 +305,20 @@ export async function runDoctorSessionSqlite(
   for (const report of reports) {
     settlementIssuesForStore(report.storePath).forEach((issue) => report.issues.push(issue));
   }
+  if (options.mode === "import" && options.invocationPurpose === "startup" && reports.length > 0) {
+    const { repairLegacyDashboardChatTypes } =
+      await import("./doctor-session-dashboard-chat-type.js");
+    await repairLegacyDashboardChatTypes({
+      apply: true,
+      cfg,
+      env,
+      assertCurrent,
+      targets: projectExistingAgentDatabaseTargets(reports, env, cfg),
+      integrityCheck: options.integrityCheck,
+    });
+  }
   if (activeRun && coverage) {
+    assertCurrent?.();
     for (const owner of archiveTargets) {
       if (
         owner.sourceConflicts?.size &&
@@ -339,6 +394,7 @@ export async function runDoctorSessionSqlite(
       }
     };
     const publishArchive = (remove: () => void, retainSource: () => void) => {
+      assertCurrent?.();
       const conflict = withDeferredPluginMigrationsCurrent<
         readonly DeferredPluginMigration[] | undefined
       >(
@@ -397,7 +453,7 @@ export async function runDoctorSessionSqlite(
       archiveTargets,
       coverage,
       activeRun,
-      undefined,
+      assertCurrent,
       undefined,
       publishArchive,
     );
@@ -411,10 +467,11 @@ export async function runDoctorSessionSqlite(
       archiveTargets,
       activeRun,
       coverage,
-      undefined,
+      assertCurrent,
       publishArchive,
     );
     for (const owner of archiveTargets) {
+      assertCurrent?.();
       if (owner.retainedImportVerified && owner.deferredPluginIds.length === 0) {
         try {
           retireDeferredPluginSessionImport({
@@ -476,6 +533,31 @@ export async function runDoctorSessionSqlite(
 
 export function hasRetainedDoctorSessionSources(report: DoctorSessionSqliteReport): boolean {
   return retainedArchivePlans.has(report);
+}
+
+export function assertRetainedDoctorSessionTargetsCurrent(
+  reports: readonly DoctorSessionSqliteReport[],
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): void {
+  const retained = reports.flatMap((report) => retainedArchivePlans.get(report)?.owners ?? []);
+  if (retained.length === 0) {
+    return;
+  }
+  const { targets } = resolveDoctorSessionSqliteTargets({
+    cfg,
+    env,
+    allAgents: true,
+    mode: "import",
+  });
+  const selected = targets.map(createMigrationTargetInput);
+  if (
+    retained.some(
+      ({ owner }) => !selected.some((target) => isDeepStrictEqual(target, owner.target)),
+    )
+  ) {
+    throw new Error("No current import target matches a retained legacy session store.");
+  }
 }
 
 export async function settleRetainedDoctorSessionSources(
@@ -667,6 +749,7 @@ export async function reconcileDoctorSessionSqlitePublication(
 }
 
 async function inspectOrMigrateTarget(params: {
+  assertCurrent?: () => undefined;
   configuredAgentIds: ReadonlySet<string>;
   verifyMissingIndex: ReturnType<typeof createMissingSessionIndexVerifier>;
   historicalArchives?: HistoricalArchiveSources;
@@ -676,6 +759,7 @@ async function inspectOrMigrateTarget(params: {
   archiveTargets?: LegacyArchiveTarget[];
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
+  startup?: boolean;
   mode: Exclude<DoctorSessionSqliteMode, "restore">;
   target: SessionStoreTarget;
   expectedIndexIdentity?: MigrationArtifactIdentity;
@@ -690,13 +774,15 @@ async function inspectOrMigrateTarget(params: {
     archivedLegacyStoreFiles: [],
     issues,
   });
-  const updateManifest = (validationBeforeArchive?: "passed" | "failed") =>
+  const updateManifest = (validationBeforeArchive?: "passed" | "failed") => {
+    params.assertCurrent?.();
     updateMigrationManifestTarget(
       params.activeRun,
       createMigrationTargetInput(params.target),
       report.issues,
       { validationBeforeArchive },
     );
+  };
   const retained = await prepareRetainedSessionImport(params, report);
   if (!retained) {
     return report;
@@ -777,6 +863,7 @@ async function inspectOrMigrateTarget(params: {
       excludedPaths: retainedSourcePaths ?? new Set(),
     });
     if (activeRecords.length > 0) {
+      params.assertCurrent?.();
       const target = createMigrationTargetInput(params.target);
       const activeRun = params.activeRun ?? createSessionSqliteMigrationRun(params.env, [target]);
       const activeCoverage = gatherLegacyArchiveCoverage(params.cfg, params.env, [params.target]);
@@ -800,7 +887,7 @@ async function inspectOrMigrateTarget(params: {
         ],
         activeCoverage,
         activeRun,
-        undefined,
+        params.assertCurrent,
         new Set(activeRecords.map((record) => record.transcriptPath!)),
       );
       updateMigrationManifestTarget(activeRun, target, report.issues, {
@@ -859,7 +946,18 @@ async function inspectOrMigrateTarget(params: {
   if (retainedImport) {
     countRetainedSessionSources(retained, records, report);
   } else if (params.mode === "import") {
-    await importLegacySessionRecords(params, records, report, params.activeRun);
+    await importLegacySessionRecords(
+      {
+        target: params.target,
+        env: params.env,
+        expectedIndexIdentity: params.expectedIndexIdentity,
+        recoveryInventory: params.recoveryInventory,
+        assertCurrent: params.assertCurrent,
+      },
+      records,
+      report,
+      params.activeRun,
+    );
   } else if (params.mode === "dry-run") {
     for (const record of records) {
       countLegacyTranscript(record, report);
@@ -913,7 +1011,7 @@ async function inspectOrMigrateTarget(params: {
         );
       }
     }
-    if (validationPassed) {
+    if (validationPassed && !params.startup) {
       await compactSqliteDatabase(params.target, report, {
         env: params.env,
         operation: "import-finalize",

@@ -53,7 +53,10 @@ import { reactivateCompletedSubagentSession } from "../session-subagent-reactiva
 import { prepareGatewaySkillAuthoring } from "../skill-library-authoring.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
 import { buildAbortedAgentPayload, setGatewayDedupeEntries } from "./agent-dedupe.js";
-import { yieldAfterAgentAcceptedAck } from "./agent-handler-helpers.js";
+import {
+  adoptLeasedRuntimeGeneration,
+  yieldAfterAgentAcceptedAck,
+} from "./agent-handler-helpers.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { withAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
@@ -354,10 +357,10 @@ async function executeAgentRun(
             await prepared.acquireWorkspaceModelRuntime(workspaceOverride),
           );
           assertDispatchCurrent();
-          replyDispatchRuntime = Object.freeze({
-            ...replyDispatchRuntime,
-            pluginGeneration: preparedModelRuntimeLease.pluginGeneration,
-          });
+          replyDispatchRuntime = adoptLeasedRuntimeGeneration(
+            replyDispatchRuntime,
+            preparedModelRuntimeLease,
+          );
         }
 
         let { message, execApprovalContinuationPromptRange } = prepared.userTurn;
@@ -526,6 +529,7 @@ async function executeAgentRun(
                 runtimePluginToolGrant,
                 trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
+                configuredAcpTarget: prepared.configuredAcpTarget,
                 internalEvents: params.request.internalEvents,
                 runtimeContextFragments: prepared.userTurn.runtimeContextFragments,
                 inputProvenance: params.inputProvenance,

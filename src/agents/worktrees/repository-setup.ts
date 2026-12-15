@@ -135,6 +135,7 @@ export async function materializeRepositoryWorktree(
   repository: ResolvedRepository,
   destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
   worktreeId: string,
+  reserveCheckout: () => Promise<void>,
   accelerationEnabled: () => boolean,
 ): Promise<MaterializedRepositoryWorktree & { warmPool?: WorktreeWarmPoolRequest }> {
   const { root, worktreePath, branch } = destination;
@@ -145,6 +146,7 @@ export async function materializeRepositoryWorktree(
   const base = await timeWorktreePreparationPhase("base", () =>
     resolveWorktreeCreationBase(repository.repoRoot, params),
   );
+  await reserveCheckout();
   params.onProgress?.("checkout");
   let gitBytes = 0;
   const provisionedBytes =

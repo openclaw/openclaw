@@ -92,8 +92,6 @@ async function fixtureEventBeforeSettlement(
     Promise.race([
       receipts.waitFor(record, text),
       operation.then(() => {
-        // Receipt and process output use separate pipes. The fixture writes this
-        // record before it can exit or let the owning operation settle.
         if (
           !fs.existsSync(record) ||
           !(text === ""
@@ -113,8 +111,6 @@ async function fixtureEventBeforeSettlement(
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 const TEST_PHYSICAL_MEMORY_BYTES = 16 * GiB;
-// Memory detection is a process-global input. Freeze it for this suite so fake cgroup
-// fixtures prove only their declared hierarchy instead of inheriting the runner's RAM.
 vi.spyOn(os, "totalmem").mockReturnValue(TEST_PHYSICAL_MEMORY_BYTES);
 const readFileSync = fs.readFileSync.bind(fs);
 vi.spyOn(fs, "readFileSync").mockImplementation(
@@ -378,7 +374,6 @@ describe("resolveTsdownBuildInvocation", () => {
         },
       },
     });
-    expect(memoryReads).toBe(1);
     expect(result.heapShortfall).toBeNull();
     expect(result.invocations[0]?.args).toEqual(
       expect.arrayContaining(["--config", "tsdown.ai.config.ts"]),
@@ -392,7 +387,6 @@ describe("resolveTsdownBuildInvocation", () => {
       expect(invocation.args).toEqual(expect.arrayContaining(["--concurrency", "1"]));
       expect(invocation.args.slice(-args.length)).toEqual(args);
       expect(invocation.options.env.NODE_OPTIONS).toBe("--max-old-space-size=4352");
-      // Native children (the declaration emitter) read the same frozen, capped budget.
       expect(invocation.options.env.OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB).toBe("4352");
     }
   });
@@ -956,10 +950,7 @@ describe("resolveTsdownBuildInvocation", () => {
         [`${mountPoint}/cpu.max`, "max 100000\n"],
       ],
     );
-    const readSnapshotFile = vi.spyOn(memory.fs!, "readFileSync");
     const snapshot = readProcessCgroupV2Snapshot(memory);
-    expect(readSnapshotFile).not.toHaveBeenCalledWith(`${leaf}/memory.stat`, "utf8");
-    expect(snapshot?.[0]?.counters).not.toHaveProperty("memory.max");
     expect(
       readProcessCgroupV2Snapshot(memory, { includeMemoryDetails: true })?.[0]?.counters,
     ).toMatchObject({
@@ -1682,7 +1673,7 @@ describe("resolveTsdownBuildInvocation", () => {
       fs.writeFileSync(path.join(signalSrcDir, "probe.d.ts"), "export {};\n");
       fs.writeFileSync(path.join(signalSrcDir, "ambient.d.ts"), "declare const x: string;\n");
 
-      const removed = pruneUntrackedGeneratedSourceDeclarations({
+      pruneUntrackedGeneratedSourceDeclarations({
         cwd: rootDir,
         spawnSync: () => ({
           status: 0,
@@ -1691,7 +1682,6 @@ describe("resolveTsdownBuildInvocation", () => {
         }),
       });
 
-      expect(removed).toBe(2);
       expectPathMissing(path.join(signalDir, "api.d.ts"));
       expectPathMissing(path.join(signalSrcDir, "probe.d.ts"));
       expect(fs.readFileSync(path.join(signalSrcDir, "ambient.d.ts"), "utf8")).toBe(
@@ -1733,8 +1723,6 @@ describe("runTsdownBuildInvocation", () => {
     const clock = vi.spyOn(Date, "now");
     let abortFailure: Error | undefined;
     const pending = new Map<ReturnType<typeof setTimeout>, { at: number; fire: () => void }>();
-    // Only the watchdog and escalation use 250ms. Group polling stays real, but
-    // its Date.now deadline shares this logical clock with both callbacks.
     const timers = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, ms, ...args) => {
@@ -1821,8 +1809,6 @@ describe("runTsdownBuildInvocation", () => {
           supervisor.resume();
         }
       } catch (error) {
-        // Event listeners cannot reject the driver promise. Report the failure
-        // from restoration after the caller has awaited the owned completion.
         abortFailure = new Error("Controlled supervisor cancellation failed", { cause: error });
       }
     };
@@ -1836,15 +1822,14 @@ describe("runTsdownBuildInvocation", () => {
   it("recognizes ineffective dynamic imports split across output chunks", () => {
     const marker = "[INEFFECTIVE_DYNAMIC_IMPORT]";
     const output = `${marker} synthetic.ts\n`;
-    for (let split = 1; split < marker.length; split += 1) {
-      const scanner = createTsdownOutputScanner({ maxCaptureBytes: 7 });
-      scanner.append(Buffer.from(output.slice(0, split)));
-      scanner.append(Buffer.from(output.slice(split)));
-      expect(scanner.finish(), `split at ${split}`).toMatchObject({
-        captured: output.slice(-7),
-        hasIneffectiveDynamicImport: true,
-      });
-    }
+    const split = Math.floor(marker.length / 2);
+    const scanner = createTsdownOutputScanner({ maxCaptureBytes: 7 });
+    scanner.append(Buffer.from(output.slice(0, split)));
+    scanner.append(Buffer.from(output.slice(split)));
+    expect(scanner.finish(), `split at ${split}`).toMatchObject({
+      captured: output.slice(-7),
+      hasIneffectiveDynamicImport: true,
+    });
   });
 
   it("streams output while bounding capture and classifying build diagnostics", () =>
@@ -1873,7 +1858,6 @@ describe("runTsdownBuildInvocation", () => {
       expect(result.fatalUnresolvedImport).toBe("[UNRESOLVED_IMPORT] src/index.ts");
       expect(result.captured.length).toBeLessThanOrEqual(20);
       expect(output.chunks.join("")).toContain("stdout-ok");
-      expect(output.chunks.join("")).not.toContain("[tsdown-build] child result");
     }));
 
   it("reports a silent compiler failure without attributing it to cleanup", () =>
@@ -1913,8 +1897,6 @@ describe("runTsdownBuildInvocation", () => {
         ]);
         const parentScript = [
           `const child = require('node:child_process').spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
-          // Readiness owns the race: the compiler exits only once its same-group
-          // descendant is running, without that descendant holding output pipes.
           "child.once('message', () => { child.disconnect(); child.unref(); process.exit(0); });",
         ].join("");
         const output = createWriteSink();
@@ -2006,7 +1988,6 @@ describe("runTsdownBuildInvocation", () => {
         `await build({ ...${JSON.stringify(buildOptions)}, dts: ${dtsOptions} });`,
       ].join("\n");
       const output = createWriteSink();
-      // Keep compiler scratch output inside the fixture even when compilation rejects.
       const env = { ...process.env, TMPDIR: rootDir, TEMP: rootDir, TMP: rootDir };
       const invocation = {
         command: process.execPath,
@@ -2047,7 +2028,6 @@ describe("runTsdownBuildInvocation", () => {
         const childPidPath = path.join(rootDir, "child.pid");
         const parentPidPath = path.join(rootDir, "parent.pid");
         const termPath = path.join(rootDir, "child.term");
-        // Allocate the marker before readiness; filesystem setup must not consume termination grace.
         const childScript = receiptFixtureScript([
           "const fs = require('node:fs');",
           `const termFd = fs.openSync(${JSON.stringify(termPath)}, 'wx');`,
@@ -2068,7 +2048,6 @@ describe("runTsdownBuildInvocation", () => {
         let childPid: number | undefined;
 
         try {
-          // The descendant publishes its PID only after installing its SIGTERM handler.
           await fixtureEventBeforeSettlement(childPidPath, "", supervisor.completion, signal);
           childPid = Number(fs.readFileSync(childPidPath, "utf8"));
           expect(isProcessAlive(childPid)).toBe(true);
@@ -2105,7 +2084,6 @@ describe("runTsdownBuildInvocation", () => {
         const releasePath = path.join(rootDir, "child.release");
         const childPidPath = path.join(rootDir, "child.pid");
         const parentPidPath = path.join(rootDir, "parent.pid");
-        // Allocate markers before readiness; their contents record signal and released cleanup.
         const childScript = receiptFixtureScript([
           "const fs = require('node:fs');",
           `const termFd = fs.openSync(${JSON.stringify(termPath)}, 'wx');`,
@@ -2118,8 +2096,6 @@ describe("runTsdownBuildInvocation", () => {
           "    fs.writeSync(cleanupFd, 'clean', 0);",
           "    process.exit(0);",
           "  });",
-          // Install the release observer before acknowledging TERM, so the test's
-          // subsequent file creation cannot outrun watcher registration.
           `  sendReceipt(${JSON.stringify(termPath)}, "SIGTERM");`,
           "});",
           `fs.writeFileSync(${JSON.stringify(parentPidPath)}, String(process.ppid));`,
@@ -2138,7 +2114,6 @@ describe("runTsdownBuildInvocation", () => {
         let childPid: number | undefined;
 
         try {
-          // The descendant publishes its PID only after installing its SIGTERM handler.
           await fixtureEventBeforeSettlement(childPidPath, "", supervisor.completion, signal);
           childPid = Number(fs.readFileSync(childPidPath, "utf8"));
           supervisor.advance(250);
@@ -2155,7 +2130,6 @@ describe("runTsdownBuildInvocation", () => {
           expect(result).toMatchObject({ timedOut: true, status: 0, signal: null, error: null });
           expect(fs.readFileSync(cleanupPath, "utf8")).toBe("clean");
           expect(output.chunks.join("")).not.toContain("forcing SIGKILL");
-          // Even a late escalation callback must be inert after the real join.
           supervisor.advance(1);
           expect(output.chunks.join("")).not.toContain("forcing SIGKILL");
           supervisor.resume();

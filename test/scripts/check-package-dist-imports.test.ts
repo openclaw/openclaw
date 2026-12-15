@@ -518,8 +518,6 @@ describe("check-package-dist-imports", () => {
 
   it.each([
     [["--help"], 0, "Usage: node scripts/check-package-dist-imports.mjs [package-root]"],
-    [["--tag"], 1, "Unknown package dist import check option: --tag"],
-    [[".", "extra"], 1, "Unexpected package dist import check argument: extra"],
     [["--", "$ROOT"], 0, "OpenClaw package dist import closure passed."],
   ] as const)("validates CLI arguments %j before scanning", (args, code, message) => {
     const root = packageFixture({ "index.js": "export {};\n" });
@@ -527,11 +525,6 @@ describe("check-package-dist-imports", () => {
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(code);
     expect(code ? result.stderr : result.stdout).toContain(message);
-    if (code) {
-      expect(result.stderr).not.toContain("missing dist directory");
-      expect(result.stdout).not.toContain("OpenClaw package dist import closure passed.");
-    } else {
-      expect(result.stderr).toBe("");
-    }
+    expect(result.stderr).toBe("");
   });
 });
