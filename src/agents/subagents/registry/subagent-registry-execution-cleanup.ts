@@ -148,6 +148,17 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
   return resolver ? getRpcSourceForGateway(current.runId, resolver) !== undefined : false;
 }
 
+// A plugin-started turn (api.runtime.subagent.run) runs in a persistent session the
+// user also uses, so its background exec is owned by the conversation, not by the
+// subagent task record. Stopping exec processes here killed those commands right
+// after the turn ended and skipped the "Exec completed" wake.
+function isPluginStartedSubagentRun(run: SubagentRunRecord): boolean {
+  return (
+    run.execution.startedByPluginId !== undefined ||
+    (typeof run.label === "string" && run.label.startsWith("plugin:"))
+  );
+}
+
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
   if (isDashboardSessionKey(childSessionKey)) {
     return undefined;
@@ -160,7 +171,8 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        run.spawnMode === "session",
+        run.spawnMode === "session" ||
+        isPluginStartedSubagentRun(run),
     )
   ) {
     return undefined;
