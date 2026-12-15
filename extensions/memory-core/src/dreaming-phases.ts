@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
@@ -19,7 +18,6 @@ import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import {
   readSessionIngestionState,
   writeSessionIngestionState,
-  type SessionIngestionState,
   readDailyIngestionState,
   writeDailyIngestionState,
   DAILY_MEMORY_FILENAME_RE,
@@ -37,6 +35,7 @@ import type {
   DreamingSweepParams,
   LightDreamingConfig,
   RemDreamingConfig,
+  SessionIngestionParams,
 } from "./dreaming-phase-types.js";
 import { formatErrorMessage } from "./dreaming-shared.js";
 import { dedupeEntries, prioritizeLightEntriesByDiaryCoverage } from "./dreaming-snippet-dedupe.js";
@@ -59,7 +58,6 @@ import {
   sessionIngestionStateKeyFromCorpus,
   SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP,
   trimTrackedSessionScopes,
-  type SessionAdmissionPolicy,
   type SessionEntryOrigin,
   type SessionIngestionMessage,
   type SessionIngestionSource,
@@ -463,15 +461,7 @@ function resolveWorkspaceMemoryRelativePath(workspaceDir: string, filePath: stri
   return `memory/${path.basename(filePath)}`;
 }
 
-async function collectSessionIngestionBatches(params: {
-  workspaceDir: string;
-  cfg?: OpenClawConfig;
-  lookbackDays: number;
-  nowMs: number;
-  timezone?: string;
-  state: SessionIngestionState;
-  admissionPolicy?: SessionAdmissionPolicy;
-}) {
+async function collectSessionIngestionBatches(params: SessionIngestionParams) {
   if (!params.cfg) {
     const nextState = { version: 3 as const, files: {}, seenMessages: {} };
     return {
@@ -539,6 +529,7 @@ async function collectSessionIngestionBatches(params: {
         delete nextFiles[stateKey];
       }
     }
+    params.reportProgress?.("dreaming:session_corpus");
   }
   const sortedSources = sources.toSorted((a, b) => {
     if (a.agentId !== b.agentId) {
@@ -562,6 +553,7 @@ async function collectSessionIngestionBatches(params: {
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),
     });
+    params.reportProgress?.("dreaming:session_scan");
     if (scan.status === "absent") {
       delete nextFiles[source.stateKey];
       continue;
@@ -1005,6 +997,7 @@ async function ingestDreamingPhaseSignals(
         dedupeByQueryPerDay: source === "sessions",
         dayBucket: ingestionDayBucket ?? batch.day,
       });
+      params.reportProgress?.(`dreaming:record_${source}_batch`);
     }
   };
   await withMemoryWorkspaceLock(workspaceDir, async () => {
@@ -1030,6 +1023,7 @@ async function ingestDreamingPhaseSignals(
       lookbackDays: params.config.lookbackDays,
       admissionPolicy: params.admissionPolicy,
       state,
+      reportProgress: params.reportProgress,
     });
     const ingestionDayBucket = formatMemoryDreamingDay(nowMs, ingestionParams.timezone);
     await recordBatches(collected.batches, "sessions", ingestionDayBucket);
@@ -1169,6 +1163,7 @@ export async function runDreamingSweepPhases(
       const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
       if (!prepare) {
         await ingestDreamingPhaseSignals(phaseParams);
+        params.reportProgress?.(`dreaming:${phase}:ingest`);
         return true;
       }
       // Keep source selection and report publication inside the forget boundary;
@@ -1196,6 +1191,7 @@ export async function runDreamingSweepPhases(
       if (data) {
         narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
       }
+      params.reportProgress?.(`dreaming:${phase}:prepare`);
       return true;
     } catch (err) {
       await appendFailedDreamingEvent({

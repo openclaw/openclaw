@@ -4,6 +4,7 @@ import type {
   resolveMemoryRemDreamingConfig,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { SessionIngestionState } from "./dreaming-ingestion-state.js";
 import type { NarrativePhaseData } from "./dreaming-narrative.js";
 import type { SessionAdmissionPolicy } from "./session-ingestion.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
@@ -18,6 +19,7 @@ export type DreamingSweepParams = {
   cfg?: OpenClawConfig;
   logger: Pick<OpenClawPluginApi["logger"], "info" | "warn" | "error">;
   nowMs?: number;
+  reportProgress?: (detail?: string) => void;
 };
 export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDreamingConfig> =
   DreamingSweepParams & {
@@ -25,6 +27,16 @@ export type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDrea
     nowMs: number;
     admissionPolicy?: SessionAdmissionPolicy;
   };
+export type SessionIngestionParams = Pick<
+  DreamingSweepParams,
+  "workspaceDir" | "cfg" | "reportProgress"
+> & {
+  lookbackDays: number;
+  nowMs: number;
+  timezone?: string;
+  state: SessionIngestionState;
+  admissionPolicy?: SessionAdmissionPolicy;
+};
 export type DreamingPhasePreparation = {
   bodyLines: string[];
   keys: string[];

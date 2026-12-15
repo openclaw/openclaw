@@ -72,4 +72,5 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   toolAuthority?: PluginHookToolAuthority;
   /** Checks this prompt hook handler's result-acceptance lifetime. */
   readonly hookInvocation?: Readonly<{ assertActive(): void }>;
+  reportProgress?: (detail?: string) => void;
 };

@@ -22,7 +22,7 @@ import {
 } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
-import { readClaimingHookAdmission } from "./hook-claim-admission.js";
+import { bindClaimingHookProgress, readClaimingHookAdmission } from "./hook-claim-admission.js";
 import { isHookContextEligible } from "./hook-context-eligibility.js";
 import {
   type GateHookResult,
@@ -699,17 +699,17 @@ export function createHookRunner(
         let handlerResult: TResult | void = undefined;
         let replaced = false;
         try {
-          const invokeHandler = async (): Promise<TResult | void> => {
+          const invokeHandler = bindClaimingHookProgress(ctx, async (handlerContext) => {
             const promise = selection.invoke(current, () =>
               (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
                 event,
-                ctx,
+                handlerContext,
               ),
             );
             const outcome = await awaitHook(current, promise);
             replaced = outcome === HOOK_REPLACED;
             return outcome === HOOK_REPLACED ? undefined : outcome;
-          };
+          });
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
           firstError ??= sanitizeHookError(err);
