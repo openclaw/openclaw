@@ -815,41 +815,52 @@ describe("chat transcript rendering", () => {
     },
   );
 
-  it("announces a backup while the resized image is pending, then the reply", async () => {
-    const transcript = createTestTranscript();
-    const container = createComposerContainer();
-    const existing = { role: "user", content: "Send the report" };
-    renderChatInto(container, { transcript, messages: [existing] });
-    await waitForElement(container, ".chat-virtual-row");
-    const region = expectDefined(
-      container.querySelector(".chat-transcript-announcement"),
-      "transcript live region",
-    );
-    const reply = { role: "assistant", messageId: "image-reply", runId: "run" };
-    const pending = { ...reply, content: "Your report.\nMEDIA:/media/outbound/report.png" };
-    renderChatInto(container, {
-      transcript,
-      messages: [existing, pending],
-      runId: "run",
-      runActive: true,
-      startupStatus: {
-        state: "status",
-        phase: "fallback",
+  it.each([undefined, "Your report.", "Your report.\nMEDIA:/media/outbound/report.png"])(
+    "announces a backup, the reply prose once and the resize status (stream=%j)",
+    async (streamed) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const existing = { role: "user", content: "Send the report" };
+      renderChatInto(container, { transcript, messages: [existing] });
+      await waitForElement(container, ".chat-virtual-row");
+      const region = expectDefined(
+        container.querySelector(".chat-transcript-announcement"),
+        "transcript live region",
+      );
+      const reply = { role: "assistant", messageId: "image-reply", runId: "run" };
+      const pending = { ...reply, content: "Your report.\nMEDIA:/media/outbound/report.png" };
+      const active = {
+        transcript,
         runId: "run",
-        seq: 2,
-        fallbackModel: "example/backup",
-      },
-    });
-    expect(region.textContent).toContain("example/backup");
-    expect(region.textContent).not.toContain("Your report.");
-    const content = [
-      { type: "text", text: "Your report." },
-      { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
-      { type: "text", text: "[Image warning] resized", openclawDownscaleNotice: true },
-    ];
-    renderChatInto(container, { transcript, messages: [existing, { ...reply, content }] });
-    expect(region.textContent).toBe("report.png: Downscaled. Your report.");
-  });
+        runActive: true,
+        startupStatus: {
+          state: "status",
+          phase: "fallback",
+          runId: "run",
+          seq: 2,
+          fallbackModel: "example/backup",
+        },
+      } as const;
+      renderChatInto(container, { ...active, messages: [existing] });
+      expect(region.textContent).toContain("example/backup");
+      if (streamed) {
+        renderChatInto(container, { ...active, messages: [existing], stream: streamed });
+        expect(region.textContent).toContain("Your report.");
+      }
+      const announced = region.firstChild;
+      renderChatInto(container, { ...active, messages: [existing, pending] });
+      expect(region.firstChild).toBe(announced);
+      const content = [
+        { type: "text", text: "Your report." },
+        { type: "image", artifactId: "report", alt: "report.png", downscaled: true },
+        { type: "text", text: "[Image warning] resized", openclawDownscaleNotice: true },
+      ];
+      renderChatInto(container, { transcript, messages: [existing, { ...reply, content }] });
+      expect(region.textContent).toBe(
+        streamed ? "report.png: Downscaled." : "report.png: Downscaled. Your report.",
+      );
+    },
+  );
 
   it.each([undefined, "unrelated-run"])(
     "announces completed media prose without a later image update (active run: %s)",

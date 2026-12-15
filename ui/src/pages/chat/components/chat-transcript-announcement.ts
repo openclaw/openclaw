@@ -25,6 +25,9 @@ type AnnouncementPart = {
   key: string;
   text: string;
   media?: "pending" | "directive";
+  attachments?: string;
+  prose?: string;
+  streamed?: true;
 };
 
 export type TranscriptAnnouncement = {
@@ -79,6 +82,7 @@ function assistantAnnouncement(
     key,
     text: truncateUtf16Safe(description, ANNOUNCEMENT_MAX_CHARS),
     ...(media ? { media: active ? "pending" : "directive" } : {}),
+    ...(attachmentText && parsed?.text ? { attachments: attachmentText, prose: parsed.text } : {}),
   };
 }
 
@@ -117,7 +121,9 @@ export function latestTranscriptAnnouncement(
             (streamPart) => streamPart.kind === "stream" && streamPart.text.trim(),
           );
           if (text?.kind === "stream") {
-            return announcement(text.key, text.text.trim());
+            const streamed = text.text.trim();
+            const prose = splitMediaOutput(streamed, { extractAudioDirectives: false }).text;
+            return { ...announcement(text.key, streamed), prose, streamed: true };
           }
         }
         continue;
@@ -192,6 +198,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private pendingMediaKey?: string;
+  private streamedProse?: string;
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
   private lastMessage: unknown;
@@ -256,16 +263,18 @@ export class TranscriptAnnouncementState {
       this.pendingAttempts.models.add(attempt.model);
     }
     if (newReply || newAttempt || (newFallback && !alreadyAnnounced)) {
+      let replyText = newReply && reply.text;
       if (newReply) {
         this.replyKey = reply.key;
+        if (reply.attachments && reply.prose === this.streamedProse) {
+          replyText = truncateUtf16Safe(reply.attachments, ANNOUNCEMENT_MAX_CHARS);
+        }
+        this.streamedProse = reply.streamed ? reply.prose : undefined;
       }
       const modelText = newAttempt
         ? attempt.text
         : newFallback && !alreadyAnnounced && fallback.text;
-      const text = [
-        modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS),
-        newReply && reply.text,
-      ]
+      const text = [modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS), replyText]
         .filter(Boolean)
         .join(" ");
       this.current = text ? { text } : null;
