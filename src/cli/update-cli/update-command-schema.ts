@@ -37,6 +37,7 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -62,6 +63,7 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { assertManagedGatewayArtifactPublication } from "./update-command-service-revalidation.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
 
 type UpdateDryRunFailure = {
@@ -133,6 +135,24 @@ export async function previewUpdateCommand(params: {
         });
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
+    }
+    const env = opts.run?.env ?? process.env;
+    if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+      await assertManagedGatewayArtifactPublication({
+        roots: [path.join(resolvePrefix(env), "openclaw")],
+        env,
+        timeoutMs: params.updateStepTimeoutMs,
+        assertCurrent: () => {},
+        updateInstallKind: "unknown",
+        shouldRestart: false,
+      }).catch((error: unknown) => {
+        if (!(error instanceof UpdatePreMutationError)) {
+          throw error;
+        }
+        const { reason, message, failureFacts } = error;
+        preflight.preflightFailures.push({ reason, message, failureFacts });
+        preflight.preflightNotes.push(`Would refuse update: ${message}`);
+      });
     }
     const mode = target.mode;
 

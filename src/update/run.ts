@@ -419,6 +419,7 @@ export async function prepareUpdate(params: {
       ) {
         return await current(target.version);
       }
+      await verifyServingRelease(serving, env);
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
@@ -646,7 +647,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      await verifyServingRelease(serving);
+      await verifyServingRelease(serving, env);
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(

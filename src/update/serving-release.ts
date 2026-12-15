@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hasErrnoCode } from "../infra/errno.js";
+import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -65,12 +66,7 @@ export async function captureServingRelease(params: {
       ? trial.target
       : undefined;
   const trialRoot = selectedTarget
-    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch((error: unknown) => {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return undefined;
-      })
+    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
     : undefined;
   const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
@@ -121,9 +117,19 @@ export async function captureServingRelease(params: {
   };
 }
 
-export async function verifyServingRelease(release: ServingRelease): Promise<void> {
+export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
+  }
+  if (env) {
+    await assertManagedGatewayArtifactPublication({
+      roots: [release.selection.slot],
+      env,
+      timeoutMs: 10_000,
+      assertCurrent: () => {},
+      updateInstallKind: "unknown",
+      shouldRestart: false,
+    });
   }
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (
