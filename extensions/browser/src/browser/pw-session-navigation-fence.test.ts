@@ -275,6 +275,26 @@ describe("navigation authority fence lifecycle", () => {
       expect(browser.send).not.toHaveBeenCalledWith("Fetch.continueRequest", expect.anything());
     });
 
+    it("fences the tab without the browser-level session when its startup never answers", async () => {
+      vi.useFakeTimers();
+      let answerEnable = () => {};
+      const enableAnswered = new Promise<void>((resolve) => {
+        answerEnable = resolve;
+      });
+      const detach = vi.fn(async () => {});
+      const browser = Object.assign(new EventEmitter(), {
+        send: async (method: string) => (method === "Fetch.enable" ? await enableAnswered : {}),
+        detach,
+      });
+      const pending = fence({ browserSession: browser });
+      await vi.advanceTimersByTimeAsync(20_000);
+      const { send, dispose } = await pending;
+      expect(send).toHaveBeenCalledWith("Fetch.enable", expect.anything());
+      expect(await dispose()).toBeUndefined();
+      answerEnable();
+      await vi.waitFor(() => expect(detach).toHaveBeenCalled());
+    });
+
     it("hands an action's browser-level iframe document to the action's handler", async () => {
       const browser = browserSession();
       const seen: boolean[] = [];

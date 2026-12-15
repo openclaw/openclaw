@@ -133,7 +133,26 @@ function reportBackstopIssue(error: unknown) {
   }
 }
 
-async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
+// The backstop is optional and shared by every tab on the Browser, so an unanswered startup
+// command must not hold up tab fencing: after the navigation timeout, tabs continue without it
+// and a session that starts late is detached.
+function startBackstop(browser: Browser): Promise<Backstop | undefined> {
+  let expired = false;
+  return raceWithTimeout(
+    openBackstop(browser, () => expired),
+    resolveBrowserNavigationTimeoutMs(),
+    () => {
+      expired = true;
+      reportBackstopIssue(new Error("Browser-level document interception did not start in time"));
+      return undefined;
+    },
+  );
+}
+
+async function openBackstop(
+  browser: Browser,
+  expired: () => boolean,
+): Promise<Backstop | undefined> {
   let session: CDPSession;
   try {
     session = await browser.newBrowserCDPSession();
@@ -173,6 +192,10 @@ async function startBackstop(browser: Browser): Promise<Backstop | undefined> {
     await session.send("Fetch.enable", {
       patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
     });
+    if (expired()) {
+      void session.detach().catch(() => {});
+      return undefined;
+    }
     return backstop;
   } catch (error) {
     reportBackstopIssue(error);
