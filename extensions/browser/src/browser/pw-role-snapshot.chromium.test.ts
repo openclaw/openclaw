@@ -401,6 +401,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <button>321</button>
           <button aria-label="Code 321">321</button>
           <h2 aria-label="Store"><span role="group" aria-label="First River"><strong>Start River</strong></span><span role="group" aria-label="Second Spruce"><em>Spruce End</em></span></h2>
+          <h2 aria-label="Store"><span role="group" aria-label="First River"><strong>RiverSpruce Start River</strong></span><span role="group" aria-label="Second Spruce"><em>Spruce End</em></span></h2>
           <input type="password" value="AlphaBetaGammaDelta">
           <h2 aria-label="Records"><span role="group" aria-label="AlphaBeta"><strong>Alpha</strong><em>Beta</em></span><span role="group" aria-label="GammaDelta"><strong>Gamma</strong><em>Delta</em></span></h2>
           <input type="password" value="RedRedBlueSky">

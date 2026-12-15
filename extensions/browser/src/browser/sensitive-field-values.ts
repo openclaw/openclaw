@@ -190,7 +190,7 @@ export class SensitiveSnapshotValues {
       let first = 0;
       let offset = 0;
       let from = 0;
-      while (first < compact.length) {
+      while (from < text.length) {
         if (!this.spendComparisons(searchCost)) {
           if (mask) {
             for (let index = 0; index < parts.length; index++) {
@@ -218,12 +218,13 @@ export class SensitiveSnapshotValues {
         while (first < compact.length && offset + compact[first]!.length <= start) {
           offset += compact[first++]!.length;
         }
-        while (first < compact.length && offset < end) {
-          const next = offset + compact[first]!.length;
-          mask(first, text.slice(Math.max(start, offset), Math.min(end, next)));
+        // A later match may start in this same part, even before this match ends.
+        let cursor = offset;
+        for (let index = first; index < compact.length && cursor < end; index++) {
+          const next = cursor + compact[index]!.length;
+          mask(index, text.slice(Math.max(start, cursor), Math.min(end, next)));
           matched = true;
-          offset = next;
-          first++;
+          cursor = next;
         }
       }
     }
