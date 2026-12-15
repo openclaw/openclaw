@@ -32,9 +32,6 @@
   "ui/src/pages/chat/components/chat-subagents-panel-desktop.css": {
     "b1facc9c424345ff0d24e984a746d26d491060e0296d6d34fb7924d13572523a": 1
   },
-  "ui/src/styles/chat/composer-mobile.css": {
-    "2d31880116178149981934d5c3e8997debe33640e3027865eec760281537eaa2": 1
-  },
   "ui/src/styles/chat/composer-progress.css": {
     "0f1e7634b7632c1363a5ac6c2cb86dd3a2c3f076a5f728853d5489b3faf6f607": 1,
     "2193772fe0a324606a3cd0b3f3b84ee86ef0d8e0b0108e760656d71eec946fba": 1,
