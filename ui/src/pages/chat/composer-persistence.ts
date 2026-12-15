@@ -2,7 +2,10 @@ import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-st
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  hasUiSessionDefaults,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
@@ -362,7 +365,22 @@ export class ChatComposerPersistence {
     this.#persistSnapshot(state, snapshot);
   }
 
-  persistChangedState() {
+  persistChangedState(source: "composer" | "run" = "composer") {
+    if (source === "run" && this.#timer !== null && this.#pending) {
+      const state = this.#getState();
+      const scope = state && resolveUiConversationIdentity(state, state.sessionKey);
+      if (
+        state &&
+        scope &&
+        scope.sessionKey === this.#pending.scope.sessionKey &&
+        scope.agentId === this.#pending.scope.agentId &&
+        this.#pending.awaitingDefaults === !hasUiSessionDefaults(state) &&
+        isChatComposerOwnerCurrent(state, this.#pending.owner) &&
+        this.#isUnchanged(state, this.#pending)
+      ) {
+        return;
+      }
+    }
     if (this.#pending) {
       this.persistNow();
     }
@@ -503,8 +521,7 @@ export class ChatComposerPersistence {
     this.#timer = null;
   }
 
-  #isUnchanged(state: ChatComposerPersistenceState): boolean {
-    const last = this.#lastPersisted;
+  #isUnchanged(state: ChatComposerPersistenceState, last = this.#lastPersisted): boolean {
     return Boolean(
       last &&
       last.sessionKey === state.sessionKey &&
