@@ -291,7 +291,18 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
   if (!initial.exists) {
     throw new Error("Missing recovery fixture runtime");
   }
-  vi.mocked(containerState).mockResolvedValue({ ...initial, running: true, readOnlyRoot: false });
+  const mounts = [
+    { type: "tmpfs", source: "", destination: "/tmp", writable: true },
+    { type: "bind", source: "/dev/shm/host", destination: "/tmp/host", writable: false },
+    { type: "volume", source: "data", destination: "/tmp/volume", writable: true },
+    { type: "bind", source: "/host", destination: "/external", writable: false },
+  ];
+  vi.mocked(containerState).mockResolvedValue({
+    ...initial,
+    running: true,
+    readOnlyRoot: false,
+    mounts,
+  });
   const events: string[] = [];
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockImplementationOnce(async () => {
     events.push("helper");
@@ -306,6 +317,7 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     expect(params).toMatchObject({
       containerName: helperId,
       mountInfoPath: "/proc/1/mountinfo",
+      mounts,
     });
     events.push("mountinfo");
     return ["/tmp"];
@@ -351,12 +363,16 @@ it("captures tmpfs through the trusted helper only after pausing the target", as
     "LC_ALL=C",
     "/bin/tar",
     "--one-file-system",
+    "--anchored",
+    "--no-wildcards",
+    "--exclude=./tmp/host",
+    "--exclude=./tmp/volume",
     "-C",
     "/proc/1/root",
     "-cf",
     "-",
     "--",
-    "tmp",
+    "./tmp",
   ]);
   expect(archiveArgs[1]).toContain("--one-file-system");
   expect(archiveArgs[1]).toContain("/proc/1/root");

@@ -117,14 +117,26 @@ async function readContainerMountInfo(params: {
 export async function resolveSandboxRecoverableTmpfsMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
+  mounts: readonly InspectedSandboxMount[];
   mountInfoPath?: "/proc/1/mountinfo";
   assertCurrent?: () => void;
 }): Promise<string[]> {
   const entries = await readContainerMountInfo(params);
+  const owners = params.mounts.toSorted(
+    (left, right) => right.destination.length - left.destination.length,
+  );
   return [
     ...new Set(
       [...entries.values()]
-        .filter((entry) => entry.filesystem === "tmpfs")
+        .filter((entry) => {
+          if (entry.filesystem !== "tmpfs") {
+            return false;
+          }
+          const owner = owners.find((mount) =>
+            isPathInsideContainerRoot(mount.destination, entry.destination),
+          );
+          return !owner || owner.type === "tmpfs";
+        })
         .map((entry) => entry.destination),
     ),
   ];

@@ -21,6 +21,7 @@ import {
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { resolveSandboxRecoverableTmpfsMounts } from "./mount-plan.js";
+import { isPathInsideContainerRoot } from "./path-utils.js";
 import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRecoveryFile,
@@ -249,6 +250,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
         const ephemeral = await resolveSandboxRecoverableTmpfsMounts({
           engine,
           containerName: helperId,
+          mounts: state.mounts,
           mountInfoPath: "/proc/1/mountinfo",
           assertCurrent,
         });
@@ -267,12 +269,21 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 "LC_ALL=C",
                 "/bin/tar",
                 "--one-file-system",
+                "--anchored",
+                "--no-wildcards",
+                ...state.mounts
+                  .filter(
+                    (mount) =>
+                      mount.type !== "tmpfs" &&
+                      isPathInsideContainerRoot(destination, mount.destination),
+                  )
+                  .map((mount) => `--exclude=.${mount.destination}`),
                 "-C",
                 "/proc/1/root",
                 "-cf",
                 "-",
                 "--",
-                destination.slice(1) || ".",
+                destination === "/" ? "." : `.${destination}`,
               ],
               path.join(attempt, `tmpfs-${index}.tar`),
               assertCurrent,

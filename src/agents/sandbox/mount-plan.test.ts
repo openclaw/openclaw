@@ -81,9 +81,39 @@ it("keeps every actual tmpfs generation in the recovery inventory", async () => 
     stderr: "",
     code: 0,
   });
-  expect(await resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained" })).toEqual(
-    ["/dev", "/dev/shm", "/proc/custom", "/work cache"],
-  );
+  expect(
+    await resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained", mounts: [] }),
+  ).toEqual(["/dev", "/dev/shm", "/proc/custom", "/work cache"]);
+});
+
+it("keeps external tmpfs-backed mounts out of recovery without dropping owned children", async () => {
+  vi.mocked(execContainer).mockResolvedValue({
+    stdout: [
+      "1 0 0:1 / / rw - overlay overlay rw",
+      "2 1 0:2 / /tmp rw - tmpfs tmpfs rw",
+      "3 2 0:3 /host /tmp/host ro - tmpfs tmpfs rw",
+      "4 3 0:4 / /tmp/host/inherited ro - tmpfs tmpfs rw",
+      "5 3 0:5 / /tmp/host/owned rw - tmpfs tmpfs rw",
+      "6 1 0:6 / /volume rw - tmpfs tmpfs rw",
+      "7 6 0:7 / /volume/owned rw - tmpfs tmpfs rw",
+      "8 1 0:8 / /volume-sibling rw - tmpfs tmpfs rw",
+    ].join("\n"),
+    stderr: "",
+    code: 0,
+  });
+  expect(
+    await resolveSandboxRecoverableTmpfsMounts({
+      engine,
+      containerName: "retained",
+      mounts: [
+        namespaceBind("/host", "/tmp/host", false),
+        { type: "tmpfs", source: "", destination: "/tmp", writable: true },
+        { type: "tmpfs", source: "", destination: "/tmp/host/owned", writable: true },
+        { type: "volume", source: "data", destination: "/volume", writable: true },
+        { type: "tmpfs", source: "", destination: "/volume/owned", writable: true },
+      ],
+    }),
+  ).toEqual(["/tmp", "/tmp/host/owned", "/volume/owned", "/volume-sibling"]);
 });
 
 async function expectMounts(
