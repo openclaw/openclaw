@@ -482,7 +482,7 @@ function recordErrorStreak(
   const count = job.state.consecutiveErrors ?? 0;
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
-  const cause = sha256Hex(result.error?.trim() ?? "");
+  const cause = sha256Hex(job.state.lastErrorReason ?? result.error?.trim() ?? "");
   const kept = Number(streakStart);
   const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
   incident.signature = `${notified}~${cause}@${base}`;
