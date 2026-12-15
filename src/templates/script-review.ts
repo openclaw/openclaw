@@ -72,14 +72,14 @@ export async function readTemplateScripts(
     const installed = new Map<string, boolean>();
     const files = [];
     for (const file of receipt.files) {
-      const skill = /^(skills\/[^/]+)\//i.exec(file.path)?.[1];
-      if (skill) {
-        if (!installed.has(skill)) {
+      const { skillManifest } = file;
+      if (skillManifest) {
+        if (!installed.has(skillManifest)) {
           target ??= await root(workspace, { symlinks: "reject", hardlinks: "reject" });
-          const manifest = await target.stat(`${skill}/SKILL.md`).catch(() => undefined);
-          installed.set(skill, manifest?.isFile === true);
+          const manifest = await target.stat(skillManifest).catch(() => undefined);
+          installed.set(skillManifest, manifest?.isFile === true);
         }
-        if (!installed.get(skill)) {
+        if (!installed.get(skillManifest)) {
           continue;
         }
       }

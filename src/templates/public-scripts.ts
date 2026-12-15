@@ -217,6 +217,7 @@ export async function separatePublicTemplateScripts(
     }
   }
   const skillFiles: string[] = [];
+  const skillManifests = new Map<string, string>();
   for (const bundle of bundles) {
     if (bundle.kind !== "skill") {
       for (const file of bundle.snapshot.files) {
@@ -229,9 +230,11 @@ export async function separatePublicTemplateScripts(
       bundle.path,
       bundle.snapshot,
     );
+    const folder = "skills/" + installId;
+    skillManifests.set(portableTemplatePathKey(folder), folder + "/SKILL.md");
     for (const file of bundle.snapshot.files) {
       const source = bundle.path + "/" + file.path;
-      const target = "skills/" + installId + "/" + file.path;
+      const target = folder + "/" + file.path;
       if (file.path === "SKILL.md" || !(await separate(source, target, "skill"))) {
         automatic.add(source);
         skillFiles.push(target);
@@ -309,7 +312,8 @@ export async function separatePublicTemplateScripts(
       }
     }
     targets.add(key);
-    scripts.push({ path, digest });
+    const skillManifest = skillManifests.get(key.split("/", 2).join("/"));
+    scripts.push({ path, digest, ...(skillManifest ? { skillManifest } : {}) });
   }
   return { scripts, removed, withheldWorkspacePaths, withheldSkillSources };
 }

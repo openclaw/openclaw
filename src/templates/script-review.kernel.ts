@@ -13,7 +13,13 @@ const scope = "template-scripts";
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const receiptSchema = z.object({
   integrity: digest,
-  files: z.array(z.object({ path: z.string().refine(isSafeTemplateRelativePath), digest })),
+  files: z.array(
+    z.object({
+      path: z.string().refine(isSafeTemplateRelativePath),
+      digest,
+      skillManifest: z.string().refine(isSafeTemplateRelativePath).optional(),
+    }),
+  ),
 });
 export type TemplateScriptReceipt = z.infer<typeof receiptSchema>;
 

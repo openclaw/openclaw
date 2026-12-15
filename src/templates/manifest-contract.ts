@@ -35,7 +35,7 @@ export type TemplateSourceIdentity = {
   integrity: string;
   withheldWorkspacePaths?: string[];
   withheldSkillSources?: string[];
-  scripts?: Array<{ path: string; digest: string }>;
+  scripts?: Array<{ path: string; digest: string; skillManifest?: string }>;
   byteLength: number;
 };
 

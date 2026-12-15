@@ -23,6 +23,7 @@ import type { withResolvedClawHubSource } from "../../templates/clawhub-source.j
 import { digestTemplateBytes } from "../../templates/digest.js";
 import { planTemplateAddForGateway } from "../../templates/gateway-add-plan.js";
 import { templateSourceDirectory } from "../../templates/manifest-contract.js";
+import { separatePublicTemplateScripts } from "../../templates/public-scripts.js";
 import { readTemplateScripts } from "../../templates/script-review.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
@@ -173,10 +174,16 @@ it("keeps a failed bundled skill install retryable beside a standalone script", 
       agent: travelCopilot.agent,
       skills: [{ path: "skills/itinerary" }],
     });
-    const standalone = "scripts/summary.py";
+    const standalone = "skills/helpers/summary.py";
     const helper = "skills/itinerary/scripts/brief.py";
-    const digest = digestTemplateBytes(Buffer.from("print(1)"));
-    source.source.scripts = [standalone, helper].map((file) => ({ path: file, digest }));
+    for (const file of [standalone, helper]) {
+      const entry = path.join(gateway.root, "template-scripts", file);
+      await fs.mkdir(path.dirname(entry), { recursive: true });
+      await fs.writeFile(entry, "print(1)");
+    }
+    source.source.scripts = (
+      await separatePublicTemplateScripts(gateway.root, source, "import")
+    ).scripts;
     deliver(source);
     const owner = await import("../../skills/lifecycle/archive-install.js");
     const install = vi
