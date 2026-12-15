@@ -264,18 +264,25 @@ describe("cross-region Home composer ownership", () => {
     ["same text and sequence only", false, false],
     ["sequence without ID", false, false],
     ["another transcript", false, false],
+    ["another transcript", true, false],
+    ["truncated in another transcript", false, false],
+    ["same imported identity", false, true],
+    ["partial imported identity", false, false],
     ["unknown transcript", false, false],
     ["imported ID collision", false, false],
   ] as const)(
     "uses only a local same-transcript prefix on handoff: %s (cursor=%s)",
     async (mode, cursor, advances) => {
       const view = home("agent:main:one");
-      const request = vi.fn();
+      const request = vi.fn(async () => {
+        throw new Error("Unexpected recall request");
+      });
       Object.assign(view.owner, { request });
       const { page } = view;
       const dock = dockFrom(view);
       for (const pane of [dock.current, page.current]) {
         pane.connected = true;
+        pane.setRecoverableChatError = () => () => {};
         pane.currentSessionId = mode === "unknown transcript" ? null : "same-session";
         pane.chatHistoryPagination = cursor
           ? { hasMore: true, olderCursor: "unneeded" }
@@ -290,22 +297,37 @@ describe("cross-region Home composer ownership", () => {
           ...(mode === "sequence without ID" ? {} : { id }),
           seq,
           ...(source
-            ? { importedFrom: "claude-cli", cliSessionId: source, externalId: "external" }
+            ? {
+                importedFrom: "claude-cli",
+                cliSessionId: source,
+                externalId: mode === "partial imported identity" ? undefined : "external",
+              }
             : {}),
         },
       });
-      const imported = mode === "imported ID collision";
+      const imported =
+        mode === "imported ID collision" ||
+        mode === "same imported identity" ||
+        mode === "partial imported identity";
       const anchor = row(203, "row-203", imported ? "one" : undefined);
       const copy = row(
         203,
         mode === "same text and sequence only" ? "other" : "row-203",
-        imported ? "two" : undefined,
+        mode === "imported ID collision" ? "two" : imported ? "one" : undefined,
       );
-      if (mode === "another transcript") {
+      if (mode === "another transcript" || mode === "truncated in another transcript") {
         page.current.currentSessionId = "different-session";
       }
       const exact = mode === "shared row" || mode === "prefer exact row";
-      dock.current.chatMessages = [anchor, row(204)];
+      const excerpt = {
+        ...row(199),
+        __openclaw: { id: "excerpt", truncated: true },
+      };
+      dock.current.chatMessages = [
+        ...(mode === "truncated in another transcript" ? [excerpt] : []),
+        anchor,
+        row(204),
+      ];
       const transcript = [
         ...(mode === "prefer exact row" ? [copy] : []),
         row(201),

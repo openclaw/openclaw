@@ -23,12 +23,13 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel", "unavailable"])(
+it.each(["recall", "edit", "cancel", "unavailable", "replace transcript"])(
   "recovers capped prompts without replacing a newer draft: %s",
   async (action) => {
     const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
     const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
-    const { state } = createNativeShowEarlierPane(vi.fn(() => response.promise));
+    const request = vi.fn(() => response.promise);
+    const { state } = createNativeShowEarlierPane(request);
     state.connected = true;
     state.currentSessionId = "saved-session";
     state.chatMessage = "Unsent draft";
@@ -41,7 +42,10 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
     ];
     const pending = state.handleChatInputHistoryKey(keyInput("ArrowUp"));
     expect(state.chatMessage).toBe("Unsent draft");
-    if (action === "edit") {
+    if (action === "replace transcript") {
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      state.currentSessionId = "replacement";
+    } else if (action === "edit") {
       state.handleChatDraftChange("New draft");
     } else if (action === "cancel") {
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", state.chatMessage.length));
@@ -440,7 +444,7 @@ it("clears a recall error when a new traversal successfully retries", async () =
   expect(state.chatError).toBeFalsy();
 });
 
-it.each(["connection", "session"] as const)(
+it.each(["connection", "session", "transcript"] as const)(
   "ignores a pending history page after the %s scope changes",
   async (scope) => {
     const page = createDeferred<{
@@ -462,6 +466,8 @@ it.each(["connection", "session"] as const)(
 
     if (scope === "connection") {
       state.connectionEpoch = (state.connectionEpoch ?? 0) + 1;
+    } else if (scope === "transcript") {
+      state.currentSessionId = "replacement";
     } else {
       state.sessionKey = "agent:main:other";
       state.chatMessage = "Other draft";

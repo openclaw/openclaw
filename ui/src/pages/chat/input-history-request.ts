@@ -24,6 +24,11 @@ export function createInputHistoryNavigation(
     clearError = message ? state.setRecoverableChatError(message) : undefined;
   };
   const read = (round: ChatInputRecall, index: number) => {
+    // A handoff can retain the draft before the receiving pane has hydrated its transcript.
+    // Admit reads only for the owning round; the captured window rechecks that ID on completion.
+    if (round.sessionId !== state.currentSessionId) {
+      return null;
+    }
     let page = pages.get(round);
     if (!page?.isCurrent(true)) {
       page = captureOlderHistoryWindow(state);
