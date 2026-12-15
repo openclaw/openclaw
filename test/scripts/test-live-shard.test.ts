@@ -237,6 +237,52 @@ it.each([
   );
 });
 
+it.each([
+  {
+    file: "test/decision-index-providers.live.test.ts",
+    settings: ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"],
+  },
+  {
+    file: "test/knowledge-conversation-scribe.live.test.ts",
+    settings: ["OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL"],
+  },
+  {
+    file: "test/knowledge-memory-restart.live.test.ts",
+    settings: ["OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL"],
+  },
+])("requires live evidence for configured cases in $file", ({ file, settings }) => {
+  const selected = [REASONING_FILE, file];
+  const rejected = `selected live test files had no passing assertions: ${file}`;
+  const payload = (statuses: string[]) =>
+    report(1, 1 + statuses.length, reportFile(REASONING_FILE, "passed"), {
+      name: path.join(process.cwd(), file),
+      assertionResults: statuses.map((status) => ({ status })),
+    });
+  const skips = settings.map(() => "skipped");
+  expectReport(payload(skips), undefined, selected, {});
+  expectReport(
+    payload(skips),
+    undefined,
+    selected,
+    Object.fromEntries(settings.map((name) => [name, ""])),
+  );
+  for (const name of settings) {
+    for (const value of ["fixture-value", "false"]) {
+      expectReport(payload(skips), rejected, selected, { [name]: value });
+    }
+  }
+  expectReport(payload(skips.slice(1)), rejected, selected, {});
+  for (const status of ["failed", "todo", "pending"]) {
+    expectReport(payload([status, ...skips.slice(1)]), rejected, selected, {});
+  }
+  expectReport(
+    report(1, 1, reportFile(REASONING_FILE, "passed")),
+    `missing selected live test file evidence: ${file}`,
+    selected,
+    {},
+  );
+});
+
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {
   const payload = report(
     1,
