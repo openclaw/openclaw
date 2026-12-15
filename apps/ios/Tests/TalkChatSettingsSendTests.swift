@@ -431,12 +431,11 @@ struct TalkChatSettingsSendTests {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main"))
         try #require(model.startNewChatDraft())
-        let draftKey = model.sessionKey
         model.selectNewChatDraftProject(
             OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: worktree),
-            for: draftKey)
+            for: model.sessionKey)
         talkMode.attachGateway(gateway)
-        talkMode.updateMainSessionKey(draftKey)
+        talkMode.updateMainSessionKey(model.sessionKey)
         talkMode.updateGatewayConnected(true)
         talkMode.newChatDraftProjectPreparation = { sessionKey in
             await model.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
@@ -465,7 +464,8 @@ struct TalkChatSettingsSendTests {
         let manager = fixture.talkMode
         defer { manager.stop() }
         manager.updateGatewayConnected(false)
-        manager.updateMainSessionKey("agent:main:ios-project-\(UUID().uuidString.lowercased())")
+        try #require(fixture.model.newChatDraftProject?.worktree == true)
+        try #require(manager.isUsingMainSessionKey(fixture.model.sessionKey))
         manager.updateGatewayConnected(true)
         await manager.reloadConfig(gateway: fixture.gateway)
         manager.gatewayTalkPermissionState = .ready

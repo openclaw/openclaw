@@ -1224,7 +1224,6 @@ extension OpenClawChatViewModel {
         let agentID: String?
         var project: OpenClawChatDraftProject?
         var projectApplied = false
-        var projectCreationAttempted = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var requestsComposerFocus = false
@@ -1313,10 +1312,6 @@ extension OpenClawChatViewModel {
             draft = NewChatDraft(key: key, agentID: OpenClawChatSessionKey.agentID(from: key) ?? self.selectedAgentID)
         } else {
             guard let current = self.newChatDraft, current.project != project else { return }
-            guard current.projectCreationAttempted || self.composerDraftStore != nil else {
-                self.newChatDraft?.project = project
-                return
-            }
             draft = current
         }
         guard self.canCreateSessionForImmediateSwitch() else { return }
@@ -1411,7 +1406,6 @@ extension OpenClawChatViewModel {
             return false
         }
         guard self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project else { return false }
-        self.newChatDraft?.projectCreationAttempted = true
         do {
             try await self.transport.createDraftProjectSession(
                 key: draft.key,

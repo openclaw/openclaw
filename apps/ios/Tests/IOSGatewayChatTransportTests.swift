@@ -1206,10 +1206,11 @@ struct IOSGatewayChatTransportTests {
             defer { model.detachTransport() }
             try #require(model.startNewChatDraft())
             await model.bootstrapTask?.value
-            let draftKey = model.sessionKey
             model.selectNewChatDraftProject(
                 OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: worktree),
-                for: draftKey)
+                for: model.sessionKey)
+            let draftKey = model.sessionKey
+            #expect(OpenClawChatViewModel.isProjectDraftKey(draftKey))
             model.input = "Start in the selected project"
 
             let send = try #require(model.send())
@@ -1235,10 +1236,11 @@ struct IOSGatewayChatTransportTests {
             defer { model.detachTransport() }
             try #require(model.startNewChatDraft())
             await model.bootstrapTask?.value
-            let draftKey = model.sessionKey
             model.selectNewChatDraftProject(
                 OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
-                for: draftKey)
+                for: model.sessionKey)
+            let draftKey = model.sessionKey
+            #expect(OpenClawChatViewModel.isProjectDraftKey(draftKey))
             model.input = "Keep this in the selected project"
 
             let send = try #require(model.send())
@@ -1607,9 +1609,9 @@ struct IOSGatewayChatTransportTests {
             defer { model.detachTransport() }
             try #require(model.startNewChatDraft())
             await model.bootstrapTask?.value
-            let draftKey = model.sessionKey
             let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
-            model.selectNewChatDraftProject(project, for: draftKey)
+            model.selectNewChatDraftProject(project, for: model.sessionKey)
+            let draftKey = model.sessionKey
             model.input = "Retry in the selected project"
 
             let first = try #require(model.send())
