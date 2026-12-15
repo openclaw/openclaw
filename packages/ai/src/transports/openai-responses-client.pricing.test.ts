@@ -214,19 +214,21 @@ describe("managed Responses transport service-tier pricing", () => {
   );
 
   it.each([
-    { route: "managed", served: undefined },
-    { route: "simple", served: undefined },
-    { route: "managed", served: "fast" },
-    { route: "simple", served: "fast" },
+    { route: "managed", served: undefined, baseUrl: "https://proxy.example/v1", expected: 12 },
+    { route: "simple", served: undefined, baseUrl: "https://proxy.example/v1", expected: 12 },
+    { route: "managed", served: "fast", baseUrl: "https://proxy.example/v1", expected: 30 },
+    { route: "simple", served: "fast", baseUrl: "https://proxy.example/v1", expected: 30 },
+    { route: "managed", served: undefined, baseUrl: "https://us.api.openai.com/v1", expected: 30 },
+    { route: "simple", served: undefined, baseUrl: "https://us.api.openai.com/v1", expected: 30 },
   ] as const)(
-    "preserves proxy Fast pricing on $route (served=$served)",
-    async ({ route, served }) => {
+    "preserves Fast pricing on $route at $baseUrl (served=$served)",
+    async ({ route, served, baseUrl, expected }) => {
       sseState.outcomes.push(completedResponse(served));
       const streamFn =
         route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
       const result = await (
         await streamFn(
-          { ...model, baseUrl: "https://proxy.example/v1" },
+          { ...model, baseUrl },
           { messages: [] },
           {
             apiKey: "test-key",
@@ -240,7 +242,7 @@ describe("managed Responses transport service-tier pricing", () => {
       ).result();
       expect(sseState.requests[0]?.service_tier).toBe("fast");
       expect(result.stopReason).toBe("stop");
-      expect(result.usage.cost.total).toBe(served === "fast" ? 30 : 12);
+      expect(result.usage.cost.total).toBe(expected);
     },
   );
 

@@ -271,14 +271,14 @@ describe("streamOpenAICodexResponses transport", () => {
       transport: "sse",
       configured: "fast",
       dispatched: "fast",
-      expected: 0.012,
+      expected: 0.024,
       baseUrl: "https://proxy.example/backend-api/codex",
     },
     {
       transport: "websocket",
       configured: "fast",
       dispatched: "fast",
-      expected: 0.012,
+      expected: 0.024,
       baseUrl: "https://proxy.example/backend-api/codex",
     },
     {

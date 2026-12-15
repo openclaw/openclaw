@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
 import { readSerializedModelRequestProperty } from "./model-request-body.js";
+import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 
@@ -144,6 +145,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       usesKnownNativeOpenAIEndpoint,
     explicitContinuationOptIn,
+    isResponsesApi,
     shouldStripResponsesPromptCache,
     supportsResponsesStoreField,
     usesKnownNativeOpenAIRoute,
@@ -186,7 +188,9 @@ export function resolveOpenAIRequestTierForPricing(
     return tier;
   }
   const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
-  return capabilities.usesVerifiedNativeOpenAIRoute ? tier : undefined;
+  return isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
+    ? tier
+    : undefined;
 }
 
 function resolveOpenAIRequestedServiceTier(
@@ -282,7 +286,7 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : capabilities.allowsResponsesStore || capabilities.explicitContinuationOptIn
           ? true
           : undefined;
-  const isResponsesApi = isOpenAIResponsesApi(normalizeOptionalLowercaseString(model.api));
+  const { isResponsesApi } = capabilities;
   const shouldStripDisabledReasoningPayload =
     isResponsesApi &&
     !supportsOpenAIReasoningEffort(

@@ -17,7 +17,6 @@ import { responsesPromptObserver } from "../transports/openai-responses-contract
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import {
   readOpenAIRequestServiceTier,
-  resolveOpenAIRequestTierForPricing,
   type OpenAIWireServiceTier,
 } from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
@@ -251,7 +250,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         activitySignal,
       ) =>
         processResponsesStream(events, output, stream, model, {
-          serviceTier: resolveOpenAIRequestTierForPricing(requestServiceTier, model),
+          serviceTier: requestServiceTier,
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
           onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
