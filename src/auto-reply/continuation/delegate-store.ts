@@ -346,11 +346,38 @@ export async function consumePendingDelegates(
   sessionKey: string,
   options: QueuedDelegateCutoff & {
     ignoreDelay?: boolean;
+    requesterOccurrence?: { sessionId: string; lifecycleRevision: string };
   } = {},
 ): Promise<PendingContinuationDelegate[]> {
   const delegates: PendingContinuationDelegate[] = [];
   const now = Date.now();
-  for (const record of await listQueuedPendingFlows(sessionKey)) {
+  const queuedRecords = await listQueuedPendingFlows(sessionKey);
+  if (queuedRecords.length === 0) {
+    return delegates;
+  }
+  let requesterOccurrence = options.requesterOccurrence;
+  if (!requesterOccurrence) {
+    try {
+      const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+        agentId: parseAgentSessionKey(sessionKey)?.agentId,
+      });
+      const currentEntry = loadSessionEntry({
+        hydrateSkillPromptRefs: false,
+        readConsistency: "latest",
+        sessionKey,
+        storePath,
+      });
+      if (currentEntry?.sessionId && currentEntry?.lifecycleRevision) {
+        requesterOccurrence = {
+          sessionId: currentEntry.sessionId,
+          lifecycleRevision: currentEntry.lifecycleRevision,
+        };
+      }
+    } catch {
+      // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.
+    }
+  }
+  for (const record of queuedRecords) {
     if (!isQueuedDelegateWithinCutoff(record, options)) {
       continue;
     }
@@ -362,11 +389,22 @@ export async function consumePendingDelegates(
     if (!options.ignoreDelay && now < delegateDueAt(record, delegate)) {
       continue;
     }
+    let claimStateJson: string | undefined;
+    if (requesterOccurrence) {
+      const decodedState = decodeDelegateState(record);
+      if (decodedState && !decodedState.claimedRequesterOccurrence) {
+        claimStateJson = JSON.stringify({
+          ...decodedState,
+          claimedRequesterOccurrence: requesterOccurrence,
+        });
+      }
+    }
     const claimed = await claimContinuationSpawnAttempt({
       recordId: record.recordId,
       ownerSessionKey: sessionKey,
       expectedRevision: record.revision,
       now: Date.now(),
+      ...(claimStateJson !== undefined ? { stateJson: claimStateJson } : {}),
     });
     if (claimed.outcome !== "claimed") {
       continue;

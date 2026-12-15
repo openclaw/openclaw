@@ -21,21 +21,94 @@ function preview(text: string | undefined): string {
 
 async function listLiveElections(sessionKey: string, agentId: string): Promise<string> {
   const [
-    { listContinuationRecords },
+    { listContinuationFoldCohorts, listContinuationRecords },
     { decodeDelegateState },
     { decodeWorkState },
     { listHeldBracketElections },
+    { RESET_RELEASED_CLAIM_PHASE },
+    { subagentRuns },
+    { getRuntimeConfig },
+    { resolveSessionStorePathCore },
+    { loadSessionEntry },
+    { isSameSessionOccurrence },
   ] = await Promise.all([
     import("../continuation/custody/custody-store.js"),
     import("../continuation/delegate-flow-store.js"),
     import("../continuation/work-flow-state.js"),
     import("../continuation/bracket-election-quarantine.js"),
+    import("../continuation/session-reset.js"),
+    import("../../agents/subagents/registry/subagent-registry-memory.js"),
+    import("../../config/config.js"),
+    import("../../config/sessions/paths.js"),
+    import("../../config/sessions/session-accessor.js"),
+    import("../../config/sessions/session-archive-undo.js"),
   ]);
-  const live = (
+  let currentOwnerEntry: { sessionId: string; lifecycleRevision?: string } | undefined;
+  try {
+    const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
+    const loaded = loadSessionEntry({
+      hydrateSkillPromptRefs: false,
+      readConsistency: "latest",
+      sessionKey,
+      storePath,
+    });
+    if (loaded?.sessionId) {
+      currentOwnerEntry = {
+        sessionId: loaded.sessionId,
+        ...(loaded.lifecycleRevision ? { lifecycleRevision: loaded.lifecycleRevision } : {}),
+      };
+    }
+  } catch {
+    currentOwnerEntry = undefined;
+  }
+  const allLive = (
     await listContinuationRecords({ ownerSessionKey: sessionKey, statuses: ["queued", "running"] })
   ).filter((record) => record.cancelRequestedAt === undefined);
-  const held = await listHeldBracketElections({ sessionKey, agentId });
-  if (live.length === 0 && held.length === 0) {
+  const live: typeof allLive = [];
+  const heldClaims: Array<{ record: (typeof allLive)[number]; reason: string }> = [];
+  for (const record of allLive) {
+    if (record.kind === "delegate" && record.status === "running") {
+      if (record.phase === RESET_RELEASED_CLAIM_PHASE) {
+        heldClaims.push({ record, reason: "held after session reset (payload released)" });
+        continue;
+      }
+      const state = decodeDelegateState(record);
+      const planned = state?.persistedChainState?.expectedRequesterOccurrence;
+      const occurrence =
+        planned?.sessionId && planned?.lifecycleRevision
+          ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
+          : state?.claimedRequesterOccurrence;
+      if (!occurrence) {
+        heldClaims.push({ record, reason: "held: requester incarnation unproven" });
+        continue;
+      }
+      if (currentOwnerEntry && !isSameSessionOccurrence(currentOwnerEntry, occurrence)) {
+        heldClaims.push({ record, reason: "held: requester incarnation replaced" });
+        continue;
+      }
+    }
+    live.push(record);
+  }
+  const heldBrackets = await listHeldBracketElections({ sessionKey, agentId });
+  const heldCohorts = (
+    await listContinuationFoldCohorts({
+      states: ["held"],
+    })
+  ).filter((cohort) => cohort.ownerSessionKey === sessionKey);
+  const heldRefusedRuns = [...subagentRuns.values()].filter(
+    (run) =>
+      run.requesterSessionKey === sessionKey &&
+      run.delivery?.status === "discarded" &&
+      run.suppressCompletionDelivery === true &&
+      run.completion !== undefined,
+  );
+  if (
+    live.length === 0 &&
+    heldClaims.length === 0 &&
+    heldBrackets.length === 0 &&
+    heldCohorts.length === 0 &&
+    heldRefusedRuns.length === 0
+  ) {
     return "No live continuation elections for this session.";
   }
   const lines = live.map((record) => {
@@ -44,10 +117,20 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
     const due = record.dueAt === undefined ? "" : ` · due ${new Date(record.dueAt).toISOString()}`;
     return `• ${record.recordId} · ${record.kind} · ${record.status}${due}${preview(summary)}`;
   });
-  const heldLines = held.map((record) => {
+  const heldClaimLines = heldClaims.map(
+    ({ record, reason }) => `• ${record.recordId} · ${record.kind} · ${reason}`,
+  );
+  const heldBracketLines = heldBrackets.map((record) => {
     const state = decodeDelegateState(record);
     return `• ${record.recordId} · ${record.kind} · held: bracket election of run ${state?.originRunId ?? "unknown"} in ${record.ownerSessionKey}${preview(state?.task)}`;
   });
+  const heldCohortLines = heldCohorts.map(
+    (cohort) =>
+      `• ${cohort.cohortId} · ${cohort.amount} tokens · held (${cohort.payer ?? "unproven"})`,
+  );
+  const heldRefusedLines = heldRefusedRuns.map(
+    (run) => `• ${run.runId} · held: completion refused (unproven requester incarnation)`,
+  );
   return [
     ...(live.length > 0
       ? [
@@ -56,10 +139,22 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
           "Cancel with /continuations cancel <id> [id...].",
         ]
       : []),
-    ...(held.length > 0
+    ...(heldClaims.length > 0
+      ? [`Held recovery claims (${heldClaims.length}, payload omitted):`, ...heldClaimLines]
+      : []),
+    ...(heldCohorts.length > 0
+      ? [`Held fold cohorts (${heldCohorts.length}):`, ...heldCohortLines]
+      : []),
+    ...(heldRefusedRuns.length > 0
       ? [
-          `Held bracket elections (${held.length}), each unproven, neither dispatched nor counted as elected:`,
-          ...heldLines,
+          `Held refused completions (${heldRefusedRuns.length}, payload omitted):`,
+          ...heldRefusedLines,
+        ]
+      : []),
+    ...(heldBrackets.length > 0
+      ? [
+          `Held bracket elections (${heldBrackets.length}), each unproven, neither dispatched nor counted as elected:`,
+          ...heldBracketLines,
           "Reconcile with /continuations reconcile <id> [id...]; that cancels it without dispatch.",
         ]
       : []),

@@ -96,3 +96,60 @@ it("refuses cancel from a sender who is not the owner and ends nothing", async (
   expect(reply).toContain("owner-only");
   expect(await readCustodyRecordForTest(stop.recordId)).toMatchObject({ status: "queued" });
 });
+
+it("surfaces held unproven claims, held fold cohorts, and refused completions without exposing payloads", async () => {
+  const { annotateContinuationFoldCohort, claimContinuationSpawnAttempt } =
+    await import("../continuation/custody/custody-store.js");
+  const { subagentRuns } =
+    await import("../../agents/subagents/registry/subagent-registry-memory.js");
+
+  const secretTask = "SECRET-HELD-CLAIM-PAYLOAD-8841";
+  const secretResult = "SECRET-REFUSED-COMPLETION-PAYLOAD-9921";
+  const heldClaim = await enqueuePendingDelegate(sessionKey, { task: secretTask });
+  const claimed = await claimContinuationSpawnAttempt({
+    recordId: heldClaim.recordId,
+    ownerSessionKey: sessionKey,
+    expectedRevision: heldClaim.revision,
+    now: Date.now(),
+  });
+  expect(claimed.outcome).toBe("claimed");
+
+  await annotateContinuationFoldCohort({
+    cohortId: "continuation-fold-held-inspect-300",
+    ownerSessionKey: sessionKey,
+    amount: 300,
+    records: [],
+    now: Date.now(),
+    initialState: "held",
+    initialPayer: "requester-incarnation-unproven",
+  });
+
+  const refusedRunId = "refused-upgrade-run-inspect-1";
+  subagentRuns.set(refusedRunId, {
+    runId: refusedRunId,
+    childSessionKey: "agent:main:subagent:refused-inspect-child",
+    requesterSessionKey: sessionKey,
+    requesterDisplayKey: sessionKey,
+    task: "SECRET-REFUSED-TASK-7711",
+    cleanup: "keep",
+    createdAt: Date.now() - 1000,
+    endedAt: Date.now() - 500,
+    execution: { status: "terminal", startedAt: Date.now() - 1000, endedAt: Date.now() - 500 },
+    delivery: { status: "discarded" },
+    suppressCompletionDelivery: true,
+    completion: { required: true, resultText: secretResult },
+  });
+  try {
+    const listing = await runCommand("/continuations");
+    expect(listing).toContain(heldClaim.recordId);
+    expect(listing).toContain("held");
+    expect(listing).toContain("continuation-fold-held-inspect-300");
+    expect(listing).toContain("300");
+    expect(listing).toContain(refusedRunId);
+    expect(listing).not.toContain(secretTask);
+    expect(listing).not.toContain(secretResult);
+    expect(listing).not.toContain("SECRET-REFUSED-TASK-7711");
+  } finally {
+    subagentRuns.delete(refusedRunId);
+  }
+});

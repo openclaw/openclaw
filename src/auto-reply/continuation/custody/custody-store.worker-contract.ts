@@ -44,7 +44,7 @@ export type ContinuationCustodyWorkerOperations = {
     output: ContinuationElectionResult;
   };
   "continuationCustody.claimSpawnAttempt": {
-    input: { recordId: string; expectedRevision: number; now: number };
+    input: { recordId: string; expectedRevision: number; now: number; stateJson?: string };
     output: ContinuationClaimResult;
   };
   "continuationCustody.recordSpawnAttemptFailure": {

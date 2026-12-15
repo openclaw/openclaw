@@ -441,13 +441,18 @@ export async function electContinuationWork<Rejection>(
 
 /** Claim a queued delegate and record its next spawn attempt before spawning. */
 export function claimContinuationSpawnAttempt(
-  target: LifecycleTarget,
+  target: LifecycleTarget & { stateJson?: string },
   options?: ContinuationCustodyStoreOptions,
 ): Promise<ContinuationClaimResult> {
   return execute(
     capture(options),
     "continuationCustody.claimSpawnAttempt",
-    { recordId: target.recordId, expectedRevision: target.expectedRevision, now: target.now },
+    {
+      recordId: target.recordId,
+      expectedRevision: target.expectedRevision,
+      now: target.now,
+      ...(target.stateJson !== undefined ? { stateJson: target.stateJson } : {}),
+    },
     [target.ownerSessionKey],
   );
 }

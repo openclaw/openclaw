@@ -100,6 +100,11 @@ export type PendingContinuationDelegate = {
     lifecycleRevision: string;
     chainId: string;
   };
+  /** Durable authoritative requester occurrence captured atomically with the claim transition. */
+  claimedRequesterOccurrence?: {
+    sessionId: string;
+    lifecycleRevision: string;
+  };
   /** Runtime-only bound unpaid cohorts at this delegate's custody revision; never persisted in state_json. */
   foldCohorts?: readonly { cohortId: string; amount: number }[];
   /**

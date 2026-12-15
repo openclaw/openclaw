@@ -4,12 +4,17 @@
 // the owner's explicit cancel ends exactly the records it names.
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolveContinuationRuntimeConfig } from "./config.js";
-import { abortContinuationDispatchClaim } from "./continuation-dispatch-claims.js";
+import {
+  abortContinuationDispatchClaim,
+  hasActiveContinuationDispatchClaim,
+} from "./continuation-dispatch-claims.js";
 import { listContinuationRecords, updateContinuationRecords } from "./custody/custody-store.js";
 import type { ContinuationRecord, ContinuationRecordPatch } from "./custody/custody-store.types.js";
 import { releaseWorkOperatorContinuation } from "./work-operator-continuation.js";
 
 const MAX_SESSION_RESET_CANCELLATION_ATTEMPTS = 8;
+export const RESET_RELEASED_CLAIM_PHASE = "Held after session reset: payload released";
+const RESET_RELEASED_TASK_PLACEHOLDER = "[released on session reset]";
 
 export class SessionContinuationResetError extends Error {
   constructor(recordId: string, reason: string) {
@@ -76,12 +81,81 @@ function cancelPatch(
   return isUnacceptedPostCompactionHandoff(record) ? { cancelRequestedAt: now } : undefined;
 }
 
+function scrubResetClaimStateJson(stateJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(stateJson);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return stateJson;
+    }
+    const next: Record<string, unknown> = Object.fromEntries(Object.entries(parsed));
+    delete next.attachments;
+    delete next.attachmentCount;
+    delete next.attachmentId;
+    delete next.attachAs;
+    if (typeof next.task === "string") {
+      next.task = RESET_RELEASED_TASK_PLACEHOLDER;
+    }
+    return JSON.stringify(next);
+  } catch {
+    return stateJson;
+  }
+}
+
+export async function releaseHeldDelegateClaimPayload(recordId: string): Promise<void> {
+  const [current] = await listContinuationRecords({ recordIds: [recordId] });
+  if (
+    !current ||
+    current.kind !== "delegate" ||
+    current.status !== "running" ||
+    current.cancelRequestedAt !== undefined
+  ) {
+    return;
+  }
+  if (current.phase === RESET_RELEASED_CLAIM_PHASE && current.attachmentId === undefined) {
+    return;
+  }
+  const now = Date.now();
+  await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: current.ownerSessionKey,
+        expectedRevision: current.revision,
+        patch: {
+          phase: RESET_RELEASED_CLAIM_PHASE,
+          stateJson: scrubResetClaimStateJson(current.stateJson),
+          scrubAttachment: true,
+        },
+      },
+    ],
+    { now },
+  );
+}
+
 function resetPatch(
   record: ContinuationRecord,
   now: number,
   boundary: SessionContinuationBoundary,
 ): ContinuationRecordPatch | undefined {
   if (boundary === "head" && survivesHeadSwap(record)) {
+    if (
+      record.kind === "delegate" &&
+      record.status === "running" &&
+      record.cancelRequestedAt === undefined &&
+      !hasActiveContinuationDispatchClaim({
+        sessionKey: record.ownerSessionKey,
+        flowId: record.recordId,
+      })
+    ) {
+      if (record.phase === RESET_RELEASED_CLAIM_PHASE && record.attachmentId === undefined) {
+        return undefined;
+      }
+      return {
+        phase: RESET_RELEASED_CLAIM_PHASE,
+        stateJson: scrubResetClaimStateJson(record.stateJson),
+        scrubAttachment: true,
+      };
+    }
     return undefined;
   }
   return cancelPatch(record, now, "Cancelled by session reset");

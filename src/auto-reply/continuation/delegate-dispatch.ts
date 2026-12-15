@@ -70,6 +70,7 @@ import {
 } from "./delegate-store.js";
 import { formatDelegateTaskForSystemEvent } from "./delegate-system-event.js";
 import { checkContinuationBudget, type ChainState } from "./scheduler.js";
+import { releaseHeldDelegateClaimPayload } from "./session-reset.js";
 import { bindContinuationOwner } from "./system-event-ownership.js";
 import { hasCrossSessionDelegateTargeting } from "./targeting-pure.js";
 import type { PendingContinuationDelegate } from "./types.js";
@@ -132,10 +133,20 @@ export async function dispatchToolDelegates(
           updatedAtOrBefore: params.includeRunningUpdatedAtOrBefore,
         })
       : [];
+  const ownerSession = createContinuationOwnerSessionLoader(sessionKey, ctx.ownerAgentId);
+  const claimRequesterOccurrence =
+    params.freshSpawnRequesterOccurrence?.sessionId &&
+    params.freshSpawnRequesterOccurrence?.lifecycleRevision
+      ? {
+          sessionId: params.freshSpawnRequesterOccurrence.sessionId,
+          lifecycleRevision: params.freshSpawnRequesterOccurrence.lifecycleRevision,
+        }
+      : undefined;
   const toolDelegates = await consumePendingDelegates(sessionKey, {
     queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
     queuedOriginRunIds: params.queuedOriginRunIds,
     ignoreDelay,
+    ...(claimRequesterOccurrence ? { requesterOccurrence: claimRequesterOccurrence } : {}),
   });
 
   // Arm (or re-arm) a hedge timer for any remaining queued delegates so a
@@ -173,7 +184,6 @@ export async function dispatchToolDelegates(
   if (toolDelegates.length === 0 && unresolvedClaims.length === 0) {
     return { dispatched: 0, rejected: 0, chainState };
   }
-  const ownerSession = createContinuationOwnerSessionLoader(sessionKey, ctx.ownerAgentId);
   const ownerEventOptions = bindContinuationOwner(ownerSession.agentId);
 
   log.info(
@@ -341,12 +351,38 @@ export async function dispatchToolDelegates(
     provablePendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
   const delegatesOverLimit = provablePendingDelegates.slice(delegateSlotsAvailable);
-  const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean =>
-    Boolean(
-      params.persistBeforeTerminalCommit &&
-      (!delegate.persistedChainState?.expectedRequesterOccurrence?.sessionId ||
-        !delegate.persistedChainState?.expectedRequesterOccurrence?.lifecycleRevision),
-    );
+  const interruptedClaimOccurrence = (delegate: PendingContinuationDelegate) => {
+    const planned = delegate.persistedChainState?.expectedRequesterOccurrence;
+    if (planned?.sessionId && planned?.lifecycleRevision) {
+      return { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision };
+    }
+    return delegate.claimedRequesterOccurrence;
+  };
+  const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean => {
+    if (!params.persistBeforeTerminalCommit) {
+      return false;
+    }
+    const occurrence = interruptedClaimOccurrence(delegate);
+    if (!occurrence) {
+      return true;
+    }
+    if (
+      !liveOwnerEntryForRecovery ||
+      !isSameSessionOccurrence(liveOwnerEntryForRecovery, occurrence)
+    ) {
+      return true;
+    }
+    if (hasStandaloneScalar(delegate)) {
+      const scalarOrigin = delegate.chainTokensFoldOrigin;
+      if (
+        !scalarOrigin ||
+        !matchesContinuationRequesterIncarnation(liveOwnerEntryForRecovery, scalarOrigin)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const unprovenInterruptedDelegates = interruptedDelegates.filter(({ delegate }) =>
     isUnprovenRecoveryInterruptedClaim(delegate),
   );
@@ -457,10 +493,14 @@ export async function dispatchToolDelegates(
   };
   const persistTerminalFailure = (delegate: PendingContinuationDelegate) => {
     const baseState = terminalChainStateForDelegate(delegate);
+    const expectedOccurrence =
+      baseState.expectedRequesterOccurrence ??
+      interruptedClaimOccurrence(delegate) ??
+      params.freshSpawnRequesterOccurrence;
     return persistTerminalChainState(
       delegate,
-      params.freshSpawnRequesterOccurrence && !baseState.expectedRequesterOccurrence
-        ? { ...baseState, expectedRequesterOccurrence: params.freshSpawnRequesterOccurrence }
+      expectedOccurrence && !baseState.expectedRequesterOccurrence
+        ? { ...baseState, expectedRequesterOccurrence: expectedOccurrence }
         : baseState,
       {
         markPlannedChainState: appliedChainTokensFold > 0,
@@ -474,6 +514,15 @@ export async function dispatchToolDelegates(
 
   for (const { delegate } of unprovenInterruptedDelegates) {
     await persistHeldUnprovenScalarCohort(delegate);
+    const occurrence = interruptedClaimOccurrence(delegate);
+    if (
+      delegate.flowId &&
+      occurrence &&
+      liveOwnerEntryForRecovery &&
+      !isSameSessionOccurrence(liveOwnerEntryForRecovery, occurrence)
+    ) {
+      await releaseHeldDelegateClaimPayload(delegate.flowId);
+    }
     log.warn(
       `[continuation:delegate-recovery-held-unproven-occurrence] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} holding interrupted claim without requester write`,
     );

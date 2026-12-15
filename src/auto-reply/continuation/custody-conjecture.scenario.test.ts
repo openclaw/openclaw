@@ -63,7 +63,6 @@ import {
   setContinuationTracer,
 } from "../../infra/continuation-tracer.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import * as custodyStore from "./custody/custody-store.js";
 import { captureContinuationQueueContext } from "./queue-context.js";
 
 const OWNER = "agent:main:discord:channel:custody-conjecture";
@@ -305,6 +304,15 @@ async function bootGateway() {
           reason,
         }),
       );
+      if (reason === "reset") {
+        await accessor.replaceSessionEntry({ storePath, sessionKey: OWNER }, {
+          sessionKey: OWNER,
+          sessionId: `${OWNER_SESSION_ID}-reset-${Date.now()}`,
+          lifecycleRevision: `rev-reset-${Date.now()}`,
+          updatedAt: Date.now(),
+          status: "done",
+        } as never);
+      }
     },
     /**
      * Gateway startup: session-delivery recovery (scheduled at +1250 ms), then
@@ -593,22 +601,16 @@ describe("RFC §5.4.4 pre-spawn custody handoff: an unresolved claim is at-most-
         let restarted = await restartGateway();
         await restarted.runStartupRecovery();
 
-        // A12 (b6773c975a): planless interrupted recovery claims lacking
-        // expectedRequesterOccurrence are held without spawning a second child or writing notices.
         expect(spawnedTasks()).toHaveLength(1);
         const notices = await restarted.interruptedNotices();
-        expect(notices).toHaveLength(0);
-        const heldRows = await custodyStore.listContinuationRecords({
-          ownerSessionKey: OWNER,
-          kinds: ["delegate"],
-        });
-        expect(heldRows.some((row) => row.status === "running")).toBe(true);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain("publish the release notes");
+        expect(durableFilesHolding(stateDir, CLAIM_CANARY)).toEqual([]);
 
-        // Held state stays idempotent across a second restart.
         restarted = await restartGateway();
         await restarted.runStartupRecovery();
         expect(spawnedTasks()).toHaveLength(1);
-        expect(await restarted.interruptedNotices()).toHaveLength(0);
+        expect(await restarted.interruptedNotices()).toHaveLength(1);
       });
     },
   );
@@ -622,16 +624,9 @@ describe("RFC §5.4.4 pre-spawn custody handoff: an unresolved claim is at-most-
         const restarted = await restartGateway();
         await restarted.runStartupRecovery();
 
-        // A12 (b6773c975a): planless interrupted claims are held visibly in custody (never dropped).
         const replayed = spawnedTasks().length > 1;
         const reported = (await restarted.interruptedNotices()).length === 1;
-        const held = (
-          await custodyStore.listContinuationRecords({
-            ownerSessionKey: OWNER,
-            kinds: ["delegate"],
-          })
-        ).some((row) => row.status === "running");
-        expect(replayed || reported || held).toBe(true);
+        expect(replayed || reported).toBe(true);
       });
     },
   );
@@ -926,16 +921,14 @@ describe("RFC §5.4.4 reset at any boundary", () => {
       let restarted = await restartGateway();
       await restarted.runStartupRecovery();
       expect(spawnedTasks()).toHaveLength(1);
-      // A12 (b6773c975a): planless boundary 2/3 claim stays held in custody across restarts.
-      const heldAfterReset = await custodyStore.listContinuationRecords({
-        ownerSessionKey: OWNER,
-        kinds: ["delegate"],
-      });
-      expect(heldAfterReset.some((row) => row.status === "running")).toBe(true);
+      expect(await restarted.interruptedNotices()).toHaveLength(0);
+      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
 
       restarted = await restartGateway();
       await restarted.runStartupRecovery();
       expect(spawnedTasks()).toHaveLength(1);
+      expect(await restarted.interruptedNotices()).toHaveLength(0);
+      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
     });
   });
 

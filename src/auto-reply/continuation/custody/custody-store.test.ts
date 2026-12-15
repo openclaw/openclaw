@@ -448,6 +448,32 @@ describe("payload custody and scrub", () => {
     ).toMatchObject({ attachments: [{ name: "notes.txt", content: "synthetic" }] });
   });
 
+  it("does not delete a shared attachment payload while another live record still references it", async () => {
+    const options = storeOptions();
+    await createContinuationRecord(delegate("delegate-a", ATTACHMENT_A), {
+      ...options,
+      payload: { attachments },
+    });
+    // Simulate a second live record sharing the same attachment_id (e.g., imported/shared ref).
+    await createContinuationRecord(delegate("delegate-b", ATTACHMENT_A), options);
+
+    const scrubbed = await updateContinuationRecords(
+      [
+        {
+          recordId: "delegate-a",
+          ownerSessionKey: OWNER,
+          expectedRevision: 0,
+          patch: { scrubAttachment: true },
+        },
+      ],
+      { now: 3_000 },
+      options,
+    );
+    expect(scrubbed.outcome).toBe("applied");
+    // delegate-b still references ATTACHMENT_A, so the file must remain on disk.
+    expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(true);
+  });
+
   it.each([
     { name: "another record", recordId: "delegate-b", ownerSessionKey: OWNER },
     { name: "another owner", recordId: "delegate-a", ownerSessionKey: "agent:main:someone-else" },

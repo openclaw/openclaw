@@ -324,7 +324,7 @@ export function electContinuationWorkInDatabase(
  */
 export function claimContinuationSpawnAttemptInDatabase(
   db: EngineConnection,
-  input: { recordId: string; expectedRevision: number; now: number },
+  input: { recordId: string; expectedRevision: number; now: number; stateJson?: string },
 ): ContinuationClaimResult {
   const current = readRecord(db, input.recordId);
   const failure = casCheck(current, input.recordId, input.expectedRevision);
@@ -355,7 +355,14 @@ export function claimContinuationSpawnAttemptInDatabase(
     return refuse("child run id already recorded");
   }
   const attempt: ContinuationSpawnAttempt = { attemptId, childRunId, claimedAt: input.now };
-  const plan = planPatch(current, { status: "running" }, input.now);
+  const plan = planPatch(
+    current,
+    {
+      status: "running",
+      ...(input.stateJson !== undefined ? { stateJson: input.stateJson } : {}),
+    },
+    input.now,
+  );
   if ("invalid" in plan) {
     return refuse(plan.invalid);
   }

@@ -301,11 +301,19 @@ export function writePlanned(
   for (const { next, expectedRevision } of planned) {
     writeRecord(db, next, expectedRevision);
   }
+  const hasOtherAttachmentHolder = (attachmentId: string, recordId: string): boolean =>
+    db
+      .prepare(
+        "SELECT 1 FROM continuation_records WHERE attachment_id = ? AND record_id != ? LIMIT 1",
+      )
+      .get(attachmentId, recordId) !== undefined;
   return commitFacts(
     db,
     planned.map(({ next }) => next.ownerSessionKey),
     planned.flatMap(({ next, released }) =>
-      released ? [{ recordId: next.recordId, attachmentId: released }] : [],
+      released && !hasOtherAttachmentHolder(released, next.recordId)
+        ? [{ recordId: next.recordId, attachmentId: released }]
+        : [],
     ),
     planned.flatMap(({ ended }) => (ended ? [ended] : [])),
   );

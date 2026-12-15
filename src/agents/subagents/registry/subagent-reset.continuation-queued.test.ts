@@ -331,25 +331,34 @@ it("a delegate claimed before the reset spawns once after it, never twice", asyn
   expect(spawnsFor("claimed across the swap")).toHaveLength(1);
 });
 
-it("a claim the reset kept and a crash left unresolved ends in one interrupted notice, never a spawn", async () => {
+it("a claim the reset kept and a crash left unresolved never spawns, never redirects a notice to the successor, releases its content, and stays held", async () => {
   await writeSession(parentKey, "parent", "before-reset");
+  const canaryTask = "crash between claim and spawn secret-canary-4419";
   const delegate = await enqueuePendingDelegate(parentKey, {
-    task: "crash between claim and spawn",
+    task: canaryTask,
   });
   // Claimed, and the process that claimed it died before spawning.
   expect(await consumePendingDelegates(parentKey)).toHaveLength(1);
 
   await reset("chat");
 
-  expect(await readRecord(delegate.recordId)).toMatchObject({ status: "running" });
-  // Gateway boot resolves the unresolved claim from subagent_runs: no row, so no second child.
+  const afterReset = await readRecord(delegate.recordId);
+  expect(afterReset).toMatchObject({
+    status: "running",
+    phase: "Held after session reset: payload released",
+  });
+  expect(afterReset?.stateJson).not.toContain(canaryTask);
+  expect(afterReset?.stateJson).toContain('"lifecycleRevision":"before-reset"');
+
+  // Gateway boot resolves the unresolved claim from subagent_runs: no row, no second child,
+  // and no redirected interrupted notice to the post-reset successor.
   await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
   await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
-  expect(spawnsFor("crash between claim and spawn")).toHaveLength(0);
-  // A12 (b6773c975a): planless interrupted recovery claims lacking expectedRequesterOccurrence
-  // are held without requester writes or terminalization.
+  expect(spawnsFor(canaryTask)).toHaveLength(0);
+  expect(doubles.spawns).toHaveLength(0);
   expect(await readRecord(delegate.recordId)).toMatchObject({
     status: "running",
+    phase: "Held after session reset: payload released",
   });
 });
 

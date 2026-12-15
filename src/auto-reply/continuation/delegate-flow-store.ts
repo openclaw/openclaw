@@ -208,6 +208,9 @@ function projectDelegate(
     ...(state.model ? { model: state.model } : {}),
     ...(state.chainTokensFold !== undefined ? { chainTokensFold: state.chainTokensFold } : {}),
     ...(state.chainTokensFoldOrigin ? { chainTokensFoldOrigin: state.chainTokensFoldOrigin } : {}),
+    ...(state.claimedRequesterOccurrence
+      ? { claimedRequesterOccurrence: state.claimedRequesterOccurrence }
+      : {}),
     ...(record.foldCohorts !== undefined ? { foldCohorts: record.foldCohorts } : {}),
     ...(state.persistedChainState ? { persistedChainState: state.persistedChainState } : {}),
     ...(state.persistedChainStateKind
