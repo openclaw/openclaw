@@ -28,8 +28,9 @@ export async function commitInputMessages(
     if (signal && hasInternalSteeringPreparation(message)) {
       batchStartedAt ??= performance.now();
       const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
-      if (config.consumeQueuedMessageCancellation?.(message)) {
+      if (signal.aborted || config.consumeQueuedMessageCancellation?.(message)) {
         finish?.(false);
+        signal.throwIfAborted();
         continue;
       }
       finish?.(true);

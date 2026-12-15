@@ -635,6 +635,24 @@ it("stops live edit reads on close and refreshes both steers at the ordinary che
   ]);
 });
 
+it("leaves a steer uncommitted when the active run stops during a checkpoint read", async () => {
+  const { session, sessionManager } = await createTestSession();
+  const held = holdInitialRequest("Unexpected reply");
+  await withHeldPrompt(session, held, async (queue) => {
+    await queue("Unsent DM", {
+      userTurnTranscriptRecorder: editableSteer("Unsent DM", async () => {
+        session.agent.abort();
+        return "Late edit";
+      }),
+    });
+  });
+  expect(held.requests).toHaveLength(1);
+  expect(
+    sessionManager.buildSessionContext().messages.filter((m) => m.role === "user"),
+  ).toHaveLength(1);
+  expect(session.getSteeringMessages()).toEqual(["Unsent DM"]);
+});
+
 it("withdraws a cancelled steer while its live edit lookup is pending", async () => {
   const { session } = await createTestSession();
   const held = holdInitialRequest("Unexpected reply");
