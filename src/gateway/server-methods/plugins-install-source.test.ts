@@ -34,8 +34,9 @@ const request = { source: "clawhub", packageName: "@fixture/workboard" };
 const welcomeChat = "agent:main:dashboard:welcome";
 const otherChat = "agent:main:dashboard:0b1f6f0e-2d0c-4a5e-9d0e-6a1f5b7c8d9e";
 
-const client = (id: string, mode: string) =>
-  ({ connect: gatewayConnect(["operator.admin"], { id, mode } as never) }) as NonNullable<
+type ConnectClient = NonNullable<Parameters<typeof gatewayConnect>[1]>;
+const client = (id: ConnectClient["id"], mode: ConnectClient["mode"]) =>
+  ({ connect: gatewayConnect(["operator.admin"], { id, mode }) }) as NonNullable<
     GatewayRequestHandlerOptions["client"]
   >;
 const controlUi = client(GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_MODES.WEBCHAT);
