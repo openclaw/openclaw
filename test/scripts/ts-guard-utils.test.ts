@@ -2,8 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import * as ts from "typescript/ast";
+import { describe, expect, it, vi } from "vitest";
+import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import { resolveRepoRoot } from "../../scripts/lib/repo-root.mjs";
+import { visitModuleSpecifiers } from "../../scripts/lib/ts-guard-utils.mts";
 
 describe("resolveRepoRoot", () => {
   it.each([
@@ -25,6 +28,68 @@ describe("resolveRepoRoot", () => {
       ).toBe(root);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("visitModuleSpecifiers", () => {
+  it("skips unrelated syntax while preserving nested and escaped module references", () => {
+    using parser = createNativeTypeScriptParser();
+    const sourceFile = parser.parseSourceFile(
+      "module.ts",
+      String.raw`
+function unrelated() {
+  return [1, 2, 3].map((value) => ({ value: value * 2 }));
+}
+import data from "./static.js";
+export { value } from "./export.js";
+type Item = import("./types.js").Item;
+import legacy = require("./legacy.cjs");
+async function nested() {
+  const common = requ\u0069re("./common.cjs");
+  const dynamic = await import("./dynamic.js");
+  return new \u0055RL("./asset.wasm", import.meta.url);
+}
+`,
+    );
+    expect(parser.getSyntacticDiagnostics()).toEqual([]);
+    const unrelated = sourceFile.statements[0];
+    if (!unrelated || !ts.isFunctionDeclaration(unrelated) || !unrelated.body) {
+      throw new Error("Missing unrelated function fixture");
+    }
+    const descend = vi.spyOn(unrelated.body, "forEachChild");
+    try {
+      const references: string[] = [];
+      visitModuleSpecifiers(
+        sourceFile,
+        ({ kind, specifier }) => references.push(`${kind}:${specifier}`),
+        {
+          includeCommonJs: true,
+          includeImportTypes: true,
+          includeImportMetaUrl: true,
+        },
+      );
+      expect(references).toEqual([
+        "import:./static.js",
+        "export:./export.js",
+        "dynamic-import:./types.js",
+        "commonjs-require:./legacy.cjs",
+        "commonjs-require:./common.cjs",
+        "dynamic-import:./dynamic.js",
+        "import-meta-url:./asset.wasm",
+      ]);
+      const defaultReferences: string[] = [];
+      visitModuleSpecifiers(sourceFile, ({ kind, specifier }) =>
+        defaultReferences.push(`${kind}:${specifier}`),
+      );
+      expect(defaultReferences).toEqual([
+        "import:./static.js",
+        "export:./export.js",
+        "dynamic-import:./dynamic.js",
+      ]);
+      expect(descend).not.toHaveBeenCalled();
+    } finally {
+      descend.mockRestore();
     }
   });
 });

@@ -2,7 +2,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import { isDirectRunUrl } from "./direct-run.mjs";
-import { createNativeTypeScriptParser, type NativeTypeScriptParser } from "./native-typescript.mts";
+import {
+  containsTrigger,
+  createNativeTypeScriptParser,
+  type NativeTypeScriptParser,
+} from "./native-typescript.mts";
 
 const baseTestSuffixes = [".test.ts", ".test-utils.ts", ".test-harness.ts", ".e2e-harness.ts"];
 
@@ -181,7 +185,14 @@ export function visitModuleSpecifiers(
     includeImportMetaUrl?: boolean;
   } = {},
 ) {
+  const containsModuleReference = containsTrigger(
+    sourceFile.text,
+    /\b(?:import|export|require|URL)\b/gu,
+  );
   function walk(node: ts.Node): void {
+    if (!containsModuleReference(node)) {
+      return;
+    }
     let kind: ModuleSpecifierKind | undefined;
     let specifierNode: ts.StringLiteralLikeNode | undefined;
     const argument =
