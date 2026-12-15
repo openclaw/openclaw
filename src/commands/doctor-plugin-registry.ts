@@ -8,6 +8,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { writeJsonTarget } from "../infra/json-file.js";
 import {
@@ -389,10 +390,34 @@ function splitPathSegments(filePath: string): string[] {
   return filePath.split(process.platform === "win32" ? /[\\/]/ : "/").filter(Boolean);
 }
 
+function withoutWindowsNamespace(filePath: string): string {
+  return process.platform === "win32" ? normalizeWindowsNamespaceAlias(filePath) : filePath;
+}
+
 type RemovedEntries = { paths: readonly string[]; identities: ReadonlySet<string> };
 
 function readEntryIdentity(stat: fs.BigIntStats): string | undefined {
   return stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
+}
+
+function readPathIdentity(entry: string): string | undefined {
+  try {
+    return readEntryIdentity(fs.lstatSync(entry, { bigint: true }));
+  } catch {
+    return undefined;
+  }
+}
+
+function liesWithinRemovedEntry(location: string, removed: RemovedEntries): boolean {
+  for (let entry = location; ; entry = path.dirname(entry)) {
+    const identity = readPathIdentity(entry);
+    if (identity && removed.identities.has(identity)) {
+      return true;
+    }
+    if (path.dirname(entry) === entry) {
+      return false;
+    }
+  }
 }
 
 function traversesRemovedEntry(location: string, removed: RemovedEntries): boolean {
@@ -431,8 +456,9 @@ function traversesRemovedEntry(location: string, removed: RemovedEntries): boole
       return false;
     }
     if (path.isAbsolute(target)) {
-      current = path.parse(target).root;
-      pending = [...splitPathSegments(target.slice(current.length)), ...pending];
+      const absolute = withoutWindowsNamespace(target);
+      current = path.parse(absolute).root;
+      pending = [...splitPathSegments(absolute.slice(current.length)), ...pending];
     } else {
       pending = [...splitPathSegments(target), ...pending];
     }
@@ -445,17 +471,10 @@ function withoutInstallRecordsInside(
   removedDirs: readonly string[],
   env: NodeJS.ProcessEnv | undefined,
 ): Record<string, PluginInstallRecord> {
+  const removedEntries = removedDirs.map((dir) => path.resolve(withoutWindowsNamespace(dir)));
   const removed: RemovedEntries = {
-    paths: removedDirs.map((dir) => resolveDirectoryEntryPath(path.resolve(dir))),
-    identities: new Set(
-      removedDirs.flatMap((dir) => {
-        try {
-          return readEntryIdentity(fs.lstatSync(path.resolve(dir), { bigint: true })) ?? [];
-        } catch {
-          return [];
-        }
-      }),
-    ),
+    paths: removedEntries.map((entry) => resolveDirectoryEntryPath(entry)),
+    identities: new Set(removedEntries.flatMap((entry) => readPathIdentity(entry) ?? [])),
   };
   let remaining = records;
   for (const [pluginId, record] of Object.entries(records)) {
@@ -464,7 +483,8 @@ function withoutInstallRecordsInside(
     if (!location) {
       continue;
     }
-    if (traversesRemovedEntry(resolveUserPath(location, env), removed)) {
+    const resolved = resolveUserPath(withoutWindowsNamespace(location), env);
+    if (liesWithinRemovedEntry(resolved, removed) || traversesRemovedEntry(resolved, removed)) {
       remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
     }
   }
