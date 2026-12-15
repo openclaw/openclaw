@@ -526,8 +526,7 @@ that record, so they read the cache again. The Control UI marks that turn
 **Context handoff after idle**. A warm return, a smaller prompt, a turn that
 ended waiting on tools or subagents, an operator fork, and sessions keep-warm
 never pings (such as cron runs) keep the full history. `compaction.idle: false`
-or `compaction.enabled: false` turn this off too, and the session's next turn
-goes back to the full history.
+or `compaction.enabled: false` turn this off too.
 
 A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the

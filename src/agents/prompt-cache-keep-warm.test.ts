@@ -21,7 +21,6 @@ import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import { restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
-  clearPromptCacheKeepWarmState,
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
@@ -2567,15 +2566,14 @@ describe("keep-warm eligibility", () => {
               target,
               entry: stored,
               row: sessionRow,
-              config: undefined,
             }),
             "restored",
           );
           expect(restored.source.entryId).toBe(stillHeld.source.entryId);
           expect(restored.result.summary).toBe(stillHeld.result.summary);
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
-          // Turning keep-warm off discards it from the row too.
-          clearPromptCacheKeepWarmState();
+          // Discarding it leaves the row too.
+          promptCacheKeepWarmState.held.discard(key, restored);
           await vi.waitFor(async () =>
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );

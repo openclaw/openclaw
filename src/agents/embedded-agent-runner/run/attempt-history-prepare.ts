@@ -33,7 +33,6 @@ import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
   appliesOwnIdleSummary,
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
-  isIdleReturnViewDisabled,
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
@@ -175,7 +174,6 @@ export async function prepareEmbeddedAttemptHistory(
         target: sessionManager.getSessionTarget(),
         entry: sessionEntry,
         row: { agentId: sessionAgentId, sessionKey: attempt.sessionKey, storePath },
-        config: attempt.config,
       });
     }
     const inherited =
@@ -332,12 +330,6 @@ export async function prepareEmbeddedAttemptHistory(
       !sourceCopiedFork &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy");
     const route = `${attempt.provider}/${attempt.modelId}`;
-    // Settings and session kinds that allow a bounded view on a cold return; with them off,
-    // earlier idle views are not kept either.
-    const idleViewEligible =
-      !cacheReadFork &&
-      isPromptCacheKeepWarmSessionKey(sessionKey) &&
-      !isIdleReturnViewDisabled(attempt.config);
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
@@ -348,8 +340,7 @@ export async function prepareEmbeddedAttemptHistory(
         heartbeatFiltered,
         activeContextEngine &&
           (attempt.resumeAfterEngineCompaction ||
-            (switchViewEligible &&
-              mayUseSwitchView(heartbeatFiltered, route, replaySource, idleViewEligible)))
+            (switchViewEligible && mayUseSwitchView(heartbeatFiltered, route, replaySource)))
           ? admission?.idempotencyKey
           : undefined,
       );
@@ -408,20 +399,20 @@ export async function prepareEmbeddedAttemptHistory(
         held.route.model === attempt.modelId
           ? held
           : undefined;
+      const compaction = attempt.config?.agents?.defaults?.compaction;
       const idleReturn =
-        idleViewEligible && sessionEntry
+        !cacheReadFork &&
+        sessionEntry &&
+        isPromptCacheKeepWarmSessionKey(sessionKey) &&
+        compaction?.idle !== false &&
+        compaction?.enabled !== false &&
+        !(
+          ownHeld &&
+          (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget))
+        )
           ? {
               minPromptTokens: IDLE_COMPACTION_MIN_PROMPT_TOKENS,
               cacheExpiresAt: sessionEntry.promptCacheExpiresAt,
-              open: !(
-                ownHeld &&
-                (await appliesOwnIdleSummary(
-                  ownHeld,
-                  sessionManager,
-                  attempt.abortSignal,
-                  viewTarget,
-                ))
-              ),
             }
           : undefined;
       assertActive();

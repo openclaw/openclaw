@@ -486,11 +486,7 @@ describe("idle return", () => {
       cacheLifetimeMs: lifetime,
       pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
       entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
-      idleReturn: {
-        minPromptTokens: 150_000,
-        open: true,
-        ...(cacheExpiresAt ? { cacheExpiresAt } : {}),
-      },
+      idleReturn: { minPromptTokens: 150_000, ...(cacheExpiresAt ? { cacheExpiresAt } : {}) },
     });
   const session = () => {
     const history = [
@@ -528,21 +524,6 @@ describe("idle return", () => {
     ]);
     expect(mayUseSwitchView(next, A)).toBe(true);
     expect(mayUseSwitchView(history, A)).toBe(false);
-
-    // Turning idle views off restores the full history on the next turn.
-    expect(mayUseSwitchView(next, A, undefined, false)).toBe(false);
-    expect(
-      selectView({
-        messages: [...next, pending],
-        pendingStart: next.length,
-        route: A,
-        maxBytes: 20_000,
-        now: cold + MINUTE,
-        cacheLifetimeMs: lifetime,
-        pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
-        entryId: () => undefined,
-      }),
-    ).toBeUndefined();
   });
 
   it("keeps the full history on a warm return", () => {

@@ -28,12 +28,6 @@ export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boole
   );
 }
 
-/** Whether settings let a cold return of a large session get a bounded view. */
-export function isIdleReturnViewDisabled(config: OpenClawConfig | undefined): boolean {
-  const compaction = config?.agents?.defaults?.compaction;
-  return compaction?.enabled === false || compaction?.idle === false;
-}
-
 /**
  * The summary's source as `scope` addresses it. A logical store locator is resolved through the
  * store, so a runner that opened the session by its locator still matches the physical source.
