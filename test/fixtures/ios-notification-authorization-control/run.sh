@@ -164,6 +164,48 @@ for key, flag in [('macOS','-productVersion'),('macOSBuild','-buildVersion')]:
     d[key]=value.stdout.strip() if value.returncode==0 else None
 p.write_text(json.dumps(d))
 PY
+stage simulator-ui-admission
+simulator_ui="$(python3 - <<'GUI'
+import json, os, pathlib, plistlib, re, subprocess
+p=pathlib.Path(os.environ['CONTROL_PROOF']); d=json.loads(p.read_text())
+a={'status':'failed','candidates':[]}; executable=None
+try:
+    selected=subprocess.run(['xcode-select','-p'],capture_output=True,text=True,timeout=5)
+    a['selectionExitCode']=selected.returncode
+    existing=subprocess.run(['pgrep','-x','Simulator'],capture_output=True,timeout=5)
+    a['existingQueryExitCode']=existing.returncode
+    if selected.returncode!=0: a['reason']='xcode-selection-failed'
+    elif existing.returncode==0: a['reason']='preexisting-simulator'
+    elif existing.returncode!=1: a['reason']='process-query-failed'
+    elif not pathlib.Path(selected.stdout.strip()).is_absolute(): a['reason']='xcode-selection-invalid'
+    else:
+        developer=pathlib.Path(selected.stdout.strip())
+        for name, base in [('developer-applications',developer),('xcode-contents-applications',developer.parent)]:
+            app=base/'Applications'/'Simulator.app'; row={'location':name,'bundleExists':app.is_dir()}
+            if app.is_dir():
+                try:
+                    info=plistlib.loads((app/'Contents'/'Info.plist').read_bytes())
+                    if not isinstance(info,dict): raise ValueError('invalid plist root')
+                    row['infoReadable']=True
+                    program=info.get('CFBundleExecutable')
+                    row['validExecutableName']=isinstance(program,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',program) is not None
+                    if row['validExecutableName']:
+                        candidate=app/'Contents'/'MacOS'/program
+                        row['executableExists']=candidate.is_file()
+                        row['executableRunnable']=candidate.is_file() and os.access(candidate,os.X_OK)
+                        if executable is None and row['executableRunnable']: executable=candidate
+                except (OSError,ValueError,plistlib.InvalidFileException): row['infoReadable']=False
+            a['candidates'].append(row)
+        a['status']='passed' if executable is not None else 'failed'
+        if executable is None: a['reason']='simulator-executable-unavailable'
+except subprocess.TimeoutExpired: a['reason']='query-timeout'
+except OSError: a['reason']='query-unavailable'
+d['simulatorUIAdmission']=a
+p.write_text(json.dumps(d,indent=2))
+if executable is None: raise SystemExit(1)
+print(executable)
+GUI
+)"
 stage build
 (cd "$work" && xcodegen generate --spec project.yml >/dev/null)
 if ! xcodebuild -project "$work/NotificationAuthorizationControl.xcodeproj" \
@@ -190,10 +232,9 @@ if pgrep -x Simulator >/dev/null; then
   exit 1
 else
   query_status=$?
-  [[ "$query_status" == 1 ]] || exit 1
+  if [[ "$query_status" != 1 ]]; then stage simulator-process-query-failed; exit 1; fi
 fi
-simulator_ui="$(xcode-select -p)/Applications/Simulator.app/Contents/MacOS/Simulator"
-[[ -x "$simulator_ui" ]] || exit 1
+if [[ ! -x "$simulator_ui" ]]; then stage simulator-executable-lost; exit 1; fi
 "$simulator_ui" -CurrentDeviceUDID "$sim" > "$work/simulator-ui.log" 2>&1 &
 gui_pid=$!
 gui_started=1
