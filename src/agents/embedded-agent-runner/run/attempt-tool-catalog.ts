@@ -471,16 +471,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           !toolSearchConfig.exclude &&
           entries.some((entry) => entry.source === "mcp")
         ) {
+          const admitted = entries.map((entry) => entry.tool);
           const first =
             toolSearchConfig.mode === "tools"
-              ? selectDirectMcpToolNames(tools, undefined)
+              ? selectDirectMcpToolNames(admitted, undefined)
               : new Set<string>();
           for (const name of legacyRefusalAliases ?? []) {
             first.delete(name);
           }
           const eligible = legacyRefusalAliases?.size
-            ? tools.filter((tool) => !legacyRefusalAliases?.has(tool.name))
-            : tools;
+            ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
+            : admitted;
           for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
             first.add(name);
           }

@@ -1544,9 +1544,9 @@ describe("saved MCP aliases", () => {
     const build = async (
       tools: AnyAgentTool[],
       toolSearch: Search = { enabled: true, mode: "tools" },
-      codeMode = false,
+      options: Pick<NonNullable<OpenClawConfig["tools"]>, "codeMode" | "gatewayPolicy"> = {},
     ) => {
-      const config = { tools: { codeMode, toolSearch } };
+      const config = { tools: { codeMode: false, toolSearch, ...options } };
       input.attempt.config = config;
       const runtime = createAgentHarnessToolSurfaceRuntimeCore({
         config,
@@ -1655,13 +1655,28 @@ describe("saved MCP aliases", () => {
     setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
     const mcp = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
     mcp.description = "x".repeat(6_100);
-    const catalog = await build([native, mcp], undefined, true);
+    const catalog = await build([native, mcp], undefined, { codeMode: true });
     await catalog.installToolListingPin((listing) => listing);
     const direct = catalog.effectiveTools.map((tool) => tool.name);
     expect(direct).not.toContain(alias);
     expect(direct).toEqual(expect.arrayContaining(["exec", "wait", native.name]));
     const entries = expectDefined(fixture.input.toolBase.toolSearchCatalogRef?.current, "catalog");
     expect(findToolSearchCatalogEntry(entries, alias).source).toBe("mcp");
+  });
+
+  it("keeps Gateway-denied MCP tools out of the loading budget", async () => {
+    const native = { ...createStubTool("directions"), description: "x".repeat(6_000) };
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const denied = expectDefined(weatherTools([], [original], undefined, true)[0], "weather tool");
+    denied.description = "x".repeat(7_800);
+    const allowed = createMcpStubTool("weather", "fetch");
+    const catalog = await weatherSession().build([native, denied, allowed], undefined, {
+      gatewayPolicy: { allow: [native.name, allowed.name] },
+    });
+    await catalog.installToolListingPin((listing) => listing);
+    const direct = catalog.effectiveTools.map((tool) => tool.name);
+    expect(direct).toEqual(expect.arrayContaining([native.name, allowed.name]));
+    expect(direct).not.toContain(alias);
   });
 
   it.each([

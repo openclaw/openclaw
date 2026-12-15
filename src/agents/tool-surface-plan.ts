@@ -8,8 +8,8 @@ import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
+import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
-import type { AnyAgentTool } from "./tools/common.js";
 
 export type AgentToolSurfacePlanParams = {
   runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
@@ -56,7 +56,7 @@ const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
 export function selectAlwaysLoadedPluginToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   directMcp?: ReadonlySet<string>,
 ): string[] {
   const requests = new Map<

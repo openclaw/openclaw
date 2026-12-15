@@ -261,14 +261,16 @@ advertises. For example, to keep `notion__search` loaded, add this to
 ```
 
 This applies to `search` on each of the plugin's own servers. A server configured
-by the operator in its place does not inherit the hint.
+by the operator in its place does not inherit the hint. Tools excluded by
+Gateway policy do not use the loading budget.
 
 All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
 one plugin with large tools cannot take the whole budget. Inside its share, a
 plugin's marked tools load in the order its manifest lists them in
-`contracts.tools`. A tool that does not fit stays deferred and searchable, and a
+`contracts.tools`. Marked MCP tools without an entry there follow in catalog
+order. A tool that does not fit stays deferred and searchable, and a
 smaller tool later in the order can still fit. The Gateway log names the tools
 left deferred. Marked MCP tools already loaded by the small inventory rule
 count against their plugin's share first. Core tools, client tools, and
