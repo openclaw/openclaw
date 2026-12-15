@@ -163,6 +163,15 @@ may use their own ID format to recognize formerly selected resources after a
 Gateway restart. These IDs grant no file, node, or workspace-read access. An
 inventory-capacity failure stops a new resource's mutation before file effects.
 
+Providers that copy Gateway workspace files into an admitted canonical resource
+use `withAgentWorkspaceMemoryCopy({ version: 1, copies, publish })`. Each copy
+names the source workspace and relative path, the exact staged bytes, the
+destination resource ID and relative path, and a reader for the actual destination.
+The provenance owner reserves any existing source quarantine before `publish`
+and settles the destination's actual bytes afterward, including a partial upload.
+The capability does not grant file access or create trusted provenance for an
+unrecorded source. OpenShell uses it for initial workspace seeding.
+
 When the resource is physically shared with the Gateway, include an absolute
 `hostRoot` in that same descriptor. The provider owns this assertion: it must
 identify the physical host directory serving the resource, not a local copy or

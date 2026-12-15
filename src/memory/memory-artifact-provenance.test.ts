@@ -71,6 +71,49 @@ test("uses a durable resource identity without restoring a workspace binding", a
   ).toBe("untrusted");
 });
 
+test.for(["remote-first", "enclosing-local-first"])(
+  "reconciles an enclosing local workspace after %s admission",
+  async (direction, { tempRoot }) => {
+    const outer = path.join(tempRoot, direction);
+    const physical = path.join(outer, "memory/nested");
+    const logical = path.join(tempRoot, `${direction}-logical`);
+    await mkdir(physical, { recursive: true });
+    const id = `test-node:enclosing:${tempRoot}:${direction}`;
+    const bind = (hostRoot?: string) =>
+      registerAgentWorkspaceAccess(logical, {
+        memoryResource: { version: 1, id, ...(hostRoot ? { hostRoot } : {}) },
+        bridge: {
+          readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      });
+    let release = direction === "remote-first" ? bind() : undefined;
+    const local = {
+      workspaceDir: outer,
+      relativePath: "memory/nested/MEMORY.md",
+      resourceId: null,
+    };
+    const remote = { workspaceDir: logical, relativePath: "MEMORY.md" };
+    await write(direction === "remote-first" ? remote : local, "", "quarantine", 1, "untrusted");
+    await writeFile(path.join(physical, "MEMORY.md"), "quarantine");
+    release?.();
+    release = bind(physical);
+    try {
+      expect((await read(direction === "remote-first" ? local : remote))?.originClass).toBe(
+        "untrusted",
+      );
+      expect(
+        (await list({ workspaceDir: outer, resourceId: null })).find(
+          (entry) => entry.relativePath === local.relativePath,
+        )?.provenance.originClass,
+      ).toBe("untrusted");
+    } finally {
+      release();
+    }
+  },
+);
+
 test("does not import later host-only quarantine into a different remote resource", async ({
   tempRoot,
 }) => {

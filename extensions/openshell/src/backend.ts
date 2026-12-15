@@ -5,10 +5,12 @@ import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import {
   listAgentWorkspaceMemoryResourceIds,
   normalizeMemoryArtifactRelativePath,
+  withAgentWorkspaceMemoryCopy,
+  type AgentWorkspaceMemoryCopyV1,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
-import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { isNotFoundPathError, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type {
   CreateSandboxBackendParams,
   OpenClawConfig,
@@ -77,6 +79,11 @@ type PendingExec = {
 
 type OpenShellWorkspaceLease = {
   release: () => void;
+};
+
+type MemoryResourceResolutionContext = {
+  resourceIds: readonly string[];
+  commands: Map<string, Promise<SandboxBackendCommandResult>>;
 };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
@@ -278,7 +285,11 @@ class OpenShellSandboxBackendImpl {
     return handle;
   }
 
-  private async resolveMemoryResource(remotePath: string, signal?: AbortSignal) {
+  private async resolveMemoryResource(
+    remotePath: string,
+    signal?: AbortSignal,
+    resolution?: MemoryResourceResolutionContext,
+  ) {
     const worker = this.params.execContext.config.worker;
     if (!worker) {
       return undefined;
@@ -294,7 +305,9 @@ class OpenShellSandboxBackendImpl {
     const fileTransfer = asOptionalRecord(
       this.params.config.plugins?.entries?.["file-transfer"]?.config,
     );
-    const retained = (await listAgentWorkspaceMemoryResourceIds()).flatMap((id) => {
+    const retained = (
+      resolution?.resourceIds ?? (await listAgentWorkspaceMemoryResourceIds())
+    ).flatMap((id) => {
       const parsed: unknown = safeParseJson(id);
       return Array.isArray(parsed) &&
         parsed.length === 3 &&
@@ -318,7 +331,19 @@ class OpenShellSandboxBackendImpl {
     if (configured.length === 0) {
       return undefined;
     }
-    const result = await this.runRemoteShellScript({
+    const run = (command: SandboxBackendCommandParams) => {
+      if (!resolution) {
+        return this.runRemoteShellScript(command);
+      }
+      const key = JSON.stringify([command.script, command.args]);
+      let pending = resolution.commands.get(key);
+      if (!pending) {
+        pending = this.runRemoteShellScriptInternal(command);
+        resolution.commands.set(key, pending);
+      }
+      return pending;
+    };
+    const result = await run({
       script: 'exec env "$1" "$2" "$3" node identity --json',
       args: [
         `OPENCLAW_STATE_DIR=${worker.stateDir}`,
@@ -341,7 +366,7 @@ class OpenShellSandboxBackendImpl {
       configured.filter((entry) => entry.nodeId === identity.deviceId).map((entry) => entry.root),
     );
     for (const configuredRoot of roots) {
-      const resolved = await this.runRemoteShellScript({
+      const resolved = await run({
         script: 'exec readlink -n -f -- "$1"',
         args: [configuredRoot],
         allowFailure: true,
@@ -1034,11 +1059,79 @@ class OpenShellSandboxBackendImpl {
         if (baseline) {
           await captureMirrorBaseline(stagedRoot, baseline, localPath);
         }
+        const resolution: MemoryResourceResolutionContext | undefined = this.params.execContext
+          .config.worker
+          ? {
+              resourceIds: await listAgentWorkspaceMemoryResourceIds(),
+              commands: new Map(),
+            }
+          : undefined;
+        const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir, execContext } =
+          this.params;
+        const reader =
+          resolution &&
+          createRemoteShellSandboxFsBridge({
+            sandbox: {
+              workspaceDir: createParams.workspaceDir,
+              agentWorkspaceDir: createParams.agentWorkspaceDir,
+              skillsWorkspaceDir: createParams.skillsWorkspaceDir,
+              workspaceAccess: createParams.cfg.workspaceAccess,
+              containerName: execContext.sandboxName,
+              containerWorkdir: remoteWorkspaceDir,
+              docker: createParams.cfg.docker,
+            },
+            runtime: {
+              remoteWorkspaceDir,
+              remoteAgentWorkspaceDir,
+              runRemoteShellScript: (command) => this.runRemoteShellScriptInternal(command),
+            },
+          });
         for (const entry of (await fs.readdir(stagedRoot)).toSorted()) {
-          await this.uploadFileToRemote(
-            path.join(stagedRoot, entry),
-            `${normalizeRemotePath(remotePath)}/`,
-          );
+          const copies: Array<AgentWorkspaceMemoryCopyV1["copies"][number]> = [];
+          const collect = async (relativePath: string): Promise<void> => {
+            const stagedPath = path.join(stagedRoot, relativePath);
+            const stats = await fs.lstat(stagedPath);
+            if (stats.isDirectory()) {
+              for (const name of (await fs.readdir(stagedPath)).toSorted()) {
+                await collect(path.join(relativePath, name));
+              }
+              return;
+            }
+            if (!stats.isFile() || !relativePath.endsWith(".md") || !resolution || !reader) {
+              return;
+            }
+            const sourceRelativePath = relativePath.split(path.sep).join("/");
+            const target = path.posix.join(remotePath, sourceRelativePath);
+            const destination = await this.resolveMemoryResource(target, undefined, resolution);
+            if (!destination) {
+              return;
+            }
+            copies.push({
+              sourceWorkspaceDir: localPath,
+              sourceRelativePath,
+              content: await fs.readFile(stagedPath),
+              destination,
+              readDestination: () =>
+                reader.readFile({ filePath: target }).catch((error: unknown) => {
+                  if (isNotFoundPathError(error)) {
+                    return undefined;
+                  }
+                  throw error;
+                }),
+            });
+          };
+          if (resolution) {
+            await collect(entry);
+          }
+          await withAgentWorkspaceMemoryCopy({
+            version: 1,
+            copies,
+            publish: () =>
+              this.uploadFileToRemote(
+                path.join(stagedRoot, entry),
+                `${normalizeRemotePath(remotePath)}/`,
+              ),
+          });
         }
       },
     );

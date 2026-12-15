@@ -24,23 +24,38 @@ export type MemoryArtifactProvenance = {
   sessionKey?: string;
 };
 
+export type MemoryArtifactQuarantineScope = "hash" | "path";
+export type MemoryArtifactProvenanceObservation = MemoryArtifactProvenance & {
+  quarantineMatchScope?: MemoryArtifactQuarantineScope;
+};
+
 export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
   version: 1;
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
-  quarantineMatchScope?: "hash" | "path";
+  quarantineMatchScope?: MemoryArtifactQuarantineScope;
   inheritedQuarantines?: Array<
-    MemoryArtifactProvenance & { pendingBeforeHash?: string; matchesAnyContent?: true }
+    MemoryArtifactProvenanceObservation & { pendingBeforeHash?: string; matchesAnyContent?: true }
   >;
   pendingWrite?: {
     beforeHash: string;
-    previous?: MemoryArtifactProvenance;
+    previous?: MemoryArtifactProvenanceObservation;
   };
 };
 
 const resourceInitializations = new Map<string, Promise<void>>();
 const legacySnapshots = new Map<string, Promise<void>>();
+
+export function resolveMemoryArtifactQuarantineScope(
+  record: { quarantineMatchScope?: MemoryArtifactQuarantineScope; matchesAnyContent?: true },
+  relativePath: string,
+): MemoryArtifactQuarantineScope {
+  return (
+    record.quarantineMatchScope ??
+    (record.matchesAnyContent || !isCuratedMemoryArtifactPath(relativePath) ? "path" : "hash")
+  );
+}
 
 function openMemoryArtifactResourceIdentities() {
   return createCorePluginStateKeyedStore<{ version: 1; id: string }>({
@@ -169,6 +184,26 @@ export async function initializeMemoryArtifactResource(params: {
   });
 }
 
+export async function findMemoryArtifactHostWorkspaceRoots(hostPath: string): Promise<string[]> {
+  const roots: string[] = [];
+  const store = openMemoryArtifactProvenanceStore();
+  for (let root = path.dirname(hostPath); ; root = path.dirname(root)) {
+    const relativePath = normalizeMemoryArtifactRelativePath(
+      path.relative(root, hostPath).split(path.sep).join("/"),
+    );
+    if (relativePath) {
+      const workspaceKey = resourceWorkspaceKey(root, null);
+      const value = await store.lookup(`${workspaceKey}:${sha256Hex(relativePath)}`);
+      if (normalizeStoredProvenance(value, { workspaceKey, relativePath })) {
+        roots.push(root);
+      }
+    }
+    if (path.dirname(root) === root) {
+      return roots;
+    }
+  }
+}
+
 async function mergeResourceProvenance(params: {
   sourceWorkspaceKey: string;
   resourceId: string | null;
@@ -205,16 +240,22 @@ async function mergeResourceProvenance(params: {
           relativePath,
         });
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
-          ...(current?.inheritedQuarantines ?? []),
-          ...(stored.inheritedQuarantines ?? []),
+          ...(current?.inheritedQuarantines ?? []).map((record) => ({
+            ...record,
+            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, relativePath),
+          })),
+          ...(stored.inheritedQuarantines ?? []).map((record) => ({
+            ...record,
+            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, stored.relativePath),
+          })),
           ...(stored.originClass === "untrusted"
             ? [
                 {
                   ...toPublicProvenance(stored),
-                  ...((stored.quarantineMatchScope ??
-                    (isCuratedMemoryArtifactPath(stored.relativePath) ? "hash" : "path")) === "path"
-                    ? { matchesAnyContent: true as const }
-                    : {}),
+                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                    stored,
+                    stored.relativePath,
+                  ),
                   ...(stored.pendingWrite
                     ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
                     : {}),
@@ -225,9 +266,10 @@ async function mergeResourceProvenance(params: {
             ? [
                 {
                   ...stored.pendingWrite.previous,
-                  ...(!isCuratedMemoryArtifactPath(stored.relativePath)
-                    ? { matchesAnyContent: true as const }
-                    : {}),
+                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                    stored.pendingWrite.previous,
+                    stored.relativePath,
+                  ),
                 },
               ]
             : []),
@@ -235,7 +277,7 @@ async function mergeResourceProvenance(params: {
         const unique = [
           ...new Map(
             inherited.map((record) => [
-              `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.matchesAnyContent ?? false}`,
+              `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope}`,
               record,
             ]),
           ).values(),
@@ -248,11 +290,10 @@ async function mergeResourceProvenance(params: {
               relativePath,
               ...(stored.originClass === "untrusted"
                 ? {
-                    quarantineMatchScope:
-                      stored.quarantineMatchScope ??
-                      (isCuratedMemoryArtifactPath(stored.relativePath)
-                        ? ("hash" as const)
-                        : ("path" as const)),
+                    quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                      stored,
+                      stored.relativePath,
+                    ),
                   }
                 : {}),
               ...(unique.length ? { inheritedQuarantines: unique } : {}),
@@ -275,6 +316,7 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
   hostRoot: string;
   resourceId: string;
   sharedHosts: Array<{ hostRoot: string; resourceId: string }>;
+  localRoots: readonly string[];
 }): Promise<void> {
   const isInside = (root: string, target: string) => {
     const relative = path.relative(root, target);
@@ -284,6 +326,23 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
     (target) =>
       isInside(params.hostRoot, target.hostRoot) || isInside(target.hostRoot, params.hostRoot),
   );
+  const localRoots = new Set(
+    params.localRoots.filter(
+      (root) => isInside(params.hostRoot, root) || isInside(root, params.hostRoot),
+    ),
+  );
+  for (const { hostRoot } of sharedHosts) {
+    localRoots.add(hostRoot);
+    for (let root = path.dirname(hostRoot); ; root = path.dirname(root)) {
+      const prefix = path.relative(root, hostRoot).split(path.sep).join("/");
+      if (normalizeMemoryArtifactRelativePath(`${prefix}/memory/example.md`)) {
+        localRoots.add(root);
+      }
+      if (path.dirname(root) === root) {
+        break;
+      }
+    }
+  }
   const resolveTargetPath = (sourceRoot: string, targetRoot: string) => (relativePath: string) => {
     const relative = path.relative(targetRoot, path.join(sourceRoot, relativePath));
     return path.isAbsolute(relative)
@@ -295,7 +354,10 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
     key: resourceWorkspaceKey("", params.resourceId),
     task: async () => {
       const resourceKey = resourceWorkspaceKey("", params.resourceId);
-      for (const source of sharedHosts) {
+      for (const source of [
+        ...[...localRoots].map((hostRoot) => ({ hostRoot, resourceId: null })),
+        ...sharedHosts,
+      ]) {
         const sourceWorkspaceKey = resourceWorkspaceKey(source.hostRoot, null);
         const transfer = {
           resourceId: params.resourceId,
@@ -303,17 +365,18 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
           quarantineOnly: true,
           resolveTargetPath: resolveTargetPath(source.hostRoot, params.hostRoot),
         };
-        await mergeResourceProvenance({
-          ...transfer,
-          sourceWorkspaceKey,
-          entries: await openMemoryArtifactProvenanceStore().entriesInKeyRange({
-            keyStartInclusive: `${sourceWorkspaceKey}:`,
-            keyEndExclusive: `${sourceWorkspaceKey};`,
-            limit: Number.MAX_SAFE_INTEGER,
-            order: "asc",
-          }),
-        });
-        if (source.resourceId !== params.resourceId) {
+        if (source.resourceId === null) {
+          await mergeResourceProvenance({
+            ...transfer,
+            sourceWorkspaceKey,
+            entries: await openMemoryArtifactProvenanceStore().entriesInKeyRange({
+              keyStartInclusive: `${sourceWorkspaceKey}:`,
+              keyEndExclusive: `${sourceWorkspaceKey};`,
+              limit: Number.MAX_SAFE_INTEGER,
+              order: "asc",
+            }),
+          });
+        } else if (source.resourceId !== params.resourceId) {
           await mergeResourceProvenance({
             ...transfer,
             sourceWorkspaceKey: resourceWorkspaceKey("", source.resourceId),
@@ -322,17 +385,21 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
         }
       }
       const reconciled = await openMemoryArtifactProvenanceStore(params.resourceId).entries();
-      for (const target of sharedHosts) {
+      for (const target of [
+        ...[...localRoots].map((hostRoot) => ({ hostRoot, resourceId: null })),
+        ...sharedHosts,
+      ]) {
         const targetWorkspaceKey = resourceWorkspaceKey(target.hostRoot, null);
-        await prepareLegacyMemoryArtifactSnapshot(targetWorkspaceKey);
         const transfer = {
           sourceWorkspaceKey: resourceKey,
           entries: reconciled,
           quarantineOnly: true,
           resolveTargetPath: resolveTargetPath(params.hostRoot, target.hostRoot),
         };
-        await mergeResourceProvenance({ ...transfer, targetWorkspaceKey, resourceId: null });
-        if (target.resourceId !== params.resourceId) {
+        if (target.resourceId === null) {
+          await prepareLegacyMemoryArtifactSnapshot(targetWorkspaceKey);
+          await mergeResourceProvenance({ ...transfer, targetWorkspaceKey, resourceId: null });
+        } else if (target.resourceId !== params.resourceId) {
           await mergeResourceProvenance({
             ...transfer,
             targetWorkspaceKey: resourceWorkspaceKey("", target.resourceId),
@@ -364,6 +431,7 @@ export function normalizeStoredProvenance(
           (record) =>
             record.originClass === "untrusted" &&
             isMemoryArtifactProvenance(record) &&
+            isQuarantineScope(record.quarantineMatchScope) &&
             (record.matchesAnyContent === undefined || record.matchesAnyContent === true) &&
             (record.pendingBeforeHash === undefined ||
               /^[a-f0-9]{64}$/u.test(record.pendingBeforeHash)),
@@ -372,7 +440,8 @@ export function normalizeStoredProvenance(
       (!value.pendingWrite ||
         !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||
         (value.pendingWrite.previous !== undefined &&
-          !isMemoryArtifactProvenance(value.pendingWrite.previous))))
+          (!isMemoryArtifactProvenance(value.pendingWrite.previous) ||
+            !isQuarantineScope(value.pendingWrite.previous.quarantineMatchScope)))))
   ) {
     return undefined;
   }
@@ -388,9 +457,11 @@ function isMemoryArtifactProvenance(value: MemoryArtifactProvenance | undefined)
   );
 }
 
-export function toPublicProvenance(
-  stored: StoredMemoryArtifactProvenance,
-): MemoryArtifactProvenance {
+function isQuarantineScope(value: unknown): boolean {
+  return value === undefined || value === "hash" || value === "path";
+}
+
+export function toPublicProvenance(stored: MemoryArtifactProvenance): MemoryArtifactProvenance {
   return {
     fileHash: stored.fileHash,
     originClass: stored.originClass,

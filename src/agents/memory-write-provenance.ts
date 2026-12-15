@@ -11,6 +11,8 @@ import {
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import {
   prepareAgentWorkspaceMemoryHostTargets,
+  prepareAgentWorkspaceMemoryHostResources,
+  prepareAgentWorkspaceMemoryLocalHostTargets,
   prepareAgentWorkspaceMemoryResourceById,
   WorkspaceAccessUnavailableError,
 } from "./workspace-access.js";
@@ -154,6 +156,9 @@ export function createMemoryWriteProvenanceObserver(params: {
   };
   const resolveTargets = async (absolutePath: string) => {
     const host = await resolveAddress(absolutePath);
+    if (host?.relativePath) {
+      await prepareAgentWorkspaceMemoryHostResources(host.workspaceDir);
+    }
     const targets: MemoryArtifactMutationTarget[] = host?.relativePath
       ? [
           {
@@ -165,6 +170,22 @@ export function createMemoryWriteProvenanceObserver(params: {
         ]
       : [];
     const addHostTargets = async (hostPath: string) => {
+      for (const target of await prepareAgentWorkspaceMemoryLocalHostTargets(hostPath)) {
+        if (
+          !targets.some(
+            (current) =>
+              current.resourceId === null &&
+              current.workspaceDir === target.workspaceDir &&
+              current.relativePath === target.relativePath,
+          )
+        ) {
+          targets.push({
+            ...target,
+            resourceId: null,
+            readContent: () => readHostContent(hostPath),
+          });
+        }
+      }
       for (const target of await prepareAgentWorkspaceMemoryHostTargets(hostPath)) {
         if (
           !targets.some(

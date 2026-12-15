@@ -69,7 +69,18 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       ),
     );
     const id = "test-node:late-shared-memory";
-    const bridge = createHostSandboxFsBridge(physical);
+    const sourceBridge = (root: string) => {
+      const host = createHostSandboxFsBridge(root);
+      return {
+        ...host,
+        readFileWithSource: async (params: Parameters<typeof host.readFile>[0]) => ({
+          data: await host.readFile(params),
+          canonicalPath: path.join(root, params.filePath),
+          workspaceRelativePath: params.filePath.replaceAll(path.sep, "/"),
+        }),
+      };
+    };
+    const bridge = sourceBridge(physical);
     const bind = (hostRoot?: string) =>
       registerAgentWorkspaceAccess(workspaceDir, {
         memoryResource: { version: 1, id, ...(hostRoot ? { hostRoot } : {}) },
@@ -84,7 +95,7 @@ it("preserves remote quarantine when its physical root becomes locally visible",
     });
     const parentAccess = {
       memoryResource: { version: 1, id: parentId, hostRoot: parentRoot },
-      bridge: createHostSandboxFsBridge(parentRoot),
+      bridge: sourceBridge(parentRoot),
     } as const;
     let releaseParent = registerAgentWorkspaceAccess(parentWorkspace, parentAccess);
     let releasePeer: (() => void) | undefined;

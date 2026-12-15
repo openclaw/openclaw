@@ -8,6 +8,8 @@ import {
   prepareAgentWorkspaceMemoryResourceIdentity,
   prepareAgentWorkspaceMemoryHostTargets,
   prepareAgentWorkspaceMemoryHostResources,
+  prepareAgentWorkspaceMemoryLocalHostTargets,
+  prepareAgentWorkspaceMemoryResourceById,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
@@ -21,9 +23,12 @@ import {
   prepareLegacyMemoryArtifactSnapshot,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
+  resolveMemoryArtifactQuarantineScope,
   toPublicProvenance,
   type MemoryArtifactOriginClass,
   type MemoryArtifactProvenance,
+  type MemoryArtifactProvenanceObservation,
+  type MemoryArtifactQuarantineScope,
   type StoredMemoryArtifactProvenance,
 } from "./memory-artifact-provenance-store.js";
 export type {
@@ -44,6 +49,7 @@ type MemoryArtifactResource = { resourceId?: string | null };
 
 async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifactResource) {
   if (params.resourceId === null) {
+    await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);
     await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
     return null;
   }
@@ -56,6 +62,7 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
   if (!resource) {
+    await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);
     await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
   }
   return resource?.resourceId ?? null;
@@ -72,6 +79,13 @@ async function resolveAddress(
     return undefined;
   }
   const resourceId = await resolveResourceId(params);
+  const hostRoot =
+    resourceId === null
+      ? params.workspaceDir
+      : (await prepareAgentWorkspaceMemoryResourceById(resourceId, params.workspaceDir))?.hostRoot;
+  if (hostRoot) {
+    await prepareAgentWorkspaceMemoryLocalHostTargets(path.join(hostRoot, relativePath));
+  }
   const workspaceKey = resourceWorkspaceKey(params.workspaceDir, resourceId);
   return {
     workspaceKey,
@@ -88,6 +102,7 @@ type MemoryArtifactWriteParams = {
   contentBeforeExists?: boolean;
   contentAfter: string | Uint8Array;
   originClass: MemoryArtifactOriginClass;
+  quarantineMatchScope?: MemoryArtifactQuarantineScope;
   observedAt: number;
   sessionId?: string;
   sessionKey?: string;
@@ -135,6 +150,20 @@ async function reserveMemoryArtifactWrite(
       relativePath: address.relativePath,
       fileHash: afterHash,
       originClass,
+      ...(originClass === "untrusted"
+        ? {
+            quarantineMatchScope:
+              params.quarantineMatchScope === "path" ||
+              certified?.quarantineMatchScope === "path" ||
+              (params.originClass === "untrusted" &&
+                params.quarantineMatchScope === undefined &&
+                !isCuratedMemoryArtifactPath(address.relativePath))
+                ? ("path" as const)
+                : (params.quarantineMatchScope ??
+                  certified?.quarantineMatchScope ??
+                  ("hash" as const)),
+          }
+        : {}),
       observedAt: params.observedAt,
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
@@ -183,43 +212,57 @@ async function reserveMemoryArtifactWrite(
 function provenanceForHash(
   stored: StoredMemoryArtifactProvenance,
   currentHash: string | null | undefined,
-): MemoryArtifactProvenance | undefined {
+): MemoryArtifactProvenanceObservation | undefined {
   if ((stored.pendingWrite || stored.inheritedQuarantines) && currentHash === null) {
     return undefined;
   }
+  let inheritedMatch: MemoryArtifactProvenanceObservation | undefined;
   for (const inherited of stored.inheritedQuarantines ?? []) {
     if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
       continue;
     }
+    const scope = resolveMemoryArtifactQuarantineScope(inherited, stored.relativePath);
     if (
       inherited.pendingBeforeHash !== undefined ||
-      inherited.matchesAnyContent === true ||
+      scope === "path" ||
       currentHash === inherited.fileHash
     ) {
-      const {
-        pendingBeforeHash: _pendingBeforeHash,
-        matchesAnyContent: _matchesAnyContent,
-        ...provenance
-      } = inherited;
-      return { ...provenance, ...(currentHash ? { fileHash: currentHash } : {}) };
+      const matched = {
+        ...toPublicProvenance(inherited),
+        quarantineMatchScope: scope,
+        ...(currentHash ? { fileHash: currentHash } : {}),
+      };
+      if (scope === "path") {
+        return matched;
+      }
+      inheritedMatch ??= matched;
     }
   }
-  if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
-    return stored.pendingWrite.previous;
-  }
-  if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
-    return { ...toPublicProvenance(stored), fileHash: currentHash };
-  }
-  if (
-    (stored.originClass === "untrusted" && stored.quarantineMatchScope !== undefined
-      ? stored.quarantineMatchScope === "hash"
-      : isCuratedMemoryArtifactPath(stored.relativePath)) &&
-    currentHash &&
-    currentHash !== stored.fileHash
-  ) {
-    return undefined;
-  }
-  return toPublicProvenance(stored);
+  const own = (() => {
+    if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
+      return stored.pendingWrite.previous;
+    }
+    if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
+      return { ...stored, fileHash: currentHash };
+    }
+    if (
+      resolveMemoryArtifactQuarantineScope(stored, stored.relativePath) === "hash" &&
+      currentHash &&
+      currentHash !== stored.fileHash
+    ) {
+      return undefined;
+    }
+    return stored;
+  })();
+  const matched = own && {
+    ...toPublicProvenance(own),
+    ...(own.originClass === "untrusted"
+      ? {
+          quarantineMatchScope: resolveMemoryArtifactQuarantineScope(own, stored.relativePath),
+        }
+      : {}),
+  };
+  return matched?.quarantineMatchScope === "path" ? matched : (inheritedMatch ?? matched);
 }
 
 export async function recordCuratedMemoryArtifactRewrite(
@@ -350,6 +393,17 @@ export async function readMemoryArtifactProvenance(
     fileHash?: string;
   } & MemoryArtifactResource,
 ): Promise<MemoryArtifactProvenance | undefined> {
+  const observation = await readMemoryArtifactProvenanceObservation(params);
+  return observation && toPublicProvenance(observation);
+}
+
+export async function readMemoryArtifactProvenanceObservation(
+  params: {
+    workspaceDir: string;
+    relativePath: string;
+    fileHash?: string;
+  } & MemoryArtifactResource,
+): Promise<MemoryArtifactProvenanceObservation | undefined> {
   const address = await resolveAddress(params);
   if (!address) {
     return undefined;
@@ -382,7 +436,7 @@ export async function readMemoryArtifactProvenance(
           )));
     return provenanceForHash(stored, currentHash);
   }
-  return toPublicProvenance(stored);
+  return provenanceForHash(stored, params.fileHash);
 }
 
 export async function listMemoryArtifactProvenance(
@@ -418,7 +472,10 @@ export async function listMemoryArtifactProvenance(
           )
         : toPublicProvenance(stored);
     if (provenance) {
-      selected.push({ relativePath: stored.relativePath, provenance });
+      selected.push({
+        relativePath: stored.relativePath,
+        provenance: toPublicProvenance(provenance),
+      });
     }
   }
   return selected;

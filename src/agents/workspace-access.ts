@@ -86,6 +86,7 @@ type WorkspaceMemoryResource = {
 };
 const bindings = new Map<string, WorkspaceBinding>();
 const memoryResources = new Map<string, WorkspaceMemoryResource>();
+const memoryHostRoots = new Set<string>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -177,13 +178,17 @@ function createMemoryBinding(
     legacyWorkspaceKeys: new Set<string>(),
     revision: 0,
   };
+  const addedLegacyKey = keys.some((source) => !retained.legacyWorkspaceKeys.has(source));
   for (const source of keys) {
     retained.legacyWorkspaceKeys.add(source);
   }
   if (resource.hostRoot !== undefined) {
     retained.hostRoot = resource.hostRoot ?? undefined;
+    if (retained.hostRoot) {
+      memoryHostRoots.add(retained.hostRoot);
+    }
   }
-  if (retainedRoot !== retained.hostRoot) {
+  if (retainedRoot !== retained.hostRoot || addedLegacyKey) {
     for (const candidate of memoryResources.values()) {
       const candidateRoot = candidate.hostRoot;
       if (candidate.id === resource.id || !candidateRoot) {
@@ -240,6 +245,7 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
           sharedHosts: shared.flatMap((candidate) =>
             candidate.hostRoot ? [{ hostRoot: candidate.hostRoot, resourceId: candidate.id }] : [],
           ),
+          localRoots: [...memoryHostRoots],
         });
       }
       await owner.retainMemoryArtifactResourceIdentity(resource.id);
@@ -363,8 +369,43 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   return targets;
 }
 
+function retainMemoryHostRoot(hostRoot: string) {
+  if (memoryHostRoots.has(hostRoot)) {
+    return false;
+  }
+  memoryHostRoots.add(hostRoot);
+  for (const resource of memoryResources.values()) {
+    if (resource.hostRoot && memoryHostRootsOverlap(hostRoot, resource.hostRoot)) {
+      resource.revision++;
+    }
+  }
+  return true;
+}
+
+export async function prepareAgentWorkspaceMemoryLocalHostTargets(hostPath: string) {
+  const canonicalHostPath = resolveIdentityPathViaExistingAncestorSync(hostPath);
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  for (const root of await owner.findMemoryArtifactHostWorkspaceRoots(canonicalHostPath)) {
+    retainMemoryHostRoot(root);
+  }
+  await prepareAgentWorkspaceMemoryHostTargets(canonicalHostPath);
+  const roots = await owner.findMemoryArtifactHostWorkspaceRoots(canonicalHostPath);
+  let changed = false;
+  for (const root of roots) {
+    changed = retainMemoryHostRoot(root) || changed;
+  }
+  if (changed) {
+    await prepareAgentWorkspaceMemoryHostTargets(canonicalHostPath);
+  }
+  return roots.map((workspaceDir) => ({
+    workspaceDir,
+    relativePath: path.relative(workspaceDir, canonicalHostPath).split(path.sep).join("/"),
+  }));
+}
+
 export async function prepareAgentWorkspaceMemoryHostResources(hostRoot: string): Promise<void> {
   const canonicalHostRoot = resolveIdentityPathViaExistingAncestorSync(hostRoot);
+  retainMemoryHostRoot(canonicalHostRoot);
   for (const resource of memoryResources.values()) {
     if (resource.hostRoot && memoryHostRootsOverlap(canonicalHostRoot, resource.hostRoot)) {
       await prepareMemoryResource(resource);
