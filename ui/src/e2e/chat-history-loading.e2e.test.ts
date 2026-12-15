@@ -140,6 +140,39 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.history")).toEqual([]);
   });
 
+  it("can cancel an interrupted lookup below the connection banner in a short pane", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 210 }, hasTouch: true },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          deferredMethods: ["chat.message.get"],
+          historyMessages: [
+            {
+              role: "user",
+              content: "Notes",
+              __openclaw: { id: "notes", seq: 1, truncated: true },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat/main");
+        await page.locator(".chat-group.user .chat-bubble").first().waitFor();
+        const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
+        await input.fill("Unsent");
+        await input.press("Control+Home");
+        await input.press("ArrowUp");
+        await gateway.waitForRequest("chat.message.get");
+        await gateway.setOnline(false);
+        await page.locator(".chat-pane__connection").first().waitFor();
+        const cancel = page.getByRole("button", { name: "Cancel loading the earlier message" });
+        await cancel.tap();
+        await cancel.waitFor({ state: "detached" });
+        expect(await input.inputValue()).toBe("Unsent");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+    );
+  });
+
   it.each([false, true])(
     "keeps late device warnings clear of chat and touch retry (capped: %s)",
     (capped) =>
@@ -148,7 +181,6 @@ suite.define(() => {
         async ({ page }) => {
           const now = Date.now();
           const sessionKey = "agent:main:main";
-          const session = cloudSession(sessionKey, "Field trip", now, activePlacement(now));
           const warning = cloudSession(
             sessionKey,
             "Field trip",
@@ -172,7 +204,7 @@ suite.define(() => {
           );
           const gateway = await installMockGateway(page, {
             sessionKey,
-            ...(capped ? {} : { sessions: [session], sessionInfo: session }),
+            sessions: [{ key: sessionKey, kind: "direct", label: "Field trip", updatedAt: now }],
             methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
             historyMessages: [
               {
@@ -195,6 +227,7 @@ suite.define(() => {
           await page.evaluate(() => document.fonts.ready);
           const before = await bubble.boundingBox();
           const publishWarnings = async () => {
+            await gateway.waitForRequest("sessions.subscribe");
             await gateway.setSessionsListResponse(cloudSessionList(warning));
             await gateway.emitGatewayEvent("sessions.changed", {
               reason: "worker-disk-space",
@@ -206,7 +239,8 @@ suite.define(() => {
           const checkPosition = async () => {
             expect(await bubble.boundingBox()).toEqual(before);
             const box = await notices.boundingBox();
-            expect(box!.y + box!.height).toBeLessThanOrEqual(before!.y);
+            expect(box!.y).toBeGreaterThanOrEqual(before!.y + before!.height);
+            expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
           };
           await checkPosition();
           if (!capped) {

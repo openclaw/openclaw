@@ -610,9 +610,6 @@ function ChatContent(input: {
           <div class="chat-split-container">
             <div class="chat-main">
               <div class="chat-main__conversation-column">
-                <Show when={!input.props.detailsEnabled}>
-                  <ChatTopbarNotices {...input.props} />
-                </Show>
                 <Show when={application}>
                   <openclaw-plugin-contributions
                     prop:kind="header"
@@ -699,13 +696,11 @@ function ChatContent(input: {
                         </button>
                       </div>
                     </Show>
-                    <Show when={input.props.detailsEnabled}>
-                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
-                        <div class="chat-gutter-header">
-                          <ChatTopbarNotices {...input.props} />
-                        </div>
+                    <div class="chat-gutter-stack" onWheel={forwardWheel}>
+                      <div class="chat-gutter-header">
+                        <ChatTopbarNotices {...input.props} />
                       </div>
-                    </Show>
+                    </div>
                     <div
                       id={composerTargetId}
                       class="chat-footer"
