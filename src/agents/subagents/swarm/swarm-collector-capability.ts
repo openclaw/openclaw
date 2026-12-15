@@ -22,6 +22,7 @@ const WAIT_GUIDANCE = SESSIONS_SPAWN_COLLECTOR_GUIDANCE.replace(
 const readerBinding: AgentToolAvailabilityBinding = { prepare() {} };
 type SpawnCapability = {
   nativeReader: Pick<AnyAgentTool, "name" | "parameters"> | undefined;
+  yieldCallable?: boolean;
   signal?: AbortSignal;
 };
 const spawnCapabilities = new WeakMap<AgentToolAvailabilityBinding, SpawnCapability>();
@@ -143,6 +144,7 @@ export function bindCollectorSpawnTool<T extends AnyAgentTool>(
       capability.nativeReader = isCallableCollectorReader(callableReader)
         ? callableReader
         : undefined;
+      capability.yieldCallable = callableTools.has("sessions_yield");
       const preparedSchema = collectorSchema(schema, offeredReader ? currentFields : {});
       if (preparedSchema !== schema || !retainedFields) {
         collectorFieldsBySchema.set(preparedSchema, currentFields);
@@ -170,6 +172,11 @@ export function bindCollectorSpawnTool<T extends AnyAgentTool>(
   bindAgentToolAvailability(tool, binding);
   binding.prepare(tool, new Map(), new Map());
   return tool;
+}
+
+export function hasCallableRunCollector(tool: object): boolean {
+  const binding = getAgentToolAvailabilityBinding(tool);
+  return Boolean(binding && spawnCapabilities.get(binding)?.yieldCallable);
 }
 
 export function isCollectorSpawnTool(tool: object): tool is AnyAgentTool {

@@ -5,6 +5,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import { listUncollectedRunSubagents, runHasNoLaterTurn } from "../accepted-session-spawn.js";
 import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -105,8 +106,41 @@ export async function runPreparedEmbeddedLoop(
       }),
     { config: params.config },
   );
+  const runParams = params;
   await using _ = {
-    [Symbol.asyncDispose]: () => preparedRuntime.releaseTransport(),
+    [Symbol.asyncDispose]: async () => {
+      try {
+        const owed = runHasNoLaterTurn(runParams)
+          ? listUncollectedRunSubagents(preparedRuntime.admittedRunContext.operationalRunInstance)
+          : [];
+        const cancelled: string[] = [];
+        const failed: string[] = [];
+        for (const spawn of owed) {
+          const { killSubagentRunAdmin } =
+            await import("../subagents/registry/subagent-control.js");
+          const stopped = await killSubagentRunAdmin({
+            cfg: runParams.config ?? (await import("../../config/config.js")).getRuntimeConfig(),
+            sessionKey: spawn.childSessionKey,
+            expectedTaskRunId: spawn.runId,
+          }).catch((error: unknown) => ({ killed: false, error: String(error) }));
+          (stopped.killed ? cancelled : "error" in stopped && stopped.error ? failed : []).push(
+            spawn.label ?? spawn.childSessionKey,
+          );
+        }
+        if (cancelled.length > 0) {
+          log.warn(
+            `Cancelled subagents this run started that were still running when it ended: ${cancelled.join(", ")}`,
+          );
+        }
+        if (failed.length > 0) {
+          log.warn(
+            `Could not cancel subagents this run started; they may still be running: ${failed.join(", ")}`,
+          );
+        }
+      } finally {
+        await preparedRuntime.releaseTransport();
+      }
+    },
   };
   const abortSignal = input.laneController.abortSignal;
   params = { ...params, admittedRunContext: preparedRuntime.admittedRunContext, abortSignal };

@@ -20,6 +20,7 @@ export type SpawnSubagentParams = {
   fastMode?: FastMode;
   cyberAccessProgram?: CyberAccessProgram;
   collect?: boolean;
+  collectedByRun?: boolean;
   outputSchema?: Record<string, unknown>;
   groupId?: string;
   swarmLaunchReplayKey?: string;

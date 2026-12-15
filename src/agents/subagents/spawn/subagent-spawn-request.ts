@@ -242,7 +242,10 @@ export async function resolveSubagentSpawnRequest(
   }
 
   const usingDefaultAgentId =
-    params.collect === true && !requestedAgentId && Boolean(swarmConfig.defaultAgentId);
+    params.collect === true &&
+    !params.collectedByRun &&
+    !requestedAgentId &&
+    Boolean(swarmConfig.defaultAgentId);
   const effectiveRequestedAgentId = usingDefaultAgentId
     ? swarmConfig.defaultAgentId
     : requestedAgentId;
