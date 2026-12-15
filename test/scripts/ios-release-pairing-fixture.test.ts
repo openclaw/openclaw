@@ -49,7 +49,17 @@ it("redirects only the generated test reference, retaining source bytes and unre
     `${app}\nisa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "${overlay}"; sourceTree = SOURCE_ROOT;`,
   );
   const driver = readFileSync(path.join(ios, overlay), "utf8");
-  expect(driver).toContain('let connect = app.buttons["Connect"]');
+  const review = driver.indexOf('let stagedReview = app.buttons["Use Manual Setup"]');
+  const dismiss = driver.indexOf("guard apply.waitForNonExistence(timeout: 5)");
+  const connect = driver.indexOf('let connect = app.buttons["Connect"]');
+  const ready = driver.indexOf(
+    String.raw`guard connect.wait(for: \.isHittable, toEqual: true, timeout: 5), connect.isEnabled`,
+  );
+  expect(review).toBeGreaterThanOrEqual(0);
+  expect(dismiss).toBeGreaterThan(review);
+  expect(connect).toBeGreaterThan(dismiss);
+  expect(ready).toBeGreaterThan(connect);
+  expect(driver.indexOf("connect.tap()")).toBeGreaterThan(ready);
   expect(driver).toContain(
     "connect.tap()\n        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)",
   );

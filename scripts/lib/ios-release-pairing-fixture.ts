@@ -21,8 +21,22 @@ export async function installStablePairingFixture(clientRoot: string) {
   const generated = await readFile(project, "utf8");
   const legacy = `        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
         app.buttons["Go to Chat"].tap()`;
-  const staged = String.raw`        let connect = app.buttons["Connect"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+  const staged = String.raw`        // The manual form also has a Connect button. Wait for the staged review first.
+        let stagedReview = app.buttons["Use Manual Setup"]
+        guard stagedReview.waitForExistence(timeout: 5) else {
+            XCTFail("Staged setup review did not appear")
+            return app
+        }
+        let apply = app.buttons["Apply"]
+        guard apply.waitForNonExistence(timeout: 5) else {
+            XCTFail("Manual setup did not dismiss")
+            return app
+        }
+        let connect = app.buttons["Connect"]
+        guard connect.wait(for: \.isHittable, toEqual: true, timeout: 5), connect.isEnabled else {
+            XCTFail("Staged Connect did not become actionable")
+            return app
+        }
         connect.tap()
         XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
             .wait(for: \.isHittable, toEqual: true, timeout: 45))`;
