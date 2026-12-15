@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BoardStore } from "../boards/board-store.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { buildBoardWidgetContentSecurityPolicy } from "./board-sandbox.js";
 import { boardStore } from "./board-store.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./board-view-ticket.js";
 import { withAuthorizedBoardWidgetView } from "./board-widget-view.js";
 import { isReadHttpMethod, respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
+import { sendControlUiHtmlBody } from "./control-ui-static.js";
 import { sendMethodNotAllowed } from "./http-common.js";
 import {
   getRemoteControlUiIngressContext,
@@ -19,6 +21,9 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 
 const BOARD_WIDGET_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// Widget HTML may be up to 10 MiB; cache only bodies up to 1 MiB.
+const BOARD_WIDGET_HTML_COMPRESSION_CACHE_MAX_BYTES = 1024 * 1024;
+const boardWidgetHtmlCompressionCache = new Map<string, Promise<Buffer>>();
 
 type BoardHttpOptions = {
   resolveGatewayContext?: GatewayContextResolver;
@@ -83,7 +88,7 @@ export async function handleBoardHttpRequest(
     return await withAuthorizedBoardWidgetView(
       opts.store ?? boardStore,
       ticket,
-      (authorized) => {
+      async (authorized) => {
         assertRemoteControlUiIngressCurrent(ingress);
         ingressRead.assertCurrent();
         const routeSessionKey = authorized.agentId
@@ -96,13 +101,22 @@ export async function handleBoardHttpRequest(
         const html = authorized.document.html;
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Content-Length", String(Buffer.byteLength(html)));
         res.setHeader(
           "Content-Security-Policy",
           buildBoardWidgetContentSecurityPolicy(authorized.document),
         );
         res.setHeader("Cache-Control", "no-cache");
-        res.end(req.method === "HEAD" ? undefined : html);
+        await sendControlUiHtmlBody(req, res, html, undefined, {
+          conditional: true,
+          head: req.method === "HEAD",
+          ingressCheck: "cancellation-only",
+          maxCachedBodyBytes: BOARD_WIDGET_HTML_COMPRESSION_CACHE_MAX_BYTES,
+          compressionCache: boardWidgetHtmlCompressionCache,
+          cacheCompressedBody: !isIncognitoSessionKey(authorized.sessionKey),
+          etag: `W/"${Buffer.from(authorized.document.sha256, "hex").toString("base64url")}"`,
+          notAcceptableMessage:
+            "Not Acceptable. Supported encodings are gzip, Brotli (br), and identity.",
+        });
         return true;
       },
       {
