@@ -193,28 +193,10 @@ async function collectSessionBackfillCandidates(params: {
       const consumedBeforeLine = scan.snapshotMatched
         ? (checkpoint?.lastContentLine ?? 0)
         : undefined;
-      const entryIdsVerified = Boolean(scan.snapshotMatched && checkpoint?.entryIdsHash);
-      const renderedCounts = new Map<string, number>();
-      if (consumedBeforeLine !== undefined) {
-        for (const candidate of scan.candidates) {
-          if (candidate.contentIndex < consumedBeforeLine) {
-            renderedCounts.set(
-              candidate.rendered,
-              (renderedCounts.get(candidate.rendered) ?? 0) + 1,
-            );
-          }
-        }
-      }
       for (const candidate of scan.candidates) {
         const prior = await params.journal.inspect(
           candidate,
-          consumedBeforeLine !== undefined
-            ? {
-                consumedBeforeLine,
-                entryIdsVerified,
-                sameRenderedCount: renderedCounts.get(candidate.rendered),
-              }
-            : undefined,
+          consumedBeforeLine !== undefined ? { consumedBeforeLine } : undefined,
         );
         if (prior === "copy") {
           if (!copies.has(candidate.stateKey)) {

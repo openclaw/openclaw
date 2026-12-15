@@ -3,7 +3,10 @@ import path from "node:path";
 import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
-import { streamSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import {
+  listSessionTranscriptCorpusEntriesForAgent,
+  streamSessionEntry,
+} from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { defaultRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
@@ -43,6 +46,10 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
+import {
+  scanSessionIngestionSource,
+  sessionIngestionSourceFromCorpus,
+} from "./session-ingestion.js";
 import {
   hashStagedContent,
   seedCanonicalTranscript,
@@ -920,10 +927,9 @@ describe("runSessionBackfill", () => {
     };
   }
 
-  it("recognizes evicted Dreaming turns on an upgraded entryIdsHash checkpoint without re-importing duplicates", async () => {
-    const { workspaceDir, stateKey, sweepFile, decCount } = await seedDreamingWithEvictedHashes(
-      "evicted-dreaming-upgraded-",
-    );
+  it("keeps evicted Dreaming turns unresolved without duplicating recent corpus lines or advancing past unverified turns", async () => {
+    const { workspaceDir, stateKey, sweepFile, decCount, evictedCount } =
+      await seedDreamingWithEvictedHashes("evicted-dreaming-upgraded-");
 
     const octApply = await runBackfill(workspaceDir, {
       from: "2026-10-05",
@@ -936,12 +942,24 @@ describe("runSessionBackfill", () => {
 
     const previewAll = await runBackfill(workspaceDir);
     expect(previewAll.candidateCount).toBe(0);
-    expect(previewAll.legacyProgress).toBeUndefined();
+    expect(previewAll.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-session"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
 
     const applyAll = await runBackfill(workspaceDir, { apply: true });
     expect(applyAll.candidateCount).toBe(0);
     expect(applyAll.stagedEntries).toBe(0);
-    expect(applyAll.legacyProgress).toBeUndefined();
+    expect(applyAll.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-session"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
 
     const decCorpus = await fs.readFile(
       path.join(workspaceDir, "memory/.dreams/session-corpus/2026-12-04.txt"),
@@ -955,7 +973,8 @@ describe("runSessionBackfill", () => {
     expect(octCorpus.trimEnd().split("\n")).toHaveLength(1);
 
     const finalState = await dreamingTestState.readSessionIngestionState(workspaceDir);
-    expect(finalState.files[stateKey]?.backfillContentLine).toBe(sweepFile.lineCount);
+    expect(finalState.files[stateKey]?.backfillContentLine).toBe(1);
+    expect(finalState.files[stateKey]?.backfillContentLine).toBeLessThan(sweepFile.lineCount);
     expect(finalState.files[stateKey]?.lastContentLine).toBe(sweepFile.lineCount);
   });
 
@@ -988,8 +1007,217 @@ describe("runSessionBackfill", () => {
     expect(decCorpus.trimEnd().split("\n")).toHaveLength(decCount);
   });
 
+  it("keeps a replacement turn at a legacy Dreaming position unresolved after a scoped apply writes entryIdsHash", async () => {
+    const workspaceDir = await createIsolatedWorkspace("evicted-dreaming-replacement-");
+    const decCount = 12;
+    const evictedCount = 6;
+    const octTurn = ownerMessage(
+      "Keep offline router backups for twelve months.",
+      "2026-10-05T10:00:00.000Z",
+    );
+    const decTurns = Array.from({ length: decCount }, (_, index) =>
+      ownerMessage(`Replace winter battery unit ${index + 1}.`, "2026-12-04T10:00:00.000Z"),
+    );
+    const archivePath = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "history-replace.jsonl.deleted.2026-12-05T12-00-00.000Z",
+    );
+    await seedCanonicalTranscript("history-replace", []);
+    const toRecords = (ids: string[]) =>
+      [octTurn, ...decTurns].map((msg, index) => ({
+        type: "message",
+        id: ids[index]!,
+        timestamp: msg.timestamp,
+        message: {
+          role: msg.role,
+          content: msg.content,
+          timestamp: msg.timestamp,
+          __openclaw: { senderIsOwner: true },
+        },
+      }));
+    const originalIds = [octTurn, ...decTurns].map((_, index) => `orig-${index}`);
+    await fs.mkdir(path.dirname(archivePath), { recursive: true });
+    await fs.writeFile(
+      archivePath,
+      `${toRecords(originalIds)
+        .map((r) => JSON.stringify(r))
+        .join("\n")}\n`,
+    );
+
+    const corpus = await listSessionTranscriptCorpusEntriesForAgent("main", {
+      includeRetainedSqlite: true,
+    });
+    const archiveEntry = corpus.find((entry) =>
+      entry.sessionFile.includes("history-replace.jsonl.deleted"),
+    );
+    expect(archiveEntry).toBeDefined();
+    const archiveSource = sessionIngestionSourceFromCorpus(archiveEntry!, "backfill");
+    expect(archiveSource).not.toBeNull();
+    const initialScan = await scanSessionIngestionSource({
+      source: archiveSource!,
+      seenMessages: {},
+      timezone: "UTC",
+      verifyContent: true,
+      includePreviouslySeen: true,
+      classifyDay: (day) => (day === "2026-12-04" ? "include" : "block"),
+      acceptProvenance: (provenance) =>
+        provenance.originClass === "owner" || provenance.originClass === "agent",
+    });
+    expect(initialScan.status).toBe("scanned");
+    const decCandidates = initialScan.candidates;
+    expect(decCandidates).toHaveLength(decCount);
+    const scope = decCandidates[0]!.scope;
+    const stateKey = archiveSource!.stateKey;
+    const initialEntryIdsHash = initialScan.fileState!.entryIdsHash;
+    expect(initialEntryIdsHash).toBeDefined();
+
+    await fs.mkdir(path.join(workspaceDir, "memory/.dreams/session-corpus"), { recursive: true });
+    await fs.writeFile(
+      path.join(workspaceDir, "memory/.dreams/session-corpus/2026-12-04.txt"),
+      `${decCandidates.map((candidate) => candidate.rendered).join("\n")}\n`,
+    );
+    const kept = decCandidates.slice(evictedCount).map((candidate) => candidate.hash);
+    await writeSessionIngestionState(workspaceDir, {
+      version: 3,
+      files: {
+        [stateKey]: {
+          mtimeMs: initialScan.fileState!.mtimeMs,
+          size: initialScan.fileState!.size,
+          contentHash: initialScan.fileState!.contentHash,
+          lineCount: initialScan.fileState!.lineCount,
+          lastContentLine: initialScan.fileState!.lineCount,
+        },
+      },
+      seenMessages: {
+        [scope]: [
+          ...Array.from(
+            { length: SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION - kept.length },
+            (_, index) => `recent-window-hash-${index}`,
+          ),
+          ...kept,
+        ],
+      },
+    });
+
+    // Restore a distinct turn ID at the first evicted December position with identical text and timestamp.
+    const replacedIds = [...originalIds];
+    replacedIds[1] = "restored-replacement-1";
+    await fs.writeFile(
+      archivePath,
+      `${toRecords(replacedIds)
+        .map((r) => JSON.stringify(r))
+        .join("\n")}\n`,
+    );
+
+    const octApply = await runBackfill(workspaceDir, {
+      from: "2026-10-05",
+      to: "2026-10-05",
+      apply: true,
+    });
+    expect(octApply.candidateCount).toBe(1);
+    expect(octApply.stagedEntries).toBe(1);
+
+    const afterOct = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    expect(afterOct.files[stateKey]?.entryIdsHash).toBeDefined();
+    expect(afterOct.files[stateKey]?.entryIdsHash).not.toBe(initialEntryIdsHash);
+    expect(afterOct.files[stateKey]?.lastContentLine).toBe(initialScan.fileState!.lineCount);
+
+    const previewAll = await runBackfill(workspaceDir);
+    expect(previewAll.candidateCount).toBe(0);
+    expect(previewAll.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-replace"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
+
+    const applyAll = await runBackfill(workspaceDir, { apply: true });
+    expect(applyAll.candidateCount).toBe(0);
+    expect(applyAll.stagedEntries).toBe(0);
+    expect(applyAll.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-replace"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
+
+    const finalState = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    expect(finalState.files[stateKey]?.backfillContentLine).toBe(1);
+    expect(finalState.files[stateKey]?.backfillContentLine).toBeLessThan(
+      initialScan.fileState!.lineCount,
+    );
+    const decCorpus = await fs.readFile(
+      path.join(workspaceDir, "memory/.dreams/session-corpus/2026-12-04.txt"),
+      "utf8",
+    );
+    expect(decCorpus.trimEnd().split("\n")).toHaveLength(decCount);
+  });
+
+  it("caches corpus unowned-output checks per day and rendered line across thousands of identical evicted segments", async () => {
+    const workspaceDir = await createIsolatedWorkspace("evicted-wrapped-non-quadratic-");
+    const longContent = "repeat-segment ".repeat(85_000);
+    await seedCanonicalTranscript("wrapped", [
+      ownerMessage(longContent, "2026-12-04T10:00:00.000Z"),
+    ]);
+
+    const drain: Parameters<typeof executeSessionBackfillBatch>[1] = {};
+    await executeSessionBackfillBatch(
+      {
+        agentId: "main",
+        workspaceDir,
+        timezone: "UTC",
+      },
+      drain,
+    );
+    const initialScan = [...(drain.scans?.values() ?? [])].find((scan) =>
+      scan.stateKey.includes("wrapped"),
+    );
+    expect(initialScan).toBeDefined();
+    expect(initialScan!.fileState.lineCount).toBeGreaterThanOrEqual(1500);
+    const sampled = [...initialScan!.byTime.values()];
+    expect(sampled.length).toBeGreaterThan(10);
+    const tailPadCount = initialScan!.fileState.lineCount - sampled.length;
+    const corpusLines = [
+      ...sampled.map((candidate) => candidate.rendered),
+      ...Array.from({ length: tailPadCount }, () => sampled[1]!.rendered),
+    ];
+
+    await fs.mkdir(path.join(workspaceDir, "memory/.dreams/session-corpus"), { recursive: true });
+    await fs.writeFile(
+      path.join(workspaceDir, "memory/.dreams/session-corpus/2026-12-04.txt"),
+      `${corpusLines.join("\n")}\n`,
+    );
+    await writeSessionIngestionState(workspaceDir, {
+      version: 3,
+      files: {
+        [initialScan!.stateKey]: {
+          ...initialScan!.fileState,
+          lastContentLine: initialScan!.fileState.lineCount,
+          backfillContentLine: 0,
+        },
+      },
+      seenMessages: {},
+    });
+
+    const startedAt = performance.now();
+    const preview = await runBackfill(workspaceDir);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(preview.candidateCount).toBe(0);
+    expect(preview.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("wrapped"),
+        firstLine: 2,
+        count: initialScan!.fileState.lineCount,
+      },
+    ]);
+    expect(elapsedMs).toBeLessThan(3000);
+  });
+
   it("preserves Dreaming lastContentLine across journal-covered rollback and re-apply", async () => {
-    const { workspaceDir, stateKey, sweepFile, decCount, runSweep } =
+    const { workspaceDir, stateKey, sweepFile, decCount, evictedCount, runSweep } =
       await seedDreamingWithEvictedHashes("evicted-dreaming-rollback-");
 
     await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
@@ -1022,12 +1250,24 @@ describe("runSessionBackfill", () => {
     const followUpPreview = await runBackfill(workspaceDir);
     expect(followUpPreview.candidateCount).toBe(1);
     expect(followUpPreview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
-    expect(followUpPreview.legacyProgress).toBeUndefined();
+    expect(followUpPreview.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-session"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
 
     const followUpApply = await runBackfill(workspaceDir, { apply: true });
     expect(followUpApply.candidateCount).toBe(1);
     expect(followUpApply.stagedEntries).toBe(1);
-    expect(followUpApply.legacyProgress).toBeUndefined();
+    expect(followUpApply.legacyProgress).toEqual([
+      {
+        source: expect.stringContaining("history-session"),
+        firstLine: expect.any(Number),
+        count: evictedCount,
+      },
+    ]);
 
     const octCorpusAfterReapply = await fs.readFile(
       path.join(workspaceDir, "memory/.dreams/session-corpus/2026-10-05.txt"),

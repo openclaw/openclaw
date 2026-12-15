@@ -145,16 +145,28 @@ function indexCorpusDay(day: string, raw: string) {
   const positions = Map.groupBy(lines.keys(), (index) => lines[index]!);
   let outputs: Map<string, number> | undefined;
   let released: ReleasedQuotes | undefined;
+  const unownedCache = new WeakMap<Set<string>, Map<string, boolean>>();
   return {
     count: (rendered: string) => positions.get(rendered)?.length ?? 0,
-    countUnowned(rendered: string, ownedOutputs: Set<string>) {
+    hasUnowned(rendered: string, ownedOutputs: Set<string>): boolean {
+      let cachedByRendered = unownedCache.get(ownedOutputs);
+      const cached = cachedByRendered?.get(rendered);
+      if (cached !== undefined) {
+        return cached;
+      }
       const total = positions.get(rendered)?.length ?? 0;
-      let unowned = 0;
+      let unowned = false;
       for (let occurrence = 0; occurrence < total; occurrence++) {
         if (!ownedOutputs.has(corpusOutput(day, rendered, occurrence))) {
-          unowned++;
+          unowned = true;
+          break;
         }
       }
+      if (!cachedByRendered) {
+        cachedByRendered = new Map();
+        unownedCache.set(ownedOutputs, cachedByRendered);
+      }
+      cachedByRendered.set(rendered, unowned);
       return unowned;
     },
     findOutput(output: string) {
@@ -397,8 +409,6 @@ export function openSessionBackfillJournal(
       candidate: SessionIngestionCandidate,
       options?: {
         consumedBeforeLine?: number;
-        entryIdsVerified?: boolean;
-        sameRenderedCount?: number;
       },
     ): Promise<"applied" | "copy" | "unresolved" | SessionBackfillCandidate["existingCorpusLine"]> {
       const prior = await (history ??= readBackfillHistory(workspaceDir));
@@ -451,17 +461,10 @@ export function openSessionBackfillJournal(
         candidate.contentIndex < options.consumedBeforeLine
       ) {
         const candidateDays = possibleCorpusDays(candidate);
-        let corpusCount = 0;
         for (const day of candidateDays) {
-          corpusCount += (await corpusDay(day)).countUnowned(
-            candidate.rendered,
-            prior.ownedOutputs,
-          );
-        }
-        if (corpusCount > 0) {
-          return options.entryIdsVerified && corpusCount >= (options.sameRenderedCount ?? 1)
-            ? "applied"
-            : "unresolved";
+          if ((await corpusDay(day)).hasUnowned(candidate.rendered, prior.ownedOutputs)) {
+            return "unresolved";
+          }
         }
         if (candidate.released.sqliteScope) {
           const legacySource = candidate.released.sqliteScope.replace(":", "/");
