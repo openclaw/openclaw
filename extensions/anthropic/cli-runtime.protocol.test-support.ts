@@ -38,6 +38,7 @@ let synthetic;
 let privateContext;
 let lateDecision;
 let pendingInputUuid;
+let firstStops;
 let firstInputUuid;
 let injectedContext;
 let injectedRerunContext;
@@ -364,13 +365,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "I'll pick up the tests next.", cwd: process.cwd() });
       continue;
     }
-    if (scenario.startsWith("stop-hook-background")) {
-      tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
-      if (scenario.endsWith("-done")) system("task_notification", { task_id: "stop-agent", status: "completed" });
-      hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "Agent update." });
-      continue;
-    }
-    if (scenario === "stop-hook-loop") {
+    if (scenario.startsWith("stop-hook-loop")) {
+      // -reset: a background task keeps the turn open past the first answer's result.
+      if (scenario.endsWith("-reset")) tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
       hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Done." });
       continue;
     }
@@ -379,15 +376,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(message.response.subtype, "success");
     const { request_id: id, response } = message.response;
     if (id === "stop-" + turn) {
-      if (scenario.startsWith("stop-hook-background")) system("task_notification", { task_id: "stop-agent", status: "stopped" });
-      result({ stopDecision: response, ...(scenario === "steer-stop" ? { injectedContext } : {}) });
-      if (scenario === "steer-stop") lifecycle("completed", pendingInputUuid);
+      result({ stopDecision: response });
       continue;
     }
     if (id.startsWith("stop-loop-")) {
       const stops = Number(id.slice("stop-loop-".length));
       if (response.decision === "block" && stops < 10) {
         hook("stop-loop-" + (stops + 1), "Stop", { stop_hook_active: true, last_assistant_message: "Done." });
+      } else if (scenario.endsWith("-reset") && firstStops === undefined) {
+        firstStops = stops;
+        nativeResult("", { num_turns: 1 });
+        system("task_notification", { task_id: "stop-agent", status: "completed" });
+        hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Agent done." });
+      } else if (firstStops) {
+        nativeResult(JSON.stringify({ stops, firstStops, lastStopDecision: response }), { origin: { kind: "task-notification" } });
       } else result({ stops, lastStopDecision: response });
       continue;
     }
@@ -429,8 +431,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (!completedFirst) lifecycle("completed", pendingInputUuid);
         userRecord(user, { isReplay: true, parent_tool_use_id: null, uuid: "real-background-receipt", origin: { kind: "task-notification" } });
         result({ injectedContext, finalBackgroundAnswer: true });
-      } else if (scenario === "steer-stop") {
-        hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "steered" });
       } else if (scenario === "steer-merged") {
         lifecycle("completed", pendingInputUuid);
         result({ injectedContext });

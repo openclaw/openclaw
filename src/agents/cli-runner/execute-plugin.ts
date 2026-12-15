@@ -13,8 +13,6 @@ import type {
   CliBackendUserInputRequest,
   CliBackendUserInputResult,
 } from "../../plugins/cli-backend.types.js";
-import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
-import type { PluginHookBeforeAgentFinalizeEvent } from "../../plugins/hook-agent-finalize.types.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
@@ -27,7 +25,6 @@ import type { CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
-import { runAgentHarnessBeforeAgentFinalizeHook } from "../harness/lifecycle-hook-helpers.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
 import {
@@ -474,44 +471,8 @@ export async function executePluginOwnedProcess(params: {
       ...(prepareCredentialUse
         ? { prepareCredentialUse: AsyncLocalStorage.bind(prepareCredentialUse) }
         : {}),
-      ...(hasGlobalHooks("before_agent_finalize")
-        ? {
-            runBeforeAgentFinalize: AsyncLocalStorage.bind(
-              async (
-                stop: Pick<
-                  PluginHookBeforeAgentFinalizeEvent,
-                  "stopHookActive" | "lastAssistantMessage" | "transcriptPath" | "cwd"
-                >,
-              ) => {
-                const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
-                  event: {
-                    ...stop,
-                    sessionId: run.sessionId,
-                    sessionKey: run.sessionKey,
-                    provider: run.provider,
-                    model: params.context.modelId,
-                  },
-                  ctx: {
-                    agentId: run.agentId,
-                    sessionId: run.sessionId,
-                    sessionKey: run.sessionKey,
-                    runId: run.runId,
-                    trigger: run.trigger,
-                    workspaceDir: params.context.workspaceDir,
-                    modelId: params.context.modelId,
-                    ...buildAgentHookContextChannelFields(run),
-                  },
-                });
-                const gate = params.context.beforeModelRequest;
-                if (outcome.action !== "revise" || !gate) {
-                  return outcome;
-                }
-                const gated = await gate({ prompt: outcome.reason });
-                const parts = [gated.prependContext, gated.prompt, gated.appendContext];
-                return { ...outcome, reason: parts.filter(Boolean).join("\n\n") };
-              },
-            ),
-          }
+      ...(params.context.runBeforeAgentFinalize
+        ? { runBeforeAgentFinalize: AsyncLocalStorage.bind(params.context.runBeforeAgentFinalize) }
         : {}),
       timeoutMs: run.timeoutMs,
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),

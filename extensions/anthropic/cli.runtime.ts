@@ -194,14 +194,8 @@ async function handleRequest(
   }
   if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
     const finalize = signal.aborted ? undefined : turn?.context.runBeforeAgentFinalize;
-    // Interim answer: a background task not yet notified or a steered input not yet started.
-    if (
-      !turn ||
-      !finalize ||
-      turn.finalizeRevisions >= 3 ||
-      [...turn.pendingBackgroundTaskIds].some((id) => !turn.taskNotifications.has(id)) ||
-      [...turn.injectedInputs.keys()].some((uuid) => uuid !== turn.promptInputUuid)
-    ) {
+    // Each answer (one per CLI result) may be revised at most three times.
+    if (!turn || !finalize || turn.finalizeRevisions >= 3) {
       return {};
     }
     const outcome = await finalize({
@@ -536,6 +530,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let priorInputResult = false;
   let failed = false;
   if (message.type === "result") {
+    turn.finalizeRevisions = 0;
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;

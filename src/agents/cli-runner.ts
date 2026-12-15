@@ -78,6 +78,7 @@ import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
 import {
+  runAgentHarnessBeforeAgentFinalizeHook,
   runAgentHarnessLlmInputHook,
   runAgentHarnessLlmOutputHook,
 } from "./harness/lifecycle-hook-helpers.js";
@@ -329,6 +330,37 @@ async function runPreparedCliAgentOwned(
     prompt: promptForHooks,
     history: () => historyMessages,
   });
+  if (hookRunner?.hasHooks("before_agent_finalize")) {
+    context.runBeforeAgentFinalize = async (stop) => {
+      const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
+        event: {
+          ...stop,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          provider: params.provider,
+          model: context.modelId,
+        },
+        ctx: { ...hookContext, modelId: context.modelId },
+        hookRunner,
+      });
+      const gate = context.beforeModelRequest;
+      if (outcome.action !== "revise" || !gate) {
+        return outcome;
+      }
+      // The revision reason becomes model input, so it passes the same request gate.
+      let failure = "it left no text";
+      const gated = await gate({ prompt: outcome.reason }).catch((error: unknown) => {
+        failure = formatErrorMessage(error);
+      });
+      const parts = [gated?.prependContext, gated?.prompt, gated?.appendContext];
+      const reason = parts.filter(Boolean).join("\n\n");
+      if (reason) {
+        return { action: "revise", reason };
+      }
+      log.warn(`before_model_request dropped a before_agent_finalize revision: ${failure}`);
+      return { action: "continue" };
+    };
+  }
 
   const buildAgentEndMessages = (lastAssistant?: unknown): unknown[] =>
     buildAgentHookConversationMessages({
