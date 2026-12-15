@@ -116,6 +116,60 @@ describe("simulator capability pair", () => {
         return result;
       },
     });
-    expect((await runSimulatorCapabilities(dependencies)).complete).toBe(false);
+    const result = await runSimulatorCapabilities(dependencies);
+    expect(result.complete).toBe(false);
+    expect(result.trials[0]?.resultValidation?.reason).toBe("test-skipped");
+  });
+
+  it("retains structural rejection evidence without copying arbitrary result strings", async () => {
+    const { dependencies, events } = fixture();
+    const create = dependencies.create;
+    dependencies.create = async (...args) => ({
+      ...(await create(...args)),
+      testCapabilities: async () => {
+        const result = passingResults();
+        result.testNodes[0]!.nodeType = "UI test bundle";
+        result.testNodes[0]!.children[0]!.nodeIdentifier = "private-result-identifier";
+        return result;
+      },
+    });
+    const result = await runSimulatorCapabilities(dependencies);
+    expect(result.complete).toBe(false);
+    expect(result.trials[0]?.resultValidation).toEqual({
+      reason: "test-identity-or-result",
+      summary: {
+        visited: 3,
+        truncated: false,
+        nodeTypes: { "UI test bundle": 1, "Test Case": 2 },
+        bundleTypes: ["UI test bundle"],
+        results: ["Passed", "Passed"],
+        unmatchedSelectors: [...IOS_SIMULATOR_CAPABILITY_TESTS],
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain("private-result-identifier");
+    expect(events).toEqual(["stock:prepare", "stock:test", "stock:cleanup"]);
+  });
+
+  it("bounds rejection summaries for oversized result trees", async () => {
+    const { dependencies } = fixture();
+    const create = dependencies.create;
+    dependencies.create = async (...args) => ({
+      ...(await create(...args)),
+      testCapabilities: async () => {
+        const result = passingResults();
+        result.testNodes[0]!.children = Array.from(
+          { length: 300 },
+          () => result.testNodes[0]!.children[0]!,
+        );
+        return result;
+      },
+    });
+    const result = await runSimulatorCapabilities(dependencies);
+    expect(result.complete).toBe(false);
+    expect(result.trials[0]?.resultValidation?.summary).toMatchObject({
+      visited: 256,
+      truncated: true,
+      nodeTypes: { "Unit test bundle": 1, "Test Case": 255 },
+    });
   });
 });

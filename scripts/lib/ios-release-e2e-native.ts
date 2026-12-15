@@ -31,7 +31,7 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
-import { IOS_SIMULATOR_CAPABILITY_TESTS } from "./ios-simulator-capabilities.js";
+import { IOS_SIMULATOR_CAPABILITY_SUITE } from "./ios-simulator-capabilities.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
@@ -434,7 +434,7 @@ export async function createNativeDependencies(options: {
           derivedDataPath,
           "-destination",
           "generic/platform=iOS Simulator",
-          ...IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => `-only-testing:${test}`),
+          `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
           "build-for-testing",
         ],
         { cwd: clientRoot, timeoutMs: 1_800_000 },
@@ -979,7 +979,7 @@ export async function createNativeDependencies(options: {
                   resultBundle,
                   "-collect-test-diagnostics",
                   "never",
-                  ...IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => `-only-testing:${test}`),
+                  `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
                   "test-without-building",
                 ],
                 {

@@ -4,11 +4,12 @@ import {
   type Arm,
   type TrialDependencies,
 } from "../ios-release-e2e.js";
-import { requireExactTestResults } from "./ios-test-results.mjs";
+import { requireExactTestResults, summarizeTestResultShape } from "./ios-test-results.mjs";
 
+export const IOS_SIMULATOR_CAPABILITY_SUITE = "OpenClawTests/SimulatorCapabilityFidelityTests";
 export const IOS_SIMULATOR_CAPABILITY_TESTS = [
-  "OpenClawTests/SimulatorCapabilityFidelityTests/network path and loopback",
-  "OpenClawTests/SimulatorCapabilityFidelityTests/notification center delivery and removal",
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/network path and loopback`,
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/notification center delivery and removal`,
 ] as const;
 
 export async function runSimulatorCapabilities(dependencies: TrialDependencies) {
@@ -19,6 +20,10 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
     tests: { testIdentifier: string; testResult: string }[];
     errors: string[];
     diagnostics: OperationError["diagnostic"][];
+    resultValidation?: {
+      reason: string;
+      summary: ReturnType<typeof summarizeTestResultShape>;
+    };
   }[] = [];
   for (const arm of ["stock", "simslim"] as const) {
     if (dependencies.signal.aborted) {
@@ -40,11 +45,30 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
         throw new Error("capability-runner-required");
       }
       await resources.prepare();
-      trial.tests = requireExactTestResults(
-        await resources.testCapabilities(),
-        IOS_SIMULATOR_CAPABILITY_TESTS,
-        "Unit test bundle",
-      );
+      const results = await resources.testCapabilities();
+      try {
+        trial.tests = requireExactTestResults(
+          results,
+          IOS_SIMULATOR_CAPABILITY_TESTS,
+          "Unit test bundle",
+        );
+      } catch (error) {
+        const reasons = new Set([
+          "invalid-json-object",
+          "invalid-test-children",
+          "missing-test-nodes",
+          "test-skipped",
+          "test-identity-or-result",
+          "failed-test-child",
+          "repeated-test",
+        ]);
+        trial.resultValidation = {
+          reason:
+            error instanceof Error && reasons.has(error.message) ? error.message : "unclassified",
+          summary: summarizeTestResultShape(results, IOS_SIMULATOR_CAPABILITY_TESTS),
+        };
+        throw error;
+      }
       trial.status = "passed";
     } catch (error) {
       const failure =

@@ -83,3 +83,53 @@ export function findUnmatchedSelectors(value, selectors) {
       ),
   );
 }
+
+export function summarizeTestResultShape(value, expectedIds) {
+  const nodeTypes = {};
+  const bundleTypes = [];
+  const results = [];
+  const types = new Set([
+    "Test Plan",
+    "Test Bundle",
+    "Unit test bundle",
+    "UI test bundle",
+    "Test Suite",
+    "Test Case",
+    "Test Case Run",
+    "Repetition",
+  ]);
+  const outcomes = new Set(["Passed", "Failed", "Skipped", "Expected Failure"]);
+  const root = value && typeof value === "object" ? value : {};
+  const pending = Array.isArray(root.testNodes) ? [...root.testNodes] : [];
+  let visited = 0;
+  while (pending.length && visited < 256) {
+    visited++;
+    const entry = pending.shift();
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const node = entry;
+    const type =
+      typeof node.nodeType === "string" && types.has(node.nodeType) ? node.nodeType : "other";
+    nodeTypes[type] = (nodeTypes[type] ?? 0) + 1;
+    if (expectedIds.some((id) => id.split("/")[0] === node.name)) bundleTypes.push(type);
+    if (type === "Test Case") {
+      results.push(
+        typeof node.result === "string" && outcomes.has(node.result) ? node.result : "other",
+      );
+    }
+    if (Array.isArray(node.children)) pending.push(...node.children.slice(0, 256));
+  }
+  let unmatchedSelectors = [...expectedIds];
+  try {
+    unmatchedSelectors = findUnmatchedSelectors(value, expectedIds);
+  } catch {
+    // Malformed result trees remain rejected by the exact validator.
+  }
+  return {
+    visited,
+    truncated: pending.length > 0,
+    nodeTypes,
+    bundleTypes,
+    results,
+    unmatchedSelectors,
+  };
+}

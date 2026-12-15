@@ -1895,6 +1895,11 @@ it.each([
         expect(nativeMocks.headroom).not.toHaveBeenCalled();
         expect(nativeMocks.build).not.toHaveBeenCalled();
         expect(proof.nativeBuildKind).toBe("uncached-capabilities");
+        expect(
+          commandsWith("build-for-testing")[0]?.args.filter((arg: string) =>
+            arg.startsWith("-only-testing:"),
+          ),
+        ).toEqual(["-only-testing:OpenClawTests/SimulatorCapabilityFidelityTests"]);
         expect(proof.fixtures).toEqual(
           containing([
             matching({
