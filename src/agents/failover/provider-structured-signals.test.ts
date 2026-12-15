@@ -31,8 +31,7 @@ describe("provider failover hook structured signals", () => {
   const privateDetail =
     "RAW_BODY_CANARY Authorization: Bearer secret-canary https://private.invalid/body";
   const withDetail = (copy: string, detail: string) => `${copy}\n\nError details: ${detail}`;
-  const privateDetailCopy =
-    "RAW_BODY_CANARY Authorization: Bearer *** https://private.invalid/body";
+  const privateDetailCopy = "RAW_BODY_CANARY Authorization: Bearer *** [url]";
   function expectReason(reason: string, signal: Parameters<typeof classifyFailoverSignal>[0]) {
     expect(classifyFailoverSignal(signal)).toEqual({ kind: "reason", reason });
   }

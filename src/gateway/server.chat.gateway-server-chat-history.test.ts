@@ -313,7 +313,7 @@ describe("gateway server chat", () => {
       "private upstream failure",
       undefined,
       "private upstream at secret.internal.example failed",
-      "The agent run failed before producing a reply.\n\nError details: private upstream at secret.internal.example failed",
+      "The agent run failed before producing a reply.\n\nError details: private upstream at [host] failed",
     ],
   ] as const)(
     "chat.history safely displays %s over authenticated WebSocket",
