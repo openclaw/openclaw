@@ -83,7 +83,7 @@ function isPublicOpenAIImageBaseUrl(baseUrl: string): boolean {
     parsed.password === "" &&
     parsed.search === "" &&
     parsed.hash === "" &&
-    pathName === "/v1"
+    (parsed.pathname === "/" || pathName === "/v1")
   );
 }
 
@@ -136,10 +136,10 @@ function resolveOpenAIImageRequestModel(
 
 function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
   const modelId = model.trim().replace(/^openai\//u, "");
-  const modelBaseUrl = cfg?.models?.providers?.openai?.models
-    ?.find((candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId)
-    ?.baseUrl?.trim();
-  return modelBaseUrl || resolveConfiguredOpenAIBaseUrl(cfg);
+  const models = cfg?.models?.providers?.openai?.models;
+  const entry = models?.find((row) => row.id.trim().replace(/^openai\//u, "") === modelId);
+  const baseUrl = entry?.baseUrl?.trim() || resolveConfiguredOpenAIBaseUrl(cfg);
+  return isPublicOpenAIImageBaseUrl(baseUrl) ? DEFAULT_OPENAI_IMAGE_BASE_URL : baseUrl;
 }
 
 function resolveOpenAIImageRequestSize(

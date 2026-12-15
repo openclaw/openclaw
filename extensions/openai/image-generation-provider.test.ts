@@ -703,25 +703,21 @@ describe("openai image generation provider", () => {
     expect(postJsonRequestMock).not.toHaveBeenCalled();
   });
 
-  it("keeps explicit OpenAI request settings on the native transport", async () => {
-    resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openai-key", mode: "api-key" });
-    await generateOpenAIImage("Explicit settings", {
-      cfg: openAIImageConfig({
-        baseUrl: "https://api.openai.com/v1",
-        api: "openai-responses",
-        headers: { "X-Test-OpenAI": "direct" },
-        request: { allowPrivateNetwork: true },
-      }),
-      authStore: createCodexOAuthAuthStore(),
-    });
-    expect(resolveApiKeyForProviderMock).toHaveBeenCalledOnce();
-    expect(httpConfigCall()).toMatchObject({
-      api: "openai-responses",
-      request: { allowPrivateNetwork: true },
-    });
-    expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
-    expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
-  });
+  it.each(["https://api.openai.com", "https://api.openai.com/v1"])(
+    "keeps explicit OpenAI request settings on the native transport at %s",
+    async (baseUrl) => {
+      resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openai-key", mode: "api-key" });
+      const settings = { api: "openai-responses", request: { allowPrivateNetwork: true } } as const;
+      await generateOpenAIImage("Explicit settings", {
+        cfg: openAIImageConfig({ ...settings, baseUrl, headers: { "X-Test-OpenAI": "direct" } }),
+        authStore: createCodexOAuthAuthStore(),
+      });
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledOnce();
+      expect(httpConfigCall()).toMatchObject(settings);
+      expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
+      expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
+    },
+  );
 
   it("uses Azure deployment-scoped JSON requests and its default timeout", async () => {
     await generateOpenAIImage("Transparent Azure sticker", {
