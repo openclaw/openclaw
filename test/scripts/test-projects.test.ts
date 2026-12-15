@@ -266,6 +266,26 @@ describe("scripts/test-projects changed-target routing", () => {
     );
   });
 
+  it.each(["action.yml", "install-packages.sh"])(
+    "selects SDK installation coverage for toolchain %s changes",
+    (file) => {
+      const source = `.github/actions/setup-android-toolchain/${file}`;
+      withTinyFileTree(
+        {
+          [source]: "fixture\n",
+          "test/scripts/android-sdk-install.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.test.ts": "export {};\n",
+        },
+        (cwd) => {
+          expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+            mode: "targets",
+            targets: expect.arrayContaining(["test/scripts/android-sdk-install.test.ts"]),
+          });
+        },
+      );
+    },
+  );
+
   it("unions semantic workflow owners with bounded direct references", () => {
     withTinyGitRepo(
       {

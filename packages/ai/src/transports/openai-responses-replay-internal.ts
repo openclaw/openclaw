@@ -18,6 +18,7 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -200,6 +201,7 @@ export async function createResponsesStreamWithRecovery(params: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
+    requestServiceTier: string | undefined;
   }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
@@ -340,7 +342,8 @@ export async function createResponsesStreamWithRecovery(params: {
     }
   }
 
-  const encodeBody = params.encodeBody ?? prepareModelRequestBody(undefined);
+  const encodeBody =
+    params.encodeBody ?? prepareModelRequestBody(undefined, undefined, "service_tier");
   let tierCeiling: "priority" | "default" | undefined;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
@@ -389,7 +392,14 @@ export async function createResponsesStreamWithRecovery(params: {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
-      const bodyOptions = await encodeBody(attempt.request);
+      const encoded = await encodeBody(attempt.request);
+      const { serializedValue, ...bodyOptions } = encoded;
+      const requestServiceTier =
+        "serializedValue" in encoded
+          ? typeof serializedValue === "string"
+            ? serializedValue
+            : undefined
+          : readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses
@@ -407,7 +417,7 @@ export async function createResponsesStreamWithRecovery(params: {
           data instanceof Stream && response.body
             ? streamWithTerminalDrain(response, response.body)
             : data;
-        return { stream, response, attempt };
+        return { stream, response, attempt, requestServiceTier };
       } catch (error) {
         let nextAttempt = responseAccepted
           ? undefined
