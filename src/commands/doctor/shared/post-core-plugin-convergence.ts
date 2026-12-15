@@ -82,11 +82,12 @@ function disableNewInstallsMissingConfig(params: {
   env: NodeJS.ProcessEnv;
   records: Record<string, PluginInstallRecord>;
   pluginIds: string[];
-}): { config: OpenClawConfig; notices: string[] } {
+}): { config: OpenClawConfig; changes: string[]; notices: string[] } {
   let config = params.config;
+  const changes: string[] = [];
   const notices: string[] = [];
   if (params.pluginIds.length === 0) {
-    return { config, notices };
+    return { config, changes, notices };
   }
   const manifestRegistry = loadPluginManifestRegistryCore({
     config,
@@ -95,25 +96,23 @@ function disableNewInstallsMissingConfig(params: {
   });
   const active = applyPluginAutoEnable({ config, env: params.env, manifestRegistry }).config;
   for (const manifest of manifestRegistry.plugins) {
-    const owner = resolvePluginManifestInstallOwner(manifest) ?? manifest.id;
+    const { id, origin, channels: channelIds } = manifest;
     if (
-      params.pluginIds.includes(owner) &&
-      resolvePluginConfigEnablement({ config, pluginId: manifest.id, manifest }).mode ===
-        "missing" &&
-      resolveEffectivePluginActivationState({
-        id: manifest.id,
-        origin: manifest.origin,
-        channelIds: manifest.channels,
-        rootConfig: active,
-      }).activated
+      params.pluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id) &&
+      resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing" &&
+      [params.config, active].some(
+        (rootConfig) =>
+          resolveEffectivePluginActivationState({ id, origin, channelIds, rootConfig }).activated,
+      )
     ) {
-      config = prepareConfigForDisabledInstall(config, manifest.id);
+      config = prepareConfigForDisabledInstall(config, id);
+      changes.push(`Disabled plugin "${id}" until it is configured.`);
       notices.push(
-        `Installed plugin "${manifest.id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${manifest.id}\`.`,
+        `Installed plugin "${id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${id}\`.`,
       );
     }
   }
-  return { config, notices };
+  return { config, changes, notices };
 }
 
 function formatPeerLinkPackageReadWarning(failure: { error: unknown }): PostCoreConvergenceWarning {
@@ -262,7 +261,7 @@ async function runPostCorePluginConvergenceWithLease(
             (pluginId) => !Object.hasOwn(convergenceBaseline, pluginId),
           ),
         })
-      : { config: recovered.config, notices: [] };
+      : { config: recovered.config, changes: [], notices: [] };
   notices.push(...unconfigured.notices.map((message) => convergenceNotice(message, [])));
   const smokeRecords = filterRecordsToActive({ cfg: unconfigured.config, records, env });
   const smoke = await runPluginPayloadSmokeCheck({ records: smokeRecords, env });
@@ -323,7 +322,7 @@ async function runPostCorePluginConvergenceWithLease(
 
   return {
     config: unconfigured.config,
-    configChanges: recovered.changes,
+    configChanges: [...recovered.changes, ...unconfigured.changes],
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(

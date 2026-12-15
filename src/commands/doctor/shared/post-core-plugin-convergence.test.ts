@@ -411,9 +411,11 @@ describe("runPostCorePluginConvergence", () => {
   );
 
   it.each([
-    { name: "no allowlist", allow: undefined },
+    { name: "no allowlist" },
     { name: "an allowlist that startup extends", allow: ["existing"] },
-  ])("records a new install missing required config as disabled with $name", async ({ allow }) => {
+    { name: "a preferred plugin for its channel", channels: { demo: { someKey: "value" } } },
+  ])("records a new install missing required config as disabled with $name", async (scenario) => {
+    const { allow, channels } = scenario;
     const stateDir = makeTempDir();
     const records: Records = {};
     for (const pluginId of ["fresh", "existing", "denied"]) {
@@ -425,6 +427,10 @@ describe("runPostCorePluginConvergence", () => {
       });
       writeJson(path.join(installPath, "openclaw.plugin.json"), {
         id: pluginId,
+        ...(channels && pluginId !== "denied" ? { channels: ["demo"] } : {}),
+        ...(channels && pluginId === "existing"
+          ? { channelConfigs: { demo: { schema: { type: "object" }, preferOver: ["fresh"] } } }
+          : {}),
         configSchema: {
           type: "object",
           required: ["token"],
@@ -434,7 +440,8 @@ describe("runPostCorePluginConvergence", () => {
       records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
     }
     mockRepairs(records, { repairedPluginIds: ["existing", "fresh", "denied"] });
-    const cfg = configured("fresh", "existing", "denied");
+    const cfg = configured("existing", "denied", ...(channels ? [] : ["fresh"]));
+    cfg.channels = channels;
     cfg.plugins = { ...cfg.plugins, allow, deny: ["denied"] };
 
     const result = await converge(cfg, {
@@ -455,6 +462,7 @@ describe("runPostCorePluginConvergence", () => {
         denied: { enabled: true },
       },
     });
+    expect(result.configChanges).toEqual(['Disabled plugin "fresh" until it is configured.']);
     expect(result.notices?.map((notice) => notice.message)).toEqual([
       'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
     ]);
