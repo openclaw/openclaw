@@ -716,7 +716,14 @@ it("reads structured rateLimitResetAt from nested causes only for valid rate-lim
     rateLimitResetAt: resetAt,
   });
 
-  for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "2030-01-02"]) {
+  for (const invalid of [
+    0,
+    -1,
+    8_640_000_000_000_001,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    "2030-01-02",
+  ]) {
     const bad = Object.assign(new Error("rate limited"), {
       status: 429,
       rateLimitResetAt: invalid,

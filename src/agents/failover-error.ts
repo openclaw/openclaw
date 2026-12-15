@@ -1,4 +1,7 @@
-import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import {
+  asDateTimestampMs,
+  parseStrictNonNegativeInteger,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
   readStringField,
@@ -240,10 +243,8 @@ function readDirectProvider(err: unknown): string | undefined {
 }
 
 function readDirectRateLimitResetAt(err: unknown): number | undefined {
-  const candidate = asOptionalObjectRecord(err)?.rateLimitResetAt;
-  return typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0
-    ? candidate
-    : undefined;
+  const candidate = asDateTimestampMs(asOptionalObjectRecord(err)?.rateLimitResetAt);
+  return candidate !== undefined && candidate > 0 ? candidate : undefined;
 }
 
 function readDirectErrorDetails(err: unknown): string[] | undefined {
