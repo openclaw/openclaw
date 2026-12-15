@@ -340,6 +340,7 @@ export class NewSessionDraft {
       this.submission.draftPersistence.noteSelectionMutation("model");
     }
     this.modelDefaultsPolicy = this.place.modelControl.modelDefaultsPolicy;
+    this.place.synchronizeDraftDestination(this.hasContent);
     this.place.restorePreferenceSelections();
     this.place.synchronizeTerminalHosts();
   }

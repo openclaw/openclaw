@@ -954,6 +954,11 @@ The destination picker opens with **Search environments** focused. Its compact, 
 
 Paired devices load independently of cloud options. You can restore, select, and start a ready device while cloud discovery is loading or unavailable. Device selection still checks hosting, permissions, and any session-slot requirements.
 
+If you remove a paired device, Compose and the New session page reset its saved
+destination to **Local**. A device that goes offline stays selected with **Send**
+disabled. Once you type a prompt, saving a different default in another tab
+leaves that draft on its current machine.
+
 **Auto** is the first selectable row under **Your devices**, shown when more than one device is known. Its information icon explains how the device is chosen. Selecting Local, a device, or a cloud profile turns Auto off. When no devices are known, administrators see **Connect a device** in that section instead. Closing and reopening the picker clears its search.
 
 Hover a configurable cloud profile or focus its row to open its operating-system and machine options. Unavailable operating systems are omitted. Before selecting a profile, dashed outlines identify the defaults; choosing any option selects that profile and activates the defaults for the other setting. The selected profile shows its operating system and machine as muted text beside its name in the menu. The closed selector keeps only the profile name. Options use equal-width tiles, up to four columns, with long catalogs scrollable.

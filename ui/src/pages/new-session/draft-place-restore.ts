@@ -18,6 +18,7 @@ type DraftPlaceRestoreState = {
   folderSelectedByUser: boolean;
   preferredWhereRestore: NewSessionWhere | null;
   recoveredMissingDevice: boolean;
+  keepDraftDestination: boolean;
   preferredProjectRestore: string;
   preferredRemoteProjectRestore: DraftRemoteProject | null;
   configuredDefaultRepositoryPending: boolean;
@@ -36,6 +37,7 @@ export function createDraftPlaceRestoreState(): DraftPlaceRestoreState {
     folderSelectedByUser: false,
     preferredWhereRestore: null,
     recoveredMissingDevice: false,
+    keepDraftDestination: false,
     preferredProjectRestore: "",
     preferredRemoteProjectRestore: null,
     configuredDefaultRepositoryPending: false,
@@ -124,7 +126,9 @@ export function adoptDraftPlaceRestorePreference(
   catalogTarget: boolean,
 ) {
   const localTarget = groupTarget || catalogTarget;
-  reconcileDraftPlacePreferredWhere(state, localTarget ? undefined : preference?.where);
+  if (localTarget || !state.keepDraftDestination) {
+    reconcileDraftPlacePreferredWhere(state, localTarget ? undefined : preference?.where);
+  }
   state.preferredProjectRestore = localTarget ? "" : (preference?.projectId ?? "");
   state.preferredRemoteProjectRestore = localTarget ? null : (preference?.remoteProject ?? null);
   state.configuredDefaultRepositoryOptOut = preference?.defaultRepositoryOptOut === true;

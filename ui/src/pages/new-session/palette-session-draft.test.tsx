@@ -622,23 +622,25 @@ function holdPaletteSave(fixture: Awaited<ReturnType<typeof mountPreferences>>) 
 }
 
 describe("palette-only remembered settings", () => {
-  it.each([
-    { remember: false, recovered: false },
-    { remember: true, recovered: false },
-    { remember: false, recovered: true },
-    { remember: true, recovered: true },
-  ])(
-    "keeps a typed Local prompt on this computer when another tab saves a device (remember=$remember, recovered=$recovered)",
-    async ({ remember, recovered }) => {
+  describe.each([false, true])("cross-tab destinations (remember=%s)", (remember) => {
+    it.each([
+      { initial: "local", current: "", saved: "active-mac" },
+      { initial: "deleted-mac", current: "", saved: "active-mac" },
+      { initial: "active-mac", current: "active-mac", saved: "" },
+      { initial: "offline-mac", current: "offline-mac", saved: "" },
+    ])("keeps a typed prompt on its destination when another tab changes $initial", async ({
+      initial,
+      current,
+      saved,
+    }) => {
       const key = remember ? PALETTE_PREFERENCE_KEY : "new-session.v1:main";
-      const entry = (where: { kind: "local" } | { kind: "device"; id: string }) => {
-        const selection = { workspace: "/workspace", folder: "/workspace", where };
+      const where = (id: string) => (id ? { kind: "device", id } : { kind: "local" });
+      const entry = (id: string) => {
+        const selection = { workspace: "/workspace", folder: "/workspace", where: where(id) };
         return remember ? { agentId: "main", selection } : selection;
       };
       const fixture = await mountPreferences(
-        {
-          [key]: entry(recovered ? { kind: "device", id: "deleted-mac" } : { kind: "local" }),
-        },
+        { [key]: entry(initial === "local" ? "" : initial) },
         {
           environments: [
             { id: "gateway", type: "local", status: "available", sessionHost: true },
@@ -650,34 +652,79 @@ describe("palette-only remembered settings", () => {
               workerSlots: { total: 2, available: 2 },
             },
           ],
-          nodes: [{ nodeId: "active-mac", paired: true, connected: true }],
-          extraMethods: ["environments.list", "node.list"],
+          nodes: [
+            { nodeId: "active-mac", paired: true, connected: true },
+            { nodeId: "offline-mac", paired: true, connected: false },
+          ],
+          extraMethods: ["environments.list", "node.list", "sessions.dispatch"],
           waitForWorktree: false,
         },
       );
       const { host } = fixture;
       const draft = () => expectDefined(host.draft.settingsView()?.options.draft, "palette draft");
       await vi.waitFor(() => expect(draft().place.placementPreferenceReady).toBe(true));
-      expect(draft().place.deviceId).toBe("");
-      host.draft.setMessage("For this computer");
-      const device = { kind: "device", id: "active-mac" } as const;
-      fixture.entries[key] = entry(device);
+      expect(draft().place.deviceId).toBe(current);
+      host.draft.setMessage("Keep this prompt here");
+      await vi.waitFor(() => expect(host.draft.canSubmit).toBe(current !== "offline-mac"));
+      fixture.entries[key] = entry(saved);
       fixture.emitEvent("users.prefs.changed", { profileId: "alice", keys: [key] });
       await vi.waitFor(() => {
         const gateway = draft().gateway;
-        const saved = remember
+        const preference = remember
           ? gateway.preferenceState?.palettePreference?.selection
           : gateway.readPreference("main");
-        expect(saved?.where).toEqual(device);
+        expect(preference?.where).toEqual(where(saved));
+        expect(gateway.inventory.settled).toBe(true);
       });
       await host.updateComplete;
-      expect(draft().place.deviceId).toBe("");
-      expect(host.draft.message).toBe("For this computer");
+      expect(draft().place.deviceId).toBe(current);
+      expect(host.draft.message).toBe("Keep this prompt here");
+      expect(host.draft.canSubmit).toBe(current !== "offline-mac");
       expect(fixture.writes).toEqual([]);
+      if (!remember) {
+        await draft().gateway.persistModelPreference("main", { model: "example/other" });
+        expect(fixture.entries[key]).toMatchObject({ model: "example/other", where: where(saved) });
+        expect.soft(draft().place.deviceId, "after saving a model").toBe(current);
+      }
+      await fixture.reconnect();
+      await vi.waitFor(() => {
+        expect(fixture.remember().disabled).toBe(false);
+        expect(draft().gateway.preferenceLoading).toBe(false);
+        expect(draft().gateway.inventory.settled).toBe(true);
+      });
+      expect(draft().place.deviceId, "after reconnecting").toBe(current);
+      expect(host.draft.message).toBe("Keep this prompt here");
+      expect(host.draft.canSubmit).toBe(current !== "offline-mac");
       reopen(host);
-      await vi.waitFor(() => expect(draft().place.deviceId).toBe("active-mac"));
-    },
-  );
+      await vi.waitFor(() => expect(draft().place.deviceId).toBe(saved));
+    });
+  });
+
+  it("keeps a cross-tab destination after typing, changing agents and saving a model", async () => {
+    const key = "new-session.v1:other";
+    const selection = { workspace: "/other", folder: "/other" };
+    const fixture = await mountPreferences(
+      { [key]: { ...selection, where: { kind: "device", id: "offline-mac" } } },
+      {
+        environments: [{ id: "gateway", type: "local", status: "available", sessionHost: true }],
+        nodes: [{ nodeId: "offline-mac", paired: true, connected: false }],
+        extraMethods: ["environments.list", "node.list", "sessions.dispatch"],
+        waitForWorktree: false,
+      },
+    );
+    const { host } = fixture;
+    host.draft.setMessage("For the other agent");
+    await fixture.choose("other");
+    const draft = expectDefined(host.draft.settingsView()?.options.draft, "palette draft");
+    await vi.waitFor(() => expect(draft.place.deviceId).toBe("offline-mac"));
+    fixture.entries[key] = { ...selection, where: { kind: "local" } };
+    fixture.emitEvent("users.prefs.changed", { profileId: "alice", keys: [key] });
+    await vi.waitFor(() => expect(draft.gateway.readPreference("other")?.where?.kind).toBe("local"));
+    await draft.gateway.persistModelPreference("other", { model: "example/main" });
+    expect(fixture.entries[key]).toMatchObject({ model: "example/main", where: { kind: "local" } });
+    expect(draft.place.deviceId).toBe("offline-mac");
+    expect(host.draft.canSubmit).toBe(false);
+  });
 
   it("keeps a typed prompt with its agent when another tab remembers a different agent", async () => {
     const fixture = await mountPreferences();

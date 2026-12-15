@@ -739,45 +739,40 @@ export class DraftPlaceState {
     this.selection.recoveredMissingDevice = false;
   }
 
-  canReconcileExternalWhere(where: NewSessionPreference["where"], hasPrompt: boolean) {
-    if (this.selection.whereSelectedByUser) {
-      return false;
+  synchronizeDraftDestination(hasContent: boolean) {
+    if (!hasContent || (this.agentsHydrated && !this.gateway.preferenceLoading)) {
+      this.selection.keepDraftDestination = hasContent;
     }
-    return (
-      !hasPrompt ||
-      where?.kind === "local" ||
-      (where?.kind === "device" &&
-        (this.selection.recoveredMissingDevice ||
-          this.selection.preferredWhereRestore?.kind === "device"))
-    );
   }
 
-  reconcileExternalPreferences(hasPrompt = false) {
+  reconcileExternalPreferences(hasPrompt = false, paletteSelection?: NewSessionPreference) {
     const snapshot = this.read();
     if (
       snapshot.submitting ||
       snapshot.pendingPlacementSessionKey ||
+      this.selection.whereSelectedByUser ||
       !this.agentIdValue ||
       catalog.isTarget(snapshot.data) ||
       snapshot.data?.group
     ) {
-      return;
+      return false;
     }
-    const preference = this.gateway.readPreference(this.agentIdValue);
-    if (!this.canReconcileExternalWhere(preference?.where, hasPrompt)) {
-      return;
-    }
+    const where = (paletteSelection ?? this.gateway.readPreference(this.agentIdValue))?.where;
     const previousDeviceId = this.selection.deviceId;
-    if (
-      !previousDeviceId &&
-      !this.selection.recoveredMissingDevice &&
-      this.selection.preferredWhereRestore?.kind !== "device" &&
-      preference?.where?.kind !== "device"
-    ) {
-      return;
+    const restoringDevice = this.selection.preferredWhereRestore?.kind === "device";
+    const recovering = restoringDevice || this.selection.recoveredMissingDevice;
+    if (hasPrompt && where?.kind === "local" && (previousDeviceId || restoringDevice)) {
+      void this.gateway.inventory.refresh();
+      return false;
     }
-    if (!reconcileDraftPlacePreferredWhere(this.selection, preference?.where)) {
-      return;
+    if (hasPrompt && !(where?.kind === "device" && recovering)) {
+      return false;
+    }
+    if (!previousDeviceId && !recovering && where?.kind !== "device") {
+      return false;
+    }
+    if (!reconcileDraftPlacePreferredWhere(this.selection, where)) {
+      return false;
     }
     if (this.selection.deviceId !== previousDeviceId) {
       this.deviceFolderValue = null;
@@ -785,11 +780,23 @@ export class DraftPlaceState {
     this.repositoryState.synchronize();
     this.restorePreferenceSelections();
     this.callbacks.changed();
+    return true;
   }
 
   restorePreferenceSelections() {
     if (this.hostedEnvironment) {
       return;
+    }
+    const { deviceId, whereSelectedByUser, preferredWhereRestore } = this.selection;
+    if (deviceId && !whereSelectedByUser && !preferredWhereRestore) {
+      const snapshot = this.read();
+      if (
+        !snapshot.submitting &&
+        !snapshot.pendingPlacementSessionKey &&
+        this.gateway.inventory.verifyMissingDevice(deviceId) === "deleted"
+      ) {
+        this.selection.preferredWhereRestore = { kind: "device", id: deviceId };
+      }
     }
     restoreDraftPlacePreferences({
       state: this.selection,

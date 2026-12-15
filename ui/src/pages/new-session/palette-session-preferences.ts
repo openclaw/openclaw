@@ -87,7 +87,6 @@ export class PaletteSessionPreferences {
       this.retirePresentation();
       const interrupted = this.saving;
       this.binding = binding;
-      this.observed = undefined;
       this.generation += 1;
       this.saving = false;
       if (interrupted) {
@@ -116,11 +115,11 @@ export class PaletteSessionPreferences {
         !this.failed &&
         this.selection &&
         preference &&
-        draft.place.canReconcileExternalWhere(preference.selection.where, hasPrompt) &&
         normalizeAgentId(this.selection.agentId) === normalizeAgentId(preference.agentId) &&
         normalizeAgentId(draft.place.agentId) === normalizeAgentId(preference.agentId) &&
         JSON.stringify(this.selection.selection.where) !==
-          JSON.stringify(preference.selection.where)
+          JSON.stringify(preference.selection.where) &&
+        draft.place.reconcileExternalPreferences(hasPrompt, preference.selection)
       ) {
         this.selection = {
           ...this.selection,
@@ -129,7 +128,6 @@ export class PaletteSessionPreferences {
             where: preference.selection.where,
           },
         };
-        draft.place.reconcileExternalPreferences(hasPrompt);
         this.notify();
       }
       return;
