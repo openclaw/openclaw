@@ -1,7 +1,7 @@
 import { EventType } from "matrix-js-sdk/lib/@types/event.js";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { describe, expect, it } from "vitest";
-import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
 
 function makeMessageEvent(id: string, roomId: string): MatrixEvent {
