@@ -383,7 +383,7 @@ describe("dispatchAgentHook trust handling", () => {
   it.each([
     {
       change: "account removal",
-      telegram: { accounts: {} },
+      telegram: {},
       error: 'Unknown account "removed" for channel telegram.',
     },
     {

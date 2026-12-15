@@ -512,7 +512,7 @@ it("uses modern raw-plugin fallback and current configuration facts", () => {
 
 it("keeps WebChat replies while skipping disabled channel discovery", async () => {
   const plugin = channel("example", ["react"], { exampleField: Type.Optional(Type.String()) });
-  const describe = vi.spyOn(plugin.actions, "describeMessageTool");
+  const describeMessageTool = vi.spyOn(plugin.actions, "describeMessageTool");
   const preparedMessageToolCatalog = catalog([plugin]);
   const params = {
     cfg: { channels: { example: { enabled: false } } },
@@ -525,7 +525,7 @@ it("keeps WebChat replies while skipping disabled channel discovery", async () =
   expect(webchat.schema.properties).not.toHaveProperty("exampleField");
   const current = resolveMessageToolDiscovery({ ...params, currentChannelProvider: "example" });
   expect(current.available).toBe(false);
-  expect(describe).not.toHaveBeenCalled();
+  expect(describeMessageTool).not.toHaveBeenCalled();
 
   const restored = await resolveMessageToolDiscoveryAsync({ ...params, cfg: {} });
   expect(restored.actions).toContain("react");
