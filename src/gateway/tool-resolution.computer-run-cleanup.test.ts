@@ -17,19 +17,23 @@ it("releases rebuilt MCP tool sets while their run stays open", async () => {
   const admittedRunContext = await admission.admit("embedded");
   const handlers = runCloseHandlers();
   const rebuilt: WeakRef<object>[] = [];
+  // End the frame holding the last tool set before checking collection with the run open.
+  async function rebuildTools() {
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg,
+      admittedRunContext,
+      context: {
+        sessionKey: "agent:main:computer-rebuilds",
+        senderIsOwner: true,
+        runId: admittedRunContext.operationalRunInstance.runId,
+      },
+    });
+    expect(tools.map((tool) => tool.name)).toContain("computer");
+    rebuilt.push(...tools.map((tool) => new WeakRef(tool)));
+  }
   try {
     for (let rebuild = 0; rebuild < 3; rebuild += 1) {
-      const { tools } = await resolveMcpLoopbackScopedTools({
-        cfg,
-        admittedRunContext,
-        context: {
-          sessionKey: "agent:main:computer-rebuilds",
-          senderIsOwner: true,
-          runId: admittedRunContext.operationalRunInstance.runId,
-        },
-      });
-      expect(tools.map((tool) => tool.name)).toContain("computer");
-      rebuilt.push(...tools.map((tool) => new WeakRef(tool)));
+      await rebuildTools();
     }
     expect(runCloseHandlers()).toBe(handlers);
     await expectCollected(...rebuilt);
