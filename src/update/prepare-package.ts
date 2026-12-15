@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -20,22 +20,13 @@ const PROJECT_ONLY_INSTALL_SCRIPTS = [
   "postprepare",
 ] as const;
 
-function isNpmPackIdleTimeout(stderr: string): boolean {
-  return stripAnsi(stderr)
-    .split(/\r?\n/u)
-    .some((line) => {
-      const match = /^(?:(.*?)\s)?(?:error|ERR!) code ([A-Z0-9_]+)\s*$/u.exec(line);
-      if (!match) {
-        return false;
-      }
-      // Message lines can quote arbitrary registry text (including "error code ...").
-      // Reject any prefix that already contains a diagnostic level so only npm's
-      // explicit code field is considered.
-      if (/(?:^|\s)(?:error|ERR!)(?=\s|$)/u.test(match[1] ?? "")) {
-        return false;
-      }
-      return match[2] === "EIDLETIMEOUT";
-    });
+function isNpmPackIdleTimeout(stdout: string): boolean {
+  try {
+    const result: unknown = JSON.parse(stdout);
+    return isRecord(result) && isRecord(result.error) && result.error.code === "EIDLETIMEOUT";
+  } catch {
+    return false;
+  }
 }
 
 export async function preparePackage(params: {
@@ -74,7 +65,7 @@ export async function preparePackage(params: {
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
-      if (argv[params.npm.length] === "pack" && isNpmPackIdleTimeout(result.stderr)) {
+      if (argv[params.npm.length] === "pack" && isNpmPackIdleTimeout(result.stdout)) {
         reason = "package-download-timeout";
       }
       throw new Error(result.stderr || result.stdout || `${argv[0]} exited ${result.code}`);
@@ -87,7 +78,7 @@ export async function preparePackage(params: {
     let archivePath = params.archivePath;
     if (!archivePath) {
       await run(
-        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
+        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet", "--json"],
         params.staging,
       );
       const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(

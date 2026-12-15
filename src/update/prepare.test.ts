@@ -83,37 +83,64 @@ describe("Git prepared release iroh binding", () => {
 
 describe("release preparation", () => {
   it.each([
-    ["plain EIDLETIMEOUT", "package-download-timeout", "npm error code EIDLETIMEOUT"],
+    [
+      "plain EIDLETIMEOUT",
+      "package-download-timeout",
+      "npm error code EIDLETIMEOUT",
+      "EIDLETIMEOUT",
+    ],
     [
       "colored EIDLETIMEOUT",
       "package-download-timeout",
       "\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m EIDLETIMEOUT",
+      "EIDLETIMEOUT",
     ],
     [
       "custom-heading EIDLETIMEOUT",
       "package-download-timeout",
-      "custom heading error code EIDLETIMEOUT",
+      "custom error heading error code EIDLETIMEOUT",
+      "EIDLETIMEOUT",
     ],
-    ["npm ERR! EIDLETIMEOUT", "package-download-timeout", "npm ERR! code EIDLETIMEOUT"],
+    [
+      "npm ERR! EIDLETIMEOUT",
+      "package-download-timeout",
+      "npm ERR! code EIDLETIMEOUT",
+      "EIDLETIMEOUT",
+    ],
     [
       "E404 with misleading EIDLETIMEOUT message suffix",
       "package-install-failed",
       "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/openclaw - upstream error code EIDLETIMEOUT",
+      "E404",
     ],
-    ["plain EACCES", "package-install-failed", "npm error code EACCES"],
+    [
+      "E400 with misleading EIDLETIMEOUT message continuation",
+      "package-install-failed",
+      "npm error code E400\nnpm error 400 Bad Request\nnpm error code EIDLETIMEOUT",
+      "E400",
+    ],
+    [
+      "E400 with misleading warning preamble",
+      "package-install-failed",
+      "npm warn upstream error code EIDLETIMEOUT\nnpm error code E400",
+      "E400",
+    ],
+    ["plain EACCES", "package-install-failed", "npm error code EACCES", "EACCES"],
     [
       "colored EACCES",
       "package-install-failed",
       "\u001b[1mcust\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m EACCES",
+      "EACCES",
     ],
-  ])("reports npm pack %s without losing stderr", async (_label, reason, diagnostic) => {
+    ["missing JSON code", "package-install-failed", "npm error code EIDLETIMEOUT", undefined],
+  ])("reports npm pack %s without losing stderr", async (_label, reason, diagnostic, code) => {
     const result = await preparePackage({
       staging: process.cwd(),
       spec: "openclaw@latest",
       npm: [
         process.execPath,
         "-e",
-        `console.error(${JSON.stringify(diagnostic)}); process.exit(1)`,
+        `if (process.argv.includes("--json")) console.log(JSON.stringify({ error: { code: ${JSON.stringify(code)} } })); console.error(${JSON.stringify(diagnostic)}); process.exit(1)`,
         "--",
       ],
       node: process.execPath,
