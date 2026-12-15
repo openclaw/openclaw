@@ -179,7 +179,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     return { status: "suppressed", reason: "empty_after_tts" };
   }
   const { cfg, agentId, jobId, recordedRunAtMs: runAt } = params;
-  let payloads = labelCronDeliveryPayloads(visible, { id: jobId, name: params.jobName });
+  let payloads = labelCronDeliveryPayloads(visible, { id: jobId, name: params.jobName }, cfg);
   const messaging = plugin?.messaging;
   const target = delivery.to.trim();
   try {

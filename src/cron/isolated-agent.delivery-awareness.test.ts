@@ -103,12 +103,7 @@ it("links the final visible payload to the recorded automation run", async () =>
   expect(result).toMatchObject({ status: "ok", delivered: true });
   expect(result.sessionKey).toEqual(expect.stringContaining(`agent:main:cron:${JOB_ID}:run:`));
   const finalText = `final cron summary\n[Inspect run](https://control.example.invalid/console/automations?job=${JOB_ID}&run=cron%3A${JOB_ID}%3A${RUN_STARTED_AT_MS})`;
-  expect(deps.telegram).toHaveBeenNthCalledWith(
-    1,
-    "123",
-    "[job-1]\nfirst cron update",
-    expect.any(Object),
-  );
+  expect(deps.telegram).toHaveBeenNthCalledWith(1, "123", "first cron update", expect.any(Object));
   expect(deps.telegram).toHaveBeenNthCalledWith(2, "123", finalText, expect.any(Object));
   expect(deps.telegram).toHaveBeenCalledTimes(2);
   expect(peekSystemEvents("agent:main:main")).toEqual([]);
@@ -155,7 +150,7 @@ it.each([
       job,
     });
     expect(result).toMatchObject({ status: "ok", delivered: true });
-    expect(lastTelegramText(deps)).toBe(`[${("name" in job && job.name) || "job-1"}]\ndigest`);
+    expect(lastTelegramText(deps)).toBe("digest");
   },
 );
 
@@ -182,7 +177,7 @@ it.each([undefined, 42])(
     expect(result).toMatchObject({ status: "ok", delivered: true });
     expect(deps.telegram).toHaveBeenCalledExactlyOnceWith(
       "-321",
-      "[Channel room join introduction]\nHello, everyone!",
+      "Hello, everyone!",
       expect.objectContaining({ messageThreadId: threadId }),
     );
   },
@@ -199,7 +194,7 @@ it.each([
     gateway,
     job: claimedRun(RUN_STARTED_AT_MS),
   });
-  expect(lastTelegramText(deps)).toBe("[job-1]\ndigest");
+  expect(lastTelegramText(deps)).toBe("digest");
 });
 
 it("does not turn a silent reply into an inspection-link announcement", async () => {

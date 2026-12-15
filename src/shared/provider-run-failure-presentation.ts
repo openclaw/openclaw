@@ -37,6 +37,7 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
 
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
+export const ERROR_DETAILS_SEPARATOR = "\n\nError details: ";
 export { API_KEY_EXPIRED_ERROR_CODE } from "./provider-run-failure-shape.js";
 
 export const HARNESS_UPDATE_PRESENTATION = {

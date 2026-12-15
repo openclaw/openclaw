@@ -57,7 +57,10 @@ import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import { tryDispatchAcpReplyCore } from "./dispatch-acp.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
@@ -90,6 +93,49 @@ vi.mock("../../agents/tools/in-process-gateway.js", async (importOriginal) => {
     },
   };
 });
+
+async function installAcpDispatch(
+  state: OpenClawTestState,
+  backendId: string,
+  denyAutomations = false,
+) {
+  const cfg = withFullRuntimeReplyConfig({
+    agents: {
+      ownership: "explicit" as const,
+      entries: {
+        main: { workspace: state.path("main-workspace") },
+        work: { workspace: state.path("work-workspace") },
+      },
+      defaults: {
+        workspace: state.workspaceDir,
+        skipBootstrap: true,
+        model: { primary: "mock-openai/gpt-5.6-luna" },
+        models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
+      },
+    },
+    acp: { enabled: true, dispatch: { enabled: true }, backend: backendId },
+    plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
+    ...(denyAutomations ? { tools: { deny: ["automations"] } } : {}),
+  });
+  await state.writeConfig(cfg);
+  const registryBuilder = createPluginRegistry({
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    runtime: createPluginRuntimeMock(),
+    activateGlobalSideEffects: false,
+  });
+  const record = createPluginRecord({
+    id: "acpx",
+    origin: "bundled",
+    source: state.path("plugin", "acpx", "index.ts"),
+    status: "loaded",
+  });
+  const api = registryBuilder.createApi(record, { config: cfg });
+  registryBuilder.registry.plugins.push(record);
+  api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
+  setActivePluginRegistry(registryBuilder.registry);
+  initializeGlobalHookRunner(registryBuilder.registry);
+  return { cfg, registryBuilder };
+}
 
 type AcpOwnerScenario = {
   question: "none" | "confirmed";
@@ -366,40 +412,7 @@ it.each(["acp", "ordinary"] as const)("resets the explicit %s target", async (ta
       const acpSessionKey = ordinaryTarget ? "agent:work:acp:unrelated-reset" : sessionKey;
       const commandBody = ordinaryTarget ? "/reset" : "/reset continue";
       const backendId = "synthetic-reset-tail";
-      const cfg = withFullRuntimeReplyConfig({
-        agents: {
-          ownership: "explicit" as const,
-          entries: {
-            main: { workspace: state.path("main-workspace") },
-            work: { workspace: state.path("work-workspace") },
-          },
-          defaults: {
-            workspace: state.workspaceDir,
-            skipBootstrap: true,
-            model: { primary: "mock-openai/gpt-5.6-luna" },
-            models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
-          },
-        },
-        acp: { enabled: true, dispatch: { enabled: true }, backend: backendId },
-        plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
-      });
-      await state.writeConfig(cfg);
-      const registryBuilder = createPluginRegistry({
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-        runtime: createPluginRuntimeMock(),
-        activateGlobalSideEffects: false,
-      });
-      const record = createPluginRecord({
-        id: "acpx",
-        origin: "bundled",
-        source: state.path("plugin", "acpx", "index.ts"),
-        status: "loaded",
-      });
-      const api = registryBuilder.createApi(record, { config: cfg });
-      registryBuilder.registry.plugins.push(record);
-      api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
-      setActivePluginRegistry(registryBuilder.registry);
-      initializeGlobalHookRunner(registryBuilder.registry);
+      const { cfg, registryBuilder } = await installAcpDispatch(state, backendId);
       let recorder: UserTurnTranscriptRecorder | undefined;
       let initialSessionId: string | undefined;
       let initialLifecycleRevision: string | undefined;
@@ -796,41 +809,11 @@ it.each(loopbackOwnerScenarios)(
         const sessionKey = "agent:work:acp:loopback-owner";
         const otherSessionKey = "agent:work:acp:loopback-other";
         const backendId = "synthetic-loopback-owner";
-        const cfg = withFullRuntimeReplyConfig({
-          agents: {
-            ownership: "explicit" as const,
-            entries: {
-              main: { workspace: state.path("main-workspace") },
-              work: { workspace: state.path("work-workspace") },
-            },
-            defaults: {
-              workspace: state.workspaceDir,
-              skipBootstrap: true,
-              model: { primary: "mock-openai/gpt-5.6-luna" },
-              models: { "mock-openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } } },
-            },
-          },
-          acp: { enabled: true, dispatch: { enabled: true }, backend: backendId },
-          plugins: { enabled: true, allow: ["acpx"], entries: { acpx: { enabled: true } } },
-          ...(scenario.denyAutomations ? { tools: { deny: ["automations"] } } : {}),
-        });
-        await state.writeConfig(cfg);
-        const registryBuilder = createPluginRegistry({
-          logger: { info() {}, warn() {}, error() {}, debug() {} },
-          runtime: createPluginRuntimeMock(),
-          activateGlobalSideEffects: false,
-        });
-        const record = createPluginRecord({
-          id: "acpx",
-          origin: "bundled",
-          source: state.path("plugin", "acpx", "index.ts"),
-          status: "loaded",
-        });
-        const api = registryBuilder.createApi(record, { config: cfg });
-        registryBuilder.registry.plugins.push(record);
-        api.on("reply_dispatch", tryDispatchAcpReplyHook, { eligibleDispatchKinds: ["acp"] });
-        setActivePluginRegistry(registryBuilder.registry);
-        initializeGlobalHookRunner(registryBuilder.registry);
+        const { cfg, registryBuilder } = await installAcpDispatch(
+          state,
+          backendId,
+          scenario.denyAutomations,
+        );
         const schedulerCalls: string[] = [];
         const audit = createChannelAdmissionAudit({ enabled: true });
         const gateway = createContext(

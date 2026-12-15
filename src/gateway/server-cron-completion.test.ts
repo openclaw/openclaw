@@ -208,7 +208,7 @@ async function createCompletionFixture(
   };
   const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
-    assertMessages(scope, `[test]\n${text}`, {
+    assertMessages(scope, text, {
       model: "automation-result",
       openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
     });
@@ -476,9 +476,9 @@ describe("completion announcement", () => {
           onDeliverySettled,
         });
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ text: `[test]\nScheduled command failed.` }),
+          expect.objectContaining({ text: "Scheduled command failed." }),
         );
-        await fixture.assertText(`[test]\nScheduled command failed.`, {
+        await fixture.assertText("Scheduled command failed.", {
           provider: "openclaw",
           model: "automation-result",
         });
@@ -502,7 +502,7 @@ describe("completion announcement", () => {
           expect.objectContaining({ text: "Redacted cron update" }),
         );
         expect(fixture.hookInputs).toEqual([
-          `[test]\nSensitive cron update\n[Inspect run](https://control.example.invalid/automations?job=${fixture.job.id}&run=cron%3A${fixture.job.id}%3A1000)`,
+          `Sensitive cron update\n[Inspect run](https://control.example.invalid/automations?job=${fixture.job.id}&run=cron%3A${fixture.job.id}%3A1000)`,
         ]);
         await fixture.assertText("Redacted cron update");
       },
@@ -550,7 +550,7 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledOnce();
         expect(fixture.sendText.mock.calls[0]?.[0]).toMatchObject({
           to: "123",
-          text: `[test]\n${fixture.text}`,
+          text: fixture.text,
         });
         expect(result).toMatchObject({
           deliveryAttempted: true,
@@ -724,7 +724,7 @@ describe("completion announcement", () => {
           deliveryAttempted: true,
           deliveryError: undefined,
         });
-        const deliveredText = `[test]\n${text}`;
+        const deliveredText = text;
         expect(fixture.sendText).toHaveBeenCalledWith(
           expect.objectContaining({ text: deliveredText }),
         );

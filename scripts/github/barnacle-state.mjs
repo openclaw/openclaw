@@ -256,6 +256,46 @@ export function reader(github, checksGithub, context, budget) {
     }
     throw new Error("Stale PR pagination incomplete after 100 pages; checkpoint unchanged");
   };
+  const repositoryIssues = async (params, initialMaxPages = 100) => {
+    const issues = new Map();
+    const visited = new Set();
+    let position = {};
+    let maxPages = initialMaxPages;
+    for (let page = 0; page < maxPages; page++) {
+      const { data, headers } = await call(github.rest.issues.listForRepo, {
+        ...params,
+        per_page: 100,
+        ...position,
+      });
+      for (const issue of data) {
+        if (!issues.has(issue.number)) {
+          issues.set(issue.number, issue);
+        }
+      }
+      const next = headers?.link?.match(/<([^>]+)>;\s*rel="next"/i)?.[1];
+      if (!next) {
+        return [...issues.values()];
+      }
+      const query = new URL(next).searchParams;
+      const key = ["after", "before", "page"].find((name) => query.get(name));
+      if (!key) {
+        throw new Error("Stale issue pagination missing position; checkpoint unchanged");
+      }
+      const value = query.get(key);
+      if (key === "page") {
+        maxPages = Math.min(maxPages, 100);
+      }
+      const marker = `${key}:${value}`;
+      if (visited.has(marker)) {
+        throw new Error("Stale issue pagination repeated a position; checkpoint unchanged");
+      }
+      visited.add(marker);
+      position = { [key]: value };
+    }
+    throw new Error(
+      `Stale issue pagination incomplete after ${maxPages} pages; checkpoint unchanged`,
+    );
+  };
   const graphql = async (query, variables) => {
     take("graphql");
     const response = await checksGithub.graphql(query, { ...context.repo, ...variables });
@@ -270,6 +310,7 @@ export function reader(github, checksGithub, context, budget) {
     github,
     call,
     pages,
+    repositoryIssues,
     graphql,
     reserve,
     init,

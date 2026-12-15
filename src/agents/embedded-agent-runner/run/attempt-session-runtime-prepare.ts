@@ -294,6 +294,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         coveredToolNames: effectiveTools.map((tool) => tool.name),
       });
     },
+    attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
   );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
