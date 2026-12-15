@@ -12,6 +12,7 @@ import {
   hasReplyRestartResume,
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
@@ -387,6 +388,11 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
+  const adoptionFailure = readReplyInputLane(turnAdoptionLifecycle)?.adoptionFailure;
+  if (adoptionFailure) {
+    finalizeStatusInBackground("cancelled", "input adoption");
+    return { kind: "failed-retryable", error: adoptionFailure.error };
+  }
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (
     restartResumeSaved ||
