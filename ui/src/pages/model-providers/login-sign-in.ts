@@ -22,7 +22,7 @@ import type {
   ModelSetupWizardCompletion,
   ModelSetupWizardRunner,
 } from "../model-setup/wizard-runner.ts";
-import type { LoginChoice } from "./login-providers.ts";
+import { CLAUDE_SUBSCRIPTION_CHOICE, type LoginChoice } from "./login-providers.ts";
 
 type LoginScope = {
   context: ApplicationContext;
@@ -50,6 +50,7 @@ export function createLoginSignIn(
   const { runner } = host;
   let mode: "auth" | "activate" | "access" = "auth";
   let authProviderId: string | undefined;
+  let claudeSubscription = false;
   let authProviderLabel: string | undefined;
   let lastSignIn: { selectModel: boolean; restart: () => void } | undefined;
   let owner: { recoveryScope: string | null; agentId: string | null } | undefined;
@@ -105,14 +106,19 @@ export function createLoginSignIn(
   function adopt(selected: LoginChoice, allowSetup: boolean): void {
     const kind = selected.kind;
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
-    authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
+    claudeSubscription = selected.id === CLAUDE_SUBSCRIPTION_CHOICE;
+    authProviderLabel = claudeSubscription
+      ? selected.label
+      : kind === "secret"
+        ? undefined
+        : selected.groupLabel;
     const selectModel = allowSetup && kind !== "secret";
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
     lastSignIn = {
       selectModel,
       restart: () => {
-        runner.prepareSignIn(kind, label, brandId);
+        runner.prepareSignIn(claudeSubscription ? "custom" : kind, label, brandId);
         void host.run(() =>
           runner.start(id, "models.authLogin", selectModel ? { selectModel } : {}),
         );
@@ -268,6 +274,9 @@ export function createLoginSignIn(
     set mode(next: "auth" | "activate" | "access") {
       mode = next;
     },
+    get claudeSubscription() {
+      return claudeSubscription;
+    },
     get authProviderId() {
       return authProviderId;
     },
@@ -286,6 +295,7 @@ export function createLoginSignIn(
       owner = undefined;
       mode = "auth";
       authProviderId = undefined;
+      claudeSubscription = false;
       authProviderLabel = undefined;
       startStatus = undefined;
     },

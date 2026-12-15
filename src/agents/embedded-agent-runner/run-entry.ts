@@ -153,13 +153,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       },
     });
   }
-  const hookSelection = await resolveRunEntryModelSelection({
-    ...params,
-    workspaceDir: params.harness.workspaceDir,
-    assertCurrent,
-  });
+  const selectionLocked =
+    params.modelResolve?.modelSelectionLocked ||
+    (params.selection.sessionEntry?.agentRuntimeOverrideSource === "user" &&
+      params.selection.sessionEntry.agentRuntimeOverride === "claude-cli");
+  const hookSelection = selectionLocked
+    ? undefined
+    : await resolveRunEntryModelSelection({
+        ...params,
+        workspaceDir: params.harness.workspaceDir,
+        assertCurrent,
+      });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
-  const runSelection = params.modelResolve?.modelSelectionLocked
+  const runSelection = selectionLocked
     ? { ...params.selection, fallbacksOverride: [] }
     : hookOwnsFallbacks && hookSelection
       ? {

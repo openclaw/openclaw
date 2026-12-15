@@ -9,7 +9,21 @@ title: "Anthropic"
 Anthropic builds the **Claude** model family. OpenClaw supports two auth routes:
 
 - **API key** - Anthropic API access with usage-based billing
-- **Claude CLI** - reuse an existing Claude Code login through the installed executable on the same host
+- **Claude subscription** - use Claude Code on the computer running the Gateway
+
+In **Settings → Models**, choose **Claude → Connect → Claude subscription**.
+If Claude Code is missing, review the installation prompt for the named computer.
+Claude Code manages the login. Confirm the account before testing the model.
+Plan limits and extra usage charges may apply. A successful test does not prove
+that Anthropic billed the request against your included allowance.
+
+If you cannot open a browser on a remote Gateway, follow the displayed command
+once in a terminal on that computer as the Gateway user. Enter any sign-in code
+only in Claude Code, then retry in OpenClaw. Signing in on the computer running
+your browser does not sign in the remote Gateway.
+
+If you already have a default model, testing Claude leaves that default in place.
+Use the new chat button to try the verified connection without switching existing chats.
 
 ## Choose a model route
 

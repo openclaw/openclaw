@@ -92,3 +92,63 @@ it("shows distinct verification and activation phases before offering the named 
     unmountPage(page);
   }
 });
+
+it("starts the verified Claude chat without claiming to change an existing default", async () => {
+  const { context, request, answer } = loginHarness({
+    capabilities: [
+      {
+        provider: "anthropic",
+        apiKeySupported: true,
+        quickApiKeySetup: true,
+        loginOptions: [
+          {
+            id: "anthropic/claude-subscription",
+            brandId: "anthropic",
+            label: "Claude subscription",
+            kind: "oauth",
+            requiresSetup: true,
+            featured: true,
+          },
+        ],
+      },
+    ],
+  });
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) =>
+    method === "config.get"
+      ? {
+          config: { agents: { defaults: { model: { primary: "example/current" } } } },
+          hash: "hash",
+          valid: true,
+        }
+      : original(method, ...args),
+  );
+  const create = vi.fn(async () => null);
+  Object.assign(context, { sessions: { create, state: {} } });
+  const page = appendPage(context);
+  try {
+    await openPicker(page);
+    await selectProvider(page, "anthropic");
+    await startSelectedLogin(page, "Claude subscription");
+    await submitCredential(page);
+    answer.resolve({
+      done: true,
+      status: "done",
+      modelActivation: { modelRef: "anthropic/claude-test", modelName: "Claude test" },
+    });
+    const starter = () => page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
+    await waitForSolid(() => expect(starter()).not.toBeNull());
+    expect(page.querySelector(".model-setup-wizard__success-description")?.textContent).toContain(
+      "Your default is unchanged",
+    );
+    starter()!.click();
+    await waitForSolid(() =>
+      expect(create).toHaveBeenCalledWith(
+        { agentId: "writer", model: "anthropic/claude-test", agentRuntime: "claude-cli" },
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
+  } finally {
+    unmountPage(page);
+  }
+});

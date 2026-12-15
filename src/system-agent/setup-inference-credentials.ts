@@ -285,7 +285,10 @@ async function stagePreparedCandidate(
   }
   const config = projectSetupInferenceConfig({
     base: ctx.cfg,
-    prepared: preparedConfig,
+    prepared:
+      ctx.params.selectModel === false && !profile && agentRuntimeId === "claude-cli"
+        ? params.config
+        : preparedConfig,
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,

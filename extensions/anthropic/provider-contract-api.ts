@@ -4,6 +4,20 @@ const noopAuth = async () => ({ profiles: [] });
 
 export function createAnthropicAuthMethods() {
   return {
+    subscription: {
+      id: "subscription",
+      kind: "oauth" as const,
+      label: "Claude subscription",
+      run: noopAuth,
+      wizard: {
+        choiceId: "claude-subscription",
+        choiceLabel: "Claude subscription",
+        choiceHint:
+          "Use Claude Code on the Gateway computer. Plan limits and extra usage charges may apply.",
+        groupId: "anthropic",
+        groupLabel: "Claude",
+      },
+    },
     cli: {
       id: "cli",
       kind: "custom" as const,

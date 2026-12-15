@@ -14,6 +14,8 @@ import { hasProviderAccounts } from "./profiles-view.tsx";
 
 registerModelSetupEnglish();
 
+export const CLAUDE_SUBSCRIPTION_CHOICE = "anthropic/claude-subscription";
+
 export type LoginChoice = ProviderLoginOption & { authProvider: string };
 
 export type LoginProvider = {
@@ -97,8 +99,9 @@ export function buildLoginProviders({
   }
   for (const group of groups.values()) {
     const names = labels.get(group.id);
-    group.label =
-      names?.size === 1
+    group.label = group.choices.some((choice) => choice.id === CLAUDE_SUBSCRIPTION_CHOICE)
+      ? "Claude"
+      : names?.size === 1
         ? [...names][0]!
         : group.authProviders.length > 1
           ? formatRawProviderLabel(group.id)

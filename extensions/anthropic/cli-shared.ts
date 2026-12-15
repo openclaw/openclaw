@@ -11,6 +11,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeSortedUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveClaudeCommand } from "./cli-command.js";
 import { CLAUDE_CLI_BACKEND_ID, OPENCLAW_MCP_TOOL_PREFIX } from "./cli-constants.js";
 
 const CLAUDE_LEGACY_SKIP_PERMISSIONS_ARG = "--dangerously-skip-permissions";
@@ -447,6 +448,7 @@ export function normalizeClaudeBackendConfig(config: CliBackendConfig): CliBacke
   const input = config.input ?? "stdin";
   return {
     ...config,
+    command: config.command === "claude" ? resolveClaudeCommand() : config.command,
     output,
     liveSession:
       config.liveSession ?? (output === "jsonl" && input === "stdin" ? "claude-stdio" : undefined),

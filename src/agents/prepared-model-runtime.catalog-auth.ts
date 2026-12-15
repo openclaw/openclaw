@@ -513,12 +513,12 @@ export function createNativeLoginRecheck(
 ): (options?: { force?: boolean }) => void | Promise<void> {
   const { owners, index } = owner.pluginGeneration.pluginMetadataSnapshot;
   const refs = new Set(listManifestSyntheticAuthProviderRefs(index).map(owner.normalizeProvider));
-  const providerIds = eligibleProviders.filter(
+  const providerIds = [...preparedSyntheticAuthProviderScope(eligibleProviders)].filter(
     (provider) => owners.cliBackends.has(provider) && refs.has(provider),
   );
   let checkedAt = Date.now();
   let pending: Promise<void> | undefined;
-  const recheck = async () => {
+  const recheck = async (force?: boolean) => {
     owner.assertCurrent();
     const { input, env } = owner.agentFacts;
     const signal = AbortSignal.any([owner.retirementSignal, AbortSignal.timeout(180_000)]);
@@ -529,7 +529,7 @@ export function createNativeLoginRecheck(
       },
       async () => {
         const credentials = await prepareAmbientAgentCredentialsForDiscovery({
-          config: input.config,
+          config: force ? { ...input.config } : input.config,
           env,
           workspaceDir: input.workspaceDir,
           authoritativeSyntheticAuthProviderRefs: providerIds,
@@ -571,7 +571,7 @@ export function createNativeLoginRecheck(
     checkedAt = now;
     pending = runInDetachedAsyncContext(async () => {
       owner.assertCurrent();
-      await runWithPreparedPluginGeneration(owner, recheck);
+      await runWithPreparedPluginGeneration(owner, () => recheck(options?.force));
     })
       .catch((error: unknown) => {
         if (

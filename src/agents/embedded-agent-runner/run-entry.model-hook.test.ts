@@ -12,6 +12,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import { resetFallbackSkipCacheForTest } from "../fallback-skip-cache.test-support.js";
+import { harnessRegistry } from "../model-catalog-fixtures.test-support.js";
 import {
   prepareCandidateModelProfile,
   prepareProvisionalModelProfile,
@@ -79,12 +80,13 @@ it("stops a late routing result when the logical run closes before admission", a
   });
 });
 
-it.each<[string, string[] | undefined, string[], boolean, boolean]>([
+it.each<[string, string[] | undefined, string[], boolean, boolean | "claude-cli"]>([
   ["empty", [], ["local"], false, false],
   ["local-only", ["fixture/local-backup"], ["local", "local-backup"], true, false],
   ["null", null as unknown as string[], ["local"], false, false],
   ["bare string", "fixture/local-backup" as unknown as string[], ["local"], false, false],
   ["omitted", undefined, ["primary", "configured-backup"], true, false],
+  ["Claude subscription", undefined, ["primary"], false, "claude-cli"],
   ["locked", ["fixture/local-backup"], ["primary"], false, true],
 ])(
   "uses the %s hook fallback chain at the logical run boundary",
@@ -101,7 +103,8 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
           fallbacksOverride,
         };
       });
-      const registry = createEmptyPluginRegistry();
+      const registry =
+        locked === "claude-cli" ? harnessRegistry(locked) : createEmptyPluginRegistry();
       registry.typedHooks.push({
         pluginId: "local-routing",
         hookName: "before_model_resolve",
@@ -119,7 +122,18 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
           provider: "fixture",
           model: "primary",
           agentDir: state.agentDir(),
-          ...(locked ? { fallbacksOverride: [] } : {}),
+          ...(locked === "claude-cli"
+            ? {
+                sessionEntry: {
+                  sessionId: name,
+                  updatedAt: 1,
+                  agentRuntimeOverride: locked,
+                  agentRuntimeOverrideSource: "user" as const,
+                },
+              }
+            : locked
+              ? { fallbacksOverride: [] }
+              : {}),
         },
         modelResolve: {
           prompt: "Synthetic local-only request",
@@ -127,14 +141,17 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
             {},
             { prepare: async () => void dispatchOrder.push("adopt") },
           ),
-          modelSelectionLocked: locked,
+          modelSelectionLocked: locked === true,
           awaitSessionDiffBaseline: () => {
             captureAwaited.resolve();
             return capture.promise;
           },
         },
         identity: { runId: `hook-${name}`, agentId: "main", sessionId: name },
-        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        harness: createDirectHarness(
+          state.workspaceDir,
+          locked === "claude-cli" ? locked : "openclaw",
+        ),
         behavior: { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
         runCandidate: async (provider, model, options) => {
@@ -145,7 +162,9 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
           return makeResult({ provider, model });
         },
       });
-      if (!locked) {
+      if (locked) {
+        capture.resolve();
+      } else {
         try {
           await awaitGateBeforeSettlement(
             captureAwaited.promise,

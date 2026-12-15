@@ -320,7 +320,7 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
   }
 });
 
-it("points a signed-out Claude CLI route at claude auth login", async () => {
+it("reports signed-out Claude CLI and admits an explicit selection immediately after login", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
   const entry: ModelCatalogEntry = {
@@ -351,6 +351,22 @@ it("points a signed-out Claude CLI route at claude auth login", async () => {
     message:
       "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
   });
+  Object.assign(owner, {
+    recheckNativeLogin: (options?: { force?: boolean }) => {
+      if (options?.force) {
+        Object.assign(owner, { authModes: { "claude-cli": { source: "native", mode: "oauth" } } });
+      }
+    },
+  });
+  await expect(
+    preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: entry.provider,
+      model: entry.id,
+      runtimeId: "claude-cli",
+    }),
+  ).resolves.toMatchObject({ kind: "ready", runtimeId: "claude-cli" });
 });
 
 it.each([

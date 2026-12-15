@@ -1181,6 +1181,10 @@ const enSettings = {
       noAccounts: "No saved accounts for this provider yet.",
       connectAccount: "Add an account",
       apiKeyHint: "Use an API key from your provider account.",
+      claudeApiHint: "Anthropic bills API usage separately from your Claude subscription.",
+      claudeVerified:
+        "Tested {model} through Claude Code. Your default is unchanged. Start a chat below to use this connection.",
+      claudeSelected: "Tested {model} through Claude Code and selected it for new chats.",
       apiKeyFor: "{provider} API key",
       compareMethods: "Compare sign-in methods",
       noProviders: "No providers available yet.",
