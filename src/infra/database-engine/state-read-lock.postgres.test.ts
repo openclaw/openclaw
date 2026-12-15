@@ -17,6 +17,7 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { readUserBackgroundCommand } from "../../state/user-background.kernel.js";
 import {
   ensureUserBackgroundSchema,
@@ -281,7 +282,7 @@ it.skipIf(!connection)(
     let write: Promise<number> | undefined;
     let unsubscribe: (() => void) | undefined;
     try {
-      const facts = withEngineStoreAdmission(() => {
+      const { facts, expectedIdentity } = withEngineStoreAdmission(() => {
         const database = openOpenClawStateDatabase(options);
         const physical = getPostgresPhysicalFacts(database.db);
         assert(physical, "Expected PostgreSQL state admission");
@@ -295,16 +296,23 @@ it.skipIf(!connection)(
             role: "gateway",
           },
         });
-        return physical;
+        const { identity } = captureOpenClawStateWorkerContext(options).admission;
+        return {
+          facts: physical,
+          expectedIdentity: `${identity.key}:${identity.birthtime ?? ""}`,
+        };
       });
       namespace = facts.namespace;
       const initial = { version: 1, profiles: {} };
       const replacement = { ...initial, order: {} };
       await writeConfigMachineStateAsync("authProfiles.store", initial, options);
-      const events: string[] = [];
+      const events: { kind: string; identity: unknown }[] = [];
       const committed: unknown[] = [];
       unsubscribe = authProfileCredentialPublication.subscribeFacts((change) => {
-        events.push(change.kind);
+        events.push({
+          kind: change.kind,
+          identity: change.kind === "committed" ? change.receipt.source.identity : change.identity,
+        });
         if (change.kind === "committed") {
           committed.push(change.receipt.facts.get("store"));
         }
@@ -321,19 +329,36 @@ it.skipIf(!connection)(
         createHash("sha256").update(facts.storeId).digest().readBigInt64BE().toString(),
       ]);
       write = writeConfigMachineStateAsync("  authProfiles.store  ", replacement, options);
-      void write.catch(() => {});
-      await vi.waitFor(async () => {
+      const waitingForLock = vi.waitFor(async () => {
         const waiting = await blocker.query(
           "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
         );
         expect(waiting.rows).toHaveLength(1);
       });
-      expect(events).toEqual(["pending"]);
+      try {
+        await Promise.race([
+          waitingForLock,
+          write.then(() => {
+            throw new Error("Credential write completed while the shared store lock was held");
+          }),
+        ]);
+      } finally {
+        await waitingForLock.catch(() => {});
+      }
+      expect(events).toEqual([{ kind: "pending", identity: expectedIdentity }]);
       expect(committed).toEqual([]);
-      expect(await readRow()).toEqual([{ value_json: JSON.stringify(initial) }]);
+      const lockedRow = await blocker.query(
+        `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = $1 FOR UPDATE NOWAIT`,
+        ["authProfiles.store"],
+      );
+      expect(lockedRow.rows).toEqual([{ value_json: JSON.stringify(initial) }]);
       await blocker.query("ROLLBACK");
       expect(await write).toBeGreaterThan(0);
-      expect(events).toEqual(["pending", "committed", "settled"]);
+      expect(events).toEqual([
+        { kind: "pending", identity: expectedIdentity },
+        { kind: "committed", identity: expectedIdentity },
+        { kind: "settled", identity: expectedIdentity },
+      ]);
       expect(committed).toEqual([{ kind: "postimage", value: replacement }]);
       expect(await readRow()).toEqual([{ value_json: JSON.stringify(replacement) }]);
     } finally {
