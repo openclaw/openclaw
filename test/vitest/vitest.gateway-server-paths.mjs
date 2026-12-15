@@ -770,6 +770,19 @@ export const gatewayServerExcludedTestFiles = [
   ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
 ];
 
+export const gatewayServerTestInclude = [
+  "src/gateway/**/*server*.test.ts",
+  ...gatewayServerBackedHttpTestFiles,
+];
+
+export const gatewayServerTestExclude = [
+  ...databaseWorkerCoreTestFiles,
+  ...gatewayDatabaseWorkerTestFiles,
+  "src/gateway/server-methods/**/*.test.ts",
+  ...gatewayServerExcludedTestFiles,
+  ...gatewayServerIsolatedTestFiles,
+];
+
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);
 const gatewayServerExcludedTestFileSet = new Set(gatewayServerExcludedTestFiles);
 const gatewayServerIsolatedTestFileSet = new Set(gatewayServerIsolatedTestFiles);
