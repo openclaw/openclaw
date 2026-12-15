@@ -245,15 +245,20 @@ function SystemsInventory(props: { controller: Systems }) {
     );
   };
   const machines = createMemo(() => rows().filter(isMachine));
+  // Name order lists every machine together; the status sorts split online and offline groups.
+  const byName = () => controller().state.sortMode === "name";
   const onlineMachines = createMemo(() =>
-    machines()
-      .filter((row) => row.environment.status === "available")
-      .toSorted(
-        (a, b) => Number(b.environment.id === "gateway") - Number(a.environment.id === "gateway"),
-      ),
+    byName()
+      ? machines()
+      : machines()
+          .filter((row) => row.environment.status === "available")
+          .toSorted(
+            (a, b) =>
+              Number(b.environment.id === "gateway") - Number(a.environment.id === "gateway"),
+          ),
   );
   const offlineMachines = createMemo(() =>
-    machines().filter((row) => row.environment.status !== "available"),
+    byName() ? [] : machines().filter((row) => row.environment.status !== "available"),
   );
   const workspaces = createMemo(() => {
     const byHost = new Map<string, number>();
@@ -281,6 +286,28 @@ function SystemsInventory(props: { controller: Systems }) {
     );
     return t("systems.overviewMeta", { online: String(online.length), cores: String(cores) });
   });
+  const offlineFirst = () => controller().state.sortMode === "offline-first";
+  const offlineGroup = () => (
+    <Show when={offlineMachines().length}>
+      <details
+        class="systems-group systems-group--offline"
+        data-group="offline"
+        open={
+          offlineFirst() ||
+          controller().state.statusFilter === "offline" ||
+          offlineMachines().some((row) => row.environment.id === controller().state.selectedId)
+        }
+      >
+        <summary>
+          <Icon name="chevronRight" />
+          {t("systems.offlineGroup", { count: String(offlineMachines().length) })}
+        </summary>
+        <For each={offlineMachines()} keyed={(row) => row.environment.id}>
+          {renderRow}
+        </For>
+      </details>
+    </Show>
+  );
   return (
     <section class="systems-sidebar" aria-label={t("systems.inventory")}>
       <div class="systems-filter">
@@ -361,6 +388,7 @@ function SystemsInventory(props: { controller: Systems }) {
             </span>
           </button>
         </Show>
+        {offlineFirst() ? offlineGroup() : null}
         <Show when={onlineMachines().length}>
           <section class="systems-group" data-group="machines">
             <h3>{t("systems.machines")}</h3>
@@ -406,24 +434,7 @@ function SystemsInventory(props: { controller: Systems }) {
             </For>
           </section>
         </Show>
-        <Show when={offlineMachines().length}>
-          <details
-            class="systems-group systems-group--offline"
-            data-group="offline"
-            open={
-              controller().state.statusFilter === "offline" ||
-              offlineMachines().some((row) => row.environment.id === controller().state.selectedId)
-            }
-          >
-            <summary>
-              <Icon name="chevronRight" />
-              {t("systems.offlineGroup", { count: String(offlineMachines().length) })}
-            </summary>
-            <For each={offlineMachines()} keyed={(row) => row.environment.id}>
-              {renderRow}
-            </For>
-          </details>
-        </Show>
+        {offlineFirst() ? null : offlineGroup()}
         {controller().state.inventory !== null && rows().length === 0 ? (
           <p class="systems-sidebar__empty">
             {t(

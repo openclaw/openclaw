@@ -130,14 +130,12 @@ export function startNodeHostConnection({
     const connectionClient = publicationClient;
     let failureLogged = false;
     const publish = async () => {
-      if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
-        return;
-      }
       try {
+        // Sample first so the single ownership check below also covers the detail read's await.
         const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
           ? await sampleNodeHostStatsDetails()
           : sampleNodeHostStats();
-        if (generation !== gatewayConnectionGeneration) {
+        if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
           return;
         }
         const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, stats);

@@ -8,7 +8,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 
-export const SYSTEMS_HISTORY_DEFAULT_WINDOW_MS = 60 * 60 * 1000;
+const SYSTEMS_HISTORY_DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 // Nodes publish once a minute; the cap bounds memory if a client publishes faster.
 const MAX_SAMPLES_PER_SERIES = (2 * SYSTEMS_HISTORY_MAX_WINDOW_MS) / NODE_HOST_STATS_INTERVAL_MS;
 const log = createSubsystemLogger("gateway/systems");

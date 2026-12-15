@@ -12,6 +12,8 @@ import {
   systemAbilities,
 } from "./systems-fleet.ts";
 import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
+import { ExpandableList } from "./systems-machine-rail.tsx";
+import { HistoryError } from "./systems-machine.tsx";
 import { SessionLink } from "./systems-session-link.tsx";
 import { systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
@@ -70,23 +72,26 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
   );
   const reporting = createMemo(() => online().filter((row) => systemMeasurements(row)));
   const from = () => props.now - rangeMs(controller());
+  // Each total only counts machines that report that metric; none reporting renders "—", not 0.
   const totals = createMemo(() => {
-    let cores = 0;
-    let load = 0;
-    let memoryUsed = 0;
-    let memoryTotal = 0;
-    let diskFree = 0;
-    let diskTotal = 0;
-    for (const row of reporting()) {
-      const stats = systemMeasurements(row)!;
-      cores += stats.cpuCount;
-      load += stats.loadAverage?.[0] ?? 0;
-      memoryUsed += stats.memoryTotalBytes - stats.memoryFreeBytes;
-      memoryTotal += stats.memoryTotalBytes;
-      diskFree += stats.diskAvailableBytes ?? 0;
-      diskTotal += stats.diskTotalBytes ?? 0;
-    }
-    return { cores, load, memoryUsed, memoryTotal, diskFree, diskTotal };
+    const sum = (values: (number | undefined)[]) => {
+      const known = values.filter((value): value is number => value !== undefined);
+      return known.length ? known.reduce((total, value) => total + value, 0) : undefined;
+    };
+    const stats = reporting().map((row) => systemMeasurements(row)!);
+    const loaded = stats.filter((entry) => entry.loadAverage !== undefined);
+    const disked = stats.filter(
+      (entry) => entry.diskTotalBytes !== undefined && entry.diskAvailableBytes !== undefined,
+    );
+    return {
+      cores: sum(stats.map((entry) => entry.cpuCount)),
+      loadCores: sum(loaded.map((entry) => entry.cpuCount)),
+      load: sum(loaded.map((entry) => entry.loadAverage![0])),
+      memoryUsed: sum(stats.map((entry) => entry.memoryTotalBytes - entry.memoryFreeBytes)),
+      memoryTotal: sum(stats.map((entry) => entry.memoryTotalBytes)),
+      diskFree: sum(disked.map((entry) => entry.diskAvailableBytes)),
+      diskTotal: sum(disked.map((entry) => entry.diskTotalBytes)),
+    };
   });
   const fleetLoad = createMemo(() =>
     fleetSeries(
@@ -123,29 +128,35 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           </div>
           <div>
             <dt>{t("systems.cores")}</dt>
-            <dd class="systems-num">{totals().cores || "—"}</dd>
+            <dd class="systems-num">{totals().cores ?? "—"}</dd>
           </div>
           <div>
             <dt>{t("systems.busy")}</dt>
             <dd class="systems-num">
-              {totals().cores
-                ? `${Math.min(100, Math.round((totals().load / totals().cores) * 100))}%`
+              {totals().load !== undefined && totals().loadCores
+                ? `${Math.min(100, Math.round((totals().load! / totals().loadCores!) * 100))}%`
                 : "—"}
-              <small>{t("systems.coresBusy", { count: totals().load.toFixed(1) })}</small>
+              <Show when={totals().load !== undefined}>
+                <small>{t("systems.coresBusy", { count: totals().load!.toFixed(1) })}</small>
+              </Show>
             </dd>
           </div>
           <div>
             <dt>{t("systems.memory")}</dt>
             <dd class="systems-num">
               {formatBytes(totals().memoryUsed)}
-              <small>/ {formatBytes(totals().memoryTotal)}</small>
+              <Show when={totals().memoryTotal !== undefined}>
+                <small>/ {formatBytes(totals().memoryTotal)}</small>
+              </Show>
             </dd>
           </div>
           <div>
             <dt>{t("systems.diskFree")}</dt>
             <dd class="systems-num">
               {formatBytes(totals().diskFree)}
-              <small>/ {formatBytes(totals().diskTotal)}</small>
+              <Show when={totals().diskTotal !== undefined}>
+                <small>/ {formatBytes(totals().diskTotal)}</small>
+              </Show>
             </dd>
           </div>
         </dl>
@@ -175,8 +186,9 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
             from={from()}
             to={props.now}
             height={56}
-            floorMax={Math.max(1, totals().cores * 0.1)}
+            floorMax={Math.max(1, (totals().loadCores ?? 0) * 0.1)}
           />
+          <HistoryError controller={controller()} />
         </div>
       </section>
       <div class="systems-cards">
@@ -196,26 +208,22 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
         <section class="systems-panel" aria-label={t("systems.sessionsByMachine")}>
           <header>
             <h2>{t("systems.sessionsByMachine")}</h2>
-            <span class="systems-num">
-              {t("systems.activeCount", { count: String(sessions().length) })}
-            </span>
+            <span class="systems-num">{countLabel("systems.sessionCount", sessions().length)}</span>
           </header>
           <Show
             when={sessions().length}
             fallback={<p class="systems-panel__empty">{t("systems.noRelatedSessions")}</p>}
           >
-            <ul class="systems-session-list">
-              <For each={sessions().slice(0, 8)}>
-                {(entry) => (
-                  <li>
-                    <span class="systems-session-list__machine text-ellipsis">
-                      {systemName(entry.machine)}
-                    </span>
-                    <SessionLink controller={controller()} relation={entry.relation} />
-                  </li>
-                )}
-              </For>
-            </ul>
+            <ExpandableList items={sessions()} class="systems-session-list">
+              {(entry) => (
+                <>
+                  <span class="systems-session-list__machine text-ellipsis">
+                    {systemName(entry.machine)}
+                  </span>
+                  <SessionLink controller={controller()} relation={entry.relation} />
+                </>
+              )}
+            </ExpandableList>
           </Show>
         </section>
         <Show when={offline().length}>

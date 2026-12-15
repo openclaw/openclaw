@@ -12,6 +12,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
 import {
   loadSystemsInventory,
@@ -70,6 +71,7 @@ type SystemsState = {
   range: SystemsRangeId;
   screenOpen: boolean;
   desktopSetupError: string | null;
+  historyError: string | null;
 };
 
 export type Systems = ReturnType<typeof createSystems>;
@@ -85,6 +87,7 @@ export function createSystems(context: ApplicationContext) {
     range: "1h",
     screenOpen: false,
     desktopSetupError: null,
+    historyError: null,
   };
   let presentationScope = gatewayPresentationScope(context.gateway);
   const lifecycle = createGatewayConnectionLifecycle(context.gateway.snapshot);
@@ -95,6 +98,8 @@ export function createSystems(context: ApplicationContext) {
   let desktopSetupRequest: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let historyRequest: { controller: AbortController; windowMs: number } | undefined;
   let historyWindowMs = 0;
+  // Gateway clock reading of the last history response; polls ask only for samples after it.
+  let historySyncedAtMs: number | undefined;
   let subscriptions: Array<() => void> = [];
 
   type TelemetrySource = "systemInfo" | "nodes";
@@ -256,37 +261,61 @@ export function createSystems(context: ApplicationContext) {
     }
   }
 
-  async function loadHistory(): Promise<void> {
-    const windowMs = SYSTEMS_RANGES.find((range) => range.id === state.range)!.ms;
+  /** Widens the loaded window when the range needs it; otherwise, if `poll`, reads newer samples. */
+  async function loadHistory(poll = true): Promise<void> {
+    const windowMs = Math.max(
+      SYSTEMS_RANGES.find((range) => range.id === state.range)!.ms,
+      SYSTEMS_RANGES[1].ms,
+    );
+    const widen = windowMs > historyWindowMs;
     const scope = lifecycle.capture();
     if (
       !active ||
       !current() ||
       !scope ||
-      windowMs <= historyWindowMs ||
-      (historyRequest && historyRequest.windowMs >= windowMs) ||
+      (historyRequest && (!widen || historyRequest.windowMs >= windowMs)) ||
+      (!widen && (!poll || historySyncedAtMs === undefined))
+    ) {
+      return;
+    }
+    if (
       !canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
         requireAdvertisement: true,
       })
     ) {
+      // Live samples still draw the charts; say why earlier readings are missing.
+      if (widen && state.historyError === null) {
+        state.historyError = t("systems.historyUnsupported");
+        notify();
+      }
       return;
     }
     historyRequest?.controller.abort();
-    const request = { controller: new AbortController(), windowMs };
+    const request = { controller: new AbortController(), windowMs: widen ? windowMs : 0 };
     historyRequest = request;
     try {
       const history = await scope.client.request<SystemsHistoryResult>(
         "systems.history",
-        { windowMs: Math.max(windowMs, SYSTEMS_RANGES[1].ms) },
+        widen ? { windowMs } : { windowMs: historyWindowMs, sinceMs: historySyncedAtMs },
         { signal: request.controller.signal },
       );
       if (historyRequest === request && lifecycle.isCurrent(scope) && current()) {
-        historyWindowMs = Math.max(windowMs, SYSTEMS_RANGES[1].ms);
+        historyWindowMs = Math.max(historyWindowMs, windowMs);
+        historySyncedAtMs = history.sampledAtMs;
+        state.historyError = null;
         applyHistory(history);
         notify();
       }
-    } catch {
-      // History only fills the charts sooner; live samples keep arriving without it.
+    } catch (error) {
+      if (
+        !(error instanceof DOMException && error.name === "AbortError") &&
+        historyRequest === request &&
+        lifecycle.isCurrent(scope) &&
+        current()
+      ) {
+        state.historyError = formatUiError(error);
+        notify();
+      }
     } finally {
       if (historyRequest === request) {
         historyRequest = undefined;
@@ -331,6 +360,8 @@ export function createSystems(context: ApplicationContext) {
   function resetTelemetry(): void {
     telemetry.clear();
     historyWindowMs = 0;
+    historySyncedAtMs = undefined;
+    state.historyError = null;
   }
 
   function clear(): void {
@@ -384,9 +415,7 @@ export function createSystems(context: ApplicationContext) {
     cancelRefresh();
     const pending = inventoryRequest.run(refreshIntent);
     const receipt = inventoryRequest.read;
-    void refreshTelemetry({ inventory: true, fresh: refreshIntent === "manual" }).then(() =>
-      loadHistory(),
-    );
+    void refreshTelemetry({ inventory: true, fresh: refreshIntent === "manual" });
     await pending;
     if (inventoryRequest.read === receipt && refreshQueued) {
       void refresh();
@@ -485,6 +514,8 @@ export function createSystems(context: ApplicationContext) {
       }
     };
     await Promise.all(sources.map(sample));
+    // Gateway-held history carries what live polls do not (Gateway network counters, gaps).
+    await loadHistory();
   }
   return {
     context,
@@ -535,6 +566,11 @@ export function createSystems(context: ApplicationContext) {
     },
     setRange(range: SystemsRangeId): void {
       state.range = range;
+      notify();
+      void loadHistory(false);
+    },
+    retryHistory(): void {
+      state.historyError = null;
       notify();
       void loadHistory();
     },

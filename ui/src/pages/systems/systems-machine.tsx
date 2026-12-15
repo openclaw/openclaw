@@ -6,10 +6,17 @@ import { SystemsChart, nearestPoint, type ChartLine } from "./systems-chart.tsx"
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import { formatUptime } from "./systems-fleet.ts";
 import { clockFormat, formatBytes, formatLoad, formatRate, rangeMs } from "./systems-format.ts";
-import { CanDo, ConnectionCard, RunningHere, ScreenCard } from "./systems-machine-rail.tsx";
+import { CanDo, ConnectionCard, RelatedSessions, ScreenCard } from "./systems-machine-rail.tsx";
 import { systemPlatform } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
-import { latestValue, metricSeries, systemFacts, systemMeasurements } from "./systems-telemetry.ts";
+import {
+  latestValue,
+  metricSeries,
+  systemFacts,
+  systemMeasurements,
+  volumeSeries,
+  type SeriesPoint,
+} from "./systems-telemetry.ts";
 
 type ChartRow = {
   id: string;
@@ -21,6 +28,37 @@ type ChartRow = {
   format: (value: number | undefined) => string;
   detail?: string;
 };
+
+function diskDelta(points: readonly SeriesPoint[], range: string): string | undefined {
+  const values = points.flatMap((point) => (point.value === null ? [] : [point.value]));
+  const delta = values.length > 1 ? values.at(-1)! - values[0]! : 0;
+  return Math.abs(delta) >= 1024 ** 3
+    ? t("systems.diskDelta", {
+        value: `${delta > 0 ? "+" : "−"}${bytes(Math.abs(delta))}`,
+        range,
+      })
+    : undefined;
+}
+
+/** Shown wherever charts draw from Gateway history, so a failed read is never silent. */
+export function HistoryError(props: { controller: Systems }) {
+  return (
+    <Show when={props.controller.state.historyError}>
+      {(error) => (
+        <p class="systems-callout--error systems-history-error" role="alert">
+          <span>{t("systems.historyError", { error: error() })}</span>
+          <button
+            type="button"
+            class="btn btn--sm systems-focus"
+            onClick={() => props.controller.retryHistory()}
+          >
+            {t("systems.retry")}
+          </button>
+        </p>
+      )}
+    </Show>
+  );
+}
 
 export function SystemsMachinePage(props: {
   controller: Systems;
@@ -48,8 +86,8 @@ export function SystemsMachinePage(props: {
     const start = from();
     const cpuCount = stats()?.cpuCount;
     const memoryTotal = stats()?.memoryTotalBytes;
-    const disk = metricSeries(samples, "disk", start);
     const network = metricSeries(samples, "network", start);
+    const range = t(`systems.rangeLong.${controller().state.range}`);
     const rows: ChartRow[] = [
       {
         id: "load",
@@ -78,25 +116,35 @@ export function SystemsMachinePage(props: {
             : undefined,
       },
     ];
-    if (disk.some((point) => point.value !== null)) {
-      const values = disk.flatMap((point) => (point.value === null ? [] : [point.value]));
-      const delta = values.length > 1 ? values.at(-1)! - values[0]! : 0;
-      rows.push({
-        id: "disk",
-        label: t("systems.diskFree"),
-        hint: stats()?.diskTotalBytes
-          ? t("systems.ofTotalBytes", { total: bytes(stats()!.diskTotalBytes!) })
-          : "",
-        lines: [{ points: disk, tone: "disk", fill: true }],
-        format: formatBytes,
-        detail:
-          Math.abs(delta) >= 1024 ** 3
-            ? t("systems.diskDelta", {
-                value: `${delta > 0 ? "+" : "−"}${bytes(Math.abs(delta))}`,
-                range: t(`systems.rangeLong.${controller().state.range}`),
-              })
-            : undefined,
-      });
+    const volumes = stats()?.disks ?? [];
+    if (volumes.length > 1) {
+      // One chart per mounted volume so a nearly full secondary disk stays visible.
+      for (const volume of volumes) {
+        const points = volumeSeries(samples, volume.path, start);
+        rows.push({
+          id: `disk:${volume.path}`,
+          label: t("systems.diskFree"),
+          hint: t("systems.volumeHint", { path: volume.path, total: bytes(volume.totalBytes) }),
+          lines: [{ points, tone: "disk", fill: true }],
+          floorMax: volume.totalBytes,
+          format: formatBytes,
+          detail: diskDelta(points, range),
+        });
+      }
+    } else {
+      const disk = metricSeries(samples, "disk", start);
+      if (disk.some((point) => point.value !== null)) {
+        rows.push({
+          id: "disk",
+          label: t("systems.diskFree"),
+          hint: stats()?.diskTotalBytes
+            ? t("systems.ofTotalBytes", { total: bytes(stats()!.diskTotalBytes!) })
+            : "",
+          lines: [{ points: disk, tone: "disk", fill: true }],
+          format: formatBytes,
+          detail: diskDelta(disk, range),
+        });
+      }
     }
     if (network.some((point) => point.value !== null) || stats()?.networkRxBytes !== undefined) {
       rows.push({
@@ -166,6 +214,7 @@ export function SystemsMachinePage(props: {
       </Show>
       <div class="systems-machine-grid">
         <section class="systems-charts" aria-label={t("systems.telemetry")}>
+          <HistoryError controller={controller()} />
           <Show
             when={stats()}
             fallback={<p class="systems-panel__empty">{t("systems.noTelemetry")}</p>}
@@ -223,7 +272,7 @@ export function SystemsMachinePage(props: {
             canView={canView()}
             loading={props.loading}
           />
-          <RunningHere controller={controller()} row={props.row} />
+          <RelatedSessions controller={controller()} row={props.row} />
           <CanDo row={props.row} />
           <ConnectionCard controller={controller()} row={props.row} now={props.now} />
         </aside>

@@ -529,9 +529,30 @@ describe("Systems workspace", () => {
     flush();
 
     await choose("sort:name");
+    expect(group("machines")).toEqual([
+      "Álpha",
+      "Be\u0301ta",
+      "Delta laptop",
+      "Test Gateway",
+      "Zulu laptop",
+    ]);
+    expect(sidebar.querySelector('[data-group="offline"]')).toBeNull();
     expect(group("workers")).toEqual(["Cloud worker", "Preparing worker", "Retained worker"]);
+    await choose("sort:offline-first");
+    expect(names()).toEqual([
+      "Command center",
+      "Álpha",
+      "Delta laptop",
+      "Test Gateway",
+      "Be\u0301ta",
+      "Zulu laptop",
+      "Retained worker",
+      "Cloud worker",
+      "Preparing worker",
+    ]);
+    expect(sidebar.querySelector<HTMLDetailsElement>('[data-group="offline"]')?.open).toBe(true);
     await choose("status:offline");
-    expect(names()).toEqual(["Command center", "Retained worker", "Álpha", "Delta laptop"]);
+    expect(names()).toEqual(["Command center", "Álpha", "Delta laptop", "Retained worker"]);
     expect(sidebar.querySelector<HTMLDetailsElement>('[data-group="offline"]')?.open).toBe(true);
     expect(text(page, "h1")).toBe("Zulu laptop");
 
@@ -697,6 +718,31 @@ describe("Systems workspace", () => {
     await waitForSolid(() => expect(calls(request, "systems.history")).toHaveLength(2));
     expect(calls(request, "systems.history")[1]?.[1]).toEqual({ windowMs: 6 * 60 * 60_000 });
     expect(controller.telemetryHistory(host.id)).toHaveLength(4);
+    // Polls keep Gateway-held series (such as Gateway network counters) moving.
+    await controller.refreshTelemetry();
+    expect(calls(request, "systems.history")[2]?.[1]).toEqual({
+      windowMs: 6 * 60 * 60_000,
+      sinceMs: now,
+    });
+  });
+
+  it("shows a failed history read and retries it", async () => {
+    let fail = true;
+    const { controller } = harness(undefined, undefined, {
+      "systems.history": () => {
+        if (fail) {
+          throw new Error("history offline");
+        }
+        return { sampledAtMs: Date.now(), intervalMs: 60_000, gateway: [], nodes: [] };
+      },
+    });
+    const { page } = await mount(controller);
+    await waitForContent(page, ".systems-history-error", "history offline");
+    fail = false;
+    page.querySelector<HTMLButtonElement>(".systems-history-error button")!.click();
+    await waitForSolid(() => expect(controller.state.historyError).toBeNull());
+    flush();
+    expect(page.querySelector(".systems-history-error")).toBeNull();
   });
 
   it("re-reads worker lifecycle when a session placement changes", async () => {

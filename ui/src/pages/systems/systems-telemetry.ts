@@ -1,9 +1,9 @@
 import type { SystemInfoResult, SystemsHostSample } from "@openclaw/gateway-protocol";
 import type { SystemsInventoryRow } from "./systems-data.ts";
 
-export const SYSTEMS_GATEWAY_STALE_MS = 30_000;
-export const SYSTEMS_NODE_STALE_MS = 120_000;
-export const SYSTEMS_HISTORY_RETENTION_MS = 6 * 60 * 60 * 1000;
+const SYSTEMS_GATEWAY_STALE_MS = 30_000;
+const SYSTEMS_NODE_STALE_MS = 120_000;
+const SYSTEMS_HISTORY_RETENTION_MS = 6 * 60 * 60 * 1000;
 // A gap longer than this between samples is drawn as a break, not a straight line.
 const SYSTEMS_SAMPLE_GAP_MS = 5 * 60 * 1000;
 
@@ -36,7 +36,7 @@ export function systemMeasurements(row: SystemsInventoryRow): HostMeasurements |
   return row.gatewaySystemInfo ?? row.node?.hostStats;
 }
 
-export function systemObservedAt(row: SystemsInventoryRow, gatewaySampledAtMs: number | null) {
+function systemObservedAt(row: SystemsInventoryRow, gatewaySampledAtMs: number | null) {
   return row.environment.id === "gateway"
     ? gatewaySampledAtMs
     : (row.node?.hostStats?.updatedAtMs ?? null);
@@ -73,8 +73,11 @@ export function systemFacts(row: SystemsInventoryRow): SystemFacts {
     chip: info?.cpuModel ?? node?.hostStats?.cpuModel,
     cores: stats?.cpuCount,
     memoryTotalBytes: stats?.memoryTotalBytes,
+    // Matches the machine page: one chart per volume when several are mounted, else the main disk.
     diskTotalBytes:
-      info?.disks?.reduce((total, disk) => total + disk.totalBytes, 0) ?? stats?.diskTotalBytes,
+      info?.disks && info.disks.length > 1
+        ? info.disks.reduce((total, disk) => total + disk.totalBytes, 0)
+        : stats?.diskTotalBytes,
     uptimeMs: info?.hostUptimeMs ?? node?.hostStats?.uptimeMs,
     version: node?.coreVersion ?? node?.version,
   };
@@ -114,15 +117,48 @@ export function mergeTelemetry(
 
 export type SystemsMetric = "load" | "load5" | "memory" | "disk" | "network";
 
-function readMetric(stats: HostMeasurements, metric: Exclude<SystemsMetric, "network">) {
-  if (metric === "load" || metric === "load5") {
-    return stats.loadAverage?.[metric === "load" ? 0 : 1];
-  }
-  if (metric === "memory") {
-    return stats.memoryTotalBytes - stats.memoryFreeBytes;
-  }
-  return stats.diskAvailableBytes;
-}
+type MetricReader = {
+  /** Samples that do not carry this metric are skipped, not drawn as gaps. */
+  carries?: (stats: HostMeasurements) => boolean;
+  read: (
+    sample: SystemsTelemetrySample,
+    previous: SystemsTelemetrySample | undefined,
+  ) => number | undefined;
+};
+
+const hasCounters = (stats: HostMeasurements) =>
+  stats.networkRxBytes !== undefined && stats.networkTxBytes !== undefined;
+
+const METRICS: Record<SystemsMetric, MetricReader> = {
+  load: { read: (sample) => sample.stats.loadAverage?.[0] },
+  load5: { read: (sample) => sample.stats.loadAverage?.[1] },
+  memory: { read: ({ stats }) => stats.memoryTotalBytes - stats.memoryFreeBytes },
+  disk: { read: (sample) => sample.stats.diskAvailableBytes },
+  // Live system.info polls carry no counters; rates span the counter-bearing samples around them.
+  network: {
+    carries: hasCounters,
+    read: (sample, previous) => {
+      const after = sample.stats;
+      const before = previous?.stats;
+      const elapsed = previous ? (sample.at - previous.at) / 1000 : 0;
+      if (
+        !before ||
+        elapsed <= 0 ||
+        after.networkRxBytes! < before.networkRxBytes! ||
+        after.networkTxBytes! < before.networkTxBytes!
+      ) {
+        return undefined;
+      }
+      return (
+        (after.networkRxBytes! -
+          before.networkRxBytes! +
+          after.networkTxBytes! -
+          before.networkTxBytes!) /
+        elapsed
+      );
+    },
+  },
+};
 
 /** Points for one metric inside the visible range; null marks a gap in reporting. */
 export function metricSeries(
@@ -130,31 +166,39 @@ export function metricSeries(
   metric: SystemsMetric,
   from: number,
 ): SeriesPoint[] {
+  return readSeries(history, METRICS[metric], from);
+}
+
+/** Free space on one mounted volume; only the Gateway's live readings list volumes. */
+export function volumeSeries(
+  history: readonly SystemsTelemetrySample[],
+  path: string,
+  from: number,
+): SeriesPoint[] {
+  const volume = (stats: HostMeasurements) => stats.disks?.find((disk) => disk.path === path);
+  return readSeries(
+    history,
+    {
+      carries: (stats) => stats.disks !== undefined,
+      read: (sample) => volume(sample.stats)?.availableBytes,
+    },
+    from,
+  );
+}
+
+function readSeries(
+  history: readonly SystemsTelemetrySample[],
+  reader: MetricReader,
+  from: number,
+): SeriesPoint[] {
   const points: SeriesPoint[] = [];
   let previous: SystemsTelemetrySample | undefined;
   for (const sample of history) {
-    const gap = previous !== undefined && sample.at - previous.at > SYSTEMS_SAMPLE_GAP_MS;
-    let value: number | undefined;
-    if (metric === "network") {
-      const before = previous?.stats;
-      const elapsed = previous ? (sample.at - previous.at) / 1000 : 0;
-      const rx = sample.stats.networkRxBytes;
-      const tx = sample.stats.networkTxBytes;
-      if (
-        !gap &&
-        elapsed > 0 &&
-        rx !== undefined &&
-        tx !== undefined &&
-        before?.networkRxBytes !== undefined &&
-        before.networkTxBytes !== undefined &&
-        rx >= before.networkRxBytes &&
-        tx >= before.networkTxBytes
-      ) {
-        value = (rx - before.networkRxBytes + tx - before.networkTxBytes) / elapsed;
-      }
-    } else {
-      value = readMetric(sample.stats, metric);
+    if (reader.carries && !reader.carries(sample.stats)) {
+      continue;
     }
+    const gap = previous !== undefined && sample.at - previous.at > SYSTEMS_SAMPLE_GAP_MS;
+    const value = reader.read(sample, gap ? undefined : previous);
     previous = sample;
     if (sample.at < from) {
       continue;

@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { resolveStateDir } from "../config/paths.js";
 import {
   isPairedDeviceNodeBindingCurrent,
   resolveCurrentPairedDeviceNodeBinding,
@@ -440,8 +441,9 @@ export function createGatewayNodeSessionRuntime(params: {
         },
       }),
   );
-  const stopGatewayHostSampling = nodeRegistry.hostStatsHistory.startGatewaySampling(
-    sampleNodeHostStatsDetails,
+  // Same volume as system.info, so the Gateway's history and live disk figures agree.
+  const stopGatewayHostSampling = nodeRegistry.hostStatsHistory.startGatewaySampling(() =>
+    sampleNodeHostStatsDetails(resolveStateDir()),
   );
   const closeHostStats = async () => {
     stopGatewayHostSampling();

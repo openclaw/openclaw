@@ -13,6 +13,7 @@ import {
   latestValue,
   mergeTelemetry,
   metricSeries,
+  volumeSeries,
   type HostMeasurements,
   type SystemsTelemetrySample,
 } from "./systems-telemetry.ts";
@@ -57,6 +58,33 @@ describe("metricSeries", () => {
       null,
       100,
     ]);
+  });
+
+  it("spans network rates across readings that carry no counters", () => {
+    const history = [
+      sample(0, { networkRxBytes: 0, networkTxBytes: 0 }),
+      sample(MINUTE / 2),
+      sample(MINUTE, { networkRxBytes: 6_000, networkTxBytes: 0 }),
+      sample((3 * MINUTE) / 2),
+    ];
+    expect(metricSeries(history, "network", 0)).toEqual([
+      { at: 0, value: null },
+      { at: MINUTE, value: 100 },
+    ]);
+  });
+
+  it("follows each volume by path and skips readings without volumes", () => {
+    const disks = (data: number, boot: number) => [
+      { path: "/data", totalBytes: 1_000, availableBytes: data },
+      { path: "/", totalBytes: 500, availableBytes: boot },
+    ];
+    const history = [
+      sample(0, { disks: disks(900, 400) }),
+      sample(MINUTE),
+      sample(2 * MINUTE, { disks: disks(800, 390) }),
+    ];
+    expect(volumeSeries(history, "/data", 0).map((point) => point.value)).toEqual([900, 800]);
+    expect(volumeSeries(history, "/", 0).map((point) => point.value)).toEqual([400, 390]);
   });
 
   it("breaks the line across reporting gaps and clips to the visible range", () => {

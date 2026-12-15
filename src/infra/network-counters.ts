@@ -19,7 +19,7 @@ function addCounters(totals: NetworkCounters, rx: string | undefined, tx: string
   }
 }
 
-export function parseProcNetDev(text: string): NetworkCounters | undefined {
+function parseProcNetDev(text: string): NetworkCounters | undefined {
   const totals = { rxBytes: 0, txBytes: 0 };
   let found = false;
   for (const line of text.split("\n").slice(2)) {
@@ -43,7 +43,7 @@ export function parseProcNetDev(text: string): NetworkCounters | undefined {
 
 // `netstat -ibn` prints one link-level row per interface; its Address column can be empty,
 // so byte columns are read from the right: ... Ibytes Opkts Oerrs Obytes Coll.
-export function parseNetstatInterfaces(text: string): NetworkCounters | undefined {
+function parseNetstatInterfaces(text: string): NetworkCounters | undefined {
   const totals = { rxBytes: 0, txBytes: 0 };
   const seen = new Set<string>();
   for (const line of text.split("\n").slice(1)) {
@@ -69,15 +69,23 @@ async function readNetstat(): Promise<string> {
   return stdout;
 }
 
-export async function readNetworkCounters(
-  platform: NodeJS.Platform = process.platform,
-): Promise<NetworkCounters | undefined> {
+type NetworkCounterSources = {
+  platform?: NodeJS.Platform;
+  readProcNetDev?: () => Promise<string>;
+  readNetstat?: () => Promise<string>;
+};
+
+export async function readNetworkCounters({
+  platform = process.platform,
+  readProcNetDev = () => readFile("/proc/net/dev", "utf8"),
+  readNetstat: readNetstatText = readNetstat,
+}: NetworkCounterSources = {}): Promise<NetworkCounters | undefined> {
   try {
     if (platform === "linux") {
-      return parseProcNetDev(await readFile("/proc/net/dev", "utf8"));
+      return parseProcNetDev(await readProcNetDev());
     }
     if (platform === "darwin") {
-      return parseNetstatInterfaces(await readNetstat());
+      return parseNetstatInterfaces(await readNetstatText());
     }
   } catch {
     // Network throughput is optional telemetry; the other host statistics still publish.

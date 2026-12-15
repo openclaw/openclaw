@@ -381,6 +381,22 @@ button.systems-card:hover {
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
 }
+.systems-list-more {
+  width: 100%;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--control-ui-text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.systems-list-more:hover {
+  color: var(--text);
+}
 .systems-session-link {
   display: flex;
   align-items: baseline;
@@ -532,6 +548,17 @@ button.systems-card:hover {
   border-top: 1px solid var(--border);
   color: var(--muted);
   font-size: 10.5px;
+}
+.systems-history-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 8px;
+  font-size: var(--control-ui-text-xs);
+}
+.systems-band__chart .systems-history-error {
+  margin: 8px 0 0;
 }
 .systems-charts__note {
   margin: 8px 0 0;
@@ -822,7 +849,8 @@ button.systems-card:hover {
   .systems-workspace {
     padding-inline: 16px;
   }
-  openclaw-systems-page .content-header.hub-page-header.hub-page-header--stacked.sessions-hub-header {
+  openclaw-systems-page
+    .content-header.hub-page-header.hub-page-header--stacked.sessions-hub-header {
     padding-inline: 16px;
   }
   .systems-band__stats {
