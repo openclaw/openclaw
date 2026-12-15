@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { notifyLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
+import { asRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { parse as parseToml } from "smol-toml";
 import {
@@ -367,7 +368,17 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     params.assertCurrent?.();
     const collector = new CodexEphemeralTurn(client, thread.thread.id, {
       textMode: "all",
-      onAssistantMessageDelta: () => notifyLlmRequestActivity(params.signal, true),
+      onNotification: ({ method, params: data }, scope) => {
+        if (
+          scope.turnId &&
+          (method === "item/agentMessage/delta" ||
+            method === "item/reasoning/textDelta" ||
+            method === "item/reasoning/summaryTextDelta") &&
+          readStringField(asRecord(data), "delta")
+        ) {
+          notifyLlmRequestActivity(params.signal, true);
+        }
+      },
       onRequest: createCodexBoundedApprovalHandler(params.taskLabel),
     });
     try {

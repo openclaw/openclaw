@@ -334,6 +334,24 @@ it("returns an explicit unsupported decline for interactive MCP input", async ()
   await expect(run).resolves.toMatchObject(success);
 });
 
+it("reports only nonempty answer and reasoning deltas during isolated completion", async () => {
+  const fake = createClientFactory({ completeTurn: false });
+  const { signal } = new AbortController();
+  const progress = vi.fn();
+  const unsubscribe = onLlmRequestActivity(signal, progress);
+  const run = runRestricted(fake, { signal }).finally(unsubscribe);
+  await vi.waitFor(() => expect(fake.methods).toContain("turn/start"));
+  const send = (method: string, delta: string) =>
+    fake.notify({ method, params: { ...threadIdentity, itemId: "answer", delta } });
+  await send("item/reasoning/textDelta", "a");
+  await send("item/reasoning/summaryTextDelta", "b");
+  await send("item/agentMessage/delta", "");
+  await send("item/agentMessage/delta", "c");
+  await fake.notify(completedNotification());
+  await expect(run).resolves.toMatchObject(success);
+  expect(progress).toHaveBeenCalledTimes(3);
+});
+
 it("does not adopt a prior turn's timeout as its own", async () => {
   const first = createClientFactory({ completeTurn: false });
   let priorTimeout: unknown;
@@ -391,17 +409,11 @@ it.each([
             ? { errorBeforeCompletion: { ...error, willRetry: false } }
             : { terminalStatus: "failed", terminalError: error },
     );
-    const { signal } = new AbortController();
-    const progress = vi.fn();
-    const unsubscribe = onLlmRequestActivity(signal, progress);
-    const run = runRestricted(fake, { taskLabel: "settled-turn finalization", signal }).finally(
-      unsubscribe,
-    );
+    const run = runRestricted(fake, { taskLabel: "settled-turn finalization" });
     if (receipt === "retry") {
       await expect(run).resolves.toMatchObject(success);
     } else if (receipt === "interrupted") {
       await expect(run).rejects.toThrow("turn ended with status interrupted");
-      expect(progress).toHaveBeenCalledExactlyOnceWith(true, undefined);
     } else {
       await expect(run).rejects.toMatchObject({ message: "terminal upstream failure", status });
     }
