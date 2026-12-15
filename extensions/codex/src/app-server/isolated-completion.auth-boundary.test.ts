@@ -202,7 +202,7 @@ function createNativeBoundary(
     });
   };
   const harnessOptions = {
-    onWrite(line, send) {
+    onWrite(this: void, line, send) {
       const request = JSON.parse(line) as {
         id?: number;
         method: string;
