@@ -260,18 +260,23 @@ private actor VoiceWakeCommandBarrier {
         var deliveries: [String] = []
         manager.configure { deliveries.append($0) }
 
-        for (wait, gap) in [(800, nil), (300, 0.3), (300, 0.5)] as [(Int, Double?)] {
-            manager.stop()
-            manager.isEnabled = true
-            manager.isListening = true
-            let speech = SpokenPartials(manager)
-            speech.say("Claude / what time is it")
+        var speech = SpokenPartials(manager)
+        for (rearm, wait, gap) in [(true, 800, nil), (false, 300, nil), (true, 300, 0.3), (true, 300, 0.5)]
+            as [(Bool, Int, Double?)]
+        {
+            if rearm {
+                manager.stop()
+                manager.isEnabled = true
+                manager.isListening = true
+                speech = SpokenPartials(manager)
+            }
+            speech.say("/ Claude / what time is it")
             try await Task.sleep(for: .milliseconds(wait))
             if let gap { speech.revise(["Claude", "what", "time", "is", "it"], gap: gap) }
         }
         try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == ["what time is it", "what time is it"])
+        #expect(deliveries == ["what time is it", "what time is it", "what time is it"])
         #expect(manager.statusText == "Listening")
     }
 
