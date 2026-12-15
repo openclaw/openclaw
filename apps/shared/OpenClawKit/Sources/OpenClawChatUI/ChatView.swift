@@ -987,6 +987,19 @@ extension OpenClawChatView {
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
         #if os(iOS)
+        case let .pluginViews(views):
+            ForEach(views.items) { item in
+                ChatToolRowLabel(asset: "puzzle") {
+                    Text(verbatim: item.title)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Text(String(localized: "Unavailable"))
+                        .font(OpenClawChatTypography.footnote)
+                        .layoutPriority(1)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(Text(verbatim: item.summary))
+            }
         case let .delegatedActivity(activity):
             ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
         #else

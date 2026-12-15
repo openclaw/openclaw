@@ -46,6 +46,9 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
+            #if os(iOS)
+            case .pluginViews: false
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: false
             }
         }) else { return rows }
@@ -381,6 +384,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
@@ -601,6 +607,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&

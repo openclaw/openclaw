@@ -8,6 +8,44 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testProjectedPluginViewsStayOutsideHiddenToolActivity() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"assistant","content":[{"type":"toolCall","id":"one","name":"weather"}],"__openclaw":{"runId":"r"}},
+          {"role":"toolResult","toolCallId":"one","toolName":"weather","content":"Trail forecast","details":{
+            "pluginView":{"type":"plugin_view","pluginId":"trail","viewId":"forecast","version":1,
+            "toolCallId":"one","toolName":"weather","summary":"Trail forecast","payload":{"title":"Not a label"}}},
+            "__openclaw":{"runId":"r"}},
+          {"role":"assistant","content":"Hike Saturday.","__openclaw":{"runId":"r"}}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        func views() -> [ChatTranscriptRow.PluginViews.Item] {
+            self.checked(self.inputs(model, options: [])).rows.flatMap { row -> [ChatTranscriptRow.PluginViews.Item] in
+                guard case let .pluginViews(views) = row else { return [] }
+                return views.items
+            }
+        }
+        XCTAssertEqual(views().map(\.title), ["forecast"])
+        XCTAssertEqual(views().map(\.summary), ["Trail forecast"])
+        var result = messages[1]
+        model.replaceMessages([result, messages[2]])
+        XCTAssertEqual(views().map(\.title), ["forecast"])
+        result.isError = true
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+        result.isError = false
+        result.toolCallId = "different"
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+        result.role = "user"
+        result.toolCallId = "one"
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+    }
+
     func testMCPConnectActionsFollowTheReplyWithToolActivityHidden() throws {
         let model = self.model()
         defer { model.detachTransport() }

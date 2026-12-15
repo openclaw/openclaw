@@ -5112,6 +5112,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9568121aa60906bc","source":"Suggest a message"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e3fc65cf99a3059e","source":"Suggestion"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4d40add2415ce06","source":"Try again"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.11910b82859672bc","source":"Unavailable"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.24c25223f6004485","source":"Copy message"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.cf9ea2867bdf9693","source":"Jump to latest reply"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.49cddeb3a7c08ae5","source":"Refresh"},
