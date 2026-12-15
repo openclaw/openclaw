@@ -936,8 +936,9 @@ user references remain separate. Search does not query ClawHub, install a
 skill, or grant permission to execute its commands.
 
 A run limited to a tool allowlist gets the installed skills when the list names
-`read` or `skills_read`. Naming only `skills_read` lets the run open skills and
-the files in their folders without the general `read` tool.
+`read` or `skills_read`. With `skills_read` alone, the run can read instructions
+without general file access. Only supported local skill directories also allow
+companion files. Sandboxes and remote workspaces provide instructions only.
 
 Scheduled Scribes and independent Automation copies can restrict reads to
 approved sources. Copy keeps the complete source and exact-tool restrictions

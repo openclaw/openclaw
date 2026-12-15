@@ -171,7 +171,9 @@ function validateFullJob(
   }
   assertSupportedJobSpec(job);
   if (!validScribeReaderGrant(job.payload)) {
-    throw new Error("Scribe readers require only their exact Knowledge and source tools.");
+    throw new Error(
+      "This scheduled reader can use only the tools approved for its Scribe. Set up the Scribe again in Knowledge and review its tools.",
+    );
   }
   assertPacingSupport(job);
   assertExecutionPolicy(job);
