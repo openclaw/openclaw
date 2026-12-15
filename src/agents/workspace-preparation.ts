@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "../shared/store-writer-queue.js";
 import { resolveUserPath } from "../utils.js";
@@ -50,9 +50,11 @@ export async function settleWorkspaceBootstrapDeferral(
 
 export async function seedDeferredWorkspaceDefaults(
   dir: string,
-  config: OpenClawConfig,
+  defaults?: {
+    skipBootstrap?: boolean;
+    skipOptionalBootstrapFiles?: readonly OptionalBootstrapFileName[];
+  },
 ): Promise<void> {
-  const defaults = config.agents?.defaults;
   const workspace = resolveUserPath(dir);
   if (
     defaults?.skipBootstrap ||
@@ -68,13 +70,9 @@ export async function seedDeferredWorkspaceDefaults(
       DEFAULT_IDENTITY_FILENAME,
       DEFAULT_USER_FILENAME,
     ].filter((file) => !skipped.has(file))) {
-      await publishBootstrapFile(
-        path.join(workspace, name),
-        () => loadWorkspaceTemplate(name, config),
-        {
-          filesystem: [filesystem],
-        },
-      );
+      await publishBootstrapFile(path.join(workspace, name), () => loadWorkspaceTemplate(name), {
+        filesystem: [filesystem],
+      });
     }
   });
 }

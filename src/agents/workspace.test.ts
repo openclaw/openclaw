@@ -13,7 +13,6 @@ import {
   withTestTimeout,
 } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
-import { prepareReplyWorkspace } from "../auto-reply/reply/reply-workspace.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -24,6 +23,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
 import { registerWorkspaceBootstrapTests } from "./workspace-bootstrap.test-utils.js";
 import * as workspaceFilesystem from "./workspace-filesystem.js";
 import { LEGACY_WORKSPACE_ATTESTATION_HEADER } from "./workspace-legacy-state.js";
@@ -242,49 +242,32 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
   await expectPathMissing(workspacePath(BOOTSTRAP));
 });
 
-it("seeds Knowledge workspaces without the file-memory instructions", async () => {
-  const knowledge = { plugins: { slots: { memory: " knowledge " } } };
-  await prepareReplyWorkspace({
-    dir: tempDir,
-    ensureBootstrapFiles: true,
-    useFastTestBootstrap: false,
-    provisioningInput: { cfg: knowledge, agentId: "ember", workspaceDir: tempDir },
-  });
-  const instructions = await readWorkspaceFile(AGENTS);
-  expect(instructions).toContain("## Red Lines");
-  expect(instructions).toContain("## Tools");
-  expect(instructions).not.toMatch(/workspace-file-memory|## Memory|MEMORY\.md/);
-  const preferences = await readWorkspaceFile(USER);
-  expect(preferences).toContain("replace a changed one in place");
-  expect(preferences).not.toContain("memory/");
-  for (const name of [AGENTS, USER]) {
-    expect(await fileDiffersFromTemplate(tempDir, name)).toBe(false);
-  }
-  const fileWorkspace = workspacePath("file-memory");
-  await ensureWorkspace(true, {
-    dir: fileWorkspace,
-    config: { plugins: { ...knowledge.plugins, entries: { knowledge: { enabled: false } } } },
-  });
-  const existing = await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8");
-  expect(existing).toContain("Read a memory file before you edit it");
-  expect(await fs.readFile(path.join(fileWorkspace, USER), "utf8")).toContain(
-    "keep history in `memory/`",
-  );
-  await ensureWorkspace(true, { dir: fileWorkspace, config: knowledge });
-  expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
-});
-
 it.each([
   [AGENTS, /## Memory\n[\s\S]*?(?=## Tools\n)/u],
   [USER, /, and keep history in `memory\/`/u],
-] as const)("preserves manual removal of file guidance from %s", async (name, guidance) => {
+] as const)("preserves edits to %s after moving file guidance", async (name, rule) => {
   await ensureWorkspace();
+  const current = await readWorkspaceFile(name);
+  const stock = await fs.readFile(
+    new URL(`../../test/fixtures/workspace-v2026.12.11/stock-${name}`, import.meta.url),
+    "utf8",
+  );
+  const promptFile = async () =>
+    (await resolveBootstrapFilesForRun({ workspaceDir: tempDir })).find((f) => f.name === name);
+  await writeWorkspaceFile(name, stock);
   await fs.unlink(workspacePath(BOOTSTRAP));
-  const edited = (await readWorkspaceFile(name)).replace(guidance, "");
+  const hashes = new Map((await readWorkspaceStateSnapshot(tempDir)).attestation!.generatedHashes);
+  hashes.set(name, createHash("sha256").update(stock).digest("hex"));
+  await attest(hashes);
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(false);
+  expect((await promptFile())?.content).toBe(current);
+  expect(await readWorkspaceFile(name)).toBe(stock);
+  const edited = stock.replace(rule, "");
   await writeWorkspaceFile(name, edited);
-  await ensureWorkspace(true, { config: { plugins: { slots: { memory: "knowledge" } } } });
-  expect(await readWorkspaceFile(name)).toBe(edited);
+  await ensureWorkspace();
   expect(await fileDiffersFromTemplate(tempDir, name)).toBe(true);
+  expect((await promptFile())?.content).toBe(edited);
+  expect(current).not.toMatch(/memory\/|MEMORY\.md/u);
 });
 
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {

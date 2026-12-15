@@ -260,13 +260,20 @@ describe("memory-core plugin runtime registration", () => {
     vi.clearAllMocks();
   });
 
-  it("does not resolve prompt config when no memory tools are exposed", () => {
+  it("guides file writes without loading search config when recall tools are absent", () => {
     const current = vi.fn(() => {
       throw new Error("runtime config must remain lazy");
     });
     const { promptBuilder } = captureCapability({ runtime: hostRuntimeWithConfig(current) });
 
-    expect(promptBuilder?.({ availableTools: new Set() })).toStrictEqual([]);
+    expect(promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
+    const readOnly = promptBuilder({ availableTools: new Set(["read"]) }).join("\n");
+    expect(readOnly).toContain("MEMORY.md only in direct chats");
+    expect(readOnly).not.toContain("memory/YYYY-MM-DD.md");
+    const prompt = promptBuilder({ availableTools: new Set(["write"]) }).join("\n");
+    expect(prompt).toContain("memory/YYYY-MM-DD.md");
+    expect(prompt).toContain("MEMORY.md only in direct chats");
+    expect(prompt).not.toContain("memory_search");
     expect(current).not.toHaveBeenCalled();
   });
 
@@ -372,12 +379,17 @@ describe("memory-core plugin runtime registration", () => {
   });
 
   it.each(["honcho", "none"])(
-    "starts configured indexes only for the selected memory slot: %s",
+    "leaves indexing and file guidance to the selected memory owner: %s",
     async (owner) => {
       markMemoryIndexingLive("main");
       markMemoryIndexingLive("research");
       const config = indexConfig(owner);
-      const { tools, services, backgroundTasks, context } = captureCapability({ config });
+      const { tools, services, backgroundTasks, context, promptBuilder } = captureCapability({
+        config,
+      });
+      expect(
+        promptBuilder({ availableTools: new Set(["write"]), projectKey: "github.com/org/repo" }),
+      ).toEqual([]);
       for (const service of services) {
         await service.start(context);
       }

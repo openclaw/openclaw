@@ -487,7 +487,10 @@ async function runTemplatesAddFromSource(
           }),
         );
         if (applied.agentRetained && applied.status !== "complete") {
-          await seedDeferredWorkspaceDefaults(plan.agent.workspace, getRuntimeConfig());
+          await seedDeferredWorkspaceDefaults(
+            plan.agent.workspace,
+            getRuntimeConfig().agents?.defaults,
+          );
         }
         return applied;
       },

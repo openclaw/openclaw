@@ -360,7 +360,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
         await assertAgentDeletionTargetsUnchanged(cfg, nextConfig);
         const skipBootstrap = Boolean(nextConfig.agents?.defaults?.skipBootstrap);
         ensuredWorkspace = await ensureAgentWorkspace({
-          config: nextConfig,
           dir: workspaceDir,
           guard: { assertHost: assertUploadAllowed },
           ensureBootstrapFiles: !skipBootstrap,

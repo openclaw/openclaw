@@ -305,7 +305,7 @@ it("retains package bootstrap custody through a fresh process after setup fails"
       agentRetained: true,
       error: { message: expect.stringContaining("Fixture dependency failure") },
     });
-    await seedDeferredWorkspaceDefaults(plan.agent.workspace, config);
+    await seedDeferredWorkspaceDefaults(plan.agent.workspace);
     await closeOpenClawStateDatabaseAsync();
     const script = [
       'import { ensureAgentWorkspace } from "./src/agents/workspace.ts";',
@@ -362,15 +362,7 @@ it.each([
     const workspace = state.path("workspace");
     await fs.mkdir(workspace);
     await holdWorkspaceBootstrap(workspace);
-    await seedDeferredWorkspaceDefaults(workspace, {
-      agents: { defaults },
-      plugins: { slots: { memory: "knowledge" } },
-    });
-    if (files.length > 0) {
-      expect(await fs.readFile(path.join(workspace, "AGENTS.md"), "utf8")).not.toContain(
-        "MEMORY.md",
-      );
-    }
+    await seedDeferredWorkspaceDefaults(workspace, defaults);
     expect((await fs.readdir(workspace)).toSorted()).toEqual(files);
   });
 });

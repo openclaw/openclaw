@@ -451,7 +451,6 @@ export async function prepareAgentCommandExecution(
       });
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
-        config: cfg,
         ensureBootstrapFiles:
           !agentCfg?.skipBootstrap &&
           !opts.deferWorkspaceBootstrap &&

@@ -24,7 +24,6 @@ export async function prepareReplyWorkspace(params: {
   const { abortSignal } = params;
   const options = {
     dir: params.dir,
-    config: params.provisioningInput.cfg,
     ensureBootstrapFiles: params.ensureBootstrapFiles && !params.deferWorkspaceBootstrap,
     skipOptionalBootstrapFiles: params.skipOptionalBootstrapFiles,
   };
