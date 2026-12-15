@@ -24,6 +24,7 @@ type PromptAuthChoiceGroupedParams = Parameters<typeof buildAuthChoiceGroups>[0]
   allowedChoices?: ReadonlySet<string>;
   additionalGroups?: readonly AuthChoiceGroup[];
   allowKeepCurrentProvider?: boolean;
+  searchAllProviders?: boolean;
 };
 
 export function isKeepCurrentAuthChoice(value: unknown): value is KeepCurrentAuthChoice {
@@ -80,9 +81,13 @@ export async function promptAuthChoiceGrouped(
       .filter((group) => !isDetectedGroup(group) && isFeaturedAuthChoiceGroup(group))
       .toSorted(compareAuthChoiceGroups),
   ];
-  const moreGroups = availableBuiltInGroups
-    .filter((group) => !isDetectedGroup(group) && !isFeaturedAuthChoiceGroup(group))
-    .toSorted(compareAuthChoiceGroups);
+  const moreGroups = (
+    params.searchAllProviders
+      ? availableBuiltInGroups
+      : availableBuiltInGroups.filter(
+          (group) => !isDetectedGroup(group) && !isFeaturedAuthChoiceGroup(group),
+        )
+  ).toSorted(compareAuthChoiceGroups);
   const configuredModelRef = resolveAgentModelPrimaryValue(params.config?.agents?.defaults?.model);
   const configuredProvider = params.allowKeepCurrentProvider
     ? resolveConfiguredProvider(configuredModelRef)

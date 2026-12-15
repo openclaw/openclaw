@@ -229,6 +229,9 @@ describe("promptAuthConfig", () => {
     ]);
     mocks.allowlist.mockResolvedValue({ models: undefined });
     await promptAuthConfig(existingConfig, makeRuntime(), noopPrompter);
+    expect(mocks.authChoice).toHaveBeenCalledWith(
+      expect.objectContaining({ searchAllProviders: true }),
+    );
     expect(mocks.allowlist).toHaveBeenCalledOnce();
     expect(promptModelAllowlistOptions()).toMatchObject({
       preferredProvider: provider,

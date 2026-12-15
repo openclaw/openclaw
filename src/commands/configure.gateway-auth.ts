@@ -92,6 +92,7 @@ export async function promptAuthConfig(
     authChoice = await promptAuthChoiceGrouped({
       prompter,
       includeSkip: true,
+      searchAllProviders: true,
       config: next,
     });
 

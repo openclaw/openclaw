@@ -185,6 +185,40 @@ describe("promptAuthChoiceGrouped", () => {
     expect(result).toBe("minimax-api");
   });
 
+  it("searches featured and detected providers under More when asked to search all", async () => {
+    mockGroups([
+      openAIGroup(),
+      authChoiceGroup("google", "Google", [
+        ["google-ai-ultra", "Sign in with Google (AI Ultra)"],
+        ["gemini-api-key", "Gemini API key"],
+      ]),
+      authChoiceGroup("google-vertex", "Google Vertex", [["google-vertex", "Google Vertex"]]),
+      authChoiceGroup("ollama", "Ollama", [["ollama", "Ollama"]]),
+    ]);
+    const { prompter, prompts } = scriptedPrompter([
+      ["Model/auth provider", "__more"],
+      [providerSearchMessage, "google", true],
+      ["Google auth method", "google-ai-ultra"],
+    ]);
+
+    const result = await promptAuthChoiceGrouped({
+      prompter,
+      includeSkip: true,
+      searchAllProviders: true,
+      detectedProviderIds: new Set(["ollama"]),
+    });
+
+    expect(optionValues(prompts[0])).toEqual(["ollama", "openai", "google", "__more", "skip"]);
+    expect(optionValues(prompts[1])).toEqual([
+      "openai",
+      "google",
+      "google-vertex",
+      "ollama",
+      "__back",
+    ]);
+    expect(result).toBe("google-ai-ultra");
+  });
+
   it("marks a detected provider in the provider picker", async () => {
     mockGroups([authChoiceGroup("ollama", "Ollama", [["ollama", "Ollama"]])]);
     const { prompter, prompts } = scriptedPrompter(["skip"]);
