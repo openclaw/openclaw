@@ -283,6 +283,15 @@ export async function writeConfigFileFromContext(
   validateCandidate(validationCandidate);
   // SAFETY: the original resolved input was just validated; retain raw values, not parser defaults.
   const validatedCandidate = validationCandidate as OpenClawConfig;
+  const memoryReceipt = databaseAccessAllowed
+    ? firstAgentMemoryPublication(snapshot, validatedCandidate, deps.env)
+    : undefined;
+  if (
+    memoryReceipt &&
+    validatedCandidate.wizard?.firstAgentSetupId === snapshot.sourceConfig.wizard?.firstAgentSetupId
+  ) {
+    unsetPaths.push(["wizard", "firstAgentSetupId"]);
+  }
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
   const materialized = stampConfigWriteMetadata(
@@ -526,9 +535,6 @@ export async function writeConfigFileFromContext(
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)
       : null;
-    const memoryReceipt = databaseAccessAllowed
-      ? firstAgentMemoryPublication(snapshot, sourceConfigForPreflight, deps.env)
-      : undefined;
     const publish = () => {
       options.assertBeforePublish?.();
       const published = preparedFile.publish();

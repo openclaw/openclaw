@@ -89,9 +89,18 @@ test("resumes a model-first setup only for its own config", async ({ state }) =>
   const firstAgentSetupId = "d2f04b00-1852-4abd-a093-1e81529769bf";
   const agents = { defaults: { model: "llama-cpp/first-agent" } };
   await changeFirstAgentMemorySetup(state.configPath, firstAgentSetupId, undefined, state.env);
-  await state.writeConfig({ agents, wizard: { firstAgentSetupId } });
+  const pending = { agents, wizard: { firstAgentSetupId } };
+  await state.writeConfig(pending);
   assert.equal(await shouldStartLocalOnboarding(await readConfigFileSnapshot()), true);
   await state.writeConfig({ agents });
+  assert.equal(await shouldStartLocalOnboarding(await readConfigFileSnapshot()), false);
+
+  await state.writeConfig(pending);
+  await replaceConfigFile({
+    sourceConfig: { ...pending, plugins: { slots: { memory: "memory-core" } } },
+  });
+  assert.equal((await readConfigFileSnapshot()).sourceConfig.wizard?.firstAgentSetupId, undefined);
+  await state.writeConfig(pending);
   assert.equal(await shouldStartLocalOnboarding(await readConfigFileSnapshot()), false);
 });
 
