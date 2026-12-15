@@ -245,7 +245,7 @@ it.each([
 it.each([
   [
     "external-supervisor-update-required",
-    "The update didn’t start. Use your external supervisor’s update workflow to update OpenClaw and restart the Gateway.",
+    "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.",
   ],
   [
     "restart-unavailable",

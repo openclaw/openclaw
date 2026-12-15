@@ -36,7 +36,7 @@ const DISPLAY_VERSION = new RegExp(`^${VERSION_TOKEN}$`, "u");
 export function renderUpdateRequestRefusal(reason: string): string {
   switch (reason) {
     case "external-supervisor-update-required":
-      return "The update didn’t start. Use your external supervisor’s update workflow to update OpenClaw and restart the Gateway.";
+      return "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.";
     case "restart-unavailable":
       return "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.";
     case "container-image-install":
