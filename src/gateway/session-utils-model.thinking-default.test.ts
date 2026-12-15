@@ -219,10 +219,7 @@ it("marks fallback effort levels per route without touching the saved level", ()
     catalogEntry("custom", "declared", {
       api: "openai-completions",
       reasoning: true,
-      compat: {
-        supportedReasoningEfforts: ["none", "low", "medium", "high"],
-        reasoningEffortMap: { off: "none" },
-      },
+      compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
     }),
   ];
   const entry = session("route-switch", { thinkingLevel: "high" });

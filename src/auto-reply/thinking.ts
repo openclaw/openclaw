@@ -325,7 +325,9 @@ function resolveModelThinkingProfile(
       ...Object.entries(context.thinkingLevelMap ?? {}).flatMap(([id, value]) =>
         value == null ? [] : [id],
       ),
-      ...(compat?.supportedReasoningEfforts ?? []),
+      ...(compat?.supportedReasoningEfforts ?? []).flatMap(
+        (effort) => normalizeThinkLevel(effort) ?? [],
+      ),
     ]);
     for (const level of profile.levels) {
       if (declared.has(level.id)) {
