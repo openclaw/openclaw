@@ -154,7 +154,7 @@ interface FuzzyBoundary {
 
 interface FuzzyNormalizedFile {
   text: string;
-  boundaries: Array<FuzzyBoundary | undefined> | undefined;
+  boundaryAt?: (offset: number) => FuzzyBoundary | undefined;
 }
 
 const fuzzyGraphemeSegmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
@@ -180,7 +180,7 @@ function normalizeForFuzzyMatch(text: string): string {
 function buildNfkcBoundaries(
   text: string,
   authoritativeNfkc: string,
-): FuzzyNormalizedFile["boundaries"] | undefined {
+): Array<FuzzyBoundary | undefined> | undefined {
   const boundaries: Array<FuzzyBoundary | undefined> = [];
   const normalizedSegments: string[] = [];
   let normalizedOffset = 0;
@@ -214,11 +214,19 @@ function buildNfkcBoundaries(
   return boundaries;
 }
 
-function buildFuzzyBoundaries(
+function buildFuzzyBoundaryLookup(
   text: string,
   normalizedText: string,
-): FuzzyNormalizedFile["boundaries"] {
+): FuzzyNormalizedFile["boundaryAt"] {
   const authoritativeNfkc = text.normalize("NFKC");
+  // Punctuation folding preserves UTF-16 length. With NFKC unchanged, only trimming can shorten it.
+  if (text.length > 0 && authoritativeNfkc === text && normalizedText.length === text.length) {
+    const segments = fuzzyGraphemeSegmenter.segment(text);
+    return (offset) =>
+      offset === text.length || segments.containing(offset)?.index === offset
+        ? { start: offset, end: offset }
+        : undefined;
+  }
   const nfkcBoundaries = buildNfkcBoundaries(text, authoritativeNfkc);
   if (!nfkcBoundaries) {
     return undefined;
@@ -264,7 +272,7 @@ function buildFuzzyBoundaries(
   if (boundaries.length > normalizedText.length + 1) {
     return undefined;
   }
-  return boundaries;
+  return (offset) => boundaries[offset];
 }
 
 export interface Edit {
@@ -430,7 +438,7 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     let searchContent = normalizedContent;
     let searchText = edit.oldText;
     if (fuzzy) {
-      fuzzyFile ??= { text: normalizeForFuzzyMatch(normalizedContent), boundaries: undefined };
+      fuzzyFile ??= { text: normalizeForFuzzyMatch(normalizedContent) };
       searchContent = fuzzyFile.text;
       searchText = normalizeForFuzzyMatch(edit.oldText);
       matchIndex = searchContent.indexOf(searchText);
@@ -461,9 +469,9 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
       );
     }
     if (fuzzy && fuzzyFile) {
-      fuzzyFile.boundaries ??= buildFuzzyBoundaries(normalizedContent, fuzzyFile.text);
-      const start = fuzzyFile.boundaries?.[matchIndex]?.start;
-      const end = fuzzyFile.boundaries?.[matchIndex + searchText.length]?.end;
+      fuzzyFile.boundaryAt ??= buildFuzzyBoundaryLookup(normalizedContent, fuzzyFile.text);
+      const start = fuzzyFile.boundaryAt?.(matchIndex)?.start;
+      const end = fuzzyFile.boundaryAt?.(matchIndex + searchText.length)?.end;
       if (start === undefined || end === undefined) {
         throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
       }
@@ -536,9 +544,12 @@ export function prepareFileEdit(content: string, edits: Edit[], path: string): F
       message: `No changes made to ${path}. The replacement produced identical content.`,
     };
   }
-  const finalContent = applyReplacementsPreservingLineEndings(text, normalized, replacements);
-  if (normalizeToLF(finalContent) !== newContent) {
-    throw new Error("Line-ending restoration changed the normalized edit result.");
+  let finalContent = newContent;
+  if (text !== normalized) {
+    finalContent = applyReplacementsPreservingLineEndings(text, normalized, replacements);
+    if (normalizeToLF(finalContent) !== newContent) {
+      throw new Error("Line-ending restoration changed the normalized edit result.");
+    }
   }
   const receipt = prepareFileDiff(path, normalized, newContent);
   if (!receipt) {
