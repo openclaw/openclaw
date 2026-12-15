@@ -7,6 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -621,6 +622,51 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
+
+it.each([
+  { order: "after", owner: undefined },
+  { order: "after", owner: { sessionKey: "agent:main:dashboard:owner" } },
+  { order: "before", owner: undefined },
+])(
+  "alerts an operator refusal $order an unrelated error as its own cause and streak",
+  ({ order, owner }) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      failureAlert: { after: 1, cooldownMs: 0 },
+      ...(owner ? { owner } : {}),
+    });
+    const refusal = operatorRefusalText("automation-account-missing", "run this automation");
+    const errors = ["Selected account catalog changed", refusal];
+    const ordered = order === "after" ? errors : errors.toReversed();
+    const fail = (error: string, index: number) =>
+      apply({
+        status: "error",
+        error,
+        provider: "openai",
+        errorClassification: { kind: "reason", reason: "unknown" },
+        startedAt: startedAt + index * 60_000,
+        endedAt: startedAt + index * 60_000 + 10,
+      });
+    ordered.forEach(fail);
+    expect(job.state.consecutiveErrors).toBe(2);
+    const texts = deferredNotifications.map((notification) =>
+      notification.kind === "failure-alert" ? notification.payload.text : notification.kind,
+    );
+    expect(texts).toHaveLength(2);
+    for (const text of texts) {
+      expect(text).not.toContain("in a row");
+    }
+    const refusalText = texts.find((text) => text?.includes(refusal));
+    expect(refusalText).toContain("Cause: automation-account-missing");
+    expect(refusalText).not.toContain("Cause: unknown");
+
+    job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
+    fail(ordered[1], 2);
+    const reminder = deferredNotifications.at(-1);
+    expect(reminder?.kind === "failure-alert" && reminder.payload.text).toContain(
+      "failed 2 times in a row",
+    );
+  },
+);
 
 it("replaces the retained end when a manual failure schedules a retry", () => {
   const { job, apply } = outcomeFixture(startedAt, {

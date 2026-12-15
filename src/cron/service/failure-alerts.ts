@@ -14,6 +14,7 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -318,12 +319,13 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
+  const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const detailLines =
     params.route.mode === "webhook"
       ? [
-          ...(errorReason ? [`Cause: ${errorReason}`] : []),
+          ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -334,7 +336,9 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
+        : refusal && params.error
+          ? [`Cause: ${refusal}`, truncateUtf16Safe(params.error.trim(), 400)]
+          : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
@@ -528,6 +532,17 @@ function maybeEmitFailureAlert(
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
+  const cause = failureIncident({ ...params, route: alertConfig });
+  const previous = params.job.state.failureAlertIncident?.signature;
+  const [previousCause, previousBase] = (previous?.replace(/^owner-repair:?/, "") ?? "").split("@");
+  const streakBase =
+    previousCause === cause.signature
+      ? Number(previousBase ?? 0)
+      : previousCause
+        ? params.consecutiveCount - 1
+        : 0;
+  const consecutiveCount = params.consecutiveCount - streakBase;
+  const causeSignature = `${cause.signature}@${streakBase}`;
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
@@ -550,14 +565,15 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending = params.job.state.failureAlertIncident?.signature === REPAIR_SIGNATURE;
+  const repairPending = previous?.startsWith(REPAIR_SIGNATURE) === true;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
-  const incident = repair
-    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
-    : failureIncident({ ...params, route: alertConfig });
+  const incident = {
+    signature: repair ? `${REPAIR_SIGNATURE}:${causeSignature}` : causeSignature,
+    scope: cause.scope,
+  };
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -583,7 +599,7 @@ function maybeEmitFailureAlert(
       error: params.error,
       errorReason: params.errorReason,
       failureNotificationDetail: params.failureNotificationDetail,
-      consecutiveErrors: params.consecutiveCount,
+      consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
@@ -600,7 +616,7 @@ function maybeEmitFailureAlert(
       fallback: alert,
       text: buildCronFailureRepairBrief({
         job: params.job,
-        consecutiveErrors: params.consecutiveCount,
+        consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,

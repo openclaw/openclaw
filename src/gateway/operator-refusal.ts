@@ -174,6 +174,16 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
+export function readOperatorRefusalCause(
+  error: string | undefined,
+): OperatorRefusalCause | undefined {
+  return error?.includes("I did not ")
+    ? (Object.keys(refusalCauses) as OperatorRefusalCause[]).find((cause) =>
+        error.includes(`. ${refusalCauses[cause].why} ${refusalCauses[cause].nextStep}`),
+      )
+    : undefined;
+}
+
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
