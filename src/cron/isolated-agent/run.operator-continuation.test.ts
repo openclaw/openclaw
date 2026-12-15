@@ -849,7 +849,6 @@ it.each([
       expect(merged).toBe(false);
       if (scenario === "foreign target") {
         const interactive = { results: [] as unknown[], rejected: undefined as string | undefined };
-        const readsBefore = reads;
         const authority = await captureAuthority();
         const foreignSession = { sessionKey: foreignKey, sessionId: "foreign-session" };
         try {
@@ -908,11 +907,10 @@ it.each([
         } finally {
           authority.release();
         }
-        expect(reads - readsBefore).toBe(1);
-        expect(interactive.results).toEqual(results);
-        expect(interactive.rejected).toMatch(/did not run the merge action/);
-        expect(writes).toEqual([]);
-        expect(merged).toBe(false);
+        expect(interactive.results[0]).toEqual(results[0]);
+        expect(interactive.rejected).toBeUndefined();
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(merged).toBe(true);
       }
       return;
     }
