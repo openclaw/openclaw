@@ -117,15 +117,24 @@ it("hands a scheduled source Scribe the original structured fetch in both tool s
   });
   expect((await tool.execute("error", {})).content).toHaveLength(1);
   const original = JSON.stringify(page);
-  reader.execute = async () =>
-    projectMcpCallToolResult({ content: [{ type: "text", text: original }] });
-  const bare = await tool.execute("bare", {});
-  expect(bare.content).toHaveLength(1);
-  const block = bare.content[0];
-  const envelope = block?.type === "text" && JSON.parse(block.text);
-  expect(envelope.structuredContent).toEqual(page);
-  expect(reads.resolve(envelope.readRef)?.content).toBe(original);
-  expect(consumeMcpCodeModeGuestResult(bare)).toMatchObject(envelope);
+  const marked = "structuredContent:\n" + original;
+  const fetchText = (...texts: string[]) => {
+    reader.execute = async () =>
+      projectMcpCallToolResult({ content: texts.map((text) => ({ type: "text", text })) });
+    return tool.execute("text", {});
+  };
+  for (const [text, ...extra] of [[original], [marked, "More details"]] as const) {
+    const fetched = await fetchText(text, ...extra);
+    expect(fetched.content).toHaveLength(1);
+    const block = fetched.content[0];
+    const envelope = block?.type === "text" && JSON.parse(block.text);
+    expect(envelope.structuredContent).toEqual(page);
+    expect(reads.resolve(envelope.readRef)?.content).toBe(text);
+    expect(consumeMcpCodeModeGuestResult(fetched)).toMatchObject(envelope);
+  }
+  expect(await fetchText(marked, marked)).toMatchObject({
+    content: [{ text: marked }, { text: marked }],
+  });
   setPluginToolMeta(reader, {
     pluginId: "mcp",
     optional: false,

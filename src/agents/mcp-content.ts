@@ -1,6 +1,7 @@
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isTextContentBlock } from "./content-blocks.js";
 import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -9,6 +10,7 @@ import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
 type McpAgentContentBlock = AgentToolResult<unknown>["content"][number];
 
+const structuredContentPrefix = /^structuredContent:\r?\n/;
 const mcpCodeModeGuestResults = new WeakMap<AgentToolResult<unknown>, unknown>();
 
 export function setMcpCodeModeGuestResult(
@@ -44,26 +46,24 @@ export function addMcpReadReferences(
     return result;
   }
   const refs: McpAgentContentBlock[] = [];
-  const blocks =
+  let blocks: unknown[] =
     wholeResult && isRecord(source.structuredContent)
       ? [{ type: "text", text: JSON.stringify(source.structuredContent) }]
       : source.content;
+  if (wholeResult && blocks.length > 1 && blocks.every(isTextContentBlock)) {
+    blocks = blocks.filter((block) => structuredContentPrefix.test(block.text));
+  }
   if (wholeResult && blocks.length !== 1) {
     return result;
   }
   for (const [index, block] of blocks.entries()) {
-    if (
-      !isRecord(block) ||
-      block.type !== "text" ||
-      typeof block.text !== "string" ||
-      !block.text
-    ) {
+    if (!isTextContentBlock(block) || !block.text) {
       continue;
     }
     let structured: unknown;
     if (wholeResult && !isRecord(source.structuredContent)) {
       try {
-        structured = JSON.parse(block.text.replace(/^structuredContent:\r?\n/, ""));
+        structured = JSON.parse(block.text.replace(structuredContentPrefix, ""));
       } catch {
         return result;
       }
