@@ -319,6 +319,10 @@ export async function resolveOllamaDiscoveryResult(params: {
       });
       const api = explicit?.api ?? provider.api;
       const configuredModels = new Map(explicit?.models?.map((model) => [model.id, model]));
+      const modelContextDefaults = new Map<
+        string,
+        { contextWindow?: number; contextTokens?: number }
+      >();
       return {
         ...(modelIds
           ? {
@@ -344,21 +348,39 @@ export async function resolveOllamaDiscoveryResult(params: {
                 return [];
               }
               const usesNativeApi = (configured.api ?? api) === "ollama";
+              if (
+                usesNativeApi &&
+                (configured.contextWindow !== undefined || configured.contextTokens !== undefined)
+              ) {
+                modelContextDefaults.set(model.id, {
+                  contextWindow: model.contextWindow,
+                  contextTokens: model.contextTokens,
+                });
+              }
               const thinkingLevelMap =
                 usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
                   : undefined;
-              const hasContext =
+              const contextWindow =
+                usesNativeApi && configured.contextWindow === undefined
+                  ? model.contextWindow
+                  : undefined;
+              const contextTokens =
                 usesNativeApi &&
-                (model.contextTokens !== undefined ||
-                  (model.contextWindow !== undefined && configured.contextWindow === undefined));
-              return thinkingLevelMap || model.parameterCount !== undefined || hasContext
+                configured.contextTokens === undefined &&
+                model.contextTokens !== undefined
+                  ? Math.min(model.contextTokens, configured.contextWindow ?? model.contextTokens)
+                  : undefined;
+              return thinkingLevelMap ||
+                model.parameterCount !== undefined ||
+                contextWindow !== undefined ||
+                contextTokens !== undefined
                 ? [
                     {
                       ...configured,
                       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-                      contextWindow: usesNativeApi ? model.contextWindow : undefined,
-                      contextTokens: usesNativeApi ? model.contextTokens : undefined,
+                      ...(contextWindow !== undefined ? { contextWindow } : {}),
+                      ...(contextTokens !== undefined ? { contextTokens } : {}),
                       ...(model.parameterCount !== undefined
                         ? { parameterCount: model.parameterCount }
                         : {}),
@@ -383,6 +405,7 @@ export async function resolveOllamaDiscoveryResult(params: {
           api,
           ...(apiKey ? { apiKey } : {}),
         },
+        ...(modelContextDefaults.size ? { modelContextDefaults } : {}),
       };
     },
   });

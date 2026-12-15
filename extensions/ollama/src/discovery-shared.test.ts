@@ -456,7 +456,21 @@ describe("shouldUseSyntheticOllamaAuth", () => {
 });
 
 describe("configured Ollama context metadata", () => {
-  it("keeps the native limits with keep_alive and does not inject num_ctx", async () => {
+  it.each([
+    { name: "only keep_alive", overrides: {}, contextWindow: 131_072, contextTokens: 32_768 },
+    {
+      name: "explicit native window",
+      overrides: { contextWindow: 16_384 },
+      contextWindow: 16_384,
+      contextTokens: 16_384,
+    },
+    {
+      name: "explicit active-input cap",
+      overrides: { contextTokens: 8_192 },
+      contextWindow: 131_072,
+      contextTokens: 8_192,
+    },
+  ])("preserves explicit settings and fills missing limits with $name", async (testCase) => {
     const result = await discover(
       {
         baseUrl: "http://localhost:11434",
@@ -466,6 +480,7 @@ describe("configured Ollama context metadata", () => {
             contextWindow: undefined,
             contextTokens: undefined,
             params: { keep_alive: "15m" },
+            ...testCase.overrides,
           },
         ],
       },
@@ -482,8 +497,8 @@ describe("configured Ollama context metadata", () => {
         models: [
           {
             id: "discovered-model",
-            contextWindow: 131_072,
-            contextTokens: 32_768,
+            contextWindow: testCase.contextWindow,
+            contextTokens: testCase.contextTokens,
             params: { keep_alive: "15m" },
           },
         ],

@@ -293,6 +293,20 @@ async function resolvePluginImplicitProviders(
                 async () => await runProviderStaticCatalog({ provider }),
               );
             }
+            if (ctx.discoveredCatalogs && result && "provider" in result) {
+              const defaults = result.modelContextDefaults;
+              if (defaults?.size) {
+                const models = result.provider.models.map((model) => {
+                  const source = defaults.get(model.id);
+                  if (!source) {
+                    return model;
+                  }
+                  const { contextWindow, contextTokens } = source;
+                  return { ...model, contextWindow, contextTokens };
+                });
+                result = { ...result, provider: { ...result.provider, models } };
+              }
+            }
             return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
           },
           (acceptedProviders) =>
