@@ -17,7 +17,11 @@ import {
 import { readJsonWebhookBodyOrReject } from "openclaw/plugin-sdk/webhook-request-guards";
 import { resolveTelegramAccount } from "../accounts.js";
 import { validateTelegramMiniAppInitData } from "./init-data.js";
-import { pruneExpiredMiniAppEntries, type TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
+import {
+  pruneExpiredMiniAppEntries,
+  telegramMiniAppIssuer,
+  type TelegramMiniAppLaunchTickets,
+} from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
 import { renderTelegramMiniAppPage, TELEGRAM_MINIAPP_EXPIRED_MESSAGE } from "./page.js";
 import {
@@ -59,6 +63,9 @@ export function registerTelegramMiniAppRoutes(
       return true;
     },
   });
+  if (api.registrationMode === "full") {
+    telegramMiniAppIssuer.setRuntime(launchTickets.issue);
+  }
 }
 
 async function handlePage(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {

@@ -3,6 +3,7 @@ title: "Portals"
 summary: "Expose agent-run development servers to the operator through the Gateway"
 read_when:
   - Showing a development server in the Control UI
+  - Previewing an STL or OBJ model in a portal
   - Keeping a local app open in the Control UI across Gateway restarts
   - Expanding a portal or pinning it to the rail
   - Declaring workspace development servers for an agent
@@ -83,6 +84,26 @@ or portal. Inspect the application separately before claiming a working preview.
 
 Use the returned URLs unchanged; replacing their scheme, hostname, or port with
 the Gateway's address does not create an ingress route.
+
+## Preview a 3D model
+
+Ask the agent to “open this STL in a portal and send me a picture.” The bundled
+`3d-preview` skill reads a local binary or ASCII STL or a triangulated OBJ, up to
+32 MiB and 200,000 triangles. For native CAD files, export a mesh first.
+
+Drag to orbit, scroll or pinch to zoom, or switch between **3D**, **Front**,
+**Side**, and **Top**. The displayed X, Y, and Z dimensions measure the model's
+bounding box in file coordinates. Neither format guarantees physical units.
+
+The viewer runs on loopback and serves only generated assets. It does not need an
+external viewer service. Anyone with viewer access can recover the mesh geometry.
+For picture-only sharing, ask for a PNG instead of opening a portal. The skill can
+also send [Telegram previews](/channels/telegram/media#3d-previews) with alternate views.
+
+By default the generated page has no social preview tags. For a separate public
+export, explicitly supply a public HTTPS directory to the skill. It adds an
+Open Graph image reference to `preview.png` but does not publish the files. Never
+use a portal launch URL as the public directory.
 
 ## Remote access
 

@@ -20,6 +20,7 @@ import {
   createTelegramMiniAppLaunchTickets,
   type TelegramMiniAppLaunchTickets,
 } from "./launch-ticket.js";
+import { resolveTelegramPortalLink } from "./portal-link.js";
 
 type OpenClawPluginHttpRouteParams = Parameters<OpenClawPluginApi["registerHttpRoute"]>[0];
 
@@ -422,6 +423,47 @@ it("recovers wildcard-only Control UI access with an explicit owner ID and rejec
     ],
     purpose: "control-ui",
   });
+});
+
+it("binds the expanded Portal to one owner launch on the registered Mini App route", async () => {
+  const cfg = config(["123456", "654321"]);
+  const { route } = registerMiniApp(cfg);
+  const link = await resolveTelegramPortalLink({
+    cfg,
+    accountId: "ops",
+    chatId: "123456",
+    portalId: "p4321",
+  });
+  expect(link?.webApp).toBe(true);
+  const launch = new URL(link?.url ?? "");
+  expect(`${launch.origin}${launch.pathname}${launch.search}`).toBe(
+    "https://gateway.example/__openclaw_tg_miniapp/?accountId=ops",
+  );
+  expect(launch.hash).toMatch(/^#launchTicket=[\w-]+$/);
+  const launchTicket = new URLSearchParams(launch.hash.slice(1)).get("launchTicket");
+  const authenticate = (userId: string) =>
+    callAuth(
+      route,
+      {
+        accountId: "ops",
+        initData: signedInitData(userId, "portal"),
+        launchTicket,
+        portalId: "p9999",
+        redirect: "https://other.example/",
+      },
+      "203.0.113.80",
+    );
+  expect((await authenticate("654321")).statusCode).toBe(401);
+  expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+  const res = await authenticate("123456");
+  expect(res.statusCode).toBe(200);
+  expect(JSON.parse(res.body)).toEqual({
+    bootstrapToken: "issued",
+    controlUiUrl: "https://gateway.example/openclaw/portals?portal=p4321&view=expanded",
+    gatewayUrl: "wss://gateway.example/openclaw",
+  });
+  expect((await authenticate("123456")).statusCode).toBe(401);
+  expect(issueDeviceBootstrapToken).toHaveBeenCalledOnce();
 });
 
 it.each([

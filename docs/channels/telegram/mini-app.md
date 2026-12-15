@@ -32,6 +32,12 @@ Requirements:
 
 If `/controlui` replies with `Restricted to the bot owner`, ask your OpenClaw administrator to add the numeric Telegram user ID shown in the reply to the selected bot account's `allowFrom` (for example, `channels.telegram.accounts.ops.allowFrom`) or to `commands.ownerAllowFrom` using a `telegram:<userId>` entry. Keep existing allowlist entries and retry `/controlui` after the configuration change takes effect. The administrator can also add the numeric ID to the Telegram members of an access group already referenced by that owner list.
 
+## Open a 3D preview
+
+In an owner DM, tap **Open 3D** on a [3D preview](/channels/telegram/media#3d-previews) to open that [Portal](/gateway/portals) expanded in the Control UI. The Mini App uses the same owner check as `/controlui`. Its single-use button expires after five minutes. If it expires, run `/controlui` and select the viewer under **Portals**.
+
+Other DMs and DMs with inline buttons disabled can receive a regular HTTPS Control UI link instead. It requires the usual Control UI access and contains no launch ticket or Portal credentials. Groups receive neither link. Your device still needs network access to the Portal.
+
 <a id="upgrading-from-dashboard" />
 
 ## Upgrading from `/dashboard`

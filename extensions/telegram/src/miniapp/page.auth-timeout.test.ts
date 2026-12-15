@@ -85,19 +85,26 @@ it("keeps a hostile nonce inert while executing the page and expiring a hung aut
   expect(clearTimeoutSpy).toHaveBeenCalledWith(1);
 });
 
-it("redirects with the authenticated handoff", async () => {
-  const { location, run } = preparePage();
-  const payload = { bootstrapToken: "token", controlUiUrl: "https://a/ui", gatewayUrl: "wss://b" };
-  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => payload }));
+it.each(["/ui", "/ui/portals?portal=p4321&view=expanded"])(
+  "keeps the authenticated Control UI destination %s during handoff",
+  async (path) => {
+    const { location, run } = preparePage();
+    const payload = {
+      bootstrapToken: "token",
+      controlUiUrl: `https://a${path}`,
+      gatewayUrl: "wss://b",
+    };
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => payload }));
 
-  run(fetchMock);
+    run(fetchMock);
 
-  await vi.waitFor(() => {
-    expect(location.replace).toHaveBeenCalledWith(
-      "https://a/ui#gatewayUrl=wss%3A%2F%2Fb&bootstrapToken=token",
-    );
-  });
-});
+    await vi.waitFor(() => {
+      expect(location.replace).toHaveBeenCalledWith(
+        `https://a${path}#gatewayUrl=wss%3A%2F%2Fb&bootstrapToken=token`,
+      );
+    });
+  },
+);
 
 it("embeds only the selected Portal without navigating the WebView", async () => {
   const { location, run } = preparePage("nonce", true);

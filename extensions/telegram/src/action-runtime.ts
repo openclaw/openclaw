@@ -30,6 +30,7 @@ import {
   readTelegramForumTopicIconColor,
   readTelegramMessageEffectId,
   readTelegramPositiveIntegerParam,
+  readTelegramPreview3d,
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
@@ -407,10 +408,15 @@ export async function handleTelegramAction(
     const silent = readBooleanParam(params, "silent");
     const forceDocument =
       readBooleanParam(params, "forceDocument") ?? readBooleanParam(params, "asDocument") ?? false;
+    const preview3d = readTelegramPreview3d(params.preview3d, mediaUrls.length);
+    if (preview3d && (presentation || interactive || asVoice || asVideoNote || forceDocument)) {
+      throw new Error("Telegram preview3d requires a standalone photo send without presentation.");
+    }
     const pin = normalizeTelegramDeliveryPin(params);
     const telegramData =
-      buttons || quoteText || messageEffectId
+      preview3d || buttons || quoteText || messageEffectId
         ? {
+            ...(preview3d ? { preview3d, linkPreview: false } : {}),
             ...(buttons ? { buttons } : {}),
             ...(quoteText ? { quoteText } : {}),
             ...(messageEffectId ? { messageEffectId } : {}),

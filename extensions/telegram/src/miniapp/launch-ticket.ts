@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 
 const LAUNCH_TICKET_TTL_MS = 5 * 60_000;
 const LAUNCH_TICKET_LIMIT = 1000;
@@ -18,6 +19,13 @@ export type TelegramMiniAppLaunchTickets = {
     userId: string;
   }) => boolean | { portalId: string; issuedAtMs: number };
 };
+
+export const telegramMiniAppIssuer = createPluginRuntimeStore<
+  TelegramMiniAppLaunchTickets["issue"]
+>({
+  key: "telegram:miniapp:issue",
+  errorMessage: "Telegram Mini App is not registered",
+});
 
 export function createTelegramMiniAppLaunchTickets(): TelegramMiniAppLaunchTickets {
   const tickets = new Map<string, LaunchTarget & { issuedAtMs: number }>();
