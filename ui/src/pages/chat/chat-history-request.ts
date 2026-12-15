@@ -315,27 +315,44 @@ export async function requestOlderChatHistoryPage(
 
 // A recent-window refresh may replace the pagination object without replacing
 // the older edge. Both the viewport and composer bind to that edge at admission.
-export function captureOlderHistoryWindow(state: ChatState, selector: OlderHistorySelector) {
-  const { client, sessions, sessionKey, currentSessionId, chatHistoryPagination } = state;
-  if (!client || !state.connected) {
-    return undefined;
-  }
-  const ownsConnection = captureChatConnectionOwner(state);
+export function captureOlderHistoryWindow(
+  state: ChatState,
+  edge = chatHistoryOlderSelector(state),
+) {
+  const { client, connected, sessions, sessionKey, currentSessionId, chatHistoryPagination } =
+    state;
+  const ownsConnection = captureChatConnectionOwner(state, connected);
   const agentId = isUiSelectedGlobalSessionKey(state, sessionKey)
     ? resolveUiSelectedSessionAgentId(state)
     : undefined;
-  const isCurrent = () =>
+  const ownsChat = () =>
     ownsConnection() &&
+    state.connected === connected &&
     state.sessions === sessions &&
     matchesChatHistoryTarget(state, sessionKey, agentId) &&
-    state.currentSessionId === currentSessionId &&
-    (state.chatHistoryPagination === chatHistoryPagination ||
-      ("cursor" in selector
-        ? state.chatHistoryPagination.hasMore &&
-          state.chatHistoryPagination.olderCursor === selector.cursor
-        : nativeHistoryMessageSourceId(oldestNativeHistoryMessage(state.chatMessages)) ===
-          selector.messageId));
-  return { client, sessionKey, agentId, isCurrent };
+    state.currentSessionId === currentSessionId;
+  return {
+    sessionKey,
+    agentId,
+    client: connected ? client : null,
+    selector: connected && client ? edge : null,
+    ownsChat,
+    isCurrent(checkBoundary = false) {
+      return (
+        ownsChat() &&
+        (!checkBoundary ||
+          !this.selector ||
+          !("messageId" in this.selector) ||
+          this.selector.messageId === chatHistoryBoundarySelector(state)?.messageId) &&
+        (state.chatHistoryPagination === chatHistoryPagination ||
+          (edge !== null &&
+            ("cursor" in edge
+              ? state.chatHistoryPagination.hasMore &&
+                state.chatHistoryPagination.olderCursor === edge.cursor
+              : chatHistoryBoundarySelector(state)?.messageId === edge.messageId)))
+      );
+    },
+  };
 }
 
 export async function loadOlderChatHistoryPage(
@@ -345,7 +362,7 @@ export async function loadOlderChatHistoryPage(
   compactFill = false,
 ) {
   const window = captureOlderHistoryWindow(state, selector);
-  if (!window) {
+  if (!window.client) {
     return undefined;
   }
   const isCurrent = () => !signal?.aborted && window.isCurrent();

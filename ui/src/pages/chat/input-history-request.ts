@@ -2,21 +2,11 @@ import { lazyModule } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
-import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import {
-  captureOlderHistoryWindow,
-  chatHistoryBoundarySelector,
-  chatHistoryOlderSelector,
-} from "./chat-history-request.ts";
+import { captureOlderHistoryWindow } from "./chat-history-request.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { handleChatInputHistoryKey, type ChatInputRecall } from "./input-history.ts";
 
-export type RecallPage = {
-  window: ReturnType<typeof captureOlderHistoryWindow>;
-  selector: ReturnType<typeof chatHistoryOlderSelector>;
-  boundaryId?: string;
-  current(): boolean;
-};
+export type RecallPage = ReturnType<typeof captureOlderHistoryWindow>;
 const olderPrompts = lazyModule(() => import("./input-history-older.ts"));
 
 export function createInputHistoryNavigation(
@@ -25,37 +15,14 @@ export function createInputHistoryNavigation(
 ): ChatPageHost["handleChatInputHistoryKey"] {
   const pages = new WeakMap<ChatInputRecall, RecallPage>();
   let clearError: (() => void) | undefined;
-  const showError = (message: string) => {
-    clearError = state.setRecoverableChatError(message);
+  const error = (message?: string) => {
+    clearError?.();
+    clearError = message ? state.setRecoverableChatError(message) : undefined;
   };
   const read = (round: ChatInputRecall, index: number) => {
-    const { connected, currentSessionId, chatMessage } = state;
-    const ownsConnection = captureChatConnectionOwner(state, connected);
-    const agentId = resolveChatAgentId(state);
-    const ownsScope = () =>
-      ownsConnection() &&
-      state.connected === connected &&
-      state.sessionKey === round.sessionKey &&
-      state.currentSessionId === currentSessionId &&
-      resolveChatAgentId(state) === agentId;
     let page = pages.get(round);
-    if (!page?.current()) {
-      const selector = chatHistoryOlderSelector(state);
-      const window = selector ? captureOlderHistoryWindow(state, selector) : undefined;
-      const pagination = state.chatHistoryPagination;
-      page = {
-        window,
-        selector: window ? selector : null,
-        boundaryId: selector && "messageId" in selector ? selector.messageId : undefined,
-        current() {
-          return (
-            (window
-              ? window.isCurrent()
-              : ownsScope() && state.chatHistoryPagination === pagination) &&
-            (!this.boundaryId || chatHistoryBoundarySelector(state)?.messageId === this.boundaryId)
-          );
-        },
-      };
+    if (!page?.isCurrent(true)) {
+      page = captureOlderHistoryWindow(state);
       pages.set(round, page);
     }
     if (
@@ -66,38 +33,25 @@ export function createInputHistoryNavigation(
     ) {
       return null;
     }
+    const { chatMessage } = state;
+    const agentId = resolveChatAgentId(state);
     const controller = new AbortController();
     const current = () =>
       !controller.signal.aborted &&
       state.chatInputRecall === round &&
       round.pending?.controller === controller &&
       state.chatMessage === chatMessage &&
-      ownsScope();
-    const previousError = clearError;
+      page.ownsChat() &&
+      resolveChatAgentId(state) === agentId;
     const result = olderPrompts()
-      .then(async ({ readInput }) => {
-        if (!current()) {
-          return false;
-        }
-        const selected = await readInput(
-          state,
-          gateway,
-          round,
-          index,
-          page,
-          controller.signal,
-          current,
-          showError,
-        );
-        if (selected && clearError === previousError) {
-          clearError?.();
-          clearError = undefined;
-        }
-        return selected;
-      })
+      .then(
+        ({ readInput }) =>
+          current() &&
+          readInput(state, gateway, round, index, page, controller.signal, current, error),
+      )
       .catch(() => {
         if (current()) {
-          showError(t("lazyView.staleSubtitle"));
+          error(t("lazyView.staleSubtitle"));
         }
         return false;
       })
@@ -109,7 +63,7 @@ export function createInputHistoryNavigation(
     round.pending = {
       controller,
       result,
-      current: () => current() && (index < round.items.length || page.current()),
+      current: () => current() && (index < round.items.length || page.isCurrent(true)),
     };
     return result;
   };

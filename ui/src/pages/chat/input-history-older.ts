@@ -88,18 +88,22 @@ export async function readInput(
   page: RecallPage,
   signal: AbortSignal,
   current: () => boolean,
-  showError: (message: string) => void,
+  errorState: (message?: string) => void,
 ): Promise<boolean> {
   const { items } = round;
+  const select = (index: number, text: string) => {
+    errorState();
+    return selectChatInput(state, round, index, text);
+  };
   let index = startIndex;
   let paged = index >= items.length;
-  const accepts = () => current() && (!paged || page.current());
+  const accepts = () => current() && (!paged || page.isCurrent(true));
   let fullReads = 0,
     pageReads = 0;
   while (accepts()) {
     const item = items[index];
     if (typeof item === "string") {
-      return selectChatInput(state, round, index, item);
+      return select(index, item);
     }
     if (item) {
       if (!state.connected) {
@@ -114,7 +118,7 @@ export async function readInput(
         return false;
       }
       if (full === null) {
-        showError(t("chat.composer.recallUnavailable"));
+        errorState(t("chat.composer.recallUnavailable"));
         return false;
       }
       const duplicate = items.indexOf(full);
@@ -125,7 +129,7 @@ export async function readInput(
           continue;
         }
       }
-      return selectChatInput(state, round, index, full);
+      return select(index, full);
     }
     paged = true;
     if (!accepts()) {
@@ -140,8 +144,7 @@ export async function readInput(
       }
     }
     const requested = page.selector;
-    const window = page.window;
-    if (!requested || !window || pageReads++ >= 3) {
+    if (!requested || !page.client || pageReads++ >= 3) {
       return false;
     }
     const boundary =
@@ -150,9 +153,9 @@ export async function readInput(
         : undefined;
     try {
       const result = await requestOlderChatHistoryPage(
-        window.client,
-        window.sessionKey,
-        window.agentId,
+        page.client,
+        page.sessionKey,
+        page.agentId,
         requested,
         accepts,
         signal,
@@ -167,8 +170,7 @@ export async function readInput(
           (!next.olderCursor || ("cursor" in requested && requested.cursor === next.olderCursor)))
       ) {
         page.selector = "cursor" in requested ? chatHistoryBoundarySelector(state) : null;
-        page.boundaryId = page.selector?.messageId;
-        showError(t("chat.thread.earlierInterrupted"));
+        errorState(t("chat.thread.earlierInterrupted"));
         return false;
       }
       page.selector = next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null;
@@ -177,7 +179,7 @@ export async function readInput(
       }
     } catch (error) {
       if (accepts()) {
-        showError(formatChatHistoryLoadError(error));
+        errorState(formatChatHistoryLoadError(error));
       }
       return false;
     }
