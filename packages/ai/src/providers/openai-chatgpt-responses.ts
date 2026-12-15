@@ -15,6 +15,7 @@ import {
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
   isInvalidEncryptedContentError,
@@ -125,6 +126,7 @@ type ObserveResponsesPromptEgress = NonNullable<
 >;
 type ProcessCodexStream = (
   events: AsyncIterable<unknown>,
+  requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
   options?: OpenAICodexResponsesOptions,
   activitySignal?: AbortSignal,
 ) => ReturnType<typeof processResponsesStream>;
@@ -238,9 +240,14 @@ export const streamOpenAICodexResponses: StreamFunction<
       activeSignal = firstEventAbort.signal;
       const requestOptions =
         activeSignal === options?.signal ? options : { ...options, signal: activeSignal };
-      const processStream: ProcessCodexStream = (events, streamOptions, activitySignal) =>
+      const processStream: ProcessCodexStream = (
+        events,
+        requestServiceTier,
+        streamOptions,
+        activitySignal,
+      ) =>
         processResponsesStream(events, output, stream, model, {
-          serviceTier: streamOptions?.serviceTier,
+          serviceTier: requestServiceTier,
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
           onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
@@ -386,6 +393,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       }
 
       let response: Response | undefined;
+      let dispatchedServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined;
       while (true) {
         const activeAttempt = semanticAttempt;
         response = undefined;
@@ -397,6 +405,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           sessionId,
         );
         const bodyJson = JSON.stringify(activeAttempt.request);
+        dispatchedServiceTier = normalizeOpenAIServiceTier(activeAttempt.request.service_tier);
         const canCompressSseBody =
           model.provider === "openai" && !sseHeaders.has("content-encoding");
         const compressedBody = canCompressSseBody ? compressRequestBodyZstd(bodyJson) : null;
@@ -507,7 +516,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      await processStream(hookedResponseStream, options);
+      await processStream(hookedResponseStream, dispatchedServiceTier, options);
       completeStream(Error);
     } catch (error) {
       await responsesRequestLifecycle
@@ -1090,9 +1099,15 @@ async function processWebSocketStream(
       options?.signal?.throwIfAborted();
       lifecycle.assertCurrent();
     }
+    const requestServiceTier = normalizeOpenAIServiceTier(requestBody.service_tier);
     socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
     onRequestSent?.(requestBody);
-    const terminal = await processStream(acceptedEvents(), options, activitySignal);
+    const terminal = await processStream(
+      acceptedEvents(),
+      requestServiceTier,
+      options,
+      activitySignal,
+    );
     if (options?.signal?.aborted) {
       keepConnection = false;
     } else if (useCachedContext && entry && output.responseId) {

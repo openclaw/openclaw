@@ -114,7 +114,7 @@ export function applyResponsesServiceTierPricing(
     if (
       rate &&
       (!rate.nativeOnly ||
-        !baseUrl ||
+        !baseUrl?.trim() ||
         isNativeOpenAIEndpoint({ baseUrl }) ||
         (ultrafast &&
           usesNativeOpenAICodexResponsesBackend({
