@@ -339,6 +339,21 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     );
     expect(calls).toMatchObject([{ message: text }]);
   });
+  it.each(["veto", "rewrite"] as const)("respects a %s before punctuation", async (mode) => {
+    const text = "Download Hidden. Done";
+    const calls = await retry(
+      text,
+      [
+        mode === "veto"
+          ? block("Hidden", rejected, 5)
+          : { ...block("Hidden", undefined, 5), approvedText: "Revised" },
+      ],
+      [{ text, assistantMessageIndex: 5 }],
+    );
+    expect(calls).toMatchObject([
+      { message: mode === "veto" ? "Download. Done" : "Download Revised. Done" },
+    ]);
+  });
   it("keeps an independent rewrite separate from a longer word", async () => {
     const text = "Building finished";
     const calls = await retry(
@@ -346,7 +361,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       [{ ...block("Build", undefined, 5), approvedText: "Compile" }],
       [{ text, assistantMessageIndex: 5 }],
     );
-    expect(calls).toMatchObject([{ message: text }, { message: "Compile" }]);
+    expect(calls).toMatchObject([{ message: "Compile" }, { message: text }]);
   });
   it("keeps the shared pending tail of a stream and a final", async () => {
     const text = "alpha beta";
@@ -599,6 +614,18 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(calls).toEqual([]);
   });
 
+  it("retries an earlier file block before its same-message final", async () => {
+    const text = "Verification passed";
+    const calls = await retry(
+      text,
+      [{ ...streamedFile, sourceText: "See build log", assistantMessageIndex: 5 }],
+      [{ text, assistantMessageIndex: 5 }],
+    );
+    expect(calls).toMatchObject([
+      { message: "See build log", mediaUrls: [file] },
+      { message: text },
+    ]);
+  });
   it.each(["explicit", "terminal", "media-only"])(
     "preserves the order of an unsent block and a later %s final",
     async (mode) => {

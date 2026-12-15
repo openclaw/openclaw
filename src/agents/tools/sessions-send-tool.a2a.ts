@@ -190,10 +190,7 @@ function remainingStreamText(
             continue;
           }
           const next = matchAt(pos);
-          if (
-            next !== undefined &&
-            (next === span.end || (next < span.end && /^\s/u.test(chars[next] ?? "")))
-          ) {
+          if (next !== undefined && next <= span.end) {
             offset = pos;
             end = next;
             break;
@@ -377,18 +374,19 @@ function resolveSelfReplyParts(
       assistantMessageIndex: blocks.at(-1)?.assistantMessageIndex,
     });
   }
+  const ordered = [...outstanding];
   for (const part of extra) {
     const owner = part.assistantMessageIndex;
     const at =
       owner === undefined
-        ? -1
-        : outstanding.findIndex(
+        ? undefined
+        : outstanding.find(
             (next) =>
-              next.assistantMessageIndex !== undefined && next.assistantMessageIndex > owner,
+              next.assistantMessageIndex !== undefined && next.assistantMessageIndex >= owner,
           );
-    outstanding.splice(at < 0 ? outstanding.length : at, 0, part);
+    ordered.splice(at ? ordered.indexOf(at) : ordered.length, 0, part);
   }
-  return outstanding;
+  return ordered;
 }
 
 export async function runSessionsSendA2AFlow(params: {
