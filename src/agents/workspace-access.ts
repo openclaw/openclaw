@@ -175,6 +175,27 @@ function createMemoryBinding(
   if (resource.hostRoot !== undefined) {
     retained.hostRoot = resource.hostRoot ?? undefined;
   }
+  if (retainedRoot !== retained.hostRoot) {
+    const overlaps = (left: string, right: string) => {
+      const relative = path.relative(left, right);
+      return (
+        !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
+      );
+    };
+    for (const candidate of memoryResources.values()) {
+      const candidateRoot = candidate.hostRoot;
+      if (candidate.id === resource.id || !candidateRoot) {
+        continue;
+      }
+      if (
+        [retainedRoot, retained.hostRoot].some(
+          (root) => root && (overlaps(root, candidateRoot) || overlaps(candidateRoot, root)),
+        )
+      ) {
+        candidate.revision++;
+      }
+    }
+  }
   retained.workspaceDir = key;
   retained.revision++;
   memoryResources.set(resource.id, retained);

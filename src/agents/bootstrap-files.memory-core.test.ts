@@ -99,6 +99,18 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       });
       await fs.writeFile(path.join(physical, "memory/daily.md"), "parent quarantine");
       await recordMemoryArtifactWriteProvenance({
+        workspaceDir: parentWorkspace,
+        relativePath: "memory/nested/USER.md",
+        contentBefore: "",
+        contentAfter: "parent user quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      await fs.writeFile(
+        path.join(physical, "USER.md"),
+        "parent user quarantine plus external append",
+      );
+      await recordMemoryArtifactWriteProvenance({
         workspaceDir,
         relativePath: "MEMORY.md",
         contentBefore: "",
@@ -109,7 +121,6 @@ it("preserves remote quarantine when its physical root becomes locally visible",
       await fs.writeFile(path.join(physical, "MEMORY.md"), "remote quarantine");
       release();
       release = bind(physical);
-      await admitAgentWorkspaceMemoryResource(id);
       const load = async (root: string) =>
         (
           await resolveBootstrapContextForRun({
@@ -117,10 +128,16 @@ it("preserves remote quarantine when its physical root becomes locally visible",
             config: { agents: { defaults: { workspace: root } } },
             agentId: "main",
           })
-        ).contextFiles.filter((file) => file.path.endsWith("MEMORY.md"));
+        ).contextFiles.filter((file) => /(?:MEMORY|USER)\.md$/.test(file.path));
+      expect(await load(siblingWorkspace)).toEqual([]);
+      await admitAgentWorkspaceMemoryResource(id);
       expect(await load(workspaceDir)).toEqual([]);
       expect(await load(physical)).toEqual([]);
       expect(await load(siblingWorkspace)).toEqual([]);
+      expect(
+        (await readMemoryArtifactProvenance({ workspaceDir, relativePath: "USER.md" }))
+          ?.originClass,
+      ).toBe("untrusted");
       expect(
         (
           await readMemoryArtifactProvenance({

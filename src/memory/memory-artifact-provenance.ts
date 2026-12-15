@@ -191,10 +191,15 @@ function provenanceForHash(
     }
     if (
       inherited.pendingBeforeHash !== undefined ||
+      inherited.matchesAnyContent === true ||
       !isCuratedMemoryArtifactPath(stored.relativePath) ||
       currentHash === inherited.fileHash
     ) {
-      const { pendingBeforeHash: _pendingBeforeHash, ...provenance } = inherited;
+      const {
+        pendingBeforeHash: _pendingBeforeHash,
+        matchesAnyContent: _matchesAnyContent,
+        ...provenance
+      } = inherited;
       return { ...provenance, ...(currentHash ? { fileHash: currentHash } : {}) };
     }
   }

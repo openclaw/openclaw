@@ -4,7 +4,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
-import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
+import {
+  isCuratedMemoryArtifactPath,
+  normalizeMemoryArtifactRelativePath,
+} from "./memory-artifact-path.js";
 export { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 
 const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
@@ -26,7 +29,9 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
-  inheritedQuarantines?: Array<MemoryArtifactProvenance & { pendingBeforeHash?: string }>;
+  inheritedQuarantines?: Array<
+    MemoryArtifactProvenance & { pendingBeforeHash?: string; matchesAnyContent?: true }
+  >;
   pendingWrite?: {
     beforeHash: string;
     previous?: MemoryArtifactProvenance;
@@ -200,11 +205,19 @@ async function mergeResourceProvenance(params: {
         });
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
           ...(current?.inheritedQuarantines ?? []),
-          ...(stored.inheritedQuarantines ?? []),
+          ...(stored.inheritedQuarantines ?? []).map((record) => ({
+            ...record,
+            ...(!isCuratedMemoryArtifactPath(stored.relativePath)
+              ? { matchesAnyContent: true as const }
+              : {}),
+          })),
           ...(stored.originClass === "untrusted"
             ? [
                 {
                   ...toPublicProvenance(stored),
+                  ...(!isCuratedMemoryArtifactPath(stored.relativePath)
+                    ? { matchesAnyContent: true as const }
+                    : {}),
                   ...(stored.pendingWrite
                     ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
                     : {}),
@@ -212,20 +225,32 @@ async function mergeResourceProvenance(params: {
               ]
             : []),
           ...(stored.pendingWrite?.previous?.originClass === "untrusted"
-            ? [stored.pendingWrite.previous]
+            ? [
+                {
+                  ...stored.pendingWrite.previous,
+                  ...(!isCuratedMemoryArtifactPath(stored.relativePath)
+                    ? { matchesAnyContent: true as const }
+                    : {}),
+                },
+              ]
             : []),
         ];
         const unique = [
           ...new Map(
             inherited.map((record) => [
-              `${record.fileHash}:${record.pendingBeforeHash ?? ""}`,
+              `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.matchesAnyContent ?? false}`,
               record,
             ]),
           ).values(),
         ];
         const value = current
           ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
-          : { ...stored, workspaceKey, relativePath };
+          : {
+              ...stored,
+              workspaceKey,
+              relativePath,
+              ...(unique.length ? { inheritedQuarantines: unique } : {}),
+            };
         const result = await store.compareAndApply(key, observation.comparison, {
           operation: "update",
           action: "set",
@@ -330,6 +355,7 @@ export function normalizeStoredProvenance(
           (record) =>
             record.originClass === "untrusted" &&
             isMemoryArtifactProvenance(record) &&
+            (record.matchesAnyContent === undefined || record.matchesAnyContent === true) &&
             (record.pendingBeforeHash === undefined ||
               /^[a-f0-9]{64}$/u.test(record.pendingBeforeHash)),
         ))) ||
