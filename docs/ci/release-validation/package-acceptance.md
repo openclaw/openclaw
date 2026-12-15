@@ -33,8 +33,8 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **47,737 entries / 900 MiB**. The entry budget includes the compatibility
-bridges that preserve imports used by shipped updaters. The remaining 2,263 entries
+are **47,758 entries / 900 MiB**. The entry budget includes the compatibility
+bridges that preserve imports used by shipped updaters. The remaining 2,242 entries
 cover npm-version, hoisting, and per-platform optional-dependency variance. Bytes
 vary more with platform native prebuilds, so the byte budget keeps roughly 12% in
 reserve.
@@ -65,9 +65,10 @@ This check also verifies that the installed Anthropic SDK can resolve its requir
 OpenTelemetry API dependency. An empty dependency directory fails even when npm
 reported a successful installation.
 
-On failure, reduce installed entries by trimming the largest dependencies or
-dist chunk and precompressed asset counts; reduce large files for a byte-budget
-failure. Do not raise the budgets: caps cannot change in already-shipped updaters.
+On failure, inspect the installed-tree growth and trim unnecessary dependencies
+or build output. If required runtime files exceed the entry budget, measure the
+installed candidate and document the remaining headroom when adjusting the budget.
+Already-shipped updaters enforce their original caps.
 
 ### Candidate sources
 
