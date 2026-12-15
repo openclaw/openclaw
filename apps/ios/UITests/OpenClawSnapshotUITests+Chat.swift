@@ -3,6 +3,34 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testFirstSendStaysBelowHeaderWhileWaitingForReply() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-empty-chat-fixture", "--openclaw-hold-initial-chat-run",
+        ])
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        let input = self.chatMessageInput(in: app)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let prompt = "What should I prepare for the project review next week?"
+        input.typeText(prompt)
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+
+        let sent = app.staticTexts[prompt].firstMatch
+        let working = app.descendants(matching: .any)["chat-working-status"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let header = app.buttons["RootTabs.Sidebar.Show"]
+        XCTAssertTrue(header.exists)
+        self.attachScreenshot(named: "first-send-waiting")
+        XCTAssertGreaterThanOrEqual(sent.frame.minY, header.frame.maxY)
+        XCTAssertLessThan(sent.frame.minY, header.frame.maxY + header.frame.height * 2)
+        XCTAssertGreaterThanOrEqual(working.frame.minY, sent.frame.maxY)
+    }
+
     func testPendingSendStaysNearActivityPillsWithKeyboardOpen() throws {
         var gaps: [CGFloat] = []
         for (history, appearance) in [("shared-chat", "dark"), ("empty-chat", "light")] {
