@@ -674,19 +674,21 @@ it("checks draft readers before creating the automation", async () => {
 
 async function openConnection(missingTools: string[] = []) {
   const tool = { ...crmSearch };
+  const sessions: Record<string, { key: string; displayName: string }> = {};
   const w = fixture({
+    sessions,
     plugins: [crm],
     effective: [tool],
     missingTools,
     assess: () => ({ worth: true, reason: "Deals", recipe: "Read deals." }),
   });
   const dialog = await openDraft(w, "CRM");
-  return { w, dialog, tool };
+  return { w, dialog, tool, sessions };
 }
 
 it("checks a new connection draft against its conversation before saving", async () => {
   const missing = ["knowledge_grep"];
-  const { w, dialog } = await openConnection(missing);
+  const { w, dialog, sessions } = await openConnection(missing);
   w.preflight.mockResolvedValueOnce({ missing: [] });
   await approve(dialog);
   expect(w.preflight).toHaveBeenCalledWith(
@@ -698,12 +700,7 @@ it("checks a new connection draft against its conversation before saving", async
   expect(dialog.textContent).toContain("knowledge_grep");
 
   buttonNamed(dialog, "Cancel").click();
-  const request = w.request.getMockImplementation()!;
-  w.request.mockImplementation(async (method, params) =>
-    method === "sessions.describe"
-      ? { session: { key: "agent:main:dock:new" } }
-      : request(method, params),
-  );
+  sessions.crm = { key: "agent:main:dock:new", displayName: "CRM" };
   missing.length = 0;
   w.preflight.mockClear();
   await approve(await openDraft(w, "CRM"));
