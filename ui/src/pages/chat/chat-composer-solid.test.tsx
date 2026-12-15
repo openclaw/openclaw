@@ -89,7 +89,7 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
       .dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
-  return { owner, pane, state, view, input, enter };
+  return { owner, state, view, input, enter };
 }
 
 it("rebinds the native composer when its pane presentation changes", () => {
@@ -692,49 +692,27 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it.each(["edit", "settle", "restore"])(
-  "blocks sending only while the selected message is pending: %s",
-  async (action) => {
-    const response = createDeferred<{ ok: boolean; message: unknown }>();
-    const onSend = vi.fn();
-    const { pane, state, view, input, enter } = mountOwnedComposer({ onSend });
-    state.client = createTestGatewayClient(() => response.promise);
-    state.chatMessages = [
-      { role: "user", content: "Notes", __openclaw: { id: "notes", truncated: true } },
-    ];
-    const chat = pane.render().layout!.primary.chat;
-    view.update({
-      onHistoryKeydown: state.handleChatInputHistoryKey,
-      isRecallPending: chat.isRecallPending,
-    });
-    input("Previous short prompt");
-    flush();
-    const textarea = view.textarea();
-    textarea.setSelectionRange(0, 0);
-    textarea.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
-    );
-    expect(enter()).toBe(false);
-    findPrimaryButton(view.container).click();
-    expect(onSend).not.toHaveBeenCalled();
-    flush();
-    expect(findPrimaryButton(view.container).disabled).toBe(true);
-    if (action === "edit") {
-      input("New draft");
-    } else if (action === "restore") {
-      state.chatMessage = "Restored draft";
-      state.composerDraftChanged?.();
-    }
-    if (action !== "settle") {
-      flush();
-      expect(findPrimaryButton(view.container).disabled).toBe(false);
-    }
-    response.resolve({ ok: true, message: { role: "user", content: "Full notes" } });
-    await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
-    enter();
-    expect(onSend).toHaveBeenCalledOnce();
-  },
-);
+it("keeps Enter and Send from submitting the old text while a recalled message loads", async () => {
+  const recall = createDeferred<boolean>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  findPrimaryButton(view.container).click();
+  enter();
+  expect(onSend).not.toHaveBeenCalled();
+  recall.resolve(true);
+  await recall.promise;
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
+});
 
 it("recalls each multiline prompt once per round and restores the unsent draft", () => {
   const { input, state, view } = mountOwnedComposer();

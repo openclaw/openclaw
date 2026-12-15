@@ -610,6 +610,9 @@ function ChatContent(input: {
           <div class="chat-split-container">
             <div class="chat-main">
               <div class="chat-main__conversation-column">
+                <Show when={!input.props.detailsEnabled}>
+                  <ChatTopbarNotices {...input.props} />
+                </Show>
                 <Show when={application}>
                   <openclaw-plugin-contributions
                     prop:kind="header"
@@ -670,6 +673,7 @@ function ChatContent(input: {
                         view={ChatTranscript}
                       />
                     </Show>
+                    {}
                     <Show when={input.props.onScrollToBottom}>
                       <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button
@@ -695,6 +699,13 @@ function ChatContent(input: {
                         </button>
                       </div>
                     </Show>
+                    <Show when={input.props.detailsEnabled}>
+                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
+                        <div class="chat-gutter-header">
+                          <ChatTopbarNotices {...input.props} />
+                        </div>
+                      </div>
+                    </Show>
                     <div
                       id={composerTargetId}
                       class="chat-footer"
@@ -702,11 +713,6 @@ function ChatContent(input: {
                       ref={[bindComposerFooter, elementRef(input.props.onFooterElementRef)]}
                       onWheel={forwardWheel}
                     >
-                      <div class="chat-gutter-stack">
-                        <div class="chat-gutter-header">
-                          <ChatTopbarNotices {...input.props} />
-                        </div>
-                      </div>
                       <TemplateSetupComposer chat={input.props}>
                         <ChatSurface
                           binding={{

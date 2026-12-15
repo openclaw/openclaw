@@ -44,13 +44,8 @@ const enChatSession = {
     },
     usageLimit: {},
     providerPolicy: {},
-    diskSpace: {
-      warningTitle: "Cloud session disk space is low",
-      criticalTitle: "Cloud session disk space is critically low",
-    },
-    workerRuntimeInstall: {
-      installingTitle: "Preparing this device…",
-    },
+    diskSpace: {},
+    workerRuntimeInstall: {},
     subagentsPanel: {
       title: "Subagents",
       desktopWorking: "Working",

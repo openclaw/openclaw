@@ -32,10 +32,7 @@ import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import type {
-  ChatPlacementStartupNoticeProps,
-  ChatViewNoticesProps,
-} from "./chat-view-notices.tsx";
+import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
@@ -143,7 +140,6 @@ export type ChatProps = Omit<
     showNewMessages?: boolean;
     onScrollToBottom?: (options?: { smooth?: boolean }) => void;
     onRefresh: () => void | Promise<unknown>;
-    recallError?: ChatViewNoticesProps["recallError"];
     onDismissError?: () => void;
     agentsList: {
       agents: Array<{

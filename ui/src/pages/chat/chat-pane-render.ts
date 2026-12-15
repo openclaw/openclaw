@@ -65,7 +65,6 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { activeChatInputRecall, cancelPendingRecall } from "./input-history.ts";
 import {
   chatFailureRunId,
   dismissChatRunError,
@@ -247,7 +246,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           navigate: this.context.navigate,
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
-    const recall = activeChatInputRecall(state);
     const publicationScope = this.captureConnectionScope();
     const readPublicationRow = () => {
       const row = selectedChatSessionRow(state);
@@ -610,7 +608,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,
-      isRecallPending: () => Boolean(activeChatInputRecall(state)?.pending),
       onHistoryKeydown: state.handleChatInputHistoryKey,
       onSlashIntent: () => refreshChatCommands(state),
       getSkillCommands: () => readChatSessionCommands(state) ?? [],
@@ -653,13 +650,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeTalk: () => (providerPaused ? undefined : void state.toggleRealtimeTalk()),
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
-      recallError:
-        recall?.pending && (!recall.pending.request || recall.pending.retrying)
-          ? {
-              retry: this.messageRecallRetry(state),
-              dismiss: () => cancelPendingRecall(state, recall),
-            }
-          : undefined,
       onDismissError: () => dismissChatError(state),
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
       onDismissRealtimeTalkInputNotice: () =>

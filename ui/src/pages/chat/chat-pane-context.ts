@@ -66,7 +66,6 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
-import { activeChatInputRecall, cancelPendingRecall } from "./input-history.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -293,28 +292,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     state.automaticallyFetchFavicons = config.automaticallyFetchFavicons;
   }
 
-  protected messageRecallRetry(state: ChatPageHost) {
-    const recall = activeChatInputRecall(state);
-    const pending = recall?.pending;
-    if (!pending || pending.request) {
-      return undefined;
-    }
-    const current = () =>
-      this.state === state &&
-      state.connected &&
-      !state.chatLoading &&
-      state.currentSessionId === recall.sessionId &&
-      activeChatInputRecall(state)?.pending === pending;
-    if (!current()) {
-      return undefined;
-    }
-    return () => {
-      if (current()) {
-        void state.handleChatInputHistoryKey(pending.input);
-      }
-    };
-  }
-
   protected applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {
     const state = this.state;
     if (!state) {
@@ -413,12 +390,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.chatSendingScopeKey = null;
       }
       this.connectionGeneration += 1;
-      if (state.chatInputRecall?.pending) {
-        if (pairingOwnerChanged || snapshot.client?.offlineRecoveryRetired) {
-          state.resetChatInputHistoryNavigation();
-        } else {
-          state.chatInputRecall.pending.request = undefined;
-        }
+      if (state.chatInputRecall) {
+        state.chatInputRecall.pending = undefined;
       }
       this.retireReplyMessages();
       this.retireHeaderSessionMutations();
@@ -625,22 +598,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         void this.loadHeaderPlatform(startupClient, startupGeneration);
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
-      }
-      const recall = activeChatInputRecall(state);
-      const pending = recall?.pending;
-      if (pending) {
-        pending.resume = () => {
-          pending.resume = undefined;
-          if (!clientIsCurrent()) {
-            return;
-          }
-          const retry = this.messageRecallRetry(state);
-          if (retry) {
-            retry();
-          } else {
-            cancelPendingRecall(state, recall);
-          }
-        };
       }
       const historyRefresh = refreshPageChat(state, {
         startup: true,

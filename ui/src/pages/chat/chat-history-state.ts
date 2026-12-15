@@ -2,7 +2,6 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -238,7 +237,6 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
-    state.chatInputRecall?.pending?.resume?.();
   }
   if (wasLoading !== isChatHistoryLoading(load)) {
     state.transcriptLoadingChanged?.();
@@ -295,23 +293,10 @@ function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
 }
 
 export function ownsChatInputHistory(state: ChatState): boolean {
-  const accepted = chatHistoryRequests(state).acceptedHistory;
-  if (
-    !state.currentSessionId ||
-    accepted?.sessionId !== state.currentSessionId ||
-    accepted.sessions !== state.sessions ||
-    !matchesChatHistoryTarget(state, accepted.sessionKey, accepted.requestAgentId)
-  ) {
-    return false;
-  }
-  if (state.client?.offlineRecoveryRetired) {
-    return false;
-  }
-  if (accepted.client === state.client && !state.chatInputRecall?.pending) {
-    return true;
-  }
-  const scope = state.hello?.auth?.recoveryScope ?? readOfflineStorageScope(state);
-  return Boolean(scope && scope === readOfflineStorageScope(accepted));
+  return Boolean(
+    state.currentSessionId &&
+    getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
+  );
 }
 
 export function getAcceptedChatHistorySession(state: ChatState) {

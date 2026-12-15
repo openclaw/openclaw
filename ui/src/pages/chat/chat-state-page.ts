@@ -59,7 +59,6 @@ import {
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
 import {
-  activeChatInputRecall,
   handleChatDraftChange,
   handleChatInputHistoryKey,
   resetChatInputHistoryNavigation,
@@ -153,7 +152,6 @@ export function createPageState(
     assistantAgentId,
     sessionKey: initialSessionKey,
     currentSessionId: undefined,
-    chatInputRecall: undefined,
     chatLoading: false,
     chatHistoryPagination: { hasMore: false },
     chatSending: false,
@@ -286,13 +284,7 @@ export function createPageState(
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
   state.refreshCurrentChat = () => refreshPageChat(state);
   state.resetToolStream = () => resetToolStream(state);
-  state.resetChatInputHistoryNavigation = () => {
-    const recall = activeChatInputRecall(state);
-    if (recall?.pending) {
-      Object.assign(state, recall.draft);
-    }
-    resetChatInputHistoryNavigation(state);
-  };
+  state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
   state.scrollToBottom = (options) => {
     resetChatScroll(state);
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
@@ -300,26 +292,23 @@ export function createPageState(
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = (input) =>
-    handleChatInputHistoryKey(state, input, {
-      load: async (messageId, sessionId) => {
-        const result = await createSidebarFullMessageLoader(
-          state,
-          context.gateway,
-        )?.({
-          sessionKey: state.sessionKey,
-          agentId: resolveChatAgentId(state),
-          sessionId: sessionId ?? undefined,
-          messageId,
-          maxChars: CHAT_MESSAGE_MAX_CHARS,
-        });
-        const message = asOptionalRecord(result?.message);
-        return result?.ok &&
-          message?.role === "user" &&
-          asOptionalRecord(message["__openclaw"])?.truncated !== true
-          ? extractText(message)
-          : null;
-      },
-      onError: () => setChatError(state, t("chat.composer.recallUnavailable")),
+    handleChatInputHistoryKey(state, input, async (messageId, sessionId) => {
+      const result = await createSidebarFullMessageLoader(
+        state,
+        context.gateway,
+      )?.({
+        sessionKey: state.sessionKey,
+        agentId: resolveChatAgentId(state),
+        sessionId: sessionId ?? undefined,
+        messageId,
+        maxChars: CHAT_MESSAGE_MAX_CHARS,
+      });
+      const message = asOptionalRecord(result?.message);
+      return result?.ok &&
+        message?.role === "user" &&
+        asOptionalRecord(message["__openclaw"])?.truncated !== true
+        ? extractText(message)
+        : null;
     });
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(

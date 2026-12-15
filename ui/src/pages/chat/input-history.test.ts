@@ -18,12 +18,16 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel"])(
+it.each(["recall", "edit", "cancel", "retry", "unavailable"])(
   "recovers capped prompts without replacing a newer draft: %s",
   async (action) => {
     const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
     const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
-    const { state } = createNativeShowEarlierPane(vi.fn(() => response.promise));
+    const request = vi.fn(() => response.promise);
+    if (action === "retry") {
+      request.mockRejectedValueOnce(new Error("Connection interrupted"));
+    }
+    const { state } = createNativeShowEarlierPane(request);
     state.connected = true;
     state.currentSessionId = "saved-session";
     state.chatMessage = "Unsent draft";
@@ -34,6 +38,9 @@ it.each(["recall", "edit", "cancel"])(
         __openclaw: { id: "long-prompt", truncated: true },
       },
     ];
+    if (action === "unavailable") {
+      state.chatMessages.unshift({ role: "user", content: "Earlier note" });
+    }
     const pending = state.handleChatInputHistoryKey(keyInput("ArrowUp"));
     expect(state.chatMessage).toBe("Unsent draft");
     if (action === "edit") {
@@ -42,16 +49,23 @@ it.each(["recall", "edit", "cancel"])(
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", state.chatMessage.length));
     }
     response.resolve({
-      ok: true,
+      ok: action !== "unavailable",
       message: { role: "user", content: [{ type: "text", text: full }] },
     });
-    expect(await pending).toBe(action === "recall");
+    const recovered = action === "recall" || action === "retry";
+    expect(await pending).toBe(recovered);
+    expect(request).toHaveBeenCalledTimes(action === "retry" || action === "unavailable" ? 2 : 1);
     expect(state.chatMessage).toBe(
-      action === "recall" ? full : action === "edit" ? "New draft" : "Unsent draft",
+      recovered ? full : action === "edit" ? "New draft" : "Unsent draft",
     );
-    if (action === "recall") {
+    if (recovered) {
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", full.length));
       expect(state.chatMessage).toBe("Unsent draft");
+    }
+    if (action === "unavailable") {
+      expect(state.chatError).toBeNull();
+      await state.handleChatInputHistoryKey(keyInput("ArrowUp"));
+      expect(state.chatMessage).toBe("Earlier note");
     }
   },
 );
@@ -138,15 +152,9 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   expect(state.chatMessage).toBe("Draft to retain");
 });
 
-it.each([
-  ["original", false],
-  ["replacement", false],
-  ["unavailable", false],
-  ["replacement", true],
-  ["unavailable", true],
-] as const)(
-  "checks a handed-off draft against the opening transcript: %s, pending: %s",
-  async (sessionId, pending) => {
+it.each(["original", "replacement", "unavailable"])(
+  "checks a handed-off draft against the opening transcript: %s",
+  async (sessionId) => {
     const { state } = createNativeShowEarlierPane(
       vi.fn().mockImplementation(async () => {
         if (sessionId === "unavailable") {
@@ -161,29 +169,14 @@ it.each([
     const { state: dock } = createNativeShowEarlierPane(vi.fn(), 1);
     dock.currentSessionId = "original";
     dock.chatMessage = "Unsent Home follow-up.";
-    if (pending) {
-      dock.connected = true;
-      dock.chatMessages.unshift({
-        role: "user",
-        content: "Preview",
-        __openclaw: { id: "earlier", truncated: true },
-      });
-    }
     await handleChatInputHistoryKey(dock, keyInput("ArrowUp"));
-    if (pending) {
-      await handleChatInputHistoryKey(dock, keyInput("ArrowUp"), {
-        load: async () => null,
-        onError: vi.fn(),
-      });
-      expect(dock.chatInputRecall?.pending).toBeDefined();
-    }
     state.chatMessage = dock.chatMessage;
     state.chatInputRecall = dock.chatInputRecall;
     await loadChatHistory(state, { deferBranches: true });
     const down = handleChatInputHistoryKey(state, keyInput("ArrowDown"));
     expect(down).toBe(sessionId === "original");
     expect(state.chatMessage).toBe(
-      sessionId === "original" || pending ? "Unsent Home follow-up." : "message 1",
+      sessionId === "original" ? "Unsent Home follow-up." : "message 1",
     );
   },
 );

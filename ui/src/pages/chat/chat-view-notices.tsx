@@ -5,9 +5,6 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
-import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { formatUiExternalText } from "../../lib/format-error.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -45,7 +42,6 @@ export type ChatViewNoticesProps = {
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
   errorDetail?: unknown;
-  recallError?: { retry?: () => void; dismiss: () => void };
   onDismissError?: () => void;
 };
 
@@ -65,71 +61,16 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
-  const disk = () => props.diskSpace?.status;
-  const low = () => disk() === "warning" || disk() === "critical";
   return (
     <div class="chat-topbar-notices">
-      <Show when={props.recallError}>
-        {(notice) => (
-          <InlineAlert
-            tone="danger"
-            action={
-              <Show when={notice().retry}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  aria-label={t("chat.composer.retryRecall")}
-                  onClick={() => notice().retry?.()}
-                >
-                  {t("common.retry")}
-                </button>
-              </Show>
-            }
-            onDismiss={() => notice().dismiss()}
-            dismissLabel={t("chat.composer.cancelRecall")}
-          >
-            {t("chat.composer.recallUnavailable")}
-          </InlineAlert>
-        )}
-      </Show>
-      <Show when={props.error || low() || props.workerRuntimeInstall}>
-        <ChatLazyBoundary
-          renderError={(recover, stale) => (
-            <InlineAlert
-              tone={props.error || disk() === "critical" ? "danger" : low() ? "warning" : "info"}
-              action={
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  aria-label={t(
-                    stale ? "chat.composer.reloadNotices" : "chat.composer.retryNotices",
-                  )}
-                  onClick={recover}
-                >
-                  {t(stale ? "common.reload" : "common.retry")}
-                </button>
-              }
-              onDismiss={props.error ? props.onDismissError : undefined}
-              dismissLabel={t("chat.actions.dismissError")}
-            >
-              <Show when={props.error}>
-                {(message) => <div>{formatUiExternalText(message()).split(/\r?\n/u, 1)[0]}</div>}
-              </Show>
-              {low() && (
-                <div>
-                  {t(
-                    disk() === "critical"
-                      ? "chat.diskSpace.criticalTitle"
-                      : "chat.diskSpace.warningTitle",
-                  )}
-                </div>
-              )}
-              {props.workerRuntimeInstall && (
-                <div>{t("chat.workerRuntimeInstall.installingTitle")}</div>
-              )}
-            </InlineAlert>
-          )}
-        >
+      <Show
+        when={
+          (props.diskSpace && props.diskSpace.status !== "ok") ||
+          props.workerRuntimeInstall ||
+          props.error
+        }
+      >
+        <ChatLazyBoundary>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>

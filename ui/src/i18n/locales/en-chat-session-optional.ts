@@ -160,7 +160,8 @@ const catalog = {
       unavailableUnknownBody: "OpenAI declined this request, and Daybreak wasn’t available.",
     },
     diskSpace: {
-      ...registerChatSessionEnglish.catalog.chat.diskSpace,
+      warningTitle: "Cloud session disk space is low",
+      criticalTitle: "Cloud session disk space is critically low",
       warningBody:
         "{percent}% used · {free} free. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
       criticalBody:
@@ -168,7 +169,7 @@ const catalog = {
     },
     workerRuntimeInstall: {
       transferringTitle: "Preparing this device · {transferred} of {total} ({percent}%)",
-      installingTitle: registerChatSessionEnglish.catalog.chat.workerRuntimeInstall.installingTitle,
+      installingTitle: "Preparing this device…",
       transferringBody:
         "Transferring the update to this device: {transferred} of {total} ({percent}%). The next reply starts when it finishes.",
       installingBody: "Installing the update on this device.",
