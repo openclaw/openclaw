@@ -74,7 +74,9 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       expect(payload?.text).toContain(
         billing ? "billing" : "on the final model after 9 automatic retries",
       );
-      expect(payload?.text).not.toContain("221ms");
+      expect(payload?.text?.split("\n\nError details: ")[1]).toBe(
+        billing ? undefined : "rate limit exceeded. Please try again in 221ms.",
+      );
       if (billing) {
         expect(payload?.text).not.toContain("automatic retries");
       }

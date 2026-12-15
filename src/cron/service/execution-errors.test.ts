@@ -34,3 +34,17 @@ it("keeps the provider's reason in cron run errors", () => {
     "The AI service is temporarily overloaded. Please try again in a moment.\n\nError details: Overloaded",
   );
 });
+
+it("keeps the provider's reason in cron rate-limit errors", () => {
+  const error = new FailoverError(
+    "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+    {
+      reason: "rate_limit",
+      rawError:
+        '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached for requests"}}',
+    },
+  );
+  expect(normalizeCronRunErrorText(error)).toBe(
+    "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: Rate limit reached for requests",
+  );
+});

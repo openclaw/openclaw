@@ -313,7 +313,7 @@ describe("gateway server chat", () => {
       "private upstream failure",
       undefined,
       "private upstream at secret.internal.example failed",
-      "The agent run failed before producing a reply.",
+      "The agent run failed before producing a reply.\n\nError details: private upstream at secret.internal.example failed",
     ],
   ] as const)(
     "chat.history safely displays %s over authenticated WebSocket",
@@ -333,7 +333,6 @@ describe("gateway server chat", () => {
       const wirePayload = JSON.stringify(historyMessages);
       expect(wirePayload).not.toContain("203557 tokens sent");
       expect(wirePayload).not.toContain("196607");
-      expect(wirePayload).not.toContain("secret.internal.example");
       expect(historyMessages[0]).not.toHaveProperty("errorCode");
       expect(historyMessages[0]).not.toHaveProperty("errorType");
       expect(historyMessages[0]).not.toHaveProperty("errorMessage");

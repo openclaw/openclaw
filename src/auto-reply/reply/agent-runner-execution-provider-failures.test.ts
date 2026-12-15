@@ -379,7 +379,7 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload).toMatchObject({
       isError: true,
-      text: `${PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE}\n\nError details: Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses`,
+      text: `${PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE}\n\nError details: Unauthorized: Missing bearer or basic authentication in header, url: [url]`,
       failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
     });
   });
@@ -1145,5 +1145,63 @@ describe("executeAgentTurn: provider failures", () => {
     expect(group.text).toBe(
       `⚠️ This assistant’s AI service couldn’t complete the request. Try again later.${detail}`,
     );
+  });
+
+  it("strips personal details from the provider's reason in group replies", async () => {
+    const rawError =
+      '502 {"error":{"message":"Upstream openai failed for org-abc12345 user ops@example.com at https://gw.example.com/v1 host api.example.net ip 10.1.2.3 file /srv/app/key.txt id 123456789012 echo `cat notes`"}}';
+    const error = () =>
+      new FailoverError("LLM request failed.", {
+        reason: "server_error",
+        provider: "openai",
+        status: 502,
+        rawError,
+      });
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    expect(finalPayload(await executeTestTurn()).text).toContain(
+      "Error details: Upstream openai failed for org-abc12345 user ops@example.com",
+    );
+    for (const audience of ["member", "owner"] as const) {
+      const followupRun = createFollowupRun({});
+      followupRun.providerFailureAudience = audience;
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+      const group = finalPayload(
+        await executeTestTurn({
+          sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+          followupRun,
+        }),
+      );
+      expect(group.text?.split("\n\nError details: ")[1]).toBe(
+        "Upstream openai failed for [id] user [email] at [url] host [host] ip [ip] file [path] id [id] echo [output]",
+      );
+    }
+  });
+
+  it("adds the provider's reason to rate-limit replies in direct and group chats", async () => {
+    const error = () =>
+      new FailoverError(
+        "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+        {
+          reason: "rate_limit",
+          provider: "openai",
+          status: 429,
+          rawError:
+            '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached for requests"}}',
+        },
+      );
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    expect(finalPayload(await executeTestTurn()).text).toBe(
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: Rate limit reached for requests",
+    );
+    const followupRun = createFollowupRun({});
+    followupRun.providerFailureAudience = "member";
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    const group = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+        followupRun,
+      }),
+    );
+    expect(group.text).toMatch(/\n\nError details: Rate limit reached for requests$/u);
   });
 });

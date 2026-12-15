@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
-import { isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  appendFailoverErrorDetail,
   ERROR_DETAILS_HINT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantRequestFailureCopy,
@@ -185,7 +186,9 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(formatUserFacingAssistantErrorText(assistant)).toBe(
       `${runFailure}\n\nError details: PRIVATE_DETAIL`,
     );
-    expect(renderRecordedAssistantFailureCopy(assistant)).toBeUndefined();
+    expect(renderRecordedAssistantFailureCopy(assistant)).toBe(
+      "The agent run failed before producing a reply.\n\nError details: PRIVATE_DETAIL",
+    );
   });
 
   it("renders bounded guidance for a typed runtime code", () => {
@@ -331,15 +334,13 @@ it("appends the provider's reason to classified and generic failure copy", () =>
     const live = formatUserFacingAssistantErrorText(assistant);
     expect(live.endsWith(`\n\nError details: ${detail}`)).toBe(true);
     expect(live.split(detail)).toHaveLength(2);
-    const recorded = renderRecordedAssistantFailureCopy(assistant);
-    if (recorded !== undefined) {
-      expect(recorded).toBe(
-        detailed(
-          renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }),
-          detail,
-        ),
-      );
-    }
+    expect(renderRecordedAssistantFailureCopy(assistant)).toBe(
+      detailed(
+        renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }) ??
+          "The agent run failed before producing a reply.",
+        detail,
+      ),
+    );
   }
   expect(renderRecordedAssistantFailureCopy(makeAssistant({ errorMessage: cases[0][0] }))).toBe(
     detailed("⚠️ The AI service is having trouble. Please try again in a moment.", cases[0][1]),
@@ -353,4 +354,26 @@ it("appends the provider's reason to classified and generic failure copy", () =>
     const text = formatUserFacingAssistantErrorText(makeAssistant({ errorMessage: raw }));
     expect(text).not.toContain("Error details:");
   }
+});
+
+it("reads the requested model's reason after fallbacks fail", () => {
+  const error = new FailoverError("All models failed (2)", {
+    reason: "server_error",
+    rawError: "fallback timed out",
+    requested: { provider: "openai", model: "gpt-5.4" },
+    attempts: [
+      {
+        provider: "openai",
+        model: "gpt-5.4",
+        reason: "server_error",
+        status: 502,
+        error: '502 {"error":{"message":"Upstream gateway failed"}}',
+        errorIsProviderDiagnostic: true,
+      },
+      { provider: "anthropic", model: "claude", reason: "timeout", error: "timed out" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("⚠️ Failed.", error)).toBe(
+    "⚠️ Failed.\n\nError details: Upstream gateway failed",
+  );
 });

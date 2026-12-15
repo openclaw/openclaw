@@ -24,6 +24,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   appendFailoverErrorDetail,
+  stripSharedErrorDetail,
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
@@ -582,6 +583,10 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
+  const withDetail = (text: string) =>
+    isNonDirectConversationContext(params.sessionCtx)
+      ? stripSharedErrorDetail(appendFailoverErrorDetail(text, params.err))
+      : appendFailoverErrorDetail(text, params.err);
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,
@@ -590,7 +595,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   });
   if (sharedText) {
     return markAgentRunFailureReplyPayload({
-      text: appendFailoverErrorDetail(sharedText, params.err),
+      text: withDetail(sharedText),
     });
   }
   const failureSummary = resolveReplyFailureSummary({
@@ -622,7 +627,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   return markAgentRunFailureReplyPayload({
     text: externalRunFailureReply.summaryAsTitle
       ? externalRunFailureReply.text
-      : appendFailoverErrorDetail(externalRunFailureReply.text, params.err),
+      : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

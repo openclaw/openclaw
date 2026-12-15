@@ -233,11 +233,13 @@ describe("provider failures in configured shared rooms", () => {
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
+      expect(copy).not.toMatch(privateLabels);
+      expect(detail).toBe(overloaded ? "Service Unavailable" : "private-account upstream failure");
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(copy);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {

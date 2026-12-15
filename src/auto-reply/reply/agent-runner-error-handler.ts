@@ -11,6 +11,7 @@ import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-ru
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
   appendFailoverErrorDetail,
+  stripSharedErrorDetail,
   renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
@@ -178,6 +179,9 @@ export async function handleAgentExecutionError(params: {
       }),
       ...terminalMetadata,
     });
+    if (isNonDirectConversationContext(turn.sessionCtx)) {
+      payload.text = stripSharedErrorDetail(payload.text);
+    }
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
     const replyExpectation = resolveReplyExpectation({

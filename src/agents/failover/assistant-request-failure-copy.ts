@@ -3,6 +3,7 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
+import { GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
@@ -351,9 +352,45 @@ export function appendProviderErrorDetail(
 }
 
 export function appendFailoverErrorDetail(text: string, error: unknown): string {
-  return isFailoverError(error) && !error.providerAuthoredUserMessage
-    ? appendProviderErrorDetail(text, error.rawError, error.reason, error.code)
-    : text;
+  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
+    return text;
+  }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  return attempt?.errorIsProviderDiagnostic && attempt.reason === error.reason
+    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code)
+    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code);
+}
+
+const SHARED_DETAIL_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu, "[output]"],
+  [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
+  [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
+  [
+    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\da-f]{0,4}(?::[\da-f]{0,4}){2,7}:[\da-f]{1,4}\b/giu,
+    "[ip]",
+  ],
+  [/(?:\b[a-z]:\\|~\/|\.{0,2}\/)[^\s/\\]+(?:[/\\][^\s/\\]+)+/giu, "[path]"],
+  [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
+  [
+    /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
+    "[id]",
+  ],
+];
+
+export function stripSharedErrorDetail(text: string): string {
+  const at = text.indexOf(ERROR_DETAILS_SEPARATOR);
+  if (at < 0) {
+    return text;
+  }
+  const detail = SHARED_DETAIL_PATTERNS.reduce(
+    (value, [pattern, label]) => value.replace(pattern, label),
+    text.slice(at + ERROR_DETAILS_SEPARATOR.length),
+  );
+  const bounded = detail.length > 300 ? `${truncateUtf16Safe(detail, 300)}…` : detail;
+  return `${text.slice(0, at)}${ERROR_DETAILS_SEPARATOR}${bounded}`;
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
@@ -570,7 +607,7 @@ export function renderRecordedAssistantFailureCopy(
   if (formatCopy) {
     return formatCopy;
   }
-  const withDetail = (copy: string | undefined, reason: FailoverReason | undefined) =>
+  const withDetail = (copy: string | undefined, reason?: FailoverReason) =>
     copy && !storageFailure && options?.includeRawFormatDetails !== false
       ? appendProviderErrorDetail(copy, raw, reason, code)
       : copy;
@@ -599,5 +636,12 @@ export function renderRecordedAssistantFailureCopy(
   if (status !== undefined || (classification && classification.reason !== "timeout")) {
     return withDetail(classifiedCopy, classifiedReason);
   }
-  return formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ?? classifiedCopy;
+  const unknownCopy = classification
+    ? undefined
+    : withDetail(GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT);
+  return (
+    formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ??
+    classifiedCopy ??
+    (unknownCopy === GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT ? undefined : unknownCopy)
+  );
 }

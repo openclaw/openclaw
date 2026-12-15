@@ -12,6 +12,10 @@ import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execu
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import {
+  appendProviderErrorDetail,
+  stripSharedErrorDetail,
+} from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
@@ -65,7 +69,10 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
-import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
+import {
+  isNonDirectConversationContext,
+  resolveSharedProviderFailureText,
+} from "./agent-runner-failure-audience.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -532,9 +539,16 @@ async function executeAgentTurnInternalLoop(
         config: runtimeConfig,
       });
       if (text) {
-        payload.text = text;
+        payload.text = appendProviderErrorDetail(text, raw, failure.reason);
         sharedFailureRendered = true;
         break;
+      }
+    }
+  }
+  if (isNonDirectConversationContext(params.sessionCtx)) {
+    for (const payload of runResult.payloads ?? []) {
+      if (payload.isError && payload.text) {
+        payload.text = stripSharedErrorDetail(payload.text);
       }
     }
   }
