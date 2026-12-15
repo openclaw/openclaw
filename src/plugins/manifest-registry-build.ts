@@ -14,7 +14,9 @@ import {
 } from "./candidate-install-owner.js";
 import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import {
+  normalizePluginsConfig,
   resolveEffectivePluginActivationState,
+  resolveMemorySlotDecision,
   resolveSelectedContextEnginePluginIdFromConfig,
 } from "./config-state.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
@@ -52,7 +54,6 @@ import {
 } from "./plugin-cache-files.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
-import { hasKind } from "./slots.js";
 
 type SeenIdEntry = {
   candidate: PluginCandidate;
@@ -130,40 +131,40 @@ function pushStandaloneFileStartupDiagnostic(params: {
   records: readonly PluginManifestRecord[];
   diagnostics: PluginDiagnostic[];
   explicitConfiguredFileSources: ReadonlySet<string>;
-  normalized: ReturnType<typeof normalizePluginsConfigWithResolver>;
+  config: OpenClawConfig;
 }): void {
-  const { record, normalized } = params;
+  const { record, records, config } = params;
+  const { id, kind, origin, activation } = record;
   if (
-    record.origin !== "config" ||
-    record.activation?.onStartup !== undefined ||
+    origin !== "config" ||
+    activation?.onStartup !== undefined ||
     !params.explicitConfiguredFileSources.has(path.resolve(record.source))
   ) {
     return;
   }
-  const state = resolveEffectivePluginActivationState({
-    id: record.id,
-    origin: record.origin,
-    config: normalized,
-  });
+  const normalized = normalizePluginsConfig(config.plugins);
+  const { slots } = normalized;
+  const state = resolveEffectivePluginActivationState({ id, origin, config: normalized });
   if (!state.enabled || !state.explicitlyEnabled) {
     return;
   }
+  const memory = resolveMemorySlotDecision({ id, kind, slot: slots.memory, selectedId: null });
   if (
-    (hasKind(record.kind, "memory") && normalized.slots.memory === record.id) ||
-    resolveSelectedContextEnginePluginIdFromConfig(
-      normalized,
-      normalized.slots.contextEngine,
-      params.records,
-    ) === record.id
+    memory.selected ||
+    !memory.enabled ||
+    resolveSelectedContextEnginePluginIdFromConfig(normalized, slots.contextEngine, records) === id
   ) {
     return;
   }
+  const fixHint =
+    "Set activation.onStartup to true to request startup with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference";
   params.diagnostics.push({
     level: "warn",
     code: "implicit-startup-lost",
-    pluginId: sanitizeForLog(record.id),
+    fixHint,
+    pluginId: sanitizeForLog(id),
     source: sanitizeForLog(record.manifestPath),
-    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation.onStartup, so it does not get the implicit activation.onStartup: true that a plugin file without a manifest gets; other triggers can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
+    message: `Plugin file "${sanitizeForLog(id)}" has a manifest without activation.onStartup, so it does not get the implicit activation.onStartup: true that a plugin file without a manifest gets; other triggers can still start it. ${fixHint}`,
   });
 }
 
@@ -577,7 +578,7 @@ export function buildPluginManifestRegistry(
       records: plugins,
       diagnostics,
       explicitConfiguredFileSources,
-      normalized,
+      config,
     });
   }
   return { plugins, diagnostics: dedupePluginDiagnostics(diagnostics, discovered) };

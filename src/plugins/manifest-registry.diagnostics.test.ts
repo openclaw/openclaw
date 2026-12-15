@@ -159,7 +159,6 @@ it.each([
 });
 
 describe("standalone plugin file startup intent", () => {
-  const warning = 'Plugin file "tool-policy" has a manifest without activation.onStartup';
   const enabled = { entries: { "tool-policy": { enabled: true } } };
 
   it.each([
@@ -173,6 +172,12 @@ describe("standalone plugin file startup intent", () => {
       name: "allowlisted only by a legacy ID, which does not enable the plugin",
       plugins: { allow: ["old-tool-policy"] },
       legacyPluginIds: ["old-tool-policy"],
+      reported: false,
+    },
+    {
+      name: "denied by a built-in alias, which the loader maps to the plugin",
+      id: "minimax",
+      plugins: { allow: ["minimax"], deny: ["minimax-portal"] },
       reported: false,
     },
     {
@@ -206,6 +211,18 @@ describe("standalone plugin file startup intent", () => {
       reported: false,
     },
     {
+      name: "memory kind while the memory slot is off",
+      plugins: { ...enabled, slots: { memory: "none" } },
+      kind: "memory",
+      reported: false,
+    },
+    {
+      name: "memory and another kind while the memory slot is off",
+      plugins: { ...enabled, slots: { memory: "none" } },
+      kind: ["memory", "context-engine"],
+      reported: true,
+    },
+    {
       name: "selected memory slot, manifest declares no kind",
       plugins: { ...enabled, slots: { memory: "tool-policy" } },
       reported: true,
@@ -218,7 +235,8 @@ describe("standalone plugin file startup intent", () => {
       reported: false,
     },
   ])("$name: reported $reported", ({ plugins, reported, directory, name: _name, ...manifest }) => {
-    const file = candidate("config", manifest, "tool-policy");
+    const id = manifest.id ?? "tool-policy";
+    const file = candidate("config", manifest, id);
     fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
 
     const registry = loadPluginManifestRegistryCore({
@@ -228,14 +246,19 @@ describe("standalone plugin file startup intent", () => {
       candidates: [file],
     });
 
-    expect(
-      registry.diagnostics.some(
-        (diag) =>
-          diag.level === "warn" &&
-          diag.code === "implicit-startup-lost" &&
-          diag.pluginId === "tool-policy" &&
-          diag.message.includes(warning),
-      ),
-    ).toBe(reported);
+    expect(registry.diagnostics.filter(({ code }) => code === "implicit-startup-lost")).toEqual(
+      reported
+        ? [
+            expect.objectContaining({
+              level: "warn",
+              pluginId: id,
+              message: expect.stringContaining(
+                `Plugin file "${id}" has a manifest without activation.onStartup`,
+              ),
+              fixHint: expect.stringContaining("activation.onStartup to true to request startup"),
+            }),
+          ]
+        : [],
+    );
   });
 });
