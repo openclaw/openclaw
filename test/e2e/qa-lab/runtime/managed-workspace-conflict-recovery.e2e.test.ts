@@ -59,7 +59,7 @@ async function waitForDirectory(directory: string, timeoutMs: number) {
 
 describe("managed workspace conflict recovery product proof", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  const prefix = "oc-conflict-" + randomUUID().slice(0, 12) + "-";
+  const prefix = "oc-cf-" + randomUUID().slice(0, 12) + "-";
   let owner: ReturnType<typeof createQaLiveLaneGateway> | undefined;
 
   afterEach(async () => {
@@ -143,10 +143,9 @@ describe("managed workspace conflict recovery product proof", () => {
       };
       const stateDir = path.join(await fs.realpath(harness.gateway.tempRoot), "state");
       const projectionDir = await localWorkspaceProjectionPath({
-        // The live Gateway owns the full record; the helper only reads identity and env.
-        worktree: { id: created.worktree.id },
+        worktree: created.worktree,
         env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-      } as never);
+      });
       const canonicalFile = path.join(created.worktree.path, "preview.html");
       const guestFile = path.join(projectionDir, "preview.html");
 

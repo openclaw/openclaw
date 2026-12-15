@@ -1,4 +1,0 @@
-# Managed workspace recovery above the 400-line allowance on the source branch.
-# Retain the two-sided stale-save test, restart and interrupted publication checks,
-# and the Docker Files and same-session continuation proof.
-178
