@@ -248,7 +248,7 @@ async function maintainLogs(
       if (legacy.kind !== "session" || !legacy.log.records.length) {
         return;
       }
-      const through = legacy.log.records.at(-1)!.seq;
+      const digest = legacy.log.importedDigest!;
       const existing = await readTrajectoryLog(file);
       if (existing && existing.importedDigest !== legacy.log.importedDigest) {
         throw new Error("Existing trajectory log does not cover the database history");
@@ -261,7 +261,7 @@ async function maintainLogs(
         "Trajectory log upgrade",
       );
       await execute((worker) =>
-        worker.execute({ type: "trajectory.log.retire", input: { sessionId: id, through } }),
+        worker.execute({ type: "trajectory.log.retire", input: { sessionId: id, digest } }),
       );
     });
   }

@@ -1,5 +1,16 @@
 import { hash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync, linkSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  readSync,
+  fstatSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+  linkSync,
+  rmSync,
+} from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -59,6 +70,12 @@ export async function trajectoryLogFiles(database: string) {
   }
 }
 
+function decodeRecord(line: string): LogRecord {
+  const separator = line.indexOf("\t");
+  const meta: Omit<LogRecord, "payload"> = JSON.parse(line.slice(0, separator));
+  return Object.assign(meta, { payload: line.slice(separator + 1) });
+}
+
 function decodeLog(text: string, file: string): TrajectoryLog {
   const end = text.lastIndexOf("\n");
   const lines = text.slice(0, end).split("\n");
@@ -66,13 +83,7 @@ function decodeLog(text: string, file: string): TrajectoryLog {
   if (end < 0 || path.basename(file) !== hash("sha256", header.sessionId) + ".log") {
     throw new Error("Incomplete or mismatched trajectory log");
   }
-  const records = lines
-    .flatMap((line) => line.split("\x1e"))
-    .map((line) => {
-      const separator = line.indexOf("\t");
-      const meta: Omit<LogRecord, "payload"> = JSON.parse(line.slice(0, separator));
-      return Object.assign(meta, { payload: line.slice(separator + 1) });
-    });
+  const records = lines.flatMap((line) => line.split("\x1e")).map(decodeRecord);
   return { ...header, records };
 }
 
@@ -215,6 +226,37 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
   }
 }
 
+function* reverseRecords(fd: number, sessionId: string) {
+  let position = fstatSync(fd).size;
+  let committed = false;
+  let carry: Buffer = Buffer.alloc(0);
+  while (position > 0) {
+    const length = Math.min(position, 64 * 1024);
+    position -= length;
+    const buffer = Buffer.allocUnsafe(length + carry.length);
+    if (readSync(fd, buffer, 0, length, position) !== length) {
+      throw new Error("Trajectory log changed while reading");
+    }
+    carry.copy(buffer, length);
+    let end = buffer.length;
+    for (let i = length - 1; i >= 0; i--) {
+      if (buffer[i] !== 10 && buffer[i] !== 30) {
+        continue;
+      }
+      if (committed) {
+        yield decodeRecord(buffer.toString("utf8", i + 1, end));
+      } else if (buffer[i] === 10) {
+        committed = true;
+      }
+      end = i;
+    }
+    carry = committed ? buffer.subarray(0, end) : Buffer.alloc(0);
+  }
+  if (!committed || JSON.parse(carry.toString("utf8")).sessionId !== sessionId) {
+    throw new Error("Incomplete or mismatched trajectory log");
+  }
+}
+
 export function readTrajectoryLogRows(
   database: string,
   scope: SqliteTrajectoryRuntimeReadScope & {
@@ -223,42 +265,62 @@ export function readTrajectoryLogRows(
     tailEvents?: number;
   },
 ) {
-  const log = readTrajectoryLogSync(database, scope.sessionId);
-  if (!log) {
-    return undefined;
-  }
-  let rows = log.records;
-  if (scope.afterSeq !== undefined && Number.isFinite(scope.afterSeq)) {
-    rows = rows.filter((row) => row.seq > scope.afterSeq!);
-  }
-  const limit =
-    scope.maxEvents === undefined ? rows.length : Math.max(0, Math.floor(scope.maxEvents));
-  if (scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)) {
-    rows = rows.slice(
-      Math.max(0, rows.length - Math.min(limit, Math.max(0, Math.floor(scope.tailEvents)))),
-    );
-  } else {
-    if (
-      scope.maxEventCount !== undefined &&
-      scope.maxEventCount >= 0 &&
-      rows.length > scope.maxEventCount
-    ) {
-      throw new Error(
-        `Trajectory runtime store has too many events to export (${rows.length}; limit ${scope.maxEventCount})`,
-      );
+  let fd: number;
+  try {
+    fd = openSync(trajectoryLogPath(database, scope.sessionId), "r");
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return undefined;
     }
-    if (scope.maxEventBytes !== undefined && scope.maxEventBytes >= 0) {
-      const bytes = rows.reduce((sum, row) => sum + row.bytes, -1);
-      if (bytes > scope.maxEventBytes) {
+    throw error;
+  }
+  const rows: LogRecord[] = [];
+  const limit = scope.maxEvents === undefined ? Infinity : Math.max(0, Math.floor(scope.maxEvents));
+  const tail =
+    scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)
+      ? Math.min(limit, Math.max(0, Math.floor(scope.tailEvents)))
+      : undefined;
+  let bytes = -1;
+  try {
+    if (tail === 0) {
+      return [];
+    }
+    for (const row of reverseRecords(fd, scope.sessionId)) {
+      if (scope.afterSeq !== undefined && row.seq <= scope.afterSeq) {
+        break;
+      }
+      rows.push(row);
+      if (tail !== undefined) {
+        if (rows.length === tail) {
+          break;
+        }
+        continue;
+      }
+      if (
+        scope.maxEventCount !== undefined &&
+        scope.maxEventCount >= 0 &&
+        rows.length > scope.maxEventCount
+      ) {
+        throw new Error(
+          `Trajectory runtime store has too many events to export (${rows.length}; limit ${scope.maxEventCount})`,
+        );
+      }
+      bytes += row.bytes;
+      if (
+        scope.maxEventBytes !== undefined &&
+        scope.maxEventBytes >= 0 &&
+        bytes > scope.maxEventBytes
+      ) {
         throw new SqliteJsonlReadBudgetExceededError(
           `Trajectory runtime store is too large to export (${bytes} bytes; limit ${scope.maxEventBytes})`,
         );
       }
     }
-    rows = rows.slice(0, limit);
+  } finally {
+    closeSync(fd);
   }
-  return rows.map((row) => ({
-    seq: row.seq,
-    event: JSON.parse(readLogRecord(row)) as TrajectoryEvent,
-  }));
+  return rows
+    .toReversed()
+    .slice(0, limit)
+    .map((row) => ({ seq: row.seq, event: JSON.parse(readLogRecord(row)) as TrajectoryEvent }));
 }

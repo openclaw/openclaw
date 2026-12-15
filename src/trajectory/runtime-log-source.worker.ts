@@ -1,17 +1,25 @@
 import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { MIGRATION_SESSION_BATCH } from "./paths.js";
 import {
   readTrajectoryArchiveStatusInDatabase,
   TRAJECTORY_SETTLE_MS,
 } from "./runtime-archive.sqlite.js";
-import type { LogRecord, TrajectoryLog } from "./runtime-log.js";
+import {
+  readLogRecord,
+  readTrajectoryLog,
+  trajectoryLogFiles,
+  type LogRecord,
+  type TrajectoryLog,
+} from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export function readTrajectoryLogSource(database: EngineConnection, sessionId?: string) {
@@ -98,14 +106,85 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
 export function retireTrajectoryLogSource(
   database: EngineConnection,
   sessionId: string,
-  through: number,
+  digest: string,
 ) {
+  const current = readTrajectoryLogSource(database, sessionId);
+  if (current.kind !== "session" || current.log.importedDigest !== digest) {
+    throw new Error("Trajectory history changed before retirement");
+  }
   const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
   executeSqliteQuerySync(
     database,
-    db
-      .deleteFrom("trajectory_runtime_events")
-      .where("session_id", "=", sessionId)
-      .where("seq", "<=", through),
+    db.deleteFrom("trajectory_runtime_events").where("session_id", "=", sessionId),
   );
+}
+
+export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sourcePath: string) {
+  const files = await trajectoryLogFiles(sourcePath);
+  if (!files.length) {
+    return;
+  }
+  const { trajectoryLogRuns } = await import("./runtime-log-store.js");
+  const db =
+    getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events" | "trajectory_archive_runs">>(
+      database,
+    );
+  const { registeredThrough } = readTrajectoryArchiveStatusInDatabase(database, Date.now());
+  for (const file of files) {
+    const log = await readTrajectoryLog(file);
+    if (!log) {
+      continue;
+    }
+    const sessionId = log.sessionId;
+    const legacy = readTrajectoryLogSource(database, sessionId);
+    if (legacy.kind !== "session") {
+      continue;
+    }
+    if (legacy.log.records.length && log.importedDigest !== legacy.log.importedDigest) {
+      throw new Error("Trajectory log conflicts with the snapshot's existing events");
+    }
+    runSqliteImmediateTransactionSync(database, () => {
+      executeSqliteQuerySync(
+        database,
+        db.deleteFrom("trajectory_archive_runs").where("session_id", "=", sessionId),
+      );
+      executeSqliteQuerySync(
+        database,
+        db.deleteFrom("trajectory_runtime_events").where("session_id", "=", sessionId),
+      );
+      for (let offset = 0; offset < log.records.length; offset += 32) {
+        const records = log.records.slice(offset, offset + 32).map((record) => ({
+          session_id: sessionId,
+          seq: record.seq,
+          run_id: record.runId,
+          created_at: record.at,
+          event_json: record.compressed ? "" : readLogRecord(record),
+          event_payload: record.compressed ? Buffer.from(record.payload, "base64") : null,
+          event_codec: record.compressed ? "br" : null,
+          event_utf8_bytes: record.bytes - 1,
+        }));
+        executeSqliteQuerySync(
+          database,
+          db.insertInto("trajectory_runtime_events").values(records),
+        );
+      }
+      for (const run of trajectoryLogRuns(log)) {
+        if (run.runId === null || run.completedAtMs === undefined) {
+          continue;
+        }
+        executeSqliteQuerySync(
+          database,
+          db.insertInto("trajectory_archive_runs").values({
+            session_id: sessionId,
+            run_id: run.runId,
+            tail_seq: run.lastSeq,
+            completed_at: run.completedAtMs,
+            ready_at: run.readyAt,
+            archive_cursor:
+              run.cursor !== undefined && run.cursor <= registeredThrough ? run.cursor : null,
+          }),
+        );
+      }
+    });
+  }
 }

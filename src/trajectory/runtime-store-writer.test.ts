@@ -303,13 +303,20 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     await patchSessionEntryCore(target, () => ({ updatedAt: 2 }));
     await flush(events[2]!);
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual(events.slice(1));
-    await deleteSessionEntryLifecycle({
-      ...target,
-      target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
-      archiveTranscript: false,
-      deleteTranscriptWithoutArchive: true,
+    const publish = logs.publishTrajectoryLog;
+    vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
+      await deleteSessionEntryLifecycle({
+        ...target,
+        target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 3 });
+      return publish(...args);
     });
-    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 3 });
+    await expect(flush(events[0]!)).rejects.toThrow(
+      "Trajectory session deleted before publication",
+    );
     const replacement = await createSink(state, target, maxRuntimeFileBytes);
     replacement.write(events[0]!, JSON.stringify(events[0]));
     await replacement.flush();
@@ -317,6 +324,47 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     expect(loadSqliteTrajectoryRuntimeEventRowsSync(target)).toEqual([
       { event: events[0], seq: 0 },
     ]);
+  });
+});
+
+it("reads only the end of a guarded log for tail and stops at the export budget", async () => {
+  await withTrajectoryState("guarded-read", async ({ target }) => {
+    const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
+    const event = createTrajectoryEvent({
+      sessionId: target.sessionId,
+      type: "tool.result",
+      payloadSize: 8192,
+    });
+    const payload = JSON.stringify(event);
+    const bytes = Buffer.byteLength(payload) + 1;
+    const records = Array.from({ length: 128 }, (_, seq) => ({
+      seq,
+      at: 1,
+      observed: 1,
+      runId: "run",
+      bytes,
+      payload,
+    }));
+    await logs.publishTrajectoryLog(file, { sessionId: target.sessionId, records }, () => {});
+    const full = vi.spyOn(fs, "readFileSync");
+    const read = vi.spyOn(fs, "readSync");
+    syncBuiltinESMExports();
+    try {
+      expect(logs.readTrajectoryLogRows(target.storePath, { ...target, tailEvents: 1 })).toEqual([
+        { event, seq: 127 },
+      ]);
+      expect(() =>
+        logs.readTrajectoryLogRows(target.storePath, { ...target, maxEventBytes: bytes }),
+      ).toThrow("too large to export");
+      expect(full.mock.calls.some(([name]) => name === file)).toBe(false);
+      expect(read.mock.results.reduce((sum, item) => sum + Number(item.value), 0)).toBeLessThan(
+        fs.statSync(file).size,
+      );
+    } finally {
+      full.mockRestore();
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 });
 

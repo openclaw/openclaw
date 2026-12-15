@@ -157,7 +157,9 @@ The directory follows the database name for custom and shared stores. File names
 use a hash of the session ID. Logs contain unredacted data and can include
 compressed records. Use the export command to inspect or share a session.
 Stop the Gateway before copying and restoring the directory and database together.
-A database-only backup loses access to events already moved to logs. Restoring
+The [agent snapshot command](/cli/backup#sqlite-snapshots) and Git backup embed
+logged events in the private backup copy. Copying only the live database loses
+access to events already moved to logs. Restoring
 only the database over newer logs can mix histories. If the old events conflict
 with a previous import, cleanup stops and leaves both copies intact. Restore a
 matching pair before resuming the archive. Incognito capture stays in memory.

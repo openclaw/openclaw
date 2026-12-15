@@ -23,6 +23,10 @@ import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import {
+  prepareSqliteDatabaseScopedWriteRevisionForPath,
+  sqliteSessionIdWriteScope,
+} from "../infra/sqlite-database-admission.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -284,9 +288,15 @@ function buildSqliteTrajectoryRuntimeSink(
         };
         if (!postgres) {
           const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
+          const session = prepareSqliteDatabaseScopedWriteRevisionForPath(execution.path, [
+            sqliteSessionIdWriteScope(input.sessionId),
+          ]);
           try {
             const assertCurrent = () => {
               execution.assertCurrent();
+              if (session?.retired()) {
+                throw new Error("Trajectory session deleted before publication");
+              }
               params.assertCommitAllowed?.();
             };
             assertCurrent();
@@ -316,6 +326,7 @@ function buildSqliteTrajectoryRuntimeSink(
               });
             }
           } finally {
+            session?.release();
             await execution.release();
           }
           return;

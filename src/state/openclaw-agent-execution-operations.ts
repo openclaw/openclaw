@@ -239,11 +239,11 @@ async function loadAgentTrajectoryOperations() {
   const { retireTrajectoryLogSource } = await import("../trajectory/runtime-log-source.worker.js");
   return {
     "trajectory.log.retire": (
-      input: { sessionId: string; through: number },
+      input: { sessionId: string; digest: string },
       { writeTransaction, admit },
     ) =>
       writeTransaction("trajectory.log.retire", "Trajectory upgrade", ({ db }) => {
-        retireTrajectoryLogSource(db, input.sessionId, input.through);
+        retireTrajectoryLogSource(db, input.sessionId, input.digest);
         admit("commit");
         return true;
       }),

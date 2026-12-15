@@ -84,6 +84,7 @@ export async function createOpenClawSnapshotCopy(params: {
         await embedSessionColdArchivesInSnapshot({
           database,
           sourceStorePath: params.database.path,
+          standaloneAgent: identity.role === "agent",
         });
       },
       validate:

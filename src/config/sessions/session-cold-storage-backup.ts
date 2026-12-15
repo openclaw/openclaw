@@ -4,6 +4,7 @@ import type { SqliteArchiveOneShotWorkerData } from "./session-accessor.sqlite-a
 export async function embedSessionColdArchivesInSnapshot(params: {
   database: DatabaseSync;
   sourceStorePath: string;
+  standaloneAgent?: boolean;
 }): Promise<void> {
   const snapshotPath = params.database.location();
   if (!snapshotPath) {
@@ -19,6 +20,7 @@ export async function embedSessionColdArchivesInSnapshot(params: {
       operation: "cold-embed-snapshot",
       snapshotPath,
       sourceStorePath: params.sourceStorePath,
+      standaloneAgent: params.standaloneAgent,
     } satisfies SqliteArchiveOneShotWorkerData,
   });
 }

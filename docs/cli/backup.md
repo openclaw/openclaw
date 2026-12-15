@@ -459,6 +459,11 @@ Snapshot creation verifies the live database before reading it, uses SQLite's on
 
 Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
 
+For an agent, SQLite snapshots and Git backups include trajectory logs in the
+private database copy. Restoring that copy makes the events readable before
+capture resumes. A raw copy of the live database omits events stored in logs.
+Keep the matching log directory if you copy a stopped installation manually.
+
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking
 the file's size and SHA-256, even if automatic archival is disabled.
