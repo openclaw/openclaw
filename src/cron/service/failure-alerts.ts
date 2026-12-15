@@ -395,8 +395,9 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   startFailureNotification(job);
   job.state.lastFailureAlertAtMs = now;
   const current = job.state.failureAlertIncident;
+  const streak = current?.signature?.split("~")[1];
   job.state.failureAlertIncident = {
-    signature: incident.signature,
+    signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
 }
@@ -413,7 +414,7 @@ function requestFailureNotification(
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
   const sameFailure =
-    job.state.failureAlertIncident?.signature?.split("@")[0] === incident.signature.split("@")[0];
+    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
@@ -434,12 +435,16 @@ function failureRecoveryScope(
   return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
 }
 
-function recordUnresolvedFailure(job: CronJob, detail?: CronFailureNotificationDetail): void {
+function recordUnresolvedFailure(
+  job: CronJob,
+  detail?: CronFailureNotificationDetail,
+): FailureAlertIncident {
   const scope = failureRecoveryScope(detail);
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
   }
+  return incident;
 }
 
 function failureIncident(params: {
@@ -496,7 +501,19 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+  const tracked = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+  const [notified = "", streak = ""] = (tracked.signature ?? "").split("~");
+  const [streakCause, streakStart] = streak.split("@");
+  const cause = sha256Hex(
+    JSON.stringify([
+      params.status,
+      params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim(),
+    ]),
+  );
+  const streakBase =
+    streakCause === cause ? Number(streakStart) : Math.max(0, params.consecutiveCount - 1);
+  tracked.signature = `${notified}~${cause}@${streakBase}`;
+  const consecutiveCount = params.consecutiveCount - streakBase;
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
@@ -537,17 +554,6 @@ function maybeEmitFailureAlert(
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
-  const cause = failureIncident({ ...params, route: alertConfig });
-  const previous = params.job.state.failureAlertIncident?.signature;
-  const [previousCause, previousBase] = (previous?.replace(/^owner-repair:?/, "") ?? "").split("@");
-  const streakBase =
-    previousCause === cause.signature
-      ? Number(previousBase ?? 0)
-      : previousCause
-        ? params.consecutiveCount - 1
-        : 0;
-  const consecutiveCount = params.consecutiveCount - streakBase;
-  const causeSignature = `${cause.signature}@${streakBase}`;
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
@@ -570,15 +576,14 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending = previous?.startsWith(REPAIR_SIGNATURE) === true;
+  const repairPending = notified === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
-  const incident = {
-    signature: repair ? `${REPAIR_SIGNATURE}:${causeSignature}` : causeSignature,
-    scope: cause.scope,
-  };
+  const incident = repair
+    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
+    : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {

@@ -624,14 +624,15 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 });
 
 it.each([
-  { order: "after", owner: undefined },
-  { order: "after", owner: { sessionKey: "agent:main:dashboard:owner" } },
-  { order: "before", owner: undefined },
+  { order: "after", after: 1, owner: undefined },
+  { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
+  { order: "before", after: 1, owner: undefined },
+  { order: "after", after: 2, owner: undefined },
 ])(
-  "alerts an operator refusal $order an unrelated error as its own cause and streak",
-  ({ order, owner }) => {
+  "alerts an operator refusal $order an unrelated error as its own cause and streak (after $after)",
+  ({ order, after, owner }) => {
     const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
-      failureAlert: { after: 1, cooldownMs: 0 },
+      failureAlert: { after, cooldownMs: 0 },
       ...(owner ? { owner } : {}),
     });
     const refusal = operatorRefusalText("automation-account-missing", "run this automation");
@@ -651,7 +652,7 @@ it.each([
     const texts = deferredNotifications.map((notification) =>
       notification.kind === "failure-alert" ? notification.payload.text : notification.kind,
     );
-    expect(texts).toHaveLength(2);
+    expect(texts).toHaveLength(3 - after);
     for (const text of texts) {
       expect(text).not.toContain("in a row");
     }

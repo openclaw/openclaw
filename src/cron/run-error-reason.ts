@@ -66,11 +66,14 @@ export function resolveCronAgentErrorClassification(
 }
 
 export function resolveCronRunErrorReason(
-  error: string | undefined,
+  error: unknown,
   provider?: string,
   classification?: CronRunErrorClassification,
 ): FailoverReason | undefined {
-  if ((classification && classification.kind !== "reason") || readOperatorRefusalCause(error)) {
+  if (
+    (classification && classification.kind !== "reason") ||
+    (typeof error === "string" && readOperatorRefusalCause(error))
+  ) {
     return undefined;
   }
   if (classification?.kind === "reason") {
