@@ -31,6 +31,7 @@ import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
+import { registerChatPrivateDraftEnglish } from "../../ui/src/i18n/locales/en-chat-private-draft.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
@@ -179,6 +180,7 @@ const sourceFiles = [
   "en-chat-message-metadata.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
+  "en-chat-private-draft.ts",
   "en-chat-provider-review.ts",
   "en-chat-public-qr.ts",
   "en-chat-question-panel.ts",
@@ -710,7 +712,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
-        privateDraftReload: registerChatComposerEnglish.catalog.chat.privateDraftReload,
+        privateDraftReload: {
+          ...registerChatComposerEnglish.catalog.chat.privateDraftReload,
+          ...registerChatPrivateDraftEnglish.catalog.chat.privateDraftReload,
+        },
         pullRequests,
       },
       sessionHovercard: registerGitHubEnglish.catalog.sessionHovercard,
