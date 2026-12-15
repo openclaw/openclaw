@@ -2,7 +2,6 @@ import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/g
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
@@ -15,7 +14,7 @@ export type HumanMentionDirectory = {
   ownerKey: string;
   params: UsersMentionableParams;
   inviteAccessAvailable?: boolean;
-  inviteNew?: Pick<ApplicationGateway, "subscribeEvents">;
+  inviteNew?: boolean;
   members?: readonly { identityId: string }[];
 };
 
@@ -318,7 +317,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
 
   function canInviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     return (
-      Boolean(directory?.inviteNew) &&
+      directory?.inviteNew === true &&
       draft.search?.kind === "ready" &&
       host.getMentions().length < MAX_HUMAN_MENTIONS
     );

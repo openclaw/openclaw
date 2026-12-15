@@ -2,7 +2,7 @@ import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -25,17 +25,21 @@ registerEnglishCatalog(registerChatMentionInviteEnglish);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type RegisteredInvite = CreatedInvite & { profileId: string };
 type MentionPerson = UsersMentionableResult["users"][number];
 
 const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
+
+const currentStatus = (invite: Invite) =>
+  invite.status === "open" && invite.expiresAt * 1000 <= Date.now() ? "expired" : invite.status;
 
 const selectablePerson = (person: MentionPerson | undefined, invites: Link["invites"]) =>
   person?.invitePending &&
   !invites?.some(
     (invite) =>
       invite.existingProfile?.id === person.profileId &&
-      (invite.status === "open" || invite.status === "pending"),
+      (currentStatus(invite) === "open" || invite.status === "pending"),
   )
     ? undefined
     : person;
@@ -44,7 +48,7 @@ export function showMentionInviteDialog(params: {
   client: GatewayBrowserClient;
   email: string;
   resolvePerson: (email: string, profileId: string) => Promise<MentionPerson | undefined>;
-  onPeopleChanged: (listener: () => void) => () => void;
+  subscribeEvents: GatewayBrowserClient["addEventListener"];
 }): Promise<MentionPerson | undefined> {
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
   return withPromiseModalHost<MentionPerson | undefined>(lifetime, (modal) => {
@@ -57,22 +61,14 @@ export function showMentionInviteDialog(params: {
       const [confirmMember, setConfirmMember] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
       const [error, setError] = createSignal<string | null>(null);
-      const [created, setCreated] = createSignal<
-        CreatedInvite & {
-          profileId: string;
-          person: MentionPerson | undefined;
-          status: Invite["status"] | "unavailable";
-        }
-      >();
-      const [checkedAt, setCheckedAt] = createSignal(0);
-      const remaining = (made: CreatedInvite) =>
-        made.expiresAt * 1000 - Math.max(checkedAt(), Date.now());
-      const inviteStatus = () => {
-        const made = created();
-        return made?.status === "open" && remaining(made) <= 0 ? "expired" : made?.status;
-      };
+      const [created, setCreated] = createSignal<RegisteredInvite>();
+      const [person, setPerson] = createSignal<MentionPerson>();
+      const [inviteStatus, setInviteStatus] = createSignal<Invite["status"] | "unavailable">();
       const inviteMessage = () => {
         const state = inviteStatus();
+        if (!state) {
+          return undefined;
+        }
         if (state === "open") {
           return t("chat.mentions.inviteShare", { expiry: formatDay(created()!.expiresAt) });
         }
@@ -83,7 +79,7 @@ export function showMentionInviteDialog(params: {
             denied: "chat.mentions.inviteDenied",
             expired: "chat.mentions.inviteExpired",
             unavailable: "chat.mentions.inviteUnavailable",
-          }[state ?? "unavailable"],
+          }[state],
         );
       };
       let recipientRead = 0;
@@ -96,66 +92,66 @@ export function showMentionInviteDialog(params: {
         roles()[0];
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
-      const refreshRecipient = async (mention = false) => {
-        const made = created();
-        if (!made) {
+      const refreshRecipient = async (mention = false, initial?: RegisteredInvite) => {
+        const registered = initial ?? created();
+        if (!registered) {
           return;
         }
         const read = ++recipientRead;
+        const current = () => !modal.settled && read === recipientRead;
         mentionRequested ||= mention;
         setBusy(true);
+        const recipient = params
+          .resolvePerson(registered.email, registered.profileId)
+          .catch(() => null);
         try {
-          const [resolved, current] = await Promise.all([
-            params.resolvePerson(made.email, made.profileId),
-            request<{ link: Link }>("openclawId.people").then(({ link: people }) => {
-              if (!modal.settled && read === recipientRead) {
-                setCreated({
-                  ...made,
-                  person: selectablePerson(made.person, people.invites),
-                  status:
-                    people.invites?.find((invite) => invite.inviteId === made.inviteId)?.status ??
-                    "unavailable",
-                });
-              }
-              return people;
-            }),
-          ]);
-          if (!modal.settled && read === recipientRead) {
-            const person = selectablePerson(resolved, current.invites);
-            const finish = mentionRequested;
-            mentionRequested = false;
-            setError(null);
-            setCreated({
-              ...made,
-              person,
-              status:
-                current.invites?.find((invite) => invite.inviteId === made.inviteId)?.status ??
-                "unavailable",
-            });
-            if (finish && person) {
-              modal.finish(person);
+          let invites: Link["invites"];
+          if (!initial) {
+            const { link: people } = await request<{ link: Link }>("openclawId.people");
+            if (!current()) {
+              return;
             }
+            invites = people.invites ?? [];
+            const saved = invites.find((invite) => invite.inviteId === registered.inviteId);
+            setInviteStatus(saved ? currentStatus(saved) : "unavailable");
+            setPerson(selectablePerson(person(), invites));
+          }
+          const resolved = await recipient;
+          if (!current()) {
+            return;
+          }
+          const next = resolved && invites ? selectablePerson(resolved, invites) : resolved;
+          setPerson(next ?? undefined);
+          setError(next === null ? t("chat.mentions.inviteLookupFailed") : null);
+          if (mentionRequested && next) {
+            modal.finish(next);
           }
         } catch {
-          if (!modal.settled && read === recipientRead) {
-            mentionRequested = false;
+          if (current()) {
+            setInviteStatus(undefined);
             setError(t("chat.mentions.inviteRefreshFailed"));
           }
         } finally {
-          if (!modal.settled && read === recipientRead) {
+          if (current()) {
+            mentionRequested = false;
             setBusy(false);
           }
         }
       };
-      const handlePeopleChanged = () => void refreshRecipient();
-      const handleExpiry = () => {
-        setCheckedAt(Date.now());
-        void refreshRecipient();
-      };
-      createTimeout(handleExpiry, () => {
-        const made = created();
-        return made && inviteStatus() === "open" ? Math.max(0, remaining(made)) : undefined;
+      const expiry = createTimeout(() => {
+        if (inviteStatus() === "open") {
+          setInviteStatus("expired");
+          void refreshRecipient();
+        }
       });
+      const onGatewayEvent: GatewayEventListener = ({ event }) => {
+        if (event === "openclawId.people.changed") {
+          if (inviteStatus() === "open") {
+            setInviteStatus(undefined);
+          }
+          void refreshRecipient();
+        }
+      };
       onSettled(() => {
         void request<{ link: Link }>("openclawId.people").then(
           async ({ link: next }) => {
@@ -165,7 +161,7 @@ export function showMentionInviteDialog(params: {
           },
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
-        return params.onPeopleChanged(handlePeopleChanged);
+        return params.subscribeEvents(onGatewayEvent);
       });
       const existingMember = () => {
         const address = email().trim().toLowerCase();
@@ -195,23 +191,16 @@ export function showMentionInviteDialog(params: {
           if (!made.profileId) {
             throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
           }
-          const person = await params.resolvePerson(address, made.profileId).catch(() => {
-            setError(t("chat.mentions.inviteRefreshFailed"));
-            return undefined;
-          });
-          setCreated({
-            ...made,
-            email: address,
-            profileId: made.profileId,
-            person,
-            status: "open",
-          });
+          const registered = { ...made, profileId: made.profileId };
+          setCreated(registered);
+          setInviteStatus("open");
+          expiry.schedule(registered.expiresAt * 1000 - Date.now());
+          void refreshRecipient(false, registered);
         } catch (failure) {
           if (failure instanceof RoleClassificationChangedError) {
             setConfirmAdmin(true);
           }
           setError(peopleError(failure, "update", (text) => text).message);
-        } finally {
           setBusy(false);
         }
       };
@@ -311,19 +300,15 @@ export function showMentionInviteDialog(params: {
                   <p class="ocid-access__hint">
                     {t("chat.mentions.inviteCreated", { email: made().email })}
                   </p>
-                  <Show when={inviteStatus() === "open" && !error()}>
+                  <Show when={inviteStatus() === "open"}>
                     <div class="ocid-access__link-copy">
                       <code class="ocid-access__url" title={made().url}>
                         {made().url}
                       </code>
-                      <CopyButton
-                        text={made().url}
-                        idleLabel={t("chat.mentions.inviteCopy")}
-                        buttonAttributes={{ disabled: busy() }}
-                      />
+                      <CopyButton text={made().url} idleLabel={t("chat.mentions.inviteCopy")} />
                     </div>
                   </Show>
-                  <Show when={inviteStatus() !== "open" || !error()}>
+                  <Show when={inviteStatus()}>
                     <p class="ocid-access__hint" role="status">
                       {inviteMessage()}
                     </p>
@@ -337,7 +322,7 @@ export function showMentionInviteDialog(params: {
                   </Show>
                   <Show
                     when={
-                      !made().person &&
+                      !person() &&
                       !busy() &&
                       !error() &&
                       (inviteStatus() === "open" ||
@@ -350,32 +335,22 @@ export function showMentionInviteDialog(params: {
                     </p>
                   </Show>
                   <openclaw-modal-actions>
-                    <Show when={error()}>
+                    <Show when={!person() || error()}>
                       <button type="button" class="btn" onClick={() => modal.finish(undefined)}>
                         {t("common.close")}
                       </button>
                     </Show>
-                    <button
-                      type="button"
-                      class={["btn", { primary: Boolean(error() || made().person) }]}
-                      disabled={busy() && Boolean(error() || made().person)}
-                      aria-busy={latest(busy) && (error() || made().person) ? "true" : undefined}
-                      onClick={() => {
-                        if (error()) {
-                          void refreshRecipient();
-                        } else if (made().person) {
-                          void refreshRecipient(true);
-                        } else {
-                          modal.finish(undefined);
-                        }
-                      }}
-                    >
-                      {error()
-                        ? t("common.retry")
-                        : made().person
-                          ? t("chat.mentions.inviteMention")
-                          : t("common.close")}
-                    </button>
+                    <Show when={person() || error()}>
+                      <button
+                        type="button"
+                        class="btn primary"
+                        disabled={busy()}
+                        aria-busy={latest(busy) ? "true" : undefined}
+                        onClick={() => void refreshRecipient(!error())}
+                      >
+                        {error() ? t("common.retry") : t("chat.mentions.inviteMention")}
+                      </button>
+                    </Show>
                   </openclaw-modal-actions>
                 </div>
               )}

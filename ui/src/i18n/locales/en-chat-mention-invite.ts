@@ -24,6 +24,7 @@ const catalog = {
       inviteDenied: "This invitation was denied.",
       inviteExpired: "This invitation has expired.",
       inviteUnavailable: "This invitation is no longer available.",
+      inviteLookupFailed: "Could not check whether you can mention this person. Try again.",
       inviteRefreshFailed: "Could not update this invitation. Try again.",
       inviteMention: "Mention them",
       inviteNotMentionable: "This person is not available to mention in this conversation.",

@@ -4,7 +4,7 @@ import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { renderedPickers } from "../../pages/access/role-picker.test-support.tsx";
@@ -23,8 +23,8 @@ vi.mock("../../pages/access/invites.ts", async (importOriginal) => ({
   createInvite,
 }));
 
-const peopleListeners = new Set<() => void>();
-const onPeopleChanged = (listener: () => void) => {
+const peopleListeners = new Set<GatewayEventListener>();
+const subscribeEvents = (listener: GatewayEventListener) => {
   peopleListeners.add(listener);
   return () => peopleListeners.delete(listener);
 };
@@ -42,19 +42,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([
-  "pending",
-  "approved",
-  "unavailable",
-  "missed update",
-  "event during click",
-  "removal during click",
-  "expired",
-  "denied but still eligible",
-  "expired while idle",
-  "failed refresh",
-  "initial read failed",
-])("confirms an administrator invite and resolves the current %s recipient", async (state) => {
+const peopleChanged = () =>
+  peopleListeners.forEach((listener) =>
+    listener({ type: "event", event: "openclawId.people.changed" }),
+  );
+const button = (label: string) =>
+  Array.from(document.querySelectorAll("button")).find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+const copy = () => document.querySelector<HTMLButtonElement>('[aria-label="Copy link"]');
+const ready = (label: string) => waitForSolid(() => expect(button(label)?.disabled).toBe(false));
+
+async function inviteDana() {
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
   const link = {
     linked: true,
@@ -67,14 +67,13 @@ it.each([
       {
         inviteId: "invite-dana",
         status: "open" as Invite["status"],
+        expiresAt,
         existingProfile: { id: "placeholder-dana", displayName: "dana@example.test" },
       },
     ],
   };
-  const openLink = { ...link, invites: link.invites.map((invite) => ({ ...invite })) };
   const request = vi.fn(async () => ({ link }));
   const client = { request } as unknown as GatewayBrowserClient;
-  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
   createInvite.mockResolvedValue({
     inviteId: "invite-dana",
     email: "dana@example.test",
@@ -89,40 +88,26 @@ it.each([
     invitePending: true,
   };
   const resolvePerson = vi.fn<() => Promise<typeof dana | undefined>>(async () => dana);
-  if (state === "initial read failed") {
-    resolvePerson.mockRejectedValueOnce(new Error("read unavailable"));
-  }
   const done = showMentionInviteDialog({
     client,
     email: "dana@example.test",
     resolvePerson,
-    onPeopleChanged,
+    subscribeEvents,
   });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
-  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
-  if (state === "expired while idle") {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  }
+  await ready("Create invite link");
   button("Create invite link")!.click();
-  await vi.waitFor(() => expect(button("Invite as administrator")).toBeDefined());
+  await ready("Invite as administrator");
   expect(createInvite).not.toHaveBeenCalled();
-  button("Invite as administrator")!.click();
-  await vi.waitFor(() =>
-    expect(button(state === "initial read failed" ? "Retry" : "Mention them")).toBeDefined(),
-  );
-  if (state !== "initial read failed") {
-    expect(document.querySelector('[aria-label="Copy link"]')).not.toBeNull();
-  }
-  if (state === "pending") {
-    const expiry = new Date(expiresAt * 1000).toLocaleDateString("en", {
-      month: "short",
-      day: "numeric",
-    });
-    expect(document.body.textContent).toContain(`It expires ${expiry}.`);
-  }
+  const create = () => button("Invite as administrator")!.click();
+  return { create, done, request, resolvePerson, dana, link, invite: link.invites[0]!, expiresAt };
+}
+
+it("shares the registered link while lookup is pending or failed and retries without recreating it", async () => {
+  const { create, done, resolvePerson, link, dana, expiresAt } = await inviteDana();
+  const pending = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockReturnValueOnce(pending.promise);
+  create();
+  await waitForSolid(() => expect(copy()?.disabled).toBe(false));
   expect(createInvite).toHaveBeenCalledWith(
     expect.any(Function),
     link,
@@ -132,153 +117,135 @@ it.each([
     { placeholder: true },
   );
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
-  const current =
-    state === "approved"
-      ? { profileId: "approved-dana", displayName: "Dana", online: false }
-      : state === "pending" ||
-          state === "event during click" ||
-          state === "denied but still eligible" ||
-          state === "expired" ||
-          state === "expired while idle" ||
-          state === "missed update" ||
-          state === "failed refresh" ||
-          state === "initial read failed"
-        ? dana
-        : undefined;
-  link.invites[0]!.status =
-    state === "approved"
-      ? "approved"
-      : state === "expired" || state === "expired while idle"
-        ? "expired"
-        : state === "failed refresh" || state === "initial read failed"
-          ? "open"
-          : current && state !== "denied but still eligible" && state !== "missed update"
-            ? "pending"
-            : "denied";
-  if (state === "denied but still eligible") {
-    link.invites.push({ ...link.invites[0]!, inviteId: "another-dana", status: "open" });
-  }
-  const expected =
-    state === "expired" || state === "expired while idle" || state === "missed update"
-      ? undefined
-      : current;
-  resolvePerson.mockResolvedValue(current);
-  if (state === "approved") {
-    const pending = Promise.withResolvers<typeof dana | undefined>();
-    resolvePerson.mockImplementationOnce(() => pending.promise);
-    peopleListeners.forEach((listener) => listener());
-    await waitForSolid(() =>
-      expect(document.body.textContent).toContain("Their request was approved."),
-    );
-    expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("It expires");
-    expect(document.body.textContent).not.toContain(
-      "This person is not available to mention in this conversation.",
-    );
-    pending.resolve(current);
-    await waitForSolid(() => expect(button("Mention them")?.disabled).toBe(false));
-    button("Mention them")!.click();
-  } else if (state === "unavailable") {
-    expect(button("Mention them")?.classList.contains("primary")).toBe(true);
-    const pending = Promise.withResolvers<typeof dana | undefined>();
-    resolvePerson.mockImplementationOnce(() => pending.promise);
-    peopleListeners.forEach((listener) => listener());
-    await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
-    expect(button("Close")?.getAttribute("aria-busy")).not.toBe("true");
-    expect(button("Close")?.classList.contains("btn")).toBe(true);
-    expect(button("Close")?.classList.contains("primary")).toBe(false);
-    expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("It expires");
-    expect(document.body.textContent).toContain("This invitation was denied.");
-    button("Close")!.click();
-    pending.resolve(undefined);
-    await nextTurn();
-    expect(document.querySelector(".chat-mention-invite")).toBeNull();
-  } else if (state === "expired while idle") {
-    await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
-    await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
-    expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("It expires");
-    expect(document.body.textContent).toContain("This invitation has expired.");
-    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(
-      "This invitation has expired.",
-    );
-    button("Close")!.click();
-  } else if (state === "failed refresh" || state === "initial read failed") {
-    if (state === "failed refresh") {
-      request.mockRejectedValueOnce(new Error("read unavailable"));
-      peopleListeners.forEach((listener) => listener());
-    }
-    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(false));
-    const message = "Could not update this invitation. Try again.";
-    expect(button("Close")?.disabled).toBe(false);
-    expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("It expires");
-    expect(document.body.textContent).toContain(message);
-    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(message);
-    const retry = Promise.withResolvers<{ link: typeof link }>();
-    request.mockImplementationOnce(() => retry.promise);
-    button("Retry")!.click();
-    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(true));
-    expect(document.querySelector(".ocid-access__url")).toBeNull();
-    expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("It expires");
-    expect(document.body.textContent).toContain(message);
-    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(message);
-    retry.resolve({ link });
-    await waitForSolid(() => expect(button("Mention them")?.disabled).toBe(false));
-    expect(document.querySelector(".ocid-access__url")?.textContent).toBe(
-      "https://claw.example.test/join#secret",
-    );
-    expect(document.querySelector('[aria-label="Copy link"]')).not.toBeNull();
-    expect(document.body.textContent).not.toContain(message);
-    expect(createInvite).toHaveBeenCalledOnce();
-    button("Mention them")!.click();
-  } else if (state === "event during click" || state === "removal during click") {
-    const pending = Promise.withResolvers<typeof dana | undefined>();
-    resolvePerson.mockImplementationOnce(() => pending.promise);
-    request.mockResolvedValueOnce({ link: openLink });
-    button("Mention them")!.click();
-    peopleListeners.forEach((listener) => listener());
-    if (state === "removal during click") {
-      await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
-      expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-      pending.resolve(dana);
-      await nextTurn();
-      await waitForSolid(() => expect(button("Close")?.disabled).toBe(false));
-      expect(button("Mention them")).toBeUndefined();
-      button("Close")!.click();
-    } else {
-      pending.resolve(current);
-    }
-  } else {
-    if (state !== "missed update") {
-      peopleListeners.forEach((listener) => listener());
-      await waitForSolid(() =>
-        expect(button(expected ? "Mention them" : "Close")?.disabled).toBe(false),
-      );
-      expect(document.querySelector(".ocid-access__url")).toBeNull();
-      expect(document.querySelector('[aria-label="Copy link"]')).toBeNull();
-      expect(document.body.textContent).not.toContain("It expires");
-      if (state === "expired" || state === "denied but still eligible") {
-        expect(document.body.textContent).toContain(
-          state === "expired" ? "This invitation has expired." : "This invitation was denied.",
-        );
-      }
-    }
-    button(state === "expired" ? "Close" : "Mention them")!.click();
-    if (state === "missed update") {
-      await vi.waitFor(() => expect(button("Close")?.disabled).toBe(false));
-      button("Close")!.click();
-    }
-  }
-  await expect(done).resolves.toEqual(expected);
+  pending.reject(new Error("timeout"));
+  await ready("Retry");
+  expect(copy()?.disabled).toBe(false);
+  expect(document.querySelector(".ocid-access__url")?.textContent).toBe(
+    "https://claw.example.test/join#secret",
+  );
+  const expiry = new Date(expiresAt * 1000).toLocaleDateString("en", {
+    month: "short",
+    day: "numeric",
+  });
+  expect(document.body.textContent).toContain(`It expires ${expiry}.`);
+  const retry = Promise.withResolvers<typeof dana>();
+  resolvePerson.mockReturnValueOnce(retry.promise);
+  button("Retry")!.click();
+  await waitForSolid(() => expect(button("Retry")?.disabled).toBe(true));
+  expect(copy()?.disabled).toBe(false);
+  retry.resolve(dana);
+  await ready("Mention them");
+  expect(createInvite).toHaveBeenCalledOnce();
+  button("Mention them")!.click();
+  await expect(done).resolves.toEqual(dana);
   expect(peopleListeners.size).toBe(0);
 });
+
+it("hides a link whose status could not be checked until Retry confirms it", async () => {
+  const { create, request, done, dana, link } = await inviteDana();
+  create();
+  await ready("Mention them");
+  const status = Promise.withResolvers<{ link: typeof link }>();
+  request.mockReturnValueOnce(status.promise);
+  peopleChanged();
+  await waitForSolid(() => expect(copy()).toBeNull());
+  status.reject(new Error("unavailable"));
+  await ready("Retry");
+  expect(copy()).toBeNull();
+  expect(document.body.textContent).not.toContain("It expires");
+  expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(
+    "Could not update this invitation. Try again.",
+  );
+  button("Retry")!.click();
+  await ready("Mention them");
+  expect(copy()?.disabled).toBe(false);
+  button("Mention them")!.click();
+  await expect(done).resolves.toEqual(dana);
+});
+
+it.each(["denied", "expired"] as const)(
+  "offers Close after the invitation is %s even during a slow lookup",
+  async (status) => {
+    const { create, done, invite, resolvePerson, dana, expiresAt } = await inviteDana();
+    if (status === "expired") {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    }
+    create();
+    await ready("Mention them");
+    const pending = Promise.withResolvers<typeof dana>();
+    resolvePerson.mockReturnValueOnce(pending.promise);
+    if (status === "expired") {
+      await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
+    } else {
+      invite.status = status;
+      peopleChanged();
+    }
+    await ready("Close");
+    expect(button("Close")?.classList.contains("primary")).toBe(false);
+    expect(button("Mention them")).toBeUndefined();
+    expect(copy()).toBeNull();
+    expect(document.querySelector(".ocid-access__url")).toBeNull();
+    expect(document.body.textContent).not.toContain("It expires");
+    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(
+      status === "expired" ? "This invitation has expired." : "This invitation was denied.",
+    );
+    pending.resolve(dana);
+    await nextTurn();
+    expect(button("Mention them")).toBeUndefined();
+    button("Close")!.click();
+    await expect(done).resolves.toBeUndefined();
+  },
+);
+
+it.each(["approved", "pending", "another invite", "denied"] as const)(
+  "rechecks the recipient on click with status %s",
+  async (state) => {
+    const { create, done, invite, resolvePerson, dana, link } = await inviteDana();
+    create();
+    await ready("Mention them");
+    invite.status = state === "another invite" ? "denied" : state;
+    if (state === "another invite") {
+      link.invites.push({ ...invite, inviteId: "another", status: "open" });
+    }
+    const current =
+      state === "approved" ? { profileId: "merged", displayName: "Dana", online: false } : dana;
+    resolvePerson.mockResolvedValue(current);
+    if (state !== "denied") {
+      peopleChanged();
+      await waitForSolid(() => expect(copy()).toBeNull());
+      await ready("Mention them");
+    }
+    button("Mention them")!.click();
+    if (state === "denied") {
+      await ready("Close");
+      button("Close")!.click();
+    }
+    await expect(done).resolves.toEqual(state === "denied" ? undefined : current);
+  },
+);
+
+it.each(["pending", "denied"] as const)(
+  "uses the newer %s decision during insertion",
+  async (status) => {
+    const { create, done, invite, resolvePerson, dana } = await inviteDana();
+    create();
+    await ready("Mention them");
+    const pending = Promise.withResolvers<typeof dana>();
+    resolvePerson.mockReturnValueOnce(pending.promise);
+    button("Mention them")!.click();
+    await waitForSolid(() => expect(button("Mention them")?.disabled).toBe(true));
+    invite.status = status;
+    peopleChanged();
+    pending.resolve(dana);
+    await nextTurn();
+    if (status === "denied") {
+      await ready("Close");
+      expect(button("Mention them")).toBeUndefined();
+      button("Close")!.click();
+    }
+    await expect(done).resolves.toEqual(status === "denied" ? undefined : dana);
+  },
+);
 
 it("defaults to a role that sees only the sessions it is invited into", async () => {
   const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
@@ -302,14 +269,10 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
     client,
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
-    onPeopleChanged,
+    subscribeEvents,
   });
-  const create = () =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === "Create invite link",
-    );
-  await vi.waitFor(() => expect(create()?.disabled).toBe(false));
-  create()!.click();
+  await ready("Create invite link");
+  button("Create invite link")!.click();
   await vi.waitFor(() => expect(createInvite).toHaveBeenCalled());
   expect(createInvite.mock.calls.at(-1)?.[3]).toBe("guest");
 });
@@ -334,7 +297,6 @@ it("asks before inviting an email that already belongs to a member", async () =>
     ],
   };
   const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
-  createInvite.mockReset();
   createInvite.mockResolvedValue({
     inviteId: "invite-dana",
     email: "dana@example.test",
@@ -345,13 +307,9 @@ it("asks before inviting an email that already belongs to a member", async () =>
     client,
     email: "dana@example.test",
     resolvePerson: vi.fn(async () => undefined),
-    onPeopleChanged,
+    subscribeEvents,
   });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
-  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  await ready("Create invite link");
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(document.body.textContent).toContain("Dana is already a member"));
   expect(createInvite).not.toHaveBeenCalled();
@@ -375,7 +333,7 @@ it("offers only roles that can reach the mentioned session", async () => {
     client,
     email: "e@example.test",
     resolvePerson: vi.fn(async () => undefined),
-    onPeopleChanged,
+    subscribeEvents,
   });
   await vi.waitFor(() =>
     expect(renderedPickers.at(-1)?.options.map((option) => option.value)).toEqual(["guest"]),

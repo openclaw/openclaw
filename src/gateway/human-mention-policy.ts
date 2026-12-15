@@ -531,8 +531,14 @@ export function createHumanMentionPolicy(params: {
         cfg.gateway?.roles,
       ]);
       if (eligibleDirectory?.key !== key) {
+        const exact = input.profileId ? readProfile(input.profileId) : undefined;
         const profiles = input.profileId
-          ? [{ id: input.profileId, logins: [] }]
+          ? [
+              {
+                id: input.profileId,
+                logins: directory.profiles.find(({ id }) => id === exact?.profileId)?.logins ?? [],
+              },
+            ]
           : directory.profiles;
         const users = profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);

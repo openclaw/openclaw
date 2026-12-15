@@ -268,8 +268,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
-    const invitations = source?.inviteNew;
-    if (!target || !source || !invitations) {
+    if (!target || !source?.inviteNew) {
       return;
     }
     owner.close(draft);
@@ -286,12 +285,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       client: source.client,
       email: target.query,
       resolvePerson,
-      onPeopleChanged: (listener) =>
-        invitations.subscribeEvents((event) => {
-          if (event.event === "openclawId.people.changed") {
-            listener();
-          }
-        }),
+      subscribeEvents: source.client.addEventListener.bind(source.client),
     })
       .then((person) => {
         const textarea = host.getTextarea();

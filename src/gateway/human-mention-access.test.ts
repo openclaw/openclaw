@@ -6,6 +6,7 @@ import {
   mergeProfiles,
   setDisplayName,
   setUserProfileRole,
+  syncGitHubIdentity,
 } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createHumanMentionPolicy } from "./human-mention-policy.js";
@@ -41,9 +42,20 @@ it("resolves an exact recipient beyond search limits and through a profile merge
         },
       });
       expect(await lookup(f.bob.id)).toMatchObject(recipient(f.bob.id));
+      for (const [accountId, login, name] of [
+        [1, "dana", "carol"],
+        [2, "dana-dev", "bob"],
+      ] as const) {
+        syncGitHubIdentity({
+          identity: { accountId, login },
+          authenticationAlias: { kind: "email", email: `${name}@mentions.example.test` },
+        });
+      }
       mergeProfiles(f.bob.id, f.carol.id);
       expect(await lookup(f.bob.id)).toMatchObject(recipient(f.carol.id));
-      expect(await lookup(f.bob.id, { agentId: "main" })).toMatchObject(recipient(f.carol.id));
+      expect(await lookup(f.bob.id, { agentId: "main", query: "dana-dev" })).toMatchObject(
+        recipient(f.carol.id),
+      );
       setUserProfileRole(f.carol.id, "blocked");
       expect(await lookup(f.bob.id)).toMatchObject({
         ok: true,
