@@ -9,6 +9,10 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
     init(viewModel: OpenClawChatViewModel, messageID: String) {
         self.target = viewModel.currentSessionTarget
         self.messageID = messageID
+        // Correction/deletion revisions re-key the reader's load task (see `id`), so displayed
+        // text cannot outlive the history that supplied it. This mirrors the webchat
+        // full-message contract: reset or replacement invalidates cached reads.
+        self.historyRevision = viewModel.readerHistoryDeletionRevision
         let transport = viewModel.transport
         self.transport = if viewModel.explicitSessionAgentID == nil, let agentID = self.target.agentID {
             transport.scoped(toAgentID: agentID) ?? transport
@@ -17,8 +21,10 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
         }
     }
 
+    let historyRevision: UInt64
+
     var id: String {
-        "\(self.target.agentID ?? "")\u{0}\(self.target.sessionKey)\u{0}\(self.messageID)"
+        "\(self.target.agentID ?? "")\u{0}\(self.target.sessionKey)\u{0}\(self.messageID)\u{0}\(self.historyRevision)"
     }
 
     func load() async throws -> OpenClawChatMessage? {
