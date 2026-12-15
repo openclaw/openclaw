@@ -117,6 +117,50 @@ describe("release:watch", () => {
     expect(runner.mock.calls.every(([bin, args]) => bin === "gh" && args.length === 2)).toBe(true);
   });
 
+  it.each([
+    [20, "human release manager"],
+    [5, "expires soon"],
+    [0, "do not approve"],
+  ] as const)("reports initial fast-track expiry with %i minutes left", async (minutes, advice) => {
+    const print = vi.spyOn(console, "log").mockImplementation(() => {});
+    print.mockClear();
+    const expiry = new Date(Date.now() + minutes * 60_000).toISOString();
+    const runner = vi.fn(async (_bin: string, args: string[]) => {
+      const endpoint = args[1] ?? "";
+      let data: unknown = respond(endpoint);
+      if (endpoint.includes("/workflows/")) {
+        data = { workflow_runs: [] };
+      } else if (endpoint.endsWith("/runs/900")) {
+        data = { ...parent, run_attempt: 1, status: "waiting", conclusion: null };
+      } else if (endpoint.endsWith("/pending_deployments")) {
+        data = [{ environment: { id: 1, name: "npm-release" }, current_user_can_approve: true }];
+      } else if (endpoint.includes("/attempts/1/jobs?")) {
+        data = {
+          total_count: 1,
+          jobs: [
+            {
+              ...job(8, "Resolve release target", "success"),
+              steps: [
+                { name: `Initial fast-track approval expires ${expiry}`, conclusion: "success" },
+              ],
+            },
+          ],
+        };
+      }
+      return { stdout: JSON.stringify(data), stderr: "", exitCode: 0 };
+    });
+    await expect(
+      runReleaseWatch(
+        { run: "900", repo, once: true, json: false, pollSeconds: 1, timeoutSeconds: 60 },
+        runner,
+      ),
+    ).resolves.toBe(1);
+    const output = print.mock.calls.flat().join("\n");
+    expect(output).toContain(expiry);
+    expect(output).toContain(advice);
+    expect(output).not.toContain("approve pending gates now");
+  });
+
   it("tells the operator to approve pending gates in text output", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const runner = vi.fn(async (_bin: string, args: string[]) => ({
