@@ -5,6 +5,8 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -39,6 +41,14 @@ async function runWebCommand(
     const { provider, result } = await run(signal);
     const error = describeWebResultFailure(result);
     failed = error !== undefined;
+    const guidance =
+      !json && capability === "web.search" && typeof result.error === "string"
+        ? readStringValue(result.message)?.trim()
+        : undefined;
+    const failure =
+      guidance && guidance !== error
+        ? redactSensitiveText(sanitizeTerminalText(`${error}: ${guidance}`))
+        : error;
     return {
       ok: !failed,
       capability,
@@ -46,7 +56,7 @@ async function runWebCommand(
       provider,
       attempts: [],
       outputs: [{ result }],
-      ...(error ? { error } : {}),
+      ...(failure ? { error: failure } : {}),
     } satisfies CapabilityEnvelope;
   });
   if (failed && !signal?.aborted) {

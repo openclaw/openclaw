@@ -21,7 +21,11 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Use Exa without an API key
 
-After installing the plugin, select the free provider:
+If you have an older Exa plugin, [update it](/plugins/manage-plugins#update-plugins)
+before selecting `exa-free`. Otherwise, `openclaw configure --section web` may
+only offer the version that requires an API key.
+
+To use Exa without a key, select `exa-free` as your search provider.
 
 ```bash
 openclaw config set tools.web.search.provider exa-free

@@ -6,19 +6,19 @@ import {
 } from "./web-search-install-catalog.js";
 
 describe("web-search install catalog", () => {
-  it("keeps Parallel's keyless provider installable but opt-in", () => {
+  it.each(["exa", "parallel"])("keeps %s keyless search installable but opt-in", (pluginId) => {
     const entry = resolveWebSearchInstallCatalogEntry({
-      providerId: "parallel-free",
+      providerId: `${pluginId}-free`,
     });
 
     expect(entry).toMatchObject({
-      pluginId: "parallel",
+      pluginId,
       install: {
-        clawhubSpec: "clawhub:@openclaw/parallel-plugin",
-        npmSpec: "@openclaw/parallel-plugin",
+        clawhubSpec: `clawhub:@openclaw/${pluginId}-plugin`,
+        npmSpec: `@openclaw/${pluginId}-plugin`,
       },
       provider: {
-        id: "parallel-free",
+        id: `${pluginId}-free`,
         requiresCredential: false,
         envVars: [],
         credentialPath: "",
@@ -27,7 +27,7 @@ describe("web-search install catalog", () => {
     expect(entry?.provider.autoDetectOrder).toBeUndefined();
     expect(
       resolveWebSearchInstallCatalogEntries().some(
-        (candidate) => candidate.provider.id === "parallel",
+        (candidate) => candidate.provider.id === pluginId,
       ),
     ).toBe(true);
   });

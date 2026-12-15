@@ -336,6 +336,13 @@ merge a nested value such as voice settings.
     `writeCachedSearchPayload(cacheKey, payload, ttlMs)`. A zero TTL bypasses the
     cache. Reads return a payload marked `cached: true`, or `undefined` on a miss.
 
+    For MCP search responses, `iterateMcpResponses(text)` from
+    `openclaw/plugin-sdk/provider-web-search` yields objects with `result` or
+    `error` in arrival order from JSON objects, batches, or server-sent events.
+    Your provider must check the request ID and JSON-RPC version before using a
+    response. For example, match `response.id === requestId` and
+    `response.jsonrpc === "2.0"`.
+
     Both tool definitions accept `execute(args, context?)`, where the optional
     context carries `signal?: AbortSignal`. Forward it to network requests and to
     `resolveCitationRedirectUrl(url, signal)`, and check it after asynchronous
