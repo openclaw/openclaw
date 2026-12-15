@@ -42,7 +42,6 @@ export type SlashCommandDef = {
   executeLocal?: boolean;
   modelIndependent?: ChatCommandDefinition["modelIndependent"];
   argOptions?: string[];
-  allowsInlineMultiWordArgs?: boolean;
   tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
@@ -143,8 +142,6 @@ const COMMAND_PRESENTATION: Partial<Record<string, Pick<SlashCommandDef, "icon" 
   elevated: { category: "model" },
   queue: { category: "model" },
 };
-
-const INLINE_MULTI_WORD_COMMANDS = new Set(["dashboard"]);
 
 const LOCAL_COMMANDS = new Set([
   "btw",
@@ -269,7 +266,6 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    allowsInlineMultiWordArgs: INLINE_MULTI_WORD_COMMANDS.has(command.key),
     tier: source === "local" ? mapTier(command) : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
