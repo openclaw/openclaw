@@ -233,18 +233,18 @@ it.each(["shutdown", "request"] as const)(
 );
 
 it.each([
-  ["getUpdates", 45000],
-  ["deleteWebhook", 15000],
-  // The suite's loopback Bot API root reads as self-hosted: a local-mode server
-  // answers getFile only after it has copied the file, so it gets the download
-  // deadline instead of the 30 s public-API guard.
-  ["getFile", 120000],
-] as const)("settles held %s at its own deadline", async (method, deadline) => {
+  ["getUpdates", 45000, false],
+  ["deleteWebhook", 15000, false],
+  ["getFile", 120000, true],
+] as const)("settles held %s at its own deadline", async (method, deadline, localFileMode) => {
   hold = "headers";
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const forceFallback = vi.fn(() => true);
   const fallback = method === "deleteWebhook";
-  const client = clientFor(fallback ? { transport: { forceFallback } } : {});
+  const client = clientFor({
+    ...(localFileMode ? { trustedLocalFileRoots: ["/srv/telegram-bot-api-data"] } : {}),
+    ...(fallback ? { transport: { forceFallback } } : {}),
+  });
   let settled = false;
   const sending = client(`${apiRoot}/${method}`).finally(() => {
     settled = true;

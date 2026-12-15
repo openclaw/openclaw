@@ -39,20 +39,16 @@ describe("resolveTelegramRequestTimeoutMs", () => {
   });
 
   it("gives a self-hosted Bot API the download deadline for getFile", () => {
-    // A local-mode server copies the file before answering, so 30 s aborted
-    // healthy requests and skipped attachments.
     expect(
       resolveTelegramRequestTimeoutMs("getfile", undefined, undefined, {
         selfHostedBotApi: true,
       }),
     ).toBe(120_000);
-    // The wider bound stays inside the bounded control-plane table.
     expect(
       resolveTelegramRequestTimeoutMs("getchat", undefined, undefined, {
         selfHostedBotApi: true,
       }),
     ).toBe(15_000);
-    // An explicit setting still wins when it is larger.
     expect(
       resolveTelegramRequestTimeoutMs("getfile", 300, undefined, { selfHostedBotApi: true }),
     ).toBe(300_000);
@@ -64,20 +60,20 @@ describe("createTelegramClientFetch getFile guard", () => {
     vi.useRealTimers();
   });
 
-  // The unit test above proves the resolver; this one proves the wiring. It fails
-  // if the client fetch decides the host on its own: "always self-hosted" makes
-  // the public case settle at 120 s, "never self-hosted" drops the loopback case
-  // back to 30 s.
   it.each([
-    ["https://api.telegram.org/bot123:abc/getFile", 30_000],
-    ["http://127.0.0.1:8081/bot123:abc/getFile", 120_000],
-  ] as const)("arms %s at %i ms", async (url, deadline) => {
+    ["https://api.telegram.org/bot123:abc/getFile", ["/srv/telegram-bot-api-data"], 30_000],
+    ["http://127.0.0.1:8081/bot123:abc/getFile", ["/srv/telegram-bot-api-data"], 120_000],
+    ["https://proxy.example.test/bot123:abc/getFile", [], 30_000],
+  ] as const)("arms %s", async (url, trustedLocalFileRoots, deadline) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const held = (_input: string | URL | Request, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
       });
-    const fetch = createTelegramClientFetch({ fetchImpl: asTelegramClientFetch(held) });
+    const fetch = createTelegramClientFetch({
+      fetchImpl: asTelegramClientFetch(held),
+      trustedLocalFileRoots,
+    });
     let rejected = false;
     const pending = fetch(url, {});
     pending.catch(() => {

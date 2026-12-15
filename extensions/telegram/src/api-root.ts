@@ -55,11 +55,6 @@ export function extractTelegramApiMethod(input: unknown): string | null {
   return segments?.at(-1)?.toLowerCase() ?? null;
 }
 
-/**
- * Whether a request targets a self-hosted Bot API server rather than
- * api.telegram.org. A local-mode server answers getFile only after copying the
- * file to its own disk, so its control-plane calls need a wider bound.
- */
 export function isSelfHostedTelegramApiRequest(input: unknown): boolean {
   const hostname = URL.parse(telegramRequestUrl(input) ?? "")?.hostname;
   return Boolean(hostname) && hostname !== DEFAULT_TELEGRAM_API_HOST;

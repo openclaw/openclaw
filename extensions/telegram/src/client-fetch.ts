@@ -59,11 +59,14 @@ export function createTelegramClientFetch(params: {
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
+  trustedLocalFileRoots?: readonly string[];
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;
   const isRawSourceFetch =
     params.transport?.sourceFetch !== undefined &&
     params.fetchImpl === asTelegramClientFetch(params.transport.sourceFetch);
+  const localFileMode =
+    params.trustedLocalFileRoots?.some((root) => root.trim().length > 0) ?? false;
   return async (input: TelegramFetchInput, init?: TelegramFetchInit) => {
     const effect = captureEffectAuthority();
     const assertCurrent = getTelegramRequestAuthority(init);
@@ -72,7 +75,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
-      { selfHostedBotApi: isSelfHostedTelegramApiRequest(input) },
+      { selfHostedBotApi: localFileMode && isSelfHostedTelegramApiRequest(input) },
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal

@@ -136,7 +136,8 @@ function resolveTelegramClientOptions(
     typeof autoSelectFamily === "boolean" ? String(autoSelectFamily) : "default";
   const dnsResultOrderKey = account.config.network?.dnsResultOrder ?? "default";
   const apiRootKey = account.config.apiRoot?.trim() ?? "";
-  const cacheKey = `${account.accountId}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}`;
+  const localFileRootsKey = (account.config.trustedLocalFileRoots ?? []).join("\n");
+  const cacheKey = `${account.accountId}::${proxyKey}::${autoSelectFamilyKey}::${dnsResultOrderKey}::${apiRootKey}::${localFileRootsKey}`;
   const cached = telegramClientOptionsCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -147,6 +148,7 @@ function resolveTelegramClientOptions(
   const fetchImpl = createTelegramClientFetch({
     fetchImpl: asTelegramClientFetch(transport.fetch),
     transport,
+    trustedLocalFileRoots: account.config.trustedLocalFileRoots,
   });
   const entry: CachedTelegramClientOptions = {
     clientOptions: {
