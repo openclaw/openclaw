@@ -916,6 +916,7 @@ suite.define(() => {
           await content.evaluate((element) => element.scrollHeight > element.clientHeight),
         ).toBe(true);
         await reachable("openclaw-systems-page .systems-card");
+        await reachable("openclaw-systems-page .systems-lower > *");
         expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
         const proof = async (name: string) => {
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
