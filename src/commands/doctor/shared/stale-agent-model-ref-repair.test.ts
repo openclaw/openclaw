@@ -169,7 +169,7 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
     "keeps an agent runtime's own models pinned to it only while its plugin can load (%s)",
     (scenario) => {
       const enabled = scenario === "enabled";
-      const pinned = { agentRuntime: { id: "acp-antigravity" } };
+      const pinned = { agentRuntime: { id: "acp-opencode" } };
       const result = repairStaleAgentModelRefs(
         {
           plugins: {
@@ -180,11 +180,12 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
             defaults: {
               model: {
                 primary: "openai/gpt-5.5",
-                fallbacks: ["acp-antigravity/gemini-pro", "deleted/model"],
+                fallbacks: ["acp-opencode/fixture-model", "absent/model", "deleted/model"],
               },
               models: {
                 "openai/gpt-5.5": {},
-                "acp-antigravity/gemini-pro": pinned,
+                "acp-opencode/fixture-model": pinned,
+                "absent/model": { agentRuntime: { id: "absent" } },
                 "deleted/model": { agentRuntime: { id: "agentsapi" } },
               },
             },
@@ -195,11 +196,11 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
 
       expect(result.config.agents?.defaults?.model).toEqual({
         primary: "openai/gpt-5.5",
-        fallbacks: enabled ? ["acp-antigravity/gemini-pro"] : [],
+        fallbacks: enabled ? ["acp-opencode/fixture-model"] : [],
       });
       expect(result.config.agents?.defaults?.models).toEqual({
         "openai/gpt-5.5": {},
-        ...(enabled ? { "acp-antigravity/gemini-pro": pinned } : {}),
+        ...(enabled ? { "acp-opencode/fixture-model": pinned } : {}),
       });
     },
   );
