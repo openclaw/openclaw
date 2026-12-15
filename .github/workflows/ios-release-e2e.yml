@@ -36,8 +36,9 @@ jobs:
           def save():
               target.write_text(json.dumps(report,indent=2)+'\n')
           save()
-          paths=sorted(set(glob.glob('/Applications/Xcode*.app/Contents/Developer')))
-          for path in paths[:16]:
+          paths=sorted({str(pathlib.Path(p).resolve()) for p in glob.glob('/Applications/Xcode*.app/Contents/Developer')})
+          report['discoveredToolchains']=len(paths)
+          for path in paths[:64]:
               if time.monotonic() >= deadline: break
               env=os.environ.copy(); env['DEVELOPER_DIR']=path
               code, version=command(['xcodebuild','-version'],env)
