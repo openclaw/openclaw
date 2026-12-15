@@ -152,6 +152,45 @@ describe("agents bind/unbind commands", () => {
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
   });
 
+  it.each([
+    { bind: ["telegram"], keep: "explicit" },
+    { bind: ["telegram:default"], keep: "bare" },
+    { bind: ["telegram", "telegram"], keep: "explicit" },
+    { bind: ["telegram:default", "telegram:default"], keep: "bare" },
+    { bind: ["telegram", "telegram:default"], keep: "neither" },
+    { bind: ["telegram:default", "telegram"], keep: "neither" },
+  ])(
+    "removes only the requested default form for $bind in both storage orders",
+    async ({ bind, keep }) => {
+      const bare = route("telegram", undefined, "ops");
+      const explicit = route("telegram", "default", "ops");
+      const work = route("telegram", "work", "ops");
+      const config = { agents: explicitAgents, channels: workChannel };
+      const remaining =
+        keep === "explicit" ? [explicit, work] : keep === "bare" ? [bare, work] : [work];
+      for (const bindings of [
+        [bare, explicit, work],
+        [explicit, bare, work],
+      ]) {
+        setConfig({ ...config, bindings });
+        await update("unbind", { agent: "ops", bind });
+        expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: remaining });
+        writeConfigFileMock.mockClear();
+      }
+    },
+  );
+
+  it("does not upgrade a bare route into a second explicit default", async () => {
+    setConfig({
+      agents: explicitAgents,
+      channels: workChannel,
+      bindings: [route("telegram", undefined, "ops"), route("telegram", "default", "ops")],
+    });
+    await update("bind", { agent: "ops", bind: ["telegram:default"], json: true });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+    expect(json.mock.lastCall?.[0]).toMatchObject({ skipped: ["telegram accountId=default"] });
+  });
+
   it("removes a legacy wildcard inferred from the full inventory without removing other routes", async () => {
     const config = { agents: explicitAgents, channels: workChannel };
     const old = route("telegram", "old");
