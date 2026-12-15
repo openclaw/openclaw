@@ -1,0 +1,30 @@
+name: NotificationAuthorizationControl
+options:
+  deploymentTarget:
+    iOS: "26.2"
+targets:
+  NotificationAuthorizationControl:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openclaw.notification-authorization-control
+        SWIFT_VERSION: "6.0"
+        CODE_SIGNING_ALLOWED: "YES"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_APP_INTENTS_METADATA_GENERATION: "NO"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Notification Authorization Control
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+schemes:
+  NotificationAuthorizationControl:
+    build:
+      targets:
+        NotificationAuthorizationControl: all

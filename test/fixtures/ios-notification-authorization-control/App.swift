@@ -1,0 +1,113 @@
+import Foundation
+import UIKit
+@preconcurrency import UserNotifications
+
+@main
+@MainActor
+final class ControlAppDelegate: UIResponder, UIApplicationDelegate {
+    func application(
+        _: UIApplication,
+        configurationForConnecting session: UISceneSession,
+        options _: UIScene.ConnectionOptions) -> UISceneConfiguration
+    {
+        let configuration = UISceneConfiguration(name: "Control", sessionRole: session.role)
+        configuration.sceneClass = UIWindowScene.self
+        configuration.delegateClass = ControlSceneDelegate.self
+        return configuration
+    }
+}
+
+@MainActor
+final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var started = false
+    private var finished = false
+    private var callbackReceived = false
+    private var granted: Bool?
+    private var errorCategory = "none"
+    private var errorCode: Int?
+    private var authorizationStatus: Int?
+    private var notificationCenterSetting: Int?
+    private var startedAt = 0.0
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo _: UISceneSession,
+        options _: UIScene.ConnectionOptions)
+    {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        controller.view.backgroundColor = .systemBackground
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+
+    func sceneDidBecomeActive(_: UIScene) {
+        guard !self.started else { return }
+        self.started = true
+        self.startedAt = ProcessInfo.processInfo.systemUptime
+        self.write("request-started")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            guard !self.finished else { return }
+            self.finished = true
+            self.write(self.callbackReceived ? "settings-timeout" : "request-timeout")
+        }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.provisional]) { @Sendable [weak self] granted, error in
+            let category: String
+            let code: Int?
+            if let error = error as NSError? {
+                category = error.domain == UNErrorDomain ? "user-notifications" : "other"
+                code = (-1_000_000...1_000_000).contains(error.code) ? error.code : nil
+            } else {
+                category = "none"
+                code = nil
+            }
+            DispatchQueue.main.async {
+                guard let self, !self.finished else { return }
+                self.callbackReceived = true
+                self.granted = granted
+                self.errorCategory = category
+                self.errorCode = code
+                self.write("callback-received")
+                UNUserNotificationCenter.current().getNotificationSettings { @Sendable [weak self] settings in
+                    let authorization = settings.authorizationStatus.rawValue
+                    let center = settings.notificationCenterSetting.rawValue
+                    let provisional = settings.authorizationStatus == .provisional
+                    DispatchQueue.main.async {
+                        guard let self, !self.finished else { return }
+                        self.finished = true
+                        self.authorizationStatus = authorization
+                        self.notificationCenterSetting = center
+                        self.write(granted && provisional ? "passed" : "failed")
+                    }
+                }
+            }
+        }
+    }
+
+    private func write(_ state: String) {
+        var result: [String: Any] = [
+            "schema": 1,
+            "state": state,
+            "applicationState": UIApplication.shared.applicationState.rawValue,
+            "callbackReceived": self.callbackReceived,
+            "errorCategory": self.errorCategory,
+            "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
+        ]
+        if let granted = self.granted { result["granted"] = granted }
+        if let code = self.errorCode { result["errorCode"] = code }
+        if let status = self.authorizationStatus { result["authorizationStatus"] = status }
+        if let setting = self.notificationCenterSetting { result["notificationCenterSetting"] = setting }
+        do {
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+            try data.write(to: directory.appendingPathComponent("notification-control.json"), options: .atomic)
+        } catch {
+            print("NOTIFICATION_CONTROL_WRITE_FAILED")
+        }
+    }
+}
