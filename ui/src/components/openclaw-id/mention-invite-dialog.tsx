@@ -93,9 +93,7 @@ export function showMentionInviteDialog(params: {
       const [confirmAdmin, setConfirmAdmin] = createSignal(false);
       const [confirmMember, setConfirmMember] = createSignal(false);
       const [busy, setBusy] = createSignal(false);
-      const [error, setError] = createSignal<(PeopleError & { retryUnsupported?: true }) | null>(
-        null,
-      );
+      const [error, setError] = createSignal<PeopleError | null>(null);
       const [created, setCreated] = createSignal<{
         invite: CreatedInvite;
         person?: MentionPerson;
@@ -168,12 +166,6 @@ export function showMentionInviteDialog(params: {
         }
         if (phase !== "connected" || !selfUser || !client.recoveryScopeReady) {
           setOwnerBrowser(null);
-          if (phase !== "connected" && latest(error)?.retryUnsupported) {
-            const publication = latest(created)?.invite.publication;
-            if (publication && publication !== "ready") {
-              setError(inviteGuidance(publication, host.redact));
-            }
-          }
           return false;
         }
         return true;
@@ -223,7 +215,7 @@ export function showMentionInviteDialog(params: {
               });
             }
             if (resume || made?.lookup) {
-              void retainInvite(invite, resume);
+              retainInvite(invite, resume);
             }
           } else if (resume && !invite) {
             emailInput?.focus();
@@ -252,7 +244,7 @@ export function showMentionInviteDialog(params: {
         const address = email().trim().toLowerCase();
         return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
-      const retainInvite = async (invite: CreatedInvite, resume = false) => {
+      const retainInvite = (invite: CreatedInvite, resume = false) => {
         if (modal.settled) {
           return;
         }
@@ -275,7 +267,7 @@ export function showMentionInviteDialog(params: {
         if (!peopleCurrent?.() || (personLookup && !resume)) {
           return;
         }
-        await refreshPerson(invite, invite.profileId, peopleCurrent);
+        void refreshPerson(invite, invite.profileId, peopleCurrent);
       };
       const refreshPerson = async (
         invite: CreatedInvite,
@@ -344,7 +336,7 @@ export function showMentionInviteDialog(params: {
             return;
           }
           setError(null);
-          await retainInvite(
+          retainInvite(
             await retryInvitePublication(
               request,
               { ...current, roles: sessionRoles(current.roles ?? []) },
@@ -375,18 +367,6 @@ export function showMentionInviteDialog(params: {
               failure.code === "invite_unknown"
             ) {
               setError({ ...issue, message: t("chat.mentions.inviteUnavailable") });
-            } else if (
-              code === "malformed" &&
-              failure instanceof Error &&
-              failure.message.startsWith("action must be ") &&
-              failure.message.includes("register_invite") &&
-              !failure.message.includes("retry_invite_publication")
-            ) {
-              setError({
-                ...issue,
-                message: t("chat.mentions.inviteRecoveryUnsupported"),
-                retryUnsupported: true,
-              });
             } else {
               setError(issue);
             }
@@ -415,7 +395,7 @@ export function showMentionInviteDialog(params: {
           const request = host.bindRequest();
           const { link: current } = await request<{ link: Link }>("openclawId.people");
           setLink(current);
-          await retainInvite(
+          retainInvite(
             await createInvite(
               request,
               current,
@@ -605,7 +585,6 @@ export function showMentionInviteDialog(params: {
                       when={
                         ownerBrowser() &&
                         made().invite.publication !== "ready" &&
-                        !error()?.retryUnsupported &&
                         !inviteLink.ended()
                       }
                     >

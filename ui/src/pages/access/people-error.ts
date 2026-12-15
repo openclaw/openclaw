@@ -156,13 +156,15 @@ export function peopleError(
     };
   }
   const fallback =
-    action === "refresh"
-      ? "Could not update the list of people."
-      : action === "load"
-        ? "Could not load people. Refresh this page to try again."
-        : action === "approve"
-          ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
-          : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
+    typeof action === "object"
+      ? "Couldn’t recover the invitation. Stay on this page, check for updates and select Retry."
+      : action === "refresh"
+        ? "Could not update the list of people."
+        : action === "load"
+          ? "Could not load people. Refresh this page to try again."
+          : action === "approve"
+            ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
+            : "Could not confirm the access update. Refresh this page and check who has access before making another change.";
   const message =
     code && Object.hasOwn(MESSAGES, code)
       ? MESSAGES[code]!

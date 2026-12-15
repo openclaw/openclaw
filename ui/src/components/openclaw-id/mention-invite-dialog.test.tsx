@@ -312,7 +312,6 @@ const recoveryCases = [
   "Claim",
   "Claim during Retry",
   "Close during lookup",
-  "Unsupported",
   "Role unavailable",
   "Saved invite missing",
   "Ready invite missing",
@@ -346,7 +345,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
     if (missing) {
       return { status: "missing" };
     }
-    if (action === "Unsupported") {
+    if (action === "Mention them" && ++retries === 1) {
       throw Object.assign(
         new Error(
           "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite, rebind_* or unlink*",
@@ -354,7 +353,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
         { details: { code: "malformed" } },
       );
     }
-    return action === "Mention them" && ++retries === 1
+    return action === "Mention them" && retries === 2
       ? { status: "pending" }
       : { status: "ready", profileId: "placeholder-dana" };
   });
@@ -395,13 +394,11 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   if (action === "Role unavailable") {
     link.roles = [{ ...guest, sessions: "none" }];
   }
-  if (action === "Unsupported" || missing) {
+  if (missing) {
     button("Retry")!.click();
     await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
     const message = document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
-    expect(message).toMatch(
-      action === "Unsupported" ? /recover/i : /close.*new invitation.*@ menu/i,
-    );
+    expect(message).toMatch(/close.*new invitation.*@ menu/i);
     if (action === "Saved invite missing") {
       expect(document.querySelector(".chat-mention-invite details code")?.textContent).toContain(
         "invite_unknown",
@@ -521,6 +518,12 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   button("Retry")!.click();
   await vi.waitFor(() => expect(authority).toHaveLength(2));
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  expect(message()).toMatch(/recover.*this page.*Retry/i);
+  expect(message()).not.toMatch(/refresh|reload/i);
+  expect(copy()).toBeNull();
+  button("Retry")!.click();
+  await vi.waitFor(() => expect(authority).toHaveLength(3));
+  await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   expect(document.activeElement).toBe(button("Retry"));
   expect(requestPeople).not.toHaveBeenCalled();
   expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
@@ -559,10 +562,11 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(document.activeElement).toBe(button("Mention them"));
   expect(createInvite).toHaveBeenCalledOnce();
-  expect(authority).toHaveLength(3);
+  expect(authority).toHaveLength(4);
   expect(authority[0]).toMatchObject({ action: "register_invite", placeholder: true });
   expect(authority[1]).toEqual(authority[2]);
-  expect(resumed).toHaveBeenCalledWith("openclawId.authority", authority[2]);
+  expect(authority[1]).toEqual(authority[3]);
+  expect(resumed).toHaveBeenCalledWith("openclawId.authority", authority[3]);
   expect(Object.keys(authority[1]!).toSorted()).toEqual([
     "action",
     "clawId",
@@ -614,7 +618,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   lookup.reject(new Error("Outdated lookup"));
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
   expect(button("Close")?.matches(":focus")).toBe(true);
-  expect(authority).toHaveLength(3);
+  expect(authority).toHaveLength(4);
   await expectActivityToKeepCopy();
   peopleChanged({});
   peopleChanged({ activityOnly: true });
