@@ -995,6 +995,8 @@ extension GatewayChannelActor {
                 message: res.error?.message ?? "gateway connect failed",
                 detailCode: details["code"]?.value as? String,
                 canRetryWithDeviceToken: details["canRetryWithDeviceToken"]?.value as? Bool ?? false,
+                isTerminalOperatorAccessDenial: role == "operator" && res.error?.code == "FORBIDDEN" &&
+                    details["code"]?.stringValue == "OPERATOR_ACCESS_DENIED" && res.error?.retryable == false,
                 recommendedNextStep: details["recommendedNextStep"]?.value as? String,
                 requestId: details["requestId"]?.value as? String,
                 detailsReason: details["reason"]?.value as? String,

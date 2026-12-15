@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location(
 apple = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apple)
 
+HOSTED_TESTS = "PlugIns/OpenClawTests.xctest"
 
 
 def verify_test_result(result, simulator, identifier):
@@ -63,19 +64,32 @@ def verify_confirmation_images(directory, captures, manifest):
         "swift", "scripts/ios-screen-text.swift", *paths,
     ], capture=True, timeout=90).splitlines()]
     apple.require(len(records) == len(paths) == 3, "Missing iPhone screenshot OCR")
-    def compact(text):
-        return re.sub(r"[^a-z0-9]", "", text.lower())
-    own, other = [compact(manifest[key]) for key in ("sessionKey", "deniedSessionKey")]
-    prefix = len(os.path.commonprefix([own, other]))
     for path, record, (marker, destination) in zip(paths, records, [
-        ("native-personal-ios", own), ("native-personal-ios-explicit", own),
-        ("native-personal-denied", other),
+        ("native-personal-ios", manifest["sessionKey"]),
+        ("native-personal-ios-explicit", manifest["sessionKey"]),
+        ("native-personal-denied", manifest["deniedSessionKey"]),
     ]):
-        words = [compact(line["text"]) for line in record["lines"]]
-        target = destination[prefix:prefix + 6]
-        apple.require(record["image"] == path and "run" in words and compact(marker) in words
-                      and len(target) >= 4 and target in "".join(words),
+        lines = sorted(record["lines"], key=lambda line: (line["y"], line["x"]))
+        words = ["".join(line["text"].lower().split()) for line in lines]
+        labels = [word.rstrip(":") for word in words]
+        apple.require(all(labels.count(label) == 1 for label in ("message", "session", "url")),
+                      "Captured pixels did not show the confirmation sections")
+        message, session, url = (labels.index(label) for label in ("message", "session", "url"))
+        apple.require(record["image"] == path and "run" in words and message < session < url
+                      and "".join(words[message + 1:session]) == marker
+                      and "".join(words[session + 1:url]) == destination,
                       "Captured pixels did not show this confirmation's message, destination and Run")
+
+
+def hosted_product_identity(app):
+    app_id, app_digest = apple.bundle_identity(app)
+    test_id, test_digest = apple.bundle_identity(app / HOSTED_TESTS)
+    identity = {"bundleID": app_id, "executableSHA256": app_digest,
+                "testBundleID": test_id, "testExecutableSHA256": test_digest}
+    debug_image = app / f"{app.stem}.debug.dylib"
+    if debug_image.exists():
+        identity["debugDylibSHA256"] = hashlib.sha256(debug_image.read_bytes()).hexdigest()
+    return identity
 
 
 def main(simulator):
@@ -85,16 +99,24 @@ def main(simulator):
     nonce = str(uuid.uuid4())
     destination = f"platform=iOS Simulator,id={simulator}"
     build = ["xcodebuild", "-project", "apps/ios/OpenClaw.xcodeproj", "-scheme", "OpenClaw",
-             "-configuration", "Debug", "-destination", destination]
-    if os.environ.get("IOS_TEST_BUILD_PREPARED") != "true":
-        apple.run(build + ["-parallel-testing-enabled", "NO", "build-for-testing"])
+             "-configuration", "Debug", "-destination", destination,
+             "-clonedSourcePackagesDirPath", str(Path("apps/ios/build/SourcePackages").resolve())]
+    apple.run(["pnpm", "ios:gen"])
+    apple.run(build + ["-parallel-testing-enabled", "NO", "build-for-testing"])
     settings = json.loads(apple.run(build + ["-showBuildSettings", "-json"], capture=True))
     hosts = [row["buildSettings"] for row in settings if row.get("target") == "OpenClaw"]
     apple.require(len(hosts) == 1, "Expected one app target")
     products = Path(hosts[0]["BUILD_DIR"])
     built_app = Path(hosts[0]["TARGET_BUILD_DIR"]) / hosts[0]["FULL_PRODUCT_NAME"]
-    built_identity = apple.bundle_identity(built_app)
+    built_identity = hosted_product_identity(built_app)
     document = apple.selected_run(products)
+    target = apple.selected_target(document)
+    test_host = Path(target["TestHostPath"].replace("__TESTROOT__", str(products)))
+    test_bundle = Path(target["TestBundlePath"].replace("__TESTROOT__", str(products))
+                       .replace("__TESTHOST__", str(test_host)))
+    apple.require(not target.get("UseDestinationArtifacts") and test_host.resolve() == built_app.resolve()
+                  and test_bundle.resolve() == (built_app / HOSTED_TESTS).resolve(),
+                  "Selected XCTest run differs from the source-built app or test bundle")
     run_file = products / f"OpenClawPersonalNode-{nonce}.xctestrun"
     directory = Path("apps/ios/build/LifecycleTestResults") / f"PersonalNode-{nonce}"
     directory.mkdir(parents=True)
@@ -123,7 +145,6 @@ def main(simulator):
             cert = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
             apple.require(cert is not None, "Missing iOS fixture leaf certificate")
             pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.group(0))).hexdigest()
-            target = apple.selected_target(document)
             target["CommandLineArguments"] = [
                 *target.get("CommandLineArguments", []),
                 "-gateway.autoconnect", "NO", "-gateway.hasConnectedOnce", "YES",
@@ -154,10 +175,10 @@ def main(simulator):
             containers = {}
             for kind in ["app", "data"]:
                 containers[kind] = Path(apple.run([
-                    "xcrun", "simctl", "get_app_container", simulator, built_identity[0], kind,
+                    "xcrun", "simctl", "get_app_container", simulator, built_identity["bundleID"], kind,
                 ], capture=True).strip()).resolve(strict=True)
-            apple.require(apple.bundle_identity(containers["app"]) == built_identity,
-                          "Installed app differs from the source-bound build")
+            apple.require(hosted_product_identity(containers["app"]) == built_identity,
+                          "Installed app or XCTest differs from the source-bound build")
             receipt = json.loads((containers["data"] / "Library/Application Support"
                                   / f"personal-node-{nonce}.json").read_text())
             apple.require(receipt == {
@@ -185,8 +206,7 @@ def main(simulator):
                           and order.get("upgrades", 0) >= 2, "Missing Gateway signed upgrade ordering")
             verify_confirmation_images(directory, captures, manifest)
             (directory / "source.json").write_text(json.dumps({
-                "source": source, "simulator": simulator, "bundleID": built_identity[0],
-                "executableSHA256": built_identity[1],
+                "source": source, "simulator": simulator, **built_identity,
                 "captures": captures,
             }))
             print(f"PERSONAL_NODE passed source={source} evidence={directory}")

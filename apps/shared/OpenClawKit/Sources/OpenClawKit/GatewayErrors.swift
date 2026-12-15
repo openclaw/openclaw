@@ -68,6 +68,7 @@ public enum GatewayConnectRecoveryNextStep: String, Sendable {
 public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let message: String
     public let detailCodeRaw: String?
+    let isTerminalOperatorAccessDenial: Bool
     public let recommendedNextStepRaw: String?
     public internal(set) var canRetryWithDeviceToken: Bool
     public let requestId: String?
@@ -89,6 +90,7 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
         message: String,
         detailCode: String?,
         canRetryWithDeviceToken: Bool,
+        isTerminalOperatorAccessDenial: Bool = false,
         recommendedNextStep: String? = nil,
         requestId: String? = nil,
         detailsReason: String? = nil,
@@ -108,6 +110,7 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
         let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
         self.message = trimmedMessage.isEmpty ? "gateway connect failed" : trimmedMessage
         self.detailCodeRaw = detailCode?.trimmedNonEmpty
+        self.isTerminalOperatorAccessDenial = isTerminalOperatorAccessDenial
         self.canRetryWithDeviceToken = canRetryWithDeviceToken
         self.recommendedNextStepRaw = recommendedNextStep?.trimmedNonEmpty
         self.requestId = requestId?.trimmedNonEmpty
@@ -153,7 +156,8 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 
     public var isNonRecoverable: Bool {
-        switch self.detail {
+        if self.isTerminalOperatorAccessDenial { return true }
+        return switch self.detail {
         case .authTokenMismatch:
             !self.canRetryWithDeviceToken
         case .authTokenMissing,

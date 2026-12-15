@@ -19,6 +19,11 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-protocol/src/index.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import type { GatewayAuthConfig, GatewayConfig } from "../config/types.gateway.js";
@@ -1024,7 +1029,9 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
   });
 });
 
-test("lets a signed-in native device enroll only its own personal node without pairing scope", async () => {
+test("lets a signed-in native device enroll only its own personal node without pairing scope", async ({
+  signal,
+}) => {
   await closeSharedProxyGateway();
   const { identityPath, identity } = await prepareAutoApproval(READ_WRITE, {
     allowUsers: ["operator@example.com", "other@example.com"],
@@ -1239,15 +1246,70 @@ test("lets a signed-in native device enroll only its own personal node without p
         sessionKey: created.payload!.key,
         eventId: "voice-replay-1",
       };
-      const deliveries = await Promise.all([
-        rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
-        rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
-      ]);
-      expect(deliveries.filter((delivery) => delivery.ok)).toHaveLength(1);
-      expect(deliveries.find((delivery) => !delivery.ok)?.error).toMatchObject({
-        code: "UNAVAILABLE",
-        message: "Chat input is being admitted; retry the same request.",
-      });
+      const nodeEvents = await import("./server-node-events.js");
+      const attachments = await import("./server-methods/chat-send-attachments.js");
+      const reserve = nodeEvents.reservePersonalVoiceTranscript;
+      const prepareAttachments = attachments.prepareChatSendAttachments;
+      const reserved = createDeferred();
+      const releaseFirst = createDeferred();
+      const admitted = createDeferred();
+      const releaseSecond = createDeferred();
+      const reservation = vi
+        .spyOn(nodeEvents, "reservePersonalVoiceTranscript")
+        .mockImplementationOnce(async (params) => {
+          const value = await reserve(params);
+          reserved.resolve();
+          await releaseFirst.promise;
+          return value;
+        });
+      const preparation = vi
+        .spyOn(attachments, "prepareChatSendAttachments")
+        .mockImplementationOnce(async (params) => {
+          admitted.resolve();
+          await releaseSecond.promise;
+          return prepareAttachments(params);
+        });
+      const first = rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript });
+      let second: ReturnType<typeof rpcReq> | undefined;
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(
+            reserved.promise,
+            first,
+            "first voice delivery did not reserve",
+          ),
+          signal,
+        );
+        second = rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript });
+        await withinTest(
+          awaitGateBeforeSettlement(
+            admitted.promise,
+            second,
+            "joined voice delivery did not admit",
+          ),
+          signal,
+        );
+        releaseFirst.resolve();
+        expect(await withinTest(first, signal)).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "Chat input is being admitted; retry the same request.",
+            retryable: true,
+          },
+        });
+        releaseSecond.resolve();
+        expect(await withinTest(second, signal)).toMatchObject({ ok: true });
+        expect(
+          await rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
+        ).toMatchObject({ ok: true });
+      } finally {
+        releaseFirst.resolve();
+        releaseSecond.resolve();
+        await Promise.allSettled([first, ...(second ? [second] : [])]);
+        reservation.mockRestore();
+        preparation.mockRestore();
+      }
       const voiceHistory = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
         sessionKey: created.payload!.key,
       });

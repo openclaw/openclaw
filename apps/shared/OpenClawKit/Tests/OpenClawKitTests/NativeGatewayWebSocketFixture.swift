@@ -17,6 +17,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let message: String
         let detailCode: String
         let requestId: String
+        var code = "AUTH_UNAUTHORIZED"
+        var retryable: Bool?
 
         static let pairingRequired = ConnectFailure(
             message: "pairing required",
@@ -598,20 +600,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private func sendConnectFailure(id: String, failure: ConnectFailure, index: Int) {
-        let frame: [String: Any] = [
-            "type": "res",
-            "id": id,
-            "ok": false,
-            "error": [
-                "code": "AUTH_UNAUTHORIZED",
-                "message": failure.message,
-                "details": [
-                    "code": failure.detailCode,
-                    "requestId": failure.requestId,
-                ],
-            ],
+        var error: [String: Any] = [
+            "code": failure.code,
+            "message": failure.message,
+            "details": ["code": failure.detailCode, "requestId": failure.requestId],
         ]
-        self.sendJSON(frame, index: index)
+        if let retryable = failure.retryable { error["retryable"] = retryable }
+        self.sendJSON(["type": "res", "id": id, "ok": false, "error": error], index: index)
     }
 
     private func sendJSON(_ frame: [String: Any], index: Int) {

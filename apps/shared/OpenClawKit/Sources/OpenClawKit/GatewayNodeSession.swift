@@ -737,6 +737,25 @@ public actor GatewayNodeSession {
         }
     }
 
+    public func requestAcknowledgement(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double,
+        ifCurrentRoute route: GatewayNodeSessionRoute) async throws
+    {
+        try Task.checkCancellation()
+        guard self.isCurrentRoute(route), let channel else {
+            throw GatewayNodeSessionRequestError.routeChangedBeforeDispatch
+        }
+        _ = try await channel.request(
+            method: method,
+            params: params,
+            timeoutMs: timeoutMs,
+            ifCurrentConnectionGeneration: route.socketGeneration,
+            reportSocketLoss: true)
+        try Task.checkCancellation()
+    }
+
     public func request<Value: Decodable & Sendable>(
         method: String,
         params: [String: AnyCodable]?,

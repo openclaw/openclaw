@@ -204,18 +204,106 @@ import Testing
         }
     }
 
+    enum ApprovalReply: CaseIterable, Sendable {
+        case missing, socketLost, ackAfterRetirement, refusedAfterRetirement, refused, replacedRequest, disconnected
+    }
+
+    @Test(arguments: ApprovalReply.allCases)
+    @MainActor func `personal approval reconciles only an acknowledged or unknown current request`(_ reply: ApprovalReply) async throws {
+        try await Self.withHeldNodeHeaders { server, model, headers in
+            let received = AsyncTestGate()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure.pairingRequired
+            let method = "device.pair.approvePersonal"
+            server.connectFailuresByRole = ["node": failure]
+            headers.allowReconnect = true
+            let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                guard GatewayWebSocketTestSupport.requestMethod(from: message) == method else { return }
+                let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+                guard case let .data(data) = message else { throw URLError(.cannotParseResponse) }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                try #require(frame["params"] as? [String: String] == ["requestId": failure.requestId])
+                server.connectFailuresByRole = [:]
+                received.open()
+                await release.wait()
+                switch reply {
+                case .missing: break
+                case .socketLost: socket.emitReceiveFailure()
+                case .ackAfterRetirement, .replacedRequest, .disconnected:
+                    socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+                case .refused, .refusedAfterRetirement:
+                    try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                        id: id, code: "FORBIDDEN", message: "Approval refused", details: [:])))
+                }
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect", methods: [method]))
+            })
+            try await model.operatorSession.connect(
+                url: server.url(), credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+                onConnected: {}, onDisconnected: { _ in }, onInvoke: { .init(id: $0.id, ok: true) })
+            headers.release.open()
+            try await received.wait("exact personal approval request")
+            try #require(server.roles == ["node"])
+            if reply == .ackAfterRetirement || reply == .refusedAfterRetirement {
+                let original = try #require(await model.operatorSession.currentRoute())
+                await model.operatorSession._test_handleChannelDisconnected(
+                    "fixture socket retirement", socketGeneration: 1)
+                try #require(await model.operatorSession.supportsServerMethod(method, ifCurrentRoute: original) == nil)
+            }
+            let replacementID = UUID().uuidString
+            if reply == .replacedRequest {
+                let next = GatewayConnectionProblem(
+                    kind: .pairingRequired, owner: .gateway, title: "Pairing required", message: "New request",
+                    requestId: replacementID, retryable: false, pauseReconnect: true)
+                model.resumeAfterUserAction(only: .node)
+                model.apply(.failed(next), to: .node, route: nil)
+            }
+            if reply == .disconnected { model.disconnectGateway() }
+            let receiveCount = socket.snapshotCallbackReceiveCount()
+            release.open()
+            switch reply {
+            case .missing, .socketLost, .ackAfterRetirement:
+                try await TestWait.state("new signed node connect after unknown approval result") {
+                    server.roles.count == 2
+                }
+                #expect(server.roles == ["node", "node"])
+                #expect(server.requests.filter(\.isWebSocket).allSatisfy { $0.headers["cf-access-token"] != nil })
+            case .refused, .refusedAfterRetirement, .replacedRequest:
+                try await TestWait.state("approval response consumed") {
+                    socket.snapshotCallbackReceiveCount() > receiveCount
+                }
+                let expected = reply == .replacedRequest ? replacementID : failure.requestId
+                #expect(model.connection.node.pausedProblem?.requestId == expected)
+                #expect(server.roles == ["node"])
+            case .disconnected:
+                await model.waitForGatewaySessionResetIfNeeded()
+                #expect(!model.gatewayConnected)
+                #expect(server.roles == ["node"])
+            }
+        }
+    }
+
     @MainActor private final class HeldNodeHeaders {
         let entered = AsyncTestGate()
         let release = AsyncTestGate()
         private(set) var attempts = 0
         private(set) var firstCancelled = false
+        var allowReconnect = false
 
         func values(token: String) async throws -> [String: String] {
             self.attempts += 1
-            guard self.attempts == 1 else { throw GatewayExternalAuthorizationError() }
-            self.entered.open()
-            await self.release.wait()
-            self.firstCancelled = Task.isCancelled
+            if self.attempts == 1 {
+                self.entered.open()
+                await self.release.wait()
+                self.firstCancelled = Task.isCancelled
+            } else if !self.allowReconnect {
+                throw GatewayExternalAuthorizationError()
+            }
             return ["Cf-Access-Token": token]
         }
     }

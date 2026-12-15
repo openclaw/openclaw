@@ -141,3 +141,89 @@ print(json.dumps({"error": error, "calls": calls}))
     }
   });
 });
+
+describe.skipIf(process.platform === "win32")("iPhone proof inputs", () => {
+  it("does not qualify prepared products when the current checkout cannot build", () => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        String.raw`
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+proof.sys.platform = "darwin"
+os.environ["IOS_TEST_BUILD_PREPARED"] = "true"
+generated = False
+def run(args, **kwargs):
+    global generated
+    if args[0] == "git": return "b" * 40
+    if args == ["pnpm", "ios:gen"]:
+        generated = True
+        return
+    if args[0] == "xcodebuild" and "build-for-testing" in args and generated:
+        raise RuntimeError("current build failed")
+    raise AssertionError(f"reused prepared products: {args}")
+proof.apple.run = run
+try: proof.main("simulator")
+except RuntimeError as error: print(error)
+`,
+        path.resolve("scripts/ios-personal-node-proof.py"),
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("current build failed");
+  });
+
+  it.each(["wrapped", "missing", "empty", "clipped", "wrong"])(
+    "checks the %s Session field independently of the explicit URL",
+    (mode) => {
+      const result = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          String.raw`
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+own = "agent:main:dashboard:9d263631-67fa-430d-95a3-c26bb95bb01b"
+other = "agent:main:dashboard:e5fd1087-4f53-427b-a315-39ee2ac668f4"
+captures, records = [], []
+for name, marker, key in [
+    ("keyless-confirmation", "native-personal-ios", own),
+    ("explicit-confirmation", "native-personal-ios-explicit", own),
+    ("denied-confirmation", "native-personal-denied", other),
+]:
+    captures.append({"name": name})
+    shown = key
+    if name == "explicit-confirmation":
+        shown = {"empty": "", "clipped": key[:-8], "wrong": other}.get(sys.argv[2], key)
+    rows = ["Run OpenClaw agent?", "Message:", marker, "Session:", shown[:30], shown[30:], "URL:",
+            "openclaw-debug://agent?", "message=" + marker]
+    if sys.argv[2] == "missing" and name == "explicit-confirmation": rows.remove("Session:")
+    if name != "keyless-confirmation": rows += ["&sessionKey=" + key]
+    rows += ["Run"]
+    lines = [{"text": row, "x": .2, "y": .25 + i * .025, "w": .6, "h": .019}
+             for i, row in enumerate(rows) if row]
+    records.append({"image": name + ".png", "lines": list(reversed(lines))})
+proof.apple.run = lambda *args, **kwargs: "\n".join(map(json.dumps, records))
+try:
+    proof.verify_confirmation_images(pathlib.Path("."), captures, {"sessionKey": own, "deniedSessionKey": other})
+except RuntimeError as error:
+    print(error)
+`,
+          path.resolve("scripts/ios-personal-node-proof.py"),
+          mode,
+        ],
+        { encoding: "utf8", timeout: 5_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim() === "").toBe(mode === "wrapped");
+    },
+  );
+});
