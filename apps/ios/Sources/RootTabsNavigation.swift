@@ -123,15 +123,6 @@ extension RootTabs {
         case split
     }
 
-    enum SidebarSessionPresentation: Equatable {
-        case chat
-        case dashboard
-    }
-
-    static func sidebarPresentation(for session: OpenClawChatSessionEntry) -> SidebarSessionPresentation {
-        session.boardFace == "dashboard" ? .dashboard : .chat
-    }
-
     /// The sidebar needs regular space in both axes and enough usable detail width.
     /// Keyboard avoidance changes height, not this width budget or the size classes.
     static func sidebarLayoutMode(

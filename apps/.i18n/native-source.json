@@ -7173,6 +7173,7 @@
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.b08e18c89de8d46c","source":"Archive"},
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.addaba7d7374d016","source":"Cancel"},
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.367d222547a7dfa4","source":"Context"},
+    {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.c44c318ad4b96a10","source":"Dashboard"},
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.e00ba94979473403","source":"Edit"},
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.dd69171e0b62d4e8","source":"Environment"},
     {"path":"apps/ios/Sources/Design/ChatInfoPage.swift","kind":"ui-call","surface":"apple","id":"native.apple.e4ecfb98402bbaa9","source":"Export"},
