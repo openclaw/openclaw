@@ -394,6 +394,7 @@ suite.define(() => {
       status: 418,
       code: "418",
       expected: "Couldn’t finish this reply",
+      details: null,
     },
     {
       name: "model unavailable",
@@ -401,14 +402,17 @@ suite.define(() => {
       code: "model_not_found",
       reason: "model_not_found",
       expected: "This model was not found.",
+      details: null,
     },
     {
       name: "billing without an error code",
       status: 402,
       reason: "billing",
       expected: "Billing problem",
+      details: "Private provider diagnostic fixture-marker [path]",
     },
-  ])("keeps safe details after reload: $name", async ({ name, status, code, reason, expected }) => {
+  ])("keeps safe details after reload: $name", async (testCase) => {
+    const { name, status, code, reason, expected, details } = testCase;
     providerFailure = { status, code, message: opaqueDiagnostic };
     try {
       await suite.withPage(
@@ -456,7 +460,14 @@ suite.define(() => {
           expect(observations[0]).toHaveProperty("providerRuntimeFailureKind");
           expect((observations[0] as { failoverReason?: string }).failoverReason).toBe(reason);
           await expect.poll(() => failure.textContent(), { message: name }).toContain(expected);
-          expect(await failure.textContent()).not.toContain("fixture-marker");
+          if (details === null) {
+            expect(await failure.textContent()).not.toContain("fixture-marker");
+          } else {
+            await expect
+              .poll(() => failure.locator(".chat-run-failure__details").textContent())
+              .toBe(details);
+          }
+          expect(await failure.textContent()).not.toContain("/fixture/internal");
         },
       );
     } finally {
