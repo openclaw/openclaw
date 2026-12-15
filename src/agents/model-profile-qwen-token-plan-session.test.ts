@@ -124,7 +124,7 @@ it.each([
       role: "assistant",
       stopReason: "stop",
     });
-    expect(streamMocks.streamSimple.mock.calls.map(([, , options]) => options?.reasoning)).toEqual([
+    expect(streamMocks.streamSimple.mock.calls.map((call) => call[2]?.reasoning)).toEqual([
       effective,
     ]);
     expect(requests).toHaveLength(1);
