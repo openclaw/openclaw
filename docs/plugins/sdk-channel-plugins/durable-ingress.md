@@ -93,7 +93,31 @@ existing deadline. Appends during a check join the same batch; a check may
 flush it without waiting for another quiet window. Explicit flushes bypass
 the check.
 
-That tombstone is the layering rule for replay guards
+### Edits during collection and queued replies
+
+Use `createChannelHistoryEdits(historyMap)` from `openclaw/plugin-sdk/reply-history`
+alongside the existing history window. Call `prepare` with the sender ID, scope
+and original message IDs before recording each editable row. After checking
+the sender and conversation, apply the native correction with `edit`. Pass
+`pendingGroupHistory` the same selected rows and copies used for the turn.
+The queue retains a reader until submission or cancellation. An edit alone
+does not start a turn or change command authorization.
+
+A channel holding a deferred lane can pass a synchronous predicate to
+`onDeferred(canJoinBatch)`. Accept only messages for the open batch. When
+the second argument is false, another message is waiting, so only a correction
+to an existing row can pass. The drain retains claim ownership and retry
+ordering. After asynchronous preparation, return `{ kind: "pending" }` if
+`isBatchOpen()` is false. The default `onDeferred()` behavior stays unchanged.
+
+For equal receipt times, a monitor can pass `tieMetadata` to `admit` and
+read it with `drain.receiptTieBreaker`. The first arrival in the millisecond
+has no tie metadata. Teams and Mattermost use a sequence within each running
+monitor. This does not order events across clock resets or independent writers.
+
+### Replay guards
+
+The completion tombstone is the layering rule for replay guards
 (`openclaw/plugin-sdk/persistent-dedupe`): a drained channel keeps a separate
 replay guard only when the guard's identity or retention exceeds the queue's
 — a logical message key that differs from the transport delivery id (Telegram

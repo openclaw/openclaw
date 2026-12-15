@@ -337,17 +337,16 @@ export function registerMattermostIngressDebounceTests(harness: {
   });
 
   it.for([
-    { kind: "channel", mode: "all", override: undefined, merged: false },
-    { kind: "channel", mode: "off", override: "all", merged: false },
-    { kind: "channel", mode: "all", override: "off", merged: true },
-    { kind: "direct", mode: "all", override: "off", merged: true },
+    { kind: "channel", limit: 10, mode: "all", merged: false },
+    { kind: "channel", limit: 0, mode: "all", merged: true },
+    { kind: "direct", limit: 10, mode: "first", merged: true },
   ] as const)(
-    "batches only one resolved session: $kind/$mode/$override",
+    "splits distinct roots only for editable history ($kind, limit $limit)",
     async (test, { signal }) => {
       await using f = fixture(signal);
       Object.assign(f.config.channels!.mattermost!, {
-        replyToMode: test.mode,
-        replyToModeByChatType: { [test.kind]: test.override },
+        historyLimit: test.limit,
+        replyToModeByChatType: { [test.kind]: test.mode },
       });
       mockState.resolveChannelInfo.mockResolvedValue({
         id: "chan-1",

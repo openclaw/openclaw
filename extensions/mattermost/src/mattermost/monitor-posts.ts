@@ -49,14 +49,15 @@ import { createMattermostThreadBackfill } from "./monitor-thread-backfill.js";
 import { dispatchMattermostInboundTurn } from "./monitor-turn.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
-import {
-  DEFAULT_GROUP_HISTORY_LIMIT,
-  createChannelHistoryWindow,
-  logInboundDrop,
-  type HistoryEntry,
-} from "./runtime-api.js";
+import { createChannelHistoryWindow, logInboundDrop, type HistoryEntry } from "./runtime-api.js";
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
+
+export function mattermostHistoryLimit({ account, cfg }: MattermostMonitorContext) {
+  return resolvePromptHistoryLimit(
+    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
+  );
+}
 
 export function buildMattermostPostPlan(
   monitor: MattermostMonitorContext,
@@ -97,10 +98,7 @@ export function createMattermostPostHandler(
   const channelHistories = new Map<string, HistoryEntry[]>();
   const history = createChannelHistoryWindow({ historyMap: channelHistories });
   const edits = createChannelHistoryEdits(channelHistories);
-  const historyLimit = resolvePromptHistoryLimit(
-    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
-    DEFAULT_GROUP_HISTORY_LIMIT,
-  );
+  const historyLimit = mattermostHistoryLimit(monitor);
 
   const recoverThread = createMattermostThreadBackfill({
     monitor,

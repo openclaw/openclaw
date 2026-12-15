@@ -785,7 +785,7 @@ describe("msteams message authorization and supplemental context", () => {
 
   describe("durable edits", () => {
     const dirs = useAutoCleanupTempDirTracker(afterEach);
-    it.each(["groupChat", "channel", "retry", "batch", "disabled"])(
+    it.each(["groupChat", "channel", "retry", "batch", "disabled", "direct", "history"])(
       "keeps the original deadline and retry barrier for %s",
       async (scenario) => {
         vi.useFakeTimers();
@@ -798,9 +798,16 @@ describe("msteams message authorization and supplemental context", () => {
         });
         const clock = createDebounceControl();
         const retry = scenario === "retry";
-        const disabled = scenario === "disabled";
+        const direct = scenario === "direct";
+        const history = scenario === "history";
+        const isolated = direct || scenario === "disabled";
         const { deps } = setup(
-          { groupPolicy: "open", requireMention: true, historyLimit: disabled ? 0 : 10 },
+          {
+            groupPolicy: "open",
+            requireMention: true,
+            allowFrom: ["alice-aad"],
+            historyLimit: scenario === "disabled" ? 0 : 10,
+          },
           {
             resolveStorePath: () => path.join(stateDir, "sessions.json"),
             resolveInboundDebounceMs: () => 1000,
@@ -824,10 +831,12 @@ describe("msteams message authorization and supplemental context", () => {
         });
         const monitor = factory.mock.results.at(-1)!.value;
         factory.mockRestore();
-        const conversation = {
-          id: channelId,
-          conversationType: scenario === "groupChat" ? "groupChat" : "channel",
-        };
+        const conversation = direct
+          ? { id: "dm" }
+          : {
+              id: channelId,
+              conversationType: scenario === "groupChat" ? "groupChat" : "channel",
+            };
         const entities = buildChannelActivity().entities;
         const send = async (input: Partial<MSTeamsTurnContext["activity"]>) => {
           await ingress.accept(activity({ conversation, ...input }).activity);
@@ -835,21 +844,23 @@ describe("msteams message authorization and supplemental context", () => {
         };
         ingress.start();
         try {
-          await send({ text: "Tuesday", entities: retry ? [] : entities });
+          await send({ text: "Tuesday", entities: retry || history ? [] : entities });
+          if (history) {
+            await clock.flush(1000);
+            await monitor.waitForIdle();
+            await send({ id: "question", text: "When?", entities });
+          }
           await vi.advanceTimersByTimeAsync(100);
           const batch = scenario === "batch";
           await send({
             id: "next",
             text: "Which day?",
             entities: retry || batch ? entities : [],
-            from: batch || disabled ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
+            from: batch || isolated ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
           });
           await vi.advanceTimersByTimeAsync(100);
-          await send({
-            type: "messageUpdate",
-            text: "Wednesday",
-            channelData: { eventType: "editMessage" },
-          });
+          const edit = { type: "messageUpdate", channelData: { eventType: "editMessage" } };
+          await send({ ...edit, text: "Wednesday" });
           await vi.advanceTimersByTimeAsync(batch ? 899 : 799);
           expect(dispatch).not.toHaveBeenCalled();
           await clock.flush(1);
@@ -865,9 +876,29 @@ describe("msteams message authorization and supplemental context", () => {
             await monitor.waitForIdle();
             await clock.flush(1000);
             expect(context().InboundHistory).toMatchObject([{ body: "Wednesday" }]);
+          } else if (history) {
+            const rows = context().InboundHistory!;
+            expect(rows[0]!.body).toBe("Wednesday");
+            expect(context().CommandBody).toBe("When?");
+            const queued = dispatch.mock.calls[0]![0].replyOptions!.pendingGroupHistory!;
+            const until = new AbortController();
+            const read = queued.retainQueuedRows!(() => rows, until.signal);
+            await send({ ...edit, text: "Thursday", timestamp: "2026-01-02T12:00:00Z" });
+            await send({ ...edit, text: "older", timestamp: "2026-01-01T12:00:00Z" });
+            await send({
+              ...edit,
+              text: "wrong",
+              from: { id: "bob", aadObjectId: "bob-aad" },
+              timestamp: "2026-01-03T12:00:00Z",
+            });
+            expect(read(rows[0]!)).toBe("Thursday");
+            expect(rows[0]!.body).toBe("Wednesday");
+            until.abort();
+            await clock.flush(1000);
+            expect(dispatch).toHaveBeenCalledTimes(1);
           } else {
             const suffix = batch ? "\nWhich day?" : "";
-            expect(context().BodyForAgent).toBe(disabled ? "Tuesday" : "Wednesday" + suffix);
+            expect(context().BodyForAgent).toBe(isolated ? "Tuesday" : "Wednesday" + suffix);
             expect(context().CommandBody).toBe("Tuesday" + suffix);
             await clock.flush(1000);
           }
@@ -909,41 +940,6 @@ describe("msteams message authorization and supplemental context", () => {
           }),
         );
     }
-
-    it("retains corrections only while a queued reply owns the row", async () => {
-      const { deps } = setup({ groupAllowFrom: ["alice-aad", "bob-aad"], requireMention: true });
-      const handle = createMSTeamsActivityHandler(deps);
-      await handle(activity({ text: "Tuesday" }));
-      const edit = {
-        type: "messageUpdate",
-        channelData: { eventType: "editMessage" },
-        text: "Wednesday",
-      };
-      await handle(activity(edit));
-      expect(dispatch).not.toHaveBeenCalled();
-      await handle(
-        activity({ id: "question", text: "When?", entities: buildChannelActivity().entities }),
-      );
-      const rows = context().InboundHistory!;
-      expect(rows[0]!.body).toBe("Wednesday");
-      const queued = dispatch.mock.calls[0]![0].replyOptions!.pendingGroupHistory!;
-      const until = new AbortController();
-      const read = queued.retainQueuedRows!(() => rows, until.signal);
-      await handle(activity({ ...edit, text: "Thursday", timestamp: "2026-01-02T12:00:00Z" }));
-      await handle(activity({ ...edit, text: "older", timestamp: "2026-01-01T12:00:00Z" }));
-      await handle(
-        activity({
-          ...edit,
-          from: { id: "bob", aadObjectId: "bob-aad" },
-          text: "other sender",
-          timestamp: "2026-01-03T12:00:00Z",
-        }),
-      );
-      expect(read(rows[0]!)).toBe("Thursday");
-      expect(rows[0]!.body).toBe("Wednesday");
-      until.abort();
-      expect(dispatch).toHaveBeenCalledTimes(1);
-    });
 
     it.each([undefined, ""])(
       "preserves absent versus empty edit text with attachments: %s",

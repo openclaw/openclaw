@@ -97,6 +97,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     }>;
   };
   const pending = new Set<DebounceEntry>();
+  const supportsEdits = (activity: MSTeamsTurnContext["activity"]) => {
+    const kind = activity.conversation?.conversationType?.trim().toLowerCase();
+    return historyLimit > 0 && (kind === "channel" || kind === "groupchat");
+  };
   const readFullConfig = createRuntimeConfigReader(accountPolicyCfg);
   const readConfig = deps.readConfig ?? createMSTeamsHandlerConfigReader(deps);
   const resolveDebounceMs = () =>
@@ -177,11 +181,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (activity.type === "messageUpdate") {
       const messageId = activity.id;
       if (
-        !historyLimit ||
+        !supportsEdits(activity) ||
         !messageId ||
         !conversationId ||
-        typeof activity.text !== "string" ||
-        (!isChannel && conversationType.toLowerCase() !== "groupchat")
+        typeof activity.text !== "string"
       ) {
         return;
       }
@@ -823,24 +826,16 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (!turnAdoptionLifecycle) {
       return;
     }
-    if (
-      historyLimit > 0 &&
-      !turnAdoptionLifecycle.isBatchOpen &&
-      context.activity.conversation?.conversationType !== "personal"
-    ) {
+    if (!turnAdoptionLifecycle.isBatchOpen && supportsEdits(context.activity)) {
       turnAdoptionLifecycle.onDeferred((candidate, next) => {
         try {
           const activity = parseClaimedActivity(candidate.payload);
-          if (!pending.has(entry)) {
+          if (activity.type === "messageUpdate" && activity.id) {
             return (
-              next &&
-              activity.type === "messageUpdate" &&
-              edits.hasQueuedHistory(resolveMSTeamsConversation(context.activity).historyKey)
-            );
-          }
-          if (activity.type === "messageUpdate") {
-            return (
-              next ||
+              edits.hasMessage(
+                resolveMSTeamsConversation(context.activity).historyKey,
+                activity.id,
+              ) ||
               Array.from(pending).some(
                 (item) =>
                   item.context.activity.id === activity.id &&
@@ -849,6 +844,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             );
           }
           if (
+            !pending.has(entry) ||
             !next ||
             activity.type !== "message" ||
             activity.value ||

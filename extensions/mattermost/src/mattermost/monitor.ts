@@ -24,7 +24,11 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { buildMattermostPostPlan, createMattermostPostHandler } from "./monitor-posts.js";
+import {
+  buildMattermostPostPlan,
+  createMattermostPostHandler,
+  mattermostHistoryLimit,
+} from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -218,6 +222,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     failure?: unknown;
     historyEdits?: Array<{ edit: ChannelHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
   };
+  const historyEnabled = mattermostHistoryLimit(monitor) > 0;
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
   const shutdown = new AbortController();
@@ -270,9 +275,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     canAppend: (entry, pending) => {
       const last = pending.at(-1);
       return (
-        entry.plan !== undefined &&
-        last?.plan?.thread.sessionKey === entry.plan.thread.sessionKey &&
         last?.post.user_id === entry.post.user_id &&
+        (!historyEnabled ||
+          (entry.plan?.kind === "direct" && last.plan?.kind === "direct") ||
+          last.plan?.thread.sessionKey === entry.plan?.thread.sessionKey) &&
         normalizeOptionalString(last.post.root_id) === normalizeOptionalString(entry.post.root_id)
       );
     },
@@ -372,7 +378,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       if (payload.event === "post_edited") {
         return await handlePost(post, payload, turnAdoptionLifecycle);
       }
-      if (debouncer.shouldBuffer(entry)) {
+      if (historyEnabled && debouncer.shouldBuffer(entry)) {
         const channelId =
           post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
         if (channelId) {

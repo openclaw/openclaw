@@ -76,6 +76,13 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
   type Window = () => readonly HistoryEntry[];
   const windows = new Map<string, Set<Window>>();
 
+  function* editableRows(key: string) {
+    yield* historyMap.get(key) ?? [];
+    for (const pending of windows.get(key) ?? []) {
+      yield* pending();
+    }
+  }
+
   function apply(entry: HistoryEntry, edit: ChannelHistoryEdit) {
     const source = sources.get(entry);
     if (!source || source.scope !== edit.scope || source.senderId !== edit.senderId) {
@@ -118,16 +125,18 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
       return entry;
     },
     edit(edit: ChannelHistoryEdit) {
-      for (const row of historyMap.get(edit.historyKey) ?? []) {
+      for (const row of editableRows(edit.historyKey)) {
         apply(row, edit);
       }
-      for (const pending of windows.get(edit.historyKey) ?? []) {
-        for (const row of pending()) {
-          apply(row, edit);
+    },
+    hasMessage(key: string, messageId: string) {
+      for (const row of editableRows(key)) {
+        if (sources.get(row)?.parts.some((part) => part.messageId === messageId)) {
+          return true;
         }
       }
+      return false;
     },
-    hasQueuedHistory: (key: string) => windows.has(key),
     pendingGroupHistory(
       key: string,
       limit: number,
