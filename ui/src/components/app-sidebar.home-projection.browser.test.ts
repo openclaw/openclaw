@@ -364,6 +364,40 @@ function pinRow(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySe
   return { key, sessionId: key, agentId: "main", kind: "direct", ...fields };
 }
 
+it("loads a chosen child of an off-page pinned chat without treating it as a worker", async () => {
+  const parent = "agent:main:dashboard:outside";
+  const child = pinRow("agent:main:dashboard:moved", {
+    sidebarParentKey: parent,
+    label: "Moved notes",
+  });
+  const { sidebar, sessions, result } = await mountRoster(undefined, [], undefined, [
+    pinRow(parent, { sidebarChildSessions: [child.key] }),
+  ]);
+  const original = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) => {
+    if (query?.spawnedBy !== parent) {
+      return original(query);
+    }
+    const rows = query.sidebarChildren ? [child] : [];
+    return Promise.resolve({ ...result, sessions: rows, count: rows.length });
+  });
+  sidebar.sidebarEntries = [`session:${parent}`];
+  await settleRoster(sidebar);
+  const pins = ".sidebar-recent-sessions--pinned";
+  const toggle = await vi.waitFor(() =>
+    expectDefined(
+      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${parent}"]`),
+      "saved parent disclosure",
+    ),
+  );
+  toggle.click();
+  await vi.waitFor(() =>
+    expect(
+      sidebar.querySelector(`${pins} [data-session-key="${child.key}"] a`)?.textContent,
+    ).toContain("Moved notes"),
+  );
+});
+
 it("indexes the roster once for pins while preserving each pinned root's own links", async () => {
   const { sidebar, result } = await mountRoster();
   const host = getAppSidebarOwner(sidebar.hostElement)!;
@@ -944,5 +978,59 @@ it("keeps a descriptor-only pin navigable without inventing a child row", async 
   expect(sidebar.onNavigate).toHaveBeenCalledWith(
     "chat",
     expect.objectContaining({ pathname: "/chat/main/described-parent" }),
+  );
+});
+
+it("switches the expanded Involving me pin to sidebar children when a moved session arrives", async () => {
+  const key = "agent:main:dashboard:project";
+  const first = pinRow("agent:main:dashboard:original", { spawnedBy: key, label: "First chat" });
+  const moved = pinRow("agent:main:dashboard:second", {
+    sidebarParentKey: key,
+    label: "Moved chat",
+  });
+  const parent = pinRow(key, { childSessions: [first.key], updatedAt: 1 });
+  const { sidebar, sessions, result, gatewayHarness } = await mountRoster(
+    undefined,
+    [],
+    undefined,
+    [parent],
+  );
+  const list = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) => {
+    if (query?.spawnedBy !== key) {
+      return list(query);
+    }
+    const rows = query.sidebarChildren ? [first, moved] : [first];
+    return Promise.resolve({ ...result, count: rows.length, sessions: rows });
+  });
+  sidebar.sidebarEntries = [`session:${key}`];
+  await settleRoster(sidebar);
+  const pins = '[data-session-section="pinned"]';
+  const toggle = await vi.waitFor(() =>
+    expectDefined(
+      sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${key}"]`),
+      "pin disclosure",
+    ),
+  );
+  toggle.click();
+  const link = (id: string) => sidebar.querySelector(`${pins} [data-session-key="${id}"] a`);
+  await vi.waitFor(() => expect(link(first.key)).not.toBeNull());
+  await selectFilter(sidebar, "involving-me");
+  await settleRoster(sidebar);
+  await vi.waitFor(() =>
+    expect(sessions.list).toHaveBeenCalledWith(
+      expect.objectContaining({ spawnedBy: key, involvingMe: true }),
+    ),
+  );
+  gatewayHarness.publishEvent("sessions.changed", {
+    agentId: "main",
+    sessionKey: key,
+    reason: "patch",
+    session: { ...parent, updatedAt: 2, sidebarChildSessions: [first.key, moved.key] },
+    ancestorSessions: [],
+  });
+  await vi.waitFor(() => expect(link(moved.key)?.textContent).toContain("Moved chat"));
+  expect(sessions.list).toHaveBeenCalledWith(
+    expect.objectContaining({ spawnedBy: key, sidebarChildren: true, involvingMe: true }),
   );
 });

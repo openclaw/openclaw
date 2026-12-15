@@ -58,6 +58,9 @@ export interface SessionDataInputs {
   samePresence(previous: PresencePayload | undefined, next: PresencePayload | undefined): boolean;
   getRouteSessionKey(): string;
   childSessionParents(): Set<string>;
+  readonly pinnedSessions?: {
+    observedRow(key: string): { sidebarChildSessions?: readonly string[] } | undefined;
+  };
   readonly sessionDataContext: ApplicationContext;
   dismissTransientMenus(): boolean;
   expandedAgentId(): string;

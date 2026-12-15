@@ -747,7 +747,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   private hasSidebarChildOverrides(parentKey: string): boolean {
     const matches = (row: GatewaySessionRow) => row.key === parentKey;
-    const parent = this.sessionsResult?.sessions.find(matches);
+    const parent =
+      this.sessionsResult?.sessions.find(matches) ??
+      this.inputs.pinnedSessions?.observedRow(parentKey);
     if (parent) {
       return parent.sidebarChildSessions !== undefined;
     }
