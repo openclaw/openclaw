@@ -57,6 +57,7 @@ class WearReplyNotifierTest {
       lateinit var responseCodes: Iterator<String>
       var terminalBeforeResponse: String? = null
       var historyInFlight = false
+      var historyFails = false
       val route = "a".repeat(64)
       val text = "Meet me at the station at six. ".repeat(220).trim()
 
@@ -81,7 +82,12 @@ class WearReplyNotifierTest {
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
               val history = request.method == WearRpcMethod.ChatHistory
               if (!history) requests += request
-              val rpcError = if (!history && responseCodes.hasNext()) WearRpcError(responseCodes.next(), "reply failed") else null
+              val rpcError =
+                when {
+                  history && historyFails -> WearRpcError("UNAVAILABLE", "History unavailable")
+                  !history && responseCodes.hasNext() -> WearRpcError(responseCodes.next(), "reply failed")
+                  else -> null
+                }
               terminalBeforeResponse?.takeUnless { history }?.let { state ->
                 terminalBeforeResponse = null
                 deliverTerminal(request, state, node)
@@ -224,6 +230,12 @@ class WearReplyNotifierTest {
         val tag = manager.activeNotifications.single { it.tag != otherChat }.tag
         tap(tag, "timeout", typedReply = "On my way")
         val timedOut = requests.last()
+        historyFails = true
+        val beforeHistoryFailureRetry = requests.size
+        tap(tag, "unavailable")
+        assertEquals(beforeHistoryFailureRetry + 1, requests.size)
+        assertEquals(timedOut.params, requests.last().params)
+        historyFails = false
         historyInFlight = true
         tap(tag, "gateway_changed")
         assertEquals(timedOut.params, requests.last().params)
