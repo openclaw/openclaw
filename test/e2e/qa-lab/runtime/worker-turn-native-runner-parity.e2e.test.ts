@@ -1,5 +1,8 @@
-import { mkdir } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -222,6 +225,11 @@ it.skipIf(process.platform === "win32")(
           .soft(steps("paired"), "paired provider sequence matches local")
           .toEqual(steps("local"));
         expect(steps("local")).toEqual(["exec", "final:RUNNER-TOOL-OUT", "image:true"]);
+        // Each side's tool ran in its own workspace: the paired one on the node's folder.
+        expect(await readFile(path.join(workspaceDir, "out.txt"), "utf8")).toBe(
+          "RUNNER-TOOL-OUT\n",
+        );
+        expect(await readFile(path.join(folder, "out.txt"), "utf8")).toBe("RUNNER-TOOL-OUT\n");
 
         // A fresh operator and a reconnected node replay nothing and keep both histories.
         const requestCount = provider.requests.length;
@@ -245,4 +253,172 @@ it.skipIf(process.platform === "win32")(
     );
   },
   PROOF_TIMEOUT_MS * 3,
+);
+
+const runFile = promisify(execFile);
+const DOCTOR_HINT = "openclaw doctor --fix";
+
+// A placement row written by an older release keeps execution_mode worker-turn. The
+// runtime refuses it with a Doctor hint; Doctor moves it to remote-exec, and the next
+// turn behaves like a local session.
+it.skipIf(process.platform === "win32")(
+  "migrates a stored worker-turn placement with Doctor and then runs it like local",
+  async (context) => {
+    const owner = createQaGatewayChild();
+    const provider = scriptedProvider();
+    let node: PairedNodeWorkerHost | undefined;
+    let operator: Awaited<ReturnType<typeof connectWireClient>> | undefined;
+    await runQaGatewayTestFixture(
+      context,
+      async ({ createTempDir }) => {
+        const root = createTempDir("runner-upgrade-");
+        const baseUrl = await listenNativeProvider(provider.server);
+        const workspaceDir = path.join(root, "local");
+        const folder = path.join(root, "paired");
+        await mkdir(workspaceDir, { recursive: true });
+        await mkdir(folder, { recursive: true });
+        const providerConfig = {
+          apiKey: "synthetic-runner-upgrade-key",
+          api: "openai-completions" as const,
+          baseUrl,
+          models: [nativeModel(modelId!, { input: ["text", "image"] })],
+        };
+        const cli = [path.resolve("dist/index.js")];
+        const gateway = await startPairedNodeWorkerGateway({
+          owner,
+          workspaceDir,
+          providerBaseUrl: baseUrl.replace(/\/v1$/u, ""),
+          fullAccess: true,
+          command: { executablePath: process.execPath, argsPrefix: cli, tempParentDir: root },
+          mutateConfig: (config) => ({
+            ...config,
+            models: {
+              ...config.models,
+              providers: { ...config.models?.providers, [providerId!]: providerConfig },
+            },
+          }),
+        });
+        const connect = () => connectWireClient({ gateway, role: "operator", identity: null });
+        operator = await connect();
+        node = await createPairedNodeWorkerHost({
+          gateway,
+          operator,
+          root,
+          capacity: 1,
+          deviceFolders: [folder],
+        });
+        const paired = "agent:qa:dashboard:runner-upgrade-paired";
+        const local = "agent:qa:dashboard:runner-upgrade-local";
+        const send = async (key: string, id: string) => {
+          const started = await operator!.request<{ runId: string }>("chat.send", {
+            sessionKey: key,
+            message: `RUNNER-PARITY case=tool id=${id}.`,
+            deliver: false,
+            idempotencyKey: id,
+          });
+          return await operator!.request<{ status?: string; error?: unknown }>(
+            "agent.wait",
+            { runId: started.runId, timeoutMs: PROOF_TIMEOUT_MS },
+            { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
+          );
+        };
+        const visible = async (key: string, side: string) =>
+          (
+            await operator!.request<{ messages: ChatMessage[] }>("chat.history", {
+              sessionKey: key,
+            })
+          ).messages
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .map((m) => `${m.role}: ${text(m.content).replaceAll(side, "<side>")}`);
+        const modeOf = (stateDir: string) => {
+          const db = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+          try {
+            return db
+              .prepare(
+                "SELECT execution_mode AS mode, turn_claim_owner AS claim FROM worker_session_placements WHERE session_key = ?",
+              )
+              .get(paired) as { mode: string | null; claim: string | null };
+          } finally {
+            db.close();
+          }
+        };
+        const doctor = async (env: NodeJS.ProcessEnv) =>
+          await runFile(
+            process.execPath,
+            [...cli, "doctor", "--fix", "--yes", "--non-interactive"],
+            { env, timeout: 120_000 },
+          );
+        const reconnect = async () => {
+          await operator!.stopAndWait({ timeoutMs: 2_000 });
+          operator = await connect();
+          await node!.disconnect();
+          await node!.connect();
+        };
+
+        await operator.request("sessions.create", { key: local, agentId: "qa" });
+        await operator.request("sessions.create", {
+          key: paired,
+          agentId: "qa",
+          deviceFolder: { deviceId: node.identity.deviceId, path: folder },
+        });
+        const dispatched = await operator.request<{ placement: { state: string } }>(
+          "sessions.dispatch",
+          { key: paired, deviceId: node.identity.deviceId },
+          { timeoutMs: PROOF_TIMEOUT_MS },
+        );
+        expect(dispatched.placement.state).toBe("active");
+
+        // Store the row the way an older release wrote it.
+        await gateway.restartAfterStateMutation(async ({ stateDir }) => {
+          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+          const db = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+          try {
+            db.prepare(
+              "UPDATE worker_session_placements SET execution_mode = 'worker-turn' WHERE session_key = ?",
+            ).run(paired);
+          } finally {
+            db.close();
+          }
+        });
+        await reconnect();
+        const refused = await send(paired, "paired-before");
+        expect(refused.status).not.toBe("ok");
+        expect(JSON.stringify(await visible(paired, "paired")) + JSON.stringify(refused)).toContain(
+          DOCTOR_HINT,
+        );
+        expect(provider.requests.filter((r) => r.id === "paired-before")).toEqual([]);
+
+        // Doctor migrates the unclaimed row; a second run changes nothing.
+        await gateway.restartAfterStateMutation(async ({ stateDir, runtimeEnv }) => {
+          expect(modeOf(stateDir)).toEqual({ mode: "worker-turn", claim: null });
+          await doctor(runtimeEnv);
+          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+          await doctor(runtimeEnv);
+          expect(modeOf(stateDir)).toEqual({ mode: "remote-exec", claim: null });
+        });
+        await reconnect();
+
+        expect((await send(local, "local-after")).status).toBe("ok");
+        expect((await send(paired, "paired-after")).status).toBe("ok");
+        const steps = (id: string) =>
+          provider.requests.filter((r) => r.id === id).map((r) => r.step);
+        expect(steps("paired-after")).toEqual(steps("local-after"));
+        expect(steps("local-after")).toEqual(["exec", "final:RUNNER-TOOL-OUT"]);
+        expect((await visible(paired, "paired")).slice(-2)).toEqual(
+          (await visible(local, "local")).slice(-2),
+        );
+        expect(await readFile(path.join(folder, "out.txt"), "utf8")).toBe("RUNNER-TOOL-OUT\n");
+        expect(provider.errors).toEqual([]);
+      },
+      async () => {
+        await node?.stop();
+      },
+      async () => {
+        await operator?.stopAndWait({ timeoutMs: 2_000 });
+      },
+      () => stopQaGatewayFixture(owner),
+      () => closeNativeProvider(provider.server),
+    );
+  },
+  PROOF_TIMEOUT_MS * 4,
 );
