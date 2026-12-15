@@ -14,6 +14,7 @@ import type { SandboxPersistentExecWorkspaceBinding } from "./persistent-exec-st
 import { sandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxBrowserRegistryEntry, SandboxRegistryEntry } from "./registry.types.js";
 import type {
+  SharedWorkspaceFilesMigration,
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
@@ -26,6 +27,10 @@ export type SandboxRegistryCleanupOperations = {
 };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
 export type SandboxRegistryOperations = {
+  "sandboxRegistry.workspaceFilesMigration": {
+    input: { migration: SharedWorkspaceFilesMigration } & SandboxStatePathGuard;
+    output: void;
+  };
   "sandboxRegistry.workspaceMigration": {
     input: {
       runtime: SharedWorkspaceRuntime;
@@ -515,6 +520,36 @@ function readSandboxRegistryRowInDatabase(
   );
 }
 
+export function writeSharedWorkspaceFilesMigrationInDatabase(
+  db: EngineConnection,
+  { migration }: SandboxRegistryOperations["sandboxRegistry.workspaceFilesMigration"]["input"],
+): void {
+  const now = Date.now();
+  const reportJson = JSON.stringify(migration);
+  recordLegacyMigrationRun(db, {
+    runId: migration.key,
+    startedAt: now,
+    finishedAt: now,
+    status: "completed",
+    reportJson,
+    upsert: true,
+  });
+  recordLegacyMigrationSource(db, {
+    sourceKey: migration.key,
+    migrationKind: "sandbox-shared-files-v1",
+    sourcePath: migration.rootDir,
+    targetTable: "sandbox_registry_entries",
+    sourceSha256: null,
+    sourceSizeBytes: null,
+    sourceRecordCount: null,
+    runId: migration.key,
+    status: "completed",
+    importedAt: now,
+    reportJson,
+    upsert: true,
+  });
+}
+
 const SHARED_WORKSPACE_MIGRATION_KIND = "sandbox-shared-workspace-v1";
 
 function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMigration {
@@ -633,6 +668,10 @@ function readSharedWorkspaceMigrationsInDatabase(
 }
 
 export const sandboxRegistryReadOperations = {
+  "sandboxRegistry.workspaceFilesMigrated": ({ key }: { key: string }, db: EngineConnection) => ({
+    type: "sandboxRegistry.workspaceFilesMigrated" as const,
+    completed: readLegacyMigrationReceiptFromDatabase(db, key) !== null,
+  }),
   "sandboxRegistry.workspaceMigrations": (
     { rootDir }: { rootDir?: string },
     db: EngineConnection,

@@ -13,7 +13,9 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { readBrowserRegistry, readRegistry } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
+import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import {
   assertLegacySharedWorkspaceRetired,
   createManagedSandboxWorkspaceDirectory,
@@ -27,7 +29,9 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 );
 
 type WorkspaceSelection = NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>>;
-export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths>;
+export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths> & {
+  legacyPrivateWorkspaceDirs?: string[];
+};
 
 export async function admitSandboxWorkspaceLayout(
   params: {
@@ -53,6 +57,12 @@ export async function admitSandboxWorkspaceLayout(
         : selected.runtime.isolationSubject,
     workspaceDir: localWorkspaceDir ?? params.workspaceDir,
   });
+  const legacyPrivateWorkspaceDirs =
+    paths.scopeKey === "shared" && cfg.workspaceAccess !== "rw"
+      ? (await Promise.all([readRegistry(), readBrowserRegistry()])).flatMap((registry) =>
+          registry.entries.flatMap((entry) => (entry.workspaceDir ? [entry.workspaceDir] : [])),
+        )
+      : undefined;
   const inventory = createSharedWorkspaceMigrationInventory();
   const assertCurrent = params.assertCurrent ?? (() => {});
   const common = {
@@ -80,7 +90,7 @@ export async function admitSandboxWorkspaceLayout(
     inventory,
   );
   assertCurrent();
-  return paths;
+  return { ...paths, legacyPrivateWorkspaceDirs };
 }
 
 export async function ensureSandboxWorkspaceLayout(
@@ -112,6 +122,7 @@ export async function ensureSandboxWorkspaceLayout(
   const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
   const {
     agentWorkspaceDir,
+    legacyPrivateWorkspaceDirs,
     workspaceRoot,
     sandboxWorkspaceDir,
     skillsWorkspaceRoot,
@@ -145,6 +156,17 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
+    if (scopeKey === "shared") {
+      await migrateSharedWorkspaceFiles({
+        rootDir: workspaceRoot,
+        workspaceDir: sandboxWorkspaceDir,
+        config: params.config,
+        protectedPaths: legacyPrivateWorkspaceDirs,
+        guard,
+        assertCurrent,
+        signal: params.abortSignal,
+      });
+    }
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,

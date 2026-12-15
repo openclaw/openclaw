@@ -15,16 +15,12 @@ import {
   SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL,
 } from "./constants.js";
 import {
-  DOCKER_SANDBOX_ENGINE,
   execContainer,
   type SandboxContainerEngine,
+  type SandboxContainerEngineTarget,
 } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
-import {
-  bindDockerPersistentTarget,
-  captureDockerPersistentTarget,
-} from "./docker-persistent-target.js";
 import {
   getSandboxHostPathPolicyKey,
   resolveSandboxHostPathViaExistingAncestor,
@@ -33,6 +29,7 @@ import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podm
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
 import {
   bindSharedWorkspaceDockerTarget,
+  captureSharedWorkspaceDockerTarget,
   captureSharedWorkspaceEngineStore,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
@@ -40,7 +37,11 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
-import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
+import {
+  createSharedWorkspaceMigration,
+  forgetAbsentLegacySharedWorkspaceRuntime,
+  retireLegacySharedWorkspaceRuntime,
+} from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
 
 /** A configured root may be an alias; a generated managed leaf may not. */
@@ -152,25 +153,62 @@ export async function assertLegacySharedWorkspaceRetired(
   ];
   const engines = new Map<
     string,
-    { engine: SandboxContainerEngine; owners: Map<string, SharedWorkspaceRuntime> }
+    {
+      engine: SandboxContainerEngine;
+      target: SandboxContainerEngineTarget;
+      store?: string;
+      configured: boolean;
+      owners: Map<string, SharedWorkspaceRuntime>;
+    }
   >();
+  const configuredBackends = new Set<"docker" | "podman">();
+  if (params.cfg.backend === "docker" || params.cfg.backend === "podman")
+    configuredBackends.add(params.cfg.backend);
+  if (params.cfg.browser.enabled) configuredBackends.add("docker");
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
-  let currentDockerEngine: Promise<SandboxContainerEngine> | undefined;
-  const resolveCurrentDockerEngine = () =>
-    (currentDockerEngine ??= racePromiseWithAbortSignal(
-      captureDockerPersistentTarget(),
-      params.signal,
-    ).then((target) => (target ? bindDockerPersistentTarget(target) : DOCKER_SANDBOX_ENGINE)));
-  const addEngine = (engine: SandboxContainerEngine, owner?: (typeof registered)[number]) => {
+  let currentDockerTarget: Promise<SandboxContainerEngineTarget> | undefined;
+  let currentPodmanTarget: Promise<SandboxContainerEngineTarget> | undefined;
+  const currentTarget = (backend: "docker" | "podman") =>
+    backend === "docker"
+      ? (currentDockerTarget ??= captureSharedWorkspaceDockerTarget())
+      : (currentPodmanTarget ??= resolvePodmanSandboxRuntimeInfo().then((info) => info.target));
+  const overlaps = (left: string, right: string) =>
+    isPathInside(left, right) || isPathInside(right, left);
+  const relevant = (runtime: SharedWorkspaceRuntime, receipt?: SharedWorkspaceMigration) => {
+    const recorded = receipt?.rootDir ?? runtime.entry.workspaceDir;
+    return (
+      !recorded || overlaps(resolveSandboxHostPathViaExistingAncestor(recorded), requestedWorkspace)
+    );
+  };
+  const recoveryError = (runtime: SharedWorkspaceRuntime, cause: unknown) => {
+    const command = formatCliCommand(
+      `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
+    );
+    return new Error(
+      `Cannot establish the workspace mounts of legacy sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
+        `Select its original engine and use ${command} to preserve and recreate it. ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  };
+  const addEngine = async (
+    backend: "docker" | "podman",
+    target: SandboxContainerEngineTarget,
+    configured = false,
+  ) => {
+    const engine =
+      backend === "podman"
+        ? bindPodmanSandboxEngine(target)
+        : bindSharedWorkspaceDockerTarget(target);
     const key = engineKey(engine);
     let selected = engines.get(key);
     if (!selected) {
-      selected = { engine, owners: new Map() };
+      await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
+      const store = await captureSharedWorkspaceEngineStore(engine, params.signal);
+      selected = { engine, target, store, configured, owners: new Map() };
       engines.set(key, selected);
     }
-    if (owner) {
-      selected.owners.set(owner.entry.containerName, owner);
-    }
+    selected.configured ||= configured;
+    return selected;
   };
   for (const runtime of registered) {
     if (runtime.entry.workspaceLayoutVersion === 1) {
@@ -186,73 +224,36 @@ export async function assertLegacySharedWorkspaceRetired(
         migration.containerName === runtime.entry.containerName &&
         migration.createdAtMs === runtime.entry.createdAtMs,
     );
-    const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
-    const target = receipt?.engineTarget ?? recordedTarget;
-    let engine: SandboxContainerEngine;
+    const recordedTarget =
+      receipt?.engineTarget ??
+      (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
     try {
-      if (backend === "podman") {
-        if (!target || !receipt?.engineStore) {
-          throw new Error("The original Podman container store is not recorded.");
+      if (!recordedTarget && !configuredBackends.has(backend)) {
+        if (relevant(runtime, receipt)) {
+          throw new Error("The original container engine is not recorded.");
         }
-        engine = bindPodmanSandboxEngine(target);
-        const store = await captureSharedWorkspaceEngineStore(engine, params.signal);
-        if (receipt && store !== receipt.engineStore) {
-          throw new Error("The original Podman container store changed.");
-        }
-      } else {
-        if (!target) {
-          throw new Error("The original Docker daemon is not recorded.");
-        }
-        engine = bindSharedWorkspaceDockerTarget(target);
+        continue;
       }
-      if (engine.id === "docker") {
-        await validateSharedWorkspaceEngineTarget(engine, target!, params.signal);
-        if (!receipt) {
-          const current = await containerState(engine, runtime.entry.containerName, {
-            strict: true,
-            signal: probeSignal(),
-          });
-          if (current.exists && !current.sharedWorkspaceCutover) {
-            if (
-              current.sessionKey !== runtime.entry.sessionKey ||
-              (runtime.entry.configHash && current.configHash !== runtime.entry.configHash)
-            ) {
-              throw new Error("The legacy sandbox no longer matches its recorded owner.");
-            }
-          }
-          if (!current.exists || !current.sharedWorkspaceCutover) {
-            throw new Error("The legacy sandbox physical generation is not recorded.");
-          }
-        }
+      const selected = await addEngine(backend, recordedTarget ?? (await currentTarget(backend)));
+      if (receipt && selected.store !== receipt.engineStore) {
+        throw new Error("The original container store changed.");
       }
+      if (receipt) {
+        recordedMigrations.set(runtime, receipt);
+      }
+      selected.owners.set(runtime.entry.containerName, runtime);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      const command = formatCliCommand(
-        `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
-      );
-      throw new Error(
-        `Cannot establish the workspace mounts of legacy sandbox ${runtime.entry.containerName} before preparing ${params.rootDir}. ` +
-          `Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation. ${cause instanceof Error ? cause.message : String(cause)}`,
-        { cause },
-      );
+      if (relevant(runtime, receipt)) {
+        throw recoveryError(runtime, cause);
+      }
     }
-    params.assertCurrent();
-    if (receipt) {
-      recordedMigrations.set(runtime, receipt);
-    }
-    addEngine(engine, runtime);
   }
-  if (params.cfg.backend === "docker") {
-    addEngine(await resolveCurrentDockerEngine());
-  } else if (params.cfg.backend === "podman") {
-    addEngine(
-      bindPodmanSandboxEngine(
-        (await racePromiseWithAbortSignal(resolvePodmanSandboxRuntimeInfo(), params.signal)).target,
-      ),
-    );
+  for (const backend of configuredBackends) {
+    await addEngine(backend, await currentTarget(backend), true);
   }
   params.assertCurrent();
-  for (const { engine, owners } of engines.values()) {
+  for (const { engine, target, store, configured, owners } of engines.values()) {
     for (const migration of pending) {
       const runtime = owners.get(migration.containerName);
       if (
@@ -269,15 +270,16 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
-      if (!isPathInside(migration.rootDir, requestedWorkspace)) {
+      if (!relevant(runtime, migration)) {
         const original = await containerState(engine, migration.id, {
           strict: true,
           signal: probeSignal(),
+        }).catch((cause: unknown) => {
+          params.signal?.throwIfAborted();
+          if (configured) throw cause;
+          return { exists: true };
         });
-        params.assertCurrent();
-        if (original.exists) {
-          continue;
-        }
+        if (original.exists) continue;
       }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
@@ -334,7 +336,43 @@ export async function assertLegacySharedWorkspaceRetired(
       return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
-    const listed = await inventory.list(engine, probeSignal());
+    let listed: Awaited<ReturnType<typeof inventory.list>>;
+    try {
+      listed = await inventory.list(engine, probeSignal());
+    } catch (cause) {
+      params.signal?.throwIfAborted();
+      if (
+        configured ||
+        [...owners.values()].some((runtime) => relevant(runtime, recordedMigrations.get(runtime)))
+      ) {
+        throw cause;
+      }
+      continue;
+    }
+    for (const runtime of owners.values()) {
+      if (
+        recordedMigrations.has(runtime) ||
+        listed.some(({ name }) => name === runtime.entry.containerName)
+      ) {
+        continue;
+      }
+      const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+      if (recordedTarget) {
+        await forgetAbsentLegacySharedWorkspaceRuntime({
+          runtime,
+          engine,
+          target,
+          engineStore: store,
+          assertCurrent: params.assertCurrent,
+          signal: params.signal,
+        });
+      } else if (relevant(runtime)) {
+        throw recoveryError(
+          runtime,
+          new Error("The original runtime is absent from the configured engine."),
+        );
+      }
+    }
     params.assertCurrent();
     for (const { id, name, cutover } of listed) {
       if (cutover) {
@@ -350,20 +388,25 @@ export async function assertLegacySharedWorkspaceRetired(
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
-      const runtime = name ? owners.get(name) : undefined;
+      let runtime = name ? owners.get(name) : undefined;
       const recorded = runtime ? recordedMigrations.get(runtime) : undefined;
       const migration = recorded?.id === id ? recorded : undefined;
-      if (runtime && !migration) {
-        const command = formatCliCommand(
-          `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
-        );
-        throw new Error(
-          `Legacy sandbox ${id} has no recorded physical generation. Stop this Gateway, select the original engine, and use ${command} to confirm ownership and preserve its runtime work before recreation.`,
-        );
+      if (
+        runtime &&
+        (state.sessionKey !== runtime.entry.sessionKey ||
+          (runtime.entry.configHash && state.configHash !== runtime.entry.configHash))
+      ) {
+        if (relevant(runtime, recorded)) {
+          throw recoveryError(
+            runtime,
+            new Error("The runtime does not match its registered owner."),
+          );
+        }
+        runtime = undefined;
       }
       const { sources, daemonSource, runtimeSource, namespaced } = (comparison ??=
         await loadComparison());
-      const layoutOwner = migration ? runtime : undefined;
+      const layoutOwner = runtime;
       const ownerAgentId = layoutOwner
         ? parseAgentSessionKey(layoutOwner.entry.sessionKey)?.agentId
         : undefined;
@@ -461,12 +504,7 @@ export async function assertLegacySharedWorkspaceRetired(
           const overlaps = sources.some(
             (candidate) => isPathInside(sourceKey, candidate) || isPathInside(candidate, sourceKey),
           );
-          if (!overlaps) {
-            throw new Error(
-              `Cannot establish separation of legacy sandbox ${id} bind source ${mount.source} from ${requestedWorkspace} in the original engine filesystem. Preserve the runtime and finish recovery through its original Gateway.`,
-            );
-          }
-          return overlaps;
+          return overlaps || Boolean(runtime && relevant(runtime, recorded));
         })
       ) {
         continue;
@@ -484,9 +522,16 @@ export async function assertLegacySharedWorkspaceRetired(
           `Legacy sandbox ${id} no longer matches its recorded owner; recovery retained`,
         );
       }
-      if (!migration) {
-        throw new Error("Legacy sandbox physical generation is not recorded; recovery retained");
-      }
+      const selectedMigration =
+        migration ??
+        createSharedWorkspaceMigration({
+          runtime,
+          engine,
+          target,
+          engineStore: store,
+          id,
+          rootDir: canonicalRoot,
+        });
       try {
         await retireLegacySharedWorkspaceRuntime({
           runtime,
@@ -496,7 +541,7 @@ export async function assertLegacySharedWorkspaceRetired(
           guard: params.guard,
           assertCurrent: params.assertCurrent,
           signal: params.signal,
-          pending: migration,
+          pending: selectedMigration,
         });
         inventory.retire(engine, id);
       } catch (cause) {

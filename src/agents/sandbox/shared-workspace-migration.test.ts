@@ -187,7 +187,7 @@ beforeEach(async () => {
     });
 });
 
-it("requires confirmation before adopting an unrecorded Podman store", async () => {
+it("ignores an unrelated unavailable recorded Podman target", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   legacyExists = false;
@@ -201,7 +201,7 @@ it("requires confirmation before adopting an unrecorded Podman store", async () 
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("original Podman container store is not recorded");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
@@ -220,6 +220,7 @@ it("inspects an older recorded Podman target when its registry path looks unrela
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
+  vi.mocked(validateSandboxContainerEngineTarget).mockResolvedValue(undefined);
   const execute = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (args[0] === "ps" && !engine.globalArgs?.includes(target.globalArgs[1]!)) {
@@ -227,9 +228,9 @@ it("inspects an older recorded Podman target when its registry path looks unrela
     }
     return await execute(engine, args, options);
   });
-  await expect(prepare()).rejects.toThrow("original Podman container store is not recorded");
-  expect(legacyExists).toBe(true);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalled();
 });
 
 it("detects a legacy bind through a configured-root symlink", async () => {
@@ -238,44 +239,9 @@ it("detects a legacy bind through a configured-root symlink", async () => {
   const alias = path.join(state.root, "old-root-alias");
   await fs.symlink(root, alias);
   mounts[0]!.Source = alias;
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  expect(legacyExists).toBe(true);
-});
-
-it("retains a legacy bind whose filesystem identity cannot be resolved", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  mounts[0]!.Source = path.join(state.root, "removed-old-alias");
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  expect(legacyExists).toBe(true);
-});
-
-it("does not resolve daemon-side symlinks in a different Gateway filesystem", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  const other = path.join(state.root, "gateway-only-other");
-  await fs.mkdir(other);
-  await fs.symlink(other, path.join(state.root, "old"));
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
-  ]);
-  mounts[0]!.Source = "/daemon-data/old";
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  expect(legacyExists).toBe(true);
-});
-
-it("requires daemon identity before preparing a new Docker-in-Docker leaf", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  const other = path.join(state.root, "other");
-  await fs.mkdir(other);
-  mounts[0]!.Source = "/daemon-data/other";
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
-  ]);
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  await registerLegacy("shared", "docker", false);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
 });
 
 it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
@@ -299,7 +265,7 @@ it("preserves an explicit bind in a Docker-in-Docker namespace", async () => {
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(true);
   config.agents!.defaults!.sandbox!.docker = { binds: [`${other}:/explicit:ro`] };
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
 });
 
 it("does not require Docker bind translation without a legacy Docker runtime", async () => {
@@ -347,44 +313,6 @@ it("cancels execution settlement without releasing another run's custody", async
   await waitForSandboxContainerUsage(entry);
 });
 
-it("requires physical separation evidence for a nested Gateway bind", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  const gatewayRoot = path.join(state.root, "gateway-root");
-  const nested = path.join(gatewayRoot, "private");
-  await fs.mkdir(nested, { recursive: true });
-  config.agents!.defaults!.sandbox!.workspaceRoot = nested;
-  mounts[0]!.Source = "/srv/sandboxes";
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/srv/sandboxes", destination: gatewayRoot, writable: true },
-    { type: "bind", source: "/srv/private", destination: nested, writable: true },
-  ]);
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  expect(legacyExists).toBe(true);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
-});
-
-it("checks every Gateway mapping of a legacy parent bind", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  const gatewayRoot = path.join(state.root, "gateway");
-  const nested = path.join(gatewayRoot, "sandboxes", "private");
-  const archive = path.join(state.root, "archive");
-  await fs.mkdir(nested, { recursive: true });
-  await fs.mkdir(archive);
-  config.agents!.defaults!.sandbox!.workspaceRoot = nested;
-  mounts[0]!.Source = "/srv/sandboxes";
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/srv", destination: gatewayRoot, writable: true },
-    { type: "bind", source: "/srv/sandboxes", destination: archive, writable: true },
-    { type: "bind", source: "/srv/private", destination: nested, writable: true },
-  ]);
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  expect(legacyExists).toBe(true);
-});
-
 it.each(["docker", "podman"] as const)(
   "retains admission when an older recorded %s engine is unavailable",
   async (backend) => {
@@ -406,7 +334,7 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it("recovers an unmarked primary workspace before restoring configured read-only access", async () => {
+it("retains an unmarked primary workspace before restoring configured read-only access", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
@@ -424,13 +352,11 @@ it("recovers an unmarked primary workspace before restoring configured read-only
     { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(workspace);
-  expect(legacyExists).toBe(false);
+  expect(legacyExists).toBe(true);
 });
 
-it("recovers another unmarked primary workspace before restoring read-only sharing", async () => {
+it("retains another unmarked primary workspace before restoring read-only sharing", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   config.agents!.defaults!.workspace = agentWorkspace;
@@ -445,10 +371,8 @@ it("recovers another unmarked primary workspace before restoring read-only shari
     { Type: "bind", Source: other, Destination: "/workspace", RW: false },
     { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
   ];
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  expect(legacyExists).toBe(false);
+  expect(legacyExists).toBe(true);
 });
 
 it("uses effective read-only access for a role-required workspace override", async () => {
@@ -596,7 +520,7 @@ it.each([
 );
 
 it.each(["docker", "podman"] as const)(
-  "does not infer %s bind separation from a matching Gateway path",
+  "accepts an inspected nonoverlapping %s bind",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
@@ -607,7 +531,7 @@ it.each(["docker", "podman"] as const)(
     await fs.mkdir(unrelated);
     await fs.symlink(unrelated, alias);
     mounts[0]!.Source = alias;
-    await expect(prepare()).rejects.toThrow("Cannot establish separation");
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     expect(legacyExists).toBe(true);
   },
 );
@@ -637,7 +561,7 @@ it("holds workspace transitions until its old writer is retired", async () => {
   expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
 
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unaffected");
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   config.agents!.defaults!.sandbox!.workspaceRoot = root;
   active[Symbol.dispose]();
   expect((await pending)?.workspaceDir).toBe(generatedDirectory());
@@ -710,8 +634,6 @@ it("preserves an intentional workdir override after the managed-root cutover", a
   // Even an exact-looking historical row with a matching configuration cannot
   // certify the layout used to create a pre-upgrade generation.
   runtimeSharedWorkspaceCutover = false;
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
 });
@@ -731,8 +653,6 @@ it("checks the recorded engine after a root and requested-backend change", async
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  await confirmRecreation();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
 });
@@ -750,8 +670,6 @@ it("retires a legacy browser root mount outside the image working directory", as
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("Cannot establish the workspace mounts");
-  await confirmRecreation(true);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
 });
@@ -815,7 +733,7 @@ it("retires an unmarked read-only root regardless of its historical scope name",
   expect(legacyExists).toBe(false);
 });
 
-it("refuses an unrecorded Docker daemon even when a matching name is present", async () => {
+it("adopts a registered runtime on the configured Docker daemon", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   await updateRegistry({
@@ -826,9 +744,9 @@ it("refuses an unrecorded Docker daemon even when a matching name is present", a
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("Cannot establish the workspace mounts");
-  expect((await readRegistry()).entries).toHaveLength(1);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect((await readRegistry()).entries).toHaveLength(0);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalled();
 });
 
 it("refuses a same-named generation from another owner", async () => {
@@ -840,14 +758,13 @@ it("refuses a same-named generation from another owner", async () => {
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
-it("requires confirmation for a matching replacement on the recorded daemon", async () => {
+it("adopts the inspected physical generation on the recorded daemon", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   await registerLegacy("shared", "docker", false);
-  runtimeId = "2".repeat(64);
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  expect(legacyExists).toBe(true);
-  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalled();
 });
 
 it("detects a historical shared mount within the current namespace root", async () => {
@@ -857,8 +774,8 @@ it("detects a historical shared mount within the current namespace root", async 
   await fs.mkdir(historicalRoot, { recursive: true });
   mounts[0]!.Source = historicalRoot;
   await registerLegacy("shared", "docker", false, { workspaceDir: historicalRoot });
-  await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-  expect(legacyExists).toBe(true);
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
 });
 
 it("removes only the confirmed absent legacy registry generation", async () => {
@@ -1079,30 +996,31 @@ it.each(["docker", "podman"] as const)(
 );
 
 it.each(["docker", "podman"] as const)(
-  "requires original-engine confirmation for every unpinned legacy %s runtime",
+  "requires original-engine recovery only for a relevant unpinned legacy %s runtime",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
     config.agents!.defaults!.sandbox!.backend = "ssh";
+    config.agents!.defaults!.sandbox!.browser = { enabled: false };
     await registerLegacy("shared", backend, false, {
       workspaceDir: path.join(state.root, "unrelated-root"),
       pinTarget: false,
     });
-    await expect(prepare()).rejects.toThrow("select the original engine");
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
     config.agents!.defaults!.workspace = agentWorkspace;
     config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
     await updateRegistry({
       ...(await readRegistry()).entries[0]!,
       workspaceDir: agentWorkspace,
     });
-    await expect(prepare()).rejects.toThrow("select the original engine");
+    await expect(prepare()).rejects.toThrow("Select its original engine");
     expect(legacyExists).toBe(true);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },
 );
 
 it.each(["absent", "intentional-sharing"] as const)(
-  "requires physical-generation confirmation on a recorded Docker daemon: %s",
+  "automatically handles a recorded Docker daemon: %s",
   async (scenario) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
@@ -1113,8 +1031,8 @@ it.each(["absent", "intentional-sharing"] as const)(
     });
     mounts[0]!.Source = agentWorkspace;
     legacyExists = scenario !== "absent";
-    await expect(prepare()).rejects.toThrow("physical generation is not recorded");
-    expect((await readRegistry()).entries).toHaveLength(1);
+    expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
+    expect((await readRegistry()).entries).toHaveLength(scenario === "absent" ? 0 : 1);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
   },
 );
@@ -1306,14 +1224,14 @@ it("resumes a removed generation after the configured workspace root changes", a
   expect((await readRegistry()).entries).toEqual([]);
 });
 
-it("keeps another root blocked when engine-side separation is unproven", async () => {
+it("allows an unrelated workspace while a relevant recovery remains pending", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   await registerLegacy();
   vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValue(new Error("archive unavailable"));
   await expect(prepare()).rejects.toThrow("archive unavailable");
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unrelated-root");
-  await expect(prepare()).rejects.toThrow("Cannot establish separation");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(true);
   expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
 });
@@ -1329,7 +1247,6 @@ it("confirms one unpinned legacy generation and preserves it before removal", as
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("confirm ownership");
   const recovery = await prepareLegacySharedWorkspaceRecreation({
     containerName: "legacy-shared",
     browser: false,

@@ -20,3 +20,10 @@ export type SharedWorkspaceMigration = {
   files: SharedWorkspaceRecoveryFile[];
   pausedByMigration?: boolean;
 };
+
+export type SharedWorkspaceFilesMigration = {
+  key: string;
+  rootDir: string;
+  workspaceDir: string;
+  skipped: string[];
+};

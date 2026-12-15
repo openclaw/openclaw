@@ -31,6 +31,7 @@ import type {
   SandboxRegistryEntry,
 } from "./registry.types.js";
 import type {
+  SharedWorkspaceFilesMigration,
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
@@ -86,6 +87,26 @@ function writeRegistry(
     assertCallerCurrent,
     context,
   );
+}
+
+export async function writeSharedWorkspaceFilesMigration(
+  migration: SharedWorkspaceFilesMigration,
+  guard?: WorkspaceStateGuard,
+): Promise<void> {
+  await executeRegistry(
+    { type: "sandboxRegistry.workspaceFilesMigration", input: { migration } },
+    guard,
+  );
+}
+
+export async function sharedWorkspaceFilesMigrated(key: string): Promise<boolean> {
+  const context = captureOpenClawStateReadWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.workspaceFilesMigrated", input: { key } },
+    { context },
+  );
+  return reply?.completed ?? false;
 }
 
 export async function writeSharedWorkspaceMigration(

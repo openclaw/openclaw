@@ -8,6 +8,7 @@ import {
   beginSandboxRegistryRemovalInDatabase,
   reserveSandboxRegistryInDatabase,
   writeSandboxRegistryInDatabase,
+  writeSharedWorkspaceFilesMigrationInDatabase,
   writeSharedWorkspaceMigrationInDatabase,
   type SandboxRegistryCleanupOperations,
   type SandboxRegistryInsert,
@@ -43,6 +44,19 @@ function writeRegistry<T>(
 }
 
 export const sandboxRegistryOperations = {
+  "sandboxRegistry.workspaceFilesMigration": (
+    {
+      stateOwnerPath,
+      ...input
+    }: SandboxRegistryOperations["sandboxRegistry.workspaceFilesMigration"]["input"],
+    context: WorkerWriteOperationContext,
+  ) =>
+    writeRegistry(
+      context,
+      "sandboxRegistry.workspaceFilesMigration",
+      (db) => writeSharedWorkspaceFilesMigrationInDatabase(db, input),
+      stateOwnerPath,
+    ),
   "sandboxRegistry.workspaceMigration": (
     {
       stateOwnerPath,

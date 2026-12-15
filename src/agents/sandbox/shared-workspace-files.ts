@@ -1,0 +1,203 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { root } from "@openclaw/fs-safe/root";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasErrnoCode } from "../../infra/errno.js";
+import { withFileLock } from "../../infra/file-lock.js";
+import { isPathInside } from "../../infra/path-guards.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
+import {
+  LEGACY_WORKSPACE_STATE_CURRENT_FILENAME,
+  WORKSPACE_DOCTOR_CLAIM_SUFFIX,
+} from "../workspace-legacy-state.js";
+import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
+import {
+  readBrowserRegistry,
+  readRegistry,
+  sharedWorkspaceFilesMigrated,
+  writeSharedWorkspaceFilesMigration,
+} from "./registry.js";
+
+const log = createSubsystemLogger("sandbox");
+const managedLeaf = /^(?:workspace-[a-f0-9]{32}|[a-z0-9._-]{1,32}-[a-f0-9]{8})$/iu;
+
+export async function migrateSharedWorkspaceFiles(params: {
+  rootDir: string;
+  workspaceDir: string;
+  config?: OpenClawConfig;
+  protectedPaths?: string[];
+  guard?: WorkspaceStateGuard;
+  assertCurrent?: () => void;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const context = captureOpenClawStateWorkerContext();
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+    params.guard?.assertHost?.();
+    context.admission.assertCurrent();
+  };
+  const source = await root(params.rootDir, { symlinks: "reject" });
+  const destination = await root(params.workspaceDir, {
+    mutationSymlinks: "reject",
+    assertBeforeMutation: assertCurrent,
+    allowDrvfsRenameRecovery: true,
+  });
+  const key =
+    "sandbox-shared-files-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([source.rootReal, destination.rootReal]))
+      .digest("hex");
+  if (await sharedWorkspaceFilesMigrated(key)) {
+    return;
+  }
+  await withFileLock(
+    `${context.admission.databasePath}.${key.replace(":", "-")}`,
+    {
+      retries: { retries: 9000, factor: 1, minTimeout: 100, maxTimeout: 100 },
+      stale: 0,
+      staleRecovery: "remove-if-definitely-stale",
+    },
+    async () => {
+      assertCurrent();
+      if (await sharedWorkspaceFilesMigrated(key)) {
+        return;
+      }
+      const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+      const protectedPaths = [
+        destination.rootReal,
+        ...(params.protectedPaths ?? []),
+        ...containers.entries.map((entry) => entry.workspaceDir),
+        ...browsers.entries.map((entry) => entry.workspaceDir),
+        ...(params.config
+          ? listAgentIds(params.config).map((agentId) =>
+              resolveAgentWorkspaceDir(params.config!, agentId),
+            )
+          : []),
+      ]
+        .filter((value): value is string => Boolean(value))
+        .map(resolveSandboxHostPathViaExistingAncestor)
+        .filter((value) => value !== source.rootReal && isPathInside(source.rootReal, value));
+      const excluded = (relative: string) =>
+        relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME ||
+        relative === LEGACY_WORKSPACE_STATE_CURRENT_FILENAME + WORKSPACE_DOCTOR_CLAIM_SUFFIX ||
+        managedLeaf.test(relative.split(path.sep)[0] ?? "") ||
+        protectedPaths.some((protectedPath) =>
+          isPathInside(protectedPath, path.resolve(source.rootReal, relative)),
+        );
+      const skipped: string[] = [];
+      const blocked: string[] = [];
+      let linkDirectory: string | undefined;
+      try {
+        for await (const entry of source.walk(".", {
+          symlinkPolicy: "include",
+          signal: params.signal,
+          onDirectoryError: "throw",
+          limitBehavior: "throw",
+          entryFilter: (entry) =>
+            excluded(entry.relativePath) ||
+            blocked.some((parent) => isPathInside(parent, entry.relativePath))
+              ? "skip-subtree"
+              : "include",
+        })) {
+          assertCurrent();
+          const relative = entry.relativePath;
+          if (entry.kind === "directory-error") throw entry.error;
+          if (entry.kind === "truncated")
+            throw new Error("Shared workspace migration inventory was truncated");
+          if (entry.kind === "other") {
+            skipped.push(relative);
+            continue;
+          }
+          try {
+            if (entry.kind === "directory") {
+              const existing = await fs
+                .lstat(path.join(destination.rootReal, relative))
+                .catch((error: unknown) => {
+                  if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "not-found"))
+                    return undefined;
+                  throw error;
+                });
+              if (existing && !existing.isDirectory()) {
+                blocked.push(relative);
+                skipped.push(relative);
+                continue;
+              }
+              await destination.mkdir(relative);
+            } else if (entry.kind === "file") {
+              await destination.copyIn(
+                relative,
+                { root: source, relativePath: relative },
+                {
+                  overwrite: false,
+                  sourceHardlinks: "allow",
+                  preserveSourceMode: true,
+                  preserveMetadata: true,
+                  signal: params.signal,
+                },
+              );
+            } else {
+              const target = await fs.readlink(path.join(source.rootReal, relative));
+              const relativeTarget = path.normalize(path.join(path.dirname(relative), target));
+              const resolvedTarget = resolveSandboxHostPathViaExistingAncestor(
+                path.resolve(destination.rootReal, relativeTarget),
+              );
+              if (
+                path.isAbsolute(target) ||
+                !isPathInside(destination.rootReal, resolvedTarget) ||
+                excluded(relativeTarget)
+              ) {
+                skipped.push(relative);
+                continue;
+              }
+              linkDirectory ??= await fs.mkdtemp(
+                path.join(os.tmpdir(), "openclaw-workspace-link-"),
+              );
+              const link = path.join(linkDirectory, "source");
+              await fs.symlink(target, link);
+              try {
+                await destination.copyIn(relative, link, {
+                  overwrite: false,
+                  sourceSymlinks: "copy-link",
+                  signal: params.signal,
+                });
+              } finally {
+                await fs.unlink(link);
+              }
+            }
+          } catch (error) {
+            if (hasErrnoCode(error, "already-exists") || hasErrnoCode(error, "EEXIST")) {
+              skipped.push(relative);
+              continue;
+            }
+            throw error;
+          }
+        }
+        assertCurrent();
+        await writeSharedWorkspaceFilesMigration(
+          {
+            key,
+            rootDir: source.rootReal,
+            workspaceDir: destination.rootReal,
+            skipped,
+          },
+          params.guard,
+        );
+        if (skipped.length) {
+          log.warn(
+            `Shared workspace migration retained ${skipped.length} entries in ${source.rootReal}: ${skipped.join(", ")}`,
+          );
+        }
+      } finally {
+        if (linkDirectory) {
+          await fs.rm(linkDirectory, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+}
