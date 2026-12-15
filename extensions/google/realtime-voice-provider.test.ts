@@ -621,6 +621,31 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
+  it.each(["voice_stored_example", "voicekey_stateless_example"])(
+    "keeps replicated voice ID %s in the constrained token but out of browser session metadata",
+    async (voice) => {
+      const result = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+        providerConfig: {
+          apiKey: "gemini-key",
+          model: "gemini-4-live",
+          voice,
+        },
+        instructions: "Speak briefly.",
+      });
+      expect(createTokenMock).toHaveBeenCalledWith({
+        config: expect.objectContaining({
+          liveConnectConstraints: {
+            model: "gemini-4-live",
+            config: expect.objectContaining({
+              speechConfig: { voiceConfig: { voice } },
+            }),
+          },
+        }),
+      });
+      expect(result).not.toHaveProperty("voice");
+    },
+  );
+
   it("builds thinking config per model family", () => {
     expect(buildThinkingConfig({}, EXTENDED)).toBeUndefined();
     expect(buildThinkingConfig({ thinkingLevel: "minimal" }, EXTENDED)).toEqual({

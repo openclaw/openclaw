@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   normalizeConfig,
+  projectRealtimeVoicePublicProjection,
   resolveFastModeSupport,
   resolveModelRoutes,
   resolveThinkingProfile,
@@ -256,5 +257,26 @@ describe("Google Fast mode", () => {
     };
     expect(resolveFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
     expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
+  });
+});
+
+describe("Google realtime voice public projection", () => {
+  it.each(["voice_stored_example", "voicekey_stateless_example"])(
+    "keeps replicated voice ID %s out of public config",
+    (voice) => {
+      expect(
+        projectRealtimeVoicePublicProjection({
+          providerConfig: { voice },
+          config: { model: "gemini-4-live", voice, speakerVoice: voice },
+        }),
+      ).toEqual({ config: { model: "gemini-4-live" } });
+    },
+  );
+
+  it("preserves preset voice names", () => {
+    const config = { model: "gemini-4-live", voice: "Sadachbia", speakerVoice: "Kore" };
+    expect(projectRealtimeVoicePublicProjection({ providerConfig: config, config })).toEqual({
+      config,
+    });
   });
 });

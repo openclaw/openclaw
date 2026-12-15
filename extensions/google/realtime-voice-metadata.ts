@@ -12,6 +12,7 @@ import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
 const LIVE_4 = "gemini-4-live";
 const LIVE_TRANSLATE = "gemini-4-live-translate";
+const GOOGLE_REPLICATED_VOICE_ID_RE = /^(voice|voicekey)_[A-Za-z0-9_-]+$/;
 
 export function isGemini4LiveModel(model: string): boolean {
   return model === LIVE_4 || model === `models/${LIVE_4}`;
@@ -19,6 +20,34 @@ export function isGemini4LiveModel(model: string): boolean {
 
 export function isGoogleLiveTranslateModel(model: string): boolean {
   return model === LIVE_TRANSLATE || model === `models/${LIVE_TRANSLATE}`;
+}
+
+export function isGoogleReplicatedVoiceId(voice: string): boolean {
+  return GOOGLE_REPLICATED_VOICE_ID_RE.test(voice);
+}
+
+function isReplicatedVoiceValue(value: unknown): value is string {
+  return typeof value === "string" && isGoogleReplicatedVoiceId(value);
+}
+
+export function projectRealtimeVoicePublicProjection(ctx: {
+  providerConfig: Record<string, unknown>;
+  config: Record<string, unknown>;
+}): { config: Record<string, unknown> } {
+  const { voice, speakerVoice } = ctx.config;
+  const stripVoice = isReplicatedVoiceValue(voice);
+  const stripSpeakerVoice = isReplicatedVoiceValue(speakerVoice);
+  if (!stripVoice && !stripSpeakerVoice) {
+    return { config: ctx.config };
+  }
+  const publicConfig = { ...ctx.config };
+  if (stripVoice) {
+    delete publicConfig.voice;
+  }
+  if (stripSpeakerVoice) {
+    delete publicConfig.speakerVoice;
+  }
+  return { config: publicConfig };
 }
 
 const audioFormats = [
@@ -76,6 +105,7 @@ export function withGoogleLiveCapabilities(
   const api: InternalRealtimeVoiceProviderApi = {
     isBrowserSessionConfigured: provider.isConfigured,
     isBrowserSessionConfiguredAsync: provider.isConfiguredAsync,
+    projectPublicProjection: projectRealtimeVoicePublicProjection,
     resolveBrowserSessionCapabilities: resolveCapabilities,
     resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveCapabilities(ctx),
     resolveGatewayRelayCapabilities: resolveCapabilities,

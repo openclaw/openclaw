@@ -61,6 +61,7 @@ import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
   isGemini4LiveModel,
+  isGoogleReplicatedVoiceId,
   isGoogleLiveTranslateModel,
   withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
@@ -292,16 +293,6 @@ function buildFunctionDeclarations(
     warn(`google realtime: omitted ${omitted} tool definition(s) with unsupported names`);
   }
   return declarations;
-}
-
-// Gemini Live accepts preset voice names via `prebuiltVoiceConfig.voiceName`
-// and replicated/stateless custom voice IDs (`voice_...` / `voicekey_...`)
-// via `voiceConfig.voice`. Sending a replicated ID as a preset name is
-// rejected by the API, so route by shape. Designed voices are unsupported
-// on Live either way and must not be smuggled through this path.
-const GOOGLE_REPLICATED_VOICE_ID_RE = /^(voice|voicekey)_[A-Za-z0-9_-]+$/;
-function isGoogleReplicatedVoiceId(voice: string): boolean {
-  return GOOGLE_REPLICATED_VOICE_ID_RE.test(voice);
 }
 
 function buildGoogleLiveConnectConfig(
@@ -1235,6 +1226,7 @@ async function createGoogleRealtimeBrowserSession(
   if (!clientSecret) {
     throw new Error("Google Live browser session did not return an ephemeral token");
   }
+  const publicVoice = voice && isGoogleReplicatedVoiceId(voice) ? undefined : voice;
 
   return {
     provider: "google",
@@ -1262,7 +1254,7 @@ async function createGoogleRealtimeBrowserSession(
       },
     },
     model,
-    ...(voice ? { voice } : {}),
+    ...(publicVoice ? { voice: publicVoice } : {}),
     expiresAt: newSessionExpiresAtMs,
   };
 }
