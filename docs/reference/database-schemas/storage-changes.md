@@ -3581,8 +3581,8 @@ room's tool policy, the same way the room's own session applies it from its key.
   not accept it, and `forkSource` is already a reserved plugin slot key. A plugin
   projection stored under a top-level `conversationScope` slot is unaffected and
   is never read as a room.
-- **Readers:** scheduled-run tool policy, for an owner session whose key names
-  no group. Session list rows keep exposing only `sessionKey`, `sessionId`, and
+- **Readers:** scheduled-run tool policy (including sandbox stream admission),
+  for an owner session whose key names no group. Session list rows keep exposing only `sessionKey`, `sessionId`, and
   `entryId` of `forkSource`. Doctor repairs that rebuild `forkSource` from its
   SQL columns carry the room over from `entry_json`.
 - **Lifetime:** reset and rollover keep it with the rest of the fork source;
