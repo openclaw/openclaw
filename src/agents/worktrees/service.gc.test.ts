@@ -40,8 +40,9 @@ import { RETIRED_CHECKOUT_IN_USE } from "./retired-worktree-cleanup-contract.js"
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
-  useManagedWorktreeTestRepository,
   materializeManagedWorktreeFixture,
+  removeForExpiry,
+  useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
 import { prepareWorktreeTemplate } from "./template-cache.js";
 import { listTemplatesAsync } from "./template-registry-async.js";
@@ -105,20 +106,6 @@ describe("ManagedWorktreeService garbage collection", () => {
       repoFingerprint: fingerprint,
       stateDir,
     });
-  }
-
-  async function removeForExpiry(record: { id: string; path: string }) {
-    const result = await service.remove({ id: record.id, reason: "retention" });
-    await expect
-      .poll(
-        async () => {
-          const siblings = await fs.readdir(path.dirname(record.path));
-          return siblings.filter((name) => name.startsWith(`.openclaw-removing-${record.id}.`));
-        },
-        { timeout: 65_000 },
-      )
-      .toEqual([]);
-    return result;
   }
 
   const materializeRunOwnedFixture = (
@@ -467,7 +454,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       name: "expiry-unrelated",
       baseRef: "HEAD",
     });
-    await removeForExpiry(other);
+    await removeForExpiry(service, other);
     await updateRegistryWorktree(env, other.id, { removedAt: now - SNAPSHOT_RETENTION_MS - 1 });
     const created = await service.create({
       repoRoot: repo,
@@ -476,7 +463,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
     expect(path.dirname(path.dirname(created.path))).toBe(physical);
     await fs.writeFile(path.join(created.path, "edits"), "saved edit");
-    const removed = await removeForExpiry(created);
+    const removed = await removeForExpiry(service, created);
     await updateRegistryWorktree(env, created.id, { removedAt: now - SNAPSHOT_RETENTION_MS - 1 });
     const retired = path.join(
       path.dirname(created.path),
@@ -1494,8 +1481,8 @@ describe("ManagedWorktreeService garbage collection", () => {
   it.each(["empty", "files", "symlink"] as const)(
     "finishes empty retired checkouts and remembers %s retention holds across restart",
     async (leftover) => {
-      const created = await materializeDownstreamFixture("retention-leftover");
-      const removed = await removeForExpiry(created);
+      const created = await materializeRegisteredFixture("retention-leftover");
+      const removed = await removeForExpiry(service, created);
       await git(repo, "update-ref", `refs/heads/${created.branch}`, "HEAD");
       await updateRegistryWorktree(env, created.id, {
         removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
@@ -1542,7 +1529,23 @@ describe("ManagedWorktreeService garbage collection", () => {
           retiredCheckoutPaths: [created.path],
         });
         expect((await fs.stat(created.path)).isDirectory()).toBe(true);
-        expect((await service.gc({ retryDeferred: true })).snapshotsPruned).toBe(1);
+        const retired = path.join(
+          path.dirname(created.path),
+          `.openclaw-removing-${created.id}.01234567-89ab-4def-8abc-0123456789ab`,
+        );
+        await fs.mkdir(retired);
+        await fs.writeFile(path.join(retired, "captured"), "pending deletion");
+        expect(await service.gc({ automatic: true })).toMatchObject({
+          orphansDeleted: 0,
+          snapshotsPruned: 0,
+          retiredCheckoutPaths: [retired],
+        });
+        expect(await fs.readFile(path.join(retired, "captured"), "utf8")).toBe("pending deletion");
+        expect(await service.gc({ retryDeferred: true })).toMatchObject({
+          orphansDeleted: 1,
+          snapshotsPruned: 1,
+        });
+        await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect(first.snapshotsPruned).toBe(1);
       }
@@ -1564,7 +1567,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   it("preserves expired recovery refs when the removal pin is locked", async () => {
     const created = await materializeDownstreamFixture("locked-expiry-pin");
-    const removed = await removeForExpiry(created);
+    const removed = await removeForExpiry(service, created);
     const snapshotRef = removed.snapshotRef!;
     const snapshot = await git(repo, "rev-parse", snapshotRef);
     const pendingRef = `refs/openclaw/removals/${created.id}`;
@@ -1603,7 +1606,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
     const created = await materializeDownstreamFixture("restoring-expired");
     await fs.writeFile(path.join(created.path, "README.md"), "saved edit\n");
-    const removed = await removeForExpiry(created);
+    const removed = await removeForExpiry(service, created);
     await updateRegistryWorktree(env, created.id, {
       removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
     });

@@ -231,7 +231,7 @@ export async function collectRetiredWorktreeArtifacts({
             orphansDeleted = await reconcileOrphans(
               context.environment,
               getConfig,
-              { defaultRoot, entries },
+              { defaultRoot, entries, retryDeferred },
               currentRecords,
               pendingRecords,
               guard,
@@ -343,7 +343,11 @@ export async function collectRetiredWorktreeArtifacts({
 async function reconcileOrphans(
   env: NodeJS.ProcessEnv,
   getConfig: (() => OpenClawConfig) | undefined,
-  { defaultRoot, entries }: { defaultRoot?: string; entries?: Dirent[] },
+  {
+    defaultRoot,
+    entries,
+    retryDeferred,
+  }: { defaultRoot?: string; entries?: Dirent[]; retryDeferred?: boolean },
   records: ManagedWorktreeRecord[],
   pendingRecords: readonly ManagedWorktreeRecord[],
   guard: WorktreeAllocationGuard,
@@ -427,7 +431,7 @@ async function reconcileOrphans(
       }
       if (
         (recordId !== undefined &&
-          (retirement?.removedAt === undefined || retirement.gcProtection)) ||
+          (retirement?.removedAt === undefined || (retirement.gcProtection && !retryDeferred))) ||
         (custom &&
           (!retirement || worktreePathKey(path.dirname(retirement.path)) !== fingerprintPath))
       ) {
@@ -486,7 +490,7 @@ async function reconcileOrphans(
             const latest = owners.get(retirement.id);
             if (
               !latest ||
-              latest.gcProtection ||
+              latest.gcProtection !== retirement.gcProtection ||
               worktreeGcRevision(latest) !== worktreeGcRevision(retirement)
             ) {
               return null;
