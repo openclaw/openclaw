@@ -29,7 +29,7 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         }
     }
 
-    func testWorkingLabelShimmerStopsWhenAnswerClearsLabel() async throws {
+    func testWorkingLabelShimmerStopsWhenAnswerBegins() async throws {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
         let host = UIHostingController(rootView: OpenClawChatView(
             viewModel: model, loadsOnAppear: false, showsAssistantAvatars: false, showsComposer: false))
@@ -77,9 +77,9 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.liveUsageRunID)
         XCTAssertNil(model.runWorkingLabel)
-        try await checkSweeps(0, name: "Answer text clears the working label")
+        try await checkSweeps(0, name: "Working under the answer does not start a second animation")
         try await Task.sleep(for: .seconds(1))
-        self.attach(window, name: "Answer without working label")
+        self.attach(window, name: "Working below the streaming answer")
 
         try await send(#"{"runId":"r","sessionKey":"main","state":"aborted"}"#)
         XCTAssertFalse(model.hasBlockingRunActivity)

@@ -162,16 +162,13 @@ function snapshotSqliteFamily(pathname: string) {
   });
 }
 
-function interceptSourceReads(
-  sourcePath: string,
+function interceptReads(
   operation: (
     descriptor: number,
     buffer: NodeJS.ArrayBufferView,
     options: fs.ReadOptions,
   ) => number,
 ): void {
-  const source = fs.statSync(sourcePath, { bigint: true });
-  const read = fs.readSync.bind(fs);
   vi.spyOn(fs, "readSync").mockImplementation(
     (
       descriptor: number,
@@ -184,10 +181,7 @@ function interceptSourceReads(
         typeof offsetOrOptions === "number"
           ? { offset: offsetOrOptions, length, position }
           : offsetOrOptions;
-      const opened = fs.fstatSync(descriptor, { bigint: true });
-      return opened.dev === source.dev && opened.ino === source.ino
-        ? operation(descriptor, buffer, options)
-        : read(descriptor, buffer, options);
+      return operation(descriptor, buffer, options);
     },
   );
 }
@@ -547,42 +541,30 @@ it.each(["append", "restart"] as const)("captures a committed prefix across WAL 
         copiedWalReaders.delete(descriptor);
         copiedWalWriters.delete(descriptor);
       });
-      vi.spyOn(fs, "readSync").mockImplementation(
-        (
-          descriptor: number,
-          buffer: NodeJS.ArrayBufferView,
-          offsetOrOptions: number | fs.ReadOptions = {},
-          length?: number,
-          position?: fs.ReadPosition | null,
-        ) => {
-          const options =
-            typeof offsetOrOptions === "number"
-              ? { offset: offsetOrOptions, length, position }
-              : offsetOrOptions;
-          const opened = fs.fstatSync(descriptor, { bigint: true });
-          const source = opened.dev === sourceWal.dev && opened.ino === sourceWal.ino;
-          const compared = copiedWalReaders.has(descriptor)
-            ? "copy"
-            : source && copiedWalReaders.size > 0
-              ? "source"
-              : undefined;
-          const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
-          const maxBytes = compared === "source" ? 8191 : 4093;
-          if (compared && requested > maxBytes) {
-            shortReads[compared] += 1;
-          }
-          const bytesRead = read(descriptor, buffer, {
-            ...options,
-            length: compared ? Math.min(requested, maxBytes) : requested,
-          });
-          if (source && !appendedDuringCopy && requested > 32 && bytesRead > 0) {
-            appendedDuringCopy = true;
-            insert.run("during-copy");
-            sourceAfterWrites = snapshotSqliteFamily(fixture.sourcePath);
-          }
-          return bytesRead;
-        },
-      );
+      interceptReads((descriptor, buffer, options) => {
+        const opened = fs.fstatSync(descriptor, { bigint: true });
+        const source = opened.dev === sourceWal.dev && opened.ino === sourceWal.ino;
+        const compared = copiedWalReaders.has(descriptor)
+          ? "copy"
+          : source && copiedWalReaders.size > 0
+            ? "source"
+            : undefined;
+        const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
+        const maxBytes = compared === "source" ? 8191 : 4093;
+        if (compared && requested > maxBytes) {
+          shortReads[compared] += 1;
+        }
+        const bytesRead = read(descriptor, buffer, {
+          ...options,
+          length: compared ? Math.min(requested, maxBytes) : requested,
+        });
+        if (source && !appendedDuringCopy && requested > 32 && bytesRead > 0) {
+          appendedDuringCopy = true;
+          insert.run("during-copy");
+          sourceAfterWrites = snapshotSqliteFamily(fixture.sourcePath);
+        }
+        return bytesRead;
+      });
       vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
         fsync(descriptor);
         if (copiedWalWriters.has(descriptor)) {
@@ -789,8 +771,13 @@ it.runIf(process.platform !== "win32")(
     fs.writeFileSync(replacementPath, after, { mode: 0o600 });
     const firstCopied = afterFirstCopy(() => {});
     const read = fs.readSync.bind(fs);
+    const source = fs.statSync(fixture.sourcePath, { bigint: true });
     let replaced = false;
-    interceptSourceReads(fixture.sourcePath, (descriptor, buffer, options) => {
+    interceptReads((descriptor, buffer, options) => {
+      const opened = fs.fstatSync(descriptor, { bigint: true });
+      if (opened.dev !== source.dev || opened.ino !== source.ino) {
+        return read(descriptor, buffer, options);
+      }
       const bytesRead = read(descriptor, buffer, options);
       const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
       if (firstCopied() && !replaced && bytesRead > 0 && requested > 20) {

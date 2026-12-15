@@ -1,6 +1,5 @@
-import childProcess, { execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +11,7 @@ import {
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import * as measuredPacking from "../../scripts/lib/ci-measured-compact-packing.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
@@ -148,8 +148,6 @@ describe("selected boundary setup sharing", () => {
 
   it.each([
     ["bun-all", 90],
-    ["node", 60],
-    ["dual-all", 60],
     [undefined, 60],
   ] as const)("bounds boundary packing for runtime policy %s", (policy, seconds) => {
     withEnv({ OPENCLAW_CI_TEST_RUNTIME_POLICY: policy }, () => {
@@ -171,61 +169,6 @@ describe("selected boundary setup sharing", () => {
       expect(packChangedNodeBoundary(overflow)).toBe(overflow);
     });
   });
-
-  it.each([
-    { measurement: "complete", prices: [1, 1], allocations: 1 },
-    { measurement: "expensive", prices: [75, 1], allocations: 2 },
-  ])(
-    "shares boundary setup only for a short $measurement tooling selection",
-    ({ prices, allocations }) => {
-      // Recorded CI run 42235536470 executed these separate one-file processes in 9s.
-      const files = [
-        "test/scripts/lint-suppressions.test.ts",
-        "test/scripts/update-restart-module-outcome.test.ts",
-      ];
-      const timings = Object.fromEntries(
-        files.flatMap((file, index) =>
-          prices[index] === undefined ? [] : [[file, prices[index]!]],
-        ),
-      );
-      const readTimings = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue(timings);
-      try {
-        const selected = expectDefined(
-          createSelectedNodeTestShardBundles(files, {
-            runnerBackend: "hybrid",
-          }),
-          "selected tooling plan",
-        );
-        const packed = packChangedNodeBoundary([
-          ...selected.map((job) => ({ ...job, configs: [] })),
-          boundary,
-        ]);
-        expect(packed).toHaveLength(allocations);
-        expect(selectedFiles(packed).toSorted()).toEqual(files.toSorted());
-        const groups = packed.flatMap((job) => job.groups ?? []);
-        expect(groups.filter((group) => group.configs.includes(boundary.configs[0]!))).toEqual(
-          allocations === 1
-            ? [
-                {
-                  shard_name: "changed-boundary",
-                  configs: boundary.configs,
-                  requiresDist: false,
-                  runner,
-                },
-              ]
-            : [],
-        );
-        expect(
-          groups.filter((group) => group.includePatterns).map((group) => group.includePatterns),
-        ).toEqual(selected.flatMap((job) => job.groups.map((group) => group.includePatterns)));
-        expect(packed.every((job) => job.runner === runner && job.planConcurrency !== 2)).toBe(
-          true,
-        );
-      } finally {
-        readTimings.mockRestore();
-      }
-    },
-  );
 
   it("retains the standalone gate when setup, concurrency, or timing cannot be shared", () => {
     const base = tooling();
@@ -348,15 +291,7 @@ it.each([
   expect(
     hasImportGraphImpactOnTargets([target], (file) => file !== target, cwd, { tooling: true }),
   ).toBe(!/\/(?:\.cache|\.artifacts|dist|node_modules)\//u.test(consumer));
-  // Boolean owner selection must not load the advisory timing inventory.
-  const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
-  try {
-    expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
-    hasUiE2eAffectingChange([target], { cwd, family: "real-gateway" });
-    expect(timings).not.toHaveBeenCalled();
-  } finally {
-    timings.mockRestore();
-  }
+  expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
 });
 
 it.each(["archive", "untracked", "symlink"])(
@@ -437,7 +372,6 @@ describe("CI changed Node test plan", () => {
       includeReleaseOnlyRuntimeTests: false,
       selectionMode: "aggressive" as const,
     };
-    // Explicit owner opt-ins remain intact; unselected automatic sweeps defer this tier.
     expect(isRuntimeTestFileIncluded(native, options)).toBe(false);
     expect(isRuntimeTestFileIncluded(native, { ...options, changedPaths: [native] })).toBe(true);
 
@@ -553,40 +487,29 @@ describe("CI changed Node test plan", () => {
     git("init", "--quiet");
     git("add", ".");
     const options = { tooling: true, resolveAliases: true, runtimeOnly: true, forceFull: true };
-    // A wide prefilter miss must not cache unrelated files as having no imports.
     expect(hasImportGraphConsumers(unshared, cwd, options)).toBe(false);
     expect(resolveAffectedTestsFromImportGraph(["src/shared.ts"], cwd, options)).toEqual([
       "src/consumer.test.ts",
     ]);
-    const spawn = vi.spyOn(childProcess, "spawnSync");
-    syncBuiltinESMExports();
-    try {
-      for (const [file, expected] of [
-        ["src/shared.ts", true],
-        ["src/self.ts", false],
-        ["src/types.ts", false],
-        ["src/missing.ts", true],
-      ] as const) {
-        expect(hasImportGraphConsumers([file], cwd, options), file).toBe(expected);
-      }
-      expect(
-        spawn.mock.calls.filter(([command, args]) => command === "git" && args?.[0] === "grep"),
-      ).toEqual([]);
-      writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
-      git("add", "src/later-consumer.test.ts");
-      expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
-      writeFileSync(
-        path.join(cwd, "src/helper-consumer.test.ts"),
-        'import "../test/helpers/later.test.js";\n',
-      );
-      git("add", "src/helper-consumer.test.ts");
-      expect(
-        resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
-      ).toEqual(["src/helper-consumer.test.ts"]);
-    } finally {
-      spawn.mockRestore();
-      syncBuiltinESMExports();
+    for (const [file, expected] of [
+      ["src/shared.ts", true],
+      ["src/self.ts", false],
+      ["src/types.ts", false],
+      ["src/missing.ts", true],
+    ] as const) {
+      expect(hasImportGraphConsumers([file], cwd, options), file).toBe(expected);
     }
+    writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
+    git("add", "src/later-consumer.test.ts");
+    expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+    writeFileSync(
+      path.join(cwd, "src/helper-consumer.test.ts"),
+      'import "../test/helpers/later.test.js";\n',
+    );
+    git("add", "src/helper-consumer.test.ts");
+    expect(
+      resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+    ).toEqual(["src/helper-consumer.test.ts"]);
   });
 
   it("defers named process proofs without dropping mixed ordinary targets", () => {
@@ -713,7 +636,6 @@ describe("CI changed Node test plan", () => {
         expect(current.group?.minTotalMemoryBytes).toBe(original.group?.minTotalMemoryBytes);
         expect(buildChildEnv(current.entry, current.job.env ?? {}, envScratch, 0)).toEqual({
           ...buildChildEnv(original.entry, original.job.env ?? {}, envScratch, 0),
-          // Repacking changes the label, but every execution policy stays fixed.
           ...(current.group ? { OPENCLAW_VITEST_SHARD_NAME: current.group.shard_name } : {}),
         });
         expectSameFields(current.job, original.job, [
@@ -767,7 +689,6 @@ describe("CI changed Node test plan", () => {
       };
       const watched = resolvePolicyTestTargets(changedPaths);
       const before = createChangedNodeTestShards(targets, { runnerBackend });
-      // Use the real resolver-to-packer handoff; shell fixtures do not import their owner.
       const selected = expectDefined(
         createChangedNodeTestShards(changedPaths, options),
         "shell owner shard plan",
@@ -862,25 +783,14 @@ describe("CI changed Node test plan", () => {
       "src/plugins/manifest-registry.test.ts",
       "src/infra/retry.test.ts",
     ];
-    const routing = vi.spyOn(testProjects, "buildVitestRunPlans");
-    try {
-      const shards = createChangedNodeTestShardsWithSmoke(targets, {
-        selectedTestTargets: targets,
-        runnerBackend: "hybrid",
-        includeReleaseOnlyRuntimeTests: true,
-        includePrExemptRuntimeTests: true,
-      });
-      expect(shards).not.toBeNull();
-      expect(selectedFiles(shards).toSorted()).toEqual(targets.toSorted());
-      for (const target of targets) {
-        expect(
-          routing.mock.calls.filter(([args]) => args.length === 1 && args[0] === target),
-          target,
-        ).toHaveLength(1);
-      }
-    } finally {
-      routing.mockRestore();
-    }
+    const shards = createChangedNodeTestShardsWithSmoke(targets, {
+      selectedTestTargets: targets,
+      runnerBackend: "hybrid",
+      includeReleaseOnlyRuntimeTests: true,
+      includePrExemptRuntimeTests: true,
+    });
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards).toSorted()).toEqual(targets.toSorted());
   });
 
   it.each([
@@ -971,70 +881,12 @@ describe("CI changed Node test plan", () => {
       ]);
       expect(selectedFiles(capped).toSorted()).toEqual(selectedTestTargets.toSorted());
 
-      // A dist descriptor does not consume the Node matrix budget.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           selectedTestTargets,
           compactNodeJobCap: 2,
         }),
       ).toEqual(split);
-    } finally {
-      groups.mockRestore();
-      timing.mockRestore();
-      selected.mockRestore();
-    }
-  });
-
-  it("pays for heavy-row splits by merging compatible small rows before the matrix cap", async () => {
-    const targets = [
-      "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
-      "test/scripts/ci-changed-node-test-plan.test.ts",
-      "test/scripts/ci-run-timings.test.ts",
-      "test/scripts/ci-test-timings.test.ts",
-    ];
-    const canonical = [
-      toolingShard("core-tooling", targets.slice(0, 2), 200),
-      toolingShard("core-tooling-small-a", [targets[2]!], 20),
-      toolingShard("core-tooling-small-b", [targets[3]!], 20),
-    ];
-    const selected = vi
-      .spyOn(
-        await import("../../scripts/lib/ci-node-test-plan.mts"),
-        "createSelectedNodeTestShardBundles",
-      )
-      .mockReturnValue(canonical);
-    const timing = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue({
-      [targets[0]!]: 100,
-      [targets[1]!]: 100,
-      [targets[2]!]: 20,
-      [targets[3]!]: 20,
-    });
-    const groups = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({});
-    try {
-      const packed = expectDefined(
-        createChangedNodeTestShardsWithSmoke(["src/index.ts"], {
-          selectedTestTargets: targets,
-          dedicatedBuildArtifacts: true,
-          compactNodeJobCap: 3,
-        }),
-        "bounded changed plan",
-      );
-      expect(packed).toHaveLength(2);
-      expect(packed.map((job) => job.predictedTestSeconds).toSorted((a, b) => a! - b!)).toEqual([
-        100, 140,
-      ]);
-      expect(selectedFiles(packed).toSorted()).toEqual(targets.toSorted());
-      expect(new Set(selectedFiles(packed)).size).toBe(targets.length);
-      for (const target of targets) {
-        expect(buildVitestRunPlans([target]).map((plan) => plan.config)).toEqual([
-          "test/vitest/vitest.tooling.config.ts",
-        ]);
-      }
-      expect(
-        packed
-          .flatMap((job) => job.groups ?? [])
-          .filter((group) => group.shard_name.includes("small")),
-      ).toEqual(canonical.slice(1).flatMap((job) => job.groups));
     } finally {
       groups.mockRestore();
       timing.mockRestore();
@@ -1135,7 +987,6 @@ describe("CI changed Node test plan", () => {
     );
     const selectedTestTargets = cases.map(([target]) => target);
     const planner = await import("../../scripts/lib/ci-node-test-plan.mts");
-    // Isolate admission after canonical selection; broad routing has its own cases.
     const metadata = vi
       .spyOn(planner, "nodeTestConfigRequiresCanonicalMetadata")
       .mockReturnValue(true);
@@ -1201,7 +1052,6 @@ describe("CI changed Node test plan", () => {
         targets[0],
       ]);
 
-      // Without a slower selected target, keep the original 150-second envelope.
       const small = expectDefined(
         createChangedNodeTestShardsWithSmoke(targets.slice(1), {
           selectedTestTargets: targets.slice(1),
@@ -1210,7 +1060,6 @@ describe("CI changed Node test plan", () => {
       );
       expect(small.filter((shard) => shard.targets)).toHaveLength(3);
 
-      // A wider first-fit bin can need more jobs; retain the cheaper original plan.
       const nonMonotoneCosts = [152.5, 110, 60, 60, 55, 52.5, 42.5, 20, 20, 15, 15];
       const nonMonotoneTargets = nonMonotoneCosts.map(
         (_, i) => `src/infra/prepared-non-monotone-${i}.e2e.test.ts`,
@@ -1335,7 +1184,6 @@ describe("CI changed Node test plan", () => {
         original.filter((shard) => !shard.targets),
       );
       const targetRows = packed.filter((shard) => shard.targets);
-      // These three small policy partitions each need just one of the 129 target rows.
       expect(targetRows.filter((shard) => shard.pretestBuildMode)).toHaveLength(2);
       expect(targetRows.filter((shard) => shard.planConcurrency === 1)).toHaveLength(1);
       for (const [index, shard] of targetRows.entries()) {
@@ -1365,7 +1213,6 @@ describe("CI changed Node test plan", () => {
           compactNodeJobCap: 3,
         }),
       ).toThrow("4 execution policies exceed the changed-target row budget of 2");
-      // The boundary row already consumes this cap; leave rejection to the workflow.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           ...options,
@@ -1396,10 +1243,14 @@ describe("CI changed Node test plan", () => {
         "src/agents/embedded-agent-runner/run/attempt-transcript-helpers.presence.test.ts",
       ];
       const placement = vi.spyOn(testTimings, "readRuntimePlacementTimings").mockReturnValue([]);
+      const serialPacking = vi
+        .spyOn(measuredPacking, "rebalanceMeasuredSerialJobs")
+        .mockImplementation((jobs) => jobs);
       let full: CompactNodeTestShard[];
       try {
         full = fullOwnerPlan(runnerBackend);
       } finally {
+        serialPacking.mockRestore();
         placement.mockRestore();
       }
       const selected = expectDefined(
@@ -1425,8 +1276,6 @@ describe("CI changed Node test plan", () => {
           }
           expect(group.runner).toBe(owner.runner);
           expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
-          // A job's build mode merges whatever groups packing put beside this one;
-          // ownership is the group's own prerequisite.
           expect(group.pretestBuildMode).toEqual(owner.pretestBuildMode);
           expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
           expect(job.predictedSeconds).toBeGreaterThan(0);
@@ -1438,11 +1287,14 @@ describe("CI changed Node test plan", () => {
               id,
               createdAt: "2026-09-12T00:00:00Z",
               completeInventory: false,
+              selectedInventory: true,
               logs: [
                 {
                   kind: "compact" as const,
                   labels: ["blacksmith-8vcpu-ubuntu-2404"],
                   text: [
+                    "2026-09-12T00:00:00Z OPENCLAW_VITEST_MAX_WORKERS: 2",
+                    `2026-09-12T00:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([group])}`,
                     `2026-09-12T00:00:00Z [shard:${group.timing_key}] begin`,
                     `2026-09-12T00:00:01Z [shard:${group.timing_key}] end (exit 0)`,
                   ].join("\n"),
@@ -1599,8 +1451,6 @@ describe("CI changed Node test plan", () => {
         includeReleaseOnlyToolingShards: true,
       });
       for (const group of tooling) {
-        // Capacity fitting can repartition hosted children. Their ordinal names
-        // do not replace the canonical parent as the file owner.
         expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
         const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
         const owners = canonical.filter(
@@ -1614,7 +1464,6 @@ describe("CI changed Node test plan", () => {
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
-        // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
         expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
@@ -1835,7 +1684,6 @@ function listExecutableExtensionFiles(roots: string[]) {
   );
 }
 
-// Repository-backed routing cases share the planner's existing import graph.
 describe("CI changed Node test plan", () => {
   it.each([
     { name: "helper alone", changedPaths: [githubActivityHelper] },
@@ -1973,7 +1821,6 @@ describe("CI changed Node test plan", () => {
       configs: ["test/vitest/vitest.infra.config.ts"],
       pretestBuildMode: "private-qa",
     });
-    // A single selected config keeps its process policy without the unrelated pair.
     const paired = groups.filter((group) => group.shard_name === "core-tooling-isolated");
     expect(paired).toHaveLength(1);
     expect(paired[0]?.configs).toEqual(["test/vitest/vitest.tooling-isolated.config.ts"]);

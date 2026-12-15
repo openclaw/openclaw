@@ -628,6 +628,24 @@ it.each([
       a("new", "reset", 4),
     ],
   ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
+    ],
+  ],
 ] satisfies Array<[string, Record<string, unknown>[]]>)(
   "matches resident navigation: %s",
   async (_name, events) => {

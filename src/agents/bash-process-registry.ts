@@ -67,6 +67,7 @@ export interface ProcessSession {
   agentId?: string;
   durable?: {
     observe: () => Promise<void>;
+    setWakeRetired?: (retired: boolean) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
     finalize: () => Promise<void>;
@@ -78,7 +79,10 @@ export interface ProcessSession {
   notifySessionTarget?: SessionEventTarget;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
-  resumesYieldedRun?: true;
+  resumesYieldedRun?: boolean;
+  yieldWaiterRunId?: string;
+  yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
@@ -109,6 +113,8 @@ export interface ProcessSession {
   exitSignal?: NodeJS.Signals | number | null;
   exitReason?: TerminationReason;
   cancellationRequested?: boolean;
+  requiredSubagentHandoff?: true;
+  retainAfterExit?: boolean;
   requestCancelled?: boolean;
   cleanupUncertain?: boolean;
   finalizationFailed?: boolean;
@@ -146,6 +152,8 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
+const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
+const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
@@ -197,12 +205,20 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
     return [];
   }
   return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
+    (session) =>
+      !session.cancellationRequested &&
+      (hasExitWake(session) ||
+        (session.resumesYieldedRun !== undefined &&
+          session.notifyOnExit === true &&
+          session.notifySessionTarget !== undefined)),
   );
 }
 
 export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (hasPendingExitWake(chat) || listYieldAwaitableExecs(chat).length > 0) {
+  if (
+    hasPendingExitWake(chat) ||
+    listYieldAwaitableExecs(chat).some((session) => session.resumesYieldedRun !== false)
+  ) {
     return true;
   }
   const key = execChatKey(chat);
@@ -252,11 +268,78 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function markProcessAwaitedByYield(session: ProcessSession) {
+export function waitForExecYieldWake(runId: string, sessionKey: string) {
+  const sessions = yieldWaiters.get(runId);
+  if (!sessions || !Array.from(sessions.values()).every((target) => target === sessionKey)) {
+    return undefined;
+  }
+  const wake = createDeferredCore<boolean>();
+  let pending = sessions.size;
+  const settled = (adopted: boolean) => {
+    if (adopted || --pending === 0) {
+      wake.resolve(adopted);
+    }
+  };
+  for (const session of sessions.keys()) {
+    session.yieldWakeListeners ??= new Set();
+    session.yieldWakeListeners.add(settled);
+  }
+  return wake.promise;
+}
+
+function releaseYieldWaiter(session: ProcessSession) {
+  detachYieldWaiter(session);
+  if (session.yieldWakeListeners) {
+    notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
+    delete session.yieldWakeListeners;
+  }
+}
+
+function detachYieldWaiter(session: ProcessSession) {
+  const runId = session.yieldWaiterRunId;
+  if (!runId) {
+    return;
+  }
+  const waiters = yieldWaiters.get(runId);
+  waiters?.delete(session);
+  if (!waiters?.size) {
+    yieldWaiters.delete(runId);
+  }
+  delete session.yieldWaiterRunId;
+}
+
+export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+  detachYieldWaiter(session);
+  if (runId) {
+    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
+    waiters.set(session, session.notifySessionTarget?.sessionKey);
+    yieldWaiters.set(runId, waiters);
+    session.yieldWaiterRunId = runId;
+  }
+  const rearm = session.resumesYieldedRun === false;
   if (!session.resumesYieldedRun) {
     session.resumesYieldedRun = true;
     queueProcessChange(session);
   }
+  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  const writes: Promise<void>[] = [];
+  for (const session of yieldWaiters.get(runId)?.keys() ?? []) {
+    if (!matchesProcessOwner(session, { agentId, sessionKey })) {
+      continue;
+    }
+    releaseYieldWaiter(session);
+    session.resumesYieldedRun = false;
+    const write = session.durable?.setWakeRetired?.(true);
+    if (write) {
+      writes.push(write);
+    }
+    removeNotifyOnExit(session);
+    queueProcessChange(session);
+  }
+  return writes;
 }
 
 export function isProcessSessionIdTaken(id: string): boolean {
@@ -523,6 +606,9 @@ export function markExited(
 
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  if (!pendingYieldWakes.has(session)) {
+    releaseYieldWaiter(session);
+  }
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
     activeExecSessions.delete(session.id);
@@ -556,23 +642,46 @@ export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (session.terminalPollObserved || session.requestCancelled) {
+  if (
+    session.terminalPollObserved ||
+    session.requestCancelled ||
+    session.resumesYieldedRun === false
+  ) {
     remove();
     return;
   }
   session.notifyOnExitRemoval = remove;
 }
 
+export function beginNotifyOnExit(session: ProcessSession) {
+  if (session.yieldWaiterRunId) {
+    pendingYieldWakes.add(session);
+  }
+}
+
+export function settleNotifyOnExit(session: ProcessSession) {
+  pendingYieldWakes.delete(session);
+  releaseYieldWaiter(session);
+  delete session.notifyOnExitRemoval;
+}
+
+function matchesProcessOwner(
+  session: ProcessSession,
+  reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+): boolean {
+  const instance = processInstances.get(session);
+  return (
+    instance !== undefined &&
+    session.agentId === reader?.agentId &&
+    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  );
+}
+
 export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  const instance = processInstances.get(session);
-  if (
-    instance &&
-    session.agentId === reader?.agentId &&
-    instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
-  ) {
+  if (matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }
@@ -648,7 +757,7 @@ function moveToFinished(session: ProcessSession) {
     delete session.stdin;
   }
 
-  if (!session.backgrounded) {
+  if (!session.backgrounded && !session.retainAfterExit) {
     return;
   }
   deleteFinishedSession(session.id);
@@ -658,15 +767,22 @@ function moveToFinished(session: ProcessSession) {
     Object.assign(session, { endedAt, expiresAt: endedAt + session.cleanupMs }),
   );
   finishedSessionOutputChars += session.output.length;
-  while (
-    finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
-    (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
-  ) {
-    const oldestSessionId = finishedSessions.keys().next().value;
-    if (oldestSessionId === undefined) {
+  pruneFinishedSessions();
+}
+
+function pruneFinishedSessions(): void {
+  const newest = [...finishedSessions.keys()].at(-1);
+  for (const [id, retained] of finishedSessions) {
+    if (
+      finishedSessions.size <= MAX_FINISHED_SESSION_COUNT &&
+      (finishedSessions.size <= 1 ||
+        finishedSessionOutputChars <= MAX_FINISHED_SESSION_OUTPUT_CHARS)
+    ) {
       break;
     }
-    deleteFinishedSession(oldestSessionId);
+    if (id !== newest && !awaitsRunDelivery(retained)) {
+      deleteFinishedSession(id);
+    }
   }
   scheduleSweeper();
 }
@@ -689,6 +805,27 @@ export function hasDeliveredExit(session: ProcessSession): boolean {
   return session.terminalPollObserved === true || adoptedExitNotices.has(session);
 }
 
+function awaitsRunDelivery(session: ProcessSession): boolean {
+  return session.runWaitsForExit === true && !hasDeliveredExit(session);
+}
+
+export function releaseRunJob(session: ProcessSession): void {
+  if (session.runWaitsForExit) {
+    delete session.runWaitsForExit;
+    pruneFinishedSessions();
+  }
+}
+
+export function listRunJobs(scopeKey: string): ProcessSession[] {
+  return [...runningSessions.values(), ...finishedSessions.values()].filter(
+    (session) =>
+      session.backgrounded &&
+      session.runWaitsForExit &&
+      session.scopeKey === scopeKey &&
+      !hasDeliveredExit(session),
+  );
+}
+
 function resetProcessRegistryForTests() {
   clearTimeout(changeTimer);
   changeTimer = undefined;
@@ -702,6 +839,7 @@ function resetProcessRegistryForTests() {
     active.settled?.resolve();
   }
   activeExecSessions.clear();
+  yieldWaiters.clear();
   observeDurableProcesses = undefined;
   stopSweeper();
 }
@@ -716,7 +854,9 @@ function scheduleSweeper() {
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
     if (session.expiresAt <= now) {
-      deleteFinishedSession(id);
+      if (!awaitsRunDelivery(session)) {
+        deleteFinishedSession(id);
+      }
     } else {
       nextExpiration = Math.min(nextExpiration, session.expiresAt);
     }

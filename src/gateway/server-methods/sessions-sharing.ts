@@ -260,9 +260,13 @@ function createSessionMembersListHandler(
           actor,
           profiles,
         });
-        for (const member of projectedMembers) {
-          if (!identities.some((identity) => identity.id === member.identityId)) {
-            identities.push({ type: "human", id: member.identityId });
+        if (projectedMembers.length > 0) {
+          const identityIds = new Set(identities.map((identity) => identity.id));
+          for (const { identityId } of projectedMembers) {
+            if (!identityIds.has(identityId)) {
+              identityIds.add(identityId);
+              identities.push({ type: "human", id: identityId });
+            }
           }
         }
         identities.sort(

@@ -20,6 +20,7 @@ import {
   resolveDefaultTwitchAccountId,
   resolveTwitchAccountContext,
   twitchConfigAdapter,
+  twitchSecurity,
   type ResolvedTwitchAccount,
 } from "./config.js";
 import type { TwitchAccountConfig, TwitchRole } from "./types.js";
@@ -488,6 +489,7 @@ export const twitchSetupPlugin: ChannelPlugin<ResolvedTwitchAccount> = {
     chatTypes: ["group"],
   },
   config: twitchConfigAdapter,
+  security: twitchSecurity,
   setupContract: twitchSetupContract,
   setupWizard: twitchSetupWizard,
 };

@@ -43,6 +43,7 @@ import {
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
@@ -224,17 +225,22 @@ export function createWebOnMessageHandler(params: {
 
       return { self, inboundPolicy };
     };
-    const editId = msg.event.isEdit ? msg.event.id : undefined;
+    const revision = msg.event.revision ?? (msg.event.isEdit ? "edit" : undefined);
+    const revisionId = revision ? msg.event.id : undefined;
     let groupConfig = cfg;
-    if (msg.event.isEdit) {
-      if (!editId || conversationKind !== "group" || admission.ingress.admission !== "dispatch") {
+    if (revision) {
+      if (
+        !revisionId ||
+        conversationKind !== "group" ||
+        admission.ingress.admission !== "dispatch"
+      ) {
         return;
       }
       const access =
         (await resolveWhatsAppAdmissionChannelIngress(admission, {
           agentId: route.agentId,
           sessionKey: route.sessionKey,
-          messageId: editId,
+          messageId: revisionId,
           inboundEventKind: "user_request",
         })) ?? admission.channelIngress;
       if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
@@ -247,23 +253,31 @@ export function createWebOnMessageHandler(params: {
       return;
     }
     let edit: ReturnType<typeof editGroupHistory>;
-    if (editId) {
+    if (revisionId) {
+      const revoked = revision === "revoke";
       edit = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,
         getSenderIdentity(msg, account.authDir),
-        editId,
-        groupText(msg.payload),
+        revisionId,
+        revoked ? null : groupText(msg.payload),
       );
       if (!edit) {
         return;
       }
-      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
-        body: msg.payload.body,
-        participant: msg.platform.senderJid,
-      });
-      if (msg.wasMentioned === false) {
+      cacheInboundMessageEdit(
+        admission.accountId,
+        msg.platform.chatJid,
+        revisionId,
+        revoked
+          ? null
+          : {
+              body: msg.payload.body,
+              participant: msg.platform.senderJid,
+            },
+      );
+      if (revoked || msg.wasMentioned === false) {
         return;
       }
     }
@@ -381,7 +395,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        if (msg.event.isEdit) {
+        if (revision) {
           return { shouldProcess: false } as const;
         }
         const senderIdentity = groupSender;
@@ -466,13 +480,12 @@ export function createWebOnMessageHandler(params: {
         }
         commandBody = commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
-        const ownerSender = normalizeE164(getSenderIdentity(msg, account.authDir).e164 ?? "");
-        const owner =
-          ownerSender.length > 0 &&
-          resolveOwnerList(
-            ownerMentionConfig,
-            getSelfIdentity(msg, account.authDir).e164 ?? undefined,
-          ).includes(ownerSender);
+        const ownerSender = normalizeWhatsAppIngressPhone(
+          getSenderIdentity(msg, account.authDir).e164 ?? "",
+        );
+        const owner = Boolean(
+          ownerSender && resolveOwnerList(ownerMentionConfig, selfE164).includes(ownerSender),
+        );
         const shouldBypassMention = owner && hasControlCommand(commandBody, cfg);
 
         if (activationCommand.hasCommand && !owner) {

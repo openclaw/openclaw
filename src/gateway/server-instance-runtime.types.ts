@@ -56,6 +56,8 @@ export type GatewayLifecycleSessionMethod = "chat.history" | "chat.abort" | "ses
 export type GatewayLifecycleTypingParams = {
   agentId?: string;
   runId: string;
+  key?: string;
+  onStop?: () => void;
   channel: string;
   to: string;
   accountId?: string;

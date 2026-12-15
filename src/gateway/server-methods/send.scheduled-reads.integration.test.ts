@@ -161,7 +161,11 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
       sessionKey,
       operationalRunInstance,
       delegatedAuthority: { kind: "local", ...delegatedAuthority },
-      messageActionContext: { ...messageActionContext, turnCapability: token },
+      messageActionContext: {
+        ...messageActionContext,
+        expiresAtMs: Date.now() + 60_000,
+        turnCapability: token,
+      },
     });
   };
   const createClient = (policy: ScheduledToolPolicyContext) =>
@@ -345,7 +349,11 @@ async function createFixture(state: OpenClawTestState, origin: "global" | "bundl
                 sessionKey,
                 operationalRunInstance: active,
                 delegatedAuthority: { kind: "local", ...runAuthority },
-                messageActionContext: { ...messageContext, turnCapability: token },
+                messageActionContext: {
+                  ...messageContext,
+                  expiresAtMs: Date.now() + 60_000,
+                  turnCapability: token,
+                },
               }),
             );
           } finally {

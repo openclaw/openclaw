@@ -608,11 +608,26 @@ describe("Browser panel", () => {
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
+      { outcome: "fallback failed", text: "synthetic fallback password" },
+      { outcome: "fallback refused", text: "synthetic unsupported password" },
     ])("consumes paste and redacts $outcome errors", async ({ outcome, text }) => {
       const { panel, request } = await mountForm({ evaluateDisabled: true });
       expect((await action(panel, "Inspect element")).getAttribute("aria-disabled")).toBe("true");
-      if (outcome === "failed") {
-        request.mockRejectedValueOnce(new Error(`Request failed: ${text}`));
+      const fallback = outcome === "fallback failed" || outcome === "fallback refused";
+      if (fallback) {
+        request.mockRejectedValueOnce(unsupported());
+      }
+      if (outcome === "fallback refused") {
+        const message = `Unsupported insertText: ${text}`;
+        request.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message,
+            details: { code: "ACT_EXISTING_SESSION_UNSUPPORTED", error: message },
+          }),
+        );
+      } else if (outcome !== "accepted") {
+        request.mockRejectedValueOnce(new Error(`ACT_EXISTING_SESSION_UNSUPPORTED: ${text}`));
       }
       const event = paste(text, ["text/plain", "text/html"]);
       const bubbled = vi.fn();
@@ -622,17 +637,43 @@ describe("Browser panel", () => {
 
       expect(event.defaultPrevented).toBe(true);
       expect(bubbled).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith("browser.request", {
+      const sent = {
         method: "POST",
         path: "/operator/input",
         target: "node",
         node: "browser-node",
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
-      });
-      if (outcome === "failed") {
-        await panel.updateComplete;
-        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t paste");
+      };
+      expect(request).toHaveBeenNthCalledWith(1, "browser.request", sent);
+      if (fallback) {
+        expect(request).toHaveBeenNthCalledWith(2, "browser.request", {
+          ...sent,
+          path: "/act",
+          body: { targetId: "form-tab", kind: "insertText", text },
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(fallback ? 2 : 1);
+      await panel.updateComplete;
+      if (outcome === "accepted") {
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        const alert = await waitForSolid(() => {
+          const notice = panel.querySelector('[role="alert"]');
+          expect(notice).not.toBeNull();
+          return notice;
+        });
+        expect(alert?.firstElementChild?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead."
+            : "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.",
+        );
+        expect(alert?.querySelector("details")?.open).toBe(false);
+        expect(alert?.querySelector("details code")?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "No text was inserted by this action."
+            : "The text may already be in the field, even if the preview looks empty.",
+        );
         expect(panel.textContent).not.toContain(text);
       }
     });

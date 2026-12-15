@@ -42,7 +42,6 @@ export function failRestore(root: string, env: NodeJS.ProcessEnv) {
   return { OPENCLAW_PR_GIT: path };
 }
 
-// Sign the exact requested bytes in a separate object store, never by splicing a signature.
 export function signBaselineRequest(
   f: ReturnType<typeof createBaselineFixture>,
   requestArgs: string[],
@@ -123,8 +122,6 @@ export function signBaselineRequest(
   };
 }
 
-// This fixture owns a real canonical wrapper, registered PR checkout, signing key,
-// local Git remote, and credential-free GitHub adapter. No owner entry is mocked.
 export function createBaselineFixture(
   root: string,
   productCount = 16,
@@ -138,7 +135,6 @@ export function createBaselineFixture(
   for (const dir of [repo, home, bin]) {
     mkdirSync(dir);
   }
-  // Baseline operations require these at preflight but must not run builds or searches.
   for (const command of ["rg", "pnpm"]) {
     writeFileSync(
       join(bin, command),

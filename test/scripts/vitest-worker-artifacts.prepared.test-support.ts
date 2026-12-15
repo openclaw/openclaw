@@ -15,7 +15,6 @@ import {
   writeFixture,
 } from "./vitest-worker-artifacts.test-support.js";
 
-/** One real application build; borrowers still own independent, disposable generations. */
 export function createPreparedWorkerCompiler() {
   const root = process.cwd();
   const compilerModuleUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsdown")).href;
@@ -105,7 +104,6 @@ registerFixtureSourceTransform({
 export function interceptCompilerBuild(directory: string, source: string): string {
   const root = process.cwd();
   const compilerModuleUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsdown")).href;
-  // Compiler lifetime faults need real phases and sealing, not the entire application graph.
   const fixtureModules = {
     "scripts/lib/vitest-worker-build-entries.mts": `
 export const vitestWorkerBuildEntries = {
@@ -124,7 +122,6 @@ export const vitestWorkerDeclarationEntries = process.argv.includes("--preset=to
   const replacements = Object.fromEntries(
     Object.entries(fixtureModules).map(([filename, contents]) => {
       const canonical = pathToFileURL(path.join(root, filename)).href;
-      // Bypass this exact-URL replacement while retaining the owner's complete namespace.
       const original = JSON.stringify(`${canonical}?fixture-original`);
       const fixture = writeFixture(
         directory,
@@ -134,7 +131,6 @@ export const vitestWorkerDeclarationEntries = process.argv.includes("--preset=to
       return [canonical, pathToFileURL(fixture).href];
     }),
   );
-  // Sync require hooks still use the CJS filesystem loader; a resolve-only data URL is not loadable.
   const wrapper = writeFixture(
     directory,
     "tsdown-wrapper.mjs",
