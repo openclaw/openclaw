@@ -7,7 +7,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import type { BrowserRequestClient } from "./browser-client.ts";
 import {
-  BrowserTextInsertionUnconfirmedError,
+  BrowserTextInsertionError,
   closeBrowserTab,
   focusBrowserTab,
   goBrowserHistory,
@@ -168,7 +168,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
 
     reportError(error: unknown, retry: (() => Promise<unknown>) | null = null): void {
       const errorText =
-        error instanceof BrowserTextInsertionUnconfirmedError
+        error instanceof BrowserTextInsertionError
           ? error.message
           : t("browser.errors.requestFailed", {
               error: isBrowserNavigationBlockedError(error)

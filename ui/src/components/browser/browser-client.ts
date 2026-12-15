@@ -419,9 +419,13 @@ export async function pressBrowserKey(
   await browserAction(client, { kind: "press", targetId: params.targetId, key: params.key }, true);
 }
 
-export class BrowserTextInsertionUnconfirmedError extends Error {
-  constructor() {
-    super(t("browser.errors.textInsertionUnconfirmed"));
+export class BrowserTextInsertionError extends Error {
+  constructor(outcome: "unconfirmed" | "unsupported" = "unconfirmed") {
+    super(
+      outcome === "unsupported"
+        ? t("browser.errors.textInsertionUnsupported")
+        : t("browser.errors.textInsertionUnconfirmed"),
+    );
   }
 }
 
@@ -431,8 +435,11 @@ export async function insertBrowserText(
 ) {
   try {
     await browserAction(client, { kind: "insertText", ...params }, true);
-  } catch {
-    throw new BrowserTextInsertionUnconfirmedError();
+  } catch (error) {
+    const unsupported =
+      error instanceof GatewayRequestError &&
+      asRecord(error.details)?.code === "ACT_EXISTING_SESSION_UNSUPPORTED";
+    throw new BrowserTextInsertionError(unsupported ? "unsupported" : "unconfirmed");
   }
 }
 
@@ -479,7 +486,7 @@ function redactOperatorInputError(
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
-    : new BrowserTextInsertionUnconfirmedError();
+    : new BrowserTextInsertionError();
 }
 
 export async function sendBrowserOperatorInput(
