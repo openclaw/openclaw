@@ -1,4 +1,5 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
+import { mathSearchLabel } from "../../../components/markdown-visible-text.ts";
 
 type SearchTarget = Text | HTMLElement;
 type BlockText = { text: string; nodes: SearchTarget[]; starts: number[]; ends: number[] };
@@ -42,9 +43,15 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
   const starts: number[] = [];
   const ends: number[] = [];
   const parts: string[] = [];
+  const labels: [HTMLElement, string][] = [];
   let length = 0;
   let block: Element | null | undefined;
-  const append = (text: string) => {
+  const append = (text: string, target?: SearchTarget) => {
+    if (target) {
+      nodes.push(target);
+      starts.push(length);
+      ends.push(length + text.length);
+    }
     parts.push(text);
     length += text.length;
   };
@@ -59,6 +66,10 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
     } else if (math && node instanceof HTMLElement) {
       target = node;
       text = math.source;
+      const label = mathSearchLabel(text);
+      if (label) {
+        labels.push([node, label]);
+      }
     } else {
       append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
       continue;
@@ -68,10 +79,11 @@ function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText
       append("\n");
     }
     block = nodeBlock;
-    nodes.push(target);
-    starts.push(length);
-    append(text);
-    ends.push(length);
+    append(text, target);
+  }
+  for (const [node, label] of labels) {
+    append(IMAGE_BARRIER);
+    append(label, node);
   }
   return { text: parts.join(""), nodes, starts, ends };
 }

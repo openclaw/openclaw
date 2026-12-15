@@ -218,7 +218,7 @@ describe("Control UI lazy LaTeX rendering", () => {
   });
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {
-    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance}\]`;
+    const equation = String.raw`\[\text{Opening balance} = x   \leq \text{Closing balance} + 25\text{ ms}\]`;
     const host = mount(`| Ledger | Equation |\n| --- | --- |\n| Balance | ${equation} |`, {
       tableInteractions: "enabled",
     });
@@ -235,7 +235,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(find("Opening balance").range.getBoundingClientRect().left).toBeGreaterThan(
       host.getBoundingClientRect().right,
     );
-    for (const label of ["Opening balance", "Closing balance", "≤"]) {
+    for (const label of ["Opening balance", "Closing balance", "≤", "25 ms"]) {
       const { range, clip } = find(label);
       expect(range.toString().replaceAll("\u00a0", " ")).toBe(label);
       revealInlineInScrollRegion(clip!, range);
