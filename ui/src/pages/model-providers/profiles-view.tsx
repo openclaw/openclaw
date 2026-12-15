@@ -145,7 +145,12 @@ function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>
   });
 }
 
-function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
+function ProfileIdentity(props: {
+  profile: ProviderProfile;
+  identity: string;
+  avatar?: boolean;
+  title?: string;
+}) {
   const meta = () => profileMeta(props.profile);
   return (
     <>
@@ -156,7 +161,7 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
       </Show>
       <div class="model-providers__profile-copy">
         <div class="filters">
-          <strong>{props.identity}</strong>
+          <strong title={props.title}>{props.identity}</strong>
           <Show when={props.profile.planLabel}>
             {(label) => <span class="chip">{label()}</span>}
           </Show>
@@ -533,7 +538,13 @@ function ProviderProfileRow(
       </Show>
       <Show
         when={renaming()}
-        fallback={<ProfileIdentity profile={profile()} identity={props.identity} />}
+        fallback={
+          <ProfileIdentity
+            profile={profile()}
+            identity={props.identity}
+            title={profile().profileId}
+          />
+        }
       >
         <ProfileNameEditor
           name={draft() ?? ""}
