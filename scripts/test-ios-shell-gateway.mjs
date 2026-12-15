@@ -479,6 +479,12 @@ const server = createServer((req, res) => {
   }
   if (sessionMutationMode && url.pathname === "/session-mutations") {
     if (req.method === "POST") {
+      if (url.searchParams.get("reset") === "1") {
+        railShortcuts = [];
+        pinRejected = true;
+        sessions[1].label = "Synthetic session 1";
+        sessions[1].displayName = "Synthetic session 1";
+      }
       sessionListRejected = url.searchParams.get("rejectList") === "1";
       if (url.searchParams.get("rejectPin") === "1") {
         pinRejected = true;

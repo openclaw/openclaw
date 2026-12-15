@@ -12,7 +12,7 @@ final class CommandSessionsMutationUITests: XCTestCase {
         let fixture = try XCTUnwrap(environment["OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL"]
             .flatMap(URL.init(string:)))
         let setupCode = try XCTUnwrap(environment["OPENCLAW_IOS_LIVE_SETUP_CODE"])
-        try await self.setListRejected(true, fixture: fixture)
+        try await self.setListRejected(true, reset: true, fixture: fixture)
         let app = XCUIApplication()
         defer { app.terminate() }
         app.launchArguments = [
@@ -125,9 +125,12 @@ final class CommandSessionsMutationUITests: XCTestCase {
         self.waitForExpectations(timeout: 10)
     }
 
-    private func setListRejected(_ rejected: Bool, rejectNextPin: Bool = false, fixture: URL) async throws {
+    private func setListRejected(
+        _ rejected: Bool, rejectNextPin: Bool = false, reset: Bool = false, fixture: URL) async throws
+    {
         var query = [URLQueryItem(name: "rejectList", value: rejected ? "1" : "0")]
         if rejectNextPin { query.append(URLQueryItem(name: "rejectPin", value: "1")) }
+        if reset { query.append(URLQueryItem(name: "reset", value: "1")) }
         var request = URLRequest(url: fixture.appendingPathComponent("session-mutations")
             .appending(queryItems: query))
         request.httpMethod = "POST"
