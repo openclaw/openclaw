@@ -213,9 +213,8 @@ supervisor's shorter deadline. See
 
 For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
 seal. Without a reusable seal, an otherwise current-schema database can use
-bounded admission; Gateway startup can defer full verification only with an exact
-read-ready schema and a live background verifier. Required repair, migration, and
-corruption checks still apply. A forced stop does not necessarily trigger a full
+bounded admission; Gateway startup never runs a full integrity scan. Doctor
+migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
 foreground session scan, and this SQLite file-seal policy does not describe
 PostgreSQL-backed agent data. See
 [integrity and recovery](/reference/database-schemas/integrity-and-recovery).

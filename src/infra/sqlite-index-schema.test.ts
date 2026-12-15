@@ -156,11 +156,7 @@ describe("repairCanonicalSqliteIndexes", () => {
           materializedIndexSqlBytes += Buffer.byteLength(sql, "utf8");
         });
 
-        expect(
-          repairCanonicalSqliteIndexes(traced.database, "test database", schema, {
-            verifyPhysicalIntegrity: false,
-          }),
-        ).toEqual([]);
+        expect(repairCanonicalSqliteIndexes(traced.database, "test database", schema)).toEqual([]);
 
         expect(db.prepare("PRAGMA schema_version").get()).toEqual(before);
         expect(materializedIndexSqlBytes).toBeLessThanOrEqual(indexSqlBytes);
@@ -400,7 +396,9 @@ describe("repairCanonicalSqliteIndexes", () => {
 
       expect(() =>
         runSqliteIntegrityOperationSync(
-          verifyAndRepairCanonicalSqliteIndexSteps(db, "test database", expectedCatalog),
+          verifyAndRepairCanonicalSqliteIndexSteps(db, "test database", expectedCatalog, {
+            integrity: {},
+          }),
         ),
       ).toThrow(/integrity_check failed.*openclaw doctor --fix/iu);
       expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).not.toBe("ok");
@@ -476,9 +474,9 @@ describe("repairCanonicalSqliteIndexes", () => {
           .all(),
       ).toEqual([]);
 
-      expect(() => repairCanonicalSqliteIndexes(db, "test database", expectedCatalog)).toThrow(
-        /integrity_check failed.*openclaw doctor --fix/iu,
-      );
+      expect(() =>
+        repairCanonicalSqliteIndexes(db, "test database", expectedCatalog, { integrity: {} }),
+      ).toThrow(/integrity_check failed.*openclaw doctor --fix/iu);
       expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).not.toBe("ok");
     } finally {
       db.close();
@@ -524,11 +522,9 @@ describe("repairCanonicalSqliteIndexes", () => {
           }
           return constants.SQLITE_OK;
         });
-        expect(() =>
-          repairCanonicalSqliteIndexes(db, "test database", expectedCatalog, {
-            verifyPhysicalIntegrity: false,
-          }),
-        ).toThrow(/access to sqlite_(?:master|schema)\.(?:sql|tbl_name) is prohibited/iu);
+        expect(() => repairCanonicalSqliteIndexes(db, "test database", expectedCatalog)).toThrow(
+          /access to sqlite_(?:master|schema)\.(?:sql|tbl_name) is prohibited/iu,
+        );
       } finally {
         db.setAuthorizer(null);
         db.close();

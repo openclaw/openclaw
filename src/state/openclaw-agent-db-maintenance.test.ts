@@ -413,7 +413,7 @@ describe("asynchronous agent database maintenance admission", () => {
 });
 
 it.each(["quick", "full", "unspecified", "no-scope"] as const)(
-  "preserves %s integrity coverage when draining a real maintenance lease",
+  "applies %s integrity coverage when draining a real maintenance lease",
   async (mode) => {
     const { env, options, state } = fixture();
     const leaseId = claimOpenClawAgentDatabaseLease({
@@ -454,11 +454,15 @@ it.each(["quick", "full", "unspecified", "no-scope"] as const)(
                 expect(reads.queries).toContain(`PRAGMA integrity_check('${table}');`);
               }
               expect(reads.queries).not.toContain("PRAGMA integrity_check;");
-            } else {
+            } else if (mode === "full") {
               expect(reads.queries).not.toContain("PRAGMA quick_check;");
               expect(
                 reads.queries.filter((query) => query === "PRAGMA integrity_check;"),
               ).toHaveLength(1);
+            } else {
+              expect(
+                reads.queries.filter((query) => /^PRAGMA (quick|integrity)_check/u.test(query)),
+              ).toEqual([]);
             }
             expect(state.db.prepare("SELECT lease_id FROM agent_database_leases").all()).toEqual(
               [],

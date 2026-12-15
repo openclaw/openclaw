@@ -8,7 +8,6 @@ import { parseSqliteSessionEntryRecord } from "../config/sessions/session-entry-
 import { matchesSqliteMemorySearchFragment } from "../infra/database-engine/sqlite-memory-search-fragments.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
-import { assertSqliteTableIntegrity } from "../infra/sqlite-integrity.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { createSqliteTableContractReader } from "../infra/sqlite-schema-catalog.js";
 import {
@@ -297,9 +296,7 @@ function repairAndAssertAgentSchemaGroup(
   pathname: string,
   schemaSql: string,
 ): void {
-  repairCanonicalSqliteIndexes(database, pathname, schemaSql, {
-    verifyPhysicalIntegrity: false,
-  });
+  repairCanonicalSqliteIndexes(database, pathname, schemaSql);
   assertOpenClawAgentSchemaContains(database, pathname, schemaSql, "legacy");
 }
 
@@ -430,7 +427,7 @@ export function finishAgentSchemaMigration(
   schemaSql: string,
   requiresMaintenance: boolean,
   assertMigration: () => void,
-  integrity?: { tables: readonly string[]; foreignKeyTables?: readonly string[] },
+  foreignKeyTables?: readonly string[],
 ): void {
   const previousVersion = readSqliteUserVersion(db);
   const previousMetadata = readExistingAgentSchemaMeta(db);
@@ -445,13 +442,9 @@ export function finishAgentSchemaMigration(
     ),
   );
   assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
-  for (const table of integrity?.tables ?? []) {
-    if (tableExists(db, table)) {
-      assertSqliteTableIntegrity(db, pathname, table);
-    }
-  }
   if (requiresMaintenance) {
-    const checks = integrity?.foreignKeyTables?.map(
+    // The identity migration rewrites rows with foreign keys off; this validates that rewrite.
+    const checks = foreignKeyTables?.map(
       (table) => `PRAGMA foreign_key_check(${quoteSqliteIdentifier(table)})`,
     ) ?? ["PRAGMA foreign_key_check"];
     for (const check of checks) {

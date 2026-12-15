@@ -34,7 +34,6 @@ type RepairCanonicalSqliteIndexesOptions = {
   nonUniqueOnly?: boolean;
   validateAfterRepair?: () => void;
   validateUnchanged?: (readTable?: SqliteTableContractReader) => void;
-  verifyPhysicalIntegrity?: boolean;
   integrity?: SqliteIntegrityCheckOptions;
   deferredForeignKeyMismatch?: DeferredForeignKeyMismatch;
 };
@@ -61,20 +60,20 @@ export function* verifyAndRepairCanonicalSqliteIndexSteps(
   db: DatabaseSync,
   databaseLabel: string,
   schemaSql: SqliteSchemaSource,
-  options: Omit<RepairCanonicalSqliteIndexesOptions, "verifyPhysicalIntegrity"> & {
+  options: RepairCanonicalSqliteIndexesOptions & {
     diagnostics?: SqliteIntegrityDiagnostics;
     reuseIntegrity?: boolean;
   } = {},
 ): SqliteIntegrityOperation<string[]> {
-  const { diagnostics, reuseIntegrity, ...repairOptions } = options;
+  const { diagnostics, reuseIntegrity, integrity, ...repairOptions } = options;
   let deferredForeignKeyMismatch: DeferredForeignKeyMismatch | undefined;
   if (reuseIntegrity) {
     if (diagnostics) {
       diagnostics.integrityGateOutcome = "cached";
     }
-  } else {
+  } else if (integrity) {
     try {
-      yield* sqliteIntegrityCheckSteps(db, databaseLabel, diagnostics, options.integrity);
+      yield* sqliteIntegrityCheckSteps(db, databaseLabel, diagnostics, integrity);
     } catch (error) {
       deferredForeignKeyMismatch = foreignKeyMismatch(error);
       if (!deferredForeignKeyMismatch) {
@@ -86,7 +85,6 @@ export function* verifyAndRepairCanonicalSqliteIndexSteps(
   const indexesStartedAt = performance.now();
   const repairedIndexes = repairCanonicalSqliteIndexes(db, databaseLabel, schemaSql, {
     ...repairOptions,
-    verifyPhysicalIntegrity: false,
     deferredForeignKeyMismatch,
   });
   if (diagnostics) {
@@ -169,7 +167,7 @@ export function repairCanonicalSqliteIndexes(
       repairIndexes.add(index);
     }
 
-    if (options.verifyPhysicalIntegrity !== false) {
+    if (options.integrity) {
       try {
         assertSqliteIntegrity(db, databaseLabel, options.integrity);
       } catch (error) {
@@ -225,8 +223,10 @@ export function repairCanonicalSqliteIndexes(
       db.exec(`RELEASE SAVEPOINT ${savepoint};`);
       return [];
     }
-    for (const table of new Set([...repairIndexes].map((index) => index.tableName))) {
-      assertSqliteTableIntegrity(db, databaseLabel, table);
+    if (options.integrity) {
+      for (const table of new Set([...repairIndexes].map((index) => index.tableName))) {
+        assertSqliteTableIntegrity(db, databaseLabel, table);
+      }
     }
     options.validateAfterRepair?.();
     if (deferredForeignKeyMismatch) {

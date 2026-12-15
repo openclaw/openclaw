@@ -73,23 +73,6 @@ export function activateGatewayAgentDatabaseStartup(params: {
     isCurrent: params.isCurrent,
     preparationReady: params.preparationReady,
     waitForPostReadyWork: params.waitForPostReadyWork,
-    verifyIntegrity: (input) =>
-      runWithSpawnBroker(broker, async () => {
-        const { verifyAgentDatabaseStartupIntegrity } =
-          await import("../state/agent-database-startup-verification.js");
-        await verifyAgentDatabaseStartupIntegrity({
-          ...input,
-          assertCurrent: input.configurationBound
-            ? createPreparationGuard(
-                input.agentId,
-                input.paths,
-                input.env,
-                input.signal,
-                input.assertCurrent,
-              )
-            : input.assertCurrent,
-        });
-      }),
     captureReadAdmission: ({ agentId, paths, env, signal, assertCurrent }) =>
       createPreparationGuard(agentId, paths, env, signal, assertCurrent),
     openAgent: ({ agentId, paths, env, signal, assertCurrent }) =>

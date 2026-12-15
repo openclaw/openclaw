@@ -1501,7 +1501,7 @@ unrelated agent history. A committed version step keeps an earlier full
 verification of the same file, for example from a clean-close seal, so restarts
 after the update do not rescan it; see
 [version migrations keep full verification](/reference/database-schemas/integrity-and-recovery#version-migrations-keep-full-verification).
-Otherwise the next Gateway start checks the whole database in the background. Other structural
+Otherwise full verification stays owed until Doctor or explicit verification runs it. Other structural
 corruption and corruption in the migration's affected tables still refuse the
 migration; quarantine and rollback behavior are unchanged.
 Historical upgrades use the same default even when recovery requires a full-file
@@ -1531,11 +1531,10 @@ databases. A successful quick check is never recorded as a full verification.
 Ordinary post-migration Doctor/update opens with no seal use bounded admission
 when the agent schema is current and there is no corruption evidence. They retain
 that file-bound admission across same-process reopens, including an incomplete
-checkpoint, without claiming a full verification or publishing a seal. The next
-Gateway startup runs full integrity and foreign-key verification in the
-background; readiness does not wait for it. Proven corruption revokes admission.
-Required index repairs, rejected proof, crash recovery, revoked validation, and
-explicit FULL policy retain their required checks. Whole-file checks required by
+checkpoint, without claiming a full verification or publishing a seal. Gateway
+startup and runtime opens run no integrity or foreign-key scan; SQLite reports
+corruption when it reads a damaged page. Explicit FULL policy retains its
+required checks. Whole-file checks required by
 synchronous agent openers run in the integrity child. Pending migrations still
 require their scoped pre-mutation checks, and update canaries retain foreground
 verification.

@@ -401,7 +401,7 @@ function* openOpenClawAgentDatabaseSteps(
           agentId,
           pathname,
           {
-            runtimeAdmission: !preparedLease?.startupIntegrityRequired,
+            runtimeAdmission: true,
             diagnostics,
             verification,
             reuseRuntimeIntegrity:

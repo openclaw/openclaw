@@ -98,9 +98,6 @@ export type DoctorSessionSqliteOptions = {
   env?: NodeJS.ProcessEnv;
   mode: DoctorSessionSqliteMode;
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
-  selectStartupTargets?: (
-    targets: readonly SessionSqliteMigrationTargetInput[],
-  ) => readonly SessionSqliteMigrationTargetInput[];
   integrityCheck?: "quick" | "full";
   store?: string;
 };

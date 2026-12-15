@@ -16,7 +16,6 @@ import {
   resolveImmutableSqliteFileUri,
 } from "./node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { moveSqliteFilesAside } from "./sqlite-recovery-files.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { truncateSqliteWal } from "./sqlite-wal-checkpoint.js";
@@ -103,7 +102,6 @@ function checkpoint(target: Target, maintenance: OpenClawStateLeaseContext): voi
   try {
     assertOpenClawAgentDatabaseOwner(database, { agentId: target.agentId, pathname: target.path });
     assertSupportedAgentMigrationSchemas(database, target.path, readSqliteUserVersion(database));
-    assertSqliteIntegrity(database, target.path);
     maintenance.assertOwned();
     truncateSqliteWal(database, target.path);
   } finally {

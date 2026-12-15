@@ -36,7 +36,6 @@ import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
   resetMemoryCoreDreamingStateForTests,
-  seedMemoryIndexWithOrphanedProvenance,
   shortTermTestState as shortTermTesting,
 } from "./test-helpers.js";
 
@@ -1119,28 +1118,6 @@ it.each([
     );
   },
 );
-
-it("fails index --force after full verification records orphaned provenance", async () => {
-  const stateDir = path.join(fixtureRoot, `corrupt-state-${workspaceCaseId++}`);
-  const workspaceDir = path.join(fixtureRoot, `corrupt-workspace-${workspaceCaseId++}`);
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  const databasePath = await seedMemoryIndexWithOrphanedProvenance();
-  const cfg = indexConfig(workspaceDir, {
-    model: "",
-    rememberAcrossConversations: false,
-    cache: { enabled: false },
-    query: { hybrid: { enabled: true } },
-  });
-  getRuntimeConfig.mockReturnValue(cfg);
-  await useRealManager();
-  const error = spyRuntimeErrors(defaultRuntime);
-  const log = spyRuntimeLogs(defaultRuntime);
-  await run(["index", "--force"]);
-  expect(resolveOpenClawAgentSqlitePath({ agentId: "main" })).toBe(databasePath);
-  expect(process.exitCode).toBe(1);
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("SQLite foreign_key_check failed"));
-  expectNotLogged(log, "Memory index updated");
-});
 
 it.each([
   [

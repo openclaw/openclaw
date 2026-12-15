@@ -760,10 +760,7 @@ try {
         },
         undefined,
       );
-      expect(inspection?.startupMetrics).toMatchObject({
-        stateIntegrityCheckCount: 0,
-        stateSealCount: 1,
-      });
+      expect(inspection?.startupMetrics).toEqual({ stateSealCount: 1 });
     }
   });
 });

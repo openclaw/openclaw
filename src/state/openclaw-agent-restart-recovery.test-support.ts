@@ -137,6 +137,8 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
       {
         using db = openNodeSqliteDatabase(pathname);
         db.exec("UPDATE session_key_contract SET canonical_ready=NULL");
+        // Startup index repair is the preparation work that keeps main pending.
+        db.exec("DROP INDEX idx_agent_session_nodes_active");
       }
       invalidateValidation(pathname, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(pathname);
@@ -212,12 +214,10 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             log: { info() {}, warn },
           };
           activateGatewayAgentDatabaseStartup(startup);
-          if (outcome === "read-pending") {
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
-          } else {
+          if (outcome !== "read-pending") {
             await withinTest(openingEntered.promise, signal);
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
           }
+          expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
           await admission.waitForAgentPreparation("ready", { signal });
           expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
             code: "agent-database-inspection-pending",
@@ -232,11 +232,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             expect(
               (await readSessionEntryReadOnlyInWorker(readyScope))?.resumeAfterRestart,
             ).toBeUndefined();
-          }
-          if (outcome !== "read-pending") {
-            expect((await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart).toEqual(
-              marker,
-            );
           }
           expect(warn).toHaveBeenCalledWith(
             "Agent main resume deferred: agent database unavailable (agent-database-inspection-pending)",

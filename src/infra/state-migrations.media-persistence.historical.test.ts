@@ -196,7 +196,7 @@ it.each([
             ],
           })
         : [];
-      const result = await migrateLegacyMediaPersistence({ env });
+      const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
       result.changes.unshift(...preMigrationChanges);
       if (scenario === "cleanup failure") {
         expect(removedSearchRows).toBe(1);
@@ -737,7 +737,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
       });
     quarantine();
 
-    const result = await migrateLegacyMediaPersistence({ env });
+    const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
 
     expect(result.warnings).toEqual([]);
     expect(result.changes).toContain(
@@ -763,7 +763,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
 
     closeOpenClawAgentDatabasesForTest();
     quarantine();
-    const resumed = await migrateLegacyMediaPersistence({ env });
+    const resumed = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
     expect(resumed).toEqual({ changes: [], warnings: [] });
     expect(openOpenClawAgentDatabase(options).db.prepare(payloadSql).all()).toEqual(rows);
   }));

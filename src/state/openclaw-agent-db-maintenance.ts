@@ -145,6 +145,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       path: pathname,
       env,
       register: options.register,
+      integrityCheck: "quick",
     });
     await runSqliteIntegrityOperationInWorker(operation, {
       busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,

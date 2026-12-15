@@ -163,15 +163,12 @@ function ensureAgentSchema(
       const metadata = readExistingAgentSchemaMeta(db);
       assertExistingAgentSchemaOwner(metadata, agentId, pathname);
       const previousVersion = assertSupportedAgentSchemaVersion(db, pathname);
-      const integrity = resolveSchemaMigrationIntegrityCheck(
-        {
-          kind: "agent",
-          foundVersion: previousVersion,
-          supportedVersion: targetVersion,
-          versionMigrationOnly,
-        },
-        integrityCheck,
-      );
+      const migration = {
+        kind: "agent" as const,
+        foundVersion: previousVersion,
+        supportedVersion: targetVersion,
+        versionMigrationOnly,
+      };
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
       const schemaMigration =
         previousVersion < targetVersion && (previousVersion > 0 || metadata !== null);
@@ -298,10 +295,7 @@ function ensureAgentSchema(
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
-          repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-            verifyPhysicalIntegrity: false,
-            integrity,
-          });
+          repairCanonicalSqliteIndexes(db, pathname, schemaSql);
         }
         finishAgentSchemaMigration(
           db,
@@ -311,22 +305,10 @@ function ensureAgentSchema(
           schemaSql,
           identityMigration,
           assertMigration,
-          schemaMigration
-            ? {
-                tables: resolveSchemaMigrationIntegrityTables({
-                  kind: "agent",
-                  foundVersion: previousVersion,
-                  supportedVersion: targetVersion,
-                  versionMigrationOnly,
-                }),
-                ...(integrity.schemaOnly
-                  ? {
-                      foreignKeyTables: (integrity.tables ?? []).filter((table) =>
-                        tableExists(db, table),
-                      ),
-                    }
-                  : {}),
-              }
+          identityMigration && integrityCheck !== "full" && previousVersion > 0
+            ? resolveSchemaMigrationIntegrityTables(migration).filter((table) =>
+                tableExists(db, table),
+              )
             : undefined,
         );
       };
@@ -362,10 +344,7 @@ function ensureAgentSchema(
           }
         }
         const previousSchema = getOpenClawAgentMigrationSchema(previousVersion);
-        repairCanonicalSqliteIndexes(db, pathname, previousSchema, {
-          verifyPhysicalIntegrity: false,
-          integrity,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, previousSchema);
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
@@ -383,7 +362,13 @@ function ensureAgentSchema(
       if (previousVersion === AGENT_MEDIA_SCHEMA_VERSION) {
         ensureSessionAdditiveColumns(db);
         ensureLegacySessionEntryValidityTriggers(db);
-        assertSqliteIntegrity(db, pathname, integrity);
+        if (integrityCheck) {
+          assertSqliteIntegrity(
+            db,
+            pathname,
+            resolveSchemaMigrationIntegrityCheck(migration, integrityCheck),
+          );
+        }
         migrateMemoryChunkMetadataSchema(db);
         assertOpenClawAgentSchemaContains(
           db,
@@ -403,10 +388,7 @@ function ensureAgentSchema(
           migrateMemoryChunkMetadataSchema(db);
           db.exec(schemaSql);
         }
-        repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-          verifyPhysicalIntegrity: false,
-          integrity: integrityCheck ? integrity : undefined,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, schemaSql);
         if (previousVersion === 16) {
           repairAndAssertOpenClawAgentV16Validity(db, pathname, schemaSql);
         }
@@ -490,10 +472,7 @@ function ensureAgentSchema(
 
 export function ensureOpenClawAgentDatabaseSchema(
   db: DatabaseSync,
-  options: OpenClawAgentDatabaseOptions & {
-    register?: boolean;
-    integrityCheck?: "quick" | "full";
-  },
+  options: Parameters<typeof ensureOpenClawAgentDatabaseSchemaSteps>[1],
 ): void {
   runSqliteIntegrityOperationSync(ensureOpenClawAgentDatabaseSchemaSteps(db, options));
 }

@@ -10,7 +10,6 @@ import {
 import { LruCache } from "../infra/lru-cache.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import type { SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
 import {
@@ -476,12 +475,6 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
   validation?: OpenClawAgentDatabaseValidation;
   existingIdentity?: DatabaseFileIdentity;
   integrityRevoked?: boolean;
-  startupIntegrityRequired?: boolean;
-  startupRepair?: (
-    check: SqliteIntegrityCheck,
-    error: unknown,
-    assertCurrent: () => void,
-  ) => boolean;
   claim(onVerification?: OpenClawAgentIntegrityVerificationReceiver): string;
 } {
   const database = { ...sharedDatabase };

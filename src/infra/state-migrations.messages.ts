@@ -2,10 +2,7 @@ import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import {
-  listAgentDatabaseAdmissionRefusals,
-  listAgentDatabaseStartupFtsRepairs,
-} from "../state/agent-database-admission.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import type {
   LegacyStateMigrationStepPlan,
   LegacyStateMigrationStepReceipt,
@@ -64,22 +61,15 @@ export function readStartupMigrationWarning(includeSensitive = true): string | u
   const admissionWarnings = listAgentDatabaseAdmissionRefusals()
     .filter((refusal) => refusal.code !== "agent-database-inspection-pending")
     .map((refusal) => `${refusal.reason}\n${refusal.repairHint}`);
-  const repairs = listAgentDatabaseStartupFtsRepairs();
-  const needsAttention = Boolean(startupMigrationDetails || admissionWarnings.length);
-  const details = [
-    startupMigrationDetails,
-    formatStartupMigrationDetails([...admissionWarnings, ...repairs]),
-  ]
+  const details = [startupMigrationDetails, formatStartupMigrationDetails(admissionWarnings)]
     .filter(Boolean)
     .join("\n");
   if (!details) {
     return undefined;
   }
   return includeSensitive
-    ? `${boundStartupMigrationDetails(details)}${needsAttention ? `\n${STARTUP_MIGRATION_FOLLOW_UP}` : ""}`
-    : needsAttention
-      ? `Startup migrations need attention. ${STARTUP_MIGRATION_FOLLOW_UP}`
-      : "Startup rebuilt stale search indexes; see startup log.";
+    ? `${boundStartupMigrationDetails(details)}\n${STARTUP_MIGRATION_FOLLOW_UP}`
+    : `Startup migrations need attention. ${STARTUP_MIGRATION_FOLLOW_UP}`;
 }
 
 export function mergeNotices(sources: NoticeSource[]): string[] {

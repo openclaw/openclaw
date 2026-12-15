@@ -24,10 +24,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  seedMemoryForgetTombstones,
-  verifyMemoryDatabaseCorruptionForTest,
-} from "../test-helpers.js";
+import { seedMemoryForgetTombstones } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -145,31 +142,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(shared.db.prepare("SELECT COUNT(*) AS count FROM memory_index_chunks").get()).toEqual({
       count: 1,
     });
-  });
-
-  it("rejects shared integrity failure before exposing a manager", async () => {
-    const shared = sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" });
-    await closeOpenClawAgentDatabasesAsync();
-    {
-      using damaged = new DatabaseSync(shared.path);
-      damaged.exec(`
-        PRAGMA foreign_keys = OFF;
-        CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
-        CREATE TABLE fixture_child (parent_id INTEGER REFERENCES fixture_parent(id));
-        INSERT INTO fixture_child VALUES (1);
-      `);
-      expect(damaged.prepare("PRAGMA foreign_key_check").all()).toEqual([
-        { table: "fixture_child", rowid: 1, parent: "fixture_parent", fkid: 0 },
-      ]);
-    }
-    await verifyMemoryDatabaseCorruptionForTest(shared.path);
-    const result = await memoryIndex.getMemorySearchManager({
-      runInBackgroundContext: runInMemoryTestBackgroundContext,
-      cfg: createConfig(),
-      agentId: "main",
-    });
-    expect(result.manager).toBeNull();
-    expect(result.error).toMatch(/foreign_key_check/);
   });
 
   it("resumes vector writes after another manager publishes an empty rebuild", async () => {

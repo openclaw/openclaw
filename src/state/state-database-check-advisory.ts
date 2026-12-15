@@ -1,6 +1,6 @@
+import fs from "node:fs";
 import { currentStateDatabaseSealSchema } from "./openclaw-database-seal-schema.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
-import { readStateDatabaseCheckSize } from "./state-database-check-progress.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
 
 export function describeStateDatabaseCheck(targets: DatabaseTarget[]) {
@@ -12,7 +12,9 @@ export function describeStateDatabaseCheck(targets: DatabaseTarget[]) {
   return {
     schema,
     additivePredecessor: additivePredecessor?.before,
-    bytes: readStateDatabaseCheckSize(state.path),
+    bytes:
+      (fs.statSync(state.path, { throwIfNoEntry: false })?.size ?? 0) +
+      (fs.statSync(`${state.path}-wal`, { throwIfNoEntry: false })?.size ?? 0),
     fullCheck: state.version >= OPENCLAW_STATE_SCHEMA_VERSION,
   };
 }

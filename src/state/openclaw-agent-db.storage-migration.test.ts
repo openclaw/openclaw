@@ -317,14 +317,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
           expect(legacySnapshot(reader)).toEqual(before);
         }
       });
-      const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
-      try {
-        await publish();
-        expect(observer.queries).toContain("PRAGMA integrity_check('session_nodes');");
-        expect(observer.queries).toContain("PRAGMA integrity_check('session_windows');");
-      } finally {
-        observer.restore();
-      }
+      await publish();
       write.mockRestore();
       expect(observedPublication).toBe(true);
       const after = legacySnapshot(reader);
@@ -635,11 +628,13 @@ it("finishes a version-only v46 upgrade without scanning unchanged session table
             versionMigrationOnly: true,
           }),
         );
-        expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
-          "PRAGMA integrity_check('schema_meta');",
-          "PRAGMA integrity_check('trajectory_archive_runs');",
-          "PRAGMA integrity_check('trajectory_archive_state');",
-        ]);
+        expect(
+          observer.queries.filter((sql) =>
+            /^PRAGMA (?:integrity|quick)_check\b(?!\('(?:schema_meta|trajectory_archive_\w+)'\))/u.test(
+              sql,
+            ),
+          ),
+        ).toEqual([]);
       } finally {
         observer.restore();
       }

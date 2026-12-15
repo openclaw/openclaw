@@ -17,7 +17,6 @@ import {
 type InspectionError = NativeErrorResponse & { stateError?: OpenClawStateWorkerErrorPayload };
 
 export type AgentSchemaInspectionResponse =
-  | { requestId: number; stateIntegrityCheck: true }
   | { requestId: number; ok: false; error: InspectionError }
   | {
       requestId: number;
