@@ -351,7 +351,7 @@ describe("sendMessageMatrix durable delivery", () => {
     expect(sendMessage.mock.calls[0]?.[2]).toMatch(/^oc_/);
   });
 
-  it("retries a stored partial-delivery plan and settles partial instead of delivered", async () => {
+  it("settles only captioned retries of a stored partial-delivery plan as partial", async () => {
     const deliveryIdentity = resolveMatrixDurableDeliveryIdentity({
       queueId: "queue-partial-retry",
       partIndex: 0,
@@ -411,13 +411,23 @@ describe("sendMessageMatrix durable delivery", () => {
       );
     mockDurableSend((transactionId) => `$${transactionId}`);
     const onDeliveryResult = vi.fn();
-
-    const error: unknown = await send("answer", {
+    const retryOpts = {
       accountId: "default",
       deliveryQueueId: deliveryIdentity.queueId,
       deliveryPartIndex: deliveryIdentity.partIndex,
       deliveryPartCount: deliveryIdentity.partCount,
       onDeliveryResult,
+    };
+
+    await expect(send("answer", retryOpts)).rejects.toThrow(
+      "Matrix missing-attachment delivery plan requires an attachment retry",
+    );
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(onDeliveryResult).not.toHaveBeenCalled();
+
+    const error: unknown = await send("answer", {
+      ...retryOpts,
+      mediaUrl: "https://example.com/missing.pdf",
     }).catch((caught: unknown) => caught);
 
     const acceptedIds = plannedEvents.map((event) => `$${event.transactionId}`);

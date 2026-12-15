@@ -131,6 +131,9 @@ export async function sendMessageMatrix(
             wireEventType: wireEventType!,
           })
         : null;
+      if (storedPlan && isMatrixMissingAttachmentPlan(storedPlan) && !opts.mediaUrl) {
+        throw new Error("Matrix missing-attachment delivery plan requires an attachment retry");
+      }
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
