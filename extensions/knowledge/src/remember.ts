@@ -406,7 +406,11 @@ export function planRemember(
         retained = retained === undefined ? r : null;
         continue;
       }
-      if (submitted && !datedImport && (item.kind === "event" || recorded !== assertion)) {
+      if (
+        submitted &&
+        !datedImport &&
+        (item.kind === "event" || (item.kind === "commitment" && omitted) || recorded !== assertion)
+      ) {
         if (r.metadata.attribution !== input.attribution || r.body.trim() !== item.text.trim()) {
           continue;
         }

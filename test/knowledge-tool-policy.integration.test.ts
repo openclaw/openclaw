@@ -170,11 +170,8 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const clock = "The pass expires at 5pm UTC on May 1, 2025.";
   const note = [text, annual, day, permit, timed, noon, clock, original].join("\n\n");
   const { f, file, workspace } = await openImport(note);
-  const save = (
-    bounds: { valid_from?: string; expires_at?: string },
-    claim = text,
-    excerpt = claim,
-  ) =>
+  type Bounds = { valid_from?: string; expires_at?: string };
+  const save = (bounds: Bounds, claim = text, excerpt = claim) =>
     f.tool(progress, {
       operation: "save",
       file: { path: file.path },
@@ -262,17 +259,19 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   });
 });
 
-it.each(["event", "commitment", "mixed"])(
+it.each(["event", "commitment", "mixed", "dashes"])(
   "distinguishes %s dates across saves and retries",
   async (scenario) => {
-    const kind = scenario === "commitment" ? "commitment" : "event";
+    const kind = scenario === "event" || scenario === "mixed" ? "event" : "commitment";
     const text = kind === "event" ? "The gallery opened." : "File the report.";
     const field = kind === "event" ? "occurred_at" : "due_at";
     const first = { kind, text, [field]: "2025-04-01" };
     const second = { kind, text, [field]: "2025-04-02" };
     const extra = { kind: "fact", text: "A new fact." };
-    const prefix = scenario === "mixed" ? "- 2025-04-02 — " : "2025-04-02: ";
-    const excerpt = ["2025-04-01: " + text, prefix + text, extra.text].join("\n");
+    const left = scenario === "dashes" ? "- 2025-04-01 — " : "2025-04-01: ";
+    const dash = scenario === "mixed" || scenario === "dashes";
+    const right = dash ? "- 2025-04-02 — " : "2025-04-02: ";
+    const excerpt = [left + text, right + text, extra.text].join("\n");
     const { f, file } = await openImport(excerpt);
     const save = (items: { kind: string; text: string }[]) =>
       f.tool(progress, { operation: "save", file, result: { excerpt, items } });
@@ -284,7 +283,7 @@ it.each(["event", "commitment", "mixed"])(
     } else {
       expect(await save([first, second])).toMatchObject({ saved: 2, unresolvedDate: true });
     }
-    expect(await save([first, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
+    expect(await save([first, second, extra])).toMatchObject({ saved: 1, alreadyKnown: 2 });
     expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(3);
   },
 );

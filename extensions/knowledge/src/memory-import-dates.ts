@@ -96,9 +96,14 @@ export function memoryImportQuote(
   if (!value || !(validSourceDate(value) || isOccurrencePeriod(value))) {
     return undefined;
   }
-  const quote = value + ": " + item.text;
-  const index = lines.indexOf(quote);
-  return index >= 0 && index === lines.lastIndexOf(quote) ? quote : undefined;
+  const matches = lines.filter((line) => {
+    const plain = line.replace(listMarker, "");
+    const entry = datedEntry(plain);
+    return entry
+      ? entry.text === item.text && matchesDate(entry.date, value)
+      : plain === value + ": " + item.text;
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function memoryImportSentences(entries: readonly string[]) {
