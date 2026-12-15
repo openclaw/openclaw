@@ -153,6 +153,12 @@ export function createToolTerminalObserver(
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
     const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const targetEffectReceipt = isDispatch ? readToolEffectReceipt(targetResult) : undefined;
+    const targetExecutionStarted = isDispatch
+      ? executionStarted &&
+        (trackedDispatchedTarget?.executionStarted ?? true) &&
+        targetEffectReceipt?.state !== "not_started"
+      : executionStarted;
     const receipt = isKnowledgeRemember
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
@@ -193,24 +199,25 @@ export function createToolTerminalObserver(
               buildToolMutationState(dispatchedCoreToolName, dispatchedInput).mutatingAction)
           : false;
       const mutatingAction =
-        executionStarted && (mutation.mutatingAction || dispatchedTargetMutating);
+        targetExecutionStarted && (mutation.mutatingAction || dispatchedTargetMutating);
       const dispatchedSkillRecoverable =
         Boolean(dispatchedCoreToolName) &&
         !dispatchedSideEffectPluginId &&
         isRecoverableSkillToolName(dispatchedCoreToolName!);
       const skillLookupRecoverable =
-        executionStarted &&
+        targetExecutionStarted &&
         !mutatingAction &&
         (isDispatch
           ? dispatchedSkillRecoverable
           : isRecoverableSkillToolName(observation.toolName));
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
-        (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
+        (targetExecutionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
       const dispatchedToolName = isDispatch
         ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
         : undefined;
-      const conflicted = executionStarted && receipt?.state === "conflict" ? requestId : undefined;
+      const conflicted =
+        targetExecutionStarted && receipt?.state === "conflict" ? requestId : undefined;
       const conflictMessage =
         isDispatch && conflicted
           ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
@@ -231,7 +238,7 @@ export function createToolTerminalObserver(
             }
           : {}),
         ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
-        executionStarted,
+        executionStarted: targetExecutionStarted,
         mutatingAction,
       };
       if (conflicted) {

@@ -5,6 +5,7 @@ export type DispatchedToolExecutionTarget = {
   name: string;
   source: string;
   input: unknown;
+  executionStarted?: boolean;
   sideEffectPluginId?: string;
 };
 

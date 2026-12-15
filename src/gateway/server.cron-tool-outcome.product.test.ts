@@ -52,12 +52,12 @@ it.each([
     expectedErrorPattern: /Subagents failed/i,
   },
   {
-    name: "preserves ok outcome when direct read failure follows browser snapshot failure before write",
+    name: "preserves ok outcome when direct read failure follows direct subagents failure before write",
     toolSearch: false,
     steps: [
       {
-        name: "browser",
-        args: { action: "snapshot", targetId: "closed-tab" },
+        name: "subagents",
+        args: { action: "cancel", runId: "outside-tree" },
       },
       {
         name: "read",
@@ -229,9 +229,13 @@ it.each([
     expect(errors).toEqual([]);
     expect(stepIndex).toBe(steps.length + 1);
     const transcript = requestBodies.join("\n");
+    expect(transcript).not.toMatch(/Tool (subagents|read|write|dispatch_action) not found/i);
+    expect(transcript).toContain("outside-tree");
     if (toolSearch) {
       expect(transcript).not.toContain("Unknown tool id: skills_read");
       expect(transcript).toContain("missing-skill");
+    } else {
+      expect(transcript).toContain("missing-file.md");
     }
     expect(runResult).toMatchObject({ ok: true, enqueued: true });
     const entry = runs.entries?.[0];
