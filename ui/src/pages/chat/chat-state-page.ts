@@ -385,7 +385,7 @@ export function createPageState(
       );
     }
   };
-  state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id);
+  state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
     moveQueuedChatMessage(state, id, targetId);
