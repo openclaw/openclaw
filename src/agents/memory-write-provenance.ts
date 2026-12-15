@@ -9,6 +9,7 @@ import {
   recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
+import { prepareAgentWorkspaceMemoryResource } from "./workspace-access.js";
 
 export type MemoryWriteProvenanceObserver = {
   classifies: (absolutePath: string) => Promise<boolean>;
@@ -29,6 +30,13 @@ type ProvenanceWriteOperations = {
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer | string>;
   writeFile: (absolutePath: string, content: string, signal?: AbortSignal) => Promise<void>;
   remove?: (absolutePath: string) => Promise<void>;
+};
+
+type MemoryArtifactMutationTarget = {
+  relativePath: string;
+  workspaceDir: string;
+  resourceId: string | null;
+  readContent: () => Promise<Buffer | undefined>;
 };
 
 export function withMemoryWriteProvenance<T extends ProvenanceWriteOperations>(
@@ -103,6 +111,7 @@ export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
   resolveHostPath?: (filePath: string) => string | undefined | Promise<string | undefined>;
+  resolveMutationPath?: (filePath: string) => string | Promise<string>;
   resolveOriginClass: () => "agent" | "untrusted";
   sessionId?: string;
   sessionKey?: string;
@@ -137,41 +146,111 @@ export function createMemoryWriteProvenanceObserver(params: {
       return undefined;
     }
   };
+  const resolveTargets = async (absolutePath: string) => {
+    const host = await resolveAddress(absolutePath);
+    const targets: MemoryArtifactMutationTarget[] = host
+      ? [{ ...host, resourceId: null, readContent: () => readHostContent(host.hostPath) }]
+      : [];
+    const [root, target] = params.resolveMutationPath
+      ? await Promise.all([
+          params.resolveMutationPath(params.mutationRoot),
+          params.resolveMutationPath(absolutePath),
+        ])
+      : await resolveFilesystemPathPair([params.mutationRoot, absolutePath]);
+    const relativePath = resolveMemoryRelativePath(root, target);
+    if (!relativePath) {
+      return targets;
+    }
+    const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
+    if (!resource) {
+      return targets;
+    }
+    targets.push({
+      relativePath,
+      workspaceDir: params.workspaceDir,
+      resourceId: resource.resourceId,
+      readContent: async () => {
+        try {
+          const maintenance = resource.access.memoryFiles?.maintenance;
+          return maintenance
+            ? await maintenance.readFile(path.join(params.workspaceDir, relativePath))
+            : await resource.access.bridge.readFile({ filePath: relativePath });
+        } catch (error) {
+          if (!isMissingPathError(error) && !isMissingPathError(readErrorCause(error))) {
+            throw error;
+          }
+          return undefined;
+        }
+      },
+    });
+    return targets;
+  };
+  const settleAll = async (operations: Array<Promise<unknown>>) => {
+    const results = await Promise.allSettled(operations);
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (errors.length) {
+      throw new AggregateError(errors, "Memory provenance settlement failed");
+    }
+  };
   return {
-    classifies: async (absolutePath) => (await resolveAddress(absolutePath)) !== undefined,
+    classifies: async (absolutePath) => (await resolveTargets(absolutePath)).length > 0,
     write: async ({ absolutePath, contentBefore, contentAfter, commit }) => {
-      const address = await resolveAddress(absolutePath);
+      const targets = await resolveTargets(absolutePath);
+      const address = targets[0];
       if (!address) {
         await commit();
         return;
       }
       const { relativePath } = address;
-      if (resolveHostPath) {
-        const before = await readHostContent(address.hostPath);
-        const reservation = await reserveMemoryArtifactWriteProvenance({
-          workspaceDir: address.workspaceDir,
-          relativePath,
-          contentBefore: before ?? new Uint8Array(),
-          contentAfter,
-          originClass: params.resolveOriginClass(),
-          observedAt: now(),
-          sessionId: params.sessionId,
-          sessionKey: params.sessionKey,
-        });
+      if (resolveHostPath || targets.some((target) => target.resourceId !== null)) {
+        const reservations: Array<{
+          target: (typeof targets)[number];
+          before: Buffer | undefined;
+          reservation: Awaited<ReturnType<typeof reserveMemoryArtifactWriteProvenance>>;
+        }> = [];
+        try {
+          for (const target of targets) {
+            const before = await target.readContent();
+            const reservation = await reserveMemoryArtifactWriteProvenance({
+              workspaceDir: target.workspaceDir,
+              resourceId: target.resourceId,
+              relativePath: target.relativePath,
+              contentBefore: before ?? new Uint8Array(),
+              contentAfter,
+              originClass: params.resolveOriginClass(),
+              observedAt: now(),
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+            });
+            reservations.push({ target, before, reservation });
+          }
+        } catch (error) {
+          await settleAll(
+            reservations.map(({ reservation }) => Promise.resolve(reservation?.rollback())),
+          );
+          throw error;
+        }
         try {
           await commit();
         } finally {
-          const after = await readHostContent(address.hostPath);
-          if (after && !before?.equals(after)) {
-            await reservation?.commit(after);
-          } else {
-            await reservation?.rollback();
-          }
+          await settleAll(
+            reservations.map(async ({ target, before, reservation }) => {
+              const after = await target.readContent();
+              if (after && !before?.equals(after)) {
+                await reservation?.commit(after);
+              } else {
+                await reservation?.rollback();
+              }
+            }),
+          );
         }
         return;
       }
       const rollback = await recordMemoryArtifactWriteProvenance({
         workspaceDir: address.workspaceDir,
+        resourceId: null,
         relativePath,
         contentBefore,
         contentAfter,
@@ -195,32 +274,45 @@ export function createMemoryWriteProvenanceObserver(params: {
       }
     },
     remove: async ({ absolutePath, contentBefore, commit }) => {
-      const address = await resolveAddress(absolutePath);
-      if (!address) {
+      const targets = await resolveTargets(absolutePath);
+      if (targets.length === 0) {
         await commit();
         return;
       }
-      const before = resolveHostPath ? await readHostContent(address.hostPath) : contentBefore;
+      const observe =
+        Boolean(resolveHostPath) || targets.some((target) => target.resourceId !== null);
+      const observed = await Promise.all(
+        targets.map(async (target) => ({
+          target,
+          before: observe ? await target.readContent() : contentBefore,
+        })),
+      );
       let committed = false;
       try {
         await commit();
         committed = true;
       } finally {
-        const removed = resolveHostPath
-          ? before !== undefined && (await readHostContent(address.hostPath)) === undefined
-          : committed;
-        if (removed && before !== undefined) {
-          const { relativePath } = address;
-          try {
-            await clearMemoryArtifactProvenance({
-              workspaceDir: address.workspaceDir,
-              relativePath,
-              contentBefore: before,
-            });
-          } catch (error) {
-            logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
-          }
-        }
+        await settleAll(
+          observed.map(async ({ target, before }) => {
+            const removed = observe
+              ? before !== undefined && (await target.readContent()) === undefined
+              : committed;
+            if (!removed || before === undefined) {
+              return;
+            }
+            const { relativePath } = target;
+            try {
+              await clearMemoryArtifactProvenance({
+                workspaceDir: target.workspaceDir,
+                resourceId: target.resourceId,
+                relativePath,
+                contentBefore: before,
+              });
+            } catch (error) {
+              logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
+            }
+          }),
+        );
       }
     },
   };

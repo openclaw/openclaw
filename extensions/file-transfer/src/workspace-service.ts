@@ -100,6 +100,10 @@ export function registerNodeWorkspaces(api: OpenClawPluginApi): void {
           });
           releases.push(
             registerAgentWorkspaceAccess(entry.workspaceDir, {
+              memoryResource: {
+                version: 1,
+                id: JSON.stringify(["node", entry.nodeId, entry.remoteRoot]),
+              },
               ...(ctx.openNodeDuplex
                 ? {
                     ...createNodeWorkspaceSkills({

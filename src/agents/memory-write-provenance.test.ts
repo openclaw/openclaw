@@ -33,12 +33,12 @@ it("classifies pending host bytes while the workspace bridge still serves the ol
       resolveHostPath: (filePath) => filePath,
       resolveOriginClass: () => originClass,
     });
-    const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md" };
+    const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md", resourceId: null };
     const classes = async () => ({
       read: (await readMemoryArtifactProvenance(address))?.originClass,
-      listed: (await listMemoryArtifactProvenance({ workspaceDir: tempRoot })).find(
-        (entry) => entry.relativePath === address.relativePath,
-      )?.provenance.originClass,
+      listed: (
+        await listMemoryArtifactProvenance({ workspaceDir: tempRoot, resourceId: null })
+      ).find((entry) => entry.relativePath === address.relativePath)?.provenance.originClass,
     });
     await observer.write({
       absolutePath: target,

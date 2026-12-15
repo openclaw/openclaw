@@ -141,6 +141,16 @@ files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
 and consume the classifier's `readSources` input; otherwise automatic remote
 Memory context is excluded. Missing source metadata cannot select a local copy.
 
+Supply `memoryResource: { version: 1, id }` when registering a remote workspace.
+The ID is an opaque, provider-qualified identity for the actual remote root. It
+must survive reconnects and Gateway restarts, and must change when the binding
+selects a different resource. File Transfer uses the paired node ID and normalized
+remote root. Older adapters may omit it; their compatibility identity follows
+the configured Gateway workspace path and cannot distinguish later remote-root
+rebindings. Memory provenance remains Gateway-owned. A new resource inherits the
+workspace's existing provenance once, then its writes and deletions are tracked
+independently of Gateway-local files.
+
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and
 Gateway-installed plugin roots stay on Gateway. The callback returns native

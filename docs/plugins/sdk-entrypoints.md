@@ -226,6 +226,8 @@ Use `openclaw/plugin-sdk/agent-workspace-runtime` to declare, register, and acqu
 configured remote workspace during registration so callers cannot fall back to
 local files before its service starts. Register its bridge when ready and release
 it when the service stops. Callers keep their existing document authorization.
+Provide the optional version-1 `memoryResource` identity for durable remote
+Memory provenance; see [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host).
 
 `AgentHarnessHostCapabilities.prepareLocalExecScratch({ cwd })` prepares the admitted local workspace's
 `.openclaw/tmp/` and returns `TMPDIR`, `TMP`, and `TEMP` for its child shells.

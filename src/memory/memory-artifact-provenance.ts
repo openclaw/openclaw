@@ -1,57 +1,36 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
+import {
+  getAgentWorkspaceAccess,
+  prepareAgentWorkspaceMemoryResource,
+  WorkspaceAccessUnavailableError,
+} from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
-import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
-
-const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
-const MEMORY_ARTIFACT_PROVENANCE_NAMESPACE = "workspace-files";
-const MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES = 50_000;
-
-export type MemoryArtifactOriginClass = "agent" | "untrusted";
-
-export type MemoryArtifactProvenance = {
-  fileHash: string;
-  originClass: MemoryArtifactOriginClass;
-  observedAt: number;
-  sessionId?: string;
-  sessionKey?: string;
-};
-
-type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
-  version: 1;
-  workspaceKey: string;
-  relativePath: string;
-  reservationId: string;
-  pendingWrite?: {
-    beforeHash: string;
-    previous?: MemoryArtifactProvenance;
-  };
-};
+import {
+  normalizeStoredProvenance,
+  openMemoryArtifactProvenanceStore as openStore,
+  resourceWorkspaceKey,
+  toPublicProvenance,
+  type MemoryArtifactOriginClass,
+  type MemoryArtifactProvenance,
+  type StoredMemoryArtifactProvenance,
+} from "./memory-artifact-provenance-store.js";
+export type {
+  MemoryArtifactOriginClass,
+  MemoryArtifactProvenance,
+} from "./memory-artifact-provenance-store.js";
 
 type MemoryArtifactAddress = {
   workspaceKey: string;
   relativePath: string;
   storeKey: string;
+  resourceId: string | null;
 };
 
-function normalizeWorkspaceKey(workspaceDir: string): string {
-  const resolved = path.resolve(workspaceDir);
-  let canonical = resolved;
-  try {
-    canonical = realpathSync.native(resolved);
-  } catch (error) {
-    if (!isMissingPathError(error)) {
-      throw error;
-    }
-  }
-  const normalized = canonical.replaceAll("\\", "/");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
+type MemoryArtifactResource = { resourceId?: string | null };
 
 function isCuratedMemoryArtifactPath(relativePath: string): boolean {
   return (
@@ -81,69 +60,34 @@ export function normalizeMemoryArtifactRelativePath(relativePath: string): strin
   return normalized;
 }
 
-function resolveAddress(params: {
-  workspaceDir: string;
-  relativePath: string;
-}): MemoryArtifactAddress | undefined {
+async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifactResource) {
+  if (params.resourceId === null) {
+    return null;
+  }
+  const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
+  if (params.resourceId !== undefined && resource?.resourceId !== params.resourceId) {
+    throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+  }
+  return resource?.resourceId ?? null;
+}
+
+async function resolveAddress(
+  params: {
+    workspaceDir: string;
+    relativePath: string;
+  } & MemoryArtifactResource,
+): Promise<MemoryArtifactAddress | undefined> {
   const relativePath = normalizeMemoryArtifactRelativePath(params.relativePath);
   if (!relativePath) {
     return undefined;
   }
-  const workspaceKey = sha256Hex(normalizeWorkspaceKey(params.workspaceDir));
+  const resourceId = await resolveResourceId(params);
+  const workspaceKey = resourceWorkspaceKey(params.workspaceDir, resourceId);
   return {
     workspaceKey,
     relativePath,
     storeKey: `${workspaceKey}:${sha256Hex(relativePath)}`,
-  };
-}
-
-function openStore() {
-  return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
-    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-    namespace: MEMORY_ARTIFACT_PROVENANCE_NAMESPACE,
-    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-    overflowPolicy: "reject-new",
-  });
-}
-
-function normalizeStoredProvenance(
-  value: StoredMemoryArtifactProvenance | undefined,
-  address: Pick<MemoryArtifactAddress, "workspaceKey" | "relativePath">,
-): StoredMemoryArtifactProvenance | undefined {
-  if (
-    value?.version !== 1 ||
-    value.workspaceKey !== address.workspaceKey ||
-    value.relativePath !== address.relativePath ||
-    !isMemoryArtifactProvenance(value) ||
-    typeof value.reservationId !== "string" ||
-    value.reservationId.length === 0 ||
-    (value.pendingWrite !== undefined &&
-      (!value.pendingWrite ||
-        !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||
-        (value.pendingWrite.previous !== undefined &&
-          !isMemoryArtifactProvenance(value.pendingWrite.previous))))
-  ) {
-    return undefined;
-  }
-  return value;
-}
-
-function isMemoryArtifactProvenance(value: MemoryArtifactProvenance | undefined): boolean {
-  return (
-    value != null &&
-    /^[a-f0-9]{64}$/u.test(value.fileHash) &&
-    (value.originClass === "agent" || value.originClass === "untrusted") &&
-    Number.isSafeInteger(value.observedAt)
-  );
-}
-
-function toPublicProvenance(stored: StoredMemoryArtifactProvenance): MemoryArtifactProvenance {
-  return {
-    fileHash: stored.fileHash,
-    originClass: stored.originClass,
-    observedAt: stored.observedAt,
-    ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
-    ...(stored.sessionKey ? { sessionKey: stored.sessionKey } : {}),
+    resourceId,
   };
 }
 
@@ -156,7 +100,7 @@ type MemoryArtifactWriteParams = {
   observedAt: number;
   sessionId?: string;
   sessionKey?: string;
-};
+} & MemoryArtifactResource;
 
 export async function recordMemoryArtifactWriteProvenance(
   params: MemoryArtifactWriteParams,
@@ -172,7 +116,7 @@ async function reserveMemoryArtifactWrite(
   params: MemoryArtifactWriteParams,
   preservePrevious: boolean,
 ) {
-  const address = resolveAddress(params);
+  const address = await resolveAddress(params);
   if (!address) {
     return undefined;
   }
@@ -262,19 +206,22 @@ function provenanceForHash(
   return toPublicProvenance(stored);
 }
 
-export async function recordCuratedMemoryArtifactRewrite(params: {
-  workspaceDir: string;
-  relativePath: string;
-  contentAfter: string;
-  observedAt: number;
-}): Promise<(() => Promise<void>) | undefined> {
+export async function recordCuratedMemoryArtifactRewrite(
+  params: {
+    workspaceDir: string;
+    relativePath: string;
+    contentAfter: string;
+    observedAt: number;
+  } & MemoryArtifactResource,
+): Promise<(() => Promise<void>) | undefined> {
   const relativePath = normalizeMemoryArtifactRelativePath(params.relativePath);
   if (!relativePath || !isCuratedMemoryArtifactPath(relativePath)) {
     return undefined;
   }
   let contentBefore: Uint8Array = new Uint8Array();
+  const resourceId = await resolveResourceId(params);
   try {
-    contentBefore = await readCurrentBytes(params.workspaceDir, relativePath);
+    contentBefore = await readCurrentBytes(params.workspaceDir, relativePath, resourceId);
   } catch (error) {
     if (!isMissingPathError(error) && !isMissingPathError(readErrorCause(error))) {
       throw error;
@@ -282,15 +229,26 @@ export async function recordCuratedMemoryArtifactRewrite(params: {
   }
   return await recordMemoryArtifactWriteProvenance({
     ...params,
+    resourceId,
     relativePath,
     contentBefore,
     originClass: "agent",
   });
 }
 
-async function readCurrentBytes(workspaceDir: string, relativePath: string): Promise<Uint8Array> {
-  const access = getAgentWorkspaceAccess(workspaceDir);
+async function readCurrentBytes(
+  workspaceDir: string,
+  relativePath: string,
+  resourceId: string | null,
+): Promise<Uint8Array> {
   const filePath = path.join(workspaceDir, relativePath);
+  if (resourceId === null) {
+    return await fs.readFile(filePath);
+  }
+  const access = getAgentWorkspaceAccess(workspaceDir);
+  if (access?.memoryResource?.id !== resourceId) {
+    throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+  }
   const maintenance = access?.memoryFiles?.maintenance;
   if (maintenance) {
     return await maintenance.readFile(filePath);
@@ -303,18 +261,25 @@ async function readCurrentBytes(workspaceDir: string, relativePath: string): Pro
     : await fs.readFile(filePath);
 }
 
-function readPendingHostFileHash(workspaceDir: string, relativePath: string) {
-  return fs
-    .readFile(path.join(workspaceDir, relativePath))
-    .then(sha256Hex, (error: unknown) => (isMissingPathError(error) ? null : undefined));
+function readResourceFileHash(
+  workspaceDir: string,
+  relativePath: string,
+  resourceId: string | null,
+) {
+  return readCurrentBytes(workspaceDir, relativePath, resourceId).then(
+    sha256Hex,
+    (error: unknown) => (isMissingPathError(error) ? null : undefined),
+  );
 }
 
-export async function clearMemoryArtifactProvenance(params: {
-  workspaceDir: string;
-  relativePath: string;
-  contentBefore: string | Uint8Array;
-}): Promise<void> {
-  const address = resolveAddress(params);
+export async function clearMemoryArtifactProvenance(
+  params: {
+    workspaceDir: string;
+    relativePath: string;
+    contentBefore: string | Uint8Array;
+  } & MemoryArtifactResource,
+): Promise<void> {
+  const address = await resolveAddress(params);
   if (!address) {
     return;
   }
@@ -336,12 +301,14 @@ export async function clearMemoryArtifactProvenance(params: {
   }
 }
 
-export async function readMemoryArtifactProvenance(params: {
-  workspaceDir: string;
-  relativePath: string;
-  fileHash?: string;
-}): Promise<MemoryArtifactProvenance | undefined> {
-  const address = resolveAddress(params);
+export async function readMemoryArtifactProvenance(
+  params: {
+    workspaceDir: string;
+    relativePath: string;
+    fileHash?: string;
+  } & MemoryArtifactResource,
+): Promise<MemoryArtifactProvenance | undefined> {
+  const address = await resolveAddress(params);
   if (!address) {
     return undefined;
   }
@@ -353,8 +320,8 @@ export async function readMemoryArtifactProvenance(params: {
     const currentHash =
       params.fileHash ??
       (await (stored.pendingWrite
-        ? readPendingHostFileHash(params.workspaceDir, address.relativePath)
-        : readCurrentBytes(params.workspaceDir, address.relativePath).then(
+        ? readResourceFileHash(params.workspaceDir, address.relativePath, address.resourceId)
+        : readCurrentBytes(params.workspaceDir, address.relativePath, address.resourceId).then(
             sha256Hex,
             () => undefined,
           )));
@@ -363,10 +330,13 @@ export async function readMemoryArtifactProvenance(params: {
   return toPublicProvenance(stored);
 }
 
-export async function listMemoryArtifactProvenance(params: {
-  workspaceDir: string;
-}): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
-  const workspaceKey = sha256Hex(normalizeWorkspaceKey(params.workspaceDir));
+export async function listMemoryArtifactProvenance(
+  params: {
+    workspaceDir: string;
+  } & MemoryArtifactResource,
+): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
+  const resourceId = await resolveResourceId(params);
+  const workspaceKey = resourceWorkspaceKey(params.workspaceDir, resourceId);
   const entries = await openStore().entriesInKeyRange({
     keyStartInclusive: `${workspaceKey}:`,
     keyEndExclusive: `${workspaceKey};`,
@@ -385,7 +355,7 @@ export async function listMemoryArtifactProvenance(params: {
     const provenance = stored.pendingWrite
       ? provenanceForHash(
           stored,
-          await readPendingHostFileHash(params.workspaceDir, stored.relativePath),
+          await readResourceFileHash(params.workspaceDir, stored.relativePath, resourceId),
         )
       : toPublicProvenance(stored);
     if (provenance) {

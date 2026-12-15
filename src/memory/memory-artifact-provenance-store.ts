@@ -1,0 +1,152 @@
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isMissingPathError } from "../infra/errors.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+
+const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
+const MEMORY_ARTIFACT_PROVENANCE_NAMESPACE = "workspace-files";
+const MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES = 50_000;
+
+export type MemoryArtifactOriginClass = "agent" | "untrusted";
+
+export type MemoryArtifactProvenance = {
+  fileHash: string;
+  originClass: MemoryArtifactOriginClass;
+  observedAt: number;
+  sessionId?: string;
+  sessionKey?: string;
+};
+
+export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
+  version: 1;
+  workspaceKey: string;
+  relativePath: string;
+  reservationId: string;
+  pendingWrite?: {
+    beforeHash: string;
+    previous?: MemoryArtifactProvenance;
+  };
+};
+
+const resourceInitializations = new Map<string, Promise<void>>();
+
+function normalizeWorkspaceKey(workspaceDir: string): string {
+  const resolved = path.resolve(workspaceDir);
+  let canonical = resolved;
+  try {
+    canonical = realpathSync.native(resolved);
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+  }
+  const normalized = canonical.replaceAll("\\", "/");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | null): string {
+  return sha256Hex(
+    resourceId === null
+      ? normalizeWorkspaceKey(workspaceDir)
+      : JSON.stringify(["memory-resource-v1", resourceId]),
+  );
+}
+
+export function openMemoryArtifactProvenanceStore() {
+  return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: MEMORY_ARTIFACT_PROVENANCE_NAMESPACE,
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+export async function initializeMemoryArtifactResource(params: {
+  workspaceDir: string;
+  resourceId: string;
+}): Promise<void> {
+  const workspaceKey = resourceWorkspaceKey(params.workspaceDir, params.resourceId);
+  await enqueueKeyedTask({
+    tails: resourceInitializations,
+    key: workspaceKey,
+    task: async () => {
+      const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
+        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+        namespace: "workspace-resources",
+        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+        overflowPolicy: "reject-new",
+      });
+      if (await initialized.lookup(workspaceKey)) {
+        return;
+      }
+      const sourceKey = resourceWorkspaceKey(params.workspaceDir, null);
+      const store = openMemoryArtifactProvenanceStore();
+      const entries = await store.entriesInKeyRange({
+        keyStartInclusive: `${sourceKey}:`,
+        keyEndExclusive: `${sourceKey};`,
+        limit: Number.MAX_SAFE_INTEGER,
+        order: "asc",
+      });
+      for (const entry of entries) {
+        const stored = normalizeStoredProvenance(entry.value, {
+          workspaceKey: sourceKey,
+          relativePath: entry.value.relativePath,
+        });
+        if (stored) {
+          await store.registerIfAbsent(`${workspaceKey}:${sha256Hex(stored.relativePath)}`, {
+            ...stored,
+            workspaceKey,
+            reservationId: randomUUID(),
+          });
+        }
+      }
+      await initialized.register(workspaceKey, { version: 1 });
+    },
+  });
+}
+
+export function normalizeStoredProvenance(
+  value: StoredMemoryArtifactProvenance | undefined,
+  address: { workspaceKey: string; relativePath: string },
+): StoredMemoryArtifactProvenance | undefined {
+  if (
+    value?.version !== 1 ||
+    value.workspaceKey !== address.workspaceKey ||
+    value.relativePath !== address.relativePath ||
+    !isMemoryArtifactProvenance(value) ||
+    typeof value.reservationId !== "string" ||
+    value.reservationId.length === 0 ||
+    (value.pendingWrite !== undefined &&
+      (!value.pendingWrite ||
+        !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||
+        (value.pendingWrite.previous !== undefined &&
+          !isMemoryArtifactProvenance(value.pendingWrite.previous))))
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+function isMemoryArtifactProvenance(value: MemoryArtifactProvenance | undefined): boolean {
+  return (
+    value != null &&
+    /^[a-f0-9]{64}$/u.test(value.fileHash) &&
+    (value.originClass === "agent" || value.originClass === "untrusted") &&
+    Number.isSafeInteger(value.observedAt)
+  );
+}
+
+export function toPublicProvenance(
+  stored: StoredMemoryArtifactProvenance,
+): MemoryArtifactProvenance {
+  return {
+    fileHash: stored.fileHash,
+    originClass: stored.originClass,
+    observedAt: stored.observedAt,
+    ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+    ...(stored.sessionKey ? { sessionKey: stored.sessionKey } : {}),
+  };
+}

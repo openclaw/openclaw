@@ -3,7 +3,10 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { callAgentHandler } from "../gateway/server-methods/agents-mutate.test-support.js";
 import { agentsHandlers } from "../gateway/server-methods/agents.js";
-import { recordMemoryArtifactWriteProvenance } from "../memory/memory-artifact-provenance.js";
+import {
+  readMemoryArtifactProvenance,
+  recordMemoryArtifactWriteProvenance,
+} from "../memory/memory-artifact-provenance.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import type { MemoryPluginRuntime } from "../plugins/memory-state.js";
@@ -11,11 +14,16 @@ import { clearMemoryPluginState, registerMemoryCapability } from "../plugins/mem
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
 import {
   createMemoryWriteProvenanceObserver,
   withMemoryWriteProvenance,
 } from "./memory-write-provenance.js";
+import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js";
+import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
+import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
+import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
@@ -37,6 +45,139 @@ const noSearchRuntime = (): MemoryPluginRuntime => ({
 });
 
 type MemoryPath = [path: string, origin: "agent" | "untrusted", source?: string | null];
+
+it.runIf(process.platform !== "win32")(
+  "keeps host and authoritative remote memory quarantines independent through restart and rebind",
+  () =>
+    withStateDirEnv("bootstrap-remote-memory-provenance-", async ({ tempRoot }) => {
+      registerMemoryCapability("memory-core", {
+        runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
+      });
+      const host = path.join(tempRoot, "host");
+      const remote = path.join(tempRoot, "remote");
+      const other = path.join(tempRoot, "other");
+      await Promise.all([host, remote, other].map((root) => fs.mkdir(root)));
+      const address = { workspaceDir: host, relativePath: "MEMORY.md" };
+      await recordMemoryArtifactWriteProvenance({
+        ...address,
+        contentBefore: "",
+        contentAfter: "host quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      await fs.writeFile(path.join(host, "MEMORY.md"), "host quarantine");
+      await fs.writeFile(path.join(remote, "MEMORY.md"), "host quarantine");
+      await fs.writeFile(path.join(other, "MEMORY.md"), "other owner note");
+      const original = await readMemoryArtifactProvenance(address);
+      const config = {
+        agents: { defaults: { workspace: host } },
+        tools: { codeMode: false, toolSearch: false, exec: { applyPatch: { enabled: true } } },
+      };
+      const bridgeFor = (remoteRoot: string) =>
+        createRemoteShellSandboxFsBridge({
+          sandbox: createSandboxTestContext({
+            overrides: { workspaceDir: host, agentWorkspaceDir: host },
+          }),
+          runtime: {
+            remoteWorkspaceDir: remoteRoot,
+            remoteAgentWorkspaceDir: remoteRoot,
+            runRemoteShellScript: createLocalRemoteShellScriptRunner(),
+          },
+        });
+      const bridge = bridgeFor(remote);
+      let release = registerAgentWorkspaceAccess(host, {
+        memoryResource: { version: 1, id: "test-node:remote" },
+        bridge,
+      });
+      const load = async () =>
+        (
+          await resolveBootstrapContextForRun({
+            workspaceDir: host,
+            config,
+            agentId: "main",
+            sessionKey: "agent:main:remote-provenance",
+          })
+        ).contextFiles
+          .filter((file) => file.path.endsWith("MEMORY.md"))
+          .map((file) => file.content);
+      const build = (senderIsOwner: boolean, selectedBridge = bridge) =>
+        createOpenClawCodingTools({
+          config,
+          workspaceDir: host,
+          senderIsOwner,
+          agentId: "main",
+          sessionKey: "agent:main:remote-provenance",
+          modelProvider: "openai",
+          modelId: "gpt-4.1",
+          sandbox: createSandboxTestContext({
+            overrides: {
+              workspaceDir: host,
+              agentWorkspaceDir: host,
+              containerWorkdir: "/workspace",
+              fsBridge: selectedBridge,
+            },
+          }),
+          toolConstructionPlan: {
+            includeBaseCodingTools: true,
+            includeShellTools: true,
+            includeChannelTools: false,
+            includeOpenClawTools: false,
+            includePluginTools: false,
+          },
+        });
+      const call = async (owner: boolean, name: string, args: unknown, selectedBridge = bridge) => {
+        const tool = build(owner, selectedBridge).find((candidate) => candidate.name === name);
+        expect(tool).toBeDefined();
+        await tool!.execute("remote-memory-provenance", args);
+      };
+      try {
+        expect(await load()).toEqual([]);
+        await call(false, "write", { path: "MEMORY.md", content: "remote quarantine" });
+        expect(await load()).toEqual([]);
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+        expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(
+          original,
+        );
+        await call(false, "apply_patch", {
+          input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End",
+        });
+        expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+        expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(
+          original,
+        );
+        await call(true, "write", { path: "MEMORY.md", content: "remote owner note" });
+        expect(await load()).toEqual(["remote owner note"]);
+        release();
+        resetPluginStateStoreForTests();
+        release = registerAgentWorkspaceAccess(host, {
+          memoryResource: { version: 1, id: "test-node:remote" },
+          bridge,
+        });
+        expect(await load()).toEqual(["remote owner note"]);
+        release();
+        const otherBridge = bridgeFor(other);
+        release = registerAgentWorkspaceAccess(host, {
+          memoryResource: { version: 1, id: "test-node:other" },
+          bridge: otherBridge,
+        });
+        expect(await load()).toEqual(["other owner note"]);
+        await call(false, "write", { path: "MEMORY.md", content: "other quarantine" }, otherBridge);
+        expect(await load()).toEqual([]);
+        release();
+        release = registerAgentWorkspaceAccess(host, {
+          memoryResource: { version: 1, id: "test-node:remote" },
+          bridge,
+        });
+        expect(await load()).toEqual(["remote owner note"]);
+        expect(await fs.readFile(path.join(host, "MEMORY.md"), "utf8")).toBe("host quarantine");
+        expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(
+          original,
+        );
+      } finally {
+        release();
+      }
+    }),
+);
 
 it.each(["agent", "worktree", "roster-less worktree"] as const)(
   "loads configured personal instructions in %s sessions and quarantines untrusted writes",

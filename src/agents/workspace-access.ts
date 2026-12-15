@@ -24,7 +24,13 @@ type WorkspaceAttachmentTurn = {
   requirePreparation?: boolean;
 };
 
+export type AgentWorkspaceMemoryResourceV1 = {
+  version: 1;
+  id: string;
+};
+
 export type AgentWorkspaceAccess = {
+  memoryResource?: AgentWorkspaceMemoryResourceV1;
   memoryFiles?: MemoryWorkspaceFiles;
   installSkillDependencies?: WorkspaceSkillLifecycle["installSkillDependencies"];
   loadSkills?: (request: WorkspaceSkillSourceRequest) => Promise<WorkspaceSkillSources>;
@@ -61,6 +67,7 @@ export type AgentWorkspaceAccess = {
 
 type WorkspaceBinding = { access?: AgentWorkspaceAccess; active: boolean };
 const bindings = new Map<string, WorkspaceBinding>();
+const memoryResourcePreparations = new WeakMap<AgentWorkspaceAccess, Promise<void>>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -97,6 +104,19 @@ export function registerAgentWorkspaceAccess(
   access: AgentWorkspaceAccess,
 ): () => void {
   const key = path.resolve(workspaceDir);
+  const memoryResource = access.memoryResource ?? {
+    version: 1 as const,
+    id: JSON.stringify(["workspace-access", key]),
+  };
+  if (
+    memoryResource.version !== 1 ||
+    typeof memoryResource.id !== "string" ||
+    !memoryResource.id.trim() ||
+    memoryResource.id.length > 4096 ||
+    memoryResource.id.includes("\0")
+  ) {
+    throw new Error("Invalid workspace memory resource identity");
+  }
   if (bindings.get(key)?.active) {
     throw new Error(`Workspace access is already registered: ${key}`);
   }
@@ -131,7 +151,10 @@ export function registerAgentWorkspaceAccess(
   if (readDirectory) {
     bridge.readDirectory = guardCall(readDirectory);
   }
-  const boundAccess: AgentWorkspaceAccess = { bridge: Object.freeze(bridge) };
+  const boundAccess: AgentWorkspaceAccess = {
+    memoryResource: Object.freeze({ ...memoryResource }),
+    bridge: Object.freeze(bridge),
+  };
   const outboundMedia = access.outboundMedia;
   if (outboundMedia) {
     const readFile = outboundMedia.readFile.bind(outboundMedia);
@@ -346,6 +369,34 @@ export function registerAgentWorkspaceAccess(
     binding.active = false;
     lifetime.abort();
   };
+}
+
+export async function prepareAgentWorkspaceMemoryResource(workspaceDir: string) {
+  const access = getAgentWorkspaceAccess(workspaceDir);
+  if (!access) {
+    return undefined;
+  }
+  const resourceId = access.memoryResource?.id;
+  if (!resourceId) {
+    throw new WorkspaceAccessUnavailableError("Workspace memory resource is unavailable");
+  }
+  let preparation = memoryResourcePreparations.get(access);
+  if (!preparation) {
+    preparation = import("../memory/memory-artifact-provenance-store.js").then((owner) =>
+      owner.initializeMemoryArtifactResource({ workspaceDir, resourceId }),
+    );
+    memoryResourcePreparations.set(access, preparation);
+    void preparation.catch(() => {
+      if (memoryResourcePreparations.get(access) === preparation) {
+        memoryResourcePreparations.delete(access);
+      }
+    });
+  }
+  await preparation;
+  if (getAgentWorkspaceAccess(workspaceDir) !== access) {
+    throw new WorkspaceAccessUnavailableError("Workspace access changed during memory preparation");
+  }
+  return { access, resourceId };
 }
 
 export function getAgentWorkspaceAccess(
