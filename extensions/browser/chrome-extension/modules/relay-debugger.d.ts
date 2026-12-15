@@ -1,6 +1,7 @@
 import type { CreatedTabOperation, TabAccessEpoch, TabAccessPolicy } from "./tab-access.js";
 
 type Attachment = {
+  pending?: ReturnType<CreatedTabOperation["attachDebugger"]>;
   targetId?: string;
   epoch?: TabAccessEpoch;
   retired: boolean;
