@@ -193,7 +193,9 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
       expect(nonOwnerRes?.reply?.text).toContain(
         "Only the owner can approve requests in this chat.",
       );
-      expect(managers.exec.getSnapshot(sameAccountExec.record.id)?.decision).toBeUndefined();
+      const sameAccountExecSnapshot = await managers.exec.getSnapshot(sameAccountExec.record.id);
+      expect.assert(sameAccountExecSnapshot);
+      expect(sameAccountExecSnapshot.decision).toBeUndefined();
 
       // 2. Linked operator.admin (NOT in commands.ownerAllowFrom) is blocked on cross-account/cross-channel
       const crossAccountRes = await handleApproveCommandFromContext(
@@ -206,7 +208,9 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
         true,
       );
       expect(crossAccountRes?.reply?.text).toContain("no longer available");
-      expect(managers.exec.getSnapshot(crossAccountExec.record.id)?.decision).toBeUndefined();
+      const crossAccountExecSnapshot = await managers.exec.getSnapshot(crossAccountExec.record.id);
+      expect.assert(crossAccountExecSnapshot);
+      expect(crossAccountExecSnapshot.decision).toBeUndefined();
 
       const crossChannelRes = await handleApproveCommandFromContext(
         buildLineApproveParams({
@@ -218,7 +222,9 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
         true,
       );
       expect(crossChannelRes?.reply?.text).toContain("no longer available");
-      expect(managers.exec.getSnapshot(crossChannelExec.record.id)?.decision).toBeUndefined();
+      const crossChannelExecSnapshot = await managers.exec.getSnapshot(crossChannelExec.record.id);
+      expect.assert(crossChannelExecSnapshot);
+      expect(crossChannelExecSnapshot.decision).toBeUndefined();
 
       // 3. Linked operator.admin resolves same-account exec and plugin approvals
       const linkedAdminExecRes = await handleApproveCommandFromContext(
@@ -256,7 +262,11 @@ describe("handleApproveCommandFromContext command-to-Gateway custody", () => {
         true,
       );
       expect(crossChannelPluginRes?.reply?.text).toContain("no longer available");
-      expect(managers.plugin.getSnapshot(crossChannelPlugin.record.id)?.decision).toBeUndefined();
+      const crossChannelPluginSnapshot = await managers.plugin.getSnapshot(
+        crossChannelPlugin.record.id,
+      );
+      expect.assert(crossChannelPluginSnapshot);
+      expect(crossChannelPluginSnapshot.decision).toBeUndefined();
 
       // 4. Configured owner resolves same-account exec approval
       const configuredOwnerExec = await registerExec(managers.exec, {
