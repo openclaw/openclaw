@@ -4,8 +4,9 @@ import path from "node:path";
 import { isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
-import { listGitWorktrees } from "./git.js";
+import { listGitWorktrees, worktreePathExists } from "./git.js";
 import { isWorktreePermissionError } from "./removal-errors.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const REMOVING_PREFIX = ".openclaw-removing-";
@@ -28,38 +29,79 @@ export async function canonicalPathKey(target: string): Promise<string> {
   return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 
-export async function resolveManagedWorktreePathKeys(
-  records: readonly ManagedWorktreeRecord[],
-): Promise<Set<string> | undefined> {
-  const managedPaths = new Set<string>();
-  for (const record of records) {
-    try {
-      managedPaths.add(await canonicalPathKey(record.path));
-    } catch (error) {
-      if (isWorktreePermissionError(error)) {
-        return undefined;
-      }
-      if (!isMissingPathError(error)) {
-        throw error;
-      }
+async function existingCanonicalPathKey(target: string): Promise<string | undefined> {
+  try {
+    return await canonicalPathKey(target);
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
     }
+    return undefined;
   }
-  return managedPaths;
 }
 
-export async function hasOrphanPathProtection(
-  target: string,
-  managedPaths: ReadonlySet<string>,
-  customRoots: ReadonlySet<string>,
-): Promise<boolean> {
-  if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
-    return true;
+export function createOrphanPathProtection(defaultRoot: string, configuredRoot?: string) {
+  const managedPaths = new Set<string>();
+  const customRoots = new Set<string>();
+  let observed = new Map<string, ManagedWorktreeRecord>();
+
+  async function refresh(
+    records: readonly ManagedWorktreeRecord[],
+    pending: readonly ManagedWorktreeRecord[],
+  ) {
+    const next = new Map<string, ManagedWorktreeRecord>();
+    const roots = new Set([configuredRoot]);
+    for (const record of [...records, ...pending]) {
+      next.set(record.id, record);
+      const previous = observed.get(record.id);
+      if (
+        previous?.path === record.path &&
+        previous.createdAt === record.createdAt &&
+        previous.removedAt === record.removedAt
+      ) {
+        continue;
+      }
+      managedPaths.add(process.platform === "win32" ? record.path.toLowerCase() : record.path);
+      roots.add(path.dirname(path.dirname(record.path)));
+      try {
+        managedPaths.add(await canonicalPathKey(record.path));
+      } catch (error) {
+        if (isWorktreePermissionError(error)) {
+          return undefined;
+        }
+        if (!isMissingPathError(error)) {
+          throw error;
+        }
+      }
+    }
+    for (const root of roots) {
+      if (!root) {
+        continue;
+      }
+      const canonical = await existingCanonicalPathKey(root);
+      if (canonical && canonical !== defaultRoot) {
+        customRoots.add(canonical);
+      }
+    }
+    observed = next;
+    return next;
   }
-  const targetKey = await canonicalPathKey(target);
-  return (
-    managedPaths.has(targetKey) ||
-    [...customRoots].some((root) => isPathInside(root, targetKey) || isPathInside(targetKey, root))
-  );
+
+  async function protects(target: string): Promise<boolean> {
+    if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
+      return true;
+    }
+    const targetKey = await existingCanonicalPathKey(target);
+    return (
+      !targetKey ||
+      managedPaths.has(targetKey) ||
+      [...customRoots].some(
+        (root) => isPathInside(root, targetKey) || isPathInside(targetKey, root),
+      )
+    );
+  }
+
+  return { refresh, protects };
 }
 
 export async function isUnregisteredRetiredCheckout(
@@ -69,11 +111,21 @@ export async function isUnregisteredRetiredCheckout(
 ): Promise<boolean> {
   const key = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
   const parent = path.dirname(target);
-  if (
-    (await canonicalPathKey(path.dirname(record.path))) !== parent ||
-    !(await hasMissingManagedWorktreeGitdir(record, target))
-  ) {
+  if ((await canonicalPathKey(path.dirname(record.path))) !== parent) {
     return false;
+  }
+  if (await worktreePathExists(path.join(target, ".git"))) {
+    if (!(await hasMissingManagedWorktreeGitdir(record, target))) {
+      return false;
+    }
+  } else {
+    const repository = await resolveRegisteredRepository(record.repoRoot);
+    if (
+      repository.fingerprint !== record.repoFingerprint ||
+      repository.repoRoot !== record.repoRoot
+    ) {
+      return false;
+    }
   }
   const inventory = await listGitWorktrees(record.repoRoot, options);
   const names = new Set([key(path.basename(record.path)), key(path.basename(target))]);
@@ -82,12 +134,7 @@ export async function isUnregisteredRetiredCheckout(
     if (!names.has(key(path.basename(checkout)))) {
       continue;
     }
-    const directory = await canonicalPathKey(path.dirname(checkout)).catch((error: unknown) => {
-      if (!isMissingPathError(error)) {
-        throw error;
-      }
-      return undefined;
-    });
+    const directory = await existingCanonicalPathKey(path.dirname(checkout));
     if (directory === parent) {
       return false;
     }
