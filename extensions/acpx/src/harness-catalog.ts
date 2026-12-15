@@ -7,18 +7,60 @@ import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 
+type NormalizeThinkingLevel = OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"];
+
+function applyVibeThinking(
+  entry: ModelCatalogEntry,
+  record: AcpSessionRecord | undefined,
+  normalizeLevel: NormalizeThinkingLevel,
+) {
+  const model = record?.acpx?.config_options?.find((option) => option.category === "model");
+  if (model?.type !== "select") {
+    return false;
+  }
+  const choice = model.options
+    .flatMap((option) => ("options" in option ? option.options : [option]))
+    .find((option) => option.value === entry.id);
+  const advertised = choice?._meta?.thinking_levels;
+  if (!Array.isArray(advertised)) {
+    return false;
+  }
+  const thinkingLevels = [
+    ...new Set(
+      advertised.filter(
+        (value): value is string => typeof value === "string" && normalizeLevel(value) === value,
+      ),
+    ),
+  ];
+  if (thinkingLevels.length) {
+    entry.reasoning = thinkingLevels.some((level) => level !== "off");
+    entry.compat = { ...entry.compat, thinkingLevels };
+    if (!thinkingLevels.includes(entry.compat.defaultThinkingLevel ?? "")) {
+      delete entry.compat.defaultThinkingLevel;
+    }
+    const effort = readAcpSelectOption(record?.acpx?.config_options, "thought_level");
+    if (
+      entry.id === record?.acpx?.current_model_id &&
+      effort &&
+      thinkingLevels.includes(effort.currentValue)
+    ) {
+      entry.compat.defaultThinkingLevel = effort.currentValue;
+    }
+  }
+  return true;
+}
+
 export async function inspectNativeModelCatalog(
   agent: string,
   options: InspectAgentModelsOptions & { signal: AbortSignal },
-  normalizeLevel: OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"],
+  normalizeLevel: NormalizeThinkingLevel,
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
   const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
-  const catalogChanged = Promise.withResolvers<void>();
-  let modelIds: string | undefined;
+  const observationFinished = Promise.withResolvers<void>();
   const runtime = createAcpRuntime({
     ...environment,
     agentRegistry: { resolve: () => agentCommand, list: () => [agent] },
@@ -26,13 +68,6 @@ export async function inspectNativeModelCatalog(
       load: async (key) => records.get(key),
       save: async (record) => {
         records.set(record.acpxRecordId, record);
-        if (agent === "vibe") {
-          const next = JSON.stringify(record.acpx?.available_models);
-          if (modelIds !== undefined && next !== modelIds) {
-            catalogChanged.resolve();
-          }
-          modelIds = next;
-        }
       },
     },
     permissionMode: "deny-all",
@@ -41,77 +76,97 @@ export async function inspectNativeModelCatalog(
     terminal: false,
   });
   const stop = () => {
-    catalogChanged.resolve();
+    observationFinished.resolve();
     void runtime.shutdown().catch(() => {});
   };
   signal.addEventListener("abort", stop, { once: true });
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
-    const inspect = async (): Promise<ModelCatalogEntry[]> => {
-      const status = await runtime.getStatus({ handle });
-      const input: ModelCatalogEntry["input"] = [...records.values()].some(
-        (record) => record.agentCapabilities?.promptCapabilities?.image,
-      )
-        ? ["text", "image"]
-        : ["text"];
-      const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
-        ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
-      );
-      const initial = status.details?.configOptions;
-      const model = readAcpSelectOption(initial, "model");
-      if (model && model.currentValue !== status.models?.currentModelId) {
-        return entries;
+    const status = await runtime.getStatus({ handle });
+    const input: ModelCatalogEntry["input"] = [...records.values()].some(
+      (record) => record.agentCapabilities?.promptCapabilities?.image,
+    )
+      ? ["text", "image"]
+      : ["text"];
+    const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
+      ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
+    );
+    const initial = status.details?.configOptions;
+    const model = readAcpSelectOption(initial, "model");
+    if (model && model.currentValue !== status.models?.currentModelId) {
+      return entries;
+    }
+    for (const entry of entries) {
+      if (
+        agent === "vibe" &&
+        applyVibeThinking(
+          entry,
+          records.get(handle.acpxRecordId ?? handle.sessionKey),
+          normalizeLevel,
+        )
+      ) {
+        continue;
       }
-      for (const entry of entries) {
-        let configOptions = initial;
-        if (entry.id !== status.models?.currentModelId) {
-          if (!model || signal.aborted) {
-            continue;
-          }
-          try {
-            const accepted = await runtime.setConfigOption({
-              handle,
-              key: model.id,
-              value: entry.id,
-              signal,
-            });
-            configOptions = accepted.configOptions;
-          } catch {
-            continue;
-          }
-          if (readAcpSelectOption(configOptions, "model")?.currentValue !== entry.id) {
-            continue;
-          }
-        }
-        const effort = readAcpSelectOption(configOptions, "thought_level");
-        if (!effort) {
-          entry.reasoning = false;
+      let configOptions = initial;
+      if (entry.id !== status.models?.currentModelId) {
+        if (!model || signal.aborted) {
           continue;
         }
-        const thinkingLevels = [
-          ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
-        ];
-        if (thinkingLevels.includes(effort.currentValue)) {
-          entry.reasoning = thinkingLevels.some((level) => level !== "off");
-          entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
+        try {
+          const accepted = await runtime.setConfigOption({
+            handle,
+            key: model.id,
+            value: entry.id,
+            signal,
+          });
+          configOptions = accepted.configOptions;
+        } catch {
+          continue;
+        }
+        if (readAcpSelectOption(configOptions, "model")?.currentValue !== entry.id) {
+          continue;
         }
       }
-      return entries;
-    };
-    const entries = await inspect();
+      const effort = readAcpSelectOption(configOptions, "thought_level");
+      if (!effort) {
+        entry.reasoning = false;
+        continue;
+      }
+      const thinkingLevels = [
+        ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
+      ];
+      if (thinkingLevels.includes(effort.currentValue)) {
+        entry.reasoning = thinkingLevels.some((level) => level !== "off");
+        entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
+      }
+    }
     if (agent !== "vibe") {
       return entries;
     }
-    const timer = setTimeout(() => catalogChanged.resolve(), 15_500);
+    const timer = setTimeout(() => observationFinished.resolve(), 15_500);
     try {
-      await catalogChanged.promise;
-      if (signal.aborted || modelIds === JSON.stringify(entries.map(({ id }) => id))) {
-        return entries;
-      }
-      return await inspect();
+      await observationFinished.promise;
     } finally {
       clearTimeout(timer);
     }
+    await runtime.shutdown();
+    const record = records.get(handle.acpxRecordId ?? handle.sessionKey);
+    if (!record?.acpx?.available_models) {
+      return entries;
+    }
+    const inspected = new Map(entries.map((entry) => [entry.id, entry]));
+    return record.acpx.available_models.map((id) => {
+      const entry: ModelCatalogEntry = {
+        ...inspected.get(id),
+        provider,
+        id,
+        name: record.acpx?.available_model_names?.[id] ?? id,
+        nativeRuntime: provider,
+        input: record.agentCapabilities?.promptCapabilities?.image ? ["text", "image"] : ["text"],
+      };
+      applyVibeThinking(entry, record, normalizeLevel);
+      return entry;
+    });
   } finally {
     signal.removeEventListener("abort", stop);
     await runtime.shutdown();

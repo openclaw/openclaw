@@ -7,36 +7,47 @@ const catalog = vi.hoisted(() => ({
   initial: ["big", "haiku"],
   started: vi.fn<() => void>(),
   update: vi.fn<(ids: string[]) => Promise<void>>(),
+  switched: vi.fn<(id: string) => void>(),
 }));
 
 beforeEach(() => {
   vi.useFakeTimers();
   catalog.initial = ["big", "haiku"];
   catalog.started.mockReset();
+  catalog.switched.mockClear();
 });
 afterEach(() => vi.useRealTimers());
 
 const efforts: Record<string, string[] | undefined> = {
   big: undefined,
   haiku: ["high", "max", "default"],
+  medium: ["off", "high"],
 };
 
-const configOptions = (model: string, ids = Object.keys(efforts)) => [
+type ConfigOptions = NonNullable<NonNullable<AcpSessionRecord["acpx"]>["config_options"]>;
+
+const configOptions = (model: string, ids = Object.keys(efforts)): ConfigOptions => [
   {
     id: "model",
+    name: "Model",
     category: "model",
     type: "select",
     currentValue: model,
-    options: ids.map((value) => ({ value })),
+    options: ids.map((value) => ({
+      value,
+      name: value,
+      _meta: { thinking_levels: efforts[value] ?? ["off"] },
+    })),
   },
   ...(efforts[model]
     ? [
         {
           id: "effort",
+          name: "Effort",
           category: "thought_level",
           type: "select",
           currentValue: efforts[model][0],
-          options: efforts[model].map((value) => ({ value })),
+          options: efforts[model].map((value) => ({ value, name: value })),
         },
       ]
     : []),
@@ -50,16 +61,24 @@ vi.mock("acpx/runtime", () => ({
       save: (record: Pick<AcpSessionRecord, "acpxRecordId" | "acpx">) => Promise<void>;
     };
   }) => {
-    const record = { acpxRecordId: "catalog", acpx: { available_models: catalog.initial } };
+    const record = {
+      acpxRecordId: "catalog",
+      acpx: {
+        available_models: catalog.initial,
+        current_model_id: "big",
+        config_options: configOptions("big", catalog.initial),
+      },
+    };
     catalog.update.mockImplementation(async (ids) => {
       record.acpx.available_models = ids;
+      record.acpx.config_options = configOptions("big", ids);
       await sessionStore.save(record);
     });
     return {
       ensureSession: async () => {
         await sessionStore.save(record);
         catalog.started();
-        return {};
+        return { sessionKey: "catalog", acpxRecordId: "catalog" };
       },
       getStatus: async () => ({
         models: {
@@ -69,11 +88,12 @@ vi.mock("acpx/runtime", () => ({
             name: modelId,
           })),
         },
-        details: { configOptions: configOptions("big", record.acpx.available_models) },
+        details: { configOptions: record.acpx.config_options },
       }),
-      setConfigOption: async ({ value }: { value: string }) => ({
-        configOptions: configOptions(value, record.acpx.available_models),
-      }),
+      setConfigOption: async ({ value }: { value: string }) => {
+        catalog.switched(value);
+        return { configOptions: configOptions(value, record.acpx.available_models) };
+      },
       shutdown: async () => {},
     };
   },
@@ -99,10 +119,15 @@ it("includes models advertised after Vibe opens its discovery session", async ()
   await catalog.update(["big"]);
   await vi.advanceTimersByTimeAsync(1);
   await catalog.update(["big", "haiku"]);
+  await vi.advanceTimersByTimeAsync(1);
+  await catalog.update(["big", "haiku", "medium"]);
+  await vi.runAllTimersAsync();
   expect(await entries).toMatchObject([
     { id: "big", reasoning: false },
     { id: "haiku", compat: { thinkingLevels: ["high", "max"] } },
+    { id: "medium", compat: { thinkingLevels: ["off", "high"] } },
   ]);
+  expect(catalog.switched).not.toHaveBeenCalled();
 });
 
 it("keeps the initial Vibe catalog when no update arrives within the discovery window", async () => {
