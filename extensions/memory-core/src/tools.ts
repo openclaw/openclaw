@@ -14,7 +14,10 @@ import {
   resolveMemoryDreamingPluginConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { resolveMemoryDreamingConfig } from "openclaw/plugin-sdk/memory-core-host-status";
+import {
+  resolveMemoryDeepDreamingConfig,
+  resolveMemoryDreamingConfig,
+} from "openclaw/plugin-sdk/memory-core-host-status";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   attemptMemoryCorpus,
@@ -445,10 +448,8 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   sessionKey: options.agentSessionKey,
                 }),
               );
-              const dreaming = resolveMemoryDreamingConfig({
-                pluginConfig: resolveMemoryDreamingPluginConfig(cfg),
-                cfg,
-              });
+              const dreamingParams = { pluginConfig: resolveMemoryDreamingPluginConfig(cfg), cfg };
+              const dreaming = resolveMemoryDreamingConfig(dreamingParams);
               if ((memory?.outcome === "ok" || memory?.outcome === "partial") && dreaming.enabled) {
                 const recall = {
                   workspaceDir: memoryValue?.workspaceDir,
@@ -456,6 +457,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   results: recalled,
                   nowMs: Date.now(),
                   timezone: dreaming.timezone,
+                  maxAgeDays: resolveMemoryDeepDreamingConfig(dreamingParams).maxAgeDays,
                 };
                 void import("./short-term-promotion-record.js")
                   .then(({ recordShortTermRecalls }) => recordShortTermRecalls(recall))

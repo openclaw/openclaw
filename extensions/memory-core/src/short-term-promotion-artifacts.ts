@@ -172,6 +172,8 @@ export async function auditShortTermPromotionArtifacts(params: {
 
 export async function repairShortTermPromotionArtifacts(params: {
   workspaceDir: string;
+  // The deep phase's resolved phases.deep.maxAgeDays, for store retention.
+  maxAgeDays?: number;
 }): Promise<RepairShortTermPromotionArtifactsResult> {
   const workspaceDir = params.workspaceDir.trim();
   const nowIso = new Date().toISOString();
@@ -207,15 +209,20 @@ export async function repairShortTermPromotionArtifacts(params: {
       for (const key of danglingEntryKeys) {
         delete store.entries[key];
       }
-      removedOverflowEntries = enforceShortTermRecallStoreRetention(store);
+      const retention = { maxAgeDays: params.maxAgeDays, nowMs: Date.parse(nowIso) };
+      removedOverflowEntries = enforceShortTermRecallStoreRetention(store, retention);
       if (removedInvalidEntries > 0 || before !== JSON.stringify(store.entries)) {
         if (removedDanglingEntries > 0) {
           await pruneShortTermStore(workspaceDir, danglingEntryKeys);
         }
-        await writeStore(workspaceDir, {
-          ...store,
-          updatedAt: nowIso,
-        });
+        await writeStore(
+          workspaceDir,
+          {
+            ...store,
+            updatedAt: nowIso,
+          },
+          retention,
+        );
         rewroteStore = true;
       }
     }

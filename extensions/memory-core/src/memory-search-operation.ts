@@ -59,6 +59,7 @@ export async function searchMemoryForCli(
         query,
         results,
         timezone: dreaming.timezone,
+        maxAgeDays: dreaming.maxAgeDays,
       });
     const workspaceDir = status.workspaceDir?.trim();
     await (

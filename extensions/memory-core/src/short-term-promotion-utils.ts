@@ -441,8 +441,17 @@ export function isPromotionOriginBlocked(candidate: {
 // deep phase could rank them (openclaw/openclaw#150635). A bounded set of
 // evidence rows is therefore kept, and it may only displace rows that carry no
 // interactive evidence: every evidence row the recency order keeps is still
-// kept. Promotion gates (counts, score, age) stay with the deep ranker.
+// kept. Count and score gates stay with the deep ranker.
 const MAX_PROTECTED_RECALL_ENTRIES = Math.floor(SHORT_TERM_RECALL_MAX_ENTRIES / 4);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export type ShortTermRecallRetentionOptions = {
+  // The deep phase's resolved phases.deep.maxAgeDays. A row past it cannot be
+  // promoted, so it gets no protected slot. Without it, age does not limit
+  // protection.
+  maxAgeDays?: number;
+  nowMs?: number;
+};
 
 // Only an interactive recall records userQueryHashes, and a nightly staging row
 // never carries query provenance, so this is the durable signal the retention
@@ -452,8 +461,14 @@ function hasInteractiveRecallEvidence(entry: ShortTermRecallEntry): boolean {
 }
 
 // The ranker never promotes these rows, so they get no protected slot.
-function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
+function isProtectionEligible(
+  entry: ShortTermRecallEntry,
+  options: ShortTermRecallRetentionOptions,
+): boolean {
   if (entry.promotedAt) {
+    return false;
+  }
+  if (isPastPromotionAgeWindow(entry, options)) {
     return false;
   }
   if (isPromotionOriginBlocked(entry)) {
@@ -468,6 +483,23 @@ function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
   return !isContaminatedDreamingSnippet(entry.snippet, {
     allowTranscriptTurnSnippet: isShortTermSessionCorpusPath(entry.path),
   });
+}
+
+// The same age rule the deep ranker applies to lastRecalledAt.
+function isPastPromotionAgeWindow(
+  entry: ShortTermRecallEntry,
+  options: ShortTermRecallRetentionOptions,
+): boolean {
+  const maxAgeDays = toFiniteNonNegativeInt(options.maxAgeDays, -1);
+  if (maxAgeDays < 0) {
+    return false;
+  }
+  const lastRecalledAtMs = Date.parse(entry.lastRecalledAt);
+  if (!Number.isFinite(lastRecalledAtMs)) {
+    return false;
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  return Math.max(0, (nowMs - lastRecalledAtMs) / DAY_MS) > maxAgeDays;
 }
 
 // Stronger recall evidence wins a protected slot: more recalls, then more
@@ -502,9 +534,10 @@ function averageRecallRelevance(entry: ShortTermRecallEntry): number {
 
 function selectProtectedRecallEntries(
   entries: Array<[string, ShortTermRecallEntry]>,
+  options: ShortTermRecallRetentionOptions,
 ): Array<[string, ShortTermRecallEntry]> {
   return entries
-    .filter(([, entry]) => isProtectionEligible(entry))
+    .filter(([, entry]) => isProtectionEligible(entry, options))
     .toSorted(([, a], [, b]) => compareRecallEvidenceStrength(a, b))
     .slice(0, MAX_PROTECTED_RECALL_ENTRIES);
 }
@@ -533,7 +566,10 @@ function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRe
   return a.key.localeCompare(b.key);
 }
 
-export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore): number {
+export function enforceShortTermRecallStoreRetention(
+  store: ShortTermRecallStore,
+  options: ShortTermRecallRetentionOptions = {},
+): number {
   const entries = Object.entries(store.entries);
   if (entries.length <= SHORT_TERM_RECALL_MAX_ENTRIES) {
     return 0;
@@ -542,7 +578,9 @@ export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore
     .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
     .slice(0, SHORT_TERM_RECALL_MAX_ENTRIES);
   const retainedKeys = new Set(retained.map(([key]) => key));
-  const missing = selectProtectedRecallEntries(entries).filter(([key]) => !retainedKeys.has(key));
+  const missing = selectProtectedRecallEntries(entries, options).filter(
+    ([key]) => !retainedKeys.has(key),
+  );
   // A protected row that the recency order dropped takes the slot of the oldest
   // retained row without interactive evidence. Rows with evidence are never
   // displaced, so a fresh qualifying row is not traded for an older or

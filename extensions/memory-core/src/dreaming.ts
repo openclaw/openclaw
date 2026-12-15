@@ -135,8 +135,15 @@ async function runShortTermDreamingPromotion(params: {
         ? resolveAgentConfig(params.cfg, agentId)?.workspaceFileMode
         : undefined) ?? params.cfg?.agents?.defaults?.workspaceFileMode;
     const sweepNowMs = Date.now();
+    let repair: Awaited<ReturnType<typeof repairShortTermPromotionArtifacts>>;
     let phaseResult: Awaited<ReturnType<typeof runDreamingSweepPhases>>;
     try {
+      // Rows of removed notes are pruned before staging can overflow the store,
+      // so they cannot hold protected retention slots a live row needs.
+      repair = await repairShortTermPromotionArtifacts({
+        workspaceDir,
+        maxAgeDays: params.config.maxAgeDays,
+      });
       phaseResult = await runDreamingSweepPhases({
         agentId,
         workspaceDir,
@@ -162,7 +169,6 @@ async function runShortTermDreamingPromotion(params: {
     } else {
       try {
         const reportLines: string[] = [];
-        const repair = await repairShortTermPromotionArtifacts({ workspaceDir });
         if (repair.changed) {
           params.logger.info(
             `memory-core: normalized recall artifacts before dreaming (${formatRepairSummary(repair)}) [workspace=${workspaceDir}].`,

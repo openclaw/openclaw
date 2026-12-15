@@ -4,6 +4,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { repairShortTermPromotionArtifacts } from "./short-term-promotion-artifacts.js";
 import { readStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry, ShortTermRecallStore } from "./short-term-promotion-types.js";
 import {
@@ -153,7 +154,7 @@ describe("short-term recall retention", () => {
     expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(snippet);
   });
 
-  it("keeps a fresh qualifying row when stronger rows sit outside the deep window", () => {
+  it("never displaces an evidence row that the recency order keeps", () => {
     const store = buildStore([
       ...staged(400),
       ...Array.from({ length: MAX_PROTECTED_RECALL_ENTRIES }, (_, index) =>
@@ -167,6 +168,24 @@ describe("short-term recall retention", () => {
     ]);
     enforceShortTermRecallStoreRetention(store);
     expect(store.entries["fresh"]).toBeDefined();
+  });
+
+  it("keeps a fresh qualifying row when stronger rows sit outside the deep window", () => {
+    // Staging alone fills the window, so only a protected slot can keep the fresh row.
+    const store = buildStore([
+      ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
+      ...Array.from({ length: MAX_PROTECTED_RECALL_ENTRIES }, (_, index) =>
+        recalledEntry(`expired-${index}`, {
+          recallCount: 6,
+          lastRecalledAt: OLD_RECALL_AT,
+          path: "memory/2026-08-01.md",
+        }),
+      ),
+      recalledEntry("fresh", { recallCount: 5 }),
+    ]);
+    enforceShortTermRecallStoreRetention(store, { maxAgeDays: 30, nowMs: NOW_MS });
+    expect(store.entries["fresh"]).toBeDefined();
+    expect(Object.keys(store.entries).filter((key) => key.startsWith("expired-"))).toHaveLength(0);
   });
 
   it("promotes a live note when stronger rows point to a removed note", async () => {
@@ -202,14 +221,16 @@ describe("short-term recall retention", () => {
     await recall("live 1", RECALLED_AT, [
       { path: livePath, startLine: 1, endLine: 1, score: 1, snippet, source: "memory" },
     ]);
-    // The note is deleted before the nightly sweep stages 400 newer rows.
+    // The note is deleted, then the nightly run prunes rows of removed notes
+    // before its staging alone fills the window.
     await fs.rm(path.join(workspaceDir, removedPath), { force: true });
+    await repairShortTermPromotionArtifacts({ workspaceDir });
     await recordShortTermRecalls({
       workspaceDir,
       query: "nightly session ingestion",
       signalType: "daily",
       nowMs: NOW_MS,
-      results: staged(400).map((entry, index) => ({
+      results: staged(SHORT_TERM_RECALL_MAX_ENTRIES).map((entry, index) => ({
         path: entry.path,
         startLine: index + 1,
         endLine: index + 1,
@@ -288,12 +309,17 @@ describe("short-term recall retention", () => {
     );
   });
 
-  it("leaves age to the ranker, so a longer configured deep window keeps old evidence", () => {
-    const store = buildStore([
-      ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
-      recalledEntry("old", { lastRecalledAt: OLD_RECALL_AT }),
-    ]);
-    enforceShortTermRecallStoreRetention(store);
-    expect(store.entries["old"]).toBeDefined();
+  it("follows the configured deep window, so a 90-day window keeps 62-day evidence", () => {
+    const build = () =>
+      buildStore([
+        ...staged(SHORT_TERM_RECALL_MAX_ENTRIES),
+        recalledEntry("old", { lastRecalledAt: OLD_RECALL_AT }),
+      ]);
+    const window90 = build();
+    enforceShortTermRecallStoreRetention(window90, { maxAgeDays: 90, nowMs: NOW_MS });
+    expect(window90.entries["old"]).toBeDefined();
+    const window30 = build();
+    enforceShortTermRecallStoreRetention(window30, { maxAgeDays: 30, nowMs: NOW_MS });
+    expect(window30.entries["old"]).toBeUndefined();
   });
 });
