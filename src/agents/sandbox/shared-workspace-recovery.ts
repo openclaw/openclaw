@@ -11,6 +11,7 @@ import {
   syncDirectory,
 } from "../../infra/directory-durability.js";
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import { spawnProcessToFile } from "../../process/spawn-to-file.js";
 import {
@@ -205,11 +206,16 @@ export async function preserveSharedWorkspaceRuntime(params: {
   let uncommittedAttempt: string | undefined;
   try {
     if (migration.phase !== "recovered") {
-      const root = await openFsSafeRoot(resolveStateDir(), {
+      const stateDir = resolveStateDir();
+      const root = await openFsSafeRoot(stateDir, {
         mutationSymlinks: "reject",
         assertBeforeMutation: assertCurrent,
       });
-      const relative = path.relative(root.rootReal, migration.recoveryDirectory);
+      const relative = path.relative(
+        isPathInside(stateDir, migration.recoveryDirectory) ? stateDir : root.rootReal,
+        migration.recoveryDirectory,
+      );
+      const recoveryDirectory = path.join(root.rootReal, relative);
       let parent = "";
       for (const component of relative.split(path.sep)) {
         const next = path.join(parent, component);
@@ -220,10 +226,10 @@ export async function preserveSharedWorkspaceRuntime(params: {
         );
         parent = next;
       }
-      const attempt = path.join(migration.recoveryDirectory, randomUUID());
+      const attempt = path.join(recoveryDirectory, randomUUID());
       await root.mkdir(path.relative(root.rootReal, attempt));
       requireDirectorySync(
-        await syncDirectory(migration.recoveryDirectory),
+        await syncDirectory(recoveryDirectory),
         "Sandbox recovery attempt parent",
       );
       uncommittedAttempt = attempt;

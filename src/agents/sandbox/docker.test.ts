@@ -18,6 +18,10 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     podmanInfo: "true\tfalse\t\t5.0.0\n",
     podmanInfoDelayMs: 0,
     podmanMachines: "[]\n",
+    podmanMachineExitCode: 0,
+    podmanDnsAddress: "192.0.2.10",
+    podmanDnsAdditionalAddress: undefined as string | undefined,
+    gatewayContainerized: false,
     podmanClientVersion: "podman version 5.0.0\n",
     podmanVersionExitCode: 0,
     executionError: undefined as Error | undefined,
@@ -109,6 +113,7 @@ async function spawnDockerProcess(commandAndArgs: string[], opts?: { cancelSigna
     stdout = spawnState.podmanConnections;
   } else if (command === "podman" && args[0] === "machine") {
     stdout = spawnState.podmanMachines;
+    code = spawnState.podmanMachineExitCode;
   } else if (command === "podman" && args[0] === "--version") {
     stdout = spawnState.podmanClientVersion;
     code = spawnState.podmanVersionExitCode;
@@ -133,6 +138,24 @@ async function spawnDockerProcess(commandAndArgs: string[], opts?: { cancelSigna
 vi.mock("../../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/exec.js")>()),
   spawnCommand: spawnDockerProcess,
+}));
+vi.mock("node:dns/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:dns/promises")>()),
+  lookup: vi.fn(async (_hostname: string, options?: { all?: boolean }) => {
+    const address = { address: spawnState.podmanDnsAddress, family: 4 };
+    return options?.all
+      ? [
+          address,
+          ...(spawnState.podmanDnsAdditionalAddress
+            ? [{ address: spawnState.podmanDnsAdditionalAddress, family: 4 }]
+            : []),
+        ]
+      : address;
+  }),
+}));
+vi.mock("../../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/container-environment.js")>()),
+  isContainerEnvironment: () => spawnState.gatewayContainerized,
 }));
 
 let docker: typeof import("./docker.js");
@@ -212,6 +235,20 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
     });
   });
 
+  it.each(["localhost", "localhost.", "LOCALHOST", "Localhost."])(
+    "recognizes the %s Podman Machine spelling",
+    async (host) => {
+      const uri = `ssh://core@${host}:60000/run/user/501/podman/podman.sock`;
+      spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+      selectConnection("podman-machine-default", uri, "/tmp/podman-machine-default");
+      spawnState.podmanMachines = JSON.stringify([machineInfo()]);
+      await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).resolves.toMatchObject({
+        machine: true,
+        target: { globalArgs: ["--url", uri, "--identity", "/tmp/podman-machine-default"] },
+      });
+    },
+  );
+
   it("pins the named endpoint using client rather than server precedence", async () => {
     spawnState.podmanInfo = "true\ttrue\t/tmp/fallback.sock\t4.7.2\n";
     spawnState.podmanClientVersion = "podman-remote.exe version 4.8.0-dev\n";
@@ -254,6 +291,76 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
     await withEnvAsync({ CONTAINER_CONNECTION: name, CONTAINER_HOST: host }, async () => {
       await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toThrow(error);
     });
+  });
+
+  it.each([
+    ["ssh://example.test/run/user/1000/podman/podman.sock", "[]", 0, true],
+    ["tcp://192.0.2.10:8080", "[]", 0, true],
+    ["tcp://127.0.0.1:8080", "[]", 0, false],
+    ["tcp://localhost:8080", "[]", 0, false],
+    ["ssh://localhost/run/user/1000/podman/podman.sock", "[]", 0, false],
+    ["ssh://core@127.0.0.1:60000/run/user/1000/podman/podman.sock", "[]", 0, false],
+    ["ssh://core@127.0.0.1:60000/run/user/1000/podman/podman.sock", '[{"Running":true}]', 0, false],
+    ["ssh://core@127.0.0.1:60000/run/user/1000/podman/podman.sock", "invalid", 0, false],
+    ["ssh://core@localhost:60000/run/user/1000/podman/podman.sock", "invalid", 0, false],
+    ["ssh://core@127.0.0.1:60000/run/user/1000/podman/podman.sock", "[]", 125, false],
+    ["not-a-uri", "[]", 0, false],
+  ] as const)(
+    "distinguishes an identified remote target from uncertain Machine inspection (%s, %s, %s)",
+    async (uri, machines, exitCode, identified) => {
+      spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+      spawnState.podmanMachines = machines;
+      spawnState.podmanMachineExitCode = exitCode;
+      selectConnection("remote", uri);
+      await withEnvAsync({ CONTAINER_CONNECTION: "", CONTAINER_HOST: "" }, async () => {
+        const error: unknown = await podmanRuntime
+          .resolvePodmanSandboxRuntimeInfo()
+          .catch((cause: unknown) => cause);
+        expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+        expect(error instanceof podmanRuntime.UnsupportedPodmanRemoteConnectionError).toBe(
+          identified,
+        );
+      });
+    },
+  );
+
+  it("keeps a hostname resolving to the Gateway host unclassified", async () => {
+    spawnState.podmanDnsAddress = "127.0.0.1";
+    spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+    selectConnection("remote", "tcp://machine.test:8080");
+    const error: unknown = await podmanRuntime
+      .resolvePodmanSandboxRuntimeInfo()
+      .catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+    expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+  });
+
+  it("does not identify mixed-address SSH aliases as a local Machine", async () => {
+    spawnState.podmanDnsAddress = "127.0.0.1";
+    spawnState.podmanDnsAdditionalAddress = "192.0.2.10";
+    spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+    selectConnection(
+      "podman-machine-default",
+      "ssh://core@machine.test:60000/run/user/501/podman/podman.sock",
+      "/tmp/podman-machine-default",
+    );
+    spawnState.podmanMachines = JSON.stringify([machineInfo()]);
+    const error: unknown = await podmanRuntime
+      .resolvePodmanSandboxRuntimeInfo()
+      .catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+    expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+  });
+
+  it("cannot exclude a host engine using container-local network interfaces", async () => {
+    spawnState.gatewayContainerized = true;
+    spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+    selectConnection("host-engine", "tcp://host.docker.internal:8080");
+    const error: unknown = await podmanRuntime
+      .resolvePodmanSandboxRuntimeInfo()
+      .catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+    expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
   });
 
   it.each(["4.7.2", "4.8.0"])(

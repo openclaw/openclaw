@@ -1,6 +1,16 @@
+import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import {
+  isLinkLocalIpAddress,
+  isLoopbackIpAddress,
+  isUnspecifiedIpAddress,
+  normalizeIpAddress,
+} from "@openclaw/net-policy/ip";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { isContainerEnvironment } from "../../infra/container-environment.js";
+import { safeNetworkInterfaces } from "../../infra/network-interfaces.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
@@ -32,6 +42,18 @@ function hashPodmanTarget(kind: "machine" | "socket", ...parts: string[]): strin
 
 function invalidPodmanConfig(message: string): Error {
   return Object.assign(new Error(message), { code: "INVALID_CONFIG" });
+}
+
+const UNSUPPORTED_PODMAN_CONNECTION =
+  "Podman sandboxing supports a local Podman engine or Podman Machine, but the active Podman connection is remote or could not be identified. Use the SSH sandbox backend for a remote host.";
+
+export class UnsupportedPodmanRemoteConnectionError extends Error {
+  readonly code = "INVALID_CONFIG";
+
+  constructor() {
+    super(UNSUPPORTED_PODMAN_CONNECTION);
+    this.name = "UnsupportedPodmanRemoteConnectionError";
+  }
 }
 
 function resolvePodmanKeepIdMode(user: string | undefined): string {
@@ -90,39 +112,91 @@ async function probePodman(args: string[]) {
   }
 }
 
+async function isSameHostPodmanEndpoint(hostname: string): Promise<boolean | undefined> {
+  if (hostname === "localhost" || hostname === "localhost.") {
+    return true;
+  }
+  const interfaces = safeNetworkInterfaces();
+  if (!interfaces) {
+    return undefined;
+  }
+  let addresses: string[];
+  try {
+    addresses = isIP(hostname)
+      ? [hostname]
+      : (
+          await racePromiseWithAbortSignal(
+            lookup(hostname, { all: true }),
+            AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS),
+          )
+        ).map((entry) => entry.address);
+  } catch {
+    return undefined;
+  }
+  if (addresses.length === 0) {
+    return undefined;
+  }
+  const local = new Set(
+    Object.values(interfaces).flatMap((entries) =>
+      (entries ?? []).map((entry) => normalizeIpAddress(entry.address)),
+    ),
+  );
+  for (const address of addresses) {
+    const normalized = normalizeIpAddress(address);
+    if (!normalized) {
+      return undefined;
+    }
+    if (
+      local.has(normalized) ||
+      isLoopbackIpAddress(normalized) ||
+      isUnspecifiedIpAddress(normalized) ||
+      isLinkLocalIpAddress(normalized)
+    ) {
+      return true;
+    }
+  }
+  return isContainerEnvironment() ? undefined : false;
+}
+
 async function isPodmanMachineConnection(params: {
   selectedName: string;
   uri: string;
   identity: string;
-}): Promise<boolean> {
+}): Promise<boolean | undefined> {
   let uri: URL;
   try {
     uri = new URL(params.uri);
   } catch {
-    return false;
+    return undefined;
   }
-  const hostname = uri.hostname.replace(/^\[|\]$/gu, "");
-  const loopback =
-    (isIP(hostname) === 4 && hostname.startsWith("127.")) ||
-    (isIP(hostname) === 6 && hostname === "::1");
-  if (uri.protocol !== "ssh:" || !loopback || !uri.port || !uri.username) {
-    return false;
+  const hostname = uri.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  if (!["ssh:", "tcp:", "http:", "https:"].includes(uri.protocol) || !hostname) {
+    return undefined;
+  }
+  const sameHost = await isSameHostPodmanEndpoint(hostname);
+  if (sameHost !== true) {
+    return sameHost === false ? false : undefined;
+  }
+  const machineHost =
+    hostname === "localhost" || hostname === "localhost." || isLoopbackIpAddress(hostname);
+  if (uri.protocol !== "ssh:" || !machineHost || !uri.port || !uri.username) {
+    return undefined;
   }
   const result = await probePodman(["machine", "list", "--format", "json"]);
   if (result.code !== 0) {
-    return false;
+    return undefined;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout);
   } catch {
-    return false;
+    return undefined;
   }
   if (!Array.isArray(parsed)) {
-    return false;
+    return undefined;
   }
   const selectedIdentity = params.identity ? path.resolve(params.identity) : "";
-  return parsed.some((entry) => {
+  const machine = parsed.some((entry) => {
     if (typeof entry !== "object" || entry === null) {
       return false;
     }
@@ -150,6 +224,7 @@ async function isPodmanMachineConnection(params: {
       !selectedIdentity || !machineIdentity || selectedIdentity === machineIdentity;
     return machine.Running === true && nameMatches && portMatches && userMatches && identityMatches;
   });
+  return machine ? true : undefined;
 }
 
 async function assertSupportedPodmanConnection(remoteSocketPath: string): Promise<{
@@ -199,10 +274,7 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
   const selectedUri =
     (useConfiguredHost ? configuredUri : typeof selected?.URI === "string" ? selected.URI : "") ||
     (remoteSocketPath ? `unix://${remoteSocketPath}` : "");
-  const unsupportedRemoteError = () =>
-    invalidPodmanConfig(
-      "Podman sandboxing supports a local Podman engine or Podman Machine, but the active Podman connection is remote or could not be identified. Use the SSH sandbox backend for a remote host.",
-    );
+  const unsupportedRemoteError = () => invalidPodmanConfig(UNSUPPORTED_PODMAN_CONNECTION);
   if (!useConfiguredHost && configuredName && !selected) {
     throw unsupportedRemoteError();
   }
@@ -215,13 +287,12 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
       : typeof selected?.Identity === "string"
         ? selected.Identity
         : "";
-    if (
-      await isPodmanMachineConnection({
-        selectedName: typeof selected?.Name === "string" ? selected.Name : "",
-        uri: selectedUri,
-        identity,
-      })
-    ) {
+    const machine = await isPodmanMachineConnection({
+      selectedName: typeof selected?.Name === "string" ? selected.Name : "",
+      uri: selectedUri,
+      identity,
+    });
+    if (machine) {
       return {
         machine: true,
         target: {
@@ -230,7 +301,9 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
         },
       };
     }
-    throw unsupportedRemoteError();
+    throw machine === false
+      ? new UnsupportedPodmanRemoteConnectionError()
+      : unsupportedRemoteError();
   }
   return {
     machine: false,

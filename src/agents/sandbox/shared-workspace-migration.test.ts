@@ -15,7 +15,12 @@ import {
 import { retainSandboxContainerUsage, waitForSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
-import { bindPodmanSandboxEngine, validateSandboxContainerEngineTarget } from "./podman-runtime.js";
+import {
+  bindPodmanSandboxEngine,
+  resolvePodmanSandboxRuntimeInfo,
+  UnsupportedPodmanRemoteConnectionError,
+  validateSandboxContainerEngineTarget,
+} from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
   readRegistry,
@@ -40,12 +45,12 @@ vi.mock("./podman-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./podman-runtime.js")>();
   return {
     ...actual,
-    resolvePodmanSandboxRuntimeInfo: async () => ({
+    resolvePodmanSandboxRuntimeInfo: vi.fn(async () => ({
       target: { key: "local", globalArgs: [] },
       machine: false,
       rootless: false,
       version: "5.0.0",
-    }),
+    })),
     validateSandboxContainerEngineTarget: vi.fn(async (engine, target) => {
       if (engine.id === "podman") {
         actual.assertPodmanSandboxTarget(target, { key: "local", globalArgs: [] });
@@ -118,6 +123,14 @@ beforeEach(async () => {
   runtimeWorkdir = "/workspace";
   runtimeId = legacyId;
   vi.mocked(resolveDockerSourceNamespace).mockReset().mockResolvedValue(undefined);
+  vi.mocked(resolvePodmanSandboxRuntimeInfo)
+    .mockReset()
+    .mockResolvedValue({
+      target: { key: "local", globalArgs: [] },
+      machine: false,
+      rootless: false,
+      version: "5.0.0",
+    });
   vi.mocked(validateSandboxContainerEngineTarget).mockClear();
   mounts = [{ Type: "bind", Source: root, Destination: "/workspace", RW: true }];
   vi.mocked(preserveSharedWorkspaceRuntime).mockReset();
@@ -518,6 +531,43 @@ function generatedDirectory() {
     workspaceDir: agentWorkspace,
   }).sandboxWorkspaceDir;
 }
+
+it("ignores a positively identified unrelated remote Podman connection", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
+    new UnsupportedPodmanRemoteConnectionError(),
+  );
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(vi.mocked(execContainer).mock.calls.some(([engine]) => engine.id === "podman")).toBe(
+    false,
+  );
+});
+
+it("retains the selected Podman backend's remote-target refusal", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  config.agents!.defaults!.sandbox!.backend = "podman";
+  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(
+    new UnsupportedPodmanRemoteConnectionError(),
+  );
+  await expect(prepare()).rejects.toThrow("active Podman connection is remote");
+  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["permission denied", "could not identify the active connection"])(
+  "keeps optional Podman discovery fail-closed for %s",
+  async (message) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyExists = false;
+    vi.mocked(resolvePodmanSandboxRuntimeInfo).mockRejectedValue(new Error(message));
+    await expect(prepare()).rejects.toThrow("Cannot inspect a selected sandbox engine");
+    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.each(["permission denied", "unauthorized", "unexpected engine failure"])(
   "keeps admission blocked when optional Docker inspection reports %s",

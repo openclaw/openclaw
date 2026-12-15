@@ -98,6 +98,80 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
+it.each(["configured", "canonical"] as const)(
+  "recovers an existing %s receipt beneath a symlinked state directory",
+  async (spelling) => {
+    const realState = path.join(directory, "real-state");
+    const alias = path.join(directory, "state-alias");
+    await fs.mkdir(realState);
+    await fs.symlink(realState, alias, "junction");
+    vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+    migration.recoveryDirectory = path.join(
+      spelling === "configured" ? alias : realState,
+      "workspace-recovery",
+      "test",
+    );
+    archiveExit.code = 0;
+    const receipts: SharedWorkspaceMigration[] = [];
+    const remove = vi.fn();
+    await preserveSharedWorkspaceRuntime({
+      engine: DOCKER_SANDBOX_ENGINE,
+      migration,
+      assertCurrent: () => {},
+      recovered: async (receipt) => {
+        receipts.push(receipt);
+      },
+      remove,
+      resume: async () => {},
+      cleanupHelper: async () => {},
+    });
+    const receipt = receipts.at(-1)!;
+    expect(receipt.phase).toBe("recovered");
+    expect(receipt.recoveryDirectory).toBe(migration.recoveryDirectory);
+    expect(receipt.files).toHaveLength(2);
+    for (const file of receipt.files) {
+      expect(file.path.startsWith(`${await fs.realpath(realState)}${path.sep}`)).toBe(true);
+      expect((await fs.stat(file.path)).size).toBe(file.bytes);
+    }
+    expect(remove).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["escape", "nested-alias"] as const)(
+  "retains the runtime when a recovery receipt uses %s",
+  async (kind) => {
+    const stateDir = path.join(directory, "state");
+    const outside = path.join(directory, "outside");
+    await fs.mkdir(stateDir);
+    await fs.mkdir(outside);
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    if (kind === "nested-alias") {
+      await fs.symlink(outside, path.join(stateDir, "workspace-recovery"), "junction");
+    }
+    migration.recoveryDirectory =
+      kind === "escape"
+        ? path.join(outside, "test")
+        : path.join(stateDir, "workspace-recovery", "test");
+    archiveExit.code = 0;
+    const recovered = vi.fn();
+    const remove = vi.fn();
+    await expect(
+      preserveSharedWorkspaceRuntime({
+        engine: DOCKER_SANDBOX_ENGINE,
+        migration,
+        assertCurrent: () => {},
+        recovered,
+        remove,
+        resume: async () => {},
+        cleanupHelper: async () => {},
+      }),
+    ).rejects.toThrow();
+    expect(await fs.readdir(outside)).toEqual([]);
+    expect(recovered).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  },
+);
+
 it("reclaims an unsuccessful archive attempt before retry", async () => {
   const recovered = vi.fn();
   const remove = vi.fn();

@@ -28,7 +28,11 @@ import {
   getSandboxHostPathPolicyKey,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
-import { bindPodmanSandboxEngine, resolvePodmanSandboxRuntimeInfo } from "./podman-runtime.js";
+import {
+  bindPodmanSandboxEngine,
+  resolvePodmanSandboxRuntimeInfo,
+  UnsupportedPodmanRemoteConnectionError,
+} from "./podman-runtime.js";
 import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
 import {
   bindSharedWorkspaceDockerTarget,
@@ -234,6 +238,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       const detail = cause instanceof Error ? cause.message : String(cause);
       if (
         cause instanceof SandboxContainerEngineNotFoundError ||
+        cause instanceof UnsupportedPodmanRemoteConnectionError ||
         (!/permission denied|access denied|unauthorized|forbidden/iu.test(detail) &&
           (/(?:dial|connect|socket)[^\n]*(?:no such file or directory|connection refused)/iu.test(
             detail,
