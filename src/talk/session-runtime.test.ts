@@ -252,9 +252,10 @@ describe("realtime voice bridge session runtime", () => {
     const event = { ...toolCall, args: { q: "test" } };
 
     callbacks?.onReady?.();
+    callbacks?.onReady?.();
     callbacks?.onToolCall?.(event);
 
-    expect(bridge["triggerGreeting"]).toHaveBeenCalledWith("Say hello");
+    expect(bridge["triggerGreeting"]).toHaveBeenCalledExactlyOnceWith("Say hello");
     expect(onToolCall).toHaveBeenCalledWith(event, session);
   });
 

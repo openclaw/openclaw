@@ -101,6 +101,7 @@ export function createRealtimeCallPlayback(params: {
           resolve: () => void;
           reject: (error: Error) => void;
           checkIn?: RealtimeCallCheckInDelivery;
+          canRetry: boolean;
           playbackMark?: { name: string; completed: boolean };
         }
       | undefined;
@@ -115,6 +116,7 @@ export function createRealtimeCallPlayback(params: {
         pendingMarkAcks.delete(current.playbackMark.name);
       }
       clearTimeout(quietTimer);
+      quietTimer = undefined;
       clearTimeout(deadline);
       if (error) {
         current?.reject(error);
@@ -170,12 +172,37 @@ export function createRealtimeCallPlayback(params: {
           return Promise.reject(new Error("Realtime bridge is closed"));
         }
         const session = params.getSession();
-        if (checkIn && (pending?.checkIn === checkIn || !session?.bridge.isConnected())) {
+        const timeoutMs =
+          REALTIME_HOST_SPEECH_TIMEOUT_MS - (checkIn ? Date.now() - checkIn.startedAt : 0);
+        if (checkIn && pending?.checkIn === checkIn) {
+          if (pending.canRetry && idleHangupMs && hasResponseTurns() && !quietTimer) {
+            const current = pending;
+            quietTimer = setTimeout(
+              () => {
+                quietTimer = undefined;
+                if (
+                  !session?.bridge.isConnected() ||
+                  activity.isPaused() ||
+                  audioPacer.hasPlaybackAudio(0)
+                ) {
+                  return;
+                }
+                current.canRetry = false;
+                try {
+                  session.triggerGreeting(instructions);
+                } catch (error) {
+                  finish(error instanceof Error ? error : new Error(String(error)));
+                }
+              },
+              Math.min(idleHangupMs, timeoutMs / 2),
+            ).unref();
+          }
+          return Promise.resolve();
+        }
+        if (checkIn && !session?.bridge.isConnected()) {
           activity.noteSpeech();
           return Promise.resolve();
         }
-        const timeoutMs =
-          REALTIME_HOST_SPEECH_TIMEOUT_MS - (checkIn ? Date.now() - checkIn.startedAt : 0);
         if (timeoutMs <= 0) {
           return Promise.reject(new Error("Realtime speech did not finish within 45 seconds"));
         }
@@ -190,7 +217,7 @@ export function createRealtimeCallPlayback(params: {
             if (closed) {
               throw new Error("Realtime bridge is closed");
             }
-            pending = { resolve, reject, checkIn };
+            pending = { resolve, reject, checkIn, canRetry: Boolean(checkIn) };
             activity.noteSpeech();
             deadline = setTimeout(onDeadline, timeoutMs).unref();
             if (!session) {
@@ -216,6 +243,10 @@ export function createRealtimeCallPlayback(params: {
         if (pending.checkIn) {
           pending.checkIn.audible = true;
         }
+        if (quietTimer) {
+          clearTimeout(quietTimer);
+          quietTimer = undefined;
+        }
         if (!hasResponseTurns()) {
           const current = pending;
           if (current.playbackMark) {
@@ -223,7 +254,6 @@ export function createRealtimeCallPlayback(params: {
             current.playbackMark = undefined;
             clearTimeout(deadline);
           }
-          clearTimeout(quietTimer);
           quietTimer = setTimeout(() => {
             if (pending !== current) {
               return;
@@ -242,7 +272,9 @@ export function createRealtimeCallPlayback(params: {
         }
       },
       onResponseDone(completed: boolean) {
-        if (hasResponseTurns()) {
+        if (pending && hasResponseTurns()) {
+          pending.canRetry = false;
+          clearTimeout(quietTimer);
           markPlayback(completed);
         }
       },

@@ -302,7 +302,8 @@ export function createRealtimeCallActivityController(params: {
   };
   return {
     resumeCheckIn(this: void) {
-      if (!closed && typeof params.checkIn?.state.checkIn === "object") {
+      const delivery = params.checkIn?.state.checkIn;
+      if (!closed && typeof delivery === "object" && !(delivery.audible && idleTimer)) {
         clearIdle();
         handleIdle();
       }

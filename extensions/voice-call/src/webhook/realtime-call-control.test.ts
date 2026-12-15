@@ -286,8 +286,14 @@ it.each(["carrier mark", "mark after leading silence", "provider completion"] as
     expect(endCall).not.toHaveBeenCalled();
     if (missing === "provider completion") {
       await keepSilent(ws, 40);
+      await vi.advanceTimersByTimeAsync(1_501);
+      request.onReady?.();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(endCall).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
+      await vi.advanceTimersByTimeAsync(3_000);
     }
-    await vi.advanceTimersByTimeAsync(3_000);
     expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
   },
 );
@@ -308,6 +314,20 @@ it("sends a deferred check-in once and keeps its receipt when the session resume
   request.onReady?.();
   expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(CHECK_IN);
   await acknowledgePlayback();
+  await expectReplyWindow(endCall);
+});
+it("retries a silent check-in once after resumption under its original deadline", async () => {
+  const { request, triggerGreeting, ws, endCall } = await startCheckIn({
+    announcesResponseStart: false,
+  });
+  await keepSilent(ws, 5);
+  request.onReady?.();
+  await keepSilent(ws, 2);
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  request.onReady?.();
+  await keepSilent(ws, 37);
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
   await expectReplyWindow(endCall);
 });
 it("invalidates a quiet mark when continuous speech resumes before acknowledgement", async () => {
