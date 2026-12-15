@@ -152,6 +152,14 @@ rebindings. Memory provenance remains Gateway-owned. A new resource inherits the
 workspace's existing provenance before local mutation can replace it, then its
 writes and deletions are tracked independently of Gateway-local files.
 
+When the resource is physically shared with the Gateway, include an absolute
+`hostRoot` in that same descriptor. The provider owns this assertion: it must
+identify the physical host directory serving the resource, not a local copy or
+a path that merely has the same spelling. Gateway canonicalizes and retains the
+mapping while the binding is disconnected, so ordinary local writes update both
+ledgers. Replacing the binding replaces its mapping. Providers must declare it
+again on startup; omitted mappings never trigger filesystem-identity guesses.
+
 A sandbox that can mutate that canonical resource implements
 `SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
 the canonical workspace-relative path. The remote-shell bridge delegates this to
@@ -162,6 +170,10 @@ Disposable sandbox copies omit the callback. OpenShell
 verifies the configured canonical workspace against the node identity inside the
 selected sandbox before returning the File Transfer resource ID. Equal paths on
 different transports do not establish that they are the same resource.
+The observer reads and settles identified mutations through that sandbox's own
+authorized transport, so a disconnected workspace-reading transport does not
+block a reachable sandbox. OpenShell canonicalizes the configured root in the
+selected sandbox while retaining the configured root in its durable resource ID.
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and

@@ -10,7 +10,10 @@ import {
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
-import { prepareAgentWorkspaceMemoryResource } from "./workspace-access.js";
+import {
+  prepareAgentWorkspaceMemoryHostTargets,
+  prepareAgentWorkspaceMemoryResourceIdentity,
+} from "./workspace-access.js";
 
 export type MemoryWriteProvenanceObserver = {
   classifies: (absolutePath: string) => Promise<boolean>;
@@ -116,6 +119,7 @@ export function createMemoryWriteProvenanceObserver(params: {
   resolveMemoryResource?: (
     filePath: string,
   ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
+  readMutationContent?: (filePath: string) => Promise<Buffer>;
   resolveOriginClass: () => "agent" | "untrusted";
   sessionId?: string;
   sessionKey?: string;
@@ -132,13 +136,11 @@ export function createMemoryWriteProvenanceObserver(params: {
     }
     const [root, target] = await resolveFilesystemPathPair([mutationRoot, hostPath]);
     const relativePath = resolveMemoryRelativePath(root, target);
-    return relativePath
-      ? {
-          relativePath,
-          hostPath: target,
-          workspaceDir: resolveHostPath ? root : params.workspaceDir,
-        }
-      : undefined;
+    return {
+      relativePath,
+      hostPath: target,
+      workspaceDir: root,
+    };
   };
   const readHostContent = async (hostPath: string) => {
     try {
@@ -152,30 +154,62 @@ export function createMemoryWriteProvenanceObserver(params: {
   };
   const resolveTargets = async (absolutePath: string) => {
     const host = await resolveAddress(absolutePath);
-    const targets: MemoryArtifactMutationTarget[] = host
-      ? [{ ...host, resourceId: null, readContent: () => readHostContent(host.hostPath) }]
+    const targets: MemoryArtifactMutationTarget[] = host?.relativePath
+      ? [
+          {
+            ...host,
+            relativePath: host.relativePath,
+            resourceId: null,
+            readContent: () => readHostContent(host.hostPath),
+          },
+        ]
       : [];
+    if (host) {
+      for (const target of await prepareAgentWorkspaceMemoryHostTargets(host.hostPath)) {
+        if (
+          !targets.some(
+            (current) =>
+              current.resourceId === null &&
+              current.workspaceDir === target.hostRoot &&
+              current.relativePath === target.relativePath,
+          )
+        ) {
+          targets.push({
+            workspaceDir: target.hostRoot,
+            resourceId: null,
+            relativePath: target.relativePath,
+            readContent: () => readHostContent(host.hostPath),
+          });
+        }
+        targets.push({ ...target, readContent: () => readHostContent(host.hostPath) });
+      }
+    }
     if (!params.resolveMemoryResource) return targets;
     const identified = await params.resolveMemoryResource(absolutePath);
     if (!identified || identified.version !== 1) return targets;
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
     if (!relativePath) return targets;
     const canonicalWorkspaceDir = params.canonicalWorkspaceDir ?? params.workspaceDir;
-    const resource = await prepareAgentWorkspaceMemoryResource(
+    const resourceId = await prepareAgentWorkspaceMemoryResourceIdentity(
       canonicalWorkspaceDir,
       identified.id,
     );
-    if (!resource || resource.resourceId !== identified.id) return targets;
+    if (!resourceId) return targets;
+    if (
+      targets.some(
+        (target) => target.resourceId === resourceId && target.relativePath === relativePath,
+      )
+    )
+      return targets;
+    const readMutationContent = params.readMutationContent;
+    if (!readMutationContent) throw new Error("Memory resource mutation reader is unavailable");
     targets.push({
       relativePath,
       workspaceDir: canonicalWorkspaceDir,
-      resourceId: resource.resourceId,
+      resourceId,
       readContent: async () => {
         try {
-          const maintenance = resource.access.memoryFiles?.maintenance;
-          return maintenance
-            ? await maintenance.readFile(path.join(canonicalWorkspaceDir, relativePath))
-            : await resource.access.bridge.readFile({ filePath: relativePath });
+          return await readMutationContent(absolutePath);
         } catch (error) {
           if (!isMissingPathError(error) && !isMissingPathError(readErrorCause(error))) {
             throw error;

@@ -1,0 +1,17 @@
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isMissingPathError } from "../infra/errors.js";
+
+export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | null): string {
+  if (resourceId !== null) return sha256Hex(JSON.stringify(["memory-resource-v1", resourceId]));
+  const resolved = path.resolve(workspaceDir);
+  let canonical = resolved;
+  try {
+    canonical = realpathSync.native(resolved);
+  } catch (error) {
+    if (!isMissingPathError(error)) throw error;
+  }
+  const normalized = canonical.replaceAll("\\", "/");
+  return sha256Hex(process.platform === "win32" ? normalized.toLowerCase() : normalized);
+}

@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
-import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { isMissingPathError } from "../infra/errors.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+export { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 
 const MEMORY_ARTIFACT_PROVENANCE_OWNER_ID = "core:memory-artifact-provenance";
 const MEMORY_ARTIFACT_PROVENANCE_NAMESPACE = "workspace-files";
@@ -34,28 +33,6 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
 
 const resourceInitializations = new Map<string, Promise<void>>();
 
-function normalizeWorkspaceKey(workspaceDir: string): string {
-  const resolved = path.resolve(workspaceDir);
-  let canonical = resolved;
-  try {
-    canonical = realpathSync.native(resolved);
-  } catch (error) {
-    if (!isMissingPathError(error)) {
-      throw error;
-    }
-  }
-  const normalized = canonical.replaceAll("\\", "/");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-export function resourceWorkspaceKey(workspaceDir: string, resourceId: string | null): string {
-  return sha256Hex(
-    resourceId === null
-      ? normalizeWorkspaceKey(workspaceDir)
-      : JSON.stringify(["memory-resource-v1", resourceId]),
-  );
-}
-
 export function openMemoryArtifactProvenanceStore(resourceId: string | null = null) {
   return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
@@ -69,10 +46,10 @@ export function openMemoryArtifactProvenanceStore(resourceId: string | null = nu
 }
 
 export async function initializeMemoryArtifactResource(params: {
-  workspaceDir: string;
+  sourceWorkspaceKey: string;
   resourceId: string;
 }): Promise<void> {
-  const workspaceKey = resourceWorkspaceKey(params.workspaceDir, params.resourceId);
+  const workspaceKey = resourceWorkspaceKey("", params.resourceId);
   await enqueueKeyedTask({
     tails: resourceInitializations,
     key: workspaceKey,
@@ -83,7 +60,7 @@ export async function initializeMemoryArtifactResource(params: {
         maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
         overflowPolicy: "reject-new",
       });
-      const sourceKey = resourceWorkspaceKey(params.workspaceDir, null);
+      const sourceKey = params.sourceWorkspaceKey;
       const markerKey = `${workspaceKey}:${sourceKey}`;
       if (await initialized.lookup(markerKey)) {
         return;

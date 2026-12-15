@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   getAgentWorkspaceAccess,
   prepareAgentWorkspaceMemoryResource,
+  prepareAgentWorkspaceMemoryResourceIdentity,
   prepareDeclaredAgentWorkspaceMemoryResource,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
@@ -44,10 +45,17 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
     await prepareDeclaredAgentWorkspaceMemoryResource(params.workspaceDir);
     return null;
   }
-  const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
-  if (params.resourceId !== undefined && resource?.resourceId !== params.resourceId) {
-    throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+  if (params.resourceId !== undefined) {
+    const resourceId = await prepareAgentWorkspaceMemoryResourceIdentity(
+      params.workspaceDir,
+      params.resourceId,
+    );
+    if (!resourceId) {
+      throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+    }
+    return resourceId;
   }
+  const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
   return resource?.resourceId ?? null;
 }
 

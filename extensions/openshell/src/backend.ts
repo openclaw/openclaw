@@ -278,13 +278,16 @@ class OpenShellSandboxBackendImpl {
   private async resolveMemoryResource(remotePath: string, signal?: AbortSignal) {
     const worker = this.params.execContext.config.worker;
     const workspace = worker?.agentWorkspace;
-    if (!worker || !workspace || !isOpenShellRemotePathInside(workspace.remoteRoot, remotePath)) {
+    if (!worker || !workspace) {
       return undefined;
     }
-    const relativePath = normalizeMemoryArtifactRelativePath(
-      path.posix.relative(workspace.remoteRoot, remotePath),
-    );
-    if (!relativePath) return undefined;
+    const segments = remotePath.split("/");
+    if (
+      !segments.some((_, index) =>
+        normalizeMemoryArtifactRelativePath(segments.slice(index).join("/")),
+      )
+    )
+      return undefined;
     const fileTransfer = asOptionalRecord(
       this.params.config.plugins?.entries?.["file-transfer"]?.config,
     );
@@ -298,6 +301,22 @@ class OpenShellSandboxBackendImpl {
     ) {
       return undefined;
     }
+    const resolved = await this.runRemoteShellScript({
+      script: 'exec readlink -n -f -- "$1"',
+      args: [workspace.remoteRoot],
+      allowFailure: true,
+      signal,
+    });
+    const canonicalRoot = resolved.stdout.toString("utf8");
+    if (resolved.code !== 0 || !path.posix.isAbsolute(canonicalRoot)) {
+      if (!isOpenShellRemotePathInside(workspace.remoteRoot, remotePath)) return undefined;
+      throw new Error("Could not resolve the OpenShell canonical workspace root");
+    }
+    if (!isOpenShellRemotePathInside(canonicalRoot, remotePath)) return undefined;
+    const relativePath = normalizeMemoryArtifactRelativePath(
+      path.posix.relative(canonicalRoot, remotePath),
+    );
+    if (!relativePath) return undefined;
     const result = await this.runRemoteShellScript({
       script: 'exec env "$1" "$2" "$3" node identity --json',
       args: [

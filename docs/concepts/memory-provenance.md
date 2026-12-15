@@ -334,7 +334,11 @@ quarantine during an upgrade or workspace move. Each remote resource has its own
 bounded ledger, so inheritance does not consume the local ledger's remaining
 capacity. Subsequent remote writes,
 deletions, and restarts do not change the local copy's records. Automatic context
-classifies the bytes served by the current workspace binding. Older releases
+classifies the bytes served by the current workspace binding.
+When a provider declares that its resource shares a physical Gateway directory,
+host writes update both ledgers, including while the remote reader is disconnected.
+Canonical sandbox writes use the sandbox transport for provenance reads and
+settlement. Older releases
 without these resource identities retain their earlier remote-memory behavior;
 use a matching pre-upgrade state backup when rolling back to one of those builds.
 An unresolved untrusted write keeps changed bytes quarantined even if an

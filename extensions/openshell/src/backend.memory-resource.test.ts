@@ -36,6 +36,7 @@ it("identifies only the configured canonical workspace on the selected node", as
   const nodeId = "a".repeat(64);
   let returnedId = nodeId;
   let code = 0;
+  let canonicalRoot = "/agent/canonical";
   const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
   sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
     params.remoteCommand.includes("node identity --json")
@@ -44,7 +45,9 @@ it("identifies only the configured canonical workspace on the selected node", as
           stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
           stderr: Buffer.alloc(0),
         }
-      : run(params),
+      : params.remoteCommand.includes("readlink -n -f --")
+        ? { code: 0, stdout: Buffer.from(canonicalRoot), stderr: Buffer.alloc(0) }
+        : run(params),
   );
   try {
     const factory = createOpenShellSandboxBackendFactory({
@@ -79,6 +82,14 @@ it("identifies only the configured canonical workspace on the selected node", as
       id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
       relativePath: "MEMORY.md",
     });
+    canonicalRoot = "/physical/canonical";
+    expect(await resolve("/physical/canonical/MEMORY.md")).toEqual({
+      version: 1,
+      id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
+      relativePath: "MEMORY.md",
+    });
+    expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
+    canonicalRoot = "/agent/canonical";
     returnedId = "b".repeat(64);
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
     code = 1;

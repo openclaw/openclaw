@@ -193,6 +193,10 @@ export function* assembleOpenClawCodingTools(
             signal: options?.abortSignal,
           })
       : undefined,
+    readMutationContent: sandboxFsBridge
+      ? (filePath) =>
+          sandboxFsBridge.readFile({ filePath, cwd: sandboxRoot, signal: options?.abortSignal })
+      : undefined,
     resolveOriginClass: () =>
       options?.senderIsOwner === false || options?.isTurnTainted?.() === true
         ? "untrusted"

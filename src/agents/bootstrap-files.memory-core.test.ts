@@ -47,75 +47,94 @@ const noSearchRuntime = (): MemoryPluginRuntime => ({
 
 type MemoryPath = [path: string, origin: "agent" | "untrusted", source?: string | null];
 
-it("quarantines a shared host volume that is also the canonical remote resource", () =>
-  withStateDirEnv("bootstrap-shared-memory-provenance-", async ({ tempRoot }) => {
-    registerMemoryCapability("memory-core", {
-      runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
-    });
-    const workspaceDir = path.join(tempRoot, "workspace");
-    await fs.mkdir(workspaceDir);
-    await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
-    const hostBridge = createHostSandboxFsBridge(workspaceDir);
-    const memoryResource = { version: 1 as const, id: "test-node:shared" };
-    const bridge = {
-      ...hostBridge,
-      resolveMemoryResource: ({ filePath, cwd }: { filePath: string; cwd?: string }) => ({
-        ...memoryResource,
-        relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
-      }),
-    };
-    const release = registerAgentWorkspaceAccess(workspaceDir, { memoryResource, bridge });
-    const config = {
-      agents: { defaults: { workspace: workspaceDir } },
-      tools: { codeMode: false, toolSearch: false, exec: { applyPatch: { enabled: true } } },
-    };
-    const load = async () =>
-      (await resolveBootstrapContextForRun({ workspaceDir, config, agentId: "main" })).contextFiles
-        .filter((file) => file.path.endsWith("MEMORY.md"))
-        .map((file) => file.content);
-    const call = async (senderIsOwner: boolean, name: string, args: unknown) => {
-      const tool = createOpenClawCodingTools({
-        config,
-        workspaceDir,
-        senderIsOwner,
-        agentId: "main",
-        sessionKey: "agent:main:shared-provenance",
-        modelProvider: "openai",
-        modelId: "gpt-4.1",
-        sandbox: createSandboxTestContext({
-          overrides: { workspaceDir, agentWorkspaceDir: workspaceDir, fsBridge: bridge },
-        }),
-        toolConstructionPlan: {
-          includeBaseCodingTools: true,
-          includeShellTools: true,
-          includeChannelTools: false,
-          includeOpenClawTools: false,
-          includePluginTools: false,
-        },
-      }).find((candidate) => candidate.name === name);
-      expect(tool).toBeDefined();
-      await tool!.execute("shared-memory-provenance", args);
-    };
-    const address = { workspaceDir, relativePath: "MEMORY.md" };
-    try {
-      expect(await load()).toEqual(["owner note"]);
-      await call(false, "write", { path: "MEMORY.md", content: "shared quarantine" });
-      expect(await load()).toEqual([]);
-      expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
-      expect(
-        (await readMemoryArtifactProvenance({ ...address, resourceId: null }))?.originClass,
-      ).toBe("untrusted");
-      await call(false, "apply_patch", {
-        input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End",
+it.each(["sandbox", "host", "disconnected host", "alternate host"] as const)(
+  "quarantines canonical shared memory through %s writes",
+  (mode) =>
+    withStateDirEnv("bootstrap-shared-memory-provenance-", async ({ tempRoot }) => {
+      registerMemoryCapability("memory-core", {
+        runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
       });
-      expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
-      expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toBeUndefined();
-      await call(true, "write", { path: "MEMORY.md", content: "reviewed owner note" });
-      expect(await load()).toEqual(["reviewed owner note"]);
-    } finally {
-      release();
-    }
-  }));
+      const workspaceDir = path.join(tempRoot, "workspace");
+      await fs.mkdir(workspaceDir);
+      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
+      const hostBridge = createHostSandboxFsBridge(workspaceDir);
+      const memoryResource = {
+        version: 1 as const,
+        id: "test-node:shared",
+        hostRoot: workspaceDir,
+      };
+      const bridge = {
+        ...hostBridge,
+        resolveMemoryResource: ({ filePath, cwd }: { filePath: string; cwd?: string }) => ({
+          ...memoryResource,
+          relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
+        }),
+      };
+      const bind = () => registerAgentWorkspaceAccess(workspaceDir, { memoryResource, bridge });
+      let release = bind();
+      const toolWorkspace = mode === "alternate host" ? tempRoot : workspaceDir;
+      const toolPath = mode === "alternate host" ? "workspace/MEMORY.md" : "MEMORY.md";
+      const config = {
+        agents: { defaults: { workspace: workspaceDir } },
+        tools: { codeMode: false, toolSearch: false, exec: { applyPatch: { enabled: true } } },
+      };
+      const load = async () =>
+        (
+          await resolveBootstrapContextForRun({ workspaceDir, config, agentId: "main" })
+        ).contextFiles
+          .filter((file) => file.path.endsWith("MEMORY.md"))
+          .map((file) => file.content);
+      const call = async (senderIsOwner: boolean, name: string, args: unknown) => {
+        const tool = createOpenClawCodingTools({
+          config,
+          workspaceDir: toolWorkspace,
+          senderIsOwner,
+          agentId: "main",
+          sessionKey: "agent:main:shared-provenance",
+          modelProvider: "openai",
+          modelId: "gpt-4.1",
+          sandbox:
+            mode === "sandbox"
+              ? createSandboxTestContext({
+                  overrides: { workspaceDir, agentWorkspaceDir: workspaceDir, fsBridge: bridge },
+                })
+              : undefined,
+          toolConstructionPlan: {
+            includeBaseCodingTools: true,
+            includeShellTools: true,
+            includeChannelTools: false,
+            includeOpenClawTools: false,
+            includePluginTools: false,
+          },
+        }).find((candidate) => candidate.name === name);
+        expect(tool).toBeDefined();
+        await tool!.execute("shared-memory-provenance", args);
+      };
+      const address = { workspaceDir, relativePath: "MEMORY.md" };
+      try {
+        expect(await load()).toEqual(["owner note"]);
+        if (mode === "disconnected host") release();
+        await call(false, "write", { path: toolPath, content: "shared quarantine" });
+        if (mode === "disconnected host") release = bind();
+        expect(await load()).toEqual([]);
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+        expect(
+          (await readMemoryArtifactProvenance({ ...address, resourceId: null }))?.originClass,
+        ).toBe("untrusted");
+        await call(false, "apply_patch", {
+          input: `*** Begin Patch\n*** Delete File: ${toolPath}\n*** End`,
+        });
+        expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+        expect(
+          await readMemoryArtifactProvenance({ ...address, resourceId: null }),
+        ).toBeUndefined();
+        await call(true, "write", { path: toolPath, content: "reviewed owner note" });
+        expect(await load()).toEqual(["reviewed owner note"]);
+      } finally {
+        release();
+      }
+    }),
+);
 
 it.runIf(process.platform !== "win32")(
   "keeps host and authoritative remote memory quarantines independent through restart and rebind",
@@ -215,6 +234,24 @@ it.runIf(process.platform !== "win32")(
         expect(await readMemoryArtifactProvenance({ ...address, resourceId: null })).toEqual(
           original,
         );
+        release();
+        release = registerAgentWorkspaceAccess(host, {
+          memoryResource: { version: 1, id: "test-node:remote" },
+          bridge: {
+            readFile: async () => {
+              throw new Error("File Transfer disconnected");
+            },
+            writeFile: (params) => bridge.writeFile(params),
+            stat: (params) => bridge.stat(params),
+          },
+        });
+        await call(false, "write", { path: "MEMORY.md", content: "sandbox still reachable" });
+        release();
+        release = registerAgentWorkspaceAccess(host, {
+          memoryResource: { version: 1, id: "test-node:remote" },
+          bridge,
+        });
+        expect(await load()).toEqual([]);
         await call(false, "apply_patch", {
           input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End",
         });

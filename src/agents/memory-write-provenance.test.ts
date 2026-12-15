@@ -95,6 +95,10 @@ it("allows trusted recreation after a remote deletion loses its confirmation", a
         id: "test-node:delete-reconnect",
         relativePath: path.relative(host, filePath).split(path.sep).join("/"),
       }),
+      readMutationContent: async (filePath) => {
+        if (offline) throw new Error("Sandbox offline");
+        return await fs.readFile(path.join(remote, path.relative(host, filePath)));
+      },
       resolveOriginClass: () => originClass,
     });
     const absolutePath = path.join(host, relativePath);
