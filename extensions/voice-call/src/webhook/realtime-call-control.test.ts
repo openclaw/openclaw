@@ -338,19 +338,24 @@ it.each(["silent", "audible", "answered"])(
     await expectReplyWindow(endCall);
   },
 );
-it("ends speech-idle calls without a silent check-in wait when prompted speech is unsupported", async () => {
-  const { ws, endCall, request, triggerGreeting } = await connectCall("CA-audio-only", {
-    idleHangupMs: 8_000,
-    capabilities: { supportsPromptedSpeech: false },
-  });
-  request.onTranscript?.("user", "Hello", true);
-  await sendFrames(ws, 1, 0xff);
-  await vi.advanceTimersByTimeAsync(7_999);
-  expect(endCall).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
-  expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
-});
+it.each(["model opt-out", "missing hook"])(
+  "ends speech-idle calls on time when prompted speech is unavailable (%s)",
+  async (reason) => {
+    const { ws, endCall, request, triggerGreeting } = await connectCall("CA-audio-only", {
+      idleHangupMs: 8_000,
+      ...(reason === "model opt-out"
+        ? { capabilities: { supportsPromptedSpeech: false as const } }
+        : { bridge: { triggerGreeting: undefined } }),
+    });
+    request.onTranscript?.("user", "Hello", true);
+    await sendFrames(ws, 1, 0xff);
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(endCall).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+    expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
+  },
+);
 it("bounds a check-in even with silence queued at the deadline", async () => {
   const { ws, endCall, request } = await startCheckIn();
   await keepSilent(ws, 44);

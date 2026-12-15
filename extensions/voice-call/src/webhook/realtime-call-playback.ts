@@ -264,10 +264,13 @@ export function createRealtimeCallPlayback(params: {
   const activity = createRealtimeCallActivityController({
     idleHangupMs,
     isPaused: () => outboundGreeting.isBlocked() || hostSpeech.isActive(),
-    checkIn:
-      params.capabilities?.supportsPromptedSpeech === false
-        ? undefined
-        : { state: params.idleState, speak: hostSpeech.speak },
+    checkIn: {
+      state: params.idleState,
+      canSpeak: () =>
+        params.capabilities?.supportsPromptedSpeech !== false &&
+        typeof params.getSession()?.bridge.triggerGreeting === "function",
+      speak: hostSpeech.speak,
+    },
     onCallerSpeech: hostSpeech.noteCallerSpeech,
     onIdle: () => {
       console.warn(

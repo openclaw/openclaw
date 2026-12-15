@@ -219,6 +219,7 @@ export function createRealtimeCallActivityController(params: {
   isPaused?: () => boolean;
   checkIn?: {
     state: RealtimeCallIdleState;
+    canSpeak: () => boolean;
     speak: (instructions: string, delivery: RealtimeCallCheckInDelivery) => Promise<void>;
   };
   onCallerSpeech?: () => void;
@@ -245,7 +246,7 @@ export function createRealtimeCallActivityController(params: {
     mediaTimer = undefined;
   };
   const handleIdle = () => {
-    const checkIn = params.checkIn;
+    const checkIn = params.checkIn?.canSpeak() ? params.checkIn : undefined;
     let delivery = checkIn?.state.checkIn;
     if (checkIn && (typeof delivery === "object" || (checkIn.state.callerPresent && !delivery))) {
       if (typeof delivery !== "object") {
