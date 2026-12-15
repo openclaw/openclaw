@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isInternalSessionEffectsKey } from "../../../config/sessions/internal-session-key.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -402,6 +403,12 @@ function planTerminalCompletion(
           : null;
     completion.capturedAt = endedAt;
     entry.continuationBracketPresence = undefined;
+  }
+  if (
+    executionOutcome.status === "ok" &&
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true
+  ) {
+    entry.continuationCustodyArmed = true;
   }
 
   const closesAsIntentionalNonDelivery =

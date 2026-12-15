@@ -23,7 +23,6 @@ import {
 } from "../../announce-idempotency.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { buildSubagentAnnounceMessages } from "../../subagent-announce-message.js";
-import { isContinuationFoldHoldPersistenceError } from "../../subagent-announce.continuation.accounting.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -118,7 +117,7 @@ async function runSubagentAnnounceFlowBound(
   const bracketCheckNeeded = () =>
     Boolean(params.hasPendingContinuationElection) ||
     initialChildRun?.continuationBracketPresence === "present" ||
-    initialChildRun?.cleanupCompletedAt === undefined ||
+    initialChildRun?.continuationCustodyArmed === true ||
     getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -349,6 +348,11 @@ async function runSubagentAnnounceFlowBound(
     });
 
     const cfg = getRuntimeConfig();
+    const continuationCustodyApplicable =
+      cfg.agents?.defaults?.continuation?.enabled === true ||
+      Boolean(params.hasPendingContinuationElection) ||
+      initialChildRun?.continuationBracketPresence === "present" ||
+      initialChildRun?.continuationCustodyArmed === true;
     const coordinatePreparedReply = async (
       prepared: Awaited<ReturnType<typeof prepareChildAnnounceReply>>,
     ) => {
@@ -369,7 +373,7 @@ async function runSubagentAnnounceFlowBound(
           },
         };
       }
-      if (candidateOwnResult?.authoritativeSourceUnavailable) {
+      if (continuationCustodyApplicable && candidateOwnResult?.authoritativeSourceUnavailable) {
         shouldDeleteChildSession = false;
         await params.onContinuationElectionUnresolved?.();
         return { kind: "unavailable" as const };
@@ -438,6 +442,7 @@ async function runSubagentAnnounceFlowBound(
         prepareChildSessionEffects,
         childSessionEffectsAllowed,
         followUpActive,
+        continuationCustodyApplicable,
       });
       const preWakeRawHasDelegateBracket =
         !preWakePreparedReply.silent &&
@@ -446,6 +451,7 @@ async function runSubagentAnnounceFlowBound(
           (preWakePreparedReply.reply ? [preWakePreparedReply.reply] : [])
         ).some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
       const preWakeUnavailable =
+        continuationCustodyApplicable &&
         !preWakePreparedReply.silent &&
         preWakePreparedReply.ownResult?.authoritativeSourceUnavailable === true;
       const mustResolveBeforeWake =
@@ -527,6 +533,7 @@ async function runSubagentAnnounceFlowBound(
         prepareChildSessionEffects,
         childSessionEffectsAllowed,
         followUpActive,
+        continuationCustodyApplicable,
       }));
     if (preparedReply.silent) {
       if (params.hasPendingContinuationElection) {
@@ -829,7 +836,10 @@ async function runSubagentAnnounceFlowBound(
     );
   } catch (err) {
     shouldDeleteChildSession = false;
-    if (hasSqliteWorkerOutcomeUnknown(err) || isContinuationFoldHoldPersistenceError(err)) {
+    if (
+      hasSqliteWorkerOutcomeUnknown(err) ||
+      (err instanceof Error && err.name === "ContinuationFoldHoldPersistenceError")
+    ) {
       throw err;
     }
     defaultRuntime.error(
@@ -931,6 +941,7 @@ async function prepareChildAnnounceReply(
     prepareChildSessionEffects: () => Promise<boolean>;
     childSessionEffectsAllowed: () => boolean;
     followUpActive: boolean;
+    continuationCustodyApplicable: boolean;
   },
 ) {
   let { reply } = context;
@@ -942,6 +953,7 @@ async function prepareChildAnnounceReply(
     prepareChildSessionEffects,
     childSessionEffectsAllowed,
     followUpActive,
+    continuationCustodyApplicable,
   } = context;
   const transcriptReadAllowed = () => !followUpActive && childSessionEffectsAllowed();
   const failedTerminalOutcome = outcome.status === "error";
@@ -975,7 +987,10 @@ async function prepareChildAnnounceReply(
       ownResult = await readSubagentRunAnnounceResult(childRun);
       reply = ownResult.text;
     } catch (err) {
-      if (requiresAuthoritativeReply || params.hasPendingContinuationElection) {
+      if (
+        (requiresAuthoritativeReply && continuationCustodyApplicable) ||
+        params.hasPendingContinuationElection
+      ) {
         ownResult = {
           text: reply,
           isCurrent: () => false,
@@ -985,7 +1000,7 @@ async function prepareChildAnnounceReply(
         throw err;
       }
     }
-  } else if (requiresAuthoritativeReply) {
+  } else if (requiresAuthoritativeReply && continuationCustodyApplicable) {
     ownResult = {
       text: reply,
       isCurrent: () => false,

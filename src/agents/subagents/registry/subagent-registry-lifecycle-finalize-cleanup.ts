@@ -1,12 +1,13 @@
 import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER } from "../../../state/late-subagent-bracket-fence.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
-import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.js";
+import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   planAnnounceCleanup,
   resolveAnnounceCleanupOutcome,
@@ -83,17 +84,39 @@ export function hasUnresolvedContinuationElection(
   return entry.continuationElectionPending === true;
 }
 
+export function isContinuationCustodyApplicable(
+  entry: Pick<
+    SubagentRunRecord,
+    "continuationElectionPending" | "continuationBracketPresence" | "continuationCustodyArmed"
+  >,
+  continuationEnabled = false,
+): boolean {
+  return (
+    continuationEnabled ||
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
+    entry.continuationElectionPending === true ||
+    entry.continuationBracketPresence === "present" ||
+    entry.continuationCustodyArmed === true
+  );
+}
+
 export function needsContinuationElectionCheck(
   entry: Pick<
     SubagentRunRecord,
-    "continuationElectionPending" | "continuationBracketPresence" | "cleanupCompletedAt"
+    | "continuationElectionPending"
+    | "continuationBracketPresence"
+    | "continuationCustodyArmed"
+    | "cleanupCompletedAt"
   >,
-  _continuationEnabled = false,
+  continuationEnabled = false,
 ): boolean {
   if (entry.continuationElectionPending === true) {
     return true;
   }
-  return entry.cleanupCompletedAt === undefined;
+  return (
+    entry.cleanupCompletedAt === undefined &&
+    isContinuationCustodyApplicable(entry, continuationEnabled)
+  );
 }
 
 function clearUnresolvedContinuationElection(
@@ -546,7 +569,8 @@ async function finishSubagentCleanup(
   const shouldSweepTarget = (target: SubagentRunRecord): boolean =>
     args.durableBracketDecision !== true &&
     target.execution.outcome?.status === "ok" &&
-    target.continuationBracketResolvedAt === undefined;
+    target.continuationBracketResolvedAt === undefined &&
+    isContinuationCustodyApplicable(target);
   const hadSweepTarget = shouldSweepTarget(entry);
   const reopenIncompleteForCustody = async (): Promise<void> => {
     entry = await commitSubagentLifecycleMutation(context, {

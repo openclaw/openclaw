@@ -1,6 +1,7 @@
 // Row codec for `continuation_records`. Decoding is structural and fails
 // closed; errors name the record and column, never stored content, which may
 // hold task text.
+import crypto from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable, Selectable } from "kysely";
 import type {
@@ -15,6 +16,20 @@ import type {
   ContinuationRecordStatus,
   ContinuationTerminalNotice,
 } from "./custody-store.types.js";
+
+export const BRACKET_DELEGATE_RECORD_PREFIX = "continuation-bracket-";
+
+export function continuationBracketDelegateRecordId(
+  ownerSessionKey: string,
+  originRunId: string,
+): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${ownerSessionKey}\0${originRunId}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `${BRACKET_DELEGATE_RECORD_PREFIX}${digest}`;
+}
 
 const KINDS: ReadonlySet<string> = new Set<ContinuationRecordKind>([
   "work",

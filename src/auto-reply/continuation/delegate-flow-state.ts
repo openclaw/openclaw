@@ -18,7 +18,7 @@ import {
   CONTINUATION_DELEGATE_FANOUT_MODES,
   normalizeContinuationTargetKey,
   normalizeContinuationTargetKeys,
-} from "./targeting.js";
+} from "./targeting-pure.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
 const TraceparentStateSchema = z

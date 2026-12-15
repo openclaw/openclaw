@@ -1,3 +1,4 @@
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { ContinuationRecipientAuthorityBinding } from "../../../config/sessions/session-recipient-authority-types.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { normalizeSubagentRunState } from "./subagent-delivery-state.js";
@@ -142,6 +143,9 @@ export function createSubagentRegistrationRecord(
           completionRequesterContinuationChainId:
             registerParams.completionRequesterContinuationChainId,
         }
+      : {}),
+    ...(getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true
+      ? { continuationCustodyArmed: true as const }
       : {}),
     spawnMode: registerParams.spawnMode === "session" ? "session" : "run",
     label: registerParams.label,

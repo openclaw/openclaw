@@ -225,7 +225,7 @@ export async function prepareRestartCompletionCustody(
 export function selectPendingRequesterCompletionRuns(
   sessionKey: string,
   agentId: string,
-  _continuationEnabled = false,
+  continuationEnabled = false,
 ): SubagentRunRecord[] {
   return [...getSubagentRunsForRequesterSession(sessionKey)].filter(
     (child) =>
@@ -234,7 +234,11 @@ export function selectPendingRequesterCompletionRuns(
       !(child.delivery?.status === "discarded" && child.requesterSettleWake === undefined) &&
       ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
         child.continuationElectionPending === true ||
-        (typeof child.execution.endedAt === "number" && child.cleanupCompletedAt === undefined) ||
+        (typeof child.execution.endedAt === "number" &&
+          child.cleanupCompletedAt === undefined &&
+          (continuationEnabled ||
+            child.continuationBracketPresence === "present" ||
+            child.continuationCustodyArmed === true)) ||
         child.requesterSettleWake !== undefined ||
         child.delivery?.status === "pending" ||
         child.delivery?.status === "in_progress" ||

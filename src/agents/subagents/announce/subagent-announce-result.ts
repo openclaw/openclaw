@@ -1,5 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isDeliveryMirrorAssistantMessage } from "../../../sessions/transcript-visible-record.js";
 import { resolveRawAssistantAnswerParts } from "../../../shared/assistant-answer-text.js";
@@ -76,20 +77,34 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
-  const inspectRawReply = child.execution.outcome?.status === "ok";
+  const isNonVisibleDisposition =
+    terminalReply?.disposition === "silent" || terminalReply?.disposition === "empty";
+  const continuationCustodyRequired =
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
+    child.continuationElectionPending === true ||
+    child.continuationBracketPresence === "present" ||
+    child.continuationCustodyArmed === true;
+  const inspectRawReply =
+    child.execution.outcome?.status === "ok" &&
+    (terminalReply?.disposition === "visible" || continuationCustodyRequired);
   if (!inspectRawReply) {
     return { text: capturedResult, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
     return { text: capturedResult, isCurrent, authoritativeSourceUnavailable: true };
   }
-  const { answer, continuationParts } = await readSubagentRunFinalMessageUsing(child, deps, () => {
-    if (!isCurrent()) {
-      throw new SubagentAnnouncePreparationConflictError(
-        "The completed child run's transcript identity changed during announcement.",
-      );
-    }
-  });
+  const { answer, continuationParts } = await readSubagentRunFinalMessageUsing(
+    child,
+    deps,
+    () => {
+      if (!isCurrent()) {
+        throw new SubagentAnnouncePreparationConflictError(
+          "The completed child run's transcript identity changed during announcement.",
+        );
+      }
+    },
+    { inspectContinuationBrackets: continuationCustodyRequired },
+  );
   if (!answer && !continuationParts?.length) {
     return {
       text:
@@ -101,8 +116,8 @@ export async function readSubagentRunAnnounceResultUsing(
     };
   }
   return {
-    text: answer?.text ?? capturedResult,
-    turnTainted: answer?.turnTainted,
+    text: isNonVisibleDisposition ? capturedResult : (answer?.text ?? capturedResult),
+    turnTainted: isNonVisibleDisposition ? undefined : answer?.turnTainted,
     isCurrent,
     ...(continuationParts?.length ? { continuationParts } : {}),
   };
@@ -126,6 +141,7 @@ async function readSubagentRunFinalMessageUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
   assertCurrent?: () => void,
+  options?: { inspectContinuationBrackets?: boolean },
 ): Promise<{ answer?: SubagentRunFinalAnswer; continuationParts?: string[] }> {
   const runId = child.runId;
   const childAgentId = resolveSubagentChildAgentId(child);
@@ -211,7 +227,10 @@ async function readSubagentRunFinalMessageUsing(
       });
       return parts.length ? parts : undefined;
     };
-    const earliestBracketParts = await findEarliestRawBracketParts();
+    const earliestBracketParts =
+      options?.inspectContinuationBrackets === false
+        ? undefined
+        : await findEarliestRawBracketParts();
     if (isDeliveryMirrorAssistantMessage(message)) {
       // Delivery mirrors supply display text only, never continuationParts. Use the earliest
       // eligible raw bracket when present; otherwise look past the mirror for genuine raw parts.

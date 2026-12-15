@@ -21,7 +21,7 @@ import { tableExists, tableHasColumn } from "../../../state/openclaw-state-db-sc
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
-import { continuationBracketDelegateRecordId } from "../delegate-store.js";
+import { continuationBracketDelegateRecordId } from "./custody-record-codec.js";
 import {
   annotateFoldCohortInDatabase,
   claimFoldPaymentInDatabase,

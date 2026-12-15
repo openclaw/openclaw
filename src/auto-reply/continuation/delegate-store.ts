@@ -3,7 +3,6 @@
  * custody store (RFC docs/design/continue-work-signal-v2.md §5.4).
  */
 
-import crypto from "node:crypto";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -12,6 +11,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { readContinuationLiveWork } from "./custody/custody-projection.js";
+import {
+  BRACKET_DELEGATE_RECORD_PREFIX,
+  continuationBracketDelegateRecordId,
+} from "./custody/custody-record-codec.js";
 import {
   annotateContinuationFoldCohort,
   claimContinuationSpawnAttempt,
@@ -190,23 +193,12 @@ export function checkPendingDelegateClaimInProjection(
   return { allowed: false, reason, summary: fenceSummary(reason) };
 }
 
-const BRACKET_DELEGATE_RECORD_PREFIX = "continuation-bracket-";
+export { continuationBracketDelegateRecordId };
+
 const TOOL_DELEGATE_RECORD_SUFFIX = "-continuation-tool";
 export const BRACKET_ELECTION_QUARANTINED_PHASE = "Bracket election quarantined";
 export const BRACKET_ELECTION_RECONCILED_PHASE =
   "Bracket election reconciled: cancelled without dispatch";
-
-export function continuationBracketDelegateRecordId(
-  ownerSessionKey: string,
-  originRunId: string,
-): string {
-  const digest = crypto
-    .createHash("sha256")
-    .update(`${ownerSessionKey}\0${originRunId}`)
-    .digest("hex")
-    .slice(0, 32);
-  return `${BRACKET_DELEGATE_RECORD_PREFIX}${digest}`;
-}
 
 // `<uuidv7>-continuation-tool` removes prefix bias and preserves FIFO within one
 // process. `uuidv7()` is monotonic only per process, so equal-millisecond writes

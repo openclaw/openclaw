@@ -11,6 +11,7 @@ import type {
   CleanupBookkeepingParams,
   SubagentLifecycleWakeContext,
 } from "./subagent-registry-lifecycle-context.js";
+import { isContinuationCustodyApplicable } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { scheduleRequesterSettleWake } from "./subagent-registry-lifecycle-wake.js";
@@ -134,7 +135,8 @@ export async function completeCleanupBookkeeping(
   const continuationRetainsRow =
     cleanupParams.cleanup === "delete" &&
     ((entry.execution.outcome?.status === "ok" &&
-      entry.continuationBracketResolvedAt === undefined) ||
+      entry.continuationBracketResolvedAt === undefined &&
+      isContinuationCustodyApplicable(entry)) ||
       (await hasLiveContinuationCustody(entry.childSessionKey)));
   let decision!: ReturnType<typeof subagentTerminalTransition.cleanup>;
   const assertPublishedOwner = () => {
