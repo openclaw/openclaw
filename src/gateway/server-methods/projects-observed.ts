@@ -5,6 +5,7 @@ import {
   type ProjectRecord,
   type ProjectSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readLocalWorktreeSourceMatcher } from "../../agents/worktrees/local-source.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import type { loadCombinedSessionStoreForGatewayCoreAsync } from "../../config/sessions/combined-store-gateway-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
@@ -209,16 +210,21 @@ export async function listObservedProjects(
     }
   }
   diagnostics?.mark("worktreeCandidates");
+  const isLocalSource = await readLocalWorktreeSourceMatcher(process.env);
+  // Gateway-owned backing repositories group under the user's folder they were created from.
+  const backingSources = new Map<string, string>();
   for (const worktree of worktrees) {
     if (worktree.removedAt !== undefined) {
       continue;
     }
-    if (!canSeeAll) {
-      const ownerId = worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined;
-      const ownerEntry = ownerId ? store[ownerId] : undefined;
-      if (!ownerId || !ownerEntry || !isVisible(ownerId)) {
-        continue;
-      }
+    const ownerId = worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined;
+    const ownerEntry = ownerId ? store[ownerId] : undefined;
+    if (!canSeeAll && (!ownerId || !ownerEntry || !isVisible(ownerId))) {
+      continue;
+    }
+    const userWorkspace = ownerEntry?.worktree?.canonicalWorkspaceDir;
+    if (userWorkspace && isLocalSource(worktree.repoRoot)) {
+      backingSources.set(worktree.repoFingerprint, userWorkspace);
     }
     retainNewestRawProjectCandidate(rawCandidates, {
       kind: "worktree",
@@ -226,15 +232,16 @@ export async function listObservedProjects(
       fingerprint: worktree.repoFingerprint,
       lastUsedAt: worktree.lastActiveAt,
       repoRoot: worktree.repoRoot,
-      sessionKey: worktree.ownerKind === "session" ? worktree.ownerId?.trim() : undefined,
+      sessionKey: ownerId,
     });
   }
 
   diagnostics?.mark("identityProbes");
   const probePaths = [
-    ...new Set(
-      rawCandidates.map((raw) => (raw.kind === "worktree" ? raw.repoRoot : raw.checkoutPath)),
-    ),
+    ...new Set([
+      ...rawCandidates.map((raw) => (raw.kind === "worktree" ? raw.repoRoot : raw.checkoutPath)),
+      ...backingSources.values(),
+    ]),
   ]
     .slice(0, PROJECTS_LIST_MAX_IDENTITY_PROBES)
     .toSorted();
@@ -257,13 +264,17 @@ export async function listObservedProjects(
     if (!checkout) {
       continue;
     }
+    const userWorkspace = backingSources.get(checkout.fingerprint);
+    const sourceIdentity = userWorkspace ? identities.get(userWorkspace) : undefined;
     if (raw.kind === "session" || !canSeeAll) {
       usedSessions.add(raw.sessionKey!);
     }
+    const originUrl = (sourceIdentity ?? identity)?.originUrl;
     candidates.push({
-      ...checkout,
+      checkoutPath: checkout.checkoutPath,
+      fingerprint: sourceIdentity?.fingerprint ?? checkout.fingerprint,
       lastUsedAt: raw.lastUsedAt,
-      ...(identity?.originUrl ? { originUrl: identity.originUrl } : {}),
+      ...(originUrl ? { originUrl } : {}),
     });
   }
 

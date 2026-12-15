@@ -7,9 +7,14 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
 import {
+  isWorktreeRepositoryForSource,
+  readLocalWorktreeSourceMatcher,
+} from "../agents/worktrees/local-source.js";
+import {
   captureWorktreeRegistryReadGuard,
   readLiveRegistryWorktreeByOwner,
 } from "../agents/worktrees/registry-read.js";
+import { resolveRepositoryPaths } from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -375,9 +380,19 @@ async function prepareSpawnParentWorktreeSource(
   });
   assertCurrent();
   const projectId = normalizeOptionalString(parent.entry.projectId);
+  // A Gateway-owned backing repository is not the project; children start from the user's folder.
+  let workspace = worktree.repoRoot;
+  const userWorkspace = parent.entry.worktree.canonicalWorkspaceDir;
+  if (userWorkspace && (await readLocalWorktreeSourceMatcher(process.env))(workspace)) {
+    const root = (await resolveRepositoryPaths(userWorkspace)).canonicalRoot;
+    if (await isWorktreeRepositoryForSource(process.env, worktree.repoRoot, root)) {
+      workspace = root;
+    }
+  }
+  assertCurrent();
   return {
     kind: "worktree",
-    workspace: worktree.repoRoot,
+    workspace,
     ...(projectId ? { projectId } : {}),
     source: { kind: "worktree", id: worktree.id },
     withCurrent: async (run) =>
