@@ -273,20 +273,19 @@ export async function prepareNodeRuntimeUpdate(params: {
               params.signal,
             );
             assertCurrent();
-            if (!candidate.ok) {
-              throw new Error(candidate.stderrTail);
+            if (candidate.ok) {
+              const { releaseRoot } = candidate;
+              await verifyPackage(releaseRoot);
+              await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
+              await fs.mkdir(layout.globalRoot, { recursive: true });
+              assertCurrent();
+              await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
+              assertCurrent();
+              return prepared;
             }
-            const { releaseRoot } = candidate;
-            await verifyPackage(releaseRoot);
-            await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
-            await fs.mkdir(layout.globalRoot, { recursive: true });
-            assertCurrent();
-            await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
           } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
-          assertCurrent();
-          return prepared;
         }
         const runCommand: CommandRunner = async (argv, options) => {
           assertCurrent();

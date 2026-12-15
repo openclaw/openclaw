@@ -474,6 +474,17 @@ describe("private node runtime installation", () => {
     },
   );
 
+  it("falls back to the global install when single-unpack preparation is refused", async () => {
+    const run = mocks.command.getMockImplementation();
+    mocks.command.mockImplementation(async (argv: string[], options: unknown) =>
+      argv.includes("--location=project")
+        ? commandResult("", 1, "refused")
+        : await run?.(argv, options),
+    );
+    const { packageRoot } = await prepare(tempDirs.make("openclaw-node-fallback-"));
+    expect(await readPackage(packageRoot)).toMatchObject({ version: VERSION });
+  });
+
   it("leaves the current selection and old runtime intact when npm fails", async () => {
     const stateDir = tempDirs.make("openclaw-node-install-failure-");
     const runtimeDir = path.join(stateDir, "node-runtime");
