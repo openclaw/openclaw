@@ -22,6 +22,8 @@ openclaw message <subcommand> [flags]
   than one is enabled, specify `--channel <name>`.
 - Setting `channels.<id>.enabled` to `false` excludes that channel from selection.
   A send that names a disabled channel fails without switching destinations.
+  Direct sends use the local setting. For sends delegated to an explicitly
+  selected Gateway, the Gateway checks its own channel setting.
 - Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
   (Mattermost requires the plugin).
 - Channel-prefixed targets (for example `discord:channel:123`) resolve the

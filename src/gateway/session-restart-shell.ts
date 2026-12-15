@@ -21,6 +21,16 @@ export async function pauseInterruptedShellTurn(params: {
           if (!runtime) {
             throw new Error("The original channel notice is awaiting its Gateway delivery owner");
           }
+          const { findDeliveryIntentOwner } =
+            await import("../infra/outbound/delivery-queue-storage.js");
+          const completed = async () => {
+            const owner = await findDeliveryIntentOwner(idempotencyKey);
+            return owner?.namespace === "prepared" && owner.status === "completed";
+          };
+          if (await completed()) {
+            return;
+          }
+          check();
           const { channel, to, accountId, threadId, replyToId } = route;
           const sent = await runtime.sendNotice({
             channel,
@@ -35,14 +45,10 @@ export async function pauseInterruptedShellTurn(params: {
               return true;
             },
           });
-          if (sent.suppressed) {
-            const { findDeliveryIntentOwner } =
-              await import("../infra/outbound/delivery-queue-storage.js");
-            if ((await findDeliveryIntentOwner(idempotencyKey))?.status !== "completed") {
-              throw new Error(
-                "The original channel has not acknowledged the interrupted shell notice",
-              );
-            }
+          if (sent.suppressed && !(await completed())) {
+            throw new Error(
+              "The original channel has not acknowledged the interrupted shell notice",
+            );
           }
         },
   });

@@ -3,8 +3,13 @@ import {
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 import { Option, type Command } from "commander";
+import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
@@ -29,6 +34,7 @@ import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-re
 import { defaultRuntime } from "../../runtime.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../../shared/monotonic-time.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
@@ -53,6 +59,22 @@ const requiredOptions = {
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
 type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
+
+async function requestExplicitGateway<R>(
+  method: string,
+  params: Record<string, unknown>,
+  options?: Parameters<OwnerRequest>[2],
+): Promise<R> {
+  const { callGatewayLeastPrivilege } = await import("../../gateway/call.js");
+  return callGatewayLeastPrivilege<R>({
+    method,
+    params,
+    ...options,
+    clientName: GATEWAY_CLIENT_NAMES.CLI,
+    mode: GATEWAY_CLIENT_MODES.CLI,
+  });
+}
+
 const STRICT_POSITIVE_INTEGER_OPTIONS = new Map([
   ["pollDurationHours", "--poll-duration-hours"],
   ["pollDurationSeconds", "--poll-duration-seconds"],
@@ -249,6 +271,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           };
           let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
           let delegateToExplicitGateway = false;
+          let explicitOwner: OwnerRequest | undefined;
           if (explicitGateway) {
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
@@ -263,18 +286,32 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               delegateToExplicitGateway = await withPluginRuntimeRegistryScope(
                 inspection.registry,
                 async () => {
-                  const { plugin } = await resolveMessageChannelSelection({
-                    cfg: config,
-                    channel: typeof opts.channel === "string" ? opts.channel : scopedChannel,
-                    accountResolution: "read_only",
-                    allowBootstrap: false,
-                  });
-                  return (
-                    plugin.actions?.resolveExecutionMode?.({
+                  const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
+                  const named = normalizeMessageChannel(channel);
+                  const disabled = named && channelDisabledReason(config, named);
+                  const plugin =
+                    named && disabled
+                      ? getChannelPlugin(named)
+                      : (
+                          await resolveMessageChannelSelection({
+                            cfg: config,
+                            channel,
+                            accountResolution: "read_only",
+                            allowBootstrap: false,
+                          })
+                        ).plugin;
+                  const delegated =
+                    plugin?.actions?.resolveExecutionMode?.({
                       action: "send",
                       args: commandOptions,
-                    }) === "gateway" || plugin.outbound?.deliveryMode === "gateway"
-                  );
+                    }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
+                  if (disabled) {
+                    if (!delegated) {
+                      throw new Error(disabled);
+                    }
+                    explicitOwner = requestExplicitGateway;
+                  }
+                  return delegated;
                 },
               );
             } finally {
@@ -328,7 +365,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               runLocal: (scope) => run(scope),
             });
           } else {
-            result = await run();
+            result = await run(undefined, explicitOwner);
           }
         },
         (err) => {

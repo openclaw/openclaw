@@ -743,7 +743,8 @@ describe("gateway send conversation ownership", () => {
     const { respond } = await runSend({}, null, context);
     expect(firstRespondCall(respond)[2]).toMatchObject({
       code: ErrorCodes.INVALID_REQUEST,
-      message: "Channel slack is disabled.",
+      message:
+        "Channel slack is disabled. Choose an enabled channel or ask the operator to enable this one.",
     });
     expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
     expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();

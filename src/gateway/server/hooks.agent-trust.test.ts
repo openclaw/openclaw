@@ -343,7 +343,8 @@ describe("dispatchAgentHook trust handling", () => {
       expect(result).toMatchObject({
         ok: false,
         statusCode: 400,
-        error: "Channel telegram is disabled.",
+        error:
+          "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
       });
       expect(resolveOutboundChannelPluginMock).not.toHaveBeenCalled();
       expect(runCronIsolatedAgentTurnMock).not.toHaveBeenCalled();
@@ -389,7 +390,8 @@ describe("dispatchAgentHook trust handling", () => {
     {
       change: "channel disablement",
       telegram: { enabled: false, accounts: { removed: {} } },
-      error: "Channel telegram is disabled.",
+      error:
+        "Channel telegram is disabled. Choose an enabled channel or ask the operator to enable this one.",
     },
   ] as const)("checks queued hook delivery after $change", async ({ telegram, error }) => {
     let currentConfig: OpenClawConfig = {
