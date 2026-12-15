@@ -516,6 +516,15 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
           onDismiss={props.onDismissWorkspaceConflict}
         />
       </Show>
+      <Show when={props.placementStartup}>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
+      </Show>
     </>
   );
 }
