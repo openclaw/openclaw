@@ -20,6 +20,7 @@ const TELEGRAM_ACCOUNT_STATUS_FIELDS = [
   "lastTransportActivityAt",
   "lastError",
   "allowUnmentionedGroups",
+  "probe",
   "audit",
 ] as const;
 
@@ -32,6 +33,13 @@ type AddTelegramStatusIssue = (
 function appendTelegramRuntimeError(message: string, lastError: unknown): string {
   const error = normalizeOptionalString(lastError);
   return error ? `${message}: ${error}` : message;
+}
+
+function privacyModeDisabled(probe: unknown): boolean {
+  if (!isRecord(probe) || probe.ok !== true || !isRecord(probe.bot)) {
+    return false;
+  }
+  return probe.bot.canReadAllGroupMessages === true;
 }
 
 export function collectTelegramStatusIssues(
@@ -95,7 +103,7 @@ export function collectTelegramStatusIssues(
         }
       }
 
-      if (account.allowUnmentionedGroups === true) {
+      if (account.allowUnmentionedGroups === true && !privacyModeDisabled(account.probe)) {
         addIssue(
           "config",
           "Config allows unmentioned group messages (requireMention=false). Telegram Bot API privacy mode will block most group messages unless disabled.",
