@@ -619,6 +619,7 @@ provider, OpenClaw does not show the `x_search` prompt.
 | `max_tokens_per_page` | Per-page extraction token limit, native Perplexity Search API only |
 
 <Warning>
+  Unsupported providers may ignore `objective`. Write a query that works on its own.
   Not all parameters work with all providers. Brave `llm-context` mode
   rejects `ui_lang`; `date_before` also needs `date_after` because Brave custom
   freshness ranges require both start and end dates.
