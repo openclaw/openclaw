@@ -35,7 +35,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 704,
+    budgetBytes: 736,
   },
   {
     id: "promised_work",
