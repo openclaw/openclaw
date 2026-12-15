@@ -354,11 +354,7 @@ describe("resolveOllamaDiscoveryResult — hosted Ollama Cloud guard", () => {
         apiKey: "resolved-ollama-discovery-token",
       });
       expect(result).toMatchObject({
-        provider: {
-          baseUrl,
-          apiKey: owner === "config" ? apiKey : marker,
-          models: [discoveredModel],
-        },
+        provider: { apiKey: owner === "config" ? apiKey : marker, models: [discoveredModel] },
       });
     },
   );

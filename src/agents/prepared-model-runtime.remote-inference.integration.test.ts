@@ -390,8 +390,13 @@ it("releases remote catalog predecessors while the current publication and its c
 it("relists an unchanged provider when a running Gateway adopts a hosted catalog", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0);
   let requests = 0;
+  let unavailable = false;
   await using server = await startCompletionServer((_req, res) => {
     requests++;
+    if (unavailable) {
+      res.writeHead(503).end();
+      return;
+    }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ data: [{ id: "local", context_length: 524_288 }] }));
   });
@@ -434,5 +439,17 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
     expect(requests).toBe(1);
     expect(rows.find((row) => row.provider === "custom")?.contextWindow).toBe(524_288);
     expect(listings()).toBe(before + 1);
+
+    unavailable = true;
+    const failed = await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!({
+      refresh: true,
+      wait: true,
+      providerIds: ["custom"],
+    });
+    expect(requests).toBe(2);
+    expect(failed.providerOutcomes).toContainEqual(
+      expect.objectContaining({ provider: "custom", status: "unavailable" }),
+    );
+    expect(failed.entries.find((row) => row.provider === "custom")?.contextWindow).toBe(524_288);
   });
 });

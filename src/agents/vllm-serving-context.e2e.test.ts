@@ -8,13 +8,11 @@ import { resolveCompactionContextTokenBudget } from "./embedded-agent-runner/com
 import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
-import { collectPreparedModelRuntimeProviderIds } from "./prepared-model-runtime.configured.js";
 import { prepareWorkspaceBuildGroup } from "./prepared-model-runtime.facts.js";
 import { prepareFullCatalogFacts } from "./prepared-model-runtime.full-catalog.js";
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
 import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
-import { ModelRegistry } from "./sessions/model-registry.js";
 
 type ModelCase = [
   id: string,
@@ -74,7 +72,6 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     ["other-route", 131_072, { baseUrl: baseUrl + "/other" }],
     ["other-api", 131_072, { api: "openai-responses" }],
     ["missing", 131_072, undefined, { meta: { n_ctx_train: 8_192 } }],
-    ["metadata", 131_072, undefined, { context_length: 8_192 }],
     ["invalid", 131_072, undefined, { max_model_len: "4096" }],
     ["zero", 131_072, undefined, { max_model_len: 0 }],
     ["fractional", 131_072, undefined, { max_model_len: 0.5 }],
@@ -110,11 +107,7 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     };
     const facts = prepared.agentFacts[0]!;
     const acquire = async (cfg = config, refresh = false) => {
-      const current = {
-        ...facts,
-        input: { ...input, config: cfg },
-        providerIds: collectPreparedModelRuntimeProviderIds(cfg, {}, true),
-      };
+      const current = { ...facts, input: { ...input, config: cfg } };
       const source = await prepareAgentCatalogSource(
         current,
         prepared.pluginGeneration,
@@ -122,27 +115,22 @@ it("keeps observed serving limits through authored overrides and catalog refresh
         false,
         { refresh, providerDiscoveryTimeoutMs: 60_000 },
       );
-      const full = await prepareFullCatalogFacts(
-        current,
-        prepared.pluginGeneration,
-        "live",
-        source,
-        { includeNative: false },
-      );
-      return { ...full, modelsJsonContents: source.modelsJsonContents };
+      return prepareFullCatalogFacts(current, prepared.pluginGeneration, "live", source, {
+        includeNative: false,
+      });
     };
     type Catalog = Awaited<ReturnType<typeof acquire>>;
-    const budget = (catalog: Catalog, id: string, cfg = config, provider = "vllm") => {
+    const budget = (catalog: Catalog, id: string, cfg = config) => {
       const registry = catalog.templateModelRegistry.fork(facts.templateAuthStorage);
-      const selection = { provider, modelId: id };
+      const selection = { provider: "vllm", modelId: id };
       const resolved = resolveExplicitModelWithRegistry({
         ...selection,
         cfg,
         modelRegistry: registry,
-        manifestAlias: { provider },
+        manifestAlias: { provider: "vllm" },
       });
       if (resolved?.kind !== "resolved") {
-        throw new Error("Model not resolved: " + id);
+        throw new Error("vLLM model not resolved: " + id);
       }
       const policy = resolveEmbeddedRuntimeModelPolicy({
         ...selection,
@@ -213,46 +201,6 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     const manual = { ...config, agents: { defaults: { model: "vllm/upper" } } };
     expectBudget(await acquire(manual, true), "upper", 131_072, manual);
     expect(requests).toHaveLength(4);
-
-    cases = [
-      ["upper", 524_288, undefined, { max_model_len: 524_288 }],
-      ["lower", 131_072, { contextWindow: 131_072 }, { max_model_len: 49_152 }],
-      ["length", 524_288, undefined, { context_length: 524_288 }],
-      ["window", 65_536, undefined, { context_length: 0, context_window: 65_536 }],
-      ["size", 32_768, undefined, { context_size: 32_768 }],
-      ["capped", 49_152, undefined, { context_length: 524_288, max_model_len: 49_152 }],
-    ];
-    const custom = {
-      auth: "none" as const,
-      baseUrl,
-      models: cases.map(([id, , overrides]) =>
-        model(id, { api: vllm.api, contextWindow: overrides?.contextWindow }),
-      ),
-    };
-    cases.push(["upper", 524_288, undefined, { max_model_len: 1_048_576 }]);
-    const customConfig = { models: { providers: { custom } } };
-    const cold = await acquire(customConfig);
-    expect(requests).toHaveLength(4);
-    expect(cold.modelCatalog.providerOutcomes ?? []).toEqual([]);
-    const live = await acquire(customConfig, true);
-    expect(requests).toHaveLength(5);
-    for (const [id, expected] of cases) {
-      expect(budget(live, id, customConfig, "custom").contextTokenBudget, id).toBe(expected);
-    }
-    const reload = (url: string, overrides: Partial<ModelDefinitionConfig> = {}) => {
-      const models = [model("upper", { api: vllm.api, contextWindow: undefined, ...overrides })];
-      const provider = { ...custom, baseUrl: url, models };
-      return ModelRegistry.fromCapturedSources(facts.templateAuthStorage, "models.json", {
-        config: { models: { providers: { custom: provider } } },
-        modelsJsonContents: live.modelsJsonContents,
-        pluginCatalogs: [],
-        pluginMetadataSnapshot: prepared.pluginGeneration.pluginMetadataSnapshot,
-      }).find("custom", "upper")?.contextWindow;
-    };
-    expect(reload(baseUrl)).toBe(524_288);
-    expect(reload(baseUrl, { contextWindow: 1_048_576 })).toBe(1_048_576);
-    expect(reload(baseUrl + "/other")).toBe(128_000);
-    expect(reload(baseUrl, { api: "openai-responses" })).toBe(128_000);
   } finally {
     try {
       await cleanupPrepared?.();

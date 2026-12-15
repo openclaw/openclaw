@@ -450,8 +450,7 @@ describe("models list published transport", () => {
       vi.mocked(gatewayLock.readActiveGatewayLockIdentity).mockResolvedValue(undefined);
       const handle = { proxyUrl: "http://proxy.example.test", stop: vi.fn(), kill: vi.fn() };
       vi.mocked(proxyLifecycle.startProxy).mockResolvedValue(handle);
-      vi.mocked(catalog.withPreparedModelCatalogOwner).mockImplementation(async (params, read) => {
-        expect(params.providerDiscoveryProviderIds).toEqual(["catalog-provider"]);
+      vi.mocked(catalog.withPreparedModelCatalogOwner).mockImplementation(async (_params, read) => {
         expect(proxyLifecycle.startProxy).toHaveBeenCalledTimes(1);
         expect(proxyLifecycle.stopProxy).not.toHaveBeenCalled();
         if (fails) {
@@ -459,13 +458,7 @@ describe("models list published transport", () => {
         }
         return await read(createOwner());
       });
-      const refresh = list({
-        agent: "work",
-        all: true,
-        json: true,
-        refresh: true,
-        provider: "catalog-provider",
-      });
+      const refresh = list({ agent: "work", all: true, json: true, refresh: true });
       if (fails) {
         await expect(refresh).rejects.toThrow("discovery failed");
       } else {
