@@ -60,6 +60,7 @@ it("attributes source and built extension modules while preserving unique file c
     "extensions/openai/index.ts",
     "extensions/openai/index.ts?generation=2",
     "dist/extensions/anthropic/index.js",
+    "dist/extensions/standalone.mjs",
     "dist-runtime/extensions/google/index.js",
     "node_modules/.pnpm/dependency/node_modules/@example/plugin/index.js",
     "node_modules/constructor/index.js",
@@ -71,19 +72,37 @@ it("attributes source and built extension modules while preserving unique file c
   });
   const ledger = urls.map((url) => JSON.stringify({ url })).join("\n");
   expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
-    files: 6,
+    files: 7,
     groups: {
       core: 1,
       "extensions/openai": 1,
       "extensions/anthropic": 1,
+      "extensions/standalone.mjs": 1,
       "extensions/google": 1,
       "@example/plugin": 1,
       constructor: 1,
     },
   });
   expect(summarizeGatewayModuleLoads(ledger)).toEqual({
-    files: 6,
-    groups: { core: 3, "extensions/anthropic": 1, "@example/plugin": 1, constructor: 1 },
+    files: 7,
+    groups: {
+      core: 3,
+      "extensions/anthropic": 1,
+      "extensions/standalone.mjs": 1,
+      "@example/plugin": 1,
+      constructor: 1,
+    },
+  });
+});
+
+it("ignores dependency directories above the measured package root", () => {
+  const root = path.resolve("node_modules", "openclaw");
+  const ledger = ["src/entry.ts", "extensions/openai/index.ts", "node_modules/dependency/index.js"]
+    .map((name) => JSON.stringify({ url: pathToFileURL(path.join(root, name)).href }))
+    .join("\n");
+  expect(summarizeGatewayModuleLoads(ledger, root)).toEqual({
+    files: 3,
+    groups: { core: 1, "extensions/openai": 1, dependency: 1 },
   });
 });
 

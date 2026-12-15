@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 
 /** @param {string} url @param {string} [root] Measured source or package root. */
 export function classifyLoadedModule(url, root) {
-  const pathname = new URL(url).pathname;
+  const pathname =
+    root === undefined
+      ? new URL(url).pathname
+      : `/${path.relative(root, fileURLToPath(url)).split(path.sep).join("/")}`;
   const dependency = pathname.split("/node_modules/").at(-1);
   if (dependency !== pathname) {
     return dependency.startsWith("@")
@@ -15,12 +18,8 @@ export function classifyLoadedModule(url, root) {
   // Gateway benchmarks may target an external --entry without knowing its root.
   const extension =
     root === undefined
-      ? pathname.match(/\/dist\/extensions\/([^/]+)\//u)
-      : path
-          .relative(root, fileURLToPath(url))
-          .split(path.sep)
-          .join("/")
-          .match(/^(?:dist\/|dist-runtime\/)?extensions\/([^/]+)\//u);
+      ? pathname.match(/\/dist\/extensions\/([^/]+)(?:\/|$)/u)
+      : pathname.match(/^\/(?:dist\/|dist-runtime\/)?extensions\/([^/]+)(?:\/|$)/u);
   return extension ? `extensions/${extension[1]}` : "core";
 }
 
