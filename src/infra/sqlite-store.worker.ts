@@ -85,7 +85,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     serveWorkerMemorySamples(port);
   }
   routeLogsToStderr();
-  // The host relays worker stderr on its own event loop; stamp lines when the worker writes them.
   setConsoleTimestampPrefix(true);
   type PreparedPostgresBridge = ReturnType<
     typeof import("./database-engine/bridge-prestart.js").prepareAdmittedPostgresBridge

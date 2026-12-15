@@ -193,7 +193,6 @@ function serve<Output, Input>(
       },
       initialize(port) {
         loggingState.forceConsoleToStderr = true;
-        // The host relays worker stderr on its own event loop; stamp lines when the worker writes them.
         loggingState.consoleTimestampPrefix = true;
         memoryPort = port;
       },

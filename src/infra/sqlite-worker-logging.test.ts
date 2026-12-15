@@ -58,7 +58,6 @@ it("persists worker diagnostics through backend close without contaminating JSON
     await broker.close();
   }
   expect(JSON.parse(stdout.join(""))).toEqual({ value: "ready" });
-  // The host relays worker stderr later; each line carries the time the worker wrote it.
   for (const phase of ["open", "execute", "close"]) {
     expect(stripAnsi(stderr.join(""))).toMatch(
       new RegExp(
