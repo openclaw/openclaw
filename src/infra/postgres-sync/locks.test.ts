@@ -103,7 +103,11 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       }
     }
     try {
-      await Promise.all(closing.map((worker) => worker.exited));
+      const exits = await Promise.allSettled(closing.map((worker) => worker.exited));
+      const failed = exits.find((exit) => exit.status === "rejected");
+      if (failed?.status === "rejected") {
+        throw failed.reason;
+      }
     } finally {
       for (const worker of closing) {
         await worker.finish();
@@ -243,21 +247,32 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
 
         second.release(3);
         await second.wait("done");
-        await expect.poll(() => second.settlement()?.kind).toBe("completed");
+        await expect
+          .poll(() => second.settlement())
+          .toEqual({
+            kind: "completed",
+            committed: { facts: { id: "second" } },
+          });
         first.release(2);
         await first.wait("transaction");
         await expect.poll(() => first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
         expect(first.settlement()).toBeUndefined();
-        first.release(3);
-        await first.wait("done");
-        await expect.poll(() => first.settlement()?.kind).toBe("completed");
-        expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
-        expect(second.receipts()).toEqual([{ id: "second" }]);
         expect(token("first")).toEqual(expect.any(String));
         expect(token("first")).not.toBe(before[0]);
         expect(token("first")).not.toBe(afterSecond[0]);
         expect(token("second")).toBe(afterSecond[1]);
         expect(token("untouched")).toBe(before[2]);
+        first.release(3);
+        await first.wait("done");
+        await expect
+          .poll(() => first.settlement())
+          .toEqual(
+            rollback
+              ? { kind: "completed" }
+              : { kind: "completed", committed: { facts: { id: "first" } } },
+          );
+        expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
+        expect(second.receipts()).toEqual([{ id: "second" }]);
         expect(await rows(`SELECT id FROM "${identity.schema}".events ORDER BY id`)).toEqual(
           rollback ? [{ id: "second" }] : [{ id: "first" }, { id: "second" }],
         );

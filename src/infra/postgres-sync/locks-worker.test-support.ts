@@ -164,13 +164,17 @@ try {
               { concurrent: true },
             ),
           );
+          if (input.rollback) {
+            throw new Error(`Expected ${input.rollback} rollback to reject`);
+          }
         } catch (error) {
+          const expectedStatementFailure = input.rollback === "statement" && error === rollback;
           const expectedCommitFailure =
             input.rollback === "commit" &&
             error instanceof Error &&
             "errcode" in error &&
             error.errcode === 2067;
-          if (error !== rollback && !expectedCommitFailure) {
+          if (!expectedStatementFailure && !expectedCommitFailure) {
             throw error;
           }
         }
