@@ -22,6 +22,7 @@ export type ModelCatalogDecisionParams = {
   requesterProfileId?: string;
   pluginRegistry?: PluginRegistry;
   observationConfig?: OpenClawConfig;
+  ignoreConfiguredProfile?: boolean;
   preferredProfileId?: string;
   pinnedProfileId?: string;
   profileProvider?: string;

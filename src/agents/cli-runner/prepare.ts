@@ -398,7 +398,7 @@ async function prepareCliRunContextWithinReadFence(
     const env = resolvePreparedChildEnv(params, { backend: backendResolved.config });
     if (env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR) {
       throw new Error(
-        "Could not verify a Claude subscription in a different Claude Code directory.",
+        "Could not verify a Claude subscription in a different Claude Code directory. Remove the CLAUDE_CONFIG_DIR override for this chat and retry.",
       );
     }
     const { loadBundledPluginPublicArtifactModuleSync } =

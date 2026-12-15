@@ -345,7 +345,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   sessionEntry?: Pick<
     SessionEntry,
-    "authProfileOverride" | "authProfileOverrideSource" | "providerOverride" | "modelProvider"
+    | "authProfileOverride"
+    | "authProfileOverrideSource"
+    | "providerOverride"
+    | "modelProvider"
+    | "subscriptionOnly"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string }
@@ -440,6 +444,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     pluginRegistry: candidate.pluginRegistry,
     observationConfig: candidate.observationConfig,
     isCurrent: candidate.isCurrent,
+    ignoreConfiguredProfile: params.sessionEntry?.subscriptionOnly,
     preferredProfileId: params.sessionEntry?.authProfileOverride,
     pinnedProfileId:
       params.sessionEntry?.authProfileOverrideSource === "user"

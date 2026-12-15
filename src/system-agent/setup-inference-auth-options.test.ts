@@ -66,6 +66,7 @@ describe("setup inference install options", () => {
       appGuidedAuth: "oauth" as const,
     };
     expect(listSetupInferenceAuthOptions([choice])).toEqual([]);
+    expect(listSetupInferenceEnableOptions([choice])).toEqual([]);
   });
 
   it("offers a provider-owned wizard without app-specific auth metadata", () => {

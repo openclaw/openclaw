@@ -891,7 +891,12 @@ async function createGatewaySessionInScope(
         };
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {
-          if (createdNewEntry && !entry.authProfileOverride && personalAccountDefaults) {
+          if (
+            createdNewEntry &&
+            !entry.subscriptionOnly &&
+            !entry.authProfileOverride &&
+            personalAccountDefaults
+          ) {
             const account = await prepareSessionCreateDefaultAccount({
               cfg: params.cfg,
               agentId: target.agentId,

@@ -52,7 +52,7 @@ async function installClaudeCode(
   });
   if (existing) {
     throw new Error(
-      "An existing Claude Code launcher could not be started. OpenClaw did not replace it.",
+      `OpenClaw could not start ${launcher} and did not replace it. Repair or reinstall Claude Code for the Gateway user on ${hostname()}, then retry.`,
     );
   }
   const npm = resolveWindowsSpawnProgram({
@@ -95,7 +95,9 @@ export async function connectClaudeSubscription(
   ctx: ProviderAuthContext,
 ): Promise<ProviderAuthResult> {
   if (settingUp) {
-    throw new Error("Claude Code setup is already in progress on this Gateway.");
+    throw new Error(
+      "Claude Code setup is already in progress on this Gateway. Finish or cancel that setup, then retry.",
+    );
   }
   settingUp = true;
   try {

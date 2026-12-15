@@ -434,6 +434,18 @@ it.each([
             }
           : undefined,
     });
+    if (source === "default" && runtime === "claude-cli") {
+      await expect(
+        preparePublishedModelRuntimeChoice({
+          cfg,
+          agentId: "main",
+          provider: entry.provider,
+          model: entry.id,
+          runtimeId: runtime,
+          sessionEntry: { subscriptionOnly: true },
+        }),
+      ).resolves.toMatchObject({ kind: "ready", runtimeId: runtime });
+    }
     expect(selection).toEqual({
       kind: "unavailable",
       message: `A runtime is not available for anthropic/claude-fixture: selected account "${profileId}" is unavailable. Restore that account, or change the explicit or default account selection.`,

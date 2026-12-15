@@ -90,6 +90,7 @@ export async function prepareModelSelectionRuntime(params: {
   profileOverride?: string;
   sessionEntry?: Pick<
     SessionEntry,
+    | "subscriptionOnly"
     | "agentRuntimeOverride"
     | "authProfileOverride"
     | "authProfileOverrideSource"
@@ -189,7 +190,12 @@ export async function prepareModelSelectionRuntime(params: {
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: runtime.kind === "set" ? runtime.runtime : undefined,
+      runtimeId:
+        runtime.kind === "set"
+          ? runtime.runtime
+          : sessionEntry?.subscriptionOnly
+            ? sessionEntry.agentRuntimeOverride
+            : undefined,
       preferredRuntimeId:
         (runtime.kind === "unchanged"
           ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)

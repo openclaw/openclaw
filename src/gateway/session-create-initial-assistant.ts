@@ -38,9 +38,7 @@ type FreshSessionConstraints = {
     | "deviceFolder"
     | "catalogTarget"
   >;
-  existingEntry:
-    | Pick<SessionEntry, "initializationPending" | "deviceFolder" | "subscriptionOnly">
-    | undefined;
+  existingEntry: Pick<SessionEntry, "initializationPending" | "deviceFolder"> | undefined;
   sessionKey: string;
   hasWorkspacePreparation: boolean;
   hasSpawnToolPolicy: boolean;
@@ -48,7 +46,7 @@ type FreshSessionConstraints = {
 
 export function validateFreshSessionConstraints(input: FreshSessionConstraints) {
   const { params, existingEntry } = input;
-  if (params.subscriptionOnly && existingEntry && !existingEntry.subscriptionOnly) {
+  if (params.subscriptionOnly && existingEntry) {
     return invalidSessionRequest(
       "Start a new subscription-only chat instead of reusing this session.",
     );

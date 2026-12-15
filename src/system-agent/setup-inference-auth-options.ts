@@ -200,6 +200,7 @@ export function listSetupInferenceEnableOptions(
   return choices
     .filter(
       (choice) =>
+        !isClaudeSubscriptionChoice(choice) &&
         choice.assistantVisibility !== "detected-only" &&
         supportsSetupTextInference(choice.onboardingScopes),
     )
