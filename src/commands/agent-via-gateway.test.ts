@@ -828,12 +828,17 @@ function createGatewayRestartUpgradeError() {
 
 it("retries a restarting Gateway that refuses or rejects the upgrade before the turn is sent", async () => {
   vi.useFakeTimers();
+  const gatewayStarted = createDeferredCore();
   callGateway
-    .mockRejectedValueOnce(createGatewayRefusedError())
+    .mockImplementationOnce(async () => {
+      gatewayStarted.resolve();
+      throw createGatewayRefusedError();
+    })
     .mockRejectedValueOnce(createGatewayRestartUpgradeError())
     .mockResolvedValueOnce(gatewaySuccessReply("hello"));
 
   const run = runTo();
+  await gatewayStarted.promise;
   await vi.advanceTimersByTimeAsync(3_000);
   await run;
 
@@ -855,19 +860,20 @@ it.each([
   async ({ earlier, reconnect }) => {
     vi.useFakeTimers();
     const error = reconnect();
-    if (earlier !== "unsent") {
-      callGateway.mockImplementationOnce(
-        async (request: { onAccepted?: (payload: unknown) => void }) => {
-          if (earlier === "accepted") {
-            request.onAccepted?.({ status: "accepted", runId: "gateway-run" });
-          }
-          throw Object.assign(createGatewayNormalCloseError(), { requestDispatched: true });
-        },
-      );
-    }
-    callGateway.mockRejectedValue(error);
+    const gatewayStarted = createDeferredCore();
+    callGateway.mockImplementation(async (request: { onAccepted?: (payload: unknown) => void }) => {
+      gatewayStarted.resolve();
+      if (earlier !== "unsent" && callGateway.mock.calls.length === 1) {
+        if (earlier === "accepted") {
+          request.onAccepted?.({ status: "accepted", runId: "gateway-run" });
+        }
+        throw Object.assign(createGatewayNormalCloseError(), { requestDispatched: true });
+      }
+      throw error;
+    });
 
     const rejection = expect(runTo()).rejects.toBe(error);
+    await gatewayStarted.promise;
     await vi.advanceTimersByTimeAsync(8_000);
     await rejection;
 
