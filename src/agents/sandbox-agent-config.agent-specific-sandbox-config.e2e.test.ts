@@ -87,7 +87,7 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
   const [command = "", ...rawArgs] = commandAndArgs;
-  const args = rawArgs[0] === "--host" ? rawArgs.slice(2) : rawArgs;
+  const args = rawArgs[0] === "--host" || rawArgs[0] === "--context" ? rawArgs.slice(2) : rawArgs;
   spawnCalls.push({
     command,
     args,
@@ -105,6 +105,8 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
   let stdout = "";
   if (command === "podman" && args[0] === "info") {
     stdout = "false\tfalse\t\t5.0.0";
+  } else if (command === "docker" && args[0] === "context" && args[1] === "show") {
+    stdout = "fixture-context";
   } else if (command === "docker" && args[0] === "context" && args[1] === "inspect") {
     stdout = JSON.stringify({ Host: "unix:///fixture-docker.sock", SkipTLSVerify: false });
   } else if (command === "docker" && args[0] === "info") {
