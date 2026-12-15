@@ -79,6 +79,11 @@ Growing final-answer text uses the assistant stream. Answer-candidate telemetry
 publishes snapshots when a candidate starts, completes with authoritative text,
 is superseded, or is selected; it does not repeat the full answer for every delta.
 
+When Codex automatically switches its Responses connection from WebSockets to
+HTTPS, OpenClaw logs the switch without the provider's error details. Chat still
+shows **Retrying** when Codex reports a retry, and a terminal failure is still
+shown if recovery fails.
+
 After a transient provider retry, final-answer recovery uses the original
 persisted user prompt and the completed tool results. It can produce a summary
 when the native turn finishes without text, without running those tools again.

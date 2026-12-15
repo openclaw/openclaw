@@ -29,6 +29,7 @@ export function isHostGeneratedInputProvenance(provenance: InputProvenance | und
 }
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
+export const GOAL_CONTINUATION_SOURCE_TOOL = "session_goal_continue";
 
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
 
