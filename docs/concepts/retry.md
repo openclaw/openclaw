@@ -48,6 +48,14 @@ An explicit allowance is at least the resolved minimum delay; a zero
 minimum exceeds that effective allowance, the runner stops retrying and returns
 the failure through its existing error path. Equality remains eligible.
 
+With numeric jitter, the runner samples inside the allowed range rather than
+moving out-of-range waits to the nearest limit. For example, Discord's first
+500 ms retry with 10% jitter spreads across 500–550 ms. An explicit delay is
+also a nominal delay: the wait can be shorter or longer, rounded to the nearest
+millisecond. A server minimum is different: jitter only adds time and rounds up.
+With a 29.5-second server minimum and a 30-second allowance, the wait spreads
+across 29.5–30 seconds; a minimum equal to the allowance leaves no room to vary.
+
 With `jitter: "full"`, exponential backoff samples between the resolved minimum
 and the capped exponential delay, then rounds to the nearest millisecond. The
 first retry waits exactly the minimum. An explicit `delayMs` or an eligible
