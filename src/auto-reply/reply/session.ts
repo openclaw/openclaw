@@ -83,13 +83,6 @@ import { recordAcceptedSessionParticipantInput } from "../../sessions/session-pa
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
 import { registerMainSessionGroupWatch } from "../../sessions/session-state-events.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
-import {
-  deliveryContextFromSession,
-  sessionDeliveryOrigin,
-  sessionDeliveryRoute,
-} from "../../utils/delivery-context.read.js";
-import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { FinalizedTemplateContext as TemplateContext } from "../templating.js";
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
@@ -98,13 +91,9 @@ import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   assertPreparedConversationBindingRouteCurrent,
-  resolveSessionDefaultAccountId,
   resolveBoundAcpSessionForCommandReset,
 } from "./session-conversation-binding.js";
-import {
-  maybeRetireLegacyMainDeliveryRoute,
-  resolveSessionDeliveryRoute,
-} from "./session-delivery.js";
+import { maybeRetireLegacyMainDeliveryRoute } from "./session-delivery.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import {
   createReplySessionResetBoundary,
@@ -121,6 +110,7 @@ import type {
   InitSessionStateAttemptOutcome,
   SessionInitResult,
 } from "./session-init.types.js";
+import { resolveInitialSessionDelivery } from "./session-initial-delivery.js";
 import {
   assertReplySessionInitializationAllowed,
   loadReplySessionInitializationForAttempt,
@@ -141,7 +131,6 @@ import {
   resolveReplySessionFreshness,
   resolveReplySessionRolloverState,
 } from "./session-rollover-state.js";
-import { withoutThreadDelivery } from "./session-route-reset.js";
 
 const log = createSubsystemLogger("session-init");
 
@@ -553,46 +542,19 @@ async function initSessionStateAttemptLocked(
         ]),
       )
     : baseEntry?.usageFamilySessionIds;
-  const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
-  // Automated turns must not replace the conversation's external delivery route.
-  let deliveryContext = deliveryContextFromSession(baseEntry);
-  const baseDeliveryOrigin = sessionDeliveryOrigin(baseEntry);
-  if (!isSystemEvent) {
-    const { channel, to } = resolveSessionDeliveryRoute({
-      originatingChannelRaw,
-      originatingToRaw: ctx.OriginatingTo,
-      toRaw: ctx.To,
-      persistedLastTo: deliveryContext?.to,
-      persistedLastChannel: deliveryContext?.channel,
-      sessionKey,
-      isInterSession,
-    });
-    // Internal turns retain the external thread; external non-thread turns clear stale routing.
-    const preservePersistedThread = isThread || isInternalMessageChannel(originatingChannelRaw);
-    deliveryContext = {
-      channel,
-      to,
-      accountId: resolveSessionDefaultAccountId({
-        cfg,
-        channelRaw: channel,
-        accountIdRaw: ctx.AccountId,
-        persistedLastAccountId: deliveryContext?.accountId,
-      }),
-      threadId:
-        ctx.MessageThreadId ??
-        ctx.TransportThreadId ??
-        (preservePersistedThread ? deliveryContext?.threadId : undefined),
-    };
-  }
-  const delivery =
-    isSystemEvent && !isThread
-      ? withoutThreadDelivery(baseEntry)
-      : normalizeSessionDeliveryState({
-          route: isSystemEvent ? sessionDeliveryRoute(baseEntry) : undefined,
-          context: deliveryContext,
-          origin: baseDeliveryOrigin,
-        });
+  const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
+  const delivery = resolveInitialSessionDelivery({
+    cfg,
+    ctx,
+    sessionKey,
+    isSystemEvent,
+    isThread,
+    isInterSession,
+    pinnedMainDmRoute,
+    baseEntry,
+    entry,
+  });
   const creationStamp =
     !entry && ctx.SessionCreation ? buildSessionCreationStamp(ctx.SessionCreation) : undefined;
   const recordedActivity =
@@ -641,6 +603,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
+    keepDeliveryRoute: pinnedMainDmRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };

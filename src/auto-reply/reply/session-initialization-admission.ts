@@ -34,6 +34,7 @@ export type InitSessionStateParams = {
   ctx: FinalizedRuntimeMsgContext;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: InternalGetReplyOptions["recordedSessionActivity"];
+  pinnedMainDmRouteSessionKey?: string;
   pinExpectedExistingSession?: boolean;
   newlyCreatedSessionId?: string;
   requestedSessionId?: string;
@@ -218,6 +219,7 @@ export function resolveReplySessionInitializationOptions(
     providerReviewAcknowledgment: opts?.providerReviewAcknowledgment,
     replyOperation: opts?.replyOperation,
     recordedSessionActivity: opts?.recordedSessionActivity,
+    pinnedMainDmRouteSessionKey: opts?.pinnedMainDmRouteSessionKey,
     ...(opts?.expectedExistingSessionId
       ? { expectedExistingSessionId: opts.expectedExistingSessionId }
       : {}),

@@ -35,7 +35,6 @@ import {
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   asOptionalRecord as asRecord,
@@ -52,7 +51,6 @@ import { formatSlackError } from "../../errors.js";
 import { sendMessageSlack } from "../../send.js";
 import { formatSlackTarget } from "../../target-parsing.js";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
-import { normalizeSlackAllowOwnerEntry } from "../allow-list.js";
 import { readSlackAssistantThreadContext } from "../assistant-thread-context.js";
 import {
   authorizeSlackBotRoomMessage,
@@ -71,6 +69,7 @@ import {
 import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
+import { resolveSlackMainDmOwner } from "../main-dm-owner.js";
 import type { SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import { resolveSlackRoomContextHints } from "../room-context.js";
@@ -1359,11 +1358,7 @@ export async function prepareSlackMessage(params: {
   ctxPayload.ReplyToMode = replyToMode;
 
   const pinnedMainDmOwner = isDirectMessage
-    ? resolvePinnedMainDmOwnerFromAllowlist({
-        dmScope: cfg.session?.dmScope,
-        allowFrom: allowFromLower,
-        normalizeEntry: normalizeSlackAllowOwnerEntry,
-      })
+    ? resolveSlackMainDmOwner(ctx.allowFrom, workspaceId, cfg.session?.dmScope)
     : null;
 
   // Live DM replies should target the concrete Slack DM channel id we just

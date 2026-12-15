@@ -626,9 +626,14 @@ async function patchSqliteSessionEntrySnapshot(
 
 export async function recordInboundSessionMeta(
   input: RecordInboundSessionMetaParams,
+  options?: { keepDeliveryRoute?: boolean },
 ): Promise<SessionEntry | null> {
   normalizeInternalTurnContext(input.ctx);
-  const metadata = prepareSessionMetaPatch(input);
+  const metadata = prepareSessionMetaPatch({
+    ctx: input.ctx,
+    groupResolution: input.groupResolution,
+    keepDeliveryRoute: options?.keepDeliveryRoute,
+  });
   return await applySessionEntryOperation(
     { sessionKey: input.sessionKey, storePath: input.storePath },
     {

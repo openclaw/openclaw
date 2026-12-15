@@ -44,7 +44,7 @@ import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
-import { recordInboundSession } from "../session.js";
+import { recordInboundSession, resolvePinnedMainDmRouteSessionKey } from "../session.js";
 import { bindChannelDeliveryOwner, bindChannelReplyOptionsOwner } from "./delivery-owner.js";
 import {
   createSuppressedChannelDeliveryResult,
@@ -157,10 +157,7 @@ function resolveAssembledReplyPipeline(
     });
   }
   if (!params.replyPipeline) {
-    return {
-      dispatcherOptions: params.dispatcherOptions,
-      replyOptions,
-    };
+    return { dispatcherOptions: params.dispatcherOptions, replyOptions };
   }
   const { onModelSelected, ...replyPipeline } = createChannelReplyPipeline({
     cfg: params.cfg,
@@ -396,6 +393,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
+    pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
       agentRun = [start.runId, start.executionIdentityToken];
     }),

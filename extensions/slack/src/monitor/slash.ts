@@ -14,7 +14,6 @@ import {
   parseCommandArgs,
   resolveCommandArgMenuAsync,
   type CommandArgs,
-  resolveNativeCommandSessionTargets,
 } from "openclaw/plugin-sdk/command-auth-native";
 import { loadCommandArgMenuModelCatalog } from "openclaw/plugin-sdk/command-surface";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -68,6 +67,7 @@ import {
 import { resolveSlackRoomContextHints } from "./room-context.js";
 import { captureSlackSessionTargetGuard } from "./session-run-targets.js";
 import { resolveSlackCommandMenuModelContext } from "./slash-menu-model-context.js";
+import { resolveSlackSlashRouting } from "./slash-routing.js";
 import type { SlackCommandInvocation } from "./types.js";
 
 const SLACK_COMMAND_ARG_ACTION_ID = "openclaw_cmdarg";
@@ -619,23 +619,18 @@ export function createSlackCommandHandler(params: {
         channelConfig,
       });
 
-      const slashUserTarget = resolveSlackDeferredActionTarget({
-        eventScope,
-        kind: "user",
-        id: command.user_id,
-      });
-      const { sessionKey, commandTargetSessionKey } = resolveNativeCommandSessionTargets({
-        agentId: route.agentId,
-        sessionPrefix: slashCommand.sessionPrefix,
-        userId: slashUserTarget.peerId,
-        targetSessionKey: route.sessionKey,
-        sessionKeyCase: "lowercase",
-      });
-      const slashReplyTarget = resolveSlackDeferredActionTarget({
-        eventScope,
-        kind: !slashCommand.ephemeral && isRoomish ? "channel" : "user",
-        id: !slashCommand.ephemeral && isRoomish ? command.channel_id : command.user_id,
-      }).target;
+      const { slashUserTarget, sessionKey, commandTargetSessionKey, slashReplyTarget, record } =
+        resolveSlackSlashRouting({
+          route,
+          command,
+          slashCommand,
+          eventScope,
+          isRoomish,
+          isDirectMessage,
+          allowFrom: ctx.allowFrom,
+          teamId: routingTeamId,
+          dmScope: cfg.session?.dmScope,
+        });
       const from = isDirectMessage
         ? `slack:${routeTarget.peerId}`
         : isRoom
@@ -736,6 +731,7 @@ export function createSlackCommandHandler(params: {
           sessionKey: ctxPayload.SessionKey ?? route.sessionKey,
         },
         ctxPayload,
+        record,
         dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
         replyPipeline: { transformReplyPayload: sanitizeSlackMonitorReplyPayload },
         dispatcherOptions: {

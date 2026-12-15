@@ -107,6 +107,8 @@ type InternalReplySessionOptions = {
   expectedExistingSessionId?: string;
   /** Activity committed with this input before ACK; initialization reuses its timestamp. */
   recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
+  /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
+  pinnedMainDmRouteSessionKey?: string;
   /** Retained predecessor evidence; reply admission must verify its session lineage and store. */
   expectedActiveReplyOperation?: ReplyOperation;
   /** First dispatch only: admission created this exact pinned session before reply initialization. */

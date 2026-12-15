@@ -90,7 +90,6 @@ const normalizeSlackOutboundTextMock = vi.fn((value: string) => value.trim());
 const postMessageMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const chatUpdateMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const recordSlackThreadParticipationMock = vi.fn();
-const updateLastRouteMock = vi.hoisted(() => vi.fn(async () => {}));
 const appendSlackStreamMock = vi.fn(async (_input?: unknown) => {});
 const startSlackStreamMock = vi.fn(async (_input?: unknown) => createNativeStreamSession());
 const stopSlackStreamMock = vi.fn(async (_params?: unknown) => ({}) as { messageId?: string });
@@ -107,7 +106,6 @@ const { SlackStreamNotDeliveredError: NotDeliveredError } =
 class TooLongError extends NotDeliveredError {}
 let mockedNativeStreaming = false;
 let mockedSlackStreamingMode: "off" | "partial" | "block" | "progress" = "partial";
-let mockedPinnedMainDmOwner: string | undefined;
 let capturedReplyOptions: GetReplyOptions | undefined;
 const statusReactionControllerMock = {
   setQueued: vi.fn(async () => {}),
@@ -500,10 +498,6 @@ vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => {
   return { ...actual, getGlobalHookRunner: getGlobalHookRunnerMock };
 });
 
-vi.mock("openclaw/plugin-sdk/security-runtime", () => ({
-  resolvePinnedMainDmOwnerFromAllowlist: () => mockedPinnedMainDmOwner,
-}));
-
 vi.mock("../../actions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.js")>()),
   reactSlackMessage: reactSlackMessageMock,
@@ -572,12 +566,6 @@ vi.mock("../../threading.js", () => ({
 
 vi.mock("../allow-list.js", () => ({
   normalizeSlackAllowOwnerEntry: (value: string) => value,
-}));
-
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>()),
-  resolveStorePath: () => "/tmp/openclaw-store.json",
-  updateLastRoute: updateLastRouteMock,
 }));
 
 vi.mock("../../reply-blocks.js", async (importOriginal) => ({
@@ -746,7 +734,6 @@ beforeEach(() => {
   postMessageMock.mockClear();
   chatUpdateMock.mockClear();
   recordSlackThreadParticipationMock.mockReset();
-  updateLastRouteMock.mockReset();
   appendSlackStreamMock.mockReset().mockResolvedValue(undefined);
   startSlackStreamMock.mockReset();
   stopSlackStreamMock.mockReset().mockResolvedValue({});
@@ -759,7 +746,6 @@ beforeEach(() => {
   }
   mockedNativeStreaming = false;
   mockedSlackStreamingMode = "partial";
-  mockedPinnedMainDmOwner = undefined;
   capturedReplyOptions = undefined;
   capturedTyping = undefined;
   mockedReplyThreadTs = THREAD_TS;
@@ -1236,46 +1222,6 @@ it("does not create a Slack thread for top-level messages when replyToMode is of
 
   expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
   expectDeliverReplyCall(0, FINAL_REPLY_TEXT, { replyThreadTs: undefined });
-});
-
-it.each([
-  { name: "non-main direct session", transport: false },
-  { name: "transport thread", transport: true },
-])("records DM last-route metadata for $name", async ({ transport }) => {
-  const sessionKey = transport ? "agent:main:main" : "agent:main:slack:direct:u1";
-  const threadId = transport ? "701.000" : "500.000";
-  const ctxPayload = transport
-    ? {
-        MessageThreadId: undefined,
-        ReplyToId: threadId,
-        TransportThreadId: threadId,
-        SessionKey: sessionKey,
-      }
-    : { MessageThreadId: threadId, SessionKey: sessionKey };
-  mockedPinnedMainDmOwner = transport ? undefined : "U2";
-  await dispatch({
-    ...(!transport ? { cfg: { session: { dmScope: "per-channel-peer" } } } : {}),
-    isDirectMessage: true,
-    message: {
-      channel: "D123",
-      user: "U1",
-      ts: transport ? threadId : "501.000",
-      thread_ts: threadId,
-    },
-    route: {
-      agentId: "main",
-      mainSessionKey: "agent:main:main",
-      sessionKey,
-      lastRoutePolicy: transport ? "main" : "session",
-    },
-    ctxPayload,
-  });
-  expect(updateLastRouteMock).toHaveBeenCalledWith({
-    storePath: "/tmp/openclaw-store.json",
-    sessionKey,
-    deliveryContext: { channel: "slack", to: "user:U1", accountId: "default", threadId },
-    ctx: ctxPayload,
-  });
 });
 
 it.each([
