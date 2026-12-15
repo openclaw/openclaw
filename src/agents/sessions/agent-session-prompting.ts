@@ -6,6 +6,7 @@ import {
   MessageInjectionClosedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -26,7 +27,6 @@ import {
   orderSystemUpdateMessages,
   resolvePendingRuntimeContextReplay,
   type CurrentInboundPromptContext,
-  type QueuedSteeringContext,
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { stripFrontmatter } from "../utils/frontmatter.js";

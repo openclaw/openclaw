@@ -407,17 +407,20 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
-  it("reads the latest same-second DM edit while the original is deferred", async ({ signal }) => {
+  it("applies the latest same-second DM caption edit only to the original photo", async ({
+    signal,
+  }) => {
     const { monitor } = await createMonitor();
     const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
-    const original = textUpdate({ updateId: 801, messageId: 1, text: "Old" });
-    const edit = (update_id: number, text: string) => ({
+    const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
+    const message = { ...original.message, media_group_id: undefined };
+    const edit = (update_id: number, caption: string, photo = message.photo) => ({
       update_id,
-      edited_message: { ...original.message, edit_date: original.message.date, text },
+      edited_message: { ...message, edit_date: message.date, caption, photo },
     });
     monitor.start();
     try {
-      await monitor.admit(original);
+      await monitor.admit({ update_id: original.update_id, message });
       await withinTest(headDispatched.promise, signal);
       await monitor.admit(edit(803, "Latest"));
       await monitor.waitForIdle();
@@ -427,9 +430,13 @@ describe("Telegram durable ingress coalescing", () => {
       const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
       expect(turn.RawBody).toBe("Old");
       expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+      const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
+      await monitor.admit(edit(804, "Replacement", replacement));
+      await monitor.waitForIdle();
+      expect(await lifecycle?.readQueuedEdit?.()).toBeUndefined();
       releaseHead.resolve();
       await withinTest(monitor.waitForDeferredClaims(), signal);
-      await tombstones(801, 802, 803);
+      await tombstones(801, 802, 803, 804);
     } finally {
       releaseHead.resolve();
       await monitor.stop();

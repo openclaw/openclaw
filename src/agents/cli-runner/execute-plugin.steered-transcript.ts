@@ -2,6 +2,7 @@ import {
   MessageInjectionAcceptedUnconfirmedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -16,10 +17,7 @@ import type {
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import {
-  projectRuntimeContextFragments,
-  type QueuedSteeringContext,
-} from "../internal-runtime-context.js";
+import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
