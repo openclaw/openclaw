@@ -38,11 +38,14 @@ export interface AgenticAutofillExtension {
     },
     authority: AutofillAuthority,
   ): Promise<ExtResult<{ accessRequest: AccessRequest; appLink: string }>>;
-  getAccessRequestStatus(p: {
-    accessToken: string;
-    integrationKey: string;
-    accessRequestUUID: string;
-  }): Promise<ExtResult<AccessRequestStatus>>;
+  getAccessRequestStatus(
+    p: {
+      accessToken: string;
+      integrationKey: string;
+      accessRequestUUID: string;
+    },
+    canDispatch?: () => boolean,
+  ): Promise<ExtResult<AccessRequestStatus>>;
   fillCredential(
     p: {
       accessToken: string;

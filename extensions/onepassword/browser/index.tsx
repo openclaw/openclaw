@@ -73,7 +73,7 @@ export function mountApproval(
       // Reconcile once at the deadline before resolving the view: an approval may
       // have arrived between the last snapshot and the end of the native prompt.
       if (result.state === "pending" && result.deadline !== undefined && result.deadline <= time) {
-        setSnapshot({ ...result, appLink: undefined, state: "expired" });
+        setSnapshot({ ...result, appLink: undefined, state: "checkingStopped" });
         return;
       }
       setSnapshot(result);
@@ -146,6 +146,16 @@ export function mountApproval(
           title: "Sign-in not approved",
           detail: "Nothing was shared. The agent will ask again if it needs this.",
         };
+      case "checkingStopped":
+        return {
+          title: "Automatic checks stopped",
+          detail: "If you approved in 1Password, tell the agent to check once more.",
+        };
+      case "checkExhausted":
+        return {
+          title: "Approval still pending",
+          detail: "Ask the agent for a new approval request.",
+        };
       case "expired":
         return {
           title: "Approval expired",
@@ -176,6 +186,8 @@ export function mountApproval(
       case "denied":
       case "rejected":
         return "denied";
+      case "checkingStopped":
+      case "checkExhausted":
       case "expired":
         return "clock";
       case "unavailable":

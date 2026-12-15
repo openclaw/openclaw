@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/browser-extension-host";
 import { z } from "zod";
 import type {
+  AccessRequestStatus,
   AgenticAutofillExtension,
   AutofillAuthority,
   ExtResult,
@@ -241,16 +242,20 @@ export class BrowserAutofillExtension implements AgenticAutofillExtension {
   /** Reuse the attached worker while the owner waits for approval. */
   async getAccessRequestStatus(
     p: Parameters<AgenticAutofillExtension["getAccessRequestStatus"]>[0],
+    canDispatch?: () => boolean,
   ) {
-    return await this.call(async (session) =>
-      parseResult(
+    return await this.call<AccessRequestStatus>(async (session) => {
+      if (canDispatch && !canDispatch()) {
+        return { success: false, error: { code: "timeout" } };
+      }
+      return parseResult(
         status,
         await session.callInServiceWorker(
           (args: typeof p) => api.agenticAutofill!.v1.getAccessRequestStatus(args),
           p,
         ),
-      ),
-    );
+      );
+    });
   }
 
   /** Keep tab mapping, Agentic Mode, fill/submit, and mode release inside the browser lock. */

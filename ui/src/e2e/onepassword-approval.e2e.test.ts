@@ -209,6 +209,8 @@ suite.define(() => {
           for (const [state, title] of [
             ["denied", "Sign-in not approved"],
             ["settling", "Checking your decision"],
+            ["checkingStopped", "Automatic checks stopped"],
+            ["checkExhausted", "Approval still pending"],
             ["expired", "Approval expired"],
             ["unavailable", "Approval link unavailable"],
             ["failed", "Sign-in failed"],

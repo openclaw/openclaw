@@ -868,3 +868,14 @@ it("shows no approval when only unrequested entries resolved", async () => {
   await s.service.checkStatus("request", "chat", true, authority);
   expect(await s.service.approval("request", "chat", authority)).toMatchObject({ state: "denied" });
 });
+
+it("keeps the connection cooldown on repeated consent", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  await s.service.checkStatus("request", "chat", true, authority);
+  const before = await s.connections.lookup(path);
+  expect(before?.statusNotBefore).toBeGreaterThan(0);
+  await s.connect();
+  expect((await s.connections.lookup(path))?.statusNotBefore).toBe(before?.statusNotBefore);
+});

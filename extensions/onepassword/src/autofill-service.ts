@@ -307,10 +307,17 @@ export class AutofillService {
           // A replacement keyset invalidates every old reference on this path.
           await this.removeConnection(connection.path, authority);
         }
-        this.unsettledConnections.delete(connection.path);
+        const latest = this.unsettledConnections.get(connection.path) ?? previous;
+        if (
+          latest?.integrationKey === connection.integrationKey &&
+          latest.statusNotBefore !== undefined
+        ) {
+          connection.statusNotBefore = latest.statusNotBefore;
+        }
         await this.options.stores.connections.register(connection.path, connection, {
           assertCurrent: () => this.assertCurrent(authority),
         });
+        this.unsettledConnections.delete(connection.path);
       });
       this.sessions.delete(sessionId);
       this.pickups.delete(sessionId);
@@ -500,8 +507,12 @@ export class AutofillService {
   }
 
   /** Persist the explicit button click before admitting a service-owned checker. */
-  async noteApprovalOpened(id: string, scope: string, authority: AutofillAuthority): Promise<void> {
-    const openedAt = this.clock.now();
+  async noteApprovalOpened(
+    id: string,
+    scope: string,
+    authority: AutofillAuthority,
+    openedAt = this.clock.now(),
+  ): Promise<void> {
     const initial = await this.request(id, scope, authority);
     await this.serialize(initial.connectionPath, async () => {
       const current = await this.request(id, scope, authority, false);
@@ -736,11 +747,17 @@ export class AutofillService {
     if ((connection.statusNotBefore ?? 0) > now) {
       return { success: false, error: { code: "rateLimitExceeded" } };
     }
-    const result = await this.options.extension.getAccessRequestStatus({
-      accessToken: connection.accessToken,
-      integrationKey: connection.integrationKey,
-      accessRequestUUID: record.request.id,
-    });
+    const result = await this.options.extension.getAccessRequestStatus(
+      {
+        accessToken: connection.accessToken,
+        integrationKey: connection.integrationKey,
+        accessRequestUUID: record.request.id,
+      },
+      () => {
+        this.assertCurrent(authority);
+        return deadline === undefined || this.clock.now() <= deadline;
+      },
+    );
     // An observed final response is immutable. Retain it before any awaited local
     // bookkeeping, so storage failure or cancellation can never trigger another check.
     if (result.success && result.result.state !== "pending") {

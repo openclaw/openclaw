@@ -61,8 +61,8 @@ export class AutofillApprovalLinks {
       return { ...metadata, state: "unavailable" };
     }
     const deadline = record.openedAt === undefined ? undefined : record.openedAt + 120_000;
-    if (deadline !== undefined && deadline <= this.clock.now()) {
-      return { ...metadata, state: "expired" };
+    if (record.pollingEnded || (deadline !== undefined && deadline <= this.clock.now())) {
+      return { ...metadata, state: record.followUpUsed ? "checkExhausted" : "checkingStopped" };
     }
     return {
       ...metadata,

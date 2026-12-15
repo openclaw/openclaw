@@ -46,6 +46,8 @@ function connectSummary(): string {
 }
 
 const refusalGuidance: Partial<Record<string, string>> = {
+  rateLimitExceeded:
+    "Wait for the cooldown, then retry check_status for this same request. You do not need to reconnect.",
   reconnectRequired: "The connection ended. Connect 1Password again.",
   extensionNotReady: autofillBrowserGuidance,
   browserObserved:
@@ -64,6 +66,7 @@ export function createAutofillTool(
   cards: AutofillConnectCards,
 ): AnyAgentTool {
   const scope = JSON.stringify([context.sessionKey, context.sessionId]);
+  const outsideControlUi = context.messageChannel && context.messageChannel !== "webchat";
   const authority: AutofillAuthority = {
     assertCurrent() {
       context.assertInvocationCurrent();
@@ -175,7 +178,14 @@ export function createAutofillTool(
             return inlineView(
               "connect",
               { sessionId: session.sessionId },
-              { version: 1, summary: connectSummary() },
+              {
+                version: 1,
+                summary:
+                  connectSummary() +
+                  (outsideControlUi
+                    ? " Open this conversation in the OpenClaw Control UI to connect."
+                    : ""),
+              },
             );
           }
           case "disconnect":
@@ -188,7 +198,14 @@ export function createAutofillTool(
             return inlineView(
               "approval",
               { requestId: request.requestId },
-              { version: 1, summary: approvalSummary(request) },
+              {
+                version: 1,
+                summary:
+                  approvalSummary(request) +
+                  (outsideControlUi
+                    ? " Open this conversation in the OpenClaw Control UI to approve in 1Password."
+                    : ""),
+              },
             );
           }
           case "check_status":

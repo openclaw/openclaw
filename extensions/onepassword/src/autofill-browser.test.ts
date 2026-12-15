@@ -459,3 +459,18 @@ it("allows retry after a duplicate URL without enabling mode on the first attemp
   expect(await run()).toEqual(fill);
   await s.adapter.close();
 });
+
+it("checks the deadline after initialization before dispatching a status call", async () => {
+  const s = setup();
+  let current = true;
+  s.worker.initialization.v1.whenSettled.mockImplementationOnce(async () => {
+    current = false;
+    return "ready";
+  });
+  await s.adapter.getAccessRequestStatus(
+    { ...credentials, accessRequestUUID: "request" },
+    () => current,
+  );
+  expect(s.worker.agenticAutofill.v1.getAccessRequestStatus).not.toHaveBeenCalled();
+  await s.adapter.close();
+});

@@ -160,15 +160,13 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         if (!owner || owner.signal.aborted) {
           throw new AutofillError("operationFailed");
         }
-        await service.noteApprovalOpened(input.requestId, scope, authority);
+        const openedAt = autofillClock.now();
+        const resume = await notifier.capture(target);
         authority.assertCurrent();
         if (owner !== scheduler || owner.signal.aborted) {
           service.forgetApprovalLink(input.requestId);
           throw new AutofillError("operationFailed");
         }
-        // Captured now, while the Control UI click is current, so the checker can resume this session.
-        const resume = await notifier.capture(target);
-        authority.assertCurrent();
         const retained = options.sessionAccessAuthority!.retain();
         const release = () => {
           retained.release();
@@ -179,6 +177,14 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         // completed browser RPC is not retained, nor does native-app navigation cancel it.
         const signal = AbortSignal.any([owner.signal, retained.signal]);
         try {
+          await service.noteApprovalOpened(
+            input.requestId,
+            scope,
+            { signal, assertCurrent: retained.assertCurrent },
+            openedAt,
+          );
+          signal.throwIfAborted();
+          retained.assertCurrent();
           owner.schedule({
             id: `approval-${++approvalJob}`,
             delayMs: 0,
