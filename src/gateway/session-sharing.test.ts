@@ -325,7 +325,6 @@ describe("session sharing policy", () => {
       const sessionKey = "agent:main:team-shared";
       await seedSharedProfileSession(sessionKey, "session-team-shared", ownerId!);
       const sharedTarget = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-      expect(sharedTarget).not.toBeNull();
       if (!sharedTarget) {
         throw new Error("expected persisted team session");
       }
@@ -464,7 +463,6 @@ describe("session sharing policy", () => {
           },
         );
         const restricted = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-        expect(restricted).not.toBeNull();
         if (!restricted) {
           throw new Error("expected persisted restricted session");
         }

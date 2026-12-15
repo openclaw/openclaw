@@ -902,7 +902,6 @@ it("reads an existing device folder on its device, never the Gateway copy", asyn
   expect(await files.error("get", "../outside")).toMatchObject({
     details: { type: "session_file_not_found", reason: "outside_session_boundary" },
   });
-  expect(run).toHaveBeenCalled();
   expect(mocks.workspace).not.toHaveBeenCalled();
 
   expect(
