@@ -408,7 +408,7 @@ describe("model chat and native model ownership", () => {
       readFullModelCatalog: () => catalog,
     };
     await fixture.withRuntime(
-      {},
+      { agentHarnessId: undefined },
       (runtime) => {
         expect(runtime.nativeModelOwned).toBe(true);
         expect(runtime.snapshot().agentHarness.id).toBe("codex");

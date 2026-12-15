@@ -11,7 +11,6 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { clearRuntimeAuthProfileStoreSnapshot } from "../auth-profiles.js";
-import { writePersistedAuthProfileStoreRaw } from "../auth-profiles/sqlite.js";
 import { registerAgentHarness } from "../harness/registry.js";
 import { prepareCompactionHarnessAuth } from "./compaction-runtime-preparation.js";
 
@@ -50,13 +49,6 @@ beforeEach(async () => {
       throw new Error("Compaction preparation must not run a turn");
     },
   });
-  writePersistedAuthProfileStoreRaw(
-    {
-      version: 1,
-      profiles: { "shared:key": { type: "api_key", provider: "shared", key: "shared-key" } },
-    },
-    state.agentDir(),
-  );
 });
 
 afterEach(async () => {
