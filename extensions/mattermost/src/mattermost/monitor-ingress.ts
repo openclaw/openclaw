@@ -25,6 +25,7 @@ export type MattermostIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "a
 type MattermostIngressPayload = {
   version: 1;
   receivedAt: number;
+  receiveOrder?: number;
   rawEvent: string;
 };
 
@@ -140,7 +141,11 @@ export function createMattermostIngressMonitor(options: {
     inspect: inspectMattermostIngressEvent,
     payload: {
       version: MATTERMOST_INGRESS_PAYLOAD_VERSION,
-      serialize: (rawEvent, { receivedAt }) => ({ receivedAt, rawEvent }),
+      serialize: (rawEvent, { receivedAt }) => ({
+        receivedAt,
+        receiveOrder: ++sequence,
+        rawEvent,
+      }),
       deserialize: (body) => body.rawEvent,
       encode: ({ body }) => ({ version: MATTERMOST_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload) => ({
@@ -185,7 +190,7 @@ export function createMattermostIngressMonitor(options: {
     pollIntervalMs: options.pollIntervalMs ?? MATTERMOST_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     drain: {
-      receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
+      receiveOrder: (payload) => payload?.receiveOrder ?? 0,
       deferredLaneOccupancy: "release",
       resolveNonRetryableFailure: resolveMattermostIngressNonRetryableFailure,
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,
@@ -201,7 +206,7 @@ export function createMattermostIngressMonitor(options: {
   return {
     receive: async (rawEvent: string) => {
       try {
-        await monitor.admit(rawEvent, { tieMetadata: ++sequence });
+        await monitor.admit(rawEvent);
       } catch (error) {
         if (
           !(error instanceof MattermostIngressPermanentError) ||

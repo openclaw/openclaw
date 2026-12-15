@@ -81,15 +81,16 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
       }
       return entry;
     },
-    hasTarget(target: EditTarget) {
+    findTarget(target: EditTarget) {
       for (const key of new Set([...historyMap.keys(), ...windows.keys()])) {
         for (const row of editableRows(key)) {
-          if (match(row, target)) {
-            return true;
+          const found = match(row, target);
+          if (found) {
+            return { historyKey: key, messageId: found.source.entry.messageId };
           }
         }
       }
-      return false;
+      return undefined;
     },
     edit(edit: ChannelHistoryEdit) {
       for (const row of editableRows(edit.historyKey)) {

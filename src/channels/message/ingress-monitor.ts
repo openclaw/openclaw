@@ -560,21 +560,17 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     scheduleDrainIdleWake,
   });
 
-  let lastReceivedAt: number | undefined;
   const scheduleAdmission = async <T>(
-    work: (admitOptions: ChannelIngressAdmissionContext<TMetadata>) => Promise<T>,
-    admitOptions?: { receivedAt?: number; tieMetadata?: TMetadata },
+    work: (admitOptions: ChannelIngressAdmissionContext) => Promise<T>,
+    admitOptions?: { receivedAt?: number },
   ): Promise<T> => {
     assertAdmissionOpen("durable");
     const receivedAt = admitOptions?.receivedAt ?? now();
-    const metadata = receivedAt === lastReceivedAt ? admitOptions?.tieMetadata : undefined;
-    lastReceivedAt = receivedAt;
     let needsDrain = false;
     const admission = admissionTail.then(() =>
       withAdmissionClaimLock(() =>
         work({
           receivedAt,
-          metadata,
           onDurablyAdmitted: (alreadyClaimed) => {
             needsDrain ||= !alreadyClaimed;
           },
@@ -645,11 +641,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     },
     admit: (
       raw: TRaw,
-      admitOptions?: {
-        receivedAt?: number;
-        facts?: ChannelIngressMonitorFacts;
-        tieMetadata?: TMetadata;
-      },
+      admitOptions?: { receivedAt?: number; facts?: ChannelIngressMonitorFacts },
     ) =>
       scheduleAdmission(async (sharedOptions) => {
         const [result] = await admitRawBatch([raw], {

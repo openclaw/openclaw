@@ -5,7 +5,9 @@ import type { ChannelIngressQueueRecord } from "./ingress-queue.types.js";
 export type ChannelIngressDispatchLifecycle = {
   abortSignal: AbortSignal;
   isBatchOpen?: () => boolean;
-  readLaneBacklog?: () => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
+  readLaneBacklog?: (options?: {
+    includeRetryBackoff?: boolean;
+  }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
   onAdopted: () => void | Promise<void>;
   onDeferred: (canJoinBatch?: BatchIntake) => void;
   onDeferredHeartbeat?: () => void;

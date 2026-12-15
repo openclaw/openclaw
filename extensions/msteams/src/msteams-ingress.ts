@@ -28,6 +28,7 @@ type MSTeamsIngressActivity = MSTeamsTurnContext["activity"];
 type MSTeamsIngressPayload = {
   version: 1;
   receivedAt: number;
+  receiveOrder?: number;
   rawActivity: string;
 };
 
@@ -145,6 +146,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       version: MSTEAMS_INGRESS_VERSION,
       serialize: (activity, { receivedAt }) => ({
         receivedAt,
+        receiveOrder: ++sequence,
         rawActivity: JSON.stringify(activity),
       }),
       deserialize: (_body, { claim }) => parseClaimedActivity(claim.payload),
@@ -175,7 +177,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleBeforeRepump: false,
     waitForDeliveryIdleOnStop: false,
     drain: {
-      receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
+      receiveOrder: (payload) => payload?.receiveOrder ?? 0,
       dependentLaneKey: ({ laneKey, payload }) => {
         if (!laneKey || laneKey.includes(";")) {
           return undefined;
@@ -226,7 +228,7 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       };
       let result: Awaited<ReturnType<typeof monitor.admit>>;
       try {
-        result = await monitor.admit(activity, { facts, tieMetadata: ++sequence });
+        result = await monitor.admit(activity, { facts });
       } catch (error) {
         uninstallLiveContext();
         throw error;

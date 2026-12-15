@@ -306,7 +306,6 @@ function installRuntime(
               createFlush: typeof createTestInboundDebounceFlush,
             ) => { completion: Promise<void> };
           }) => ({
-            shouldBuffer: () => false,
             enqueue: async (entry: T) => {
               await params.onFlush([entry], createTestInboundDebounceFlush).completion;
             },

@@ -53,19 +53,12 @@ import { createChannelHistoryWindow, logInboundDrop, type HistoryEntry } from ".
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export function mattermostHistoryLimit({ account, cfg }: MattermostMonitorContext) {
-  return resolvePromptHistoryLimit(
-    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
-  );
-}
-
 type MattermostHistoryEdit = ChannelHistoryEdit & { historyOnly: boolean };
 
 export type MattermostBufferedPost = {
   post: MattermostIngressPost;
   payload: MattermostEventPayload;
   turnAdoptionLifecycle: MattermostIngressLifecycle;
-  separateRoot?: boolean;
   admission?: Promise<void>;
   failure?: Error;
   historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
@@ -90,7 +83,9 @@ export function createMattermostPostHandler(
   const channelHistories = new Map<string, HistoryEntry[]>();
   const history = createChannelHistoryWindow({ historyMap: channelHistories });
   const edits = createChannelHistoryEdits(channelHistories);
-  const historyLimit = mattermostHistoryLimit(monitor);
+  const historyLimit = resolvePromptHistoryLimit(
+    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
+  );
 
   const recoverThread = createMattermostThreadBackfill({
     monitor,
@@ -137,11 +132,11 @@ export function createMattermostPostHandler(
     if (original?.channel_type?.trim().toUpperCase() === "D") {
       return;
     }
-    if (
-      isEdit &&
-      !buffered &&
-      !edits.hasTarget({ scope: channelId, senderId, messageId: post.id })
-    ) {
+    let target =
+      isEdit && !buffered
+        ? edits.findTarget({ scope: channelId, senderId, messageId: post.id })
+        : undefined;
+    if (isEdit && !buffered && !target) {
       return;
     }
     const eventPlan = await buildMattermostEventPlan(monitor, {
@@ -233,9 +228,13 @@ export function createMattermostPostHandler(
         if (buffered.failure) {
           throw buffered.failure;
         }
+        target = edits.findTarget(edit);
       } else if (buffered) {
         (buffered.historyEdits ??= []).push({ edit, lifecycle: turnAdoptionLifecycle });
         return { kind: "deferred" } as const;
+      }
+      if (target && target.messageId !== post.id && thread.effectiveReplyToId === post.id) {
+        edit.historyKey = target.historyKey;
       }
       edits.edit(edit);
       return;
@@ -267,7 +266,10 @@ export function createMattermostPostHandler(
           editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
         })),
         entry,
-        edits: corrections,
+        edits:
+          batch?.posts && !post.root_id
+            ? corrections?.map((edit) => ({ ...edit, historyKey: sessionKey }))
+            : corrections,
       });
     };
     const recordPendingHistory = () => {

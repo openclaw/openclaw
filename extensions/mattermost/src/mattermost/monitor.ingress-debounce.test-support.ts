@@ -334,36 +334,68 @@ export function registerMattermostIngressDebounceTests(harness: {
     await f.expectQueue();
   });
 
-  it.for([
-    { kind: "channel", limit: 10, mode: "all", merged: false },
-    { kind: "channel", limit: 0, mode: "all", merged: true },
-    { kind: "direct", limit: 10, mode: "first", merged: true },
-  ] as const)(
-    "splits distinct roots only for editable history ($kind, limit $limit)",
-    async (test, { signal }) => {
+  it.for(["original", "corrected"] as const)(
+    "keeps top-level posts in one batch under the last post (%s)",
+    async (scenario, { signal }) => {
       await using f = fixture(signal);
       Object.assign(f.config.channels!.mattermost!, {
-        historyLimit: test.limit,
-        replyToModeByChatType: { [test.kind]: test.mode },
+        historyLimit: 10,
+        replyToModeByChatType: { channel: "all" },
       });
       const provider = await f.start();
-      mockState.resolveChannelInfo.mockRejectedValue(new Error("Mattermost API 503"));
-      await f.edit({ id: "consumed", message: "ignored" });
-      await f.expectQueue();
-      const channelType = test.kind === "direct" ? "D" : undefined;
-      await f.post(provider, { id: "first-root", message: "first", channelType });
-      if (channelType === "D") {
-        await f.edit({ id: "first-root", message: "ignored" });
+      await f.post(provider, { id: "first-root", message: "original" });
+      if (scenario === "corrected") {
+        await f.edit({ id: "first-root", message: "corrected" });
       }
-      expect(mockState.resolveChannelInfo).not.toHaveBeenCalled();
-      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: channelType ?? "O" });
       await f.post(provider, { id: "second-root", message: "second" });
       await f.flush("second-root");
-      expect(f.bodies()).toEqual(test.merged ? ["first\nsecond"] : ["first", "second"]);
-      expect(new Set(contexts().map((ctx) => ctx.SessionKey)).size).toBe(test.merged ? 1 : 2);
+      expect(f.bodies()).toEqual([`${scenario}\nsecond`]);
+      expect(contexts()[0].MessageThreadId).toBe("second-root");
       await f.expectQueue();
     },
   );
+
+  it("keeps an edited history batch under the last post", async ({ signal }) => {
+    await using f = fixture(signal);
+    Object.assign(f.config.channels!.mattermost!, {
+      chatmode: "oncall",
+      requireMention: true,
+      replyToMode: "all",
+    });
+    const provider = await f.start();
+    await f.post(provider, { id: "first-root", message: "original" });
+    await f.post(provider, { id: "second-root", message: "second" });
+    const channel = { id: "chan-1", type: "O" };
+    const lookup = createDeferred<typeof channel>();
+    const editing = createDeferred<void>();
+    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise).mockImplementationOnce(() => {
+      editing.resolve();
+      return channel;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const edit = f.edit({ id: "first-root", message: "corrected" });
+    await f.join(editing.promise);
+    lookup.resolve(channel);
+    await edit;
+    await f.drain();
+    await f.post(provider, { id: "question", rootId: "second-root", message: "@openclaw what?" });
+    await f.flush("question");
+    expect(contexts()[0].InboundHistory).toMatchObject([{ body: "corrected\nsecond" }]);
+  });
+
+  it("ignores unrelated and buffered DM edits without a lookup", async ({ signal }) => {
+    await using f = fixture(signal);
+    const provider = await f.start();
+    mockState.resolveChannelInfo.mockRejectedValue(new Error("Mattermost API 503"));
+    await f.edit({ id: "consumed", message: "ignored" });
+    await f.post(provider, { id: "dm", message: "original", channelType: "D" });
+    await f.edit({ id: "dm", message: "ignored" });
+    expect(mockState.resolveChannelInfo).not.toHaveBeenCalled();
+    mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
+    await f.flush("dm");
+    expect(f.bodies()).toEqual(["original"]);
+    await f.expectQueue();
+  });
 
   it("changes Mattermost delay at collector admission without replacing the socket", async ({
     signal,

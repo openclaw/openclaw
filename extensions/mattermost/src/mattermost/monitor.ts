@@ -7,11 +7,7 @@ import {
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMattermostRuntime } from "../runtime.js";
-import {
-  createMattermostAccountClient,
-  resolveMattermostAccount,
-  resolveMattermostReplyToMode,
-} from "./accounts.js";
+import { createMattermostAccountClient, resolveMattermostAccount } from "./accounts.js";
 import { fetchMattermostMe, type MattermostUser } from "./client.js";
 import {
   computeInteractionCallbackUrl,
@@ -19,14 +15,12 @@ import {
   setInteractionCallbackUrl,
   setInteractionSecret,
 } from "./interactions.js";
-import { resolveMattermostTrustedChatKind } from "./monitor-auth.js";
 import { normalizeMention } from "./monitor-helpers.js";
 import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import {
   createMattermostPostHandler,
-  mattermostHistoryLimit,
   type MattermostBufferedPost as DebounceEntry,
 } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
@@ -213,10 +207,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const slashEnabled = getSlashCommandState(account.accountId) != null;
   const handleReactionEvent = createMattermostReactionHandler(monitor);
 
-  const separateRoots =
-    mattermostHistoryLimit(monitor) > 0 &&
-    (resolveMattermostReplyToMode(account, "channel") !== "off" ||
-      resolveMattermostReplyToMode(account, "group") !== "off");
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
   const shutdown = new AbortController();
@@ -250,7 +240,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       const last = pending.at(-1);
       return (
         last?.post.user_id === entry.post.user_id &&
-        !entry.separateRoot &&
         normalizeOptionalString(last.post.root_id) === normalizeOptionalString(entry.post.root_id)
       );
     },
@@ -349,31 +338,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
       const entry: DebounceEntry = { post, payload, turnAdoptionLifecycle };
       if (payload.event === "post_edited") {
         return await handlePost(post, payload, turnAdoptionLifecycle);
-      }
-      if (
-        separateRoots &&
-        !normalizeOptionalString(post.root_id) &&
-        debouncer.shouldBuffer(entry)
-      ) {
-        const key = buildDebounceKey(entry);
-        if (
-          Array.from(pendingPosts).some(
-            (item) =>
-              !item.admission &&
-              item.post.user_id === post.user_id &&
-              buildDebounceKey(item) === key,
-          )
-        ) {
-          const channelId = channelIdFor(entry);
-          const channelType =
-            normalizeOptionalString(payload.data?.channel_type) ??
-            (channelId &&
-              (await resources.resolveChannelInfo(channelId, { retryTransientErrors: true }))
-                ?.type);
-          const kind = resolveMattermostTrustedChatKind({ channelType });
-          entry.separateRoot =
-            kind !== "direct" && resolveMattermostReplyToMode(account, kind) !== "off";
-        }
       }
       pendingPosts.add(entry);
       try {

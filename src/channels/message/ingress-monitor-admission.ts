@@ -9,8 +9,7 @@ import type {
 } from "./ingress-monitor-types.js";
 import type { ChannelIngressQueue } from "./ingress-queue.js";
 
-export type ChannelIngressAdmissionContext<TMetadata> = {
-  metadata?: TMetadata;
+export type ChannelIngressAdmissionContext = {
   receivedAt: number;
   facts?: ChannelIngressMonitorFacts;
   onDurablyAdmitted: (alreadyClaimed?: boolean) => void;
@@ -44,10 +43,7 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
   options: ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata>,
 ) {
   type Queue = ChannelIngressQueue<TStoredPayload, TMetadata>;
-  return async (
-    rawEvents: readonly TRaw[],
-    admitOptions: ChannelIngressAdmissionContext<TMetadata>,
-  ) => {
+  return async (rawEvents: readonly TRaw[], admitOptions: ChannelIngressAdmissionContext) => {
     const prepared: Array<{
       raw: TRaw;
       facts: ChannelIngressMonitorFacts;
@@ -125,7 +121,6 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
             () =>
               enqueueAndClaim(facts.eventId, payload, {
                 ownerId,
-                metadata: admitOptions.metadata,
                 receivedAt,
                 laneKey: facts.laneKey,
               }),
@@ -202,14 +197,12 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
               throw new Error("Channel ingress policy requires an authorized queue");
             }
             return admissionQueue.enqueueAuthorized(facts.eventId, payload, {
-              metadata: admitOptions.metadata,
               receivedAt,
               laneKey: facts.laneKey,
               assertCurrent,
             });
           }
           return admissionQueue.enqueue(facts.eventId, payload, {
-            metadata: admitOptions.metadata,
             receivedAt,
             laneKey: facts.laneKey,
           });
