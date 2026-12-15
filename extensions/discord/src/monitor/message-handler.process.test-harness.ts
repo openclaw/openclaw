@@ -104,18 +104,6 @@ export function createNonTerminalToolWarningPayload(): ReplyPayload {
   );
 }
 
-const discordInfoMocks = vi.hoisted(() => ({
-  fetchChannelInfoDiscord: vi.fn<(channelId: string) => Promise<unknown>>(async (channelId) =>
-    channelId.startsWith("dm-")
-      ? { id: channelId, name: channelId, type: 1 }
-      : { id: channelId, name: `channel-${channelId}`, type: 0, guild_id: "guild-1" },
-  ),
-  fetchGuildInfoDiscord: vi.fn<(guildId: string) => Promise<unknown>>(async (guildId) => ({
-    id: guildId,
-    name: `Guild ${guildId}`,
-  })),
-}));
-
 vi.mock("../send.js", () => ({
   reactMessageDiscord: async (
     channelId: string,
@@ -135,24 +123,7 @@ vi.mock("../send.js", () => ({
     await sendMocks.removeReactionDiscord(channelId, messageId, emoji, opts);
     return { ok: true };
   },
-  fetchChannelInfoDiscord: (channelId: string) =>
-    discordInfoMocks.fetchChannelInfoDiscord(channelId),
-  fetchGuildInfoDiscord: (guildId: string) => discordInfoMocks.fetchGuildInfoDiscord(guildId),
 }));
-
-export function resetDiscordInfoMocksForTest() {
-  discordInfoMocks.fetchChannelInfoDiscord.mockReset();
-  discordInfoMocks.fetchChannelInfoDiscord.mockImplementation(async (channelId) =>
-    channelId.startsWith("dm-")
-      ? { id: channelId, name: channelId, type: 1 }
-      : { id: channelId, name: `channel-${channelId}`, type: 0, guild_id: "guild-1" },
-  );
-  discordInfoMocks.fetchGuildInfoDiscord.mockReset();
-  discordInfoMocks.fetchGuildInfoDiscord.mockImplementation(async (guildId) => ({
-    id: guildId,
-    name: `Guild ${guildId}`,
-  }));
-}
 
 const typingMocks = vi.hoisted(() => ({
   sendTyping: vi.fn<(params: { rest: unknown; channelId: string }) => Promise<void>>(
@@ -231,6 +202,7 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
 export const typingMocksForTest = typingMocks;
 export const dispatchInboundMessageForTest = dispatchInboundMessage;
@@ -443,7 +415,6 @@ export function registerDiscordProcessTestLifecycle() {
     runtimeEnvMocks.sleepWithAbort.mockReset().mockResolvedValue(undefined);
     sendMocks.reactMessageDiscord.mockClear();
     sendMocks.removeReactionDiscord.mockClear();
-    resetDiscordInfoMocksForTest();
     typingMocks.sendTyping.mockClear();
     typingMocks.sendTyping.mockResolvedValue(undefined);
     discordTargetMocks.resolveDiscordTargetChannelId.mockClear();

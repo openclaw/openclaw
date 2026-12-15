@@ -8,6 +8,7 @@ import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
@@ -113,32 +114,29 @@ it.each(["delivery", "agent"] as const)("reacts to %s failure", async (failure) 
   expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
 });
 
-it("routes source acknowledgements and tracked channel reactions", async () => {
-  dispatch.mockImplementationOnce(async (params) => {
-    await params?.replyOptions?.onToolStart?.({
-      name: "message",
-      phase: "start",
-      args: {
-        action: "react",
-        channelId: "c1",
-        messageId: "tracked-m1",
-        emoji: "📈",
-        trackToolCalls: true,
-      },
+it.each(["c1", "dm-u1"])("tracks a confirmed reaction in %s", async (channelId) => {
+  dispatch.mockImplementationOnce(async () => {
+    trackAddedDiscordReaction({
+      accountId: "default",
+      channelId,
+      messageId: "tracked-m1",
+      emoji: "📈",
     });
     return h.createNoQueuedDispatchResult();
   });
   await runAutomatic({
-    cfg: { channels: { discord: { groupPolicy: "open" } } },
+    ...(channelId === "dm-u1" ? h.createDirectMessageContextOverrides() : {}),
     message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
-    messageChannelId: "fallback-channel",
+    messageChannelId: channelId === "dm-u1" ? channelId : "fallback-channel",
   });
-  expectReactAckCallAt(0, "👀", { channelId: "fallback-channel" });
-  expectReactionCallsContain("c1", "tracked-m1", "📈");
-  expect(getReactionEmojis()).toEqual(["👀", "📈"]);
+  expectReactionCallsContain(channelId, "tracked-m1", "📈");
 });
 
-it("routes tracked DM reactions when the DM is the current conversation", async () => {
+it.each([
+  { dryRun: true, enabled: true },
+  { dryRun: false, enabled: false },
+  { dryRun: false, enabled: true },
+])("does not retarget from tool start alone: %o", async ({ dryRun, enabled }) => {
   dispatch.mockImplementationOnce(async (params) => {
     await params?.replyOptions?.onToolStart?.({
       name: "message",
@@ -146,83 +144,27 @@ it("routes tracked DM reactions when the DM is the current conversation", async 
       args: {
         action: "react",
         to: "user:u1",
-        messageId: "m1",
-        emoji: "📈",
-        trackToolCalls: true,
-      },
-    });
-    return h.createNoQueuedDispatchResult();
-  });
-  await runAutomatic({
-    ...h.createDirectMessageContextOverrides(),
-    message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
-    messageChannelId: "dm-u1",
-  });
-  expectReactionCallsContain("dm-u1", "m1", "📈");
-});
-
-it("skips tracked reactions when the reactions action is disabled", async () => {
-  dispatch.mockImplementationOnce(async (params) => {
-    await params?.replyOptions?.onToolStart?.({
-      name: "message",
-      phase: "start",
-      args: {
-        action: "react",
-        channelId: "c1",
         messageId: "tracked-m1",
         emoji: "📈",
         trackToolCalls: true,
+        dryRun,
       },
+    });
+    trackAddedDiscordReaction({
+      accountId: "other",
+      channelId: "c1",
+      messageId: "tracked-m1",
+      emoji: "📈",
     });
     return h.createNoQueuedDispatchResult();
   });
   await runAutomatic({
-    cfg: { channels: { discord: { actions: { reactions: false } } } },
+    cfg: { channels: { discord: { groupPolicy: "open", actions: { reactions: enabled } } } },
     message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
     messageChannelId: "fallback-channel",
   });
   expectReactAckCallAt(0, "👀", { channelId: "fallback-channel" });
-  const trackedChannels = h.sendMocksForTest.reactMessageDiscord.mock.calls
-    .map((call) => call[0])
-    .filter((channelId) => channelId === "c1");
-  expect(trackedChannels).toEqual([]);
-  expect(getReactionEmojis()).toEqual(["👀"]);
-});
-
-it("skips tracked reactions to targets denied by target policy", async () => {
-  dispatch.mockImplementationOnce(async (params) => {
-    await params?.replyOptions?.onToolStart?.({
-      name: "message",
-      phase: "start",
-      args: {
-        action: "react",
-        channelId: "c-denied",
-        messageId: "tracked-m1",
-        emoji: "📈",
-        trackToolCalls: true,
-      },
-    });
-    return h.createNoQueuedDispatchResult();
-  });
-  await runAutomatic({
-    cfg: {
-      channels: {
-        discord: {
-          groupPolicy: "allowlist",
-          guilds: {
-            "guild-1": { channels: { "c-denied": { enabled: false } } },
-          },
-        },
-      },
-    },
-    message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
-    messageChannelId: "fallback-channel",
-  });
-  expectReactAckCallAt(0, "👀", { channelId: "fallback-channel" });
-  const trackedChannels = h.sendMocksForTest.reactMessageDiscord.mock.calls
-    .map((call) => call[0])
-    .filter((channelId) => channelId === "c-denied");
-  expect(trackedChannels).toEqual([]);
+  expect(h.targetMocksForTest.resolveDiscordTargetChannelId).not.toHaveBeenCalled();
   expect(getReactionEmojis()).toEqual(["👀"]);
 });
 
