@@ -205,7 +205,6 @@ describe("matrix channel message adapter", () => {
     );
 
     expect(matrixPlugin.outbound?.sendPayloadGroupsMedia).toBe(true);
-    expect(matrixPlugin.outbound?.sendPayloadGroupsMediaWithoutDurablePayload).toBe(true);
     expect(matrixPlugin.outbound?.deliveryCapabilities?.durableFinal).not.toMatchObject({
       payload: true,
     });

@@ -209,7 +209,7 @@ function createPluginHandler(
     gatewayClientScopes: params.gatewayClientScopes,
     conversationReadOrigin: params.conversationReadOrigin,
     deliveryQueueId: params.deliveryQueueId,
-    ...(queuedDelivery ? { queuedDelivery: true } : {}),
+    queuedDelivery,
     preparedMessageId: params.preparedMessageId,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -337,7 +337,7 @@ function createPluginHandler(
   });
   const supportsMediaPayload =
     outbound?.sendPayloadGroupsMedia === true &&
-    ((!queuedDelivery && outbound.sendPayloadGroupsMediaWithoutDurablePayload === true) ||
+    ((params.channel === "matrix" && !queuedDelivery) ||
       ((durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
         true &&
         supportsUnknownSendKind("payload")));

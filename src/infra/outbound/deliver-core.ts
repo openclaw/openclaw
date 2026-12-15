@@ -829,10 +829,10 @@ export async function deliverOutboundPayloadsCore(
         }
       }
       const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
-      const failedPayloadResults = await settleFailedPayloadResults(
-        payloadResultStartIndex,
-        caughtError,
-      );
+      const failedPayloadResults =
+        channel === "matrix"
+          ? await settleFailedPayloadResults(payloadResultStartIndex, caughtError)
+          : results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
         await maybeNotifyAfterDeliveredPayload({

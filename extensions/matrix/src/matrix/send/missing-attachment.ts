@@ -43,7 +43,7 @@ export type MatrixAttachmentSequenceOutcome<Result> = {
   cause?: unknown;
 };
 
-function concreteMessageIds(entry: unknown): string[] {
+export function listMatrixConcreteMessageIds(entry: unknown): string[] {
   if (!entry || typeof entry !== "object") {
     return [];
   }
@@ -90,7 +90,7 @@ export async function sendMatrixAttachmentSequence<Result>(params: {
 
   const record = (entry: MatrixAcceptedSend<Result>) => {
     accepted.push(entry);
-    for (const id of concreteMessageIds(entry)) {
+    for (const id of listMatrixConcreteMessageIds(entry)) {
       acceptedMessageIds.add(id);
     }
   };

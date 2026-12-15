@@ -210,7 +210,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment = false;
+      let missingAttachmentError: MatrixMissingAttachmentError | undefined;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -256,7 +256,7 @@ export async function sendMessageMatrix(
               error.status === 404 &&
               messageText.trim()
             ) {
-              missingAttachment = true;
+              missingAttachmentError = new MatrixMissingAttachmentError({ cause: error });
               return undefined;
             }
             throw error;
@@ -426,11 +426,11 @@ export async function sendMessageMatrix(
         events: acceptedEvents,
         threadId,
       });
-      if (missingAttachment) {
+      if (missingAttachmentError) {
         if (!receipt.platformMessageIds.length) {
-          throw new MatrixMissingAttachmentError();
+          throw missingAttachmentError;
         }
-        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
+        throw createChannelPartialDeliveryError(missingAttachmentError, {
           messageIds: receipt.platformMessageIds,
           threadId: receipt.threadId,
           receipt,

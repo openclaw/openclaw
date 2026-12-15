@@ -179,6 +179,10 @@ Room allowlist keys (`groups`, legacy `rooms`) should be room IDs or aliases. Pl
 - `historyLimit`: number of recent room messages included as `InboundHistory` when a room message triggers the agent. Falls back to `messages.groupChat.historyLimit`; effective default `0` (disabled).
 - `mediaMaxMb`: media size cap in MB for outbound sends and inbound processing. Default: `20`.
 
+### Missing attachments
+
+When a non-queued reply includes text and an attachment download returns 404, OpenClaw sends the text with a `[File not found. Send a working link or attach the file directly.]` notice and reports the delivery as partial instead of losing the text. Later working attachments in the same reply still send, in order. If there is no text and no attachment can be delivered, no notice is sent, so a reply with no visible content does not appear in the room. Queued deliveries keep their existing behavior: the raw download error surfaces and the queue can retry the whole delivery. A non-queued delivery interrupted partway (for example by a restart) cannot replay the remaining attachments, because no durable plan is stored for it; resend the reply if the rest is still needed.
+
 ### Reaction settings
 
 - `ackReaction`: ack reaction override for this channel/account.
