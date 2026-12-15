@@ -18,6 +18,7 @@ import {
   gatewayEnv,
   IOS_RELEASE_TESTS,
   MODEL_REF,
+  OperationError,
   parseMeasurement,
   runTrials,
   summarizeMeasurements,
@@ -1027,6 +1028,16 @@ process.exitCode = 23;
   );
 });
 
+it("ignores unknown activity fields in native chat failure markers", () => {
+  const error = new OperationError(
+    "native-test",
+    "failed",
+    1,
+    "IOS_RELEASE_CHAT_FAILURE second reply draft=true keyboard=true reply=false typing=false jump=true foreground=true input=true transcript=true send=false",
+  );
+  expect(error.diagnostic.context).toEqual([]);
+});
+
 it.each([
   "client-source",
   "client-source-separate-candidate",
@@ -1700,6 +1711,7 @@ it.each([
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
           "[2026-09-26T00:00:00Z] chat.send skipped before dispatch: route changed\n" +
@@ -2125,6 +2137,7 @@ it.each([
       );
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
+      expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
       expect(historyReadBeforeCommandExit).toBe(true);
       expect(JSON.stringify(report)).not.toMatch(/private|OPENCLAW_E2E_|metadata/);
       return;
