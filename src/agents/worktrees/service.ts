@@ -46,6 +46,7 @@ import {
   insertRegistryWorktree,
   updateRegistryWorktree,
 } from "./registry.js";
+import { readRetiredCheckoutBacklog } from "./removal-git.js";
 import {
   claimManagedRemoval,
   removeManagedWorktreeWithAllocation,
@@ -89,6 +90,7 @@ import {
 import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
 import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import { collectWorktreeTemplates } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
@@ -829,6 +831,18 @@ export class ManagedWorktreeService {
       const now = Date.now();
       const prefilter = createWorktreeGcPrefilter();
       const progress = new WorktreeGcProgress();
+      const backlog = await readRetiredCheckoutBacklog(
+        resolveManagedWorktreeRoot(this.env),
+        params.signal,
+      );
+      assertCurrent();
+      if (backlog) {
+        progress.result.retiredCheckoutBacklog = backlog;
+        if (backlog.directories > 0 || !backlog.directoriesComplete) {
+          await params.checkpoint?.(progress.result);
+          assertCurrent();
+        }
+      }
       for (const error of await retryWorktreeCapacityReleases(this.env)) {
         progress.error("limits", error);
       }
