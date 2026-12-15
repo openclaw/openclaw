@@ -443,3 +443,19 @@ it("rejects request creation when invocation authority is lost during initializa
   expect(s.worker.agenticAutofill.v1.createAccessRequest).not.toHaveBeenCalled();
   await s.adapter.close();
 });
+
+it("allows retry after a duplicate URL without enabling mode on the first attempt", async () => {
+  const s = setup();
+  vi.spyOn(s.session, "resolveChromeTabId").mockRejectedValueOnce(
+    Object.assign(new Error(), { code: "tabMappingFailed" }),
+  );
+  const run = () =>
+    s.adapter.fillCredential(
+      { ...credentials, resourcePath: "reference", tab: { targetId: "tab" } },
+      authority,
+    );
+  expect(await run()).toMatchObject({ error: { code: "invalidTabId" } });
+  expect(s.events).toEqual(["lock", "unlock"]);
+  expect(await run()).toEqual(fill);
+  await s.adapter.close();
+});

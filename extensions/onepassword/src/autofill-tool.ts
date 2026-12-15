@@ -53,7 +53,7 @@ const refusalGuidance: Partial<Record<string, string>> = {
   loginNotGranted:
     "No approved login is ready for this fill. The 1Password connection is still valid. Run check_status: if the request is still pending, ask the user to approve it in 1Password; if several logins were granted, pass entryId. Request new logins only if this one was denied or expired.",
   invalidTabId:
-    "That tab is not in the Agentic Autofill browser. Open the sign-in page in the configured Autofill browser profile, then retry fill with that tab. The approval and connection are still valid.",
+    "Open the sign-in page in the configured Autofill browser profile, close duplicate tabs for that URL, then retry with the intended tab. The approval and connection are still valid.",
 };
 
 /** Optional sibling: never broadens the service-account tool's curated-secret policy hook. */

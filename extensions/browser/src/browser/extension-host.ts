@@ -482,8 +482,11 @@ async function openWorkerSession(params: {
         });
       }, tab.url);
       if (typeof id !== "number" || !Number.isSafeInteger(id)) {
-        throw new Error(
-          "Cannot uniquely map this browser target to a Chrome tab id. Close duplicate-URL tabs and retry.",
+        throw Object.assign(
+          new Error(
+            "Cannot uniquely map this browser target to a Chrome tab id. Close duplicate-URL tabs and retry.",
+          ),
+          { code: "tabMappingFailed" },
         );
       }
       return id;

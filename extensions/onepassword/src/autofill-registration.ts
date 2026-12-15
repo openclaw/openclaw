@@ -240,7 +240,7 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
           input.action !== "opened" ||
           snapshot.state !== "pending" ||
           connectCheckers.has(input.sessionId) ||
-          !cards.opened(input.sessionId, scope)
+          snapshot.openedAt !== undefined
         ) {
           return snapshot;
         }
@@ -248,9 +248,16 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         if (!owner || owner.signal.aborted) {
           throw new AutofillError("operationFailed");
         }
-        // Captured while the click is current so the checker can resume this chat.
         const resume = await notifier.capture(target);
         authority.assertCurrent();
+        const latest = view(authority);
+        if (
+          latest.state !== "pending" ||
+          latest.openedAt !== undefined ||
+          connectCheckers.has(input.sessionId)
+        ) {
+          return latest;
+        }
         const retained = options.sessionAccessAuthority!.retain();
         const release = () => {
           retained.release();
@@ -324,6 +331,7 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
           release();
           throw new AutofillError("operationFailed");
         }
+        cards.opened(input.sessionId, scope);
         return view(authority);
       } catch (error) {
         return {

@@ -20,7 +20,7 @@ export function registerAutofillCommands(command: CommandLike): void {
     const result = publicReply.safeParse(
       await callGatewayFromCli(
         `onepassword.autofill.${action}`,
-        { timeout: "40000" },
+        { timeout: action === "status" ? "150000" : "40000" },
         params ?? {},
       ),
     );

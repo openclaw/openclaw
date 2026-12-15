@@ -265,7 +265,15 @@ export class BrowserAutofillExtension implements AgenticAutofillExtension {
       (session) =>
         session.withExclusiveTab(p.tab, async () => {
           this.assertCurrent(authority);
-          const tabId = await session.resolveChromeTabId(p.tab);
+          let tabId: number;
+          try {
+            tabId = await session.resolveChromeTabId(p.tab);
+          } catch (error) {
+            if (error instanceof Error && "code" in error && error.code === "tabMappingFailed") {
+              return { success: false, error: { code: "invalidTabId" } } as const;
+            }
+            throw error;
+          }
           this.assertCurrent(authority);
           const enabled = mode.safeParse(
             await session.callInServiceWorker(

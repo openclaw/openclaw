@@ -23,3 +23,18 @@ it("uses the partner schedule with no early checks and no checks after two minut
     36000, 41000, 46000, 51000, 56000, 61000, 71000, 81000, 91000, 101000, 111000, 120000,
   ]);
 });
+
+it("does not extend the window when the last check is rate limited", async () => {
+  let now = 119_000;
+  await pollAutofillDecision({
+    openedAt: 0,
+    clock: {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+    check: async () => ({ success: false, error: { code: "rateLimitExceeded" } }),
+  });
+  expect(now).toBe(120_000);
+});

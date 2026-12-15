@@ -52,6 +52,10 @@ export async function pollAutofillDecision(params: {
     } else if (response.error.code === "extensionNotReady") {
       throw new AutofillError("extensionNotReady");
     } else if (response.error.code === "rateLimitExceeded") {
+      const remaining = params.openedAt + 120_000 - params.clock.now();
+      if (remaining <= 60_000) {
+        return null;
+      }
       await params.clock.sleep(60_000, params.signal);
     } else if (response.error.code !== "timeout" && response.error.code !== "networkError") {
       throw new AutofillError("statusCheckFailed");

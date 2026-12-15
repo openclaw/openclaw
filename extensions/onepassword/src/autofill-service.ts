@@ -566,8 +566,15 @@ export class AutofillService {
       (entry) => entry.value.scope === scope,
     );
     this.assertCurrent(authority);
-    const latest = entries.toSorted((a, b) => b.createdAt - a.createdAt)[0];
-    if (!latest) {
+    const ordered = entries
+      .map(({ key, value }) => ({ key, time: Date.parse(value.request.createdAt) }))
+      .toSorted((a, b) => b.time - a.time);
+    const latest = ordered[0];
+    if (
+      !latest ||
+      (ordered.length > 1 &&
+        (ordered.some((item) => !Number.isFinite(item.time)) || latest.time === ordered[1]?.time))
+    ) {
       throw new AutofillError("requestNotFound");
     }
     return latest.key;
@@ -575,6 +582,12 @@ export class AutofillService {
 
   async checkStatus(id: string, scope: string, opened: boolean, authority: AutofillAuthority) {
     const record = await this.request(id, scope, authority);
+    if (record.followUpUsed && record.status.state === "pending") {
+      return {
+        ...publicRequest(record),
+        guidance: "Still pending. Ask the user before creating a new request.",
+      };
+    }
     if (record.status.state !== "pending" || !opened) {
       return {
         ...publicRequest(record),
@@ -683,8 +696,12 @@ export class AutofillService {
     authority: AutofillAuthority,
   ): Promise<AutofillRequest> {
     return this.serialize(record.connectionPath, async () => {
-      const status = unwrap(await this.statusCheck(record, authority));
-      const updated = { ...record, status };
+      const current = await this.request(record.request.id, record.scope, authority, false);
+      if (current.followUpUsed || current.status.state !== "pending") {
+        return current;
+      }
+      const status = unwrap(await this.statusCheck(current, authority));
+      const updated = { ...current, status, followUpUsed: true };
       await this.options.stores.requests.register(record.request.id, updated, {
         assertCurrent: () => this.assertCurrent(authority),
       });
@@ -744,11 +761,13 @@ export class AutofillService {
     return this.serialize(request.connectionPath, async () => {
       const current = await this.request(id, scope, authority, false);
       // Without an entry id, use the only granted login; several grants stay ambiguous.
-      const chosen =
-        entryId ??
-        (current.status.resolved.length === 1 ? current.status.resolved[0]?.entryId : "");
-      const entry = current.request.entries.find((candidate) => candidate.id === chosen);
-      const grant = current.status.resolved.find((candidate) => candidate.entryId === chosen);
+      const matches = current.status.resolved.filter(
+        (grant) =>
+          (entryId === undefined || grant.entryId === entryId) &&
+          current.request.entries.some((entry) => entry.id === grant.entryId),
+      );
+      const grant = matches.length === 1 ? matches[0] : undefined;
+      const entry = current.request.entries.find((candidate) => candidate.id === grant?.entryId);
       if (current.status.state !== "resolved" || !entry || !grant) {
         throw new AutofillError("loginNotGranted");
       }

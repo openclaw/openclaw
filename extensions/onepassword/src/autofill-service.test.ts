@@ -794,3 +794,56 @@ it("keeps an in-flight connect pending across expiry and exposes stopped checks"
   await cards.pickup("other", async () => ({ state: "connected" }));
   expect(cards.snapshot("other", "chat", undefined).state).toBe("connected");
 });
+
+it("keeps the latest request stable when an earlier approval arrives last", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  s.advance(1000);
+  s.extension.createAccessRequest.mockResolvedValueOnce({
+    success: true,
+    result: {
+      accessRequest: { ...request, id: "newer", createdAt: "2026-11-02T23:00:01Z" },
+      appLink: "onepassword://synthetic",
+    },
+  });
+  await s.service.requestLogins(input, "chat", authority);
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect(await s.service.latestRequestId("chat", authority)).toBe("newer");
+});
+
+it("selects only the single granted requested login", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  s.extension.getAccessRequestStatus.mockResolvedValueOnce({
+    success: true,
+    result: {
+      path: "status",
+      state: "resolved",
+      resolved: [{ reference: "ignored" }, { entryId: "entry", reference: "requested" }],
+    },
+  });
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect(
+    await s.service.fill("request", undefined, { targetId: "tab" }, "chat", authority),
+  ).toMatchObject({ entryId: "entry" });
+  expect(s.extension.fillCredential.mock.calls[0]?.[0].resourcePath).toBe("requested");
+});
+
+it("allows only one pending follow-up after the automatic window", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  const check = s.extension.getAccessRequestStatus.mockResolvedValue({
+    success: true,
+    result: { path: "status", state: "pending", resolved: [] },
+  });
+  await s.service.checkStatus("request", "chat", true, authority);
+  check.mockClear();
+  for (let i = 0; i < 2; i++) {
+    s.advance(2500);
+    await s.service.checkStatus("request", "chat", true, authority);
+  }
+  expect(check).toHaveBeenCalledOnce();
+});

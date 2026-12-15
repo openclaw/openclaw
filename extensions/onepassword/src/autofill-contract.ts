@@ -62,4 +62,5 @@ export type AutofillRequest = {
   status: AccessRequestStatus;
   openedAt?: number;
   pollingEnded?: boolean;
+  followUpUsed?: boolean;
 };

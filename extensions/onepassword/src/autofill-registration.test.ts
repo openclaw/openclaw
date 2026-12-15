@@ -318,3 +318,24 @@ it("runs one connect checker from the card click and resumes the chat when conse
   expect(await f.connectView(f.options)).toEqual({ state: "error", code: "gatewayOwnerRequired" });
   await stop();
 });
+
+it("leaves the connect click available when scheduling fails", async () => {
+  const f = fixture();
+  const sessionId = "s".repeat(22);
+  vi.spyOn(AutofillService.prototype, "consentSession").mockReturnValue(undefined);
+  vi.spyOn(AutofillConnectCards.prototype, "snapshot").mockReturnValue({
+    state: "pending",
+    connectUrl: "https://example.com",
+    confirmationCode: "ABCD-1234",
+    expiresAt: 600_000,
+  });
+  const opened = vi.spyOn(AutofillConnectCards.prototype, "opened").mockReturnValue(true);
+  const { scheduler, stop } = await f.start();
+  scheduler.schedule.mockImplementationOnce(() => {
+    throw new Error("closed");
+  });
+  f.options.params = { sessionId, action: "opened", sessionKey: "agent:main:chat" };
+  expect(await f.connectView(f.options)).toMatchObject({ state: "error" });
+  expect(opened).not.toHaveBeenCalled();
+  await stop();
+});
