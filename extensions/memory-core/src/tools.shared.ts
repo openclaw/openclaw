@@ -75,9 +75,7 @@ export function buildMemorySearchUnavailableResult(
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
   const normalizedReason = normalizeLowercaseStringOrEmpty(reason);
-  const isBillingInactive =
-    overrides?.billingInactive === true ||
-    normalizeLowercaseStringOrEmpty(overrides?.code) === "billing_not_active";
+  const isBillingInactive = overrides?.billingInactive === true;
   const isQuotaError =
     /\b(?:insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)|exceeded your current quota)\b/.test(
       normalizedReason,

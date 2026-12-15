@@ -15,6 +15,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isMemoryEmbeddingBillingInactiveError } from "./manager-embedding-errors.js";
 import type { MemoryEmbeddingBatchConfig } from "./manager-sync-base.js";
 
 export function resolveMemoryIndexConcurrency(
@@ -229,15 +230,13 @@ function resolveMemoryEmbeddingRetryBudget(
   const status = [fields?.status, fields?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isInteger(value),
   );
-  const errorCodes = [fields?.errorCode, fields?.code, fields?.errorType].map((value) =>
-    normalizeOptionalString(value)?.toLowerCase(),
-  );
-  if (errorCodes.includes("billing_not_active")) {
+  if (isMemoryEmbeddingBillingInactiveError(error)) {
     return undefined;
   }
-  const permanentQuota = errorCodes.some(
-    (code) => code === "quota_exceeded" || code === "insufficient_quota",
-  );
+  const permanentQuota = [fields?.errorCode, fields?.code, fields?.errorType].some((value) => {
+    const code = normalizeOptionalString(value)?.toLowerCase();
+    return code === "quota_exceeded" || code === "insufficient_quota";
+  });
   if (permanentQuota && retryAfterMs === undefined) {
     return undefined;
   }
