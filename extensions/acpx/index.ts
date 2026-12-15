@@ -61,6 +61,7 @@ const plugin = {
           pluginConfig,
           runtimeSource: api.runtimeSource,
           getAllowedAgents: () => api.runtime.config.current().acp?.allowedAgents,
+          getSessionMaintenance: () => api.runtime.config.current().session?.maintenance,
           openKeyedStore: (options) => api.runtime.state.openKeyedStoreV2(options),
           probeAtStartup,
           startupPurpose: purpose,
