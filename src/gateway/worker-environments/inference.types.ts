@@ -40,20 +40,17 @@ export type ActiveInference = {
   claimKey: string;
   storeKey: string;
   identity: WorkerConnectionIdentity;
-  request: WorkerInferenceStartParams;
+  request: WorkerInferenceStartParams | undefined;
   sessionTarget: BoundAgentRunSessionTarget;
   storeInput: WorkerInferenceTurnInput;
   sink: WorkerInferenceSink;
   sinkReady: boolean;
   pendingFrames: Array<WorkerInferenceEventFrame | WorkerInferenceTerminalFrame>;
-  /** Original source authority stays bound while a reconnect refreshes transport. */
   readonly assertSourceCurrent?: () => void;
   revalidate?: RevalidateInference;
   controller: AbortController;
   seq: number;
   streamedBytes: number;
-  launched: boolean;
-  /** Raw executor lifetime survives its earlier cancellation/terminal acknowledgment. */
   execution?: Promise<void>;
   settled: boolean;
   abortReason?: WorkerInferenceErrorReason;

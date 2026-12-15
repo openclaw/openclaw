@@ -119,20 +119,15 @@ it("normalizes external data before real producer Doctor admission without new a
       }
       admitted.assertPrepared();
 
-      // A producer-owned code edge still cannot authorize migration data, either
-      // at the link itself or through a descendant of that link.
       for (const dataPath of [host.path, path.join(host.path, "retained.txt")]) {
         await writeFixtureJson(rehearsal.configPath, { ...copied, canvasHost: { root: dataPath } });
         await expect(inspectPreparedDoctorRehearsal(params)).rejects.toThrow(
           /unsafe ownership or links/,
         );
       }
-      // Keep the raw traversal: path.join would erase the symlink/.. witness.
       const escaped = `${host.path}${path.sep}..${path.sep}live.sqlite`;
       const sentinel = path.join(root, "live.sqlite");
       await fs.writeFile(sentinel, "external state must not be admitted");
-      // Node's Win32 binding normalizes .. before realpath; only POSIX preserves
-      // this physical escape. The admission refusals below run on every platform.
       if (process.platform !== "win32") {
         expect(await fs.realpath(escaped)).toBe(sentinel);
       }
@@ -153,8 +148,6 @@ it("normalizes external data before real producer Doctor admission without new a
       expect(() => admitted.assertPrepared()).toThrow(/unsafe ownership or links/);
       await fs.unlink(unowned);
 
-      // Retargeting to another private directory is not permission to replace
-      // the producer's exact code edge. Restore its inode, not a lookalike link.
       const heldLink = path.join(root, "held-link");
       await fs.rename(host.path, heldLink);
       try {

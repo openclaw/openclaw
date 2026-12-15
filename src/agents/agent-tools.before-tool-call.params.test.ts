@@ -14,6 +14,7 @@ import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
 } from "./subagents/swarm/swarm-code-mode.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 afterEach(() => {
@@ -121,4 +122,97 @@ it("lets explicit overrides replace non-configurable originals without invoking 
   expect(reads).toBeGreaterThan(0);
   expect(Object.getOwnPropertyDescriptor(original, "task")?.value).toBe("original");
   expect(Object.getOwnPropertyDescriptor(original, symbol)?.value).toBe("original-private");
+});
+
+it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/errors", async () => {
+  using audit = collectToolAuditEvents();
+  const hookIds: string[] = [];
+  addTestHook({
+    registry: audit.registry,
+    pluginId: "attempt-gate",
+    hookName: "before_tool_call",
+    handler: (event: PluginHookBeforeToolCallEvent) => {
+      if (event.attemptId) {
+        hookIds.push(event.attemptId);
+      }
+      return event.params.block ? { block: true, blockReason: "vetoed" } : {};
+    },
+  });
+  initializeGlobalHookRunner(audit.registry);
+  const first = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
+  const tool = wrapToolWithBeforeToolCallHook(
+    {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: Type.Object({}),
+      async execute(_id, params) {
+        if (typeof params === "object" && params !== null && Reflect.get(params, "wait")) {
+          started.resolve();
+          await first.promise;
+          throw new Error("private-failure");
+        }
+        return { content: [], details };
+      },
+    },
+    { runId: "r", sessionId: "s" },
+  );
+  const pending = tool.execute("same", { wait: true, secret: "not-for-telemetry" });
+  await started.promise;
+  await tool.execute("same", {});
+  first.resolve();
+  await expect(pending).rejects.toThrow("private-failure");
+  await tool.execute("blocked", { block: true });
+  expect(new Set(hookIds).size).toBe(3);
+  expect(
+    audit.events.map(({ data }) => [data.phase, data.toolCallId, data.attemptId, data.outcome]),
+  ).toEqual([
+    ["attempt_started", "same", hookIds[0], undefined],
+    ["attempt_started", "same", hookIds[1], undefined],
+    ["attempt_completed", "same", hookIds[1], "succeeded"],
+    ["attempt_completed", "same", hookIds[0], "failed"],
+  ]);
+  expect(JSON.stringify(audit.events)).not.toMatch(/not-for-telemetry|private-failure/);
+});
+
+it("classifies timeouts, unknown outcomes, cancellations, and exec states accurately", async () => {
+  using audit = collectToolAuditEvents();
+  const ret = (details: Record<string, unknown>) => async () => ({ content: [], details });
+  const fail =
+    (err: Error, before?: () => void): AnyAgentTool["execute"] =>
+    async () => {
+      before?.();
+      throw err;
+    };
+  const tAbort = new AbortController();
+  const cAbort = new AbortController();
+  const unknownCode = { errorCode: "tool_outcome_unknown" };
+  const abortTimeout = () => tAbort.abort(new DOMException("deadline", "TimeoutError"));
+  const rows: Array<[string, string, AnyAgentTool["execute"], string, AbortSignal?]> = [
+    ["c1", "read", ret({ status: "timeout" }), "unknown"],
+    ["c2", "read", ret({ status: "error", ...unknownCode }), "unknown"],
+    ["c3", "read", fail(Object.assign(new Error("t"), { name: "TimeoutError" })), "unknown"],
+    ["c4", "read", fail(Object.assign(new Error("u"), unknownCode)), "unknown"],
+    ["c5", "read", fail(new Error("w", { cause: unknownCode })), "unknown"],
+    ["c6", "read", fail(new Error("a"), abortTimeout), "unknown", tAbort.signal],
+    ["c7", "read", fail(new Error("x"), () => cAbort.abort()), "cancelled", cAbort.signal],
+    ["e1", "exec", ret({ status: "approval-pending" }), "unknown"],
+    ["e2", "exec", ret({ status: "running" }), "unknown"],
+    ["e3", "exec", ret({ status: "failed", reason: "outcome-unknown" }), "unknown"],
+    ["e4", "exec", ret({ status: "failed", failureKind: "auto-review-denied" }), "blocked"],
+  ];
+  for (const [id, name, execute, _expected, signal] of rows) {
+    const tool = wrapToolWithBeforeToolCallHook(
+      { name, label: name, description: name, parameters: Type.Object({}), execute },
+      { runId: "r-outcomes", sessionId: "s-outcomes" },
+    );
+    await tool.execute(id, {}, signal).catch(() => {});
+  }
+  expect(
+    audit.events
+      .filter(({ data }) => data.phase === "attempt_completed")
+      .map(({ data }) => [data.toolCallId, data.outcome]),
+  ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
 });

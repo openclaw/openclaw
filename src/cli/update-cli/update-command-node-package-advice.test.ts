@@ -8,14 +8,12 @@ import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { finishParams } from "./update-command-maintenance-fixtures.test-support.js";
 import { completePostUpdateMaintenance } from "./update-command-post-update-maintenance.js";
 
-// Final result guidance consumes captured ownership; it must not reopen native inspection.
 vi.mock("../../daemon/node-service.js", async (original) => ({
   ...(await original<typeof NodeServiceModule>()),
   resolveNodeService: () => {
     throw new Error("Result guidance must not inspect services");
   },
 }));
-// Shell setup and persisted retries are separate from result guidance.
 vi.mock("./update-command-service.js", async (original) => ({
   ...(await original<typeof import("./update-command-service.js")>()),
   tryInstallShellCompletion: async () => undefined,

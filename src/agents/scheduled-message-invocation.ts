@@ -15,7 +15,6 @@ import type { ScheduledToolPolicyContext } from "./scheduled-tool-policy.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { DeclaredToolAllowlistContext } from "./tool-policy.js";
 
-/** Admit each new invocation against published policy without changing an accepted invocation. */
 export function createScheduledMessageInvocationAdmission(params: {
   config?: OpenClawConfig;
   isAllowed: (config: OpenClawConfig) => boolean;
@@ -36,7 +35,6 @@ export function createScheduledMessageInvocationAdmission(params: {
   };
 }
 
-/** Reuse the assembled embedded catalog and resource ceilings for prospective message policy. */
 export function createEmbeddedMessageInvocationPolicy(params: {
   config?: OpenClawConfig;
   capabilityProfile: ResolvedConversationCapabilityProfile;
@@ -66,10 +64,9 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   const filter = (
     currentProfile = params.capabilityProfile,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
-    // Listing retains the requester's own ceiling; completion replay only gates calls.
     scope: "turn" | "session" = "turn",
-    // A fixed listing also offers tools this turn's own facts withhold; the turn gates them.
     listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
+    includeParticipation = true,
   ): AnyAgentTool[] => {
     const currentPolicies =
       currentProfile === params.capabilityProfile && !listing
@@ -84,8 +81,6 @@ export function createEmbeddedMessageInvocationPolicy(params: {
         capabilityProfile: currentProfile,
         policies: {
           ...currentPolicies,
-          // Resource and inherited ceilings belong to the assembled turn.
-          // A fixed listing never narrows by sender or group; the turn's own policy gates calls.
           groupPolicy: listing ? undefined : policies.groupPolicy,
           senderPolicy: listing ? undefined : policies.senderPolicy,
           sandboxPolicy: policies.sandboxPolicy,
@@ -97,6 +92,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
               : policies.inheritedToolPolicy,
         },
         includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
+        includeParticipation,
         unavailableCoreToolReason,
       }),
       declaredToolAllowlist,
@@ -124,7 +120,6 @@ export function createEmbeddedMessageInvocationPolicy(params: {
                 scheduledToolPolicy: params.scheduledToolPolicy,
                 runtimePluginToolGrant: profile.policy.runtimePluginToolGrant,
                 pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-                // The filter retains the admitted turn's resource and inherited ceilings.
                 preparedSessionCapabilityStore: {},
               });
         return (

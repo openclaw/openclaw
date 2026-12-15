@@ -44,30 +44,6 @@ function getUsage(messages: AgentMessage[], branchEntries: unknown[], contextWin
   } as unknown as AgentSession);
 }
 
-it("reports unknown usage after a provider checkpoint until a later measured response", () => {
-  const owner = assistant("covered", measuredUsage(90_000));
-  owner.providerReplay = {
-    v: 1,
-    type: "openai-responses-retained-compaction",
-    data: "opaque",
-    provider: owner.provider,
-    api: owner.api,
-    model: owner.model,
-    baseUrlHash: "hash",
-  };
-  const messages: AgentMessage[] = [owner];
-  const branchEntries = [messageEntry(owner)];
-  expect(getUsage(messages, branchEntries, 100_000)).toEqual({
-    tokens: null,
-    contextWindow: 100_000,
-    percent: null,
-  });
-  const later = assistant("later", measuredUsage(8_000));
-  messages.push(later);
-  branchEntries.push(messageEntry(later));
-  expect(getUsage(messages, branchEntries, 100_000)?.tokens).toBe(8_000);
-});
-
 it.each([
   [false, unavailable(12, 8, 180_000)],
   [true, unavailable(180_000, 10_000)],

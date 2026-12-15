@@ -3,11 +3,11 @@ import {
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
+import { GENERATED_BUNDLED_CHANNEL_REGISTRATION } from "../channels/bundled-channel-registration.generated.js";
 import { listChatChannels } from "../channels/chat-meta.js";
 import { normalizeChannelMeta } from "../channels/plugins/meta-normalization.js";
 import type { AnyChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelMeta } from "../channels/plugins/types.public.js";
-import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import {
   createPluginGatewayMethodDescriptor,
   type GatewayMethodProfileAccess,
@@ -77,7 +77,7 @@ function resolveOfficialExternalChannelMeta(id: string): Partial<ChannelMeta> | 
 }
 
 function resolveGeneratedBundledChannelMeta(id: string): ChannelMeta | undefined {
-  const channel = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.find(
+  const channel = GENERATED_BUNDLED_CHANNEL_REGISTRATION.find(
     (entry) => entry.channelId === id && entry.configurable !== false,
   );
   const label = normalizeOptionalString(channel?.label);
@@ -109,7 +109,6 @@ function adaptPluginGatewayMethodHandler(
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
-    // Preserve the real context identity; these accessors expose no mutable state.
     Object.defineProperties(opts.context, REMOVED_SESSION_CONTEXT_CAPABILITIES);
     let responded = false;
     const respond: RespondFn = (ok, payload, error, meta) => {
@@ -130,8 +129,6 @@ function adaptPluginGatewayMethodHandler(
         ? opts.client
         : undefined;
     const invoke = () => handler({ ...opts, respond, assertHandlerCurrent });
-    // A declared authenticated-request contract composes RPCs with the exact
-    // admitted client, never a synthetic identity or inherited unrelated grant.
     try {
       const result = scope
         ? await withPluginGatewayRequestAuthority(
@@ -379,9 +376,6 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     });
     if (existingIndex >= 0) {
       const existing = registry.mcpServerConnectionResolvers[existingIndex];
-      // Resolver ownership is an authorization boundary: connection identity
-      // must not depend on plugin load order. First registration wins; a
-      // duplicate from another plugin is rejected, not silently replaced.
       if (existing && existing.pluginId !== record.id) {
         reportRegistrationError(
           record,
@@ -479,14 +473,12 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       getPluginInstance(record)?.admitFactory(plugin.agentTools, "tool");
     }
     const metadata = {
-      // Normalization copied the input; teardown must retain its registration owner.
       plugin: wrapCurrentPluginInstance(plugin),
       pluginName: record.name,
       origin: record.origin,
       source: record.source,
       rootDir: record.rootDir,
     };
-    // Bind the selected registration; unchanged instances can move to a new registry.
     const captureReadAuthority = () => {
       const currentRegistry = getPluginRecordRegistry(registry, record);
       const entry = currentRegistry.channels.find((candidate) => candidate.plugin.id === id);

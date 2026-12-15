@@ -13,11 +13,11 @@ import {
   SAMPLE_MS,
   type StallProfileWindow,
   type StallProfileSnapshot,
+  type StallStackSample,
 } from "./diagnostic-stall-profile.js";
 
 const WINDOW_MS = 5_000;
 
-/** Retain bounded native profiles or interrupted stacks without a debugger listener. */
 export function createStallFlightRecorder(warn: (message: string) => void) {
   const packageRoot = isMainThread
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
@@ -25,6 +25,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   const kernel = createStallKernelRecorder(warn, packageRoot);
   let active: v8.SyncCPUProfileHandle | undefined;
   let previous: StallProfileWindow | undefined;
+  const interruptSamples: StallStackSample[] = [];
   let startedAt = 0;
   const native = Number(versions.node.split(".")[0]) >= 26;
   let disabled = !isMainThread || Boolean(versions.bun);
@@ -35,6 +36,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
     disabled = true;
     previous = undefined;
+    interruptSamples.length = 0;
     const handle = active;
     active = undefined;
     try {
@@ -44,15 +46,15 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
   };
   const start = () => v8.startCpuProfile({ sampleInterval: SAMPLE_MS, maxBufferSize: MAX_SAMPLES });
-  const capture = (): StallProfileSnapshot | undefined => {
+  const capture = (requestedAt?: number, beat?: number): StallProfileSnapshot | undefined => {
     if (disabled) {
       return undefined;
     }
     const captureStartedAt = performance.now();
     if (!native) {
-      // Node 24's native profiler ignores interval/buffer options. Interrupt only
-      // to snapshot the executing stack, without enabling a profiler or debugger.
       if (
+        (requestedAt !== undefined &&
+          (captureStartedAt - requestedAt > 100 || !kernel?.isCurrentBeat(beat))) ||
         hasProfilerConflict() ||
         process.getBuiltinModule("inspector")?.url() ||
         process.getBuiltinModule("trace_events")?.getEnabledCategories()
@@ -68,9 +70,21 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
           lineNumber: frame.lineNumber - 1,
           columnNumber: frame.columnNumber - 1,
         }));
+      const sample = { at: captureStartedAt, frames };
+      if (requestedAt !== undefined) {
+        if (interruptSamples.length === 3) {
+          interruptSamples.splice(1, 1);
+        }
+        interruptSamples.push(sample);
+        return {
+          windows: [],
+          endedAt: captureStartedAt,
+          captureMs: performance.now() - captureStartedAt,
+        };
+      }
       return {
         windows: [],
-        stacks: [{ at: captureStartedAt, frames }],
+        stacks: [sample],
         endedAt: captureStartedAt,
         captureMs: performance.now() - captureStartedAt,
       };
@@ -79,10 +93,8 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
       return undefined;
     }
     const old = active;
-    // Keep the native code map and sampler alive; restarting the last profile scans the heap.
     active = start();
     startedAt = performance.now();
-    // Native endTime precedes serialization; anchoring afterward shifts samples forward.
     const endedAt = performance.now();
     const json = old.stop();
     const current = { json: json.length <= MAX_PROFILE_BYTES ? json : undefined, endedAt };
@@ -102,8 +114,6 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
         active = start();
         startedAt = performance.now();
       }
-      // Inspector interrupts capture bounded evidence while ordinary JS is stuck.
-      // Parsing and output stay in the observer; no inspector listener is opened.
       Object.defineProperty(globalThis, captureSymbol, { configurable: true, value: capture });
     }
   } catch {
@@ -112,7 +122,12 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   }
   return {
     sample(stall?: { startedAt: number; endedAt: number; task?: string }): string | undefined {
-      const { kernelSummary = "", stacks = [] } = kernel?.take(stall) ?? {};
+      const kernelSummary = kernel?.take(stall) ?? "";
+      const stacks =
+        stall && interruptSamples.length
+          ? interruptSamples.filter(({ at }) => at >= stall.startedAt && at <= stall.endedAt)
+          : [];
+      interruptSamples.length = 0;
       if (!stall && performance.now() - startedAt < WINDOW_MS) {
         return undefined;
       }

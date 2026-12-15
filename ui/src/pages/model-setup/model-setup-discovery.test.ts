@@ -39,7 +39,6 @@ const knownChoices: SystemAgentSetupDetectResult = {
   authOptions: [authOption("provider-login", "Provider login")],
 };
 
-// Known choices answer at once; the slow local scan finishes only when the test says so.
 function mountDuringSlowDiscovery(
   handlers: Record<string, (params: unknown) => unknown> = {},
   beforeMount?: (context: ReturnType<typeof createFirstRunContext>["context"]) => void,
@@ -54,6 +53,7 @@ function mountDuringSlowDiscovery(
   beforeMount?.(fixture.context);
   const page = createPage(fixture.context);
   page.routeData = { firstRun: true };
+  page.discoveryOpen = true;
   document.body.append(page);
   mountModelSetupPage(page);
   return { ...fixture, page, discovery };
@@ -112,10 +112,14 @@ describe("Model Setup known choices during discovery", () => {
     await waitForFast(() => expect(authButton(page, "provider-login")?.disabled).toBe(false));
     authButton(page, "provider-login")!.click();
     await waitForText(page, "Finish sign-in in your browser");
+    const wizardInput = page.querySelector<HTMLInputElement>("#model-setup-wizard-text-input")!;
+    expect(wizardInput).not.toBeNull();
 
     discovery.resolve(lateDiscovery);
-    await waitForElement(page, '[data-candidate-kind="codex-cli"]');
+    await discovery.promise;
+    await page.updateComplete;
     expect(page.textContent).toContain("Finish sign-in in your browser");
+    expect(page.querySelector("#model-setup-wizard-text-input")).toBe(wizardInput);
     expect(callsFor(request, "openclaw.setup.auth.start")).toHaveLength(1);
     expect(callsFor(request, "wizard.cancel")).toHaveLength(0);
   });
@@ -303,8 +307,6 @@ describe("Model Setup explicit discovery", () => {
   it("never offers native conversations or selects a manual provider implicitly", async () => {
     const { context, client, request } = createFirstRunContext();
     request.mockResolvedValue({ done: true, status: "cancelled" });
-    // Even when the Gateway would record a fresh catalog preference, connecting AI
-    // leaves that choice to Session sources and lets the Gateway keep it off.
     const { page } = await mountDetection(context, client, {
       configuredModel: "openai/existing",
       setupComplete: true,
@@ -312,6 +314,8 @@ describe("Model Setup explicit discovery", () => {
       nativeSessionCatalogs: [{ pluginId: "codex", label: "Codex" }],
       manualProviders: [{ id: "provider-key", label: "API provider" }],
     });
+    page.discoveryOpen = true;
+    await page.updateComplete;
     expect(request).not.toHaveBeenCalled();
     expect(page.querySelector(".model-setup__native-discovery")).toBeNull();
     expect(page.querySelector("[data-selected]")).toBeNull();

@@ -3,7 +3,6 @@ import {
   type CuratedSettingsPresentation,
 } from "./curated-settings-presentation.ts";
 
-/** Admission over the existing synchronous config-form owner; no separate draft. */
 export function createCuratedSettingsEditor(
   presentation: CuratedSettingsPresentation,
   owner: {

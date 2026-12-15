@@ -122,6 +122,8 @@ export async function createAdminIngressFixture(
     gateway: host.gateway,
     resolveGatewayContext: host.owner.resolveGatewayContext,
     context,
+    ingress: host.ingress,
+    buildContext: host.buildContext,
     replaceGatewayContext: (replacement?: GatewayRequestContext) => {
       host.replaceGatewayContext(
         replacement ?? ({ getRuntimeConfig: () => cfg } as GatewayRequestContext),

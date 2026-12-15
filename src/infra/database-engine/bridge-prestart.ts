@@ -4,7 +4,6 @@ import { postgresPhysicalFactsKey } from "./physical-facts-contract.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import type { DatabaseEngineSelection } from "./types.js";
 
-/** Overlap module loading only when the owner already supplied this store's identity. */
 export function prepareAdmittedPostgresBridge(
   location: string,
   selection: DatabaseEngineSelection | undefined,

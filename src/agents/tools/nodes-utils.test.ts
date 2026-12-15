@@ -1,4 +1,3 @@
-// Node selection defaults and Gateway inventory requests.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 
@@ -96,7 +95,6 @@ describe("resolveNodeIdFromList defaults", () => {
   });
 
   it("uses stable nodeId ordering when disconnected nodes have no lastSeenAtMs", () => {
-    // Deterministic tie-breaking keeps repeated wake attempts on one target.
     const nodes: NodeListNode[] = [
       node({
         nodeId: "z-node",

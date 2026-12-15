@@ -16,7 +16,6 @@ export function someAgentEntry(
   return matched;
 }
 
-/** Visit mutable agent entries before or after read-time roster normalization. */
 export function visitAgentEntries(
   raw: JsonRecord,
   visitor: (entry: JsonRecord, path: string) => void,
@@ -28,7 +27,6 @@ export function visitAgentEntries(
         visitor(entry, `agents.entries.${agentId}`);
       }
     }
-    // Roster conversion discards a residual list; its settings must not affect other owners.
     return;
   }
   if (Array.isArray(agents?.list)) {
@@ -40,7 +38,6 @@ export function visitAgentEntries(
   }
 }
 
-/** Visit agent defaults and authored entries without copying their mutable fields. */
 export function visitAgentConfigScopes(
   raw: JsonRecord,
   visitor: (scope: JsonRecord, path: string) => void,
@@ -52,7 +49,6 @@ export function visitAgentConfigScopes(
   visitAgentEntries(raw, visitor);
 }
 
-/** Delete a nested retired config path, with `*` matching record entries. */
 export function deleteRetiredPath(
   owner: unknown,
   path: readonly string[],
@@ -88,7 +84,6 @@ export function deleteRetiredPath(
   return true;
 }
 
-/** Visit a channel root followed by its object-shaped accounts in config order. */
 export function visitChannelEntries(
   raw: JsonRecord,
   channelId: string,

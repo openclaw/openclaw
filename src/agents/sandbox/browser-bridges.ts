@@ -1,8 +1,3 @@
-/**
- * In-process browser bridge registry keyed by sandbox session.
- *
- * The prune path uses this table to stop bridge servers when backing containers expire.
- */
 import { type BrowserBridge, stopBrowserBridgeServer } from "../../plugin-sdk/browser-bridge.js";
 
 export type CachedBrowserBridge = {
@@ -14,7 +9,6 @@ export type CachedBrowserBridge = {
 
 export const BROWSER_BRIDGES = new Map<string, CachedBrowserBridge>();
 
-/** Stop and remove only the cached bridge instance the caller inspected. */
 export async function stopCachedBrowserBridge(
   sessionKey: string,
   expected: CachedBrowserBridge,
@@ -31,7 +25,6 @@ export async function stopCachedBrowserBridge(
   }
 }
 
-/** Drain every cached bridge that still owns one sandbox container. */
 export async function stopCachedBrowserBridgesForContainer(
   containerName: string,
   assertCurrent?: () => void,

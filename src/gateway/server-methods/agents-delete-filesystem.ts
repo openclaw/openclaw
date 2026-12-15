@@ -34,8 +34,6 @@ function cleanupPathIdentityMatches(observed: string, persisted: string | number
   if (typeof persisted !== "number") {
     return observed === persisted;
   }
-  // Legacy numeric Stats were unsigned and retain their same-double replacement limit.
-  // Node's BigInt Stats can expose those IDs as signed int64 values.
   const exact = BigInt(observed);
   return (
     Number.isInteger(persisted) &&
@@ -67,10 +65,6 @@ export async function statAgentCleanupPath(cleanupPath: AgentDeleteCleanupPath) 
   }
   const identity = cleanupPathIdentity(stat.exactIdentity);
   if (cleanupPath.preparedIdentity === null) {
-    // The journal fence blocks legitimate claims on prepared-absent paths, so a
-    // file that appeared here is leaked deleted-agent state (recreated WAL
-    // sidecars, runtime home rewrites). Adopt it and sweep it; preserving it
-    // cascades ancestor protection and finishes over a surviving tree.
     cleanupPath.preparedIdentity = identity;
   } else if (
     identity === null ||
@@ -79,7 +73,6 @@ export async function statAgentCleanupPath(cleanupPath: AgentDeleteCleanupPath) 
   ) {
     throw new AgentCleanupIdentityMismatchError("cleanup path identity changed before deletion");
   }
-  // The next journal update carries the observed exact identity, never rounded numeric text.
   cleanupPath.preparedIdentity = identity;
 }
 
@@ -100,12 +93,6 @@ export async function removeAgentPath(
       : cleanupFailure(pathname, error);
   }
   try {
-    // fs-safe pins traversal and identity for validation; Trash has no fd-relative move API, so
-    // replacement after this check and before its rename is the accepted residual race bound.
-    // statAgentCleanupPath verified the declared parent; fs-safe's default roots (home/tmp)
-    // alone refuse every path of a volume-backed state dir. Keep those defaults so the
-    // directory behind a workspace symlink stays fenced exactly as shipped, while the link
-    // itself may always move (accepted edge: a link target beside its link is trashed too).
     deletion.assertCurrentFinal();
     await movePathToTrash(trashPath, {
       allowedRoots: [
@@ -297,8 +284,6 @@ export async function prepareAgentDeleteCleanupPaths(
   };
   const remaining = [...uniquePaths.values()].toSorted(compareFallback);
   const ordered: AgentDeleteCleanupPath[] = [];
-  // Snapshot real targets and clean every physical or lexical descendant first; moving an
-  // ancestor symlink would otherwise hide surviving child data and let recovery finalize.
   while (remaining.length > 0) {
     const nextIndex = remaining.findIndex((candidate, candidateIndex) =>
       remaining.every(

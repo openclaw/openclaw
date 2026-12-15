@@ -8,6 +8,7 @@ import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
   buildForkedChildTranscriptEvents,
+  hasCommittedParentFork,
   estimateParentForkPromptTokens,
   planParentForkDecision,
   resolveParentForkSourceTranscript,
@@ -157,8 +158,6 @@ export function executeSessionActorMemoryForkCommand(
       return commitParentFork(context, command.input, callbacks);
     case "session.parentFork.transcript": {
       const target = context.edit(context.state.hot.target.sessionKey);
-      // Transcript-only forks precede child entry creation. Keep their window with the actor
-      // so creation can adopt it without inventing a live logical entry.
       const current = target.hot.entry?.sessionId === command.input.sessionId;
       const window = current ? target : createSessionActorMemoryState(target.hot.target);
       const previous = target.historicalWindows.get(command.input.sessionId);
@@ -172,9 +171,11 @@ export function executeSessionActorMemoryForkCommand(
           });
         }
       }
-      const events = createSessionActorMemoryEvents({ ...context, state: window });
-      for (const event of command.input.events) {
-        events.writeEvent(event);
+      if (!hasCommittedParentFork(window.events[0]?.event, command.input.events[0])) {
+        const events = createSessionActorMemoryEvents({ ...context, state: window });
+        for (const event of command.input.events) {
+          events.writeEvent(event);
+        }
       }
       if (!current) {
         target.historicalWindows.set(command.input.sessionId, {
@@ -187,7 +188,6 @@ export function executeSessionActorMemoryForkCommand(
           events: window.events,
           pendingInputs: window.pendingInputs,
           completions: window.completions,
-          goalReceipts: window.goalReceipts,
         });
       }
       return {
@@ -212,8 +212,6 @@ export function executeSessionActorMemoryForkCommand(
           }),
       };
       const targetKey = normalizeStoreSessionKey(intent.targetKey);
-      // Rewind and switch share the file-backed identity contract: the transcript
-      // keeps its id and gains one appended control row.
       if (preparedIntent.mode !== "fork") {
         const plan = planInPlaceSessionMessageCut(
           source?.hot.entry,

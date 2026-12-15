@@ -36,7 +36,6 @@ Put config under `plugins.entries.memory-wiki.config`:
     enabled: true,
     useOfficialCli: true,
     vaultName: "OpenClaw Wiki",
-    openAfterWrites: false,
   },
 
   bridge: {
@@ -55,8 +54,6 @@ Put config under `plugins.entries.memory-wiki.config`:
 
   ingest: {
     autoCompile: true,
-    maxConcurrentJobs: 1,
-    allowUrlIngest: true,
   },
 
   search: {
@@ -69,7 +66,6 @@ Put config under `plugins.entries.memory-wiki.config`:
   },
 
   render: {
-    preserveHumanBlocks: true,
     createBacklinks: true, // writes managed ## Related blocks with sources, backlinks, and related pages
     createDashboards: true,
   },

@@ -64,6 +64,14 @@ describe("hooks workspace", () => {
     },
   );
 
+  it("skips hook packs left behind by an interrupted install", () => {
+    writePlainHook(hooksRoot, "installed");
+    const stageDir = path.join(hooksRoot, ".openclaw-install-stage-AbC123");
+    writePlainHook(stageDir, "staged");
+    writeHookPackageManifest(stageDir, ["./staged"]);
+    expect(loadNames()).toEqual(["installed"]);
+  });
+
   it("accepts metadata at the size limit, warns above it, and continues discovery", () => {
     const packageDir = path.join(hooksRoot, "big-package");
     fs.mkdirSync(packageDir, { recursive: true });

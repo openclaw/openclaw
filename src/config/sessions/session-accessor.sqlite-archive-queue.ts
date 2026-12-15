@@ -3,8 +3,6 @@ import { DEFAULT_WORKER_PENDING_TASKS, WorkerTaskError } from "@openclaw/worker-
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
-// Serialize lifecycle archive Workers so this path cannot multiply
-// whole-buffer usage across several Worker heaps at once.
 const sqliteTranscriptArchiveWorkerQueue = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteTranscriptArchiveWorkerQueue"),
   () => ({ queue: new KeyedAsyncQueue(), pending: 0 }),
@@ -42,7 +40,6 @@ export function runExclusiveSqliteTranscriptArchiveWorker<T>(
   return new Promise<T>((resolve, reject) => {
     let pending: (() => Promise<T>) | undefined = run;
     const cancel = () => {
-      // Drop execution before releasing the caller's claim; its FIFO slot remains inert.
       pending = undefined;
       reject(toStringifiedError(signal.reason));
     };
@@ -57,7 +54,6 @@ export function runExclusiveSqliteTranscriptArchiveWorker<T>(
           if (!admitted) {
             throw toStringifiedError(signal.reason);
           }
-          // Once admitted, even a revoked request must join its physical settlement.
           return admitted();
         },
         hooks,
@@ -66,7 +62,6 @@ export function runExclusiveSqliteTranscriptArchiveWorker<T>(
   });
 }
 
-/** Includes admitted, queued, and cancelled operations until physical FIFO settlement. */
 export function hasPendingSqliteArchiveWork(): boolean {
   return sqliteTranscriptArchiveWorkerQueue.pending !== 0;
 }

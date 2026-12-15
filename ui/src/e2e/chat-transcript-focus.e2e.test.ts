@@ -82,7 +82,6 @@ suite.define(() => {
           await showLatest();
           const composer = page.locator(".agent-chat__composer-combobox textarea");
           await composer.fill("Keep this draft");
-          // Activation without moving focus must leave the editor in control.
           await latest.evaluate((button: HTMLButtonElement) => button.click());
           await latest.waitFor({ state: "hidden" });
           await waitForChatScrollIdle(page);
@@ -94,6 +93,31 @@ suite.define(() => {
       );
     },
   );
+
+  it("scrolls the focused transcript with Space and Shift+Space", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
+      const thread = await openTranscript(page, 36);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const scrollTop = () => thread.evaluate((element) => element.scrollTop);
+      const threadFocused = () => thread.evaluate((element) => element === document.activeElement);
+      await waitForChatScrollIdle(page);
+      await thread.focus();
+      for (const [key, direction] of [
+        ["Shift+Space", -1],
+        ["Space", 1],
+      ] as const) {
+        const before = await scrollTop();
+        await page.keyboard.press(key);
+        await expect.poll(async () => Math.sign((await scrollTop()) - before)).toBe(direction);
+        await waitForChatScrollIdle(page);
+        expect(await threadFocused()).toBe(true);
+        expect(await composer.inputValue()).toBe("");
+      }
+      await page.keyboard.press("q");
+      expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await composer.inputValue()).toBe("q");
+    });
+  });
 
   it("keeps a focused message action mounted while its row scrolls out of view", async () => {
     const page = await suite.browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -121,7 +145,6 @@ suite.define(() => {
       sparse: boolean,
       expectedRowKey: string,
     ) => {
-      // Visibility alone can pass on a stale range containing the focused outlier.
       await vi.waitFor(async () => {
         const placement = await thread.evaluate(
           (element, { edge: placementEdge, sparse: isSparse }) => {
@@ -153,7 +176,6 @@ suite.define(() => {
               scrollEdgeDelta: atStart
                 ? element.scrollTop
                 : element.scrollHeight - element.clientHeight - element.scrollTop,
-              // Scroller padding is not missing transcript content.
               uncovered: [
                 normalRows[0]!.getBoundingClientRect().top - Math.max(viewportTop, range.top),
                 Math.min(viewportBottom, range.bottom) -

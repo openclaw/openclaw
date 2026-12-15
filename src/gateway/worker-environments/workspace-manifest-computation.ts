@@ -100,7 +100,6 @@ export type WorkspaceStageInputSource<Raw = Uint8Array<ArrayBuffer>> =
       currentManifestRef: string;
       baseManifestRaw: Raw;
       currentManifestRaw: Raw;
-      /** Immutable blob facts supplied by the accepted checkpoint owner, never the worker. */
       existingObjects?: Array<[string, string]>;
     }
   | {
@@ -227,16 +226,6 @@ export type WorkspaceManifestComputationOperations = {
         buildCacheInputs: string[];
       }>;
     };
-    "workspace.manifest.equal": {
-      input: {
-        baseRaw: Uint8Array<ArrayBuffer>;
-        baseRef: string;
-        currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
-        buildCacheInputs?: string[];
-      };
-      output: boolean;
-    };
     "workspace.manifest.remote-capture": {
       input: {
         argv: string[];
@@ -260,14 +249,15 @@ export type WorkspaceManifestComputationOperations = {
         baseRaw: Uint8Array<ArrayBuffer>;
         baseRef: string;
         currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
+        currentRef?: string;
+        enforceChangeLimit?: boolean;
       };
       output: {
         base: WorkerWorkspaceManifest;
         current: WorkerWorkspaceManifest;
+        currentRef: string;
         changed: boolean;
         entries: WorkerWorkspaceManifestEntry[];
-        paths: string[];
       };
     };
     "workspace.manifest.staged": {
@@ -287,7 +277,7 @@ export type WorkspaceManifestComputationOperations = {
     };
     "workspace.manifest.stage-input": {
       input: WorkspaceStageInput;
-      output: null;
+      output: string[] | null;
     };
   };
 

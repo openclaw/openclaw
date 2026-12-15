@@ -38,7 +38,6 @@ beforeEach(() => {
     expect(init?.method ?? "GET").toBe("GET");
     const key = new Headers(init?.headers).get("Authorization")?.replace("Bearer sk-fixture-", "");
     if (url.hostname === "api.openai.com" && url.pathname === "/v1/models") {
-      // Identical base-model availability says nothing about these accounts' grants.
       return Response.json({ data: [{ id: "gpt-6.1-sol", object: "model" }] });
     }
     expect(url.origin + url.pathname).toBe("https://chatgpt.com/backend-api/codex/models");
@@ -89,7 +88,6 @@ it("discovers explicit per-key programs independently of identical model availab
         cyber,
       })),
     );
-    // The same response states which speed tiers each listed model accepts with this key.
     expect(results[index]?.outcomes?.[0]?.modelServiceTiers).toEqual([
       {
         modelId: "gpt-6.1-sol",

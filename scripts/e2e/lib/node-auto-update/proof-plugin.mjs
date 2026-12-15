@@ -1,4 +1,3 @@
-// A fixed workload exercises the public node-command lifecycle without a shell surface.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -6,7 +5,6 @@ export function createNodeUpdateProofPlugin(root, { legacy = false } = {}) {
   const id = "node-update-proof";
   const command = "proof.update.work";
   const directory = path.join(root, id);
-  // Plugin modules run from captured generations; synchronization stays in the proof owner.
   const workerPath = path.join(directory, "worker.mjs");
   const busyPath = path.join(root, "busy.started");
   const releasePath = path.join(root, "busy.release");

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import {
@@ -10,7 +10,6 @@ import {
   TWO_AGENTS,
 } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
@@ -20,12 +19,9 @@ vi.mock("../pages/agents/avatar-image.ts", async (importOriginal) => ({
   fileToAvatarDataUrl: upload,
 }));
 setupSidebarTest();
-let restoreDialog: () => void;
 beforeEach(() => {
-  restoreDialog = installDialogPolyfill();
   upload.mockReset();
 });
-afterEach(() => restoreDialog());
 
 it("preserves the creation draft through unrelated session refreshes", async () => {
   const sessions = createSessionsHarness("main", ["agent:main:main"]);

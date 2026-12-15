@@ -30,7 +30,6 @@ describe("runtime pin migration before service resume", () => {
     "preserves stored intent through $entry (malformed=$malformed)",
     async ({ entry, malformed }) => {
       await withOpenClawTestState({ label: "runtime-pin-resume" }, async (state) => {
-        // Leave the receipt absent while creating private files on the actual host platform.
         withDaemonRuntimePinStore(state.env, true, () => undefined);
         openOpenClawStateDatabase({ env: state.env });
         vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
@@ -110,6 +109,7 @@ describe("runtime pin migration before service resume", () => {
         }
         expect(admitted).toBe(true);
         expect((await status()).runtimeIntent.status).toBe(malformed ? "unknown" : "known");
+        const copied = entry === "resume";
         expect(
           runOpenClawStateWriteTransaction(
             ({ db }) =>
@@ -118,12 +118,15 @@ describe("runtime pin migration before service resume", () => {
                 .get(stateKey),
             { env },
           ),
-        ).toBeUndefined();
+        ).toEqual(copied ? { state_key: stateKey } : undefined);
         expect(
           withDaemonRuntimePinStore(env, false, (db) =>
             db.prepare("SELECT source_state, phase FROM daemon_runtime_pin_migration").get(),
           ),
-        ).toEqual({ source_state: resolveOpenClawStateSqlitePath(env), phase: "complete" });
+        ).toEqual({
+          source_state: resolveOpenClawStateSqlitePath(env),
+          phase: copied ? "copied" : "complete",
+        });
       });
     },
   );

@@ -6,7 +6,6 @@ import { updateRepairWorkerMessageSchema as releasedUpdateRepairWorkerMessageSch
 import type { UpdateRepairWorkerMessage } from "./update-repair-protocol.js";
 
 const runtime = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn(async () => {}) }));
-// Malformed-input coverage switches from the controlled turn fixture to the real parser.
 const schemaParse = vi.hoisted(() => ({ parse: (value: unknown) => value as unknown }));
 // mock-isolation: The fake child must not acquire the host CLI scope, plugin resource owners, or process-lifetime job.
 vi.mock("../cli/runtime-cleanup-scope.js", () => ({
@@ -86,7 +85,6 @@ it("joins accepted cancellation cleanup before releasing IPC and native state", 
     await new Promise<void>((resolve) => {
       signal.addEventListener("abort", () => resolve(), { once: true });
     });
-    // A bounded agent cleanup can return before its retained tail settles.
     void trackAsyncWork(() => tail.promise);
     returned.resolve();
     return { status: "aborted", reason: "parent gone" };
@@ -101,7 +99,6 @@ it("joins accepted cancellation cleanup before releasing IPC and native state", 
   expect(child.stdin.destroy).not.toHaveBeenCalled();
   events.emit("message", { type: "turn" });
   expect(runtime.run).toHaveBeenCalledOnce();
-  // Use stdin closure as the terminal receipt because the peer already disconnected.
   tail.resolve();
   await closed.promise;
   expect(runtime.close).toHaveBeenCalledOnce();
@@ -124,7 +121,6 @@ it("bounds parse-error reasons and emits responses the released parser accepts",
     "./update-repair-protocol.js",
   );
   schemaParse.parse = (value: unknown) => realProtocol.updateRepairParentMessageSchema.parse(value);
-  // A multi-field Zod error exceeds the released protocol's text cap.
   const malformed = {
     type: "turn",
     runId: 123,
@@ -144,7 +140,6 @@ it("bounds parse-error reasons and emits responses the released parser accepts",
   const result = expectFailure(sent);
   expect(result?.reason?.length ?? 0).toBeLessThanOrEqual(1024);
   expect(result?.finalValidation.summary.length).toBeLessThanOrEqual(1024);
-  // The frozen v2026.9.4 released parser must accept every emitted message.
   for (const message of sent) {
     expect(releasedUpdateRepairWorkerMessageSchema.safeParse(message).success).toBe(true);
   }

@@ -96,7 +96,6 @@ it.each(["same-store", "cross-store"])(
       const before = f.read();
       const postimages: SessionEntryWritePostimages = new Map();
       const repair = () => {
-        // A previous write in this transaction has already staged the resident actor's facts.
         recordSessionParticipantFromWorker(f.database, f.scope, participant("shared", 25));
         writeSessionEntry(f.database, key, before.entry!, { postimages });
         copySessionNodeArtifactsForRepair(source, f.database, [sourceScope.sessionKey], key, {

@@ -43,7 +43,6 @@ vi.mock("./host-hook-cleanup-timeout.js", async (importOriginal) => {
     ...actual,
     withPluginHostCleanupTimeout: <T>(hookId: string, cleanup: () => T | Promise<T>) => {
       const nativeSetTimeout = globalThis.setTimeout;
-      // Only the cleanup deadline is virtual; asynchronous workers and watchers keep real timers.
       globalThis.setTimeout = cleanupClock.setTimeout;
       try {
         return actual.withPluginHostCleanupTimeout(hookId, cleanup, 500);
@@ -216,7 +215,6 @@ it.each([
   );
   let probe: Promise<unknown> | undefined;
   let lateManager: Awaited<ReturnType<typeof getManager>> | undefined;
-  // Each live replacement-era manager (fresh main, fenced late) owns one successor provider.
   const successorProviders = () => (mode === "late-probe" ? 0 : lateManager ? 2 : 1);
   let drain: ReturnType<ReturnType<typeof prepareReload>["drain"]> | undefined;
   try {
@@ -245,7 +243,6 @@ it.each([
       expect(close).not.toHaveBeenCalled();
     }
     if (mode !== "legacy-retained") {
-      // Only prepareReload declares an admission fence for concurrent acquisition.
       const creationsBeforeLateAcquisition = create.mock.calls.length;
       lateManager = await getManager(owner, config, { agentId: "late" });
       await expect(lateManager.probeEmbeddingAvailability()).rejects.toThrow("reloading");
@@ -307,7 +304,6 @@ it.each([
       }
       await expectAvailable(fresh);
     }
-    // A real search acquires each required successor provider, unlike advisory cached probes.
     if (lateManager) {
       if (mode.startsWith("pending")) {
         await expect(lateManager.search("replacement provider acquisition")).resolves.toEqual([]);
@@ -336,7 +332,6 @@ it.each([
     releaseClose.resolve();
     releaseProbe.resolve();
     await Promise.allSettled([probe, drain]);
-    // A failed old provider stays behind its revoked admission; join every fixture owner before assertions.
     const memoryCleanup = await Promise.allSettled([
       owner.runtime.closeAllMemorySearchManagers?.(),
       sibling.runtime.closeAllMemorySearchManagers?.(),
@@ -443,7 +438,6 @@ it("restarts a carried-over memory service only when an embedding adapter retire
   owner.createApi(record, { config }).registerMemoryCapability({
     providerRuntime: { open: async () => ({ provider: null }), prepareReload: prepare },
   });
-  // A lazily loaded capability registry retires with its plugin cache on every reload.
   const cache = createPluginCache();
   const metadata = createPluginMetadataSnapshotFixture();
   bindPluginMetadataSnapshotCache(metadata, cache);

@@ -1,7 +1,10 @@
-// Resolves configured secret inputs and fallback values without leaking values.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getConfigResolutionFacts, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  findStartupMaintenanceRequiredError,
+  type StartupMaintenanceRequiredError,
+} from "../infra/startup-maintenance-required.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import {
@@ -10,6 +13,7 @@ import {
   isSecretResolutionError,
 } from "../secrets/resolve-errors.js";
 import { formatConcreteConfigPath, tokenizeConcreteConfigPath } from "../shared/dot-path.js";
+import { isSupportedGatewaySecretInputPath } from "./secret-input-paths.js";
 
 export type SecretInputUnresolvedReasonStyle = "generic" | "detailed"; // pragma: allowlist secret
 type ConfiguredSecretInputSource =
@@ -46,6 +50,7 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
   value?: string;
   unresolvedRefReason?: string;
   unresolvedRefCode?: "SECRET_REF_REDACTED_VALUE";
+  unresolvedRefError?: StartupMaintenanceRequiredError;
 }> {
   const style = params.unresolvedReasonStyle ?? "generic";
   let configPath = params.path;
@@ -55,9 +60,7 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
         tokenizeConcreteConfigPath(configPath).tokens,
         params.config,
       );
-    } catch {
-      // The public helper also accepts diagnostic labels that are not configuration paths.
-    }
+    } catch {}
   }
   const ref = resolveConfigSecretRef({
     config: params.config,
@@ -92,6 +95,17 @@ async function resolveConfiguredSecretInput(params: ConfiguredSecretInputParams)
     }
     return { refConfigured: true, value: trimmed };
   } catch (error) {
+    const maintenanceError =
+      style === "detailed" && isSupportedGatewaySecretInputPath(params.path)
+        ? findStartupMaintenanceRequiredError(error)
+        : undefined;
+    if (maintenanceError) {
+      return {
+        refConfigured: true,
+        unresolvedRefReason: maintenanceError.message,
+        unresolvedRefError: maintenanceError,
+      };
+    }
     const redactedValue =
       isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE";
     const operatorDiagnostic =
@@ -126,7 +140,11 @@ export async function resolveCanonicalConfiguredSecretInputString(
   unresolvedRefReason?: string;
   unresolvedRefCode?: "SECRET_REF_REDACTED_VALUE";
 }> {
-  const { refConfigured: _refConfigured, ...resolved } = await resolveConfiguredSecretInput(params);
+  const {
+    refConfigured: _refConfigured,
+    unresolvedRefError: _unresolvedRefError,
+    ...resolved
+  } = await resolveConfiguredSecretInput(params);
   return resolved;
 }
 
@@ -173,6 +191,9 @@ export async function resolveCanonicalRequiredConfiguredSecretRefInputString(
   }
   if (resolved.value) {
     return resolved.value;
+  }
+  if (resolved.unresolvedRefError) {
+    throw resolved.unresolvedRefError;
   }
   throw new Error(resolved.unresolvedRefReason ?? `${params.path} resolved to an empty value.`);
 }

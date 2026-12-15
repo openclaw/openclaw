@@ -48,7 +48,6 @@ function createChatPickerPatchReceipt(sessions: SessionCapability) {
         return;
       }
       confirmed = receipt;
-      // Decoration can change subscriptions while this receipt is being published.
       listeners.publish();
     },
   };
@@ -68,8 +67,6 @@ function resolveChatPickerPatchKey(
   );
   const defaultAgentId = resolveUiDefaultAgentId(host);
   const parsedAgentId = match?.[1];
-  // Match the Gateway's legacy default-main remap only when the live agent
-  // catalog proves that "main" is not a real agent.
   const isLegacyDefaultMainAlias =
     isMainAlias &&
     normalizeAgentId(parsedAgentId ?? "") === DEFAULT_AGENT_ID &&
@@ -78,7 +75,6 @@ function resolveChatPickerPatchKey(
     !host.agentsList.agents.some(
       (candidate) => normalizeAgentId(candidate.id) === DEFAULT_AGENT_ID,
     );
-  // Main aliases share the literal global store only in global session scope.
   const isGlobalMain = host.agentsList?.scope
     ? host.agentsList.scope === "global"
     : isUiGlobalSessionKey(resolveSessionKey(DEFAULT_MAIN_KEY, host.hello));
@@ -118,15 +114,10 @@ export function patchChatSessionSettings(
   pendingChatPickerPatches.set(sessions, pendingBySession);
   const previous = pendingBySession.get(patchKey);
   const waitFor = previous?.ready;
-  // One flat receipt source survives failed intermediate writes without retaining
-  // settled predecessors. Each pending capability claim owns its subscription.
   const receipt = previous?.receipt.isCurrent()
     ? previous.receipt
     : createChatPickerPatchReceipt(sessions);
   const canDispatch = options.canDispatch;
-  // Run-affecting settings and sends share this canonical per-session tail.
-  // The capability captures this route before waiting, so a reconnect cannot
-  // redirect queued intent to a replacement Gateway.
   const operation = sessions.patch(sessionKey, patch, {
     agentId: options.agentId,
     expectedSessionId: options.expectedSessionId,

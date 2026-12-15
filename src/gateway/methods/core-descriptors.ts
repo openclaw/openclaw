@@ -16,9 +16,6 @@ import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 import { CORE_GATEWAY_METHOD_SPECS_APPENDED } from "./core-descriptors.appended.js";
 import { cronListShareKey, operatorReadShareKey } from "./read-share-keys.js";
 
-// Canonical append-only method table; derived lookup and dispatch policy lives in core-method-policy.ts.
-// This is the canonical core method policy table: every core handler must appear here so
-// listing, authorization, startup availability, and write throttling stay in sync.
 export const CORE_GATEWAY_METHOD_SPECS = [
   ["health", "health", "operator.read", "<=2026.7"],
   ["diagnostics.stability", "diagnostics", "operator.read", "<=2026.7"],
@@ -78,8 +75,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["openclaw.changes.list", "system-changes", "operator.admin", "<=2026.7"],
   ["openclaw.approval.list", "system-agent-approvals", "operator.approvals", "<=2026.7"],
   ["openclaw.setup.detect", "system-agent", "operator.admin", "<=2026.7"],
-  // Failed activation candidates are non-mutating probes. Keep this admin-only
-  // without the shared three-write budget so the automatic ladder can finish.
   ["openclaw.setup.activate", "system-agent", "operator.admin", "<=2026.7"],
   ["openclaw.setup.activate.start", "system-agent", "operator.admin", "2026.8"],
   ["openclaw.setup.auth.start", "system-agent", "operator.admin", "<=2026.7"],
@@ -89,8 +84,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["wizard.cancel", "wizard", "operator.admin", "<=2026.7"],
   ["wizard.status", "wizard", "operator.admin", "<=2026.7"],
   ["talk.catalog", "talk", "operator.read", "<=2026.7"],
-  // Params-aware: reading redacted config needs read; includeSecrets also needs talk secrets.
-  // Wait for caller identity before projecting the profile accent.
   ["talk.config", "talk", "dynamic", "<=2026.7", PROFILE_DEPENDENT],
   ["talk.client.create", "talk", "operator.talk", "<=2026.7"],
   ["talk.client.transcript", "talk", "operator.talk", "<=2026.7"],
@@ -107,13 +100,12 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["talk.speak", "talk", "operator.talk", "<=2026.7"],
   ["talk.mode", "talk-mode", "operator.talk", "<=2026.7"],
   ["commands.list", "commands", "operator.read", "<=2026.7"],
-  // Profile authorization and catalog publication own readiness for this read.
   ["models.list", "models", "operator.read", "<=2026.7", MODEL_CATALOG_READ],
   ["models.authStatus", "models-auth-status", "operator.read", "<=2026.7", { startup: true }],
   ["models.authLogout", "models-auth-status", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["tools.catalog", "tools-catalog", "operator.read", "<=2026.7"],
   ["tools.effective", "tools-effective", "operator.read", "<=2026.7", { startup: true }],
-  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7"],
+  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7", { startup: true }],
   ["mcp.app.view", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listTools", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listResources", "mcp-app", "operator.read", "<=2026.7"],
@@ -130,7 +122,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["audit.list", "audit", "operator.read", "2026.7"],
   ["audit.activity.list", "audit", "operator.read", "2026.7"],
   ["users.list", "users", "operator.read", "<=2026.7"],
-  // Resolve identity before the router captures the caller's profile guard.
   ["users.self", "users", "operator.read", "<=2026.7", PROFILE_DEPENDENT],
   ["users.linkEmail", "users", "operator.admin", "<=2026.7", PROFILE_DEPENDENT],
   ["users.setDisplayName", "users", "operator.read", "<=2026.7", PROFILE_DEPENDENT],
@@ -152,19 +143,14 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["taskSuggestions.dismiss", "task-suggestions", "operator.write", "<=2026.7"],
   ["environments.list", "environments", "dynamic", "2026.7"],
   ["environments.status", "environments", "operator.read", "2026.7"],
-  // Lists every managed worktree's host path, repo root and branch across sessions.
   ["worktrees.list", "worktrees", "operator.write", "2026.7"],
-  // Read-only git probe, but it accepts arbitrary host paths; keep it at the
-  // same bar as starting worktree sessions instead of plain read scope.
   ["worktrees.branches", "worktrees", "operator.write", "2026.7"],
-  // Params-aware: Gateway paths start at write scope and are containment-checked
-  // by the handler; node browsing remains admin-only.
   ["fs.listDir", "fs", "dynamic", "<=2026.7"],
   ["worktrees.create", "worktrees", "operator.write", "2026.7", CONTROL_PLANE_WRITE],
   ["worktrees.remove", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["worktrees.restore", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["worktrees.gc", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
-  ["agents.list", "agents", "operator.read", "<=2026.7"],
+  ["agents.list", "agents-list", "operator.read", "<=2026.7"],
   ["agents.create", "agents", "operator.admin", "<=2026.7"],
   ["agents.update", "agents", "operator.admin", "<=2026.7"],
   ["agents.delete", "agents", "operator.admin", "<=2026.7"],
@@ -174,7 +160,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.files.list", "sessions-files", "operator.read", "<=2026.7"],
   ["sessions.files.get", "sessions-files", "operator.read", "<=2026.7"],
   ["sessions.files.download", "sessions-files", "operator.read", "2026.10"],
-  // Workspace file writes require the same admin scope as agents.files.set.
   ["sessions.files.set", "sessions-files", "operator.admin", "<=2026.7"],
   ["sessions.files.reveal", "sessions-files", "operator.admin", "<=2026.7"],
   ["artifacts.list", "artifacts", "operator.read", "<=2026.7"],
@@ -231,23 +216,15 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.branches.switch", "sessions-rewind", "operator.admin", "<=2026.7"],
   ["sessions.rewind", "sessions-rewind", "operator.admin", "<=2026.7"],
   ["sessions.fork", "sessions-rewind", "operator.write", "<=2026.7"],
-  // Params-aware plus state-aware: the handler permits write-scoped cwd only
-  // inside configured agent workspaces; execNode and other privileged modes stay admin.
   ["sessions.create", "sessions-create", "dynamic", "<=2026.7", { startup: true }],
   ["sessions.send", "sessions-messaging", "operator.write", "<=2026.7", { startup: true }],
   ["sessions.abort", "sessions-abort", "operator.write", "<=2026.7", { startup: true }],
-  // Dynamic mutation scope policy, including write-scoped model overrides, lives
-  // in shared/session-method-scopes.ts. The admin-only sticky configured-default
-  // persistence guard lives in server-methods/sessions-mutations.ts.
   ["sessions.patch", "sessions-mutations", "dynamic", "<=2026.7"],
   ["sessions.goal.update", "sessions-goal", "operator.write", "2026.8"],
   ["sessions.goal.clear", "sessions-goal", "operator.write", "2026.8"],
   ["sessions.pluginPatch", "sessions-mutations", "operator.admin", "<=2026.7"],
   ["sessions.cleanup", "sessions-read", "operator.admin", "<=2026.7"],
   ["sessions.reset", "sessions-mutations", "operator.admin", "<=2026.7"],
-  // State-aware: write scope may delete already-archived sessions
-  // (archive-then-delete); the handler enforces the archived requirement and
-  // admin keeps unrestricted delete. Shared policy plus the handler own both checks.
   ["sessions.delete", "sessions-delete", "dynamic", "<=2026.7"],
   ["sessions.compact", "sessions-compact", "operator.admin", "<=2026.7"],
   ["sessions.groups.list", "sessions-groups", "operator.read", "<=2026.7"],
@@ -282,7 +259,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["node.runnerInventory.update", "nodes", "node", "2026.8", UNADVERTISED],
   ["node.pending.drain", "nodes-pending", "node", "<=2026.7"],
   ["node.pending.enqueue", "nodes-pending", "operator.write", "<=2026.7"],
-  // Params-aware: host-sensitive commands raise direct invocation from write to admin.
   ["node.invoke", "nodes", "dynamic", "<=2026.7"],
   ["node.pending.pull", "nodes", "node", "<=2026.7"],
   ["node.pending.ack", "nodes", "node", "<=2026.7"],
@@ -316,8 +292,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["cron.run", "cron", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["cron.runs", "cron", "operator.read", "<=2026.7"],
   ["gateway.identity.get", "system", "operator.read", "<=2026.7"],
-  // Deprecated read-only compatibility preview; new restart flows request the
-  // restart directly, while atomic host suspension uses gateway.suspend.prepare.
   [
     "gateway.restart.preflight",
     "restart",
@@ -333,7 +307,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["conversations.turn", "conversations", "operator.admin", "<=2026.7"],
   ["conversations.turn.cancel", "conversations", "operator.admin", "<=2026.7"],
   ["send", "send", "operator.write", "<=2026.7"],
-  // Params-aware: ordinary turns need write; /new and /reset mutate lifecycle state as admin.
   ["agent", "agent", "dynamic", "<=2026.7", { startup: true }],
   ["agent.identity.get", "agent-identity", "operator.read", "<=2026.7"],
   ["agent.wait", "agent", "operator.write", "<=2026.7", { ...PROFILE_STARTUP, ...OBSERVATION }],
@@ -343,14 +316,10 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["chat.message.get", "chat", "operator.read", "<=2026.7"],
   ["chat.abort", "chat-abort", "operator.write", "<=2026.7"],
   ["chat.send", "chat-send", "operator.write", "<=2026.7", { startup: true }],
-  // Operator terminal: admin-only PTY surface. Appended to the advertised block
-  // so existing advertised method indices stay stable for older clients.
   ["terminal.open", "terminal", "operator.admin", "2026.7"],
   ["terminal.input", "terminal", "operator.admin", "2026.7"],
   ["terminal.resize", "terminal", "operator.admin", "2026.7"],
   ["terminal.close", "terminal", "operator.admin", "2026.7"],
-  // DM pairing is additive to the advertised method list. Keep it appended so
-  // older clients retain every pre-existing advertised method index.
   ["channels.pairing.list", "channel-pairing", "operator.pairing", "2026.7"],
   ["channels.pairing.approve", "channel-pairing", "dynamic", "2026.7"],
   ["channels.pairing.dismiss", "channel-pairing", "operator.pairing", "2026.7"],
@@ -385,16 +354,12 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["connect", "connect", "operator.admin", "<=2026.7", UNADVERTISED],
   ["chat.inject", "chat", "operator.admin", "<=2026.7", UNADVERTISED],
   ["nativeHook.invoke", "native-hook-relay", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.start", "web", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.wait", "web", "operator.admin", "<=2026.7", UNADVERTISED],
-  // Terminal detach/reattach surface. Kept together near the end so previously
-  // advertised method indices stay stable for older clients; new methods append.
+  ["web.login.start", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
+  ["web.login.wait", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
   ["terminal.attach", "terminal", "operator.admin", "2026.7"],
   ["terminal.list", "terminal", "operator.admin", "2026.7"],
   ["controlUi.githubPreview", "control-ui", "operator.read", "<=2026.7"],
   ["system.info", "system", "operator.read", "<=2026.7"],
-  // Workspace contents stay in the documented trusted operator domain, like session and log
-  // reads. Strong user/tenant isolation requires separate Gateways; see operator-scopes.md.
   ["agents.workspace.list", "agents-workspace", "operator.read", "2026.7"],
   ["agents.workspace.get", "agents-workspace", "operator.read", "2026.7"],
   ["tts.speak", "tts", "operator.write", "2026.7"],
@@ -404,23 +369,14 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["plugins.setEnabled", "plugins-mutations", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["plugins.uninstall", "plugins-mutations", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["plugins.refresh", "plugins-mutations", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
-  // Session PR chips read the session's own checkout metadata, matching the
-  // sessions.files.* trusted-operator read domain.
   ["controlUi.sessionPullRequests.subscribe", "control-ui", "operator.read", "2026.7"],
   ["controlUi.sessionPreview", "control-ui", "operator.read", "2026.8"],
   ["gateway.suspend.prepare", "suspend", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],
   ["gateway.suspend.status", "suspend", "operator.read", "2026.7"],
-  // Resume is the safety escape hatch and must not sit behind write-rate limiting.
   ["gateway.suspend.resume", "suspend", "operator.admin", "2026.7"],
-  // Spends utility-model tokens on cache misses when the opt-in is enabled, so
-  // it needs write scope despite being a read-shaped lookup.
   ["chat.toolTitles", "chat", "operator.write", "<=2026.7"],
-  // Session checkout diff reads the session's own git worktree, matching the
-  // sessions.files.* trusted-operator read domain.
   ["sessions.diff", "sessions-diff", "operator.read", "<=2026.7"],
   ["openclaw.setup.verify", "system-agent", "operator.admin", "<=2026.7"],
-  // Cloud-worker mutations depend on the loaded provider registry and owned
-  // reconciler, so advertise them early but gate dispatch until sidecars are ready.
   ["environments.create", "environments", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],
   ["environments.destroy", "environments", "operator.admin", "2026.7", SIDECAR_CONTROL_PLANE_WRITE],
   ["sessions.catalog.list", "session-catalog", "operator.read", "2026.7"],
@@ -440,7 +396,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     SIDECAR_CONTROL_PLANE_WRITE,
   ],
   ["models.probe", "models-probe", "operator.admin", "<=2026.7"],
-  // Memory migration reads host assistant state and writes agent workspaces.
   ["migrations.memory.plan", "migrations", "operator.admin", "2026.7"],
   ["migrations.memory.apply", "migrations", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["ui.command", "ui-command", "operator.write", "2026.7", PROFILE_DEPENDENT],
@@ -463,8 +418,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["session.reactions.set", "sessions-reactions", "operator.write", "2026.9"],
   ["session.reactions.list", "sessions-reactions", "operator.read", "2026.9"],
   ["session.typing", "sessions-suggestions", "operator.write", "2026.7"],
-  // Companion state is process-local and its runner is hard-restricted to
-  // read-only workspace and exact-session tools.
   ["sessions.companion.ask", "session-companion-rpc", "operator.read", "2026.7"],
   ["sessions.companion.state", "session-companion-rpc", "operator.read", "2026.7"],
   [
@@ -480,7 +433,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["hooks.status", "hooks-status", "operator.read", "2026.7"],
   ["audit.run.inspect", "audit", "operator.read", "2026.7"],
   ["sessions.patchMany", "sessions-mutations", "dynamic", "2026.8"],
-  // Update campaign mutations share update.run's admin and control-plane write policy.
   ["update.hold", "update", "operator.admin", "2026.8", CONTROL_PLANE_WRITE],
   ["sessions.catalog.startTerminal", "session-catalog", "operator.admin", "2026.8"],
   ["worker.desktop.observe", "environments", "operator.admin", "2026.8", { startup: true }],
@@ -488,7 +440,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["projects.register", "projects", "operator.admin", "2026.8"],
   ["projects.remove", "projects", "operator.admin", "2026.8"],
   ["worker.desktop.launch", "environments", "operator.admin", "2026.8", { startup: true }],
-  // Store CRUD shares the auxiliary secrets runtime owner and appends for stable indices.
   ["secrets.store.list", null, "operator.admin", "2026.8"],
   ["secrets.store.set", null, "operator.admin", "2026.8", CONTROL_PLANE_WRITE],
   ["secrets.store.delete", null, "operator.admin", "2026.8", CONTROL_PLANE_WRITE],
@@ -498,7 +449,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   [
     "projects.searchRemote",
     "projects",
-    // Results open through projectGitUrl with the Gateway's GitHub identity.
     "operator.write",
     "2026.8",
     { description: "Search GitHub repositories that can be cloned as managed projects." },
@@ -540,8 +490,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     { advertise: false },
   ],
   ["diagnostics.lanes", "diagnostics", "operator.read", "2026.8"],
-  // Evidence-aware member projection is additive so legacy method indices and
-  // its required `addedBy` response contract remain unchanged.
   ["session.members.listEvidence", "sessions-sharing", "operator.read", "2026.8"],
   ["plugins.inspect", "plugins", "operator.read", "2026.8"],
   ["users.github.status", "users", "operator.read", "2026.8", { startup: true }],
@@ -567,10 +515,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.title.prepare", "sessions-title", "operator.write", "2026.8", CONTROL_PLANE_WRITE],
   ["users.mentionable", "users-mentionable", "operator.read", "2026.8", PROFILE_STARTUP],
   ["mentions.list", "mentions", "operator.read", "2026.8"],
-  // Dismissal only changes the caller's temporary Inbox, not session or shared state.
   ["mentions.dismiss", "mentions", "operator.read", "2026.8", { startup: true }],
-  // Meeting notes share the trusted operator domain, like workspace/session reads.
-  // Strong user/tenant isolation requires separate Gateways; see operator-scopes.md.
   ["transcripts.list", "transcripts", "operator.read", "2026.8"],
   ["transcripts.get", "transcripts", "operator.read", "2026.8"],
   ["models.authOrderSet", "models-auth-order", "operator.admin", "2026.8", CONTROL_PLANE_WRITE],
@@ -608,7 +553,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.activitySummary.ensure", "session-activity-summary", "operator.write", "2026.9"],
   ["controlUi.sessionPullRequests.checks", "control-ui", "operator.read", "2026.9"],
   ["diagnostics.cpuProfile", "diagnostics", "operator.admin", "2026.9"],
-  // Voice catalogs authorize participation in the call's chat.
   ["talk.voice.get", "talk", "operator.talk", "2026.9", PROFILE_DEPENDENT],
   ["talk.voice.set", "talk", "operator.talk", "2026.9"],
   ["talk.voice.complete", "talk", "operator.talk", "2026.9"],
@@ -637,14 +581,12 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["users.linkChannelIdentity", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["users.unlinkChannelIdentity", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
   ["users.listChannelIdentities", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
-  // Self-service personal instructions never authorize shared workspace writes.
   ["users.personalFile.get", "users", "operator.read", "2026.9"],
   ["users.personalFile.set", "users", "operator.read", "2026.9"],
   ["portal.session.list", "portals", "operator.write", "2026.9", PORTAL_SESSION_WRITE],
   ["portal.session.open", "portals", "operator.write", "2026.9", PORTAL_SESSION_WRITE],
   ["portal.session.close", "portals", "operator.write", "2026.9", PORTAL_SESSION_WRITE],
   ["cron.history", "cron", "operator.read", "2026.9"],
-  // The first UI interaction may precede post-hello identity hydration.
   ["presence.activity", "system", "operator.sessions.read", "2026.9", PROFILE_DEPENDENT],
   ["presence.query", "presence", "operator.read", "2026.9", PROFILE_DEPENDENT],
   ["users.merge", "users", "operator.admin", "2026.9", PROFILE_DEPENDENT],
@@ -667,7 +609,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["mcp.app.subscribeResource", "mcp-app", "operator.read", "2026.9"],
   ["mcp.app.unsubscribeResource", "mcp-app", "operator.read", "2026.9"],
   ["mcp.app.openFile", "mcp-app", "operator.read", "2026.9"],
-  // Provider-neutral reads append without changing legacy method indices or payloads.
   ["memory.get", "memory-search", "operator.read", "2026.9"],
   ["memory.status", "memory-search", "operator.read", "2026.9"],
   ["sessions.files.assets", "sessions-files", "operator.read", "2026.9"],
@@ -713,7 +654,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["ui.command.result", "ui-command", "operator.read", "2026.10", PROFILE_DEPENDENT],
   ["mcp.events.list", "mcp-events", "operator.read", "2026.10", PROFILE_DEPENDENT],
   ["projects.checkoutOptions", "projects", "operator.read", "2026.10"],
-  // Inference spends tokens, even though its result never changes the conversation.
   ["chat.predict", "chat", "operator.write", "2026.10", OWN_SESSION_WRITE],
   ["tools.github.read", "tools-github", "operator.sessions.read", "2026.10", UNADVERTISED],
   ["tools.github.search", "tools-github", "operator.sessions.read", "2026.10", UNADVERTISED],
