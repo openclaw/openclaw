@@ -12,18 +12,29 @@ const operatorKinds = new Map<string, CommandOperatorKind>([
   ["&", "background"],
 ]);
 
-// Record the grammar token while the owning tree (including a wrapper tree)
-// is alive. Comments and other named nodes never supply operator text.
-export function followingOperator(node: TreeSitterNode): CommandOperatorKind {
+type ParsedEdge = {
+  nodeId: number;
+  kind?: CommandOperatorKind;
+  targetId?: number;
+};
+
+// Capture identities before the tree is released. A token alone cannot tell
+// whether its operand will be included in the executable-only command view.
+export function followingOperator(node: TreeSitterNode): ParsedEdge {
   for (let current: TreeSitterNode | null = node; current; current = current.parent) {
     const next = current.nextSibling;
-    if (next) {
-      return next.isNamed
-        ? "newline-sequence"
-        : (operatorKinds.get(next.type) ?? "newline-sequence");
+    if (!next) {
+      continue;
     }
+    const kind = next.isNamed ? undefined : operatorKinds.get(next.type);
+    if (!kind) {
+      break;
+    }
+    const operand = next.nextNamedSibling;
+    const target = operand?.type === "pipeline" ? operand.firstNamedChild : operand;
+    return { nodeId: node.id, kind, targetId: target?.id };
   }
-  return "newline-sequence";
+  return { nodeId: node.id };
 }
 
 type CommandTopologyBucket = [RecordedCommandStep, ...RecordedCommandStep[]];
@@ -48,13 +59,24 @@ function commandTopologyBuckets(commands: RecordedCommandStep[]): CommandTopolog
 
 export function resolveCommandOperators(
   commands: RecordedCommandStep[],
-  following: ReadonlyMap<string, CommandOperatorKind>,
+  following: ReadonlyMap<string, ParsedEdge>,
 ): CommandOperator[] {
   const operators: CommandOperator[] = [];
   for (const bucket of commandTopologyBuckets(commands)) {
     const parentCommandId = bucket[0].parentCommandId;
-    for (const fromCommand of bucket.slice(0, -1)) {
-      const operator = following.get(fromCommand.id) ?? "newline-sequence";
+    for (const [index, fromCommand] of bucket.entries()) {
+      const toCommand = bucket[index + 1];
+      if (!toCommand) {
+        break;
+      }
+      const edge = following.get(fromCommand.id);
+      // Merge outcomes rather than transferring a condition past omitted statements.
+      const operator =
+        edge?.kind &&
+        edge.targetId !== undefined &&
+        edge.targetId === following.get(toCommand.id)?.nodeId
+          ? edge.kind
+          : "newline-sequence";
       const topologyOperator: CommandOperator = {
         kind: operator,
         fromCommandId: fromCommand.id,

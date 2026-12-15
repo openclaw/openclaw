@@ -133,6 +133,10 @@ describe.skipIf(process.platform === "win32")(
 
     it.each([
       ["true # first | second\nfalse", "newline-sequence"],
+      ["true && LABEL=blue; true", "newline-sequence"],
+      ["false || LABEL=blue; true", "newline-sequence"],
+      ["sh -c 'true && LABEL=blue; false'", "newline-sequence"],
+      ["true && true", "and"],
       ["true | false", "pipe"],
       ["true && false", "and"],
       ["true || false", "or"],
