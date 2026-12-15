@@ -1,7 +1,6 @@
 import path from "node:path";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
-  collectReplyMediaEntries,
   createMessageReceiptFromOutboundResults,
   createReplyToFanout,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -35,6 +34,7 @@ import {
   chunkFeishuPostMarkdown,
   materializeFeishuPostMarkdownSoftBreaks,
 } from "./markdown.js";
+import { collectNormalizedFeishuMediaEntries } from "./media-entries.js";
 import { buildFeishuMediaFallbackText } from "./media-fallback.js";
 import {
   sendMediaFeishu,
@@ -287,15 +287,16 @@ async function sendFeishuFallbackPayload(params: {
   separateMediaAndText?: boolean;
 }) {
   const propagateMediaUploadFailure = readFeishuPropagateMediaUploadFailure(params.payload);
-  const ctx = { ...params.ctx, payload: params.payload };
   const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(params.payload));
+  const normalizedPayload = { ...params.payload, mediaUrls, mediaUrl: undefined };
+  const ctx = { ...params.ctx, payload: normalizedPayload };
   const text = params.payload.text ?? "";
   const textChunks = text ? chunkFeishuMarkdown(text, FEISHU_TEXT_CHUNK_LIMIT) : [];
   const shouldSeparate =
     mediaUrls.length > 0 &&
     (propagateMediaUploadFailure || params.separateMediaAndText === true || textChunks.length > 1);
   if (!shouldSeparate) {
-    const mediaEntries = collectReplyMediaEntries(params.payload, mediaUrls);
+    const mediaEntries = collectNormalizedFeishuMediaEntries(params.payload, mediaUrls);
     let mediaEntryIndex = 0;
     return await sendTextMediaPayload({
       channel: "feishu",
@@ -323,7 +324,7 @@ async function sendFeishuFallbackPayload(params: {
     throw new Error("Feishu fallback delivery is not available.");
   }
 
-  const mediaEntries = collectReplyMediaEntries(params.payload, mediaUrls);
+  const mediaEntries = collectNormalizedFeishuMediaEntries(params.payload, mediaUrls);
   let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
   for (const { url: mediaUrl, attachment } of mediaEntries) {
     const fileName = attachment?.name?.trim() || undefined;
@@ -383,7 +384,7 @@ async function sendFeishuTtsSupplementPayload(params: {
     }
   }
 
-  const ttsMediaEntries = collectReplyMediaEntries(
+  const ttsMediaEntries = collectNormalizedFeishuMediaEntries(
     params.payload,
     normalizeStringEntries(resolvePayloadMediaUrls(params.payload)),
   );
@@ -533,7 +534,7 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
         threadId: ctx.threadId,
       });
     const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(payload));
-    const mediaEntries = collectReplyMediaEntries(payload, mediaUrls);
+    const mediaEntries = collectNormalizedFeishuMediaEntries(payload, mediaUrls);
     return attachChannelToResult(
       "feishu",
       toFeishuOutboundResult(

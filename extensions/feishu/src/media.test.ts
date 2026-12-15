@@ -229,6 +229,30 @@ describe("sendMediaFeishu msg_type routing", () => {
     expect(messageData()).toMatchObject({ msg_type: "file" });
   });
 
+  it.each([
+    ["report.mp4", "video/mp4", "report.pdf"],
+    ["report.mov", "video/quicktime", "demo.mp4"],
+    ["report.avi", "video/x-msvideo", undefined],
+    ["report.bin", "application/octet-stream", "demo.mp4"],
+  ] as const)(
+    "keeps verified PDF bytes staged as %s out of the video path",
+    async (sourceName, contentType, displayName) => {
+      loadWebMediaMock.mockResolvedValueOnce(
+        webMedia(sourceName, contentType, "%PDF-1.7 document"),
+      );
+      await sendMedia({
+        mediaUrl: `https://example.com/${sourceName}`,
+        ...(displayName ? { fileName: displayName } : {}),
+      });
+      expect(uploadData()).toMatchObject({
+        file_type: "pdf",
+        file_name: displayName ?? sourceName,
+      });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(runFfmpegMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a generic ZIP with an incorrect OOXML MIME hint out of the Office path", async () => {
     loadWebMediaMock.mockResolvedValueOnce(
       webMedia(

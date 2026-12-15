@@ -5,7 +5,6 @@ import {
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
-  collectReplyMediaEntries,
   createChannelMessageReplyPipeline,
   formatChannelProgressDraftLineForEntry,
   resolveChannelPreviewStreamMode,
@@ -32,6 +31,7 @@ import {
   materializeFeishuPostMarkdownSoftBreaks,
   shouldUseFeishuCard,
 } from "./markdown.js";
+import { collectNormalizedFeishuMediaEntries } from "./media-entries.js";
 import { buildFeishuMediaFallbackText } from "./media-fallback.js";
 import { sendMediaFeishu, shouldSuppressFeishuTextForVoiceMedia } from "./media.js";
 import type { MentionTarget } from "./mention-target.types.js";
@@ -635,7 +635,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     audioAsVoice: boolean | undefined,
     fallbackText?: string,
   ): Promise<FeishuReplyDeliveryResult> => {
-    const mediaEntries = collectReplyMediaEntries(payload, mediaUrls);
+    const mediaEntries = collectNormalizedFeishuMediaEntries(payload, mediaUrls);
     let mediaEntryIndex = 0;
     let sentFallbackText = false;
     let degradedVoice = false;

@@ -340,6 +340,10 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
     return { fileType: "opus", msgType: "audio" };
   }
 
+  if (detectedContentType === "application/pdf") {
+    return { fileType: "pdf", msgType: "file" };
+  }
+
   if (
     [".mp4", ".mov", ".avi"].includes(ext) ||
     contentType === "video/mp4" ||

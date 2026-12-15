@@ -681,6 +681,20 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     expect(calls[1]).toMatchObject({ mediaUrl: "/tmp/b.pdf", fileName: "B.pdf" });
   });
 
+  it("aligns reply names with the normalized send sequence (#205246)", async () => {
+    useNonStreamingAutoAccount();
+    const { options } = createDispatcherHarness();
+    await options.final({
+      text: "Files",
+      mediaUrls: [" ", "", "/tmp/a.pdf", "/tmp/a.pdf", "/tmp/b.pdf"],
+      attachments: [{ name: "A.pdf" }, { name: "A2.pdf" }, { name: "B.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(3);
+    const calls = sendMediaFeishuMock.mock.calls.map(([params]) => params);
+    expect(calls.map((call) => call.mediaUrl)).toEqual(["/tmp/a.pdf", "/tmp/a.pdf", "/tmp/b.pdf"]);
+    expect(calls.map((call) => call.fileName)).toEqual(["A.pdf", "A2.pdf", "B.pdf"]);
+  });
+
   it("includes the required peer-bot mention after sanitizing presentation content", async () => {
     useNonStreamingAutoAccount();
     const { options } = createDispatcherHarness({

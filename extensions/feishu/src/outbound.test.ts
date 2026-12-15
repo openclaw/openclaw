@@ -1164,6 +1164,35 @@ describe("Feishu media filename override (#205246)", () => {
     expect(uploadName(1)).toBe("B.pdf");
   });
 
+  it.each([
+    ["combined fallback", "probe", undefined],
+    ["separated fallback", "probe", propagation],
+    ["card", nativeCardText, undefined],
+  ] as const)(
+    "aligns positional names with the normalized send sequence on the %s path",
+    async (_label, text, channelData) => {
+      await sendPayload({
+        text,
+        mediaUrls: [" ", "", aUrl, aUrl, bUrl],
+        attachments: [{ name: "A.pdf" }, { name: "A2.pdf" }, { name: "B.pdf" }],
+        ...(channelData ? { channelData } : {}),
+      });
+      expect(sendMediaFeishuMock).toHaveBeenCalledTimes(3);
+      expect([0, 1, 2].map((index) => mediaCall(index)?.mediaUrl)).toEqual([aUrl, aUrl, bUrl]);
+      expect([0, 1, 2].map((index) => uploadName(index))).toEqual(["A.pdf", "A2.pdf", "B.pdf"]);
+    },
+  );
+
+  it("keeps referenced and positional names aligned after blank fallback entries", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: [" ", aUrl, bUrl],
+      attachments: [{ path: bUrl, name: "B.pdf" }, { name: "A.pdf" }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledTimes(2);
+    expect([0, 1].map((index) => uploadName(index))).toEqual(["A.pdf", "B.pdf"]);
+  });
+
   it("preserves positional attachment names when fallback media and text are separated", async () => {
     await sendPayload({
       text: "probe",
