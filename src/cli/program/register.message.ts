@@ -286,8 +286,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                       args: commandOptions,
                     }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
                   const disabled = named && channelDisabledReason(config, named);
+                  const hasSelectedGateway = async () => {
+                    const { hasExplicitMessageGateway } =
+                      await import("../../infra/outbound/message-gateway-options.js");
+                    return hasExplicitMessageGateway({ config });
+                  };
                   if (named && disabled) {
-                    if (!delegates(getChannelPlugin(named))) {
+                    if (!delegates(getChannelPlugin(named)) || !(await hasSelectedGateway())) {
                       throw new Error(disabled);
                     }
                     return { allowedChannels: [named] };
@@ -307,7 +312,8 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                     const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
                     if (
                       !candidates.length ||
-                      !candidates.every((id) => delegates(getChannelPlugin(id)))
+                      !candidates.every((id) => delegates(getChannelPlugin(id))) ||
+                      !(await hasSelectedGateway())
                     ) {
                       throw error;
                     }

@@ -308,7 +308,7 @@ describe("message actions through the CLI parser", () => {
     const opts = { channel: "telegram", account: "secondary" };
     for (const enabled of [false, true]) {
       readCommandConfigSnapshot.mockResolvedValueOnce({
-        snapshot: { config: { channels: { telegram: { enabled } } } },
+        snapshot: { config: { gateway: { mode: "remote" }, channels: { telegram: { enabled } } } },
       });
       await runSendAction(opts);
     }
@@ -330,12 +330,47 @@ describe("message actions through the CLI parser", () => {
     expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["invalid", undefined, false],
+    ["18789", undefined, true],
+    ["invalid", "wss://gateway.example", true],
+  ] as const)(
+    "checks the selected Gateway before delegating a disabled send (port=%s, url=%s)",
+    async (port, url, delegated) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", port);
+      vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
+      try {
+        readCommandConfigSnapshot.mockResolvedValueOnce({
+          snapshot: { config: { channels: { telegram: { enabled: false } } } },
+        });
+        await runSendAction({ channel: "telegram" });
+        if (delegated) {
+          expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.objectContaining({ requestOwner: expect.any(Function) }),
+          );
+        } else {
+          expect(errorMock).toHaveBeenCalledWith(
+            expect.stringContaining("Channel telegram is disabled"),
+          );
+          expect(messageCommandMock).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each(["gateway", "local"] as const)(
     "checks the disabled channel at the %s send owner",
     async (mode) => {
       readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
       readCommandConfigSnapshot.mockResolvedValueOnce({
-        snapshot: { config: { channels: { telegram: { enabled: false } } } },
+        snapshot: {
+          config: { gateway: { mode: "remote" }, channels: { telegram: { enabled: false } } },
+        },
       });
       mockChannelExecutionModes({ telegram: mode });
       if (mode === "gateway") {
@@ -374,6 +409,7 @@ describe("message actions through the CLI parser", () => {
       readCommandConfigSnapshot.mockResolvedValueOnce({
         snapshot: {
           config: {
+            gateway: { mode: "remote" },
             channels: {
               telegram: { enabled: false },
               ...(scenario === "single" ? {} : { discord: { enabled: false } }),
