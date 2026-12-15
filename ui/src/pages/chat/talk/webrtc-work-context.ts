@@ -10,6 +10,7 @@ export class RealtimeTalkWorkContexts {
   private responses = new Map<string, RealtimeTalkWorkContext | undefined>();
   private requests = new Map<string, RealtimeTalkWorkContext | undefined>();
   private continuations: (RealtimeTalkWorkContext | undefined)[] = [];
+  private latestInputContext: RealtimeTalkWorkContext | undefined;
   private sequence = 0;
 
   constructor(private capture: () => RealtimeTalkWorkContext | undefined) {}
@@ -24,7 +25,11 @@ export class RealtimeTalkWorkContexts {
   event(event: RealtimeServerEvent) {
     if (event.type === "input_audio_buffer.speech_started" && event.item_id) {
       if (!this.inputs.has(event.item_id)) {
-        this.keep(this.inputs, event.item_id, { context: this.capture(), committed: false });
+        this.latestInputContext = this.capture();
+        this.keep(this.inputs, event.item_id, {
+          context: this.latestInputContext,
+          committed: false,
+        });
       }
     } else if (event.type === "input_audio_buffer.committed" && event.item_id) {
       const input = this.inputs.get(event.item_id);
@@ -42,6 +47,9 @@ export class RealtimeTalkWorkContexts {
       if (typeof token === "string") {
         context = this.requests.get(token);
         this.requests.delete(token);
+        if (context !== this.latestInputContext) {
+          context = undefined;
+        }
       } else {
         const pending = [...this.inputs.values()];
         const input = pending.length === 1 ? pending[0] : undefined;
@@ -65,7 +73,10 @@ export class RealtimeTalkWorkContexts {
   request() {
     const token = String(++this.sequence);
     const first = this.continuations[0];
-    const context = this.continuations.every((item) => item === first) ? first : undefined;
+    const context =
+      first === this.latestInputContext && this.continuations.every((item) => item === first)
+        ? first
+        : undefined;
     this.continuations = [];
     this.keep(this.requests, token, context);
     return { metadata: { openclaw_work_context: token } };
@@ -76,5 +87,6 @@ export class RealtimeTalkWorkContexts {
     this.responses.clear();
     this.requests.clear();
     this.continuations = [];
+    this.latestInputContext = undefined;
   }
 }

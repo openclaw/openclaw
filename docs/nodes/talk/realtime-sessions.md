@@ -84,7 +84,8 @@ once, when that input submits an agent consult. Removing the attachment before
 submission prevents it from being sent; a refused handoff restores it if no newer
 reference is attached. Follow-up inputs need an explicitly reattached plugin
 reference. Tool continuations keep the original input's reference, even if the
-page changes. Ambiguous overlapping inputs are sent without a guessed reference.
+page changes. A newer spoken input prevents pending continuations from reusing
+an older reference. Ambiguous overlapping inputs are sent without a guessed reference.
 This does not add page-context forwarding to Gateway-owned sideband delegation,
 Gateway relay, provider WebSocket, or native clients.
 
