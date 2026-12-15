@@ -87,7 +87,6 @@ export async function createReplyTranscriptFixture(
     const event = messageEvent(messageId, message, parentId);
     const result = await appendTranscriptMessage(scope, event);
     assert(result.messageId, "Expected committed receipt fixture message");
-    // Tool-bearing assistant updates intentionally have no top-level runId.
     await publishTranscriptUpdate(scope, { message: event.message, messageId });
   };
   const rewriteSync = (messageId: string, content: string) => {

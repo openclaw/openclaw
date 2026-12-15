@@ -1,5 +1,3 @@
-// Doctor cron storage repair mechanics for quarantine, payloads, and Codex refs.
-
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
@@ -33,6 +31,7 @@ import { backupLegacyStateSource } from "../../../infra/state-migrations.source-
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { captureOpenClawStateReadContext } from "../../../state/openclaw-state-worker-context.js";
 import { shortenHomePath } from "../../../utils.js";
+import type { DoctorMaintenancePending } from "../../doctor-maintenance-pending.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
 import type { LegacyCodexModelIdentity } from "../shared/codex-route-model-ref.js";
 import { rewriteModelReferenceSlot } from "../shared/codex-route-model-slots.js";
@@ -162,6 +161,7 @@ export async function loadLegacyCronRepairState(params: {
     invalidConfigRows,
     persistedQuarantine,
     projectedOwnersByJobId,
+    loadedJobs: loaded.store.jobs,
     rawJobs: currentJobs,
     jobsFingerprint: loaded.jobsFingerprint,
     ownerRows,
@@ -265,6 +265,16 @@ export async function applyLegacyCronStoreRepair(
   }
 
   changes.push(...retirementChanges);
+  if (normalized.issues.backfilledHumanOwner) {
+    changes.push(
+      `Saved the recorded creator profile as the owner for ${pluralize(normalized.issues.backfilledHumanOwner, "automation")}; existing tool permissions were preserved.`,
+    );
+  }
+  for (const jobId of normalized.pausedUnprovenHumanOwnerJobs) {
+    warnings.push(
+      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to claim this automation by selecting its owner on the Automations page, then review and re-enable it.`,
+    );
+  }
   if (normalized.issues.reconciledOwnerAccount) {
     changes.push(
       `Reconciled ${pluralize(normalized.issues.reconciledOwnerAccount, "cron job owner account")} from persisted creator identity; existing tool permissions were preserved.`,
@@ -349,7 +359,6 @@ export async function repairLegacyCronStoreWithoutPrompt(params: {
   };
 }
 
-/** One-shot Doctor import; runtime continues to consume only canonical SQLite rows. */
 export async function migrateRetiredCronState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -422,7 +431,6 @@ export async function migrateRetiredCronState(params: {
   return result;
 }
 
-/** Read legacy Codex cron targets without changing either cron storage or config. */
 export async function collectCronCodexRuntimePolicyTargetsReadOnly(params: {
   cfg: OpenClawConfig;
 }): Promise<{ targets: CronCodexRuntimePolicyTarget[]; warnings: string[] }> {
@@ -446,7 +454,34 @@ export async function collectCronCodexRuntimePolicyTargetsReadOnly(params: {
   }
 }
 
-/** Commit Codex cron refs only after their model-scoped config policy is durable. */
+export async function checkDoctorPreflightCronPending(params: {
+  selectionConfig: OpenClawConfig;
+  repairConfig: OpenClawConfig;
+  migrationConfig: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+}): Promise<DoctorMaintenancePending> {
+  if (
+    (await readCronStoreSelectionForDoctor(params.selectionConfig, params.env)).status !== "ready"
+  ) {
+    return "work";
+  }
+  const storePath = resolveCronJobsStorePath(
+    normalizeOptionalString(readLegacyCronStorePath(params.repairConfig)),
+    params.env,
+  );
+  if (
+    listExistingRetiredStateFiles(await listRetiredCronStateFiles(storePath)).length > 0 ||
+    (await loadLegacyCronQuarantineForMigration(storePath)) !== undefined
+  ) {
+    return "work";
+  }
+  const codex = await collectCronCodexRuntimePolicyTargetsReadOnly({ cfg: params.migrationConfig });
+  if (codex.warnings.length > 0) {
+    return "undecidable";
+  }
+  return codex.targets.length > 0 ? "work" : "none";
+}
+
 type CronCodexModelRefsAfterConfigWriteParams = {
   cfg: OpenClawConfig;
   migrateCodexModelRefs: boolean;
@@ -457,12 +492,10 @@ type CronCodexModelRefsAfterConfigWriteParams = {
   repairRetiredModelRefs?: boolean;
 };
 
-/** Read-only: whether `repairCronCodexModelRefsAfterConfigWrite` would rewrite cron rows. */
 export async function hasCronCodexModelRefsAfterConfigWriteWork(
   params: CronCodexModelRefsAfterConfigWriteParams,
 ): Promise<boolean> {
   if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
-    // The auth-profile-only rewrite is cheap and rare; any remapping counts as work.
     return Boolean(params.authProfileIdMap?.size);
   }
   const state = await loadLegacyCronRepairState({ cfg: params.cfg, readOnly: true });
@@ -524,7 +557,6 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
   }
 }
 
-/** Freeze old alias identities before config retargeting, using the optimistic cron writer. */
 export async function canonicalizeCronModelReplacementAliases(params: {
   cfg: OpenClawConfig;
   modelReplacements: readonly import("../shared/model-replacement.js").DoctorModelReplacement[];

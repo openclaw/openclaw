@@ -89,7 +89,6 @@ it.each([true, false])(
   async (present) => {
     await withOpenClawTestState({ label: "maintenance-schema-renewal" }, async (state) => {
       const seeded = openOpenClawStateDatabase({ env: state.env });
-      // Missing first-use provenance is a supported persisted schema, not a live DDL injection.
       if (!present) {
         seeded.db.exec("ALTER TABLE agent_database_leases DROP COLUMN provenance");
       }
@@ -166,7 +165,6 @@ it.each([true, false])(
               takeRequests(observations.port1);
               const before = readLease()!;
               const blockedAt = Date.now();
-              // No event-loop yields or shared writer: only the real worker can renew during this interval.
               Atomics.wait(
                 new Int32Array(new SharedArrayBuffer(4)),
                 0,
@@ -198,8 +196,6 @@ it.each([true, false])(
           );
           expect(entered).toBe(true);
           expect(captured).toBeDefined();
-          // Lease cleanup can replace a callback error with authority loss. Assert the
-          // immutable observation only after that owner has settled, so proof cannot be masked.
           const snapshot = captured!;
           console.log("maintenance-schema-renewal", present, JSON.stringify(snapshot));
           expect(snapshot.atWorkerCreation).toBe(present);
@@ -212,8 +208,6 @@ it.each([true, false])(
           const { before, after, requests, observedAt } = snapshot;
           expect(observedAt).toBeGreaterThan(Number(before!.heartbeat_at) + 2 * leaseMs);
           expect(requests).toEqual([]);
-          // More than two original TTLs rules out one renewal followed by a
-          // blocked cache-publication acknowledgement on the next interval.
           expect(Number(after!.heartbeat_at)).toBeGreaterThan(Number(before!.expires_at));
           expect(Number(after!.expires_at)).toBeGreaterThan(observedAt);
           console.log(

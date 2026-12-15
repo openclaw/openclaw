@@ -215,7 +215,6 @@ describe("directory watch host", () => {
       expected = { ...Promise.withResolvers(), filename };
       return expected.promise;
     };
-    // Registration is asynchronous, so the live watch first invalidates the whole directory.
     const registered = nextEvent();
     const watch = watchDirectory(
       watched,
@@ -238,7 +237,6 @@ describe("directory watch host", () => {
     synchronousOpen.mockClear();
     await expect(created).resolves.toEqual(["rename", path.join("nested", "profiles")]);
 
-    // macOS retires native watches; enough move the live watch to a fresh helper.
     const siblings = await Promise.all(
       Array.from({ length: 64 }, async (_, index) => {
         const sibling = path.join(root, `sibling-${index}`);
@@ -378,8 +376,6 @@ describe("directory watch host", () => {
     },
   );
 
-  // A watch close can hold the helper's loop on fseventsd long after its caller is
-  // gone. A process that keeps the helper's pipes open models that unread input.
   it.skipIf(Boolean(process.versions.bun) || process.platform === "win32")(
     "exits after its caller dies even while its pipes stay open",
     async () => {

@@ -13,6 +13,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { questionPanelIn } from "../chat/components/chat-question-card.test-support.ts";
 import "./question-page.tsx";
@@ -33,7 +34,11 @@ async function mount(request: GatewayRequestHandler) {
   const { gateway, publish } = createApplicationGateway();
   const update = (patch: Partial<ApplicationGatewaySnapshot>) =>
     publish({ ...gateway.snapshot, ...patch });
-  update({ client: createTestGatewayClient(request), phase: "connected" });
+  update({
+    client: createTestGatewayClient(request),
+    phase: "connected",
+    hello: gatewayHelloForMethods([], ["operator.questions"]),
+  });
   const provider = createApplicationContextProvider({ gateway } as ApplicationContext);
   const page = document.createElement("openclaw-question-page");
   page.questionId = "q1";
@@ -84,6 +89,57 @@ it("keeps focus on the collapsed standalone question", async () => {
   await waitForSolid(() =>
     expect(document.activeElement).toBe(panelButton(page, "collapsed-button")),
   );
+});
+
+it("keeps safe form Markdown across fields and with the recorded answers", async () => {
+  const message =
+    'Move **draft.txt**? ![preview](https://example.org/p.png) <img src=x onerror="alert(1)">';
+  const fields = [
+    {
+      questionId: "scope",
+      header: "Scope",
+      question: "Choose **scope**",
+      presentation: "form",
+      options: [{ label: "**One**" }],
+    },
+    {
+      questionId: "decision",
+      header: "Confirm",
+      question: message,
+      options: [{ label: "Allow" }, { label: "Decline" }],
+    },
+  ];
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ question: { ...reply().question, message, questions: fields } })
+    .mockResolvedValueOnce({
+      status: "answered",
+      answers: { answers: { scope: ["**One**"], decision: ["Allow"] } },
+    });
+  const { page } = await mount(request);
+  await questionPanelIn(page);
+  const expectMessage = () => {
+    expect(page.querySelector(".chat-question-message strong")?.textContent).toBe("draft.txt");
+    expect(page.textContent?.match(/draft\.txt/g)).toHaveLength(1);
+    expect(page.querySelector(".chat-question-message :is(img, [onerror], script)")).toBeNull();
+  };
+  await waitForSolid(expectMessage);
+  expect(page.textContent).toMatch(/Move draft\.txt\?.*Choose scope/s);
+  expect(page.querySelector(".chat-question-panel__prompt strong")?.textContent).toBe("scope");
+  const first = page.querySelector<HTMLButtonElement>('[role="radio"]')!;
+  expect(first.textContent).toContain("**One**");
+  first.click();
+  await waitForSolid(() =>
+    expect(page.querySelector('[role="radio"]')?.textContent).toContain("Allow"),
+  );
+  expectMessage();
+  page.querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+  await settle(page);
+  panelButton(page, "advance").click();
+  await waitForSolid(() =>
+    expect(page.querySelector(".chat-question-summary")?.textContent).toContain("Allow"),
+  );
+  expectMessage();
 });
 
 it("recovers a failed reconnect lookup without losing the typed answer", async () => {

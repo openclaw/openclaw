@@ -72,7 +72,6 @@ function collectPluginRegistryState(
     config: cfg,
     env: environment,
   });
-  // Official catalog config remains valid even when its package is not installed yet.
   const officialLookupIds = new Set(
     listOfficialExternalPluginCatalogEntries()
       .flatMap((entry) => resolveOfficialExternalPluginLookupIds(entry).map(normalizePluginId))
@@ -92,9 +91,7 @@ function collectPluginRegistryState(
         installedIds.add(normalized);
       }
     }
-  } catch {
-    // Missing/corrupt install-record state must not block normal doctor scans.
-  }
+  } catch {}
   const knownChannelIds = new Set(
     [...CHANNEL_IDS, ...registry.plugins.flatMap((plugin) => plugin.channels)]
       .map(normalizePluginId)
@@ -116,7 +113,6 @@ function collectPluginRegistryState(
   };
 }
 
-/** Incomplete discovery cannot prove that a configured plugin should be removed. */
 export function isStalePluginAutoRepairBlocked(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -127,7 +123,6 @@ export function isStalePluginAutoRepairBlocked(
   return collectPluginRegistryState(cfg, env).incompleteDiscovery;
 }
 
-/** Scan plugin/channel config surfaces for ids no longer present in manifests or installs. */
 export function scanStalePluginConfig(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -301,7 +296,6 @@ function collectDependentChannelConfigHits(
   return hits;
 }
 
-// Policy-list hits collapse into one grouped warning line instead of one line per path.
 const isPolicySurfaceHit = (hit: StalePluginConfigHit) =>
   hit.surface === "allow" || hit.surface === "deny" || hit.surface === "entries";
 
@@ -321,7 +315,6 @@ function formatStalePluginHitWarning(hit: StalePluginConfigHit): string | null {
   return `- ${hit.pathLabel}: model override references missing channel plugin "${hit.pluginId}".`;
 }
 
-/** Format warnings for stale plugin config hits. */
 export function collectStalePluginConfigWarnings(params: {
   hits: StalePluginConfigHit[];
   doctorFixCommand: string;
@@ -355,7 +348,6 @@ export function collectStalePluginConfigWarnings(params: {
   return lines.map((line) => sanitizeForLog(line));
 }
 
-/** Remove stale plugin ids and dangling channel references when discovery is healthy. */
 export function maybeRepairStalePluginConfig(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -403,7 +395,6 @@ export function maybeRepairStalePluginConfig(
     nextPlugins[surface] = list.filter(
       (pluginId) => typeof pluginId !== "string" || !staleIds.has(normalizePluginId(pluginId)),
     );
-    // Preserve channel/slot bypasses without turning an emptied allowlist into unrestricted access.
     if (surface === "allow" && normalizePluginsConfig(next.plugins).allow.length === 0) {
       const config = normalizePluginsConfig(cfg.plugins);
       const activePlugins = registryState.plugins.filter((plugin) =>

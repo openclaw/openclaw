@@ -21,7 +21,6 @@ import type { UpdateRunRecord } from "./update-run-record.js";
 import { loadPluginCohortRecovery } from "./update-run-recovery-store.js";
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
-/** This one-shot helper already owns the parked state; no installed snapshot worker is needed. */
 export function readManagedHandoffUpdateRun(runId: string) {
   return withUpdateRunRead(({ db }) => readUpdateRunRecord(db, runId), { allowNativeRead: true });
 }
@@ -32,9 +31,9 @@ export function readManagedHandoffGatewayStop() {
   });
 }
 
-/** The parked helper continues its own run; publication keeps its sealed owner and checks. */
 export async function recoverInterruptedManagedUpdate(params: {
   root: string;
+  installedRoot: string;
   runId: string;
   owner: string;
   databaseIdentity: ManagedUpdateLeaseDatabaseIdentity;
@@ -42,16 +41,13 @@ export async function recoverInterruptedManagedUpdate(params: {
   originalIdentity: string;
   timeoutMs: number;
   assertCurrent: () => void;
-  /** Returns the run as read by the installed runtime after post-core repair. */
   finalize: () => Promise<UpdateRunRecord | undefined>;
 }) {
-  const { root, assertCurrent } = params;
+  const { root, installedRoot, assertCurrent } = params;
   const run = readManagedHandoffUpdateRun(params.runId);
   if (!run || run.status !== "running") {
     throw new Error("Interrupted updater has no current running record");
   }
-  // Only this run's own mark blocks entry: post-core repair below verifies earlier marks
-  // and records their receipts before the history-wide check after it.
   assertRunRestartSafe(readRecordedDataAtRisk(run));
   assertCurrent();
   const anchor = resolvePackageActivationAnchor(root);
@@ -73,8 +69,6 @@ export async function recoverInterruptedManagedUpdate(params: {
     admission.admit(assertCurrent);
     if (!isPackageActivationComplete(anchor, publication)) {
       publicationOwner = createPublicationOwner(anchor, journal, assertCurrent, publication);
-      // An untouched preparation cancels activation. Once publication starts,
-      // complete it forward, then let the installed post-core owner converge state.
       if (
         publication.phase === "prepared" &&
         !publication.intent &&
@@ -91,17 +85,16 @@ export async function recoverInterruptedManagedUpdate(params: {
   assertCurrent();
   const installed =
     params.original.serviceRestartSafe && params.original.buildId
-      ? await readCurrentGitUpdateRecovery(root, params.timeoutMs)
+      ? await readCurrentGitUpdateRecovery(installedRoot, params.timeoutMs)
       : {
-          ...(await verifyPackageUpdateRecovery(root)),
-          buildId: (await readBuiltGatewayBuildId(root)) ?? undefined,
+          ...(await verifyPackageUpdateRecovery(installedRoot)),
+          buildId: (await readBuiltGatewayBuildId(installedRoot)) ?? undefined,
         };
   assertCurrent();
   if (!installed.serviceRestartSafe || !installed.version) {
     throw new Error("Installed runtime identity could not be verified");
   }
-  // A release link is read through; the link itself is the installation's lease key.
-  const installedIdentity = () => packageActivationIdentity(fs.realpathSync(root), true);
+  const installedIdentity = () => packageActivationIdentity(fs.realpathSync(installedRoot), true);
   const identity = installedIdentity();
   const original =
     identity === params.originalIdentity &&
@@ -112,12 +105,9 @@ export async function recoverInterruptedManagedUpdate(params: {
     await publicationOwner?.retireVerified();
     assertCurrent();
     let warning: string | undefined;
-    // The original runtime settles a plugin cohort the killed updater reserved.
-    // A failure leaves it for update repair; the original Gateway still restarts.
     if (loadPluginCohortRecovery(params.runId, { allowNativeRead: true })) {
       const repaired = await params.finalize().catch((error: unknown) => {
         warning = `Plugin recovery remains pending (${String(error)}); run openclaw update repair before the next update.`;
-        // A failed repair may still have recorded data risk for this run.
         return readManagedHandoffUpdateRun(params.runId);
       });
       assertCurrent();
@@ -126,7 +116,6 @@ export async function recoverInterruptedManagedUpdate(params: {
     return { recovery: params.original, status: "rolled-back" as const, warning };
   }
   const candidate = publication?.descriptor.candidate;
-  // A release switch has no journal; the run record names the release it intended.
   const release = run.origin.packageRelease;
   const expected = candidate
     ? candidate.identity === identity
@@ -138,7 +127,9 @@ export async function recoverInterruptedManagedUpdate(params: {
         : undefined
       : params.original.serviceRestartSafe && params.original.buildId && run.after.buildId
         ? run.after
-        : undefined;
+        : installedRoot !== root && run.target.kind === "package" && run.target.version
+          ? { version: run.target.version, buildId: run.after.buildId }
+          : undefined;
   if (
     !expected?.version ||
     installed.version !== expected.version ||
@@ -158,10 +149,6 @@ export async function recoverInterruptedManagedUpdate(params: {
 }
 
 function assertRestartSafe(run: UpdateRunRecord | undefined) {
-  // Post-core repair records a receipt on its own run when it verified a mark, and it
-  // refuses for a mark on any recent run, so any unverified mark keeps the Gateway down.
-  // Repair may have advanced the schema past this helper's reader; then only this run's
-  // own record can be judged, and its mark still stands.
   let history: UpdateRunRecord[] | undefined;
   try {
     history = withUpdateRunRead(({ db }) => readUpdateRuns(db, { limit: 100 }), {

@@ -33,7 +33,6 @@ export type HandoffWorkerReply = {
   warnings: Array<{ pid: number; message: string }>;
 } & ({ result: HandoffWorkerResult } | { failure: NativeWorkerFailure });
 
-/** The serving parent keeps lifecycle decisions; its existing lease store runs off-thread. */
 export async function prepareManagedHandoffParentStore(options: ParentStoreOptions) {
   const source = captureRuntimeWorkerSource(
     resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.managedHandoffEngine),
@@ -57,9 +56,7 @@ export async function prepareManagedHandoffParentStore(options: ParentStoreOptio
     for (const warning of reply.warnings) {
       try {
         options.onProcessIdentityWarning?.(warning.pid, warning.message);
-      } catch {
-        // Diagnostics never revoke an attributed update process.
-      }
+      } catch {}
     }
     if ("failure" in reply) {
       throw decodeNativeWorkerFailure(reply.failure);

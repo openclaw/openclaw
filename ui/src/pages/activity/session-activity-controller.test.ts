@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
+  routeRunningReads,
   sessionActivityListing,
   useSessionActivityControllerFixture,
 } from "./session-activity-controller.test-support.ts";
@@ -21,8 +22,6 @@ const dayAt = (month: number, day: number, hour = 0, minute = 0, year = 2026) =>
   new Date(year, month, day, hour, minute);
 let request: ReturnType<typeof setup>["request"];
 let held: ReturnType<typeof createDeferred<BackfillResponse>>;
-const pulse = (index: number) =>
-  request.mock.calls[index]![1] as { activityPulseBoundaries: number[]; activeMinutes?: number };
 const advance = async (ms: number, calls: number) => {
   await vi.advanceTimersByTimeAsync(ms);
   expect(request).toHaveBeenCalledTimes(calls);
@@ -40,8 +39,44 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function setupPage(visibilityState: DocumentVisibilityState = "visible") {
+  controller.dispose();
+  const documentEvents = Object.assign(new EventTarget(), { visibilityState });
+  const pageEvents = new EventTarget();
+  vi.stubGlobal("document", documentEvents);
+  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
+  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
+  controller = createSessionActivity(() => {});
+  return {
+    pageEvents,
+    setVisibility: (next: DocumentVisibilityState) => {
+      documentEvents.visibilityState = next;
+      documentEvents.dispatchEvent(new Event("visibilitychange"));
+    },
+  };
+}
+
+it("keeps only the resolved person across superseded period reads", async () => {
+  const filters = { personId: "a1b2c3d41234", time: "7d" as const, query: "design" };
+  const id = "a1b2c3d4-1234-4567-89ab-0123456789ab";
+  request.mockResolvedValueOnce(sessionActivityListing([active], { involvingProfileId: id }));
+  await controller.load(client, filters);
+  request.mockReturnValueOnce(held.promise);
+  const older = controller.load(client, { ...filters, time: "15d" });
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result).toBeUndefined();
+  request.mockResolvedValueOnce(sessionActivityListing([], { involvingProfileId: id }));
+  await controller.load(client, { ...filters, time: "90d" });
+  held.resolve(sessionActivityListing([active], { involvingProfileId: "obsolete" }));
+  await older;
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result?.sessions).toEqual([]);
+  void controller.load(client, { ...filters, personId: "other" });
+  expect(controller.resolvedPersonId).toBeUndefined();
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
-  const filters = { personId: "former", time: "all" as const, query: "" };
+  const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
     rowsRevision: "first",
     involvingProfileId: "current",
@@ -85,85 +120,18 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   expect(controller.result).toBeUndefined();
 });
 
-it("requests calendar-aligned pulse windows, including clock-change dates", async () => {
-  const windows = [
-    ["24h", dayAt(8, 27, 14, 30), 26, dayAt(8, 26, 14), dayAt(8, 27, 15), 1440],
-    ["7d", dayAt(8, 27, 14, 30), 9, dayAt(8, 20), dayAt(8, 28), 10080],
-    ["30d", dayAt(8, 27, 14, 30), 32, dayAt(7, 28), dayAt(8, 28), 43200],
-    ["all", dayAt(8, 27, 14, 30), 13, dayAt(9, 1, 0, 0, 2025), dayAt(9, 1), undefined],
-    ["24h", dayAt(3, 5, 15, 30), 26, null, dayAt(3, 5, 16), 1440],
-    ["24h", dayAt(9, 4, 15, 30), 26, null, dayAt(9, 4, 16), 1440],
-    ["7d", dayAt(2, 10, 12), 9, dayAt(2, 3), dayAt(2, 11), 10080],
-    ["7d", dayAt(10, 3, 12), 9, dayAt(9, 27), dayAt(10, 4), 10080],
-  ] as const;
-  for (const [index, [time, now, count, first, last, activeMinutes]] of windows.entries()) {
-    vi.setSystemTime(now);
-    await controller.load(client, { personId: null, time, query: "" });
-    expect(request).toHaveBeenCalledTimes(index + 1);
-    const params = pulse(index);
-    const boundaries = params.activityPulseBoundaries;
-    const oldest = new Date(now.getTime() - 24 * 3_600_000);
-    oldest.setMinutes(0, 0, 0);
-    expect(boundaries).toHaveLength(count);
-    expect(boundaries[0]).toBe((first ?? oldest).getTime());
-    expect(boundaries.at(-1)).toBe(last.getTime());
-    expect(boundaries.every((value, i) => i === 0 || value > boundaries[i - 1]!)).toBe(true);
-    expect(params.activeMinutes).toBe(activeMinutes);
-    expect(params).not.toHaveProperty("activityPulseSince");
-    expect(params).not.toHaveProperty("activityPulseUntil");
-    for (const [i, boundary] of boundaries.entries()) {
-      const date = new Date(boundary);
-      expect([date.getMinutes(), date.getSeconds(), date.getMilliseconds()]).toEqual([0, 0, 0]);
-      if (time !== "24h") {
-        expect(date.getHours()).toBe(0);
-      }
-      if (time === "all") {
-        expect(date.getDate()).toBe(1);
-      }
-      if (time === "7d") {
-        expect(boundary).toBe(
-          new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7 + i).getTime(),
-        );
-      }
-    }
-  }
-});
-
 it.each([
-  { time: "24h", month: 8, day: 27, hour: 14 },
-  { time: "7d", month: 2, day: 8, hour: 23 },
-  { time: "30d", month: 10, day: 1, hour: 23 },
-  { time: "all", month: 8, day: 27, hour: 23 },
+  ["7d", 10_080],
+  ["15d", 21_600],
+  ["30d", 43_200],
+  ["90d", 129_600],
 ] as const)(
-  "refreshes $time at the bucket end or next midnight and leaves current work unaggregated",
-  async ({ time, month, day, hour }) => {
-    vi.setSystemTime(new Date(2026, month, day, hour, 59));
-    const filters = { personId: null, time, query: "" };
-    await controller.load(client, filters);
-    const { activityPulseBoundaries: initial } = pulse(0);
-    await controller.load(client, filters);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    await advance(60_999, 1);
-    await advance(5_001, 2);
-    const { activityPulseBoundaries: refreshed } = pulse(1);
-    if (time === "all") {
-      expect(refreshed).toEqual(initial);
-    } else {
-      expect(refreshed.slice(0, -1)).toEqual(initial.slice(1));
-      expect(refreshed.at(-1)).toBeGreaterThan(initial.at(-1)!);
-    }
-
-    await controller.load(client, "current");
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(request.mock.calls[2]?.[1]).not.toHaveProperty("activityPulseBoundaries");
-    await advance(24 * 3_600_000, 3);
-
-    await controller.load(client, filters);
-    expect(request).toHaveBeenCalledTimes(4);
-    controller.dispose();
-    expect(vi.getTimerCount()).toBe(0);
-    await advance(24 * 3_600_000, 4);
+  "requests %s as a rolling window without pulse buckets",
+  async (time, activeMinutes) => {
+    await controller.load(client, { personId: null, time, query: "" });
+    const params = request.mock.calls[0]![1] as Record<string, unknown>;
+    expect(params.activeMinutes).toBe(activeMinutes);
+    expect(params).not.toHaveProperty("activityPulseBoundaries");
   },
 );
 
@@ -173,14 +141,13 @@ it.each([
   { action: "filter", phase: "pending" },
   { action: "filter", phase: "cooldown" },
 ])("bypasses automatic Activity $phase for an explicit $action", async ({ action, phase }) => {
-  // Keep the independent midnight rollover out of this refresh-admission scenario.
   vi.setSystemTime(dayAt(8, 27, 12));
   const replacement = { ...result, ts: 2 };
   request
     .mockResolvedValueOnce(result)
     .mockReturnValueOnce(held.promise)
     .mockResolvedValue(replacement);
-  const filters = { personId: null, time: "all" as const, query: "" };
+  const filters = { personId: null, time: "7d" as const, query: "" };
   void controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(0);
   controller.invalidate();
@@ -207,12 +174,8 @@ it.each([
 });
 
 it("holds a trailing Activity refresh through page hiding and retires it on disconnect", async () => {
-  const documentEvents = Object.assign(new EventTarget(), { visibilityState: "visible" });
-  const pageEvents = new EventTarget();
-  vi.stubGlobal("document", documentEvents);
-  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
-  controller = createSessionActivity(() => {});
+  vi.setSystemTime(dayAt(8, 27, 12));
+  const { setVisibility, pageEvents } = setupPage();
   const filters = { personId: null, time: "7d" as const, query: "" };
   void controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(0);
@@ -220,12 +183,10 @@ it("holds a trailing Activity refresh through page hiding and retires it on disc
   void controller.load(client, filters, "refresh");
   controller.invalidate();
   await vi.advanceTimersByTimeAsync(5_000);
-  documentEvents.visibilityState = "hidden";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("hidden");
   held.resolve(result);
   await advance(5_000, 2);
-  documentEvents.visibilityState = "visible";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("visible");
   pageEvents.dispatchEvent(new Event("pageshow"));
   await advance(0, 3);
   controller.invalidate();
@@ -234,7 +195,7 @@ it("holds a trailing Activity refresh through page hiding and retires it on disc
 });
 
 describe("Activity recap generation", () => {
-  const filters = { personId: null, time: "all" as const, query: "" };
+  const filters = { personId: null, time: "7d" as const, query: "" };
   const recap = (text: string, state: "stale" | "unavailable" = "stale") => ({
     state,
     canEnsure: true,
@@ -284,6 +245,7 @@ describe("Activity recap generation", () => {
     vi.useRealTimers();
     request.mockRestore();
     request = vi.spyOn(client, "request");
+    routeRunningReads(client, request);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
@@ -360,13 +322,7 @@ describe("Activity recap generation", () => {
   it.each(["sessions.list", ACTIVITY_SUMMARY_ENSURE_METHOD])(
     "resumes recap generation after %s finishes in a hidden tab",
     async (heldMethod) => {
-      const documentEvents = new EventTarget();
-      const pageEvents = new EventTarget();
-      let visibilityState = heldMethod === "sessions.list" ? "hidden" : "visible";
-      Object.defineProperty(documentEvents, "visibilityState", { get: () => visibilityState });
-      vi.stubGlobal("document", documentEvents);
-      vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-      vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
+      const startsHidden = heldMethod === "sessions.list";
       const source = row();
       const response = (method: string) =>
         method === "sessions.list" ? listing([source]) : updating(source);
@@ -378,21 +334,18 @@ describe("Activity recap generation", () => {
         }
         return response(method);
       });
-      controller.dispose();
-      controller = createSessionActivity(() => {});
+      const { setVisibility } = setupPage(startsHidden ? "hidden" : "visible");
       void controller.load(client, filters, "query", true);
       await vi.waitFor(() => expect(intercepted).toBe(true));
-      if (visibilityState !== "hidden") {
-        visibilityState = "hidden";
-        documentEvents.dispatchEvent(new Event("visibilitychange"));
+      if (!startsHidden) {
+        setVisibility("hidden");
       }
       held.resolve(response(heldMethod));
       await vi.waitFor(() => expect(controller.loading).toBe(false));
       const requestsWhileHidden = heldMethod === "sessions.list" ? 1 : 2;
       expect(request).toHaveBeenCalledTimes(requestsWhileHidden);
       expect(controller.result?.sessions[0]?.activitySummary?.state).toBe("stale");
-      visibilityState = "visible";
-      documentEvents.dispatchEvent(new Event("visibilitychange"));
+      setVisibility("visible");
       await waitForSummary(0, "updating");
     },
   );
@@ -442,7 +395,7 @@ describe("Activity recap generation", () => {
 });
 
 it("keeps denial across pulse rollovers but admits explicit retry, reconnect and new selections", async () => {
-  const filters = { personId: "other", time: "24h" as const, query: "" };
+  const filters = { personId: "other", time: "7d" as const, query: "" };
   const denied = new GatewayRequestError({ code: "FORBIDDEN", message: "Not available" });
   request.mockRejectedValue(denied);
   await controller.load(client, filters);
@@ -463,23 +416,41 @@ it("keeps denial across pulse rollovers but admits explicit retry, reconnect and
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("coalesces patches outside the person profile's loaded rows into the slow refresh", async () => {
+  const filters = { personId: "other", time: "7d" as const, query: "" };
+  request.mockResolvedValue(sessionActivityListing([active], { involvingProfileId: "other" }));
+  await controller.load(client, filters);
+  const initial = request.mock.calls.length;
+  for (let index = 0; index < 12; index++) {
+    controller.invalidate({ reason: "patch", sessionKey: `agent:main:other-${index}` });
+    await advance(5_000, initial);
+  }
+  await advance(5_000, initial + 1);
+
+  controller.invalidate({ reason: "patch", sessionKey: active.key });
+  const recentReads = () =>
+    request.mock.calls.filter(([, params]) => !(params as { activeOnly?: boolean })?.activeOnly)
+      .length;
+  const before = recentReads();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(recentReads()).toBe(before + 1);
+  controller.invalidate({
+    reason: "patch",
+    sessionKey: "agent:main:new-match",
+    session: { participants: [{ identity: { type: "profile", id: "other" } }] },
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(recentReads()).toBe(before + 2);
+});
+
 it("defers hidden authority changes, absorbs the catch-up and rejects pre-change responses", async () => {
-  const documentEvents = new EventTarget();
-  const pageEvents = new EventTarget();
-  let visibilityState = "visible";
-  Object.defineProperty(documentEvents, "visibilityState", { get: () => visibilityState });
-  vi.stubGlobal("document", documentEvents);
-  vi.stubGlobal("addEventListener", pageEvents.addEventListener.bind(pageEvents));
-  vi.stubGlobal("removeEventListener", pageEvents.removeEventListener.bind(pageEvents));
-  controller.dispose();
-  controller = createSessionActivity(() => {});
+  const { setVisibility } = setupPage();
   const filters = { personId: "other", time: "7d" as const, query: "" };
   request.mockResolvedValueOnce(sessionActivityListing([active]));
   await controller.load(client, filters);
   request.mockReturnValueOnce(held.promise);
   const old = controller.load(client, filters, "refresh");
-  visibilityState = "hidden";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
+  setVisibility("hidden");
   controller.invalidate({ reason: "sharing" });
   controller.invalidate({ reason: "profile-identity" });
   await controller.load(client, filters, "query", false, false);
@@ -492,9 +463,7 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   await old;
   expect(controller.result?.sessions[0]?.label).not.toBe("obsolete");
   request.mockRejectedValueOnce(new GatewayRequestError({ code: "FORBIDDEN", message: "Revoked" }));
-  visibilityState = "visible";
-  documentEvents.dispatchEvent(new Event("visibilitychange"));
-  // A normal snapshot may arrive before the coordinator's resume timer.
+  setVisibility("visible");
   await controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(3);
@@ -506,4 +475,481 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   await vi.waitFor(() => expect(controller.loading).toBe(false));
   expect(request).toHaveBeenCalledTimes(4);
   expect(controller.result).toEqual(result);
+});
+
+it("refreshes membership instead of displaying a chat reclassified as an automation", async () => {
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, { personId: null, time: "7d", query: "" });
+  controller.invalidate({
+    agentId: active.agentId,
+    session: { ...active, createdVia: "cron", updatedAt: 200, snapshotAt: 200 },
+    ancestorSessions: [],
+    reason: "patch",
+  });
+  expect(controller.result?.sessions).toEqual([active]);
+  await advance(5_000, 2);
+  expect(controller.result?.sessions).toEqual([]);
+});
+
+it("retains certified rows through a busy overlapping read without overflowing", async () => {
+  // Keep the busy-read assertion separate from the owner's midnight rollover.
+  vi.setSystemTime(new Date(2026, 0, 15, 12));
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const sample = (at: number, label: string) => ({
+    ...active,
+    updatedAt: at,
+    snapshotAt: at,
+    label,
+  });
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, filters);
+  const pending = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(pending.promise);
+  void controller.load(client, filters, "refresh");
+  for (let revision = 1; revision <= 1_500; revision += 1) {
+    controller.invalidate({
+      agentId: active.agentId,
+      session: sample(100 + revision, `Revision ${revision}`),
+      ancestorSessions: [],
+      reason: "patch",
+    });
+  }
+  pending.resolve(sessionActivityListing([active]));
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(controller.result?.sessions).toEqual([sample(1_600, "Revision 1500")]);
+  expect(controller.loading).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  await advance(5_001, 3);
+});
+
+it("shows running work that ranks behind the history window", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const finished = Array.from({ length: 100 }, (_, index) => ({
+    ...active,
+    key: `agent:work:done-${index}`,
+    sessionId: `done-${index}`,
+    hasActiveRun: false,
+    activeRunIds: [],
+    status: "done" as const,
+    updatedAt: 1_000 + index,
+  }));
+  const ongoing = { ...active, key: "agent:work:long-run", sessionId: "long-run", updatedAt: 1 };
+  routeRunningReads(client, request, [ongoing]);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toHaveLength(101);
+  expect(controller.result?.sessions.filter((row) => row.hasActiveRun)).toEqual([ongoing]);
+  const reads = request.mock.calls.filter(([method]) => method === "sessions.list");
+  expect(reads).toHaveLength(1);
+});
+
+it("keeps Recent when only the running read fails, and closes on denied access", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([active]);
+  expect(controller.error).toBeUndefined();
+  expect(controller.runningUnavailable).toBe(true);
+  routeRunningReads(client, request, () =>
+    Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" })),
+  );
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
+  await controller.load(client, filters, "retry");
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+  expect(controller.runningUnavailable).toBe(false);
+});
+
+it("reports a running list that the Gateway truncated", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  routeRunningReads(client, request, () =>
+    Promise.resolve(sessionActivityListing([active], { hasMore: true, totalCount: 101 })),
+  );
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: true }));
+  await controller.load(client, filters);
+  expect(controller.runningLimit).toEqual({ total: 101 });
+});
+
+it("reads running work on entry and explicit loads, and on event refreshes only when cut off", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([active])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(running).toHaveBeenCalledTimes(1);
+  expect(controller.result?.sessions).toEqual([active]);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(1);
+  request.mockResolvedValueOnce(sessionActivityListing([], { hasMore: true }));
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(2);
+});
+
+it("shows Recent while the running read is still pending and closes on a late denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValueOnce(sessionActivityListing([active], { hasMore: true }));
+  const loading = controller.load(client, filters);
+  await vi.waitFor(() => expect(controller.result?.sessions).toEqual([active]));
+  running.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" }));
+  await loading;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+});
+
+it("marks running rows merged from outside the history window", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:older-run", sessionId: "older-run", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValueOnce(
+    sessionActivityListing([{ ...active, hasActiveRun: false }], { hasMore: true, totalCount: 2 }),
+  );
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toHaveLength(2);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+});
+
+it("reads older running work again after a reconnect", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  await controller.load(client, filters, "query", false, false);
+  await controller.load(client, filters, "query");
+  expect(running).toHaveBeenCalledTimes(2);
+  expect(controller.result?.sessions).toEqual([older]);
+});
+
+it("keeps older running work through passive refreshes until the Gateway stops reporting it", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let stillRunning = [older];
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing(stillRunning)));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  request.mockResolvedValue(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+  expect(running).toHaveBeenCalledTimes(2);
+  stillRunning = [];
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions).toEqual([other]);
+  expect(controller.runningExtras.size).toBe(0);
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(3);
+});
+
+it("does not carry older running work across a scope change or a denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing([older])));
+  routeRunningReads(client, request, running);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  const searched = { ...filters, query: "deploy" };
+  running.mockImplementation(() => Promise.resolve(sessionActivityListing([])));
+  await controller.load(client, searched);
+  await controller.load(client, searched, "refresh");
+  expect(controller.result?.sessions).toEqual([]);
+  expect(running).toHaveBeenCalledTimes(2);
+  running.mockImplementation(() => Promise.resolve(sessionActivityListing([older])));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  request.mockRejectedValueOnce(
+    new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" }),
+  );
+  await controller.load(client, filters, "retry");
+  await controller.load(client, filters, "refresh");
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+});
+
+it("rechecks running work that ages out of Recent on a passive refresh", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const week = 7 * 24 * 60 * 60_000;
+  vi.setSystemTime(dayAt(11, 13, 12));
+  const ageing = {
+    ...active,
+    key: "agent:work:ageing",
+    sessionId: "ageing",
+    lastActivityAt: Date.now() - week + 60_000,
+  };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let stillRunning = [ageing];
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing(stillRunning)));
+  routeRunningReads(client, request, running);
+  request.mockImplementation((_method, params) => {
+    const cutoff = Date.now() - (params as { activeMinutes: number }).activeMinutes * 60_000;
+    const rows = [ageing, { ...other, lastActivityAt: Date.now() }];
+    return Promise.resolve(
+      sessionActivityListing(
+        rows.filter((row) => row.lastActivityAt >= cutoff),
+        { hasMore: false },
+      ),
+    );
+  });
+  await controller.load(client, filters);
+  expect(controller.result?.sessions.map((row) => row.key)).toContain(ageing.key);
+  expect(controller.runningExtras.size).toBe(0);
+  vi.setSystemTime(Date.now() + 2 * 60_000);
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toContain(ageing.key);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", ageing.key])]);
+  expect(running).toHaveBeenCalledTimes(2);
+  stillRunning = [];
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key]);
+  expect(controller.runningExtras.size).toBe(0);
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an unfinished running read distinct from an empty one until a retry finds the run", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const recent = { ...active, key: "agent:work:notes", sessionId: "notes", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.reject(new Error("timeout"));
+  const reads = vi.fn(() => running());
+  routeRunningReads(client, request, reads);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([]);
+  expect(controller.error).toBeUndefined();
+  expect(controller.runningUnavailable).toBe(true);
+  request.mockResolvedValue(sessionActivityListing([recent], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  expect(reads).toHaveBeenCalledTimes(2);
+  expect(controller.result?.sessions).toEqual([recent]);
+  expect(controller.runningUnavailable).toBe(true);
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([recent.key, older.key]);
+  expect(controller.runningUnavailable).toBe(false);
+  request.mockResolvedValue(sessionActivityListing([older], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  await controller.load(client, filters, "refresh");
+  expect(reads).toHaveBeenCalledTimes(3);
+});
+
+it("does not keep an unavailable running read across a scope change", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters, "retry");
+  expect(controller.runningUnavailable).toBe(true);
+  expect(controller.result?.sessions).toEqual([older]);
+  routeRunningReads(client, request, []);
+  await controller.load(client, { ...filters, query: "deploy" });
+  expect(controller.runningUnavailable).toBe(false);
+  expect(controller.result?.sessions).toEqual([]);
+});
+
+it("retries only Running and keeps accepted rows while pending and after a second failure", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const recent = { ...active, key: "agent:work:notes", sessionId: "notes", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.resolve(sessionActivityListing([older]));
+  const runningReads = vi.fn(() => running());
+  routeRunningReads(client, request, runningReads);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  running = () => Promise.reject(new Error("timeout"));
+  request.mockResolvedValue(sessionActivityListing([recent], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  const keys = () => controller.result?.sessions.map((row) => row.key);
+  expect(keys()).toEqual([recent.key, older.key]);
+  expect(controller.runningUnavailable).toBe(true);
+  const historyReads = request.mock.calls.length;
+
+  const pending = createDeferred<SessionsListResult>();
+  running = () => pending.promise;
+  const retrying = controller.retryRunning();
+  expect(controller.runningRetrying).toBe(true);
+  expect(keys()).toEqual([recent.key, older.key]);
+  pending.reject(new Error("timeout again"));
+  await retrying;
+  expect(controller.runningRetrying).toBe(false);
+  expect(controller.runningUnavailable).toBe(true);
+  expect(keys()).toEqual([recent.key, older.key]);
+
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.retryRunning();
+  expect(controller.runningUnavailable).toBe(false);
+  expect(keys()).toEqual([recent.key, older.key]);
+  running = () => Promise.resolve(sessionActivityListing([]));
+  await controller.retryRunning();
+  expect(keys()).toEqual([recent.key]);
+  expect(controller.runningExtras.size).toBe(0);
+  expect(request.mock.calls.length).toBe(historyReads);
+  expect(runningReads).toHaveBeenCalledTimes(5);
+});
+
+it("keeps accepted running rows through a full retry whose running read fails", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions).toEqual([older]);
+  expect(controller.runningUnavailable).toBe(true);
+});
+
+it("discards a Running retry after a scope change and closes it on denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  const pending = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => pending.promise);
+  const retrying = controller.retryRunning();
+  routeRunningReads(client, request, []);
+  await controller.load(client, { ...filters, query: "deploy" });
+  pending.resolve(sessionActivityListing([older]));
+  await retrying;
+  expect(controller.result?.sessions).toEqual([]);
+  expect(controller.runningRetrying).toBe(false);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () =>
+    Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" })),
+  );
+  await controller.retryRunning();
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+  expect(controller.runningUnavailable).toBe(false);
+});
+
+it("shows Running while Recent is pending and after Recent times out or is rejected", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  const loading = controller.load(client, filters);
+  await vi.waitFor(() => expect(controller.result?.sessions).toEqual([older]));
+  expect(controller.recentPending).toBe(true);
+  expect(controller.result?.totalCount).toBe(0);
+  recent.reject(new Error("Request timed out"));
+  await loading;
+  expect(controller.result?.sessions).toEqual([older]);
+  expect(controller.error).toBe("Request timed out");
+  expect(controller.recentPending).toBe(false);
+  expect(controller.loading).toBe(false);
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect(controller.error).toBeUndefined();
+});
+
+it("keeps an accepted older run through a same-scope reconnect until Running settles", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValue(sessionActivityListing([other], { hasMore: false }));
+  const entry = controller.load(client, filters);
+  running.resolve(sessionActivityListing([older]));
+  await entry;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  await controller.load(client, filters, "query", false, false);
+  running = createDeferred<SessionsListResult>();
+  const reconnect = controller.load(client, filters, "reconnect");
+  await vi.waitFor(() => expect(controller.loading).toBe(true));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running.resolve(sessionActivityListing([]));
+  await reconnect;
+  expect(controller.result?.sessions).toEqual([other]);
+  expect(controller.runningExtras.size).toBe(0);
+
+  running = createDeferred<SessionsListResult>();
+  const accepted = controller.load(client, filters, "reconnect");
+  running.resolve(sessionActivityListing([older]));
+  await accepted;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running = createDeferred<SessionsListResult>();
+  const sharing = controller.load(client, filters, "authority");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([other]);
+  running.resolve(sessionActivityListing([older]));
+  await sharing;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+});
+
+it("does not let a Running read restore rows after Recent is denied, or Recent after Running is", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const denied = new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" });
+  let running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockRejectedValueOnce(denied);
+  const first = controller.load(client, filters);
+  await vi.advanceTimersByTimeAsync(0);
+  running.resolve(sessionActivityListing([older]));
+  await first;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+
+  running = createDeferred<SessionsListResult>();
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  const second = controller.load(client, filters, "retry");
+  running.reject(denied);
+  await vi.advanceTimersByTimeAsync(0);
+  recent.resolve(sessionActivityListing([active], { hasMore: false }));
+  await second;
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+});
+
+it("retries only a failed Running read while Recent is still pending after a reconnect", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.resolve(sessionActivityListing([older]));
+  const runningReads = vi.fn(() => running());
+  routeRunningReads(client, request, runningReads);
+  request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  await controller.load(client, filters, "query", false, false);
+  const recent = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(recent.promise);
+  running = () => Promise.reject(new Error("Request timed out"));
+  const reconnect = controller.load(client, filters, "reconnect");
+  await vi.waitFor(() => expect(controller.runningUnavailable).toBe(true));
+  const historyReads = request.mock.calls.length;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.retryRunning();
+  expect(runningReads).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.length).toBe(historyReads);
+  expect(controller.runningUnavailable).toBe(false);
+  expect(controller.loading).toBe(true);
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  recent.resolve(sessionActivityListing([other], { hasMore: false }));
+  await reconnect;
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
+  expect(request.mock.calls.length).toBe(historyReads);
 });

@@ -67,9 +67,6 @@ it.each(["system.info", "node.list"])(
       if (called === "system.info") {
         return { ...systemInfo, osLabel: "macOS 27.0.0" };
       }
-      if (called === "backup.status") {
-        return { targets: [], schedules: [], locations: [] };
-      }
       throw new Error(`Unexpected request: ${called}`);
     });
     const { gateway } = createApplicationGateway(
@@ -143,9 +140,6 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
     if (method === "node.list") {
       return { nodes: [] };
     }
-    if (method === "backup.status") {
-      return { targets: [], schedules: [], locations: [] };
-    }
     throw new Error("Unexpected request: " + method);
   });
   const gateway = createGatewayHarness(client);
@@ -189,7 +183,7 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
     expect.soft(sidebar.querySelector(".systems-sidebar__empty")).toBeNull();
     gateway.publish({ phase: "reconnecting" });
     await waitForSolid(() => expect(state().style.visibility).not.toBe("hidden"));
-    expect(state().textContent).toContain("Reconnect to refresh devices or open a desktop.");
+    expect(state().textContent).toContain("Devices can refresh once the Gateway reconnects.");
     inventory = async () => [
       { id: "gateway", type: "local", label: "Gateway", status: "available" },
     ];

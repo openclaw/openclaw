@@ -4,6 +4,7 @@ import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import { AutomationsFilter } from "../../components/app-sidebar-automations-filter.tsx";
+import { createCronInventory } from "../../components/app-sidebar-automations.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { profileDirectory } from "../../lib/profile-directory.ts";
@@ -17,8 +18,6 @@ import { CronView } from "./view.tsx";
 
 export function CronPageContent(props: { page: ReturnType<typeof createCronPage> }) {
   const revision = () => i18nRevision() + props.page.revision();
-  // Search publications must not invalidate the retained rows' permission branches.
-  // Sample values because Gateway auth and identity snapshots can be mutated in place.
   const permissionFacts = createMemo(
     () => {
       revision();
@@ -66,10 +65,16 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
       selectedAgentId: page.context().agentSelection.state.scopeId,
     };
   };
-  // The Automations sidebar lists every automation, beside the page, in the collapsed rail's peek
-  // or in the phone drawer; there the page is the automation itself, without the section header.
-  // The native embed shows no sidebar, so the page lists the automations under its header.
   const listsJobs = isNativeEmbedHost();
+  const agentId = createMemo(() => {
+    revision();
+    return props.page.cron().cronAgentId;
+  });
+  const { inventory } = createCronInventory(agentId);
+  const running = createMemo(
+    () => inventory().jobs.filter((job) => job.runningAtMs !== undefined),
+    { loadingValue: [] },
+  );
   return (
     <>
       <Show when={listsJobs}>
@@ -92,8 +97,8 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
         <CronView
           {...viewProps()}
           listsJobs={listsJobs}
+          runsInProgress={running()}
           onClosePanel={() => {
-            // Closing the automation leaves Automations on its empty state for this tab.
             viewProps().onClosePanel();
             const context = props.page.context();
             rememberSectionLocation(context.gateway, "automations", null);
@@ -101,8 +106,6 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
           }}
           canManageJob={canPresentJob}
           canCreate={canPresentCreate()}
-          busy={props.page.saving() || viewProps().busy}
-          toggleSavingJobId={props.page.toggleSavingJobId()}
         />
       </SettingsWorkspace>
     </>
@@ -115,11 +118,7 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
     () => context,
     () => props.host,
   );
-  // Route changes retarget Gateway job queries.
-  // While the next route loads its search is unknown, not empty, so nothing acts on it.
-  // Effects never compare, and route data republishes the same search, so a memo lets only a
-  // real change through; a stale repeat would otherwise re-record an automation just forgotten.
-  const routeSearch = createMemo(() => props.routeSearch);
+  const routeSearch = createMemo(() => (page.revision() > 0 ? props.routeSearch : undefined));
   createEffect(
     () => routeSearch(),
     (search) => {
@@ -127,7 +126,6 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
         return;
       }
       const route = resolveCronRouteData(search);
-      // Returning to Automations in this tab reopens the automation left open.
       const opened = sectionLocation(context.gateway, "automations");
       if (!search && opened) {
         context.replace(opened.route, opened.options);
@@ -143,15 +141,12 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
             : null,
       );
       page.setRouteSearch(search);
-      // `?new` is the sidebar's New automation entry.
       if (route.create) {
         page.actions.onOpenCreate();
       } else if (
         (!search || route.activity) &&
         (page.cron().cronEditingJob || page.cron().cronCreateOpen)
       ) {
-        // The section's own root, as choosing Automations again opens it, and its Activity close
-        // the panel.
         page.actions.onClosePanel();
       }
     },

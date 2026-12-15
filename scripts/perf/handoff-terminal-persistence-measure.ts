@@ -1,10 +1,3 @@
-// Synthetic owner benchmark (no database/workspace I/O or model calls).
-// node --import ./scripts/tsx.mjs scripts/perf/handoff-terminal-persistence-measure.ts \
-//   --source-root <checkout> --mode refusal --label A --sessions 10800 --iterations 20
-// Run fresh processes in A/A and interleaved A/B order; setup/import time is excluded.
-// Acceptance: unchanged idle path; finishing writes succeed within the original drain
-// budget; leaks stay refused. Diagnostic/wait overhead is reported, not called a speedup.
-// Storage size is outside this in-memory boundary; no 35-GiB/btrfs claim is made.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -93,7 +86,6 @@ for (const [index, write] of writes.entries()) {
 }
 const owner = { isCurrent: () => true };
 const arm = () => coordinator.armGatewaySuspendHandoff({ suspensionId: lease.suspensionId, owner });
-// Warm the actual owner, including redaction, before measuring allocation and CPU.
 const request = coordinator.requestGatewaySuspendHandoff;
 const handoff = () =>
   typeof request === "function"

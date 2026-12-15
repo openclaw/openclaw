@@ -49,6 +49,7 @@ import {
 } from "./refresh-remote.js";
 import {
   bumpSkillsSnapshotVersion,
+  getSkillsResourceVersion,
   markSkillsSupportingFilesChanged,
   notifySkillsWatchAvailable,
   resetSkillsRefreshStateForTest,
@@ -69,10 +70,11 @@ type Source = {
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
   syncedContentDigest?: string;
+  syncedContentStamp?: string;
+  syncedContentVersion?: number;
   unavailable?: boolean;
   watchDirectories?: string[];
   observations: Map<string, ReturnType<typeof observeOwnedDirectory>>;
-  /** Why a reset removed this registration; a config refresh is not a shutdown. */
   retiredBy?: "refresh" | "shutdown";
 };
 type DiscoveryState = {
@@ -91,7 +93,6 @@ const state = resolveGlobalSingleton<DiscoveryState>(
   () => closeSkillsWatchers(),
 );
 
-/** Share parsed facts, never agent selection or workspace read authority. */
 function shareCatalogSkill(skill: Skill): Skill {
   const key = JSON.stringify([
     skill.filePath,
@@ -104,8 +105,6 @@ function shareCatalogSkill(skill: Skill): Skill {
   if (previous === skill || (previous && isDeepStrictEqual(previous, skill))) {
     return previous;
   }
-  // A completed scan supplies the current content hash and metadata. Replace
-  // edited facts; snapshots already in use retain their immutable old revision.
   Object.freeze(skill.sourceInfo);
   if (skill.discoveryRoot) {
     Object.freeze(skill.discoveryRoot);
@@ -114,7 +113,6 @@ function shareCatalogSkill(skill: Skill): Skill {
     Object.freeze(skill.resourceRootIdentity);
   }
   state.catalog.set(key, Object.freeze(skill));
-  // Bound catalogs from retired workspaces and transient resource locations.
   if (state.catalog.size > 4096) {
     state.catalog.delete(state.catalog.keys().next().value!);
   }
@@ -147,7 +145,6 @@ export const {
 });
 
 function observeSource(source: Source) {
-  // A read retains its selection, but passive observation follows the active config.
   if (
     !source.watch ||
     !source.watchDirectories ||
@@ -164,8 +161,6 @@ function observeSource(source: Source) {
   }
   for (const directory of directories) {
     if (!source.observations.has(directory)) {
-      // Windows cannot rename a workspace while a watch holds a descendant directory.
-      // One recursive workspace handle still reports edits in each selected subtree.
       const watchRoot =
         process.platform === "win32"
           ? [source.workspaceDir, source.selection.request.executionWorkspaceDir]
@@ -211,6 +206,12 @@ function scanDirtySources(): Promise<void> {
       if (!selected.length) {
         return;
       }
+      const resourceVersions = new Map(
+        selected.map(([, source]) => [
+          source.workspaceDir,
+          getSkillsResourceVersion(source.workspaceDir),
+        ]),
+      );
       for (const [, source] of selected) {
         source.dirty = false;
       }
@@ -254,8 +255,11 @@ function scanDirtySources(): Promise<void> {
       }
       const changed = new Set<string>();
       const syncedContentChanged = new Set<string>();
+      const previouslyObserved = [...state.sources.values()].filter(
+        (source) => source.sources || source.unavailable,
+      );
+      const currentObservations: Source[] = [];
       const recovered: Source[] = [];
-      // Install the completed batch before publishing any revision or listener event.
       for (const result of results) {
         const source = state.sources.get(result.key);
         if (
@@ -268,6 +272,42 @@ function scanDirtySources(): Promise<void> {
         if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
           changed.add(source.workspaceDir);
         }
+        const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+        const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+        if (contentChanged) {
+          const peers =
+            current && stamp !== undefined && !source.sources && !source.unavailable
+              ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+              : [];
+          if (
+            peers.length === 0 ||
+            peers.some(
+              (peer) =>
+                peer.unavailable ||
+                peer.syncedContentVersion !== resourceVersion ||
+                peer.syncedContentDigest !== digest ||
+                peer.syncedContentStamp !== stamp ||
+                peer.fingerprint !== result.fingerprint,
+            )
+          ) {
+            syncedContentChanged.add(source.workspaceDir);
+          }
+        }
+        if (
+          current &&
+          stamp !== undefined &&
+          (contentChanged ||
+            (source.syncedContentStamp === stamp &&
+              source.syncedContentVersion === resourceVersion))
+        ) {
+          currentObservations.push(source);
+        } else {
+          source.syncedContentVersion = undefined;
+        }
+        source.syncedContentDigest = digest;
+        source.syncedContentStamp = stamp;
         if (source.unavailable) {
           source.unavailable = false;
           recovered.push(source);
@@ -281,26 +321,20 @@ function scanDirtySources(): Promise<void> {
         }
         source.sources = result.sources;
         source.fingerprint = result.fingerprint;
-        // An unreadable tree has no digest and always invalidates copies.
-        if (
-          result.syncedContentDigest === undefined ||
-          source.syncedContentDigest !== result.syncedContentDigest
-        ) {
-          syncedContentChanged.add(source.workspaceDir);
-        }
-        source.syncedContentDigest = result.syncedContentDigest;
         source.watchDirectories = result.watchDirectories;
         observeSource(source);
       }
       while (state.plans.size > MAX_SOURCES) {
         state.plans.delete(state.plans.keys().next().value!);
       }
-      // Every pass re-reads the synced trees; only changed bytes invalidate sandbox copies.
       for (const workspaceDir of syncedContentChanged) {
         markSkillsSupportingFilesChanged({ workspaceDir });
       }
       for (const workspaceDir of changed) {
         bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+      }
+      for (const source of currentObservations) {
+        source.syncedContentVersion = getSkillsResourceVersion(source.workspaceDir);
       }
       for (const source of recovered) {
         notifySkillsWatchAvailable({
@@ -332,7 +366,6 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
       const oldest = state.sources.get(oldestKey)!;
       closeSource(oldest);
       state.sources.delete(oldestKey);
-      // An evicted source has no retained fingerprint to compare on readmission.
       bumpSkillsSnapshotVersion({
         workspaceDir: oldest.workspaceDir,
         reason: "watch",
@@ -351,7 +384,6 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
     };
     state.sources.set(key, source);
   } else {
-    // An opt-out read must not withdraw another consumer's passive observation.
     source.watch ||= watch !== false;
     state.sources.delete(key);
     state.sources.set(key, source);
@@ -379,14 +411,12 @@ async function publishRegisteredSource(
       }
     });
   }
-  // A config refresh replaces registrations mid-read; publish the same selection once more.
   if (!retried && source.retiredBy === "refresh") {
     return publishRegisteredSource(await registerSource(source.selection, source.watch), true);
   }
   return readRegisteredSource(registration);
 }
 
-/** The only asynchronous local discovery boundary, shared by all Gateway consumers. */
 export async function prepareLocalSkillSources(
   request: WorkspaceSkillSourceRequest,
   options: { watch?: boolean; plan?: SkillsDiscoverySourceSelection["plan"] } = {},
@@ -396,7 +426,6 @@ export async function prepareLocalSkillSources(
   );
 }
 
-/** Compose roots on the same worker, reusing facts until its next completed scan. */
 export async function prepareSkillSourcePlan(
   workspaceDir: string,
   options: WorkspaceSkillSourcePlanOptions = {},
@@ -485,7 +514,6 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
   ]);
   if (!access?.loadSkills && !params.sourcePlan) {
     await disposeRemoteSkillsWatcher(watcherKey);
-    // Local discovery selects roots and reads them in one worker pass.
     return registerSource(
       {
         kind: "planned",
@@ -534,12 +562,10 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
   );
 }
 
-/** Keep remote observation on its owning host; await the local source publication. */
 export async function ensureSkillsWatcher(params: SkillsWatcherParams): Promise<void> {
   await publishRegisteredSource(await registerSkillsWatcher(params));
 }
 
-/** Explicit actions await a completed worker publication. */
 export async function refreshSkillsDiscovery(
   params: {
     workspaceDir?: string;
@@ -558,7 +584,6 @@ export async function refreshSkillsDiscovery(
     const { listAgentIds, resolveAgentWorkspaceDir } =
       await import("../../agents/agent-scope-config.js");
     const agentIds = listAgentIds(params.config);
-    // Register each bounded batch before dispatch; roots are selected once per source.
     for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
       const registrations = await Promise.all(
         agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
@@ -594,15 +619,12 @@ async function resetSkillsDiscoverySources(
 ): Promise<void> {
   if (state.closing) {
     await state.closing;
-    // A concurrent shutdown must still retire the worker a source reset retained.
     if (!retireWorker || !state.pool) {
       return;
     }
   }
   clearTimeout(state.refreshTimer);
   state.refreshTimer = undefined;
-  // Config changes replace plans and subscriptions, not the healthy discovery worker.
-  // Its requests already carry their own environment and freshly selected source plan.
   const activePool = retireWorker ? state.pool : undefined;
   if (retireWorker) {
     state.pool = undefined;

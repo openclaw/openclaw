@@ -15,7 +15,6 @@ type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 const USAGE_NOTIFICATION_INTERVAL_MS = 500;
 const AVAILABILITY_REFRESH_INTERVAL_MS = 500;
 
-/** A committed auth change remains successful even if its best-effort UI notification fails. */
 export function broadcastChatMetadataChanged(
   context: Pick<GatewayRequestContext, "broadcast" | "logGateway">,
   payload: Partial<SessionCostUsagePublication> & {
@@ -69,14 +68,10 @@ export async function createGatewayChatMetadataLifecycle(params: {
     if (context) {
       invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
     }
-    // Config, auth and skill facts follow the prepared model owner. During replacement the
-    // publication event owns the one catch-up refresh after every related fact is committed.
     if (preparedModelRuntimeState === "available") {
       if (availabilityOnly) {
-        // Reads observe the current auth revision immediately; notification bursts share a window.
         availabilityTimer ??= setTimeout(() => {
           availabilityTimer = undefined;
-          // A replacement or failure owns the next publication once availability was revoked.
           if (preparedModelRuntimeState === "available") {
             refreshLogged();
           }
@@ -85,8 +80,6 @@ export async function createGatewayChatMetadataLifecycle(params: {
       }
       clearTimeout(availabilityTimer);
       availabilityTimer = undefined;
-      // The metadata owner compares captured facts before fencing changed generations.
-      // Unrelated workspace events and repeated catalog statuses must not discard its cache.
       refreshLogged(notifyIfUnchanged);
     }
   };
@@ -95,10 +88,12 @@ export async function createGatewayChatMetadataLifecycle(params: {
       { registerRuntimeAuthProfileStoreMutationListener },
       { registerPreparedModelRuntimePublicationListener },
       { registerSkillsChangeListener },
+      { isOpenClawAgentDatabaseRegistryChange },
     ] = await Promise.all([
       import("../agents/auth-profiles/runtime-snapshots.js"),
       import("../agents/prepared-model-runtime.js"),
       import("../skills/runtime/refresh.js"),
+      import("../state/openclaw-agent-db-registry-listing.js"),
     ]);
     const unregisterPreparedModelRuntimePublication =
       registerPreparedModelRuntimePublicationListener((event) => {
@@ -135,8 +130,6 @@ export async function createGatewayChatMetadataLifecycle(params: {
           invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
         }
         if (event.phase === "invalidated") {
-          // Initial catch-up may already be building an owner published before attachment.
-          // Later invalidations preserve the existing replacement wait or terminal failure.
           if (preparedModelRuntimeState !== "unavailable") {
             runtime.invalidate();
           }
@@ -160,8 +153,8 @@ export async function createGatewayChatMetadataLifecycle(params: {
       registerRuntimeAuthProfileStoreMutationListener((event) => {
         refreshForSubordinateChange(false, event.availabilityOnly);
       });
-    const unregisterTopology = sessionChanges.subscribe((change) => {
-      if (isSessionStoreTopologyChange(change)) {
+    const unregisterTopology = sessionChanges.subscribeProjection((change) => {
+      if (isSessionStoreTopologyChange(change) && !isOpenClawAgentDatabaseRegistryChange(change)) {
         refreshForSubordinateChange();
       }
     });
@@ -203,7 +196,6 @@ export async function createGatewayChatMetadataLifecycle(params: {
       };
       sessionCostUsageNotifications.onUpdated = (publication) => {
         if (publication.usageRefreshFailed) {
-          // Clients retain the last successful commit separately from the latest failure.
           const pending = pendingUsage.get(publication.agentId);
           if (pending) {
             pendingUsage.delete(publication.agentId);
@@ -213,7 +205,6 @@ export async function createGatewayChatMetadataLifecycle(params: {
           return;
         }
         pendingUsage.set(publication.agentId, publication);
-        // Worker batches settle on different ticks. Keep one bounded window, never a debounce.
         usageTimer ??= setTimeout(flushUsage, USAGE_NOTIFICATION_INTERVAL_MS).unref();
       };
       const unregisterRolePolicy = onOperatorRolePolicyChanged((change) => {
@@ -245,9 +236,6 @@ export async function createGatewayChatMetadataLifecycle(params: {
           await runtime.stop();
         },
       });
-      // Publications that complete before listener registration would otherwise be missed.
-      // During ordinary startup the owner is published after attachment, so an unavailable
-      // snapshot here is expected and the publication listener performs the first refresh.
       await runtime.refresh().then(
         () => {
           preparedModelRuntimeState = "available";

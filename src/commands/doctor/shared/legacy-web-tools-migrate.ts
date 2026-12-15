@@ -1,4 +1,3 @@
-// Legacy web tool config migrations into plugin-owned provider config.
 import { ensureRecord } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
@@ -224,7 +223,6 @@ export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: str
   return { config: next, changes };
 }
 
-/** List legacy tools.web.search provider config paths present in raw config. */
 export function listLegacyWebSearchConfigPaths(raw: unknown): string[] {
   const source = resolveWebSlot(raw, "search");
   if (!source) {

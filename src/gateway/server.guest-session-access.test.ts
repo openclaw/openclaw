@@ -6,6 +6,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { initializeRepository } from "./server-methods/projects.test-support.js";
 import * as sharing from "./session-sharing-preparation.js";
@@ -69,8 +70,9 @@ it("filters real project, suggestion and metadata replies using current invited 
       expect((await suggestions()).suggestions).toEqual([]);
       await expect(metadata()).rejects.toThrow(/not found/i);
       await membership("add");
-      // Cold repository discovery publishes its result after the first listing.
-      await expect.poll(async () => paths(await projects())).toContain(repo);
+      await projects();
+      await waitForGatewayRootWorkIdle({ signal });
+      expect(paths(await projects())).toContain(repo);
       expect((await suggestions()).suggestions.map(({ id }) => id)).toContain(taskId);
       expect((await metadata()).commands).toBeInstanceOf(Array);
 
@@ -120,7 +122,6 @@ it("filters real project, suggestion and metadata replies using current invited 
         );
         await membership("remove");
         release.resolve();
-        // The projects owner retries a changed listing and returns a freshly scoped result.
         expect(paths(await projectRead)).not.toContain(repo);
         expect((await suggestionRead).suggestions.map(({ id }) => id)).not.toContain(taskId);
       } finally {
@@ -170,7 +171,6 @@ it("filters real project, suggestion and metadata replies using current invited 
         metadataRelease.resolve();
         await Promise.allSettled([pendingMetadata]);
       }
-      // Metadata consumes the published catalog; inference has a separate transport proof.
       expect(providerRequests).toEqual([]);
     },
   );

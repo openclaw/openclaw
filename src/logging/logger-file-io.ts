@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
-import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import {
+  resolveExistingPreferredOpenClawTmpDir,
+  resolvePreferredOpenClawTmpDir,
+} from "../infra/tmp-openclaw-dir.js";
 import { LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
 
 const MAX_ROTATED_LOG_FILES = 5;
@@ -14,12 +17,6 @@ function rotatedLogPath(file: string, index: number): string {
   return `${base}.${index}${ext}`;
 }
 
-/**
- * Creates a log directory and its missing parents with a bounded number of mkdir calls.
- * Node's recursive mkdirSync retries forever when a parent exists but refuses new
- * children (a deleted directory that is still mounted, such as a stale systemd
- * PrivateTmp), which would block the event loop inside the logger.
- */
 function ensureLogDirectorySync(dir: string, createParents = true, mode = 0o777): void {
   try {
     fs.mkdirSync(dir, { mode });
@@ -33,7 +30,6 @@ function ensureLogDirectorySync(dir: string, createParents = true, mode = 0o777)
       throw error;
     }
     ensureLogDirectorySync(parent, true, mode);
-    // One retry once the parents exist; a second ENOENT is final.
     ensureLogDirectorySync(dir, false, mode);
   }
 }
@@ -74,13 +70,9 @@ function pruneOldRollingLogs(dir: string): void {
         if (stat.mtimeMs < cutoff) {
           fs.rmSync(fullPath, { force: true });
         }
-      } catch {
-        // ignore errors during pruning
-      }
+      } catch {}
     }
-  } catch {
-    // ignore missing dir or read errors
-  }
+  } catch {}
 }
 
 export function prepareFileLogTarget(file: string, rolling: boolean): void {
@@ -92,17 +84,25 @@ export function prepareFileLogTarget(file: string, rolling: boolean): void {
 
 export type DefaultFileLogRoot = { stateDir: string };
 
+function defaultFileLogRootOptions({ stateDir }: DefaultFileLogRoot) {
+  return {
+    preferredDir: path.join(stateDir, "logs"),
+    tmpdir: () => path.join(stateDir, "tmp"),
+    stateDir,
+  };
+}
+
+export function resolveExistingDefaultFileLogTarget(
+  file: string,
+  root: DefaultFileLogRoot,
+): string | undefined {
+  const directory = resolveExistingPreferredOpenClawTmpDir(defaultFileLogRootOptions(root));
+  return directory ? path.join(directory, file) : undefined;
+}
+
 export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRoot): string {
-  // First-run writers and subsequent readers must select the same preferred directory.
   ensureLogDirectorySync(root.stateDir, true, 0o700);
-  return path.join(
-    resolvePreferredOpenClawTmpDir({
-      preferredDir: path.join(root.stateDir, "logs"),
-      tmpdir: () => path.join(root.stateDir, "tmp"),
-      stateDir: root.stateDir,
-    }),
-    file,
-  );
+  return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
 }
 
 export type FileLogIORequest =
@@ -117,7 +117,6 @@ export type FileLogIOResults = {
   append: { rotation: "none" | "rotated" | "failed"; appended: boolean };
 };
 
-/** Filesystem-only unit; ordinary transport requests run in the logging worker. */
 export async function executeFileLogIO(
   request: FileLogIORequest,
 ): Promise<FileLogIOResults[keyof FileLogIOResults]> {
@@ -139,8 +138,6 @@ export async function executeFileLogIO(
           : "failed"
         : "none";
       try {
-        // Worker termination can orphan an in-flight asynchronous open. Raw sync
-        // descriptors are tracked by Node and closed when the worker exits.
         appendRegularFileSync({ filePath: request.file, content: request.payload });
         return { rotation, appended: true };
       } catch {

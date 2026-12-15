@@ -39,7 +39,6 @@ export function extractFrontmatterBlockFromNormalized(
   };
 }
 
-/** Splits a complete leading YAML frontmatter block from its Markdown body. */
 export function extractFrontmatterBlock(content: string): ExtractedFrontmatterBlock | undefined {
   const normalized = normalizeFrontmatterContent(content);
   return extractFrontmatterBlockFromNormalized(normalized);

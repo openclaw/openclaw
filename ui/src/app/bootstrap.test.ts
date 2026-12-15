@@ -16,9 +16,6 @@ import type { ApplicationContext } from "./context.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import { loadSettings, saveSettings } from "./settings.ts";
 
-// Startup progress (dynamic imports, gateway subscribe, router start) is not a
-// performance assertion, so these waits must not inherit vi.waitFor's 1s default:
-// under a loaded CI runner that budget expires before startup reaches the step.
 const STARTUP_STEP_WAIT = { timeout: 15_000 };
 let activeRuntime: ReturnType<typeof createApplication> | undefined;
 function bootstrapApplication() {
@@ -61,7 +58,6 @@ describe("bootstrapApplication", () => {
     const gateway = runtime.context.gateway;
     expect(createChannels).not.toHaveBeenCalled();
 
-    // First route use must observe the current connection, not the startup snapshot.
     const request = vi.fn(async () => null);
     const currentSnapshot = {
       ...gateway.snapshot,
@@ -121,7 +117,6 @@ describe("bootstrapApplication", () => {
       await runtime.start();
       expect(startGateway).toHaveBeenCalledOnce();
       expect(changed).toHaveBeenCalledOnce();
-      // The shared Linux bridge must not receive a Mac-only action.
       expect(postMessage).not.toHaveBeenCalled();
       runtime.stop();
       expect(Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__")).toMatchObject({
@@ -247,7 +242,7 @@ describe("bootstrapApplication", () => {
     });
     expect(request).not.toHaveBeenCalled();
     expect(replaceRoute).toHaveBeenCalledOnce();
-    expect(replaceRoute).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+    expect(replaceRoute).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
   });
 
   it("does not replace a user route with the deferred default chat location", async () => {
@@ -410,7 +405,6 @@ describe("bootstrapApplication", () => {
     pushState.mockClear();
     replaceState.mockClear();
 
-    // Re-clicking the active nav item: no new history entry, Back stays live.
     await runtime.context.navigateAndWait("about");
 
     expect(pushState).not.toHaveBeenCalled();
@@ -448,8 +442,6 @@ describe("bootstrapApplication", () => {
     vi.spyOn(gatewayStore, "createApplicationGateway").mockImplementation((...args) => {
       const gateway = createGateway(...args);
       const subscribe = gateway.subscribe;
-      // The released-link resolver subscribes during construction. Keep the
-      // real owner cold and track its subscriptions before bootstrap sees it.
       vi.spyOn(gateway, "start").mockImplementation(() => {});
       vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
         activeSubscriptions.add(listener);
@@ -469,7 +461,6 @@ describe("bootstrapApplication", () => {
       throw new Error("expected application lifecycle signal");
     }
     signal.addEventListener("abort", () => {
-      // Readiness retires on abort, before the other application disposers run.
       for (const listener of constructionSubscriptions) {
         if (!activeSubscriptions.has(listener)) {
           readinessSubscriptions.add(listener);

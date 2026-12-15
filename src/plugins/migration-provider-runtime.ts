@@ -113,8 +113,6 @@ function resolveMigrationProviderPluginResolution(params: {
   );
 
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
-  // Install migration can persist a deliberately pruned bundled-plugin index.
-  // Migration contracts still need manifest discovery to repair older indexes.
   for (const plugin of listBundledPluginMetadata({ includeChannelConfigs: false })) {
     const providerIds = plugin.manifest.contracts?.migrationProviders ?? [];
     if (
@@ -175,14 +173,11 @@ function mergeMigrationProviders(
   return [...merged.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
-/** Keep provider callbacks and opaque plans inside the operation that owns their registration. */
 export async function withPluginMigrationProviders<T>(
   params: {
     cfg?: OpenClawConfig;
     providerId?: string;
-    /** Report final cleanup failure only after the consuming operation succeeded. */
     onCleanupError?: (error: unknown) => void | Promise<void>;
-    /** Route to the serving owner without loading local migration providers. */
     onForeignOwner?: (request: OwnerRequest) => Promise<T>;
   },
   run: (providers: MigrationProviderPlugin[]) => Promise<T>,

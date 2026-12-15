@@ -49,8 +49,6 @@ export async function writeSinkPlugin(workspace: string, sinkUrl: string) {
       configSchema: { type: "object", additionalProperties: false, properties: {} },
     }),
   );
-  // The configured plugin owns synthetic channel I/O and group configuration.
-  // Core policy composition, action dispatch, and execution admission stay real.
   await fs.writeFile(
     path.join(directory, "index.cjs"),
     `module.exports = {

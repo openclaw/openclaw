@@ -205,6 +205,34 @@ This is not the separate [sandboxed browser](/gateway/sandboxing#sandboxed-brows
 container used by sandboxed agent sessions. Selecting a Gateway `-browser` image
 does not build or configure that sandbox image.
 
+### Prepare the host directories
+
+Before manual or headless onboarding, create the three directories that Compose
+bind-mounts. On rootful Docker Engine, Docker creates missing directories as
+`root`, but OpenClaw runs as `node` (UID 1000) and cannot write to them.
+
+Run this on the Docker host. If you set custom paths in the Compose `.env` file
+rather than exporting them in your shell, use those paths for the corresponding
+assignments below. The shell does not read Compose's `.env` file.
+
+```bash
+config_dir="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
+workspace_dir="${OPENCLAW_WORKSPACE_DIR:-$HOME/.openclaw/workspace}"
+secrets_dir="${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-$HOME/.openclaw-auth-profile-secrets}"
+mkdir -p -- "$config_dir" "$workspace_dir" "$secrets_dir"
+```
+
+On rootful Linux, if your host UID differs from 1000 or Docker already created
+the directories as `root`, make all three writable by UID 1000. For fresh,
+dedicated state directories, change only the directories themselves:
+
+```bash
+sudo chown 1000:1000 -- "$config_dir" "$workspace_dir" "$secrets_dir"
+```
+
+If you bind-mount an existing project as the workspace, grant UID 1000 write
+access to the workspace directory without changing ownership of its project files.
+
 ### Headless bootstrap
 
 For an unattended container host, put provider, Gateway, and channel credentials in the Compose `.env` file so both the one-shot bootstrap container and the long-running Gateway receive the same values:
@@ -215,7 +243,8 @@ OPENCLAW_GATEWAY_TOKEN=<gateway-token>
 TELEGRAM_BOT_TOKEN=<bot-token>
 ```
 
-Run onboarding and channel provisioning without a pseudo-TTY, then start the Gateway:
+[Prepare the host directories](/install/docker#prepare-the-host-directories),
+then run onboarding and channel provisioning without a pseudo-TTY and start the Gateway:
 
 ```bash
 docker compose run -T --rm --no-deps --entrypoint node openclaw-gateway \
@@ -237,6 +266,9 @@ The channel command fails before changing config if a plugin-declared environmen
 See [`openclaw channels`](/cli/channels) for credential-flag alternatives and other channel plugins.
 
 ### Manual flow
+
+[Prepare the host directories](/install/docker#prepare-the-host-directories),
+then build the image and run onboarding:
 
 ```bash
 BUILD_GIT_COMMIT="$(git rev-parse HEAD)"
@@ -264,17 +296,15 @@ Run `docker compose` from the repo root. If you enabled `OPENCLAW_EXTRA_MOUNTS` 
 ### Upgrading container images
 
 When you replace the OpenClaw image but keep the same mounted state/config, the
-image entrypoint runs `openclaw doctor --fix --non-interactive` under exclusive
-maintenance ownership before starting the Gateway. This covers the default image
-command and Compose's foreground Gateway command, including its selected profile.
-Routine image upgrades do not require a separate Doctor pass.
+entrypoint starts the Gateway directly. Boot migrates supported state in place;
+installed plugins converge in the background after readiness. Routine image
+upgrades do not run a separate Doctor pass or take a full pre-repair capture.
 `openclaw update` inside the official image does not replace its code: the
 image declares itself the owner of its installation, so the command and the
 Control UI tell you to pull the new image and recreate the container.
 
 Keep one Gateway replica per state volume, and stop the old container before
-starting its replacement. The startup repair needs exclusive maintenance
-ownership of that state; an overlapping Gateway can prevent it from completing.
+starting its replacement. Boot needs exclusive ownership of that state.
 For Compose, use the same files and overlays as your running deployment:
 
 ```bash
@@ -288,15 +318,6 @@ In Docker Swarm, keep `replicas: 1` and use `update_config.order: stop-first` an
 `Recreate` Deployment strategy, as the [provided manifest](/install/kubernetes)
 does. A shared volume is not a way to scale Gateway replicas. Back up the state
 before upgrading; see [Backups](/install/backups).
-
-Activation retains a full pre-repair copy of local state under
-`<state-dir>.update-captures/` the first time Doctor captures in a container.
-Later starts of the same container (`docker stop`/`docker start`, restart
-policies, host reboots) still run the Doctor repair pass but skip that repeated
-full copy, keep it, and still retire other superseded Doctor copies;
-repair-specific backups still apply. If a capture fails, the next
-start tries again. A new image, a recreated container, or a container whose
-`/tmp` does not persist across restarts captures again.
 
 ### Windows-drive bind mounts
 
@@ -580,7 +601,9 @@ curl -fsS http://127.0.0.1:18789/readyz    # deep, channel-aware readiness
 The image's built-in `HEALTHCHECK` pings `/healthz`; repeated failures mark the container `unhealthy` so orchestrators can restart or replace it.
 It uses the live Gateway lock's port first, then `OPENCLAW_GATEWAY_PORT`, then
 the configured port. An explicit environment port still works when the config
-cannot be loaded.
+cannot be loaded for a plain HTTP Gateway. With native Gateway TLS, the check
+verifies the HTTPS listener against the Gateway's public certificate; no
+Compose override or private key access is required by the probe.
 Use `/startupz` for an orchestrator startup or readiness check so a failed channel account does not remove the otherwise healthy Gateway and Control UI from service. Use `/readyz` for monitoring that intentionally treats hard channel failures as not ready. See [Health checks](/gateway/health#http-probes) for response details.
 
 Authenticated deep health snapshot:

@@ -30,7 +30,6 @@ const allocationFacts = (value: string) => ({
 });
 const artifacts = ["database.sqlite", "anchor.sqlite"] as const;
 
-// Stand-in for the store owner's anchor decoder; the envelope owns file custody and matching.
 async function inspectAnchor(handle: FileHandle) {
   const bytes = Buffer.alloc(anchorBytes.length);
   await handle.read(bytes, 0, bytes.length, 0);

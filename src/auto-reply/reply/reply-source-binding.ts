@@ -15,12 +15,27 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { resolveCommandBody, resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isActiveRunSafeCommandTurn,
+  normalizeCommandBody,
+  resolveTextCommand,
+} from "../commands-registry.js";
+import { canRunWithoutModel } from "../commands-registry.shared.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import { parseSoftResetCommand } from "./commands-reset-mode.js";
+import { splitCommandAction } from "./commands-slash-parse.js";
+import {
+  isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
+  resolveReplyDirectiveCommand,
+} from "./directive-handling.parse.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
+import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
 import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
@@ -30,7 +45,6 @@ type SourceWithPreparationRetry = SessionControllerInput & {
   [sourcePreparationRetry]?: ReplySourcePreparationRetry;
 };
 
-/** Gateway-owned retry policy follows its exact source without expanding public option types. */
 export function bindReplySourcePreparationRetry(
   input: SessionControllerInput,
   retry: ReplySourcePreparationRetry,
@@ -52,7 +66,6 @@ export function bindReplySourceInput<T extends object>(
   return Object.assign(carrier, { [replySource]: input });
 }
 
-/** Participants reserve their own physical source rather than inheriting the group root. */
 export function clearReplySourceInput<T extends object>(carrier: T & ReplySourceBinding): T {
   delete carrier[replySource];
   return carrier;
@@ -70,7 +83,6 @@ export function readReplySourceInput(
   return direct[replySource] ?? lifecycle?.[replySource];
 }
 
-/** Capture only an actual physical source scope, before asynchronous preparation. */
 export async function prepareReplySourceInput(
   ctx: MsgContext,
   cfg: OpenClawConfig,
@@ -79,7 +91,45 @@ export async function prepareReplySourceInput(
   const prepared = { ...options };
   const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
+  const classifyControl = (): SessionControllerInput["resolvingControl"] => {
+    const commandTurn = resolveDetectedCommandTurnContext(ctx, cfg);
+    if (!commandTurn.authorized) {
+      return false;
+    }
+    const body = normalizeCommandBody(resolveCommandBody(ctx) ?? commandTurn.body ?? "", {
+      botUsername: ctx.BotUsername,
+      preserveArguments: true,
+    });
+    const parsed = resolveTextCommand(body, cfg);
+    if (parsed?.command.key === "reset") {
+      const reset = parseSoftResetCommand(body);
+      if (reset.matched && reset.tail) {
+        return false;
+      }
+    }
+    const directive =
+      commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
+    if (commandTurn.kind === "text-slash") {
+      const { action, args } = splitCommandAction(body);
+      if (directive && !isModelIndependentDirectiveCommand(directive, args)) {
+        return false;
+      }
+      if (args && (extractInlineSimpleCommand(action) || stripInlineStatus(action).didStrip)) {
+        const { cleaned } = stripInlineStatus(parseInlineSessionDirectives(body).cleaned);
+        if (extractInlineSimpleCommand(cleaned)?.cleaned ?? cleaned) {
+          return false;
+        }
+      }
+    }
+    if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
+      return "concurrent";
+    }
+    return directive || canRunWithoutModel(parsed?.command.modelIndependent, parsed?.args)
+      ? "serialized"
+      : false;
+  };
   if (existing) {
+    existing.resolvingControl ??= classifyControl();
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -95,7 +145,6 @@ export async function prepareReplySourceInput(
     config: cfg,
     fallbackAgentId: ctx.AgentId,
   });
-  // Reserve the persisted identity used by initialization, not its transport spelling.
   const sessionKey = canonicalizeMainSessionAlias({
     cfg,
     agentId,
@@ -109,9 +158,11 @@ export async function prepareReplySourceInput(
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const policy = resolveQueueSettingsCore({ cfg, channel: ctx.Provider ?? ctx.Surface });
-  // Ambient events may not preempt a user turn. Full directive
-  // resolution refines policy on this same input before queue publication.
+  const policy = resolveQueueSettingsCore({
+    cfg,
+    channel: ctx.Provider ?? ctx.Surface,
+    chatType: ctx.ChatType,
+  });
   if (ctx.InboundEventKind === "room_event") {
     policy.mode = "followup";
   }
@@ -120,16 +171,15 @@ export async function prepareReplySourceInput(
   );
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   if (signal?.aborted) {
-    // Dispatch owns the skipped outcome for input cancelled before admission.
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  // A fresh FIFO reservation would block the recovery input it is waiting for.
   const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
   if (preparation) {
     await preparation;
     signal?.throwIfAborted();
   }
+  const resolvingControl = classifyControl();
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,
@@ -144,9 +194,11 @@ export async function prepareReplySourceInput(
     adapter: {
       signal,
       authority: options?.operatorAuthority,
+      initiatingPersonalOperator: options?.operatorAuthority,
     },
   });
   prepared.abortSignal = input.abortSignal;
+  input.resolvingControl = resolvingControl;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 
@@ -163,7 +215,6 @@ export function bindReplySourceToFollowup(
   return input;
 }
 
-/** Only a resolved native/explicit command continuation may leave its source. */
 export function retargetReplySourceForExecution(params: {
   ctx: MsgContext;
   options: InternalGetReplyOptions | undefined;
@@ -176,6 +227,7 @@ export function retargetReplySourceForExecution(params: {
   if (!input || !params.sessionKey) {
     return;
   }
+  input.resolvingControl = false;
   const target = input.mailbox.owner.target;
   if (
     target?.storeScope === params.storePath &&
@@ -198,7 +250,6 @@ export function retargetReplySourceForExecution(params: {
   );
 }
 
-/** Non-turn/failed preparation retires only its source, never a queued or raw owner. */
 export function retireUnadoptedReplySource(input: SessionControllerInput | undefined): void {
   if (input && !input.claim && !input.custody.enqueued && !input.injection) {
     retireSessionControllerInput(input);

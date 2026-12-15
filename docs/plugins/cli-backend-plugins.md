@@ -259,7 +259,7 @@ only for behavior that really belongs to the backend.
 | `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
 | `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for `/btw` side questions                           |
+| `sideQuestionToolMode`             | Declare disabled native tools for Side chat calls                                 |
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
@@ -392,12 +392,12 @@ standard basenames in `nativeExecutableNames`. Other native commands remain
 unverified.
 
 `ctx.executionMode` is `"agent"` for normal turns and `"side-question"` for
-ephemeral `/btw` calls. Use it when the CLI needs different one-shot flags,
+ephemeral Side chat calls. Use it when the CLI needs different one-shot flags,
 such as disabling native tools, session persistence, or resume behavior for
-BTW. If a backend normally has `nativeToolMode: "always-on"` but its
+Side chat. If a backend normally has `nativeToolMode: "always-on"` but its
 side-question argv reliably disables those tools, also set
-`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when BTW
-requires a no-tools CLI run.
+`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when Side
+chat requires a no-tools CLI run.
 
 Set `nativeToolMode: "selectable"` only when the backend can disable every
 backend-native tool for an individual run. Restricted runs receive a shared
@@ -468,9 +468,10 @@ Lifecycle events are intentionally separate from this return union so existing
 plugins can continue to match it exhaustively. Use `parseJsonlLifecycleEvent`
 for backend-owned lifecycle records instead.
 
-Tool events describe work the backend already performed. OpenClaw renders and
-summarizes them, but does not treat them as host tool execution, trusted
-diagnostics, loopback correlation, or message-delivery evidence.
+A native tool start gives the running command the same bounded quiet time as
+other tool calls. Report its result with the same call ID to end that allowance.
+OpenClaw displays these events, but does not treat them as host tool execution,
+trusted diagnostics, loopback correlation, or message-delivery evidence.
 
 ### `classifyErrorCode`: backend-native failure details
 
@@ -537,6 +538,14 @@ the bounded raw process output and must require a backend-owned positive
 acknowledgement; a zero exit alone is not proof of compaction. Do not declare
 this capability for a command that creates a separate session or requires an
 ordinary model turn.
+
+A JSONL backend can implement `createJsonlValidator()` to read records beyond
+the raw capture limit. OpenClaw calls its `observeLine(line)` for each complete
+line and uses `finish()` for the validation result. Return
+`{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
+Omit the checkpoint to preserve the stored value, or return `null` for the
+checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
 ## MCP tool bridge
 

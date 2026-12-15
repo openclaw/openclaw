@@ -67,7 +67,6 @@ it("is stable for the same plugin in the same build and changes with the build",
 });
 
 it("distinguishes builds that share an explicit build ID", () => {
-  // OPENCLAW_CONTROL_UI_BUILD_ID replaces the build ID, not the build time or commit.
   const identity = readIdentity();
   const identities = (["builtAt", "commit", "version"] as const).map((field) =>
     readIdentity(plugin, { ...pkg.build, [field]: `${pkg.build[field]}-changed` }),
@@ -110,7 +109,6 @@ it("has no identity for bundled code outside the build's output", async () => {
 
 it("resolves links before deciding what code a path names", async () => {
   const outside = await pkg.plugin("outside", "watcher");
-  // A link inside dist that points at mutable code elsewhere is not build output.
   const linked = path.join(pkg.root, "dist", "extensions", "linked");
   await fs.symlink(outside.rootDir, linked, "dir");
   expect(

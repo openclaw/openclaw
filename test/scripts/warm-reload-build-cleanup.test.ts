@@ -13,8 +13,6 @@ const temporary = useAutoCleanupTempDirTracker(afterEach);
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const { promisify } = await import("node:util");
-  // Exercise real worktree creation/removal in a disposable repository, never
-  // the source checkout containing this test or another developer's worktree.
   const execFile = ((
     file: string,
     args: string[],
@@ -35,8 +33,6 @@ vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) =>
 }));
 vi.mock("../../scripts/lib/managed-cleanup-handoff.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/lib/managed-cleanup-handoff.mts")>()),
-  // Simulated unjoined work has no real child; do not poison the test runner's
-  // actual parent claim while checking the build owner's retention decision.
   failManagedCleanup: vi.fn(),
 }));
 

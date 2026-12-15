@@ -90,6 +90,8 @@ describe("setupCommand", () => {
           agents: { defaults: { workspace }, entries: { main: {} } },
           gateway: { mode: "local" },
         });
+        expect(raw.agents?.entries?.main).not.toHaveProperty("name");
+        expect(raw.agents?.entries?.main).not.toHaveProperty("identity");
         expect(raw.messages?.queue).toBeUndefined();
         const snapshot = await readConfigFileSnapshot();
         expect(snapshot.valid).toBe(true);
@@ -108,7 +110,6 @@ describe("setupCommand", () => {
             starterFiles: skipBootstrap ? "skipped" : "first-conversation",
           });
         }
-        // The first conversation owns seeding; baseline leaves the workspace empty, with no git repo.
         expect(await fs.readdir(workspace)).toEqual([]);
       });
     },
@@ -272,7 +273,6 @@ describe("setupCommand", () => {
           effects.mkdir.mock.calls.filter(([dir]) => dir === sessionsDir).length;
         const beforeFinalWrite = { workspace: 0, sessions: 0, mkdir: 0 };
         effects.replaceConfigFile.mockImplementationOnce(async (params) => {
-          // The facade export is setup's final replace, not first-agent creation's transform.
           await fs.writeFile(configPath, externalRaw, "utf-8");
           beforeFinalWrite.workspace = effects.ensureAgentWorkspace.mock.calls.length;
           beforeFinalWrite.sessions = effects.resolveSessionTranscriptsDir.mock.calls.length;
@@ -285,7 +285,6 @@ describe("setupCommand", () => {
         );
 
         expect(await fs.readFile(configPath, "utf-8")).toBe(externalRaw);
-        // Fresh creation may already provision files; failure must stop subsequent setup effects.
         expect(effects.ensureAgentWorkspace).toHaveBeenCalledTimes(beforeFinalWrite.workspace);
         expect(effects.resolveSessionTranscriptsDir).toHaveBeenCalledTimes(
           beforeFinalWrite.sessions,

@@ -1,9 +1,6 @@
-/** Maximum number of author-written starter prompts advertised by a plugin. */
 export const MAX_PLUGIN_RECOMMENDED_PROMPTS = 3;
-/** Maximum Unicode code points in each whitespace-normalized starter prompt. */
 export const MAX_PLUGIN_RECOMMENDED_PROMPT_LENGTH = 128;
 
-/** Normalize optional display/insert whitespace; reject invalid content without truncation. */
 export function validatePluginRecommendedPrompts(
   value: unknown,
 ): { ok: true; recommendedPrompts?: string[] } | { ok: false; error: string } {

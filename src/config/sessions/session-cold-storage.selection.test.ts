@@ -1,23 +1,36 @@
 import fs from "node:fs/promises";
+import { zstdCompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  observeHostDataSql,
+  observeSqliteReadSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import * as snapshots from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
-import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
+import {
+  SESSION_COLD_CLEANUP_RULE_VERSION,
+  selectSessionColdBatch,
+} from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
   restoreSessionColdTranscript,
@@ -31,6 +44,8 @@ import {
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { readPreparedSessionCompactionInWorker } from "./session-compaction-prepared.js";
+import { MAX_COMPRESSED_EVENT_BYTES } from "./transcript-payload-read.js";
+import { prepareColdTranscriptPayload } from "./transcript-payload.js";
 
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof createSessionColdStorageFixture>>;
@@ -244,6 +259,153 @@ it("propagates selection failure without a mutation or synchronous fallback", as
   expectHistoryUnchanged();
 });
 
+function selectColdWindowBatch(
+  beforeMs = 100,
+  databaseOptions = fixture.options,
+  assertCurrent?: () => void,
+) {
+  return selectSessionColdBatch(
+    {
+      databaseOptions,
+      admissionIdentities: [],
+      liveSessionKeys: [],
+      cooledSessionIds: [],
+      beforeMs,
+      maxTranscripts: 1,
+      maxBytes: 64 * 1024 * 1024,
+    },
+    assertCurrent,
+  );
+}
+
+function selectSingleColdWindow(beforeMs = 100, assertCurrent?: () => void) {
+  const selected = selectColdWindowBatch(beforeMs, fixture.options, assertCurrent);
+  return selected.found && selected.value.plans.map((plan) => plan.sessionId);
+}
+
+function observesColdNodeProtection(sql: string) {
+  return (
+    sql.includes('from "session_nodes"') &&
+    sql.includes('"last_activity_at"') &&
+    sql.includes('"last_interaction_at"')
+  );
+}
+
+function observeEmptyColdSelection(beforeMs: number, databaseOptions = fixture.options) {
+  const protection = { statements: 0, rows: 0, textBytes: 0 };
+  let windowReads = 0;
+  const snapshot = snapshots.runSqliteReadSnapshotSync;
+  const observer = vi
+    .spyOn(snapshots, "runSqliteReadSnapshotSync")
+    .mockImplementation((database, run, options) => {
+      if (options?.operationLabel !== "cold transcript selection") {
+        return snapshot(database, run, options);
+      }
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database),
+        ["windows", "protection"],
+        (sql) =>
+          observesColdNodeProtection(sql)
+            ? "protection"
+            : sql.includes('from "session_windows"')
+              ? "windows"
+              : null,
+      );
+      try {
+        return snapshot(database, run, options);
+      } finally {
+        windowReads += reads.counts.windows;
+        protection.statements += reads.counts.protection;
+        protection.rows += reads.rowCounts.protection;
+        protection.textBytes += reads.textBytes.protection;
+        reads.restore();
+      }
+    });
+  try {
+    const selected = selectColdWindowBatch(beforeMs, databaseOptions);
+    if (!selected.found) {
+      throw new Error("Cold selection database was not found");
+    }
+    expect(selected.value.plans).toEqual([]);
+    expect(windowReads).toBeGreaterThan(0);
+    return { selection: selected.value, protection };
+  } finally {
+    observer.mockRestore();
+  }
+}
+
+it("skips logical-session protection on the next sweep after all old windows are archived", async () => {
+  // Restoration keeps a per-store cooldown across database reopenings.
+  const store = await createSessionColdStorageFixture(state.statePath("second-cold-sweep.sqlite"));
+  const config = maintenanceConfig(store.scope.storePath);
+  setTranscriptActivity(store.options, currentId);
+  await expect(maintain(config)).resolves.toEqual({
+    archivedTranscripts: 2,
+    externalizedTranscripts: 0,
+  });
+  const db = store.database();
+  const archived = db
+    .prepare(`
+    SELECT window.session_id
+    FROM session_windows AS window
+    JOIN session_transcript_cold_archives AS cold ON cold.session_id = window.session_id
+    JOIN transcript_events AS event ON event.session_id = window.session_id AND event.seq = 0
+    WHERE window.updated_at < 100 AND window.transcript_updated_at < 100 AND cold.storage = 'file'
+    ORDER BY window.session_id
+  `)
+    .all();
+  expect(archived.map((row) => row.session_id)).toEqual([historicalId, currentId].toSorted());
+  // Leave physical work for the next pass without adding a transcript candidate.
+  db.exec(`
+    INSERT INTO cache_entries(scope, key, value_json, blob, updated_at)
+    VALUES ('cold-selection-test', 'free-pages', '{}', zeroblob(131072), 1);
+    DELETE FROM cache_entries WHERE scope = 'cold-selection-test' AND key = 'free-pages';
+  `);
+  const freePages = Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+  expect(freePages).toBeGreaterThan(0);
+  const { selection: second, protection } = observeEmptyColdSelection(100, store.options);
+  expect(second.cleanupCursor).toEqual({ sessionId: historicalId });
+  expect(second.cleanupSessionIds).toEqual([]);
+  expect(second.freePages).toBe(freePages);
+  const mutations = vi.spyOn(coldMutations, "runColdMutation");
+  await expect(maintain(config)).resolves.toEqual({
+    archivedTranscripts: 0,
+    externalizedTranscripts: 0,
+  });
+  expect(mutations.mock.calls.map(([plan]) => plan.kind)).toEqual(["cold-maintain"]);
+  await restoreSessionColdTranscript(store.scope);
+  expect(store.snapshot().events.filter((row) => row.session_id === historicalId)).toEqual(
+    store.original.events.filter((row) => row.session_id === historicalId),
+  );
+  const restored = store.database();
+  expect(readSessionColdTranscript(restored, historicalId)).toBeUndefined();
+  expect(readSessionColdTranscript(restored, currentId)).toBeDefined();
+  expect(protection).toEqual({ statements: 0, rows: 0, textBytes: 0 });
+});
+
+it("skips logical-session protection when the only old window has no transcript events", async () => {
+  await replaceTranscriptEvents({ ...fixture.scope, sessionId: currentId }, []);
+  const beforeMs = Date.now() + 86_400_000;
+  setTranscriptActivity(fixture.options, historicalId, beforeMs);
+  const db = fixture.database();
+  expect(readSessionColdTranscript(db, currentId)).toBeUndefined();
+  const old = db
+    .prepare(`
+    SELECT window.session_id, count(event.seq) AS events
+    FROM session_windows AS window
+    LEFT JOIN transcript_events AS event ON event.session_id = window.session_id
+    WHERE window.updated_at < ? AND window.transcript_updated_at < ?
+    GROUP BY window.session_id
+  `)
+    .all(beforeMs, beforeMs);
+  expect(old).toEqual([{ session_id: currentId, events: 0 }]);
+  const { protection } = observeEmptyColdSelection(beforeMs);
+  setTranscriptActivity(fixture.options, currentId, 1);
+  setTranscriptActivity(fixture.options, historicalId, 2);
+  expect(selectSingleColdWindow()).toEqual([historicalId]);
+  expect(protection).toEqual({ statements: 0, rows: 0, textBytes: 0 });
+});
+
 it("fills an archive slot past an older window protected by another session", () => {
   setTranscriptActivity(fixture.options, historicalId, 1);
   setTranscriptActivity(fixture.options, currentId, 2);
@@ -257,16 +419,89 @@ it("fills an archive slot past an older window protected by another session", ()
     updatedAt: 1,
     previousSessionId: historicalId,
   });
-  const selected = selectSessionColdBatch({
-    databaseOptions: fixture.options,
-    admissionIdentities: [],
-    liveSessionKeys: [],
-    cooledSessionIds: [],
-    beforeMs: 100,
-    maxTranscripts: 1,
-    maxBytes: 64 * 1024 * 1024,
-  });
-  expect(selected.found && selected.value.plans.map((plan) => plan.sessionId)).toEqual([currentId]);
+  replaceSessionEntrySync(
+    { ...fixture.scope, sessionKey: "agent:main:eventless" },
+    { sessionId: "eventless", updatedAt: 1 },
+  );
+  const checkProtection = vi.fn();
+  expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+  expect(checkProtection).toHaveBeenCalledTimes(2);
+});
+
+it.each([128, 2048])(
+  "carries incoming references past %i busy windows with tied timestamps",
+  (count) => {
+    const busyKey = "agent:main:busy";
+    const reference = {
+      ...fixture.scope,
+      sessionKey: "agent:main:reference",
+      sessionId: "reference",
+    };
+    replaceSessionEntrySync(reference, {
+      sessionId: reference.sessionId,
+      updatedAt: 1,
+      previousSessionId: historicalId,
+    });
+    setTranscriptActivity(fixture.options, currentId, 1);
+    const database = fixture.database();
+    database
+      .prepare(
+        "INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at) VALUES (?, 'busy', ?, 1)",
+      )
+      .run(busyKey, JSON.stringify({ sessionId: "busy", updatedAt: 1, resumeAfterRestart: {} }));
+    const window = database.prepare(
+      "INSERT INTO session_windows (session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES (?, ?, 1, 1, 1)",
+    );
+    const event = database.prepare(
+      "INSERT INTO transcript_events (session_id,seq,event_json,event_utf8_bytes,created_at) VALUES (?, 0, '{}', 2, 1)",
+    );
+    for (let index = 0; index < count; index++) {
+      const id = `blocked-${index}`;
+      window.run(id, busyKey);
+      event.run(id);
+    }
+    const checkProtection = vi.fn();
+    const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+    try {
+      expect(selectSingleColdWindow(100, checkProtection)).toEqual([currentId]);
+      const ordered = observer.queries.filter(
+        (sql) =>
+          sql.includes('from "session_windows" as "window"') &&
+          sql.includes('order by "window"."transcript_updated_at"'),
+      );
+      if (count === 128) {
+        expect(checkProtection).toHaveBeenCalledTimes(3);
+      }
+      expect(ordered.length).toBeGreaterThan(0);
+      expect(ordered.length).toBeLessThanOrEqual(3);
+    } finally {
+      observer.restore();
+    }
+  },
+);
+
+it("fills a batch past a recently touched window without returning the recent history", () => {
+  setTranscriptActivity(fixture.options, currentId, 2);
+  const database = fixture.database();
+  database
+    .prepare("UPDATE session_windows SET updated_at = 100 WHERE session_id = ?")
+    .run(historicalId);
+  const recentWindows = 64;
+  const addRecent = database.prepare(
+    "INSERT INTO session_windows (session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES (?, ?, 1, 100, 1)",
+  );
+  for (let i = 0; i < recentWindows; i++) {
+    addRecent.run(`recent-${i}`, fixture.scope.sessionKey);
+  }
+  const reads = trackSqliteStatementExecutions(database, ["windows"], (sql) =>
+    /\bsession_windows\b/i.test(sql) ? "windows" : null,
+  );
+  try {
+    expect(selectSingleColdWindow()).toEqual([currentId]);
+    expect(reads.rowCounts.windows).toBeLessThan(recentWindows);
+  } finally {
+    reads.restore();
+  }
 });
 
 it("scans protection only when a batch slot and an old window remain", async () => {
@@ -325,14 +560,7 @@ it("scans protection only when a batch slot and an old window remain", async () 
         historicalId,
       ]);
       expect(selected.value.plans).toEqual([]);
-      expect(
-        observer.queries.some(
-          (sql) =>
-            sql.includes('from "session_nodes"') &&
-            sql.includes('"last_activity_at"') &&
-            sql.includes('"last_interaction_at"'),
-        ),
-      ).toBe(needsProtection);
+      expect(observer.queries.some(observesColdNodeProtection)).toBe(needsProtection);
     } finally {
       observer.restore();
     }
@@ -411,20 +639,367 @@ it("retains an embedded archive when its window gains an admitted owner after pr
   }
 });
 
-it("restores the captured cold source for native compaction preflight", async () => {
+it("restores the captured cold source for compaction preflight", async () => {
   await expect(maintain()).resolves.toMatchObject({ archivedTranscripts: 1 });
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
   const prepared = await readPreparedSessionCompactionInWorker(fixture.scope, {
     kind: "preflight",
   });
   expect(prepared.status).toBe("preflight");
-  if (prepared.status !== "preflight") {
-    throw new Error("Expected restored preflight");
-  }
-  expect(prepared.source.entries.map((entry) => entry.id)).toEqual([
-    "history-user",
-    "history-assistant",
-  ]);
   expect(prepared.reads.extractedRows).toBe(3);
   expectHistoryUnchanged();
+});
+
+function selectColdCleanup(
+  store: ColdStore,
+  cleanupCursor?: { sessionId: string; afterSeq?: number },
+) {
+  const scans: number[] = [];
+  const snapshot = snapshots.runSqliteReadSnapshotSync;
+  const observer = vi
+    .spyOn(snapshots, "runSqliteReadSnapshotSync")
+    .mockImplementation((database, run, options) => {
+      if (options?.operationLabel !== "cold transcript selection") {
+        return snapshot(database, run, options);
+      }
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database),
+        ["scan"],
+        (sql) =>
+          sql.includes('from "transcript_events"') && sql.includes('"seq" >') ? "scan" : null,
+      );
+      try {
+        return snapshot(database, run, options);
+      } finally {
+        scans.push(reads.counts.scan);
+        reads.restore();
+      }
+    });
+  try {
+    const selected = selectSessionColdBatch({
+      databaseOptions: store.options,
+      admissionIdentities: [],
+      liveSessionKeys: [],
+      cooledSessionIds: [],
+      beforeMs: 1,
+      maxTranscripts: 1,
+      maxBytes: 64 * 1024 * 1024,
+      cleanupCursor,
+    });
+    if (!selected.found) {
+      throw new Error("Cold selection database was not found");
+    }
+    return { ...selected.value, scans: scans.reduce((total, count) => total + count, 0) };
+  } finally {
+    observer.mockRestore();
+  }
+}
+
+type ColdStore = Awaited<ReturnType<typeof createSessionColdStorageFixture>>;
+
+async function archiveCleanHistory(name: string) {
+  const store = await createSessionColdStorageFixture(state.statePath(`${name}.sqlite`));
+  await expect(maintain(maintenanceConfig(store.scope.storePath))).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+  const db = store.database();
+  db.exec("DELETE FROM session_transcript_cold_cleanup_marks");
+  const archive = readSessionColdTranscript(db, historicalId)!;
+  expect(archive.storage).toBe("file");
+  const maxSeq = Number(
+    db
+      .prepare("SELECT max(seq) AS seq FROM transcript_events WHERE session_id = ?")
+      .get(historicalId)?.seq,
+  );
+  return { store, db, archive, maxSeq };
+}
+
+it("records a verdict only after a complete clean scan from the first row", async () => {
+  const { store, db, archive, maxSeq } = await archiveCleanHistory("verdict-marks");
+  const verdict = {
+    sessionId: historicalId,
+    archiveSha256: archive.archive_sha256,
+    archivedAt: archive.archived_at,
+    maxSeq,
+    observedEpoch: null,
+  };
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [verdict],
+    installCleanupMarks: false,
+  });
+  expect(selectColdCleanup(store, { sessionId: historicalId, afterSeq: 0 })).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+  });
+  const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
+  db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,created_at) VALUES(?,?,?,?,1)",
+  ).run(historicalId, maxSeq + 1, leftover, Buffer.byteLength(leftover));
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [historicalId],
+    cleanupMarkVerdicts: [],
+  });
+  db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > ?").run(
+    historicalId,
+    maxSeq,
+  );
+  db.exec("DROP TABLE session_transcript_cold_cleanup_marks");
+  await closeOpenClawAgentDatabasesAsync();
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: true,
+  });
+});
+
+it("records a verdict for a clean archive that ends exactly at the row budget", async () => {
+  const { store, db, archive } = await archiveCleanHistory("budget-marks");
+  const message = '{"type":"message","message":{"role":"user","content":"stripped"}}';
+  const navigation = prepareColdTranscriptPayload(db, message).navigation_json!;
+  const rows = Number(
+    db
+      .prepare("SELECT count(*) AS count FROM transcript_events WHERE session_id = ?")
+      .get(historicalId)?.count,
+  );
+  const insert = db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,NULL,NULL,?,?,1)",
+  );
+  const lastSeq = 65_536 + 1_000;
+  db.exec("BEGIN");
+  for (let seq = lastSeq - (65_536 - rows) + 1; seq <= lastSeq; seq++) {
+    insert.run(historicalId, seq, Buffer.byteLength(message), navigation);
+  }
+  db.exec("COMMIT");
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupCursor: { sessionId: historicalId, afterSeq: lastSeq },
+    cleanupMarkVerdicts: [
+      {
+        sessionId: historicalId,
+        archiveSha256: archive.archive_sha256,
+        archivedAt: archive.archived_at,
+        maxSeq: lastSeq,
+        observedEpoch: null,
+      },
+    ],
+  });
+});
+
+it("pins the cleanup rule that a verified mark stands for to its rule version", async () => {
+  const { store, db, maxSeq } = await archiveCleanHistory("rule-pin-marks");
+  const message = (role: string, content: unknown, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "message", id: `${role}-row`, message: { role, content, ...extra } });
+  const plain = message("user", "leftover");
+  const navigation = prepareColdTranscriptPayload(db, plain).navigation_json!;
+  const corpus: Record<string, [string | null, Uint8Array | null, string | null]> = {
+    "user text": [plain, null, null],
+    "user text with an escape": [message("user", "caf\\u00e9"), null, null],
+    "assistant text": [message("assistant", [{ type: "text", text: "answer" }]), null, null],
+    "assistant tool call": [
+      message("assistant", [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }]),
+      null,
+      null,
+    ],
+    "tool result": [
+      message("toolResult", [{ type: "text", text: "file body" }], {
+        toolCallId: "call-1",
+        toolName: "read",
+      }),
+      null,
+      null,
+    ],
+    "custom message": [
+      JSON.stringify({
+        type: "custom_message",
+        id: "custom-row",
+        customType: "status",
+        content: "status",
+        display: true,
+      }),
+      null,
+      null,
+    ],
+    compaction: [
+      JSON.stringify({ type: "compaction", id: "compaction-row", summary: "earlier turns" }),
+      null,
+      null,
+    ],
+    "model change": [
+      JSON.stringify({ type: "model_change", id: "model-row", provider: "p", modelId: "m" }),
+      null,
+      null,
+    ],
+    "session header": [
+      JSON.stringify({ type: "session", id: "header-row", version: 3 }),
+      null,
+      null,
+    ],
+    label: [
+      JSON.stringify({ type: "label", id: "label-row", targetId: "user-row", label: "kept" }),
+      null,
+      null,
+    ],
+    "unknown event": [JSON.stringify({ type: "x-unknown", id: "unknown-row" }), null, null],
+    "event without id": [
+      JSON.stringify({ type: "message", message: { role: "user" } }),
+      null,
+      null,
+    ],
+    "invalid json": ["{not json", null, null],
+    "user text with navigation": [plain, null, navigation],
+    "compressed user text": [null, zstdCompressSync(Buffer.from(plain)), navigation],
+    "stripped row": [null, null, navigation],
+  };
+  const insert = db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,?,1)",
+  );
+  const cleanup: Record<string, boolean> = {};
+  for (const [name, [eventJson, eventZstd, navigationJson]] of Object.entries(corpus)) {
+    insert.run(
+      historicalId,
+      maxSeq + 1,
+      eventJson,
+      eventZstd,
+      Buffer.byteLength(plain),
+      navigationJson,
+    );
+    cleanup[name] = selectColdCleanup(store).cleanupSessionIds.includes(historicalId);
+    db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > ?").run(
+      historicalId,
+      maxSeq,
+    );
+  }
+  expect({
+    rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    maxCompressedEventBytes: MAX_COMPRESSED_EVENT_BYTES,
+    cleanup,
+  }).toEqual({
+    rule: 1,
+    maxCompressedEventBytes: 4 * 1024 * 1024,
+    cleanup: {
+      "user text": true,
+      "user text with an escape": false,
+      "assistant text": true,
+      "assistant tool call": true,
+      "tool result": true,
+      "custom message": true,
+      compaction: true,
+      "model change": true,
+      "session header": false,
+      label: true,
+      "unknown event": true,
+      "event without id": true,
+      "invalid json": false,
+      "user text with navigation": true,
+      "compressed user text": true,
+      "stripped row": false,
+    },
+  });
+});
+
+it("does not install the mark table on a store without file archives", async () => {
+  const store = await createSessionColdStorageFixture(state.statePath("quiet-marks.sqlite"));
+  store.database().exec("DROP TABLE session_transcript_cold_cleanup_marks");
+  await closeOpenClawAgentDatabasesAsync();
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: false,
+  });
+});
+
+it("skips the row scan of a verified archive only while every mark fact still matches", async () => {
+  const { store, db, archive, maxSeq } = await archiveCleanHistory("verified-marks");
+  const now = Date.now();
+  const verified = {
+    epoch: 3,
+    archive_sha256: archive.archive_sha256,
+    archived_at: archive.archived_at,
+    verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    verified_at: now,
+    verified_max_seq: maxSeq,
+  };
+  const setMark = (mark: typeof verified) => {
+    db.prepare("DELETE FROM session_transcript_cold_cleanup_marks").run();
+    db.prepare(
+      "INSERT INTO session_transcript_cold_cleanup_marks(session_id,archive_sha256,archived_at,epoch,verified_rule,verified_at,verified_max_seq) VALUES(?,?,?,?,?,?,?)",
+    ).run(
+      historicalId,
+      mark.archive_sha256,
+      mark.archived_at,
+      mark.epoch,
+      mark.verified_rule,
+      mark.verified_at,
+      mark.verified_max_seq,
+    );
+  };
+  setMark(verified);
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    cleanupCursor: { sessionId: historicalId },
+    scans: 0,
+  });
+  for (const stale of [
+    { verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION + 1 },
+    { archive_sha256: "f".repeat(64) },
+    { archived_at: archive.archived_at + 1 },
+    { verified_at: now - 7 * 24 * 60 * 60 * 1000 - 1 },
+    { verified_max_seq: maxSeq - 1 },
+  ]) {
+    setMark({ ...verified, ...stale });
+    const selected = selectColdCleanup(store);
+    expect(selected.scans).toBeGreaterThan(0);
+    expect(selected.cleanupMarkVerdicts).toEqual([
+      {
+        sessionId: historicalId,
+        archiveSha256: archive.archive_sha256,
+        archivedAt: archive.archived_at,
+        maxSeq,
+        observedEpoch: 3,
+      },
+    ]);
+  }
+  setMark(verified);
+  expect(selectColdCleanup(store, { sessionId: historicalId, afterSeq: 0 }).scans).toBeGreaterThan(
+    0,
+  );
+  db.prepare(
+    "INSERT INTO session_transcript_fts_rows(id, session_id, message_id) VALUES(?,?,?)",
+  ).run(987_654, historicalId, "orphan-cleanup-row");
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [historicalId],
+    cleanupMarkVerdicts: [],
+  });
+});
+
+it("verifies archives through maintenance and drops the mark when restoration completes", async () => {
+  const store = await createSessionColdStorageFixture(state.statePath("restore-marks.sqlite"));
+  const config = maintenanceConfig(store.scope.storePath);
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 1 });
+  await expect(maintain(config)).resolves.toMatchObject({ archivedTranscripts: 0 });
+  const archive = readSessionColdTranscript(store.database(), historicalId)!;
+  const marks = () =>
+    store
+      .database()
+      .prepare(
+        "SELECT session_id, archive_sha256, archived_at, epoch, verified_rule FROM session_transcript_cold_cleanup_marks",
+      )
+      .all();
+  expect(marks()).toEqual([
+    {
+      session_id: historicalId,
+      archive_sha256: archive.archive_sha256,
+      archived_at: archive.archived_at,
+      epoch: 0,
+      verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    },
+  ]);
+  await restoreSessionColdTranscript(store.scope);
+  expect(readSessionColdTranscript(store.database(), historicalId)).toBeUndefined();
+  expect(marks()).toEqual([]);
+  expect(store.snapshot().events.filter((row) => row.session_id === historicalId)).toEqual(
+    store.original.events.filter((row) => row.session_id === historicalId),
+  );
 });

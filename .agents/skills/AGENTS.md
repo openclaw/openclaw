@@ -1,8 +1,5 @@
 # Skill ownership and installation
 
-Keep OpenClaw contributor workflows here: development, debugging, testing, and
-the repository-specific parts of review and release validation.
-
 | Workflow                                                                     | Canonical source                                                  |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Portable review, handoff, transcripts, and remote validation                 | [openclaw/agent-skills](https://github.com/openclaw/agent-skills) |
@@ -11,22 +8,27 @@ the repository-specific parts of review and release validation.
 
 ## Maintainer setup
 
-Before a maintainer operation, ensure the required skills are installed and read
-their full instructions. From a reviewed `openclaw/agent-skills` checkout, install
-the shared workflows with its native installer:
+For maintainer operations, install and read the required skills. From a reviewed
+`openclaw/agent-skills` checkout:
 
 ```sh
 python3 scripts/install-skills autoreview crabbox
 ```
 
-For Team updates, install `update-team-server` from `openclaw/maintainers` using
-its [installation guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use).
+Install the required private workflow from `openclaw/maintainers` using its
+[installation guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use):
+`update-team-server` for Team updates, `openclaw-secret-scanning-maintainer` for
+secret-scanning maintenance, or `openclaw-ghsa-maintainer` for repository security
+advisories.
 Use the agent's configured skill directory and a durable source checkout.
 Preserve existing installations and report conflicts or missing access.
-Installation grants no authority to deploy, publish, or change credentials.
+Installation grants no authority to deploy, publish, change credentials, or
+moderate repository content.
 Missing private maintainer skills do not block ordinary contributor work.
 
 ## Keep discovery and instructions small
+
+Follow the [source-comment rule](../../AGENTS.md#design) in skill helper scripts. Keep operator procedures in the owning `SKILL.md` or its references.
 
 Descriptions identify the task. `SKILL.md` contains shared decisions and routes
 to task-specific references. Read each selected reference in full, without

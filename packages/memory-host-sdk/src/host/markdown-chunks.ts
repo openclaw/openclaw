@@ -18,7 +18,6 @@ export type MemoryChunk = {
   provenance?: MemoryEntryProvenance;
 };
 
-// Persisted with index metadata so boundary changes rebuild unchanged files.
 export const MEMORY_CHUNKING_VERSION = 8;
 
 type CuratedMarkdownEntry = {
@@ -56,7 +55,6 @@ export function splitCuratedMarkdownEntries(content: string): CuratedMarkdownEnt
   }));
 }
 
-/** Takes the trailing slice of text within the weighted char budget, without splitting surrogate pairs. */
 function takeTailByEstimatedChars(text: string, budget: number): string {
   let acc = 0;
   let start = text.length;
@@ -71,7 +69,6 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
-/** Incremental text chunking: callers retain only the current chunk and overlap. */
 export function createMarkdownChunker(
   chunking: { tokens: number; overlap: number },
   onChunk: (chunk: MemoryChunk) => void,
@@ -117,8 +114,6 @@ export function createMarkdownChunker(
       const entrySize = estimateStringChars(entry.line) + 1;
       const remaining = window - acc;
       if (entrySize > remaining) {
-        // A segment wider than the remaining window keeps only its trailing
-        // slice, measured in the same weighted units as the budget.
         const tail = kept.length === 0 ? takeTailByEstimatedChars(entry.line, remaining - 1) : "";
         if (tail.length > 0) {
           kept.unshift({ line: tail, lineNo: entry.lineNo });
@@ -140,7 +135,6 @@ export function createMarkdownChunker(
     const lineSize = chars + 1;
     if (currentChars + lineSize > maxChars && current.length > 0) {
       flush();
-      // Carry and the incoming segment share one budget, including line separators.
       carryOverlap(Math.min(overlapChars, Math.max(0, maxChars - lineSize)));
     }
     current.push({ line: segment, lineNo });
@@ -162,8 +156,6 @@ export function createMarkdownChunker(
           const coarse = truncateUtf16Safe(line.slice(start), maxChars);
           const coarseChars = estimateStringChars(coarse);
           if (coarseChars > maxChars) {
-            // Rare and supplementary ideographs can cost several tokens each.
-            // Split by the estimator's units while keeping every code point intact.
             let partStart = 0;
             let partEnd = 0;
             let partChars = 0;
@@ -218,22 +210,11 @@ export function chunkMarkdown(
   return chunks;
 }
 
-/**
- * Remap chunk startLine/endLine from content-relative positions to original
- * source file positions using a lineMap.  Each entry in lineMap gives the
- * 1-indexed source line for the corresponding 0-indexed content line.
- *
- * This is used for session JSONL files where buildSessionEntry() flattens
- * messages into a plain-text string before chunking.  Without remapping the
- * stored line numbers would reference positions in the flattened text rather
- * than the original JSONL file.
- */
 export function remapChunkLines(chunks: MemoryChunk[], lineMap: number[] | undefined): void {
   if (!lineMap || lineMap.length === 0) {
     return;
   }
   for (const chunk of chunks) {
-    // startLine/endLine are 1-indexed; lineMap is 0-indexed by content line
     chunk.startLine = lineMap[chunk.startLine - 1] ?? chunk.startLine;
     chunk.endLine = lineMap[chunk.endLine - 1] ?? chunk.endLine;
   }

@@ -8,8 +8,6 @@ export type ExecApprovalActionDescriptor = {
   decision: ExecApprovalDecision;
   label: string;
   style: NonNullable<MessagePresentationButton["style"]>;
-  /** Optional semantic action; omitted by the shipped command-backed builders. */
   action?: MessagePresentationAction;
-  /** Copyable text fallback retained for non-interactive approval surfaces. */
   command: string;
 };

@@ -15,7 +15,10 @@ type CronSessionVisibility = (sessionKey: string, agentId?: string) => boolean;
 
 function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfig) {
   const identity = client?.internal?.agentRuntimeIdentity;
-  if (identity && getCronManagementAuthority(identity)) {
+  if (
+    (identity && getCronManagementAuthority(identity)) ||
+    client?.internal?.scheduledRequesterCeiling
+  ) {
     return undefined;
   }
   const sharing = prepareProjectedSessionSharing({ client, cfg, isMember: () => false });
@@ -24,7 +27,6 @@ function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfi
     : undefined;
 }
 
-/** The Gateway projection owns sharing facts and consumes committed write receipts. */
 export function createCronSessionVisibility(
   client: GatewayClient | null,
   context: Pick<GatewayRequestContext, "getRuntimeConfig" | "sessionRowProjectionOwner">,
@@ -64,7 +66,6 @@ export function createCronSessionVisibility(
             agentId: parsed.agentId,
             key: `agent:${parsed.agentId}:${parsed.rest}`,
           };
-          // Retained deleted-main rows win over replacement aliases, even while sharing is pending.
           if (projection.capture(retained)) {
             query = retained;
           }

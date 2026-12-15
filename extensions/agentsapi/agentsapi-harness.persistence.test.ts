@@ -40,8 +40,6 @@ const { createSession, fetchWithSsrFGuardMock, resolveProviderAuth } = vi.hoiste
     vi.fn<typeof import("openclaw/plugin-sdk/ssrf-runtime").fetchWithSsrFGuard>(),
 }));
 
-// Keep the registered harness, input formatting, host generation, binding lifecycle,
-// SQLite stores, and input file preparation real; provider execution stays mocked.
 vi.mock("./agentsapi-session.js", () => ({ createAgentsApiSession: createSession }));
 vi.mock("./agentsapi-prompt.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agentsapi-prompt.js")>()),
@@ -70,7 +68,6 @@ beforeEach(() => {
   fetchWithSsrFGuardMock.mockReset().mockImplementation(() => {
     throw new Error("Unexpected live request in the Agents API persistence fixture");
   });
-  // Keep harness deadlines virtual, but share real clocks and heartbeats with SQLite lease workers.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
   createSession.mockImplementation(createCompletedSessionFactory());
@@ -93,7 +90,6 @@ it.each([true, false])("sends only enabled forwarding surfaces: %s", async (enab
     "session-fixture",
     async (client) => {
       const { params } = client;
-      // Exercise the official SDK's serialized create request, not a preassembled tool list.
       client.create.mockRestore();
       const requests: unknown[] = [];
       fetchWithSsrFGuardMock.mockImplementation(async ({ url, init, beforeRequest }) => {
@@ -150,7 +146,6 @@ it.each([true, false])("sends only enabled forwarding surfaces: %s", async (enab
         client.run({
           config,
           runId,
-          // Match the native-only allowlist that does not itself disable MCP forwarding.
           ...(!enabled ? { toolsAllow: nativeTools } : {}),
           hostCapabilities: { ...params.hostCapabilities, createToolSurfaceAsync: construct },
         });
@@ -231,8 +226,6 @@ it("seeds a fresh isolated runtime with prior work without replaying it after re
         expect.stringContaining("Report the remaining work."),
       ]);
       expect(client.message.mock.calls.every(([, prompt]) => !prompt.includes("PR 42"))).toBe(true);
-      // Switching away does not delete this binding. Import the missing local
-      // exchange when returning, then stop importing it after native completion.
       await (
         await SessionManager.openAsync(params.sessionTarget!, params.workspaceDir)
       ).appendMessageAsync({
@@ -271,7 +264,6 @@ it("retains immutable forwarding bindings across policy changes and permits expl
       };
       await openStore().register(params.sessionId, original);
       const cancel = vi.spyOn(AgentsApiClient.prototype, "cancel").mockResolvedValue();
-      // Explicit defaults must still accept the exact pre-policy persisted identity.
       await client.run();
       for (const restricted of [
         { gatewayTools: false, mcpServers: true },
@@ -285,7 +277,6 @@ it("retains immutable forwarding bindings across policy changes and permits expl
       expect(client.create).not.toHaveBeenCalled();
       expect(client.update).toHaveBeenCalledTimes(1);
       expect(client.message).toHaveBeenCalledTimes(1);
-      // Cleanup must still work after restart, without accepting the new policy for resume.
       await client.restart();
       client.session.mockResolvedValue({
         ...createHostedSession("in_progress"),
@@ -346,7 +337,6 @@ it("skips canonical empty media slots while preserving numbered originals and so
       const upload = vi
         .spyOn(AgentsApiClient.prototype, "uploadFile")
         .mockResolvedValue({ status: "uploaded" });
-      // Canonical hydration keeps serialized null slots as empty positional facts.
       const empty = { transcribed: false };
       let media: NonNullable<AgentHarnessAttemptParamsV2["media"]> = Array.from(
         { length: 51 },
@@ -396,7 +386,6 @@ it("continues with original attachments on the same hosted session disconnected 
   await withPersistenceFixture(
     "image-session",
     async ({ params, create, message, session, run }) => {
-      // Attachment transport owns the session/environment lookup in this fixture.
       session.mockRestore();
       const upload = vi.spyOn(AgentsApiClient.prototype, "uploadFile");
       let uploadedCount = 0;
@@ -806,7 +795,6 @@ function expectNoCalls(...mocks: unknown[]) {
   mocks.forEach((mock) => expect(mock).not.toHaveBeenCalled());
 }
 
-// v2026.9.9 stores the hash of [model.id, resolvedApiKey], not configFingerprint.
 it("upgrades a v2026.9.9 hosted binding without replacing its remote session", () =>
   withOpenClawTestState({ label: "agentsapi-stable-upgrade" }, async (state) => {
     const params = await createAttempt(state.stateDir);
@@ -960,7 +948,6 @@ it("fences legacy migration when generation, lease, or source changes during acc
 it("resumes a shipped self-hosted binding with an expired lease without adopting an executor owner", () =>
   withMigration(
     async ({ params, store, client, harness }) => {
-      // Exact v2026.9.9 producer identity, with its workspace-dependent environment.
       const environment = { type: "self_hosted", workspace_directory: params.workspaceDir };
       const row = {
         sessionId: legacy.sessionId,

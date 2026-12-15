@@ -1,11 +1,3 @@
-/**
- * node --expose-gc scripts/perf/worker-task-transfer-list-measure.mjs BASE_HOST CANDIDATE_HOST
- * Five alternating AB/BA passes, 1M calls per CPU arm and 10k per allocation arm.
- * Extracts the actual host method and PostgreSQL list owner to avoid starting the
- * unrelated Gateway services. Covers warm tasks and first-task admission/PG ports;
- * input payloads are unchanged. This measures preparation, not native IPC or a Gateway.
- * Accept lower allocation/work with equivalent ordered ports and no consistent CPU loss.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
