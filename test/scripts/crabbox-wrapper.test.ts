@@ -4809,6 +4809,7 @@ process.on("exit", () => {
     ["aws", true, "transport"],
     ["aws", false, "transport"],
     ["aws", false, "arbitrary"],
+    ["aws", false, "native-git-lifetime"],
     ["boat", false, "arbitrary"],
     ["boat", false, "native-git-lifetime"],
     ["boat", false, "unpublished"],
@@ -4952,7 +4953,7 @@ process.on("exit", () => {
       git(origin, ["add", "-f", "tracked.ignored"]);
       writeFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
-        'import fs from "node:fs"; if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2))); process.stdout.write("transport fixture reached\\n");\n',
+        'import fs from "node:fs"; import { execFileSync } from "node:child_process"; if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2))); if (process.env.TRANSPORT_FIXTURE_GIT) { const git = args => execFileSync("git", args, { encoding: "utf8" }).trim(); fs.writeFileSync(process.env.TRANSPORT_FIXTURE_GIT, JSON.stringify({ tree: git(["rev-parse", "HEAD^{tree}"]), status: git(["status", "--porcelain=v1"]) })); } process.stdout.write("transport fixture reached\\n");\n',
       );
       copyFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
@@ -5403,10 +5404,25 @@ require('node:module').syncBuiltinESMExports();`,
             mode === "direct" ? 0o100 : 0,
           );
           expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
-          expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+          expect(
+            lstatSync(nativeGit).ino,
+            "native transport Git owner must survive source payloads",
+          ).toBe(nativeStat.ino);
           expect(git(receiver, ["rev-parse", "HEAD"])).toBe(nativeHead);
           expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
           expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+          if (mode === "direct") {
+            expect(git(receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
+              git(origin, ["rev-parse", "HEAD^{tree}"]),
+            );
+            const repeated = receive("native-reused", sent, { remoteArgs: sent.remoteArgs });
+            expect(repeated.result.status, failureDetail(repeated.result)).toBe(0);
+            expect(JSON.parse(repeated.result.stdout)).toEqual(observed);
+            expect(lstatSync(nativeGit).ino).toBe(nativeStat.ino);
+            expect(git(receiver, ["rev-parse", "HEAD"])).toBe(nativeHead);
+            expect(readFileSync(path.join(nativeGit, "index"))).toEqual(nativeIndex);
+            expectFileText(nativeGit, "crabbox/manifest", "native sync receipt\n");
+          }
           expect(
             readdirSync(receiver).filter((name) => name.startsWith(".openclaw-source-")),
           ).toEqual([]);
@@ -5586,7 +5602,9 @@ require('node:module').syncBuiltinESMExports();`,
         const sent = runSender();
         const first = receive("reused", sent);
         expect(first.result.status, failureDetail(first.result)).toBe(0);
-        expect(git(first.receiver, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+        expect(git(first.receiver, ["rev-parse", "--is-shallow-repository"])).toBe(
+          provider === "aws" ? "false" : "true",
+        );
         const capturedMode = git(first.receiver, ["ls-tree", "HEAD", "--", "mode.sh"]);
         expect(capturedMode).toMatch(/^100755 blob /u);
         const retained = ["unchanged.bin", "alias", "directory-alias"].map((file) => ({
@@ -5602,7 +5620,9 @@ require('node:module').syncBuiltinESMExports();`,
         expect(reused.result.status, failureDetail(reused.result)).toBe(0);
         expect(reused.result.stdout).toBe("transport fixture reached\n");
         expect(git(reused.receiver, ["rev-parse", "origin/main"])).toBe(base);
-        expect(git(reused.receiver, ["rev-parse", "HEAD^"])).toBe(base);
+        expect(git(reused.receiver, ["rev-parse", provider === "aws" ? "HEAD" : "HEAD^"])).toBe(
+          base,
+        );
         expect(existsSync(path.join(reused.receiver, ".git/objects/info/alternates"))).toBe(false);
         expect(git(reused.receiver, ["ls-tree", "HEAD", "--", "mode.sh"])).toBe(capturedMode);
         for (const { file, stat } of retained) {
@@ -5910,22 +5930,20 @@ require('node:module').syncBuiltinESMExports();`,
         ] as const) {
           const sent = runSender("direct", ["run", "--provider", provider, "--", ...args]);
           const argvPath = path.join(root, `${name}-argv.json`);
+          const gitPath = path.join(root, `${name}-git.json`);
           const accepted = receive(name, sent, {
-            extraEnv: { TRANSPORT_FIXTURE_ARGV: argvPath },
+            extraEnv: { TRANSPORT_FIXTURE_ARGV: argvPath, TRANSPORT_FIXTURE_GIT: gitPath },
             nativeSeed: false,
           });
           expect(accepted.result.status, failureDetail(accepted.result)).toBe(0);
           expect(accepted.result.stdout).toBe("transport fixture reached\n");
           expect(readJson(argvPath)).toEqual([special]);
+          expect(readJson(gitPath)).toEqual({
+            tree: git(producer, ["rev-parse", "HEAD^{tree}"]),
+            status: "",
+          });
           expect(existsSync(path.join(accepted.receiver, "injected"))).toBe(false);
-          if (provider === "boat") {
-            expect(existsSync(path.join(accepted.receiver, ".git"))).toBe(false);
-          } else {
-            expect(git(accepted.receiver, ["rev-parse", "HEAD^{tree}"])).toBe(
-              git(producer, ["rev-parse", "HEAD^{tree}"]),
-            );
-            expect(git(accepted.receiver, ["status", "--porcelain=v1"])).toBe("");
-          }
+          expect(existsSync(path.join(accepted.receiver, ".git"))).toBe(false);
           const rejected = receive(
             `${name}-missing`,
             { ...sent, bundle: undefined },
