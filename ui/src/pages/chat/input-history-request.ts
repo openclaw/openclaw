@@ -4,7 +4,11 @@ import { t } from "../../i18n/index.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureOlderHistoryWindow } from "./chat-history-request.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { handleChatInputHistoryKey, type ChatInputRecall } from "./input-history.ts";
+import {
+  handleChatInputHistoryKey,
+  recallPrefixEnd,
+  type ChatInputRecall,
+} from "./input-history.ts";
 
 export type RecallPage = ReturnType<typeof captureOlderHistoryWindow>;
 const olderPrompts = lazyModule(() => import("./input-history-older.ts"));
@@ -25,12 +29,7 @@ export function createInputHistoryNavigation(
       page = captureOlderHistoryWindow(state);
       pages.set(round, page);
     }
-    if (
-      index >= round.items.length &&
-      !page.selector &&
-      (state.chatMessages[0] === round.firstMessage ||
-        !state.chatMessages.includes(round.firstMessage))
-    ) {
+    if (index >= round.items.length && !page.selector && recallPrefixEnd(state, round) <= 0) {
       return null;
     }
     const { chatMessage } = state;

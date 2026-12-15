@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatRecallEnglish } from "../../i18n/locales/en-chat-recall.ts";
 import {
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
@@ -21,10 +22,13 @@ import type { RecallPage } from "./input-history-request.ts";
 import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
+  recallPrefixEnd,
   selectChatInput,
   inputIdentity,
   type ChatInputRecall,
 } from "./input-history.ts";
+
+registerChatRecallEnglish();
 
 function appendOlderInputs(
   items: ChatInputRecall["items"],
@@ -137,8 +141,11 @@ export async function readInput(
     }
     const messages = state.chatMessages;
     if (round.firstMessage !== messages[0]) {
-      appendOlderInputs(items, messages, messages.indexOf(round.firstMessage));
-      round.firstMessage = messages[0];
+      const end = recallPrefixEnd(state, round);
+      if (end > 0) {
+        appendOlderInputs(items, messages, end);
+        round.firstMessage = messages[0];
+      }
       if (index < items.length) {
         continue;
       }
@@ -170,7 +177,9 @@ export async function readInput(
           (!next.olderCursor || ("cursor" in requested && requested.cursor === next.olderCursor)))
       ) {
         page.selector = "cursor" in requested ? chatHistoryBoundarySelector(state) : null;
-        errorState(t("chat.thread.earlierInterrupted"));
+        errorState(
+          page.selector ? t("chat.composer.recallRetry") : t("chat.composer.recallExhausted"),
+        );
         return false;
       }
       page.selector = next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null;

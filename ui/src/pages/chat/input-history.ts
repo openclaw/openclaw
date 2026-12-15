@@ -1,6 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
-import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
+import {
+  nativeHistoryMessageSourceId,
+  nativeHistoryMessageSourceIdentity,
+} from "../../lib/chat/history-message-identity.ts";
 import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 
@@ -27,6 +30,21 @@ export type ChatInputRecall = {
   draft: ChatInputDraft;
   pending?: { controller: AbortController; result: Promise<boolean>; current(): boolean };
 };
+
+export function recallPrefixEnd(state: ChatInputHistoryState, round: ChatInputRecall): number {
+  const { chatMessages: rows, currentSessionId } = state;
+  if (round.sessionId !== currentSessionId) {
+    return -1;
+  }
+  const reference = rows.indexOf(round.firstMessage);
+  if (reference >= 0 || !currentSessionId?.trim()) {
+    return reference;
+  }
+  const source = nativeHistoryMessageSourceIdentity(round.firstMessage);
+  return source?.startsWith("id:")
+    ? rows.findIndex((row) => nativeHistoryMessageSourceIdentity(row) === source)
+    : -1;
+}
 
 type HistoryItem = ChatInputRecall["items"][number];
 

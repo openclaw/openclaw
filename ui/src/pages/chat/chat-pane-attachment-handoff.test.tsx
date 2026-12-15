@@ -46,6 +46,7 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { createInputHistoryNavigation } from "./input-history-request.ts";
 import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
@@ -254,6 +255,93 @@ describe("cross-region Home composer ownership", () => {
     expect(page.current.chatMentions).toEqual(mentions);
     expect(dock.current.chatInputRecall).toBeUndefined();
   });
+
+  it.each([
+    ["shared row", false, true],
+    ["hydrated ID", false, true],
+    ["hydrated ID", true, true],
+    ["prefer exact row", false, true],
+    ["same text and sequence only", false, false],
+    ["sequence without ID", false, false],
+    ["another transcript", false, false],
+    ["unknown transcript", false, false],
+    ["imported ID collision", false, false],
+  ] as const)(
+    "uses only a local same-transcript prefix on handoff: %s (cursor=%s)",
+    async (mode, cursor, advances) => {
+      const view = home("agent:main:one");
+      const request = vi.fn();
+      Object.assign(view.owner, { request });
+      const { page } = view;
+      const dock = dockFrom(view);
+      for (const pane of [dock.current, page.current]) {
+        pane.connected = true;
+        pane.currentSessionId = mode === "unknown transcript" ? null : "same-session";
+        pane.chatHistoryPagination = cursor
+          ? { hasMore: true, olderCursor: "unneeded" }
+          : { hasMore: false };
+        pane.chatLocalInputHistoryBySession = {};
+      }
+      const row = (seq: number, id = "row-" + seq, source?: string) => ({
+        role: seq % 2 ? "user" : "assistant",
+        timestamp: seq,
+        content: "message " + seq,
+        __openclaw: {
+          ...(mode === "sequence without ID" ? {} : { id }),
+          seq,
+          ...(source
+            ? { importedFrom: "claude-cli", cliSessionId: source, externalId: "external" }
+            : {}),
+        },
+      });
+      const imported = mode === "imported ID collision";
+      const anchor = row(203, "row-203", imported ? "one" : undefined);
+      const copy = row(
+        203,
+        mode === "same text and sequence only" ? "other" : "row-203",
+        imported ? "two" : undefined,
+      );
+      if (mode === "another transcript") {
+        page.current.currentSessionId = "different-session";
+      }
+      const exact = mode === "shared row" || mode === "prefer exact row";
+      dock.current.chatMessages = [anchor, row(204)];
+      const transcript = [
+        ...(mode === "prefer exact row" ? [copy] : []),
+        row(201),
+        row(202),
+        exact ? anchor : copy,
+        row(204),
+      ];
+      page.current.chatMessages = transcript;
+      const originalRows = [...transcript];
+      const draft = "Ask @Sam tomorrow";
+      const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+      dock.current.chatMentions = mentions;
+      dock.edit(draft);
+      const gateway = createApplicationGateway().gateway;
+      const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+      const down = { ...up, key: "ArrowDown" } as const;
+      expect(await createInputHistoryNavigation(dock.current, gateway)(up)).toBe(true);
+      dock.view.presented = false;
+      page.view.presented = true;
+      page.handoff.claim();
+      expect(page.current.chatMessage).toBe("message 203");
+      const press = createInputHistoryNavigation(page.current, gateway);
+      expect(await press(up)).toBe(advances);
+      if (advances) {
+        expect(page.current.chatMessage).toBe("message 201");
+        expect(await press(down)).toBe(true);
+      }
+      expect(page.current.chatMessage).toBe("message 203");
+      expect(await press(down)).toBe(true);
+      expect(page.current.chatMessage).toBe(draft);
+      expect(page.current.chatMentions).toEqual(mentions);
+      expect(page.current.chatMessages).toBe(transcript);
+      expect(transcript).toEqual(originalRows);
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["complete", "remove"] as const)(
     "retains pending file custody through handoffs and source disposal (%s)",

@@ -375,6 +375,40 @@ it.each(["missing", "repeated", "reset"] as const)(
   },
 );
 
+it("guides recall retry only while its boundary selector survives", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({
+      messages: [],
+      hasMore: true,
+      olderCursor: "older-2",
+      sessionId: "session-id",
+    })
+    .mockResolvedValueOnce({ windowReset: true, messages: [], sessionId: "session-id" });
+  const { state } = createNativeShowEarlierPane(request, 203);
+  state.currentSessionId = "session-id";
+  state.chatMessages = [
+    { ...nativeHistoryMessage(203), __openclaw: { id: "anchor", seq: 203 } },
+    nativeHistoryMessage(204),
+  ];
+  state.handleChatDraftChange("Unsent draft");
+  const up = () => state.handleChatInputHistoryKey(recallKey("ArrowUp"));
+  expect(await up()).toBe(true);
+  expect(await up()).toBe(false);
+  expect(state.chatError).toMatch(/ArrowUp.*retry/u);
+  expect(await up()).toBe(false);
+  expect(state.chatError).toMatch(/draft.*ArrowDown.*reload/u);
+  expect(state.chatError).not.toContain("ArrowUp");
+  expect(up()).toBe(false);
+  expect(request.mock.calls.map(([, params]) => params.cursor ?? params.messageId)).toEqual([
+    "older-2",
+    "anchor",
+  ]);
+  expect(state.chatMessage).toBe("message 203");
+  await state.handleChatInputHistoryKey(recallKey("ArrowDown"));
+  expect(state.chatMessage).toBe("Unsent draft");
+});
+
 it("does not consume another Up when the rejected boundary has no replacement", async () => {
   const request = vi.fn().mockResolvedValue({ windowReset: true, sessionId: "session-id" });
   const { state } = createNativeShowEarlierPane(request, 203);
