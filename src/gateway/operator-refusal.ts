@@ -69,6 +69,15 @@ const refusalCauses = {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",
   },
+  "gateway-tool-policy-denies": {
+    why: "This Gateway's tool policy does not allow it.",
+    nextStep: "Ask a Gateway admin to change the Gateway-wide tool policy.",
+  },
+  "portal-session-required": {
+    why: "An environment ID does not grant access to its conversation.",
+    nextStep:
+      "Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
+  },
   "channel-access-ended": {
     why: "The sender no longer has access to this channel.",
     nextStep: "Review the channel access settings, then ask the sender to send it again.",
