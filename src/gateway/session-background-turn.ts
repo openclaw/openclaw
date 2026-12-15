@@ -1,5 +1,9 @@
+import { isPossiblyTruncatedTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
-import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
+import {
+  applySessionEntryReplacements,
+  waitForSessionTranscriptProjection,
+} from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
@@ -149,15 +153,21 @@ export async function saveWorkflowResult(
     await import("../config/sessions/transcript.runtime.js");
   const { buildBackgroundResultMessage } = await import("../sessions/background-session-result.js");
   const target = { sessionKey: destination.key, agentId, storePath };
+  const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
+  const { readTranscriptEventMessage } =
+    await import("../config/sessions/session-accessor.sqlite-read.js");
+  const idempotencyKey = "workflow-result:" + destination.runId;
   const isReply = typeof result !== "object";
   let text = isReply ? result : "interrupted" in result ? result.interrupted : result.notice;
   if (isReply) {
-    const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
     const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
-    const { readTranscriptEventMessage } =
-      await import("../config/sessions/session-accessor.sqlite-read.js");
+    const scope = { agentId, storePath, sessionKey: sourceKey, sessionId: destination.sourceId };
+    if (!text || isPossiblyTruncatedTerminalReply(text)) {
+      await waitForSessionTranscriptProjection(scope);
+      text = undefined;
+    }
     const source = await findTranscriptEvent(
-      { agentId, storePath, sessionKey: sourceKey, sessionId: destination.sourceId },
+      scope,
       { kind: "visible-final", runId: destination.executionRunId ?? destination.runId },
       undefined,
       "background-result",
@@ -169,18 +179,50 @@ export async function saveWorkflowResult(
   if (!text) {
     return { ok: false, reason: "No visible workflow reply was saved." };
   }
-  return appendExactAssistantMessageToSessionTranscript({
-    ...target,
-    ...sessionEntryViewPrecondition(destination),
-    assertCurrent,
-    message: buildBackgroundResultMessage({
+  const append = (message: ReturnType<typeof buildBackgroundResultMessage>) =>
+    appendExactAssistantMessageToSessionTranscript({
       ...target,
-      sessionId: destination.sessionId,
-      text,
-      idempotencyKey: "workflow-result:" + destination.runId,
-      provenance: { kind: "session", sessionKey: sourceKey },
-      displayOnly: !isReply,
-      stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
-    }),
+      ...sessionEntryViewPrecondition(destination),
+      assertCurrent,
+      message,
+    });
+  const message = buildBackgroundResultMessage({
+    ...target,
+    sessionId: destination.sessionId,
+    text,
+    idempotencyKey,
+    provenance: { kind: "session", sessionKey: sourceKey },
+    displayOnly: !isReply,
+    stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
   });
+  try {
+    return await append(message);
+  } catch (error) {
+    if (
+      !isReply ||
+      !(error instanceof Error) ||
+      error.name !== "TranscriptTurnAdmissionConflictError"
+    ) {
+      throw error;
+    }
+    const prior = await findTranscriptEvent(
+      { ...target, sessionId: destination.sessionId },
+      { kind: "idempotency", key: idempotencyKey },
+      undefined,
+      "background-result",
+    );
+    const stored = prior && readTranscriptEventMessage(prior.event);
+    if (
+      !stored ||
+      stored.stopReason !== "stop" ||
+      stored.openclawModelPlacement === message.openclawModelPlacement
+    ) {
+      throw error;
+    }
+    return append({
+      ...message,
+      excludeFromContext: stored.excludeFromContext === true ? true : undefined,
+      openclawModelPlacement: stored.openclawModelPlacement === "pending" ? "pending" : undefined,
+    });
+  }
 }

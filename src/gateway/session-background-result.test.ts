@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { sanitizeAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -11,6 +12,7 @@ import {
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -76,7 +78,7 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
   });
 });
 
-it.each(["done", "stopped", "transcript-only"] as const)(
+it.each(["done", "stopped", "transcript-only", "long"] as const)(
   "delivers a %s workflow once without making the original a child",
   async (status) => {
     await withOpenClawTestState({}, async (state) => {
@@ -132,6 +134,8 @@ it.each(["done", "stopped", "transcript-only"] as const)(
         throw new Error("Missing workflow destination");
       }
       expect(route.key).toBe(key);
+      const answer =
+        status === "long" ? "Verified stock. ".repeat(350) + "End of report." : "complete";
       const settle = (id: string, text: string, endedAt = 200) =>
         persistGatewaySessionLifecycleEvent({
           sessionKey,
@@ -147,7 +151,7 @@ it.each(["done", "stopped", "transcript-only"] as const)(
                 ? { aborted: true, stopReason: "aborted" }
                 : status === "transcript-only"
                   ? {}
-                  : { terminalReply: { disposition: "visible", text } }),
+                  : { terminalReply: sanitizeAgentRunTerminalReply(text) }),
             },
           },
         });
@@ -157,8 +161,9 @@ it.each(["done", "stopped", "transcript-only"] as const)(
         );
       await settle("another-run", "other");
       expect(await messages()).toEqual([]);
-      if (status === "transcript-only") {
-        await settle(runId, "complete", 150);
+      const late = status === "transcript-only" || status === "long";
+      if (late) {
+        await settle(runId, answer, 150);
         expect(await messages()).toEqual([]);
         await persistSessionTranscriptTurn(
           { ...scope, sessionId: source.sessionId },
@@ -167,7 +172,7 @@ it.each(["done", "stopped", "transcript-only"] as const)(
               message: {
                 role: "assistant",
                 stopReason: "stop",
-                content: id === runId ? "complete" : "other",
+                content: id === runId ? answer : "other",
                 __openclaw: { runId: id },
               },
             })),
@@ -175,14 +180,17 @@ it.each(["done", "stopped", "transcript-only"] as const)(
           },
         );
       }
-      await settle(runId, "complete");
-      expect(read()?.$backgroundTurn?.endedAt).toBe(status === "transcript-only" ? 150 : 200);
-      const expected = status === "stopped" ? "workflow" : "complete";
+      await settle(runId, answer);
+      expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
+      const expected = status === "stopped" ? "workflow" : answer;
       const result = await messages();
       const replay = (outcome: string | { interrupted: string }) =>
         saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
+      const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
       expect(
-        await replay(status === "stopped" ? { interrupted: expected } : expected),
+        status === "long"
+          ? await withSessionTurn({ ...target, sessionId: entry.sessionId }, repeat)
+          : await repeat(),
       ).toMatchObject({ ok: true });
       expect(result).toMatchObject([
         {
@@ -196,7 +204,7 @@ it.each(["done", "stopped", "transcript-only"] as const)(
         },
       ]);
       expect(await messages()).toEqual(result);
-      await settle(runId, "complete");
+      await settle(runId, answer);
       if (status === "stopped") {
         await expect(replay("complete")).rejects.toThrow("conflicts with the admitted message");
       }
