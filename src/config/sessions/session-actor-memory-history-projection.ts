@@ -279,7 +279,10 @@ export function readSessionActorMemoryProjection(
     );
     const omittedOversized = maxMessages > 0 && end > 0 && start === end;
     const consumedStart = omittedOversized ? end - 1 : start;
-    const rows = history.slice(start, end);
+    const retained = changed
+      ? 0
+      : resolveIntegerOption(options.retainedNewestMessages, 0, { min: 0, max: end - start });
+    const rows = history.slice(start, end - retained);
     return {
       messages: messages(rows, start, resolveTranscriptStandInThresholdBytes(maxBytes)),
       totalMessages: history.length,

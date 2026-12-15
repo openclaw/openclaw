@@ -150,6 +150,7 @@ type ChatDisplayProjectionResult = {
   turnBoundaryPending: PendingTurnBoundary;
   assistantErrorPending: boolean;
   assistantErrorRecoveryObserved: boolean;
+  assistantMergeCandidatesObserved?: true;
   commentaryFallbacksObserved?: true;
 };
 
@@ -682,12 +683,16 @@ export function projectRecoveredChatMessages(
   options?: ChatDisplayProjectionOptions,
 ): Pick<
   ChatDisplayProjectionResult,
-  "messages" | "turnBoundaryPending" | "commentaryFallbacksObserved"
+  | "messages"
+  | "turnBoundaryPending"
+  | "assistantMergeCandidatesObserved"
+  | "commentaryFallbacksObserved"
 > {
   const projectedErrors = projectEmptyAssistantErrorMessages(messages);
-  const normalizationMaxChars = projectedErrors.some(
+  const assistantMergeCandidatesObserved = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
-  )
+  );
+  const normalizationMaxChars = assistantMergeCandidatesObserved
     ? Number.MAX_SAFE_INTEGER
     : (options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS);
   const sanitizedMessages = sanitizeChatHistoryMessages(projectedErrors, normalizationMaxChars, {
@@ -724,6 +729,7 @@ export function projectRecoveredChatMessages(
       options?.resolveCurrentUserProfileDisplay,
     ),
     turnBoundaryPending: filtered.turnBoundaryPending,
+    ...(assistantMergeCandidatesObserved && { assistantMergeCandidatesObserved: true as const }),
     ...(commentaryFallbacksObserved && { commentaryFallbacksObserved: true as const }),
   };
   options?.subagentCoordination?.assertCurrent?.();

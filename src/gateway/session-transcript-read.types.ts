@@ -114,6 +114,7 @@ export type SessionTranscriptPageOptions = TranscriptReadWindowOptions &
     recentAtHead?: TranscriptRecentReadLimits;
     maxBytes?: number;
     allowOversizedFirst?: boolean;
+    retainedNewestMessages?: number;
   };
 
 export type SessionTranscriptReader = {

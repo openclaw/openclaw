@@ -472,6 +472,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     beforeSeq?: number;
     maxBytes?: number;
     allowOversizedFirst?: boolean;
+    retainedNewestMessages?: number;
     recentAtHead?: TranscriptRecentReadLimits;
   } & TranscriptReadWindowOptions,
 ): SessionTranscriptMessageEventPage {
@@ -528,10 +529,16 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
   }
   const omittedOversized = maxMessages > 0 && endExclusive > 0 && boundedStart === endExclusive;
   const consumedStart = omittedOversized ? endExclusive - 1 : boundedStart;
+  const retained = windowChange
+    ? 0
+    : resolveIntegerOption(options.retainedNewestMessages, 0, {
+        min: 0,
+        max: endExclusive - boundedStart,
+      });
   const events = readVisibleHistoryRange(
     projection,
     boundedStart,
-    endExclusive,
+    endExclusive - retained,
     history,
     resolveTranscriptStandInThresholdBytes(maxBytes),
   );

@@ -467,6 +467,17 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     });
     return project();
   };
+  const needsFullRefill = (
+    { projection, projected }: ReturnType<typeof project>,
+    slots = projected.length,
+  ) =>
+    projection.assistantMergeCandidatesObserved ||
+    projection.activity.some(({ messageId }) =>
+      projected.some(
+        (message, index) =>
+          index >= projected.length - slots && readChatHistoryMessageId(message) === messageId,
+      ),
+    );
   let result = await projectWindow();
   let estimatedProjection: Pick<typeof result.projection, "messages" | "activity"> =
     result.projection;
@@ -474,10 +485,15 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   let scanLimit = rawHistoryWindowMessages;
   let scannedBytes = 0;
   const unmeasuredPages: unknown[][] = [];
-  let nextChunkMessages =
-    offset === 0 && !params.preserveProjectionContext && result.projected.length >= params.max / 2
-      ? Math.min(params.max, SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES)
-      : SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES;
+  let retained: unknown[] | undefined;
+  let tryShortRefill =
+    offset === 0 &&
+    readWindow?.anchor !== undefined &&
+    !params.readMessageSequence &&
+    !params.preserveProjectionContext &&
+    params.max < SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES &&
+    result.projected.length >= params.max / 2;
+  let nextChunkMessages = SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES;
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&
@@ -500,12 +516,18 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (rawPageMessages >= scanLimit) {
       break;
     }
-    const chunkMessages = Math.min(nextChunkMessages, scanLimit - rawPageMessages);
+    const shortRefill = tryShortRefill && !needsFullRefill(result);
+    tryShortRefill = false;
+    const chunkMessages = Math.min(
+      shortRefill ? params.max : nextChunkMessages,
+      scanLimit - rawPageMessages,
+    );
     const page = await params.readers.readSessionMessagesPageWithStatsAsync(params.readScope, {
       beforeSeq,
       offset: rawPageMessages,
       expectedReadWindow: readWindow,
       maxMessages: chunkMessages + 1,
+      ...(retained && { retainedNewestMessages: retained.length }),
       maxBytes: HISTORY_PAGE_MAX_BYTES,
       allowOversizedFirst: true,
       allowResetArchiveFallback: true,
@@ -517,24 +539,48 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         "window-changed",
       );
     }
-    if (page.messages.length === 0) {
+    const messages = retained ? page.messages.concat(retained) : page.messages;
+    retained = undefined;
+    if (messages.length === 0) {
       break;
     }
-    const contextMessage = page.messages.length > chunkMessages ? page.messages[0] : undefined;
-    const chunkRawMessages = dropChatHistoryOverreadContextMessage(page.messages, contextMessage);
+    const contextMessage = messages.length > chunkMessages ? messages[0] : undefined;
+    const chunkRawMessages = dropChatHistoryOverreadContextMessage(messages, contextMessage);
+    const chunk = project(chunkRawMessages, contextMessage, false, []);
+    const combined = chunkRawMessages.concat(rawMessages);
+    const probing = shortRefill && contextMessage !== undefined;
+    const probe =
+      probing &&
+      chunk.projection.messages.length + result.projected.length > params.max &&
+      !needsFullRefill(chunk, params.max - result.projected.length)
+        ? project(combined, contextMessage)
+        : undefined;
+    if (
+      probing &&
+      (!probe ||
+        probe.projected.length < params.max ||
+        probe.projected.length === probe.projection.messages.length ||
+        needsFullRefill(probe))
+    ) {
+      retained = messages;
+      continue;
+    }
     rawPageMessages += chunkRawMessages.length;
-    rawMessages = chunkRawMessages.concat(rawMessages);
+    rawMessages = combined;
     overreadContextMessage = contextMessage;
-    const chunkProjection = project(chunkRawMessages, contextMessage, false, []).projection;
+    if (probe) {
+      result = probe;
+      break;
+    }
     estimatedProjection = {
-      messages: chunkProjection.messages.concat(estimatedProjection.messages),
-      activity: chunkProjection.activity.concat(estimatedProjection.activity),
+      messages: chunk.projection.messages.concat(estimatedProjection.messages),
+      activity: chunk.projection.activity.concat(estimatedProjection.activity),
     };
     projectionDirty = true;
-    unmeasuredPages.push(page.messages);
+    unmeasuredPages.push(messages);
     if (rawPageMessages > rawHistoryWindowMessages) {
-      for (const messages of unmeasuredPages) {
-        scannedBytes += Buffer.byteLength(JSON.stringify(messages), "utf8");
+      for (const batch of unmeasuredPages) {
+        scannedBytes += Buffer.byteLength(JSON.stringify(batch), "utf8");
       }
       unmeasuredPages.length = 0;
       if (scannedBytes >= params.maxBytes) {

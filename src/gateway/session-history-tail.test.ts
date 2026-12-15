@@ -380,3 +380,76 @@ it("fills a nearly complete recent page without loading distant tool results", a
     expect(reads[1]).toBeLessThanOrEqual(21);
   });
 });
+
+it.each(["exact", "speech", "surplus", "initial", "tool", "large"])(
+  "keeps the original wide refill without reloading the %s boundary",
+  async (kind) => {
+    await withHistoryState(async (state) => {
+      const readScope = historyTarget(state, "wide-refill");
+      const audio = { type: "audio", url: "/media/reply.wav", mimeType: "audio/wav" };
+      const answer = { type: "text", text: "Spoken answer" };
+      const speech = {
+        role: "assistant",
+        content: [audio],
+        openclawTtsSupplement: { spokenText: answer.text },
+      };
+      const row = (n: number) => {
+        if (n === 33) {
+          return kind === "tool"
+            ? {
+                role: "assistant",
+                content: [
+                  { type: "toolCall", id: "job", name: "read", arguments: { path: "fixture" } },
+                ],
+              }
+            : { role: "assistant", content: [answer] };
+        }
+        if (n === 32) {
+          return kind === "speech" || kind === "large"
+            ? speech
+            : { role: kind === "tool" ? "assistant" : "user", content: "Next question" };
+        }
+        if ((n === 31 && kind === "surplus") || (n === 24 && kind === "initial")) {
+          return speech;
+        }
+        if (n === 31 && kind === "tool") {
+          return { role: "toolResult", toolCallId: "job", content: "ok" };
+        }
+        return n > 33 || (n >= 18 && n <= 24)
+          ? { role: "user", content: String(n) }
+          : { role: "assistant", content: "NO_REPLY" };
+      };
+      const events = Array.from({ length: 125 }, (_, i) => {
+        const n = 125 - i;
+        const message =
+          kind === "large" && n >= 25 && n <= 34
+            ? { ...row(n), providerMetadata: { trace: "x".repeat(109_800) } }
+            : row(n);
+        return messageEvent(String(n), message, i ? String(n + 1) : null);
+      });
+      await replaceTranscriptEvents(readScope, [
+        { type: "session", version: 3, id: readScope.sessionId },
+        ...events,
+      ]);
+      await waitForSessionTranscriptProjection(readScope);
+      const reads: number[] = [];
+      const tail = await readIncrementalChatHistoryTail({
+        ...tailDefaults,
+        readScope,
+        max: 8,
+        readers: recordingReaders((page) => reads.push(page.messages.length)),
+      });
+      const merged = kind === "speech" || kind === "initial" || kind === "large";
+      const oldest = merged ? "33" : kind === "tool" ? "31" : "32";
+      expect(tail.oldestMessageId).toBe(oldest);
+      expect(tail.projected[0]).toMatchObject({
+        __openclaw: { id: oldest },
+        content: merged ? [answer, audio] : kind === "tool" ? "ok" : "Next question",
+      });
+      expect(tail.rawPageMessages).toBe(kind === "large" ? 33 : 124);
+      expect(reads).toEqual(
+        kind === "initial" ? [25, 101] : kind === "large" ? [25, 9, 0] : [25, 9, 92],
+      );
+    });
+  },
+);
