@@ -7957,6 +7957,7 @@ describe("ci workflow guards", () => {
 
   it("checks current type graphs without restoring cross-revision compiler state", () => {
     const workflow = readCiWorkflow();
+    expect(readTrackedText("scripts/ci-check-shard.sh")).not.toContain("cache-hit");
     for (const [jobId, runName, tasks] of [
       ["check-shard", "Run check shard", ["prod-types", "test-types"]],
       ["check-test-types-hosted-core-shard", "Run hosted core test-types stripe", ["test-types"]],
