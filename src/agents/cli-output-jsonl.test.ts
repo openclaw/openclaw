@@ -238,6 +238,95 @@ describe("parseCliJsonl", () => {
       },
     );
 
+    it.each(["fifo", "replay", "run-id"] as const)(
+      "retires a matched foreign receipt before the next owned result: %s",
+      (identity) => {
+        const parser = createClaudeParser();
+        parser.push(
+          joinJsonlFrames(
+            { type: "system", subtype: "task_started", task_id: "foreign", run_id: "foreign-run" },
+            {
+              type: "system",
+              subtype: "task_notification",
+              task_id: "foreign",
+              status: "completed",
+            },
+            ...task(true),
+            ...(identity === "replay" ? [replay("foreign")] : []),
+            resultFrame("foreign answer", {
+              origin: {
+                kind: "task-notification",
+                ...(identity === "run-id" ? { runId: "foreign-run" } : {}),
+              },
+              usage: { input_tokens: 40, output_tokens: 2 },
+            }),
+            "",
+          ),
+        );
+        expect(parser.hasTerminalResult()).toBe(false);
+        expect(parser.getOutput()?.text ?? "").not.toContain("foreign answer");
+        parser.push(
+          joinJsonlFrames(
+            resultFrame("owned answer", {
+              origin: { kind: "task-notification" },
+              usage: positive,
+            }),
+            "",
+          ),
+        );
+        parser.finish();
+        expect(parser.hasTerminalResult()).toBe(true);
+        expect(parser.getOutput()?.text).toBe("owned answer");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
+    it("preserves a whole JSON array for a custom Claude-dialect parser", () => {
+      const calls: string[] = [];
+      const frame = JSON.stringify([{ reply: "array answer" }, { counts: positive }]);
+      const parser = createClaudeParser({
+        parseJsonlEvent: (line) => {
+          calls.push(line);
+          const decoded: unknown = JSON.parse(line);
+          if (!Array.isArray(decoded)) {
+            return null;
+          }
+          return [
+            { kind: "text", text: "array answer" },
+            { kind: "result", text: "array answer", usage: { input: 10, output: 2, total: 12 } },
+          ];
+        },
+      });
+      parser.push(frame + "\n");
+      parser.finish();
+      expect(calls).toEqual([frame]);
+      expect(parser.hasTerminalResult()).toBe(true);
+      expect(parser.getOutput()?.text).toBe("array answer");
+      expect(settled(parser.getOutput()!)).toBe(12);
+    });
+
+    it.each([false, true])(
+      "offers a complete array to a declining custom parser once: %s",
+      (multiple) => {
+        const calls: string[] = [];
+        const frame = JSON.stringify([
+          ...(multiple ? [{ type: "system", subtype: "init", session_id: "array-session" }] : []),
+          resultFrame("native fallback", { usage: positive }),
+        ]);
+        const parser = createClaudeParser({
+          parseJsonlEvent: (line) => {
+            calls.push(line);
+            return null;
+          },
+        });
+        parser.push(frame + "\n");
+        parser.finish();
+        expect(calls).toEqual([frame]);
+        expect(parser.getOutput()?.text).toBe("native fallback");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
     it("uses the completion receipt to own live frames when start omitted its tool ID", () => {
       const [launch, start, complete] = task(true);
       const { tool_use_id: _tool, ...startWithoutTool } = start!;

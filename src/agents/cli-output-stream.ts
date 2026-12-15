@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core";
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -660,6 +661,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       accountOutput(rawLine.length + 1);
       return;
     }
+    const customArrayFrame =
+      claudeStreamJson && line.startsWith("[") && Array.isArray(safeParseJson(line));
+    if (customArrayFrame && handleCustomJsonlLine(line, rawLine)) {
+      return;
+    }
     const decodedRecords = claudeStreamJson ? decodeCliRecords(line) : undefined;
     if (decodedRecords && decodedRecords.length > 1) {
       const charge = chargeClaudeStreamJsonLine(undefined, rawLine);
@@ -674,7 +680,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           continue;
         }
         const fragment = JSON.stringify(parsed);
-        if (!handleCustomJsonlLine(fragment, fragment, false)) {
+        if (customArrayFrame || !handleCustomJsonlLine(fragment, fragment, false)) {
           handleParsedRecord(parsed);
         }
       }
@@ -682,6 +688,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const acceptedRecords = decodedRecords?.filter(acceptsTaskResult);
     if (
+      !customArrayFrame &&
       acceptedRecords?.length === decodedRecords?.length &&
       handleCustomJsonlLine(line, rawLine)
     ) {

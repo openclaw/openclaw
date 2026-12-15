@@ -245,7 +245,7 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
         : taskNotification
           ? match?.[1].current === true
           : currentQuery);
-    if (match && accepted) {
+    if (!isClaudeSubagentRecord(record) && match && (accepted || !match[1].current)) {
       pending.delete(match[0]);
       started.delete(match[0]);
     }
