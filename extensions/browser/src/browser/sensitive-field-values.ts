@@ -134,7 +134,7 @@ export class SensitiveSnapshotValues {
     }
     this.add(live);
     this.add(rendered);
-    return Boolean(String(rendered ?? "").trim() || live);
+    return Boolean(String(rendered ?? "") || live);
   }
 
   addObservedValue(value: string | null) {
@@ -312,7 +312,7 @@ export function redactSnapshotFieldValue(
       continue;
     }
     seen.add(node);
-    if (node.value !== undefined && String(node.value).trim()) {
+    if (node.value !== undefined && String(node.value)) {
       if (node !== field && node.value !== REDACTED_FIELD_VALUE) {
         sensitive.add(node.value);
       }

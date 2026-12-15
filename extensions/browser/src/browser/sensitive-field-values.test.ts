@@ -85,11 +85,15 @@ describe("redactSensitiveAXNodeValues", () => {
       3: ["id", "pw", "TYPE", "Password"],
       4: ["autocomplete", "one-time-code"],
       5: ["type", "password"],
+      6: ["type", "text", "data-openclaw-password", ""],
       12: [],
       13: [],
     };
     const send = (async (method: string, params?: { backendNodeId?: number }) => {
       if (method === "DOM.resolveNode") {
+        if (params?.backendNodeId === 6) {
+          throw new Error("Live value unavailable");
+        }
         return elements[params?.backendNodeId ?? 0] ? { object: { objectId: "input" } } : {};
       }
       if (method === "Runtime.callFunctionOn") {
@@ -128,6 +132,7 @@ describe("redactSensitiveAXNodeValues", () => {
       axNode("password", "textbox", { name: "Password", value: "••••", backendDOMNodeId: 3 }),
       axNode("otp", "spinbutton", { name: "Code", value: "123456", backendDOMNodeId: 4 }),
       axNode("notes", "textbox", { name: "Notes", value: "pw", backendDOMNodeId: 5 }),
+      axNode("revealed", "textbox", { name: "Revealed", value: "   ", backendDOMNodeId: 6 }),
       axNode("detached", "searchbox", { name: "Search", value: "Email", backendDOMNodeId: 9 }),
       axNode("unbacked", "combobox", {
         name: "Pick",
@@ -158,6 +163,7 @@ describe("redactSensitiveAXNodeValues", () => {
       ["Password", REDACTED_FIELD_VALUE],
       ["Code", REDACTED_FIELD_VALUE],
       ["Notes", "pw"],
+      ["Revealed", REDACTED_FIELD_VALUE],
       ["Search", REDACTED_FIELD_VALUE],
       ["Pick", REDACTED_FIELD_VALUE],
       [REDACTED_FIELD_VALUE, REDACTED_FIELD_VALUE],
