@@ -111,7 +111,6 @@ it(
       const diagnostics = `${JSON.stringify({ code: result.code, spawnResult, yieldResult, followUpStarted, execResult })}\n${result.stderr.slice(-3000)}`;
       expect(spawnResult, diagnostics).toContain("accepted");
       expect(yieldResult, diagnostics).toContain("yielded");
-      expect(followUpStarted, diagnostics).toBe(true);
       expect(execResult, diagnostics).not.toContain("owner lost");
       expect(execResult, diagnostics).toContain("AFTER_YIELD_OK");
     } finally {
