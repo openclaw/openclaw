@@ -5,6 +5,13 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
+    queue: {
+      states: {
+        updating: "Updating…",
+        unconfirmed: "Not confirmed",
+        retryRefresh: "Retry queue refresh",
+      },
+    },
     sessionDetails: {
       automationUpdateError: "Couldn’t load the latest automation list.",
       automationOffline:
@@ -424,6 +431,7 @@ const catalog = {
 export const registerChatSessionOptionalEnglish = Object.assign(
   () => {
     registerChatSessionEnglish();
+    mergeCatalog(en.chat, { queue: catalog.chat.queue });
     mergeCatalog(en.chat.sessionDetails, catalog.chat.sessionDetails);
     Object.assign(en.chat.sessionAutomation, catalog.chat.sessionAutomation);
     Object.assign(en.chat.activityPills, catalog.chat.activityPills);

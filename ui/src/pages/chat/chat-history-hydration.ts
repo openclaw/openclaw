@@ -38,6 +38,7 @@ import {
   setChatHistoryLoad,
   setChatHistoryRetrying,
   shouldRequestCompactOpening,
+  retireUnavailableChatSnapshot,
 } from "./chat-history-state.ts";
 import {
   materializeVisibleAssistantStreamMessages,
@@ -626,6 +627,7 @@ export async function hydrateChatHistory(
       return undefined;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
+    retireUnavailableChatSnapshot(state, err);
     if (missingReadScope) {
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;

@@ -397,6 +397,13 @@ export function createChatViewFrame(
     : undefined;
   const historyFailed =
     historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
+  historyState?.chatQueuePreview?.show?.(
+    historyState,
+    props,
+    inputDisplay,
+    displayQueue,
+    historyFailed,
+  );
   const transcriptEmpty = () =>
     !runWorking &&
     props.messages.length === 0 &&

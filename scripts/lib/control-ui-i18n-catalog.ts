@@ -701,6 +701,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         sessionDetails,
         sessionSharing,
         subagentsPanel,
+        queue: { ...en.chat.queue, ...registerChatSessionOptionalEnglish.catalog.chat.queue },
         recovery: { ...en.chat.recovery, ...registerChatSystemNoticeEnglish.catalog.chat.recovery },
         pendingInputs: {
           ...registerChatSessionEnglish.catalog.chat.pendingInputs,

@@ -1,3 +1,7 @@
+import type {
+  ChatInputReceipts,
+  ChatPendingInputsPage,
+} from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionBranch } from "../../api/types.ts";
 import type { ApplicationChatSubmissions } from "../../app/chat-submissions.ts";
@@ -8,6 +12,7 @@ import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import type {
   ChatAttachment,
   ChatGuardianNotice,
+  ChatQueueDisplayItem,
   ChatQueueItem,
   ChatReplyTarget,
 } from "../../lib/chat/chat-types.ts";
@@ -44,6 +49,22 @@ export type SessionApprovalReplayState = {
   complete: boolean;
 };
 
+export type ChatQueuePreview = {
+  show?: (
+    state: ChatState,
+    source: { messages: unknown[]; queue: readonly ChatQueueItem[] },
+    display: { queuedInputs: ChatPendingInputsPage["items"] },
+    queue: ChatQueueDisplayItem[],
+    historyFailed: boolean,
+  ) => void;
+  advance?: (
+    state: ChatState,
+    view: ChatPendingInputView,
+    page: ChatPendingInputsPage | undefined,
+    receipts?: ChatInputReceipts,
+  ) => void;
+};
+
 export type ChatState = StreamCausalBoundaryState & {
   inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
   uploadConfig?: ApplicationConfigCapability;
@@ -63,6 +84,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatHistoryPagination: ChatHistoryPagination;
   chatMessages: unknown[];
   chatPendingInputs?: ChatPendingInputView;
+  chatQueuePreview?: ChatQueuePreview;
   chatMessagesBySession?: ChatMessageCache;
   chatHistoryCursor?: ChatHistoryCursor;
   chatDisplayedLeafEntryId?: string | null;

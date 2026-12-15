@@ -4,10 +4,12 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { isChatSubscriptionTargetChanged } from "./chat-history-retry.ts";
 import type {
   ChatHistoryObservation,
   ChatHistoryResult,
@@ -203,6 +205,13 @@ export function isChatHistoryRetrying(state: ChatState): boolean {
 export function retireInitialChatSnapshot(state: ChatState): void {
   const requests = chatHistoryRequests(state);
   delete requests.initialSnapshotHydration;
+}
+
+export function retireUnavailableChatSnapshot(state: ChatState, error: unknown): void {
+  if (isGatewayAccessDeniedError(error) || isChatSubscriptionTargetChanged(error)) {
+    retireInitialChatSnapshot(state);
+    state.chatQueuePreview = undefined;
+  }
 }
 
 export function synchronizeInitialChatSnapshotConnection(state: ChatState): void {

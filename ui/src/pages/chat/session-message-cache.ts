@@ -20,6 +20,7 @@ import {
   type ChatDisplayFacts,
   type ChatRowDisplayFacts,
 } from "../../lib/chat/row-display-facts.ts";
+import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { parseSnapshot } from "../../lib/snapshot-json.ts";
 import type {
   ChatHeaderSharingSnapshot,
@@ -406,8 +407,25 @@ function deleteChatSnapshot(
   void chatCacheObservers.get(cache)?.delete(cacheKey, reason);
 }
 
+type ChatQueuePreviewHost = ChatHistoryCursorHost & {
+  sessions?: { captureConnectionScope?: () => GatewayConnectionScope | null };
+  chatPendingInputs?: object;
+  chatQueuePreview?: object;
+};
+
+async function loadChatQueuePreview(
+  state: ChatQueuePreviewHost,
+  snapshot: ChatSessionSnapshot,
+  opening: object,
+): Promise<void> {
+  try {
+    const { openChatQueuePreview } = await import("./chat-pending-inputs.runtime.ts");
+    openChatQueuePreview(state, snapshot, opening);
+  } catch {}
+}
+
 export function applyChatCacheSnapshot(
-  state: ChatHistoryCursorHost & {
+  state: ChatQueuePreviewHost & {
     chatDisplayedLeafEntryId?: string | null;
     chatHistoryPagination: ChatHistoryPagination;
     chatMessages: unknown[];
@@ -431,6 +449,12 @@ export function applyChatCacheSnapshot(
   state.currentSessionId = snapshot.sessionId;
   state.chatDisplayedLeafEntryId = snapshot.displayedLeafEntryId;
   setChatHistoryCursor(state, snapshot.deltaCursor);
+  if (snapshot.historyState?.pendingInputs?.items.length) {
+    const opening = (state.chatQueuePreview = {});
+    void loadChatQueuePreview(state, snapshot, opening);
+  } else {
+    state.chatQueuePreview = undefined;
+  }
 }
 
 export function appendChatMessageToCache(

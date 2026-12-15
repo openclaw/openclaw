@@ -4,6 +4,7 @@ import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
@@ -28,6 +29,8 @@ import { handleQueueEditKeydown } from "./chat-composer-keydown.ts";
 import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
 import { QueueMessageText } from "./chat-composer-queue-text.tsx";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
+
+registerChatSessionOptionalEnglish();
 
 type ChatQueueProps = {
   queue: ChatQueueItem[];
@@ -336,6 +339,11 @@ function ChatQueueItem(rowProps: {
       ? t("chat.queue.states.followup")
       : null;
   const stateLabel = (): string | null => {
+    if (item().preview) {
+      return item().preview === "updating"
+        ? t("chat.queue.states.updating")
+        : t("chat.queue.states.unconfirmed");
+    }
     if (item().cancelled) {
       return t("chat.queue.notSent");
     }
@@ -626,6 +634,17 @@ function ChatQueueItem(rowProps: {
         </span>
       )}
       <span class="chat-queue__actions">
+        {item().retryPreview ? (
+          <button
+            type="button"
+            class="chat-queue__action"
+            aria-label={t("chat.queue.states.retryRefresh")}
+            title={t("chat.queue.states.retryRefresh")}
+            onClick={() => item().retryPreview?.()}
+          >
+            <Icon name="refresh" />
+          </button>
+        ) : null}
         {item().cancelled ? (
           <ChatQueueCopyAction onCopy={() => rowProps.controls.onQueueCopy?.(item().id)} />
         ) : null}
@@ -664,7 +683,7 @@ function ChatQueueItem(rowProps: {
             </button>
           </>
         ) : null}
-        {busy() || editing() ? null : (
+        {busy() || editing() || item().preview ? null : (
           <button
             class="chat-queue__remove"
             type="button"

@@ -170,6 +170,8 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
   waitingFor?: "automation" | "background";
+  preview?: "updating" | "unconfirmed";
+  retryPreview?: () => void;
   removing?: boolean;
   cancelled?: true;
 };

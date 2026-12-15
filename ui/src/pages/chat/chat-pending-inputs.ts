@@ -94,6 +94,7 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
 
 export function clearChatPendingInputs(state: ChatState): void {
   state.chatPendingInputs = undefined;
+  state.chatQueuePreview = undefined;
 }
 
 function collectChatInputRunIds(state: ChatState): string[] {
@@ -237,6 +238,7 @@ export function applyChatPendingInputs(
       void requestPendingInputPage(state, view.before, "refresh");
     }
   }
+  state.chatQueuePreview?.advance?.(state, view, page, options.receipts);
   rotateInputReceipts(state, view, options.queriedRunIds);
   if (
     !view.request &&

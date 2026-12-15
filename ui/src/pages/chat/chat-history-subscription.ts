@@ -32,6 +32,7 @@ import {
   setChatHistoryLoad,
   setChatHistoryRetrying,
   type InitialChatHistoryReceipt,
+  retireUnavailableChatSnapshot,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
@@ -239,6 +240,7 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
   };
   const publishError = (error: unknown) => {
+    retireUnavailableChatSnapshot(state, error);
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
       : formatChatHistoryLoadError(error);

@@ -222,6 +222,89 @@ describe("server-owned pending input display", () => {
     ]);
   });
 
+  it("never treats a saved queue as a receipt or a grant to read another chat", async () => {
+    const row = {
+      key: sessionKey,
+      sessionId,
+      kind: "direct",
+      updatedAt: 1,
+      activeLeafEntryId: "leaf",
+    } as const;
+    const local = queuedSource(input.runId!, { sessionId, sendAttempts: 1, sendState: "sending" });
+    const host = makeChatHost({
+      ...pendingScope,
+      requestHandlers: {},
+      chatQueue: [local],
+      sessionsResult: {
+        ts: 1,
+        path: "",
+        count: 1,
+        defaults: { modelProvider: null, model: null, contextTokens: null },
+        sessions: [row],
+      },
+    });
+    const saved = { ...input, state: "queued", queued: true } as const;
+    const snapshot = {
+      messages: [{ role: "assistant", content: "Previous reply" }],
+      sessionId,
+      displayedLeafEntryId: "leaf",
+      pagination: { hasMore: false } as const,
+      historyState: {
+        stateRevision: { sessionInfo: "session", pendingInputs: "queue" },
+        sessionInfo: row,
+        pendingInputs: { items: [saved], total: 1, queuedCount: 1 },
+      },
+    };
+    const readPreview = async (
+      state = host,
+      messages = state.chatMessages,
+      queue: typeof host.chatQueue = [],
+    ) => {
+      await vi.dynamicImportSettled();
+      const inputs: (typeof saved)[] = [];
+      host.chatQueuePreview?.show?.(
+        state,
+        { messages, queue },
+        { queuedInputs: inputs },
+        [],
+        false,
+      );
+      return inputs;
+    };
+    applyChatCacheSnapshot(host, snapshot);
+    expect(await readPreview()).toEqual([saved]);
+    expect(host.chatQueue).toEqual([local]);
+    expect(await readPreview(host, host.chatMessages, host.chatQueue)).toEqual([]);
+    expect(
+      await readPreview(host, [userMessage("Local echo", { idempotencyKey: input.runId })]),
+    ).toEqual([]);
+    expect(getChatPendingInputs(host)).toBeUndefined();
+    for (const change of [
+      { currentSessionId: "other" },
+      { sessionKey: "agent:other:accepted-inputs" },
+      { chatDisplayedLeafEntryId: "other" },
+      { connected: false },
+      { client: null },
+      { hello: null },
+      { isRouteSessionPending: () => true },
+    ]) {
+      expect(await readPreview({ ...host, ...change })).toEqual([]);
+    }
+    applyChatCacheSnapshot(host, {
+      ...snapshot,
+      historyState: {
+        stateRevision: { sessionInfo: "session" },
+        sessionInfo: snapshot.historyState.sessionInfo,
+      },
+    });
+    expect(await readPreview()).toEqual([]);
+    expect(host.chatMessages).toEqual(snapshot.messages);
+    expect(host.chatQueue).toEqual([local]);
+    applyChatCacheSnapshot(host, { ...snapshot, historyState: undefined });
+    expect(await readPreview()).toEqual([]);
+    expect(host.chatQueue).toEqual([local]);
+  });
+
   it("keeps cached local submissions available after pane remount", async () => {
     const host = makeChatHost({ ...pendingScope, requestHandlers: {} });
     const runId = "cached-delivery";

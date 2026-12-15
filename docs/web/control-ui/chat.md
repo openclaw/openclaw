@@ -549,8 +549,8 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
-working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+working**. Steer, edit, or reorder **Queued** messages above the composer. For **Not confirmed**,
+refresh before resending. With a **Can send** invitation, messages wait.
 
 <a id="send-and-history-semantics" />
 

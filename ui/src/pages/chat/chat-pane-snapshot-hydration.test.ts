@@ -426,6 +426,55 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
+  it("lets live history win while the stored queue is still loading", async () => {
+    const response = createDeferred<ChatHistoryResult>();
+    const key = "agent:main:delayed-queue";
+    const hydration = networkHydration(
+      key,
+      createGatewayBrowserClientFixture({ request: vi.fn(() => response.promise) }),
+    );
+    vi.spyOn(hydration.pane.sessionSnapshotStore!, "read").mockResolvedValue({
+      sessionId: "saved",
+      messages: [nativeHistoryMessage(1, "Stored reply")],
+      pagination: { hasMore: false },
+      historyState: {
+        stateRevision: { sessionInfo: "info", pendingInputs: "inputs" },
+        sessionInfo: { key, sessionId: "saved", kind: "direct", updatedAt: 1 },
+        pendingInputs: {
+          items: [
+            {
+              id: "old",
+              runId: "old",
+              acceptedAt: 1,
+              state: "queued",
+              queued: true,
+              message: { role: "user", content: "Old follow-up" },
+            },
+          ],
+          total: 1,
+        },
+      },
+    });
+    try {
+      const state = hydration.start();
+      await vi.waitFor(() =>
+        expect(state.chatMessages).toEqual([nativeHistoryMessage(1, "Stored reply")]),
+      );
+      const messages = [nativeHistoryMessage(1, "Live reply")];
+      response.resolve({
+        sessionId: "saved",
+        messages,
+        pendingInputs: { items: [], total: 0, queuedCount: 0 },
+      });
+      await vi.waitFor(() => expect(state.chatMessages).toEqual(messages));
+      await vi.dynamicImportSettled();
+      expect(state.chatMessages).toEqual(messages);
+      expect(state.chatQueuePreview).toBeUndefined();
+    } finally {
+      await hydration.dispose();
+    }
+  });
+
   it("merges stored history with an admitted prompt when hydration resolves late", async () => {
     vi.useFakeTimers();
     const targetSessionKey = "agent:main:first-turn-retry";

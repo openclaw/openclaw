@@ -8,6 +8,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import {
   resolveStoredUiConversationIdentity,
   resolveUiSelectedSessionAgentId,
@@ -35,6 +36,8 @@ import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 registerChatSessionEnglish();
+
+export { openChatQueuePreview } from "./chat-queue-preview.ts";
 
 export async function executePendingInputAction(
   {
@@ -148,23 +151,36 @@ export async function fetchPendingInputPage(
   while (current()) {
     const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
-    const result = await request.client.request<{
-      sessionId?: string;
-      pendingInputs?: ChatPendingInputsPage;
-      inputReceipts?: ChatInputReceipts;
-    }>("chat.history", {
-      sessionKey: view.sessionKey,
-      toolResultMaxChars: 2_000,
-      agentId: view.agentId,
-      limit: 20,
-      ...(inputRunIds.length ? { inputRunIds } : {}),
-      ...(request.before === undefined ? {} : { pendingBefore: request.before }),
-    });
+    const result = await request.client
+      .request<{
+        sessionId?: string;
+        pendingInputs?: ChatPendingInputsPage;
+        inputReceipts?: ChatInputReceipts;
+      }>("chat.history", {
+        sessionKey: view.sessionKey,
+        toolResultMaxChars: 2_000,
+        agentId: view.agentId,
+        limit: 20,
+        ...(inputRunIds.length ? { inputRunIds } : {}),
+        ...(request.before === undefined ? {} : { pendingBefore: request.before }),
+      })
+      .catch((error: unknown) => {
+        if (current() && isGatewayAccessDeniedError(error)) {
+          state.chatQueuePreview = undefined;
+        }
+        throw error;
+      });
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    if (view.queuedInputs === queuedAtRequest) {
+    const currentQueue = view.queuedInputs === queuedAtRequest;
+    const page = currentQueue
+      ? reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts)
+      : result.pendingInputs;
+    if (!page) {
+      return;
+    }
+    if (currentQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         state,
         queuedAtRequest,
@@ -173,12 +189,13 @@ export async function fetchPendingInputPage(
         inputRunIds,
       );
       view.queuedCount = page.queuedCount ?? view.queuedCount;
+      state.chatQueuePreview?.advance?.(state, view, result.pendingInputs, result.inputReceipts);
       rotateInputReceipts(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {
         view.queueBefore = page.nextBefore;
       }
     }
-    if (request.kind !== "discovery") {
+    if (request.kind !== "discovery" && (currentQueue || request.before !== undefined)) {
       view.page = page;
       view.before = request.before;
     }

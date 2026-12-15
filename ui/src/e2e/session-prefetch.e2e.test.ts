@@ -147,7 +147,17 @@ suite.define(() => {
       const saved = [entry(1, "Saved question"), entry(2, "Saved answer")];
       const preloaded = entry(3, "Preloaded question");
       const opened = entry(4, "Opening answer");
+      const queued = {
+        id: "follow-up",
+        runId: "follow-up",
+        acceptedAt: 1,
+        state: "queued",
+        queued: true,
+        message: { role: "user", content: "Queued follow-up" },
+      };
       const page = (messages: unknown[], deltaCursor: string, sessionInfo: object = report) => ({
+        stateRevision: { sessionInfo: "report", pendingInputs: "queue" },
+        pendingInputs: { items: [queued], total: 1, queuedCount: 1 },
         sessionId: report.sessionId,
         sessionInfo,
         messages,
@@ -251,12 +261,14 @@ suite.define(() => {
           await gateway.deferNext("chat.history", target);
         } else {
           await pane.getByText("Preloaded question").waitFor();
+          await pane.locator(".chat-queue__text", { hasText: "Queued follow-up" }).waitFor();
+          await pane.getByText("Updating…", { exact: true }).waitFor();
         }
 
-        await gateway.setMethodResponse(
-          "chat.startup",
-          reply([...saved, preloaded, opened], "opening-cursor"),
-        );
+        await gateway.setMethodResponse("chat.startup", {
+          ...reply([...saved, preloaded, opened], "opening-cursor"),
+          pendingInputs: { items: [], total: 0, queuedCount: 0 },
+        });
         await gateway.resolveDeferred("sessions.messages.subscribe");
         await pane.getByText("Opening answer").waitFor();
         await expect
@@ -266,6 +278,7 @@ suite.define(() => {
             ),
           )
           .toEqual(["Saved question", "Saved answer", "Preloaded question", "Opening answer"]);
+        await pane.getByText("Queued follow-up").waitFor({ state: "detached" });
         // The held opening reply is still used: no replacement history request.
         expect(await gateway.getRequests("chat.history", target)).toHaveLength(reads + 1);
         expect(await gateway.getRequests("chat.startup", target)).toEqual([]);
