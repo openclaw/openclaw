@@ -39,6 +39,11 @@ const profileSources = /** @type {const} */ ([
   ["QWEN_38_MAX", "extensions/qwen/model-profiles/qwen-3-8-max.yml"],
   ["QWEN_4_MAX", "extensions/qwen/model-profiles/qwen-4-max.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
+  [
+    "OPENROUTER_SPEECH",
+    "extensions/openrouter/model-profiles/speech.yml",
+    { provider: "openrouter", task: "speech-synthesis" },
+  ],
 ]);
 
 async function formatDefaultTable(path, moduleSource) {
