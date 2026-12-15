@@ -778,7 +778,7 @@ extension OpenClawChatViewModel {
         self.appendInterruptedReply(run: run, event: chat)
     }
 
-    private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
+    private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil, started: Bool = false) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
         let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
             (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
@@ -791,7 +791,12 @@ extension OpenClawChatViewModel {
         let content = displayed ?? trimmed ?? receivedContent ??
             words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
-        guard !content.isEmpty || self.runStarted(run) else { return }
+        guard !content.isEmpty || started || self.runStarted(run) else {
+            if self.unconfirmedStopRunIDs.count >= 32 { self.unconfirmedStopRunIDs.removeAll() }
+            self.unconfirmedStopRunIDs.insert(run)
+            return
+        }
+        self.unconfirmedStopRunIDs.remove(run)
         var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
@@ -1028,7 +1033,8 @@ extension OpenClawChatViewModel {
         let isAdvertisedRun = self.activeSessionRunIDs.contains(evt.runId)
         let isLegacySessionStream = self.pendingRuns.isEmpty && self.sessionId == evt.runId
         if evt.stream == "lifecycle" {
-            guard isPendingRun || isAdvertisedRun || isLegacySessionStream else { return nil }
+            guard isPendingRun || isAdvertisedRun || isLegacySessionStream ||
+                self.unconfirmedStopRunIDs.contains(evt.runId) else { return nil }
             return self.handleAgentLifecycleEvent(
                 evt,
                 isPendingRun: isPendingRun,
@@ -1138,8 +1144,16 @@ extension OpenClawChatViewModel {
         }
         guard isTerminalPhase || isFailure || aborted || isSuccessfulStatus else { return nil }
         #if os(iOS)
-        // Accepting this stop creates live run state, so check what started before it.
-        let startedBeforeStop = self.runStarted(evt.runId) && evt.data["executionStarted"]?.boolValue != false
+        // Accepting this stop creates live run state, so check what started before it. The Gateway sends
+        // startedAt only for a run that executed, even if this client never saw its output.
+        let startedBeforeStop = (self.runStarted(evt.runId) || evt.data["startedAt"] != nil) &&
+            evt.data["executionStarted"]?.boolValue != false
+        let stopsRun = !isLegacySessionStream &&
+            (aborted || [phase, status].contains("aborted") || status == "cancelled" || status == "canceled") &&
+            !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
+        if self.unconfirmedStopRunIDs.remove(evt.runId) != nil, stopsRun, startedBeforeStop {
+            self.appendInterruptedReply(run: evt.runId, started: true)
+        }
         #endif
         let acceptedLifecycle = if isLegacySessionStream {
             true
@@ -1152,10 +1166,8 @@ extension OpenClawChatViewModel {
 
         #if os(iOS)
         // A legacy stream carries the session ID, not a run ID, so it keeps the stop notice instead of a row.
-        let interrupted = !isLegacySessionStream && startedBeforeStop &&
-            (aborted || [phase, status].contains("aborted") || status == "cancelled" || status == "canceled") &&
-            !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
-        if interrupted { self.appendInterruptedReply(run: evt.runId) }
+        let interrupted = stopsRun && startedBeforeStop
+        if interrupted { self.appendInterruptedReply(run: evt.runId, started: true) }
         #else
         let interrupted = false
         #endif
