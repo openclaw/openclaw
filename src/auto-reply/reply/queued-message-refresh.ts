@@ -22,7 +22,7 @@ export function bindQueuedMessageRefresh(
   if (lifecycle?.admission !== "exclusive" || !message || !recorder) {
     return;
   }
-  recorder.prepareQueuedMessage = async (signal) => {
+  recorder.prepareQueuedMessage = async (signal, batchStartedAt = performance.now()) => {
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
@@ -50,13 +50,17 @@ export function bindQueuedMessageRefresh(
     ) {
       return undefined;
     }
-    const abort = resolveFollowupAbortSignal(source);
-    const readSignal = abort ? AbortSignal.any([abort, signal]) : signal;
-    const latest = await racePromiseWithAbortSignal(
-      () => message.read(readSignal),
-      readSignal,
-    ).catch(() => undefined);
-    if (readSignal.aborted || isFollowupRunAborted(source)) {
+    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
+    let latest: string | undefined;
+    if (remaining > 0) {
+      const abort = resolveFollowupAbortSignal(source);
+      const timeout = AbortSignal.timeout(remaining);
+      const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
+      latest = await racePromiseWithAbortSignal(() => message.read(readSignal), readSignal).catch(
+        () => undefined,
+      );
+    }
+    if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
     const previous = recorder.message?.content;

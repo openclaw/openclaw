@@ -149,7 +149,10 @@ export type UserTurnTranscriptRecorder = {
   ) => Promise<void>;
   resolveMessage: () => Promise<PersistedUserTurnMessage | undefined>;
   assertOriginalInputCommit?: SessionSourceAssertion;
-  prepareQueuedMessage?: (signal: AbortSignal) => Promise<
+  prepareQueuedMessage?: (
+    signal: AbortSignal,
+    batchStartedAt?: number,
+  ) => Promise<
     | {
         edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
         finish: (accepted: boolean) => void;

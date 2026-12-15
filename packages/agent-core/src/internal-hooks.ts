@@ -104,6 +104,7 @@ export function commitInternalToolTurnInput(
 
 type SteeringPreparation = (
   signal: AbortSignal,
+  batchStartedAt: number,
 ) => Promise<((accepted: boolean) => void) | undefined>;
 const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
 
@@ -118,9 +119,13 @@ export function hasInternalSteeringPreparation(message: AgentMessage): boolean {
   return steeringPreparations.has(message);
 }
 
-export function prepareInternalSteeringMessage(message: AgentMessage, signal: AbortSignal) {
+export function prepareInternalSteeringMessage(
+  message: AgentMessage,
+  signal: AbortSignal,
+  batchStartedAt: number,
+) {
   const prepare = steeringPreparations.get(message);
-  return prepare?.(signal).then((finish) => (accepted: boolean) => {
+  return prepare?.(signal, batchStartedAt).then((finish) => (accepted: boolean) => {
     if (accepted) {
       steeringPreparations.delete(message);
     }

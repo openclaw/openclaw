@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { streamOpenAIResponses } from "@openclaw/ai/internal/openai";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { bindQueuedMessageRefresh } from "../../auto-reply/reply/queued-message-refresh.js";
@@ -556,6 +556,45 @@ it.each(["accepted", "declined", "stale"] as const)(
     });
   },
 );
+
+it.each(["live", "checkpoint"])("shares the lookup budget for a %s batch", async (route) => {
+  const { session } = await createTestSession();
+  session.agent.steeringMode = "all";
+  const held = holdInitialRequest("Done");
+  const submitted = createDeferredCore<Context["messages"]>();
+  const reads: string[] = [];
+  using clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  await withHeldPrompt(session, held, async (queue) => {
+    for (const text of ["first", "second"]) {
+      await queue(text, {
+        userTurnTranscriptRecorder: editableSteer(text, async () => {
+          reads.push(text);
+          clock.mockReturnValue(3_100);
+          return undefined;
+        }),
+      });
+    }
+    if (route === "live") {
+      const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+      expect(options?.onActiveResponse).toBeDefined();
+      options?.onActiveResponse?.({
+        steer: async (messages) => {
+          submitted.resolve(structuredClone([...messages]));
+          return true;
+        },
+        needsContinuation: () => true,
+      });
+      await submitted.promise;
+    }
+  });
+  expect(reads).toEqual(["first"]);
+  const delivered =
+    route === "live" ? await submitted.promise : held.requests[1]?.messages.slice(-2);
+  expect(delivered).toMatchObject([
+    { content: [textBlock("first")] },
+    { content: [textBlock("second")] },
+  ]);
+});
 
 it("stops live edit reads on close and refreshes both steers at the ordinary checkpoint", async () => {
   const { session } = await createTestSession();

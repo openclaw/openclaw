@@ -471,8 +471,8 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           }
           const prepareQueuedMessage = userTurnTranscriptRecorder?.prepareQueuedMessage;
           if (prepareQueuedMessage) {
-            setInternalSteeringPreparation(message, async (signal) => {
-              const refresh = await prepareQueuedMessage(signal);
+            setInternalSteeringPreparation(message, async (signal, batchStartedAt) => {
+              const refresh = await prepareQueuedMessage(signal, batchStartedAt);
               if (!refresh?.edited) {
                 return refresh?.finish;
               }

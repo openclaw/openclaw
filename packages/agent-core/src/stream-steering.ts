@@ -57,11 +57,16 @@ export function createStreamSteering(
           if (!release) {
             liveRead = new AbortController();
             const readSignal = AbortSignal.any([signal, liveRead.signal]);
+            const batchStartedAt = performance.now();
             for (const message of pending) {
               if (readSignal.aborted) {
                 return;
               }
-              const preparation = prepareInternalSteeringMessage(message, readSignal);
+              const preparation = prepareInternalSteeringMessage(
+                message,
+                readSignal,
+                batchStartedAt,
+              );
               if (preparation) {
                 preparations.push(await preparation);
               }

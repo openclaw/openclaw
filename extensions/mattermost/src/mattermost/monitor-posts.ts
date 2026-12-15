@@ -576,7 +576,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
                 try {
                   const result = MattermostPostSchema.safeParse(
                     await monitor.client.request<unknown>(`/posts/${encodeURIComponent(post.id)}`, {
-                      signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+                      signal,
                     }),
                   );
                   if (!result.success) {
