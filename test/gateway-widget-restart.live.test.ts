@@ -1,4 +1,3 @@
-// Real provider, graceful process replacement, and browser proof of resumed dashboard authoring.
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -124,7 +123,6 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
         };
         await instance.state.writeConfig(config);
         await instance.startGateway();
-        // Backend readiness can precede the cold UI build; finish setup before restarting.
         await expect(
           waitForControlUiDocument({ url: `http://127.0.0.1:${instance.port}/`, signal }),
         ).resolves.toEqual({ ready: true });
@@ -140,7 +138,6 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
               url: instance.url,
               origin: controlUi ? `http://127.0.0.1:${instance.port}` : undefined,
               token: instance.gatewayToken,
-              // A different auth class must not reissue the initiating UI's device token.
               deviceIdentity: controlUi ? deviceIdentity : observerDeviceIdentity,
               clientName: controlUi ? GATEWAY_CLIENT_IDS.CONTROL_UI : GATEWAY_CLIENT_IDS.TEST,
               clientBuildId: controlUi ? buildId : undefined,

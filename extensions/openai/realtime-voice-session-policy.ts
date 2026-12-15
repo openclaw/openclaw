@@ -69,7 +69,6 @@ export type OpenAIRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest &
   };
 
 export const OPENAI_REALTIME_DEFAULT_MODEL = "gpt-realtime-2.1";
-// Picker suggestions surfaced through talk.catalog. Free-form model values are still accepted.
 export const OPENAI_REALTIME_MODELS = [
   "gpt-realtime-2.1",
   "gpt-realtime-2.1-mini",
@@ -121,8 +120,6 @@ const OPENAI_REALTIME_MAX_SESSION_DURATION_FRAGMENT = "maximum duration";
 export const OPENAI_VOICE_WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 export const OPENAI_REALTIME_SIDEBAND_STARTUP_MAX_BYTES = 1024 * 1024;
 export const OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS = 250;
-// Realtime validates this character set but accepts names beyond the 64-character
-// cap used by other OpenAI tool surfaces.
 const OPENAI_REALTIME_TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
 export const AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH = 64;
 export const OPENAI_REALTIME_VOICES = [
@@ -181,7 +178,6 @@ function normalizeRealtimeBaseUrl(value: unknown): string | undefined {
   if (!url || !["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
     throw new Error("Invalid OpenAI realtime baseUrl: expected an HTTP(S) or WS(S) endpoint URL");
   }
-  // Never echo a configured URL: query values may contain provider credentials.
   if (url.username || url.password || url.hash) {
     throw new Error("Invalid OpenAI realtime baseUrl: credentials and fragments are not supported");
   }
@@ -205,7 +201,6 @@ export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
     }),
     model: normalizeOptionalString(raw.model),
     inputTranscriptionModel: normalizeOptionalString(raw.inputTranscriptionModel),
-    // Session creation selects the effective model; an earlier family fallback loses overrides.
     voice: normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
     temperature: asFiniteNumber(raw.temperature),
     vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0, max: 1 }),
@@ -524,7 +519,6 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
   );
 }
 
-// Retained for public synchronous SDK calls through 2026-12-31.
 export function hasOpenAIRealtimePlatformAuthInput(
   params: Parameters<typeof resolveOpenAIRealtimePlatformAuth>[0],
   {

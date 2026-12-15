@@ -10,6 +10,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
 import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
@@ -17,6 +18,7 @@ import {
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
+import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -78,7 +80,6 @@ it.each([
   });
   const askUser = result.tools.find((tool) => tool.name === "ask_user");
   if (expected === "absent") {
-    // Config policy still removes it; only per-turn facts keep a session's listing.
     expect(askUser).toBeUndefined();
     return;
   }
@@ -176,7 +177,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       } else {
         throw new Error(`Unexpected Gateway method: ${method}`);
       }
-      // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
   const expectOrdinaryActions = (parameters: unknown) => {
@@ -236,6 +236,20 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
   }
+});
+
+it("keeps the parent room when spawning from a threaded CLI turn", async () => {
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({
+    messageProvider: "matrix",
+    currentConversationOrigin: "run-bound-grant",
+    currentChannelId: "!room:example.org",
+    currentThreadTs: "t-123",
+  });
+  expect(resolveSpawnRequesterConversationTarget(spawn.mock.calls[0]?.[0] ?? {})).toEqual({
+    to: "!room:example.org",
+    threadId: "t-123",
+  });
 });
 
 it("adds the message tool for Telegram room delivery", async () => {
@@ -443,7 +457,6 @@ it("keeps mediated filesystem tools on the prepared sandbox bridge", async () =>
   await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-// The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
 it("bounds an owner's loopback file tools to the session root of a mode-set session", async () => {
   const root = tempDirs.make("openclaw-mode-root-");
   const outside = path.join(tempDirs.make("openclaw-mode-out-"), "x.txt");

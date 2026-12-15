@@ -1,4 +1,3 @@
-// Elevenlabs tests cover config compat plugin behavior.
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";

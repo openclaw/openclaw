@@ -5,8 +5,6 @@ import {
   postgresSearchVectorSql,
 } from "../infra/database-engine/postgres-search-schema.js";
 
-// PL/pgSQL format() renders the pre-quoted identifiers; literal percent signs and quotes
-// are escaped so the trigger body stays byte-identical to the fresh DDL's body.
 const template = (sql: string) =>
   sql
     .replaceAll("%", "%%")
@@ -23,7 +21,6 @@ const backfill = template(
   `UPDATE __TABLE__ SET openclaw_search = ${postgresSearchVectorSql("__CONFIG__", "__FIELD__", 2)}`,
 );
 
-// The predecessor seal validates the transcript and persisted extension definitions first.
 function migrateAgentTextIndexes(statements: string, includeTranscript = true): string {
   const transcript = `SELECT jsonb_build_object('table', 'session_transcript_fts', 'fields', jsonb_build_array('text'))
     UNION ALL`;

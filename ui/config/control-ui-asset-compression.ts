@@ -2,23 +2,20 @@ import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
 import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-preloads.ts";
 
-// Small deferred scripts use identity responses to keep the installed tree below
-// the published-updater budget without removing startup or stylesheet sidecars.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
   const asset = file.toLowerCase();
-  if (boot || asset.endsWith(".css")) {
+  if (boot || asset === "sw.js" || asset.endsWith(".css")) {
     return true;
   }
   if (!asset.endsWith(".js")) {
     return bytes >= 18 * 1024;
   }
-  if (asset === "sw.js" || asset.startsWith("assets/plugins/")) {
+  if (asset.startsWith("assets/plugins/")) {
     return bytes >= 24 * 1024;
   }
-  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 96) * 1024;
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
-/** Keep asset identities, but remove generated hashes from budget compression. */
 export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
   const names = new Map<string, string>();
   for (const name of assetNames) {
@@ -37,7 +34,6 @@ export function measureControlUiBudgetAsset(
   compression: { eligible: boolean; boot: boolean },
 ) {
   const normalized = normalize(source);
-  // Unchanged input already has the canonical build's compressed bytes.
   if (normalized === source) {
     return { gzipBytes: served.gzipBytes, brotliBytes: served.brotliBytes };
   }

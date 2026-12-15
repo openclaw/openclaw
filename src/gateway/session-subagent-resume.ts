@@ -1,4 +1,3 @@
-/** Exact parent-owned paused-task binding for explicit model-tool resume admission. */
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   ensureSubagentControllerOwnsRun,
@@ -15,7 +14,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { TrustedSubagentResume } from "./in-process-subagent-resume.js";
 import type { GatewayContextResolver, TrustedAgentToolCaller } from "./server-methods/types.js";
 
-/** Select task continuation from recorded ownership; admission still binds and revalidates it. */
 export function shouldResumeParentSubagent(params: {
   cfg: OpenClawConfig;
   caller: TrustedAgentToolCaller;
@@ -45,7 +43,6 @@ export function shouldResumeParentSubagent(params: {
   );
 }
 
-// Control ownership comes from the registry, not the child's key shape or message provenance.
 function requirePausedChild(cfg: OpenClawConfig, caller: TrustedAgentToolCaller, key: string) {
   caller.assertCurrent?.();
   const controller = resolveSubagentController({
@@ -84,7 +81,6 @@ function requirePausedChild(cfg: OpenClawConfig, caller: TrustedAgentToolCaller,
   return entry;
 }
 
-/** Captures the exact paused generation after ordinary session visibility checks. */
 export function bindParentSubagentResume(params: {
   cfg: OpenClawConfig;
   caller: TrustedAgentToolCaller;
@@ -118,7 +114,6 @@ export function bindParentSubagentResume(params: {
   });
 }
 
-/** Revalidates caller ownership and the exact paused generation at admission. */
 export function assertParentSubagentResumeCurrent(params: {
   cfg: OpenClawConfig;
   resume: TrustedSubagentResume;
@@ -148,7 +143,6 @@ export function assertParentSubagentResumeCurrent(params: {
   return entry;
 }
 
-/** Fences queued execution after the paused task transfers away from its parent caller. */
 export function assertParentSubagentResumeSuccessorCurrent(
   resume: TrustedSubagentResume,
   runId: string,
@@ -169,7 +163,6 @@ export function assertParentSubagentResumeSuccessorCurrent(
   }
 }
 
-/** Loads the replacement owner; final admission awaits its durable ownership transfer. */
 export async function prepareParentSubagentResume(params: {
   cfg: OpenClawConfig;
   resume: TrustedSubagentResume;

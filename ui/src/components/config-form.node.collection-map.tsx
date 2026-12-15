@@ -37,7 +37,6 @@ type MapParams = ConfigNodeRenderParams & {
   validateKey: (key: string) => boolean;
 };
 
-/** A map that is all its object holds is that setting: the object's own copy heads the row. */
 type MapHeading = { label: string; help?: string };
 
 type MapProps = {
@@ -127,7 +126,6 @@ function ConfigMapRow(
                 target.value = key();
                 return;
               }
-              // A new key must never carry a server-redacted credential sentinel.
               const error =
                 Object.hasOwn(props.params.value, nextKey) || props.params.reservedKeys.has(nextKey)
                   ? t("configForm.renameDuplicateKey")
@@ -138,7 +136,6 @@ function ConfigMapRow(
                       : "";
               if (error) {
                 target.value = key();
-                // The restored key is valid; describe the rejected action, not an invalid field.
                 setRenameError(t("configForm.renameRejected", { reason: error }));
                 return;
               }
@@ -230,7 +227,6 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
       <div class="cfg-block cfg-map" aria-busy={visible.pending() ? "true" : undefined}>
         <div
           id={props.heading ? configSettingId(props.params.path) : undefined}
-          // Without a heading the entries continue the setting their section names.
           data-settings-info={props.heading && configSettingId(props.params.path) ? undefined : ""}
           class="settings-row cfg-collection-row"
         >

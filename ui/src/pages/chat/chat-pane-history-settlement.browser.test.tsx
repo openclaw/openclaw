@@ -125,7 +125,6 @@ it("loads older history when upward input interrupts a pending restoration", asy
   expect(root.scrollHeight).toBeGreaterThan(root.clientHeight);
   expect(historyRequest).not.toHaveBeenCalled();
 
-  // Deliver reader input before the pending restore's next native layout frame.
   pane.transcript.scrollToOffset(0);
   expect(pane.transcript.isPositionSettled).toBe(false);
   root.scrollTop = 0;
@@ -147,11 +146,9 @@ it("loads older history when upward input interrupts a pending restoration", asy
   await expect.poll(() => state.chatMessages.length).toBe(190);
   expect(state.chatFollowLocked).toBe(true);
   expect(state.chatReadingHistory).toBe(true);
-  // This renderer fixture commits the pane's next props explicitly.
   pane.render();
   const nextProps = expectDefined(pane.chatProps, "updated pane callbacks");
   render(renderChatThread(nextProps, nextProps.transcript), host);
-  // Read back the loaded prefix; the interrupted gesture need not jump to its first row.
   pane.transcript.scrollToOffset(0);
   await expect.element(page.getByText("message 1", { exact: true })).toBeVisible();
 });

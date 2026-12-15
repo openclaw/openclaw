@@ -167,7 +167,6 @@ it("names the board and the cards' default agent like the Workboard page", async
   expect(texts(board, ".workboard-widget-board__header strong")).toEqual(["Product Operations"]);
   expect(texts(mini, ".workboard-widget-mini header strong")).toEqual(["Product Operations"]);
 
-  // The roster can arrive after the cards on a cold start.
   Object.assign(fixture.host.agents, { defaultId: "main", rows: [{ id: "main", name: "Molty" }] });
   fixture.notify();
   const labels = () => new Set(texts(board, ".workboard-card__session-name"));
@@ -295,7 +294,6 @@ it.each([
   }
   await expectLoaded(card);
   if (!success) {
-    // Recovery uses the invoking view's host, not the shared refresh response.
     card.viewRequest.mockImplementation((method, params) =>
       method === "workboard.cards.list" ? reconciled.promise : request(method, params),
     );
@@ -379,7 +377,6 @@ it.each([
   expect(text(hidden)).toContain("Ready card");
   expect(select(hidden)?.disabled).toBe(false);
   if (input === "drop") {
-    // The rejected hidden drop consumes the original drag; start a new gesture.
     startDrag(hidden);
   }
   move();

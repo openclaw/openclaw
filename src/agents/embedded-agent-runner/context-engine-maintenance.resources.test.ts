@@ -135,7 +135,6 @@ it("refuses to reschedule during final disposal", async () => {
     await schedule(engine(maintain));
     await maintenance.entered.promise;
     await schedule(contextEngine);
-    // The pending engine is disposed in final cleanup, not by the active-run loop.
     process.emit("SIGTERM", "SIGTERM");
     maintenance.release.resolve();
     await disposal.entered.promise;
@@ -327,7 +326,6 @@ it("preempts any engine's host LLM preparation, joins disposal and discards coal
     const maintain = vi.fn(
       async ({ runtimeContext }: Parameters<NonNullable<ContextEngine["maintain"]>>[0]) => {
         retained = runtimeContext;
-        // No engine-specific cancellation wiring: the host capability owns it.
         await runtimeContext!.llm!.complete({ messages: [{ role: "user", content: "prepare" }] });
         return unchanged;
       },
@@ -335,7 +333,6 @@ it("preempts any engine's host LLM preparation, joins disposal and discards coal
     const first = engine(maintain);
     const firstDispose = vi.fn(async () => {
       cleanup.resolve();
-      // Disposal is enterable after preemption but holds no publication authority.
       await expect(retained!.rewriteTranscriptEntries!({ replacements: [] })).rejects.toMatchObject(
         { name: "AbortError" },
       );

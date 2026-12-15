@@ -41,12 +41,8 @@ const SCREEN_COMMANDS = ["screen.snapshot"];
 const SCREEN_DANGEROUS_COMMANDS = ["screen.record"];
 const DESKTOP_SCREEN_COMMANDS = [...SCREEN_COMMANDS, NODE_DESKTOP_STREAM_COMMAND];
 
-// Desktop computer use is advertised only while the node-local control is
-// enabled. Pairing approval of that advertised surface is the durable grant.
 const COMPUTER_COMMANDS = ["computer.act"];
 
-// Android advertises these only while Accessibility Control is enabled. The
-// action tool adds its own model-visible confirmation contract for mutations.
 const MOBILE_UI_COMMANDS = ["mobile.ui.observe", "mobile.ui.act"];
 
 const ANDROID_DEVICE_COMMANDS = [
@@ -71,8 +67,6 @@ export const TALK_PTT_COMMANDS = [
   "talk.ptt.once",
 ];
 
-// The iPhone node owns the relay to its companion Watch. Keep these commands
-// out of the direct watchOS node surface, which has a separate fixed policy.
 export const IOS_WATCH_RELAY_COMMANDS = ["watch.status", "watch.notify"];
 
 const SYSTEM_COMMANDS = [
@@ -90,8 +84,6 @@ const DESKTOP_HOST_COMMANDS = new Set<string>([
 ]);
 const DESKTOP_COMMANDS = [...SYSTEM_COMMANDS, ...DESKTOP_SCREEN_COMMANDS, ...COMPUTER_COMMANDS];
 
-// "High risk" node commands. These can be enabled by explicitly adding them to
-// `gateway.nodes.commands.allow` (and ensuring they're not blocked by commands.deny).
 export const DEFAULT_DANGEROUS_NODE_COMMANDS = [
   ...CAMERA_DANGEROUS_COMMANDS,
   ...SCREEN_DANGEROUS_COMMANDS,
@@ -141,7 +133,6 @@ export const PLATFORM_DEFAULTS: Record<PlatformId, string[]> = {
     ...MOBILE_NODE_COMMANDS.device,
     ...DESKTOP_COMMANDS,
   ],
-  // Fail-safe: unknown metadata should not receive host exec defaults.
   unknown: [...CAMERA_COMMANDS, ...MOBILE_NODE_COMMANDS.location, NODE_SYSTEM_NOTIFY_COMMAND],
 };
 type PlatformId = "ios" | "watchos" | "android" | "macos" | "windows" | "linux" | "unknown";
@@ -183,8 +174,6 @@ function normalizeDeviceMetadataForPolicy(value?: string | null): string {
   if (!trimmed) {
     return "";
   }
-  // Policy classification should collapse Unicode confusables to stable ASCII-ish
-  // tokens where possible before matching platform/family rules.
   return normalizeLowercaseStringOrEmpty(trimmed.normalize("NFKD").replace(/\p{M}/gu, ""));
 }
 
@@ -267,8 +256,6 @@ function getPreparedPluginNodePolicy(): PreparedPluginNodePolicy | undefined {
   if (existing && existing.version === version) {
     return existing;
   }
-  // Descriptor metadata belongs to a published registry generation. Node approvals
-  // and config grants remain live inputs below, independent of this prepared fact.
   const dangerous = new Set(
     normalizeUniqueStringEntries([
       ...registry.nodeHostCommands.flatMap(({ command }) =>
@@ -282,7 +269,6 @@ function getPreparedPluginNodePolicy(): PreparedPluginNodePolicy | undefined {
   const defaults = new Map<PlatformId, string[]>();
   const platforms: PlatformId[] = ["unknown", ...PLATFORM_RULES.map(({ id }) => id)];
   for (const platformId of platforms) {
-    // Direct Watch transport never inherits generic plugin defaults.
     if (platformId === "watchos") {
       continue;
     }
@@ -373,7 +359,6 @@ function resolveNodeCommandAllowlistInternal(
   const talkCommands = hasTalkSurface(node) ? TALK_PTT_COMMANDS : [];
   const pluginPolicy = getPreparedPluginNodePolicy();
   const pluginDefaults = pluginPolicy?.defaults.get(platformId) ?? [];
-  // Desktop host commands need pairing approval instead of ordinary session defaults.
   const approved = desktop
     ? (node?.approvedCommands ?? (isLiveNodeSession(node) ? (node?.commands ?? []) : [])).filter(
         (command) => DESKTOP_HOST_COMMANDS.has(command.trim()),
@@ -381,17 +366,7 @@ function resolveNodeCommandAllowlistInternal(
     : [];
   const extra = cfg.gateway?.nodes?.commands?.allow ?? [];
   const deny = new Set(cfg.gateway?.nodes?.commands?.deny ?? []);
-  // A plugin `dangerous` flag governs the surface that plugin contributes
-  // (prepared plugin defaults) and forces a registered invoke policy. It is
-  // not authority to revoke a command core itself declares in PLATFORM_DEFAULTS,
-  // whose grant chain is node-local enablement plus pairing approval. Letting it
-  // do so disabled desktop `computer.act` on every Gateway that auto-starts a
-  // bundled computer-use provider plugin.
-  // Dangerous built-ins that also appear in PLATFORM_DEFAULTS stay declarable
-  // at pairing but do not enter the runtime allowlist by default.
   const dangerousBuiltinCommands = new Set(DEFAULT_DANGEROUS_NODE_COMMANDS);
-  // Dangerous plugin commands are excluded from plugin defaults. Explicit
-  // gateway.nodes.commands.allow below can still opt them in for operators.
   const allow = new Set(
     [...base, ...watchRelayCommands, ...talkCommands, ...pluginDefaults, ...approved, ...extra]
       .map((cmd) => cmd.trim())
@@ -411,9 +386,6 @@ function resolveNodeCommandAllowlistInternal(
   if (cfg.wizard?.appRecommendations === false) {
     allow.delete(NODE_DEVICE_APPS_COMMAND);
   }
-  // In pairing mode, denylisted dangerous defaults stay declarable so an
-  // explicit persistent allow can authorize them without another pairing.
-  // Invoke-time policy still honors deny in full.
   for (const blocked of deny) {
     const trimmed = blocked.trim();
     if (trimmed && (!pairing || !dangerousBuiltinCommands.has(trimmed))) {
@@ -449,10 +421,6 @@ export function normalizeDeclaredNodeCommands(params: {
   );
 }
 
-// Capability and command are one advertisement: a node offers `computer` because
-// it can run `computer.act`. Keeping the capability after policy withheld every
-// command that fulfills it yields a surface that reads as available and then
-// rejects every invoke. Families core does not own here stay untouched.
 const CAPABILITY_COMMAND_FAMILIES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["camera", new Set([...CAMERA_COMMANDS, ...MAC_CAMERA_COMMANDS, ...CAMERA_DANGEROUS_COMMANDS])],
   ["computer", new Set(COMPUTER_COMMANDS)],
@@ -460,7 +428,6 @@ const CAPABILITY_COMMAND_FAMILIES: ReadonlyMap<string, ReadonlySet<string>> = ne
   ["screen", new Set([...DESKTOP_SCREEN_COMMANDS, ...SCREEN_DANGEROUS_COMMANDS])],
 ]);
 
-/** Drops capabilities whose commands policy withheld without admitting a sibling. */
 export function retainFulfilledNodeCapabilities(params: {
   caps: readonly string[];
   admittedCommands: readonly string[];
@@ -504,7 +471,6 @@ export type RequiredNodeCommandAuthority = { command: string } & (
   | { state: UnavailableNodeCommandState; message: string }
 );
 
-/** Present the failed authority layer without suggesting that another layer can grant it. */
 function formatRequiredNodeCommandUnavailable(
   command: string,
   state: UnavailableNodeCommandState,
@@ -529,10 +495,6 @@ function formatRequiredNodeCommandUnavailable(
   return `${prefix} is blocked by Gateway policy for node ${nodeId}; allow it in gateway.nodes.commands.allow and remove any matching gateway.nodes.commands.deny entry`;
 }
 
-/**
- * Resolves declaration, pairing, and runtime policy once at their Gateway owner.
- * Clients receive one closed state instead of rebuilding authority from partial lists.
- */
 export function resolveRequiredNodeCommandAuthority(params: {
   nodeId: string;
   requiredCommands: readonly string[];
@@ -543,7 +505,6 @@ export function resolveRequiredNodeCommandAuthority(params: {
 }): RequiredNodeCommandAuthority | undefined {
   const declaredCommands = new Set(params.declaredCommands);
   const effectiveCommands = new Set(params.effectiveCommands);
-  // A denial anywhere in the required set takes precedence over pairing approval.
   const denied = params.requiredCommands.find((cmd) => params.withheldCommands.includes(cmd));
   const command =
     denied ||

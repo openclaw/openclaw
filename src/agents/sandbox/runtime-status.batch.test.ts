@@ -23,7 +23,6 @@ async function readBoth(requests: Request[], env: NodeJS.ProcessEnv, cwd: string
   const single = await Promise.all(
     requests.map((request) => withSandboxRuntimeStatusInWorker(request, source, async (s) => s)),
   );
-  // Only the batch read carries a delivery policy key; toEqual skips undefined fields.
   const batch = (await readSandboxRuntimeStatusesForDelivery(requests, env, () => {})).map(
     (status) => Object.assign(status, { deliveryPolicyKey: undefined }),
   );
@@ -44,7 +43,6 @@ it("applies the run session's own-row grant in the batch read as in the singular
         createdActor: { type: "human", source: "profile", id: "guest" },
       },
     );
-    // A direct message sharing the main session classifies under this rowless peer key.
     const { single, batch } = await readBoth(
       [
         {
@@ -80,9 +78,7 @@ it("classifies native-read rows in the batch read as in the singular read", asyn
     );
     const { single, batch } = await readBoth(
       [
-        // Incognito store path with a memory owner.
         { cfg: { ...cfg, session: { store: storePath } }, agentId: "main", sessionKey: present },
-        // Incognito key whose memory owner was never created.
         { cfg, agentId: "main", sessionKey: "agent:main:dashboard:incognito-absent" },
       ],
       state.env,

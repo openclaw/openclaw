@@ -2,7 +2,6 @@ import { channel } from "node:diagnostics_channel";
 import { stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
-import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import {
   canShareSqliteDatabaseAdmissions,
@@ -27,7 +26,11 @@ import {
 import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
-import { isActiveStoreWriter, runQueuedStoreWrite } from "../shared/store-writer-queue.js";
+import {
+  isActiveStoreWriter,
+  runQueuedStoreWrite,
+  waitForStoreWriterDrain,
+} from "../shared/store-writer-queue.js";
 import { shortenHomePath } from "../utils.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
@@ -42,7 +45,8 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
   blockingWorker?: SqliteWorkerReservationObservation;
 };
 
-/** Unknown aliases keep invocation order only through discovery and native-turn reservation. */
+const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
+
 function acquireAgentDatabaseWriter<T, Prepared>(
   prepared: Prepared | undefined,
   prepare: () => Promise<Prepared>,
@@ -63,7 +67,6 @@ function acquireAgentDatabaseWriter<T, Prepared>(
       }
       signal?.throwIfAborted();
       const selected = prepared ?? (await prepare());
-      // Return the operation inside a value: the acquisition must never await its settlement.
       return { operation: reserve(selected) };
     } finally {
       if (admission.acquisition === acquired.promise) {
@@ -80,7 +83,6 @@ function observeBlockingWriter(storePath: string, observed: ReservationTiming): 
   if (!holder || observed.holderAtEnqueue) {
     return;
   }
-  // Retain only attribution, not the holder's timing or its own blocking chain.
   observed.blockingOperation = holder?.operation;
   observed.blockingCaller = holder?.caller;
   observed.blockingWorker = holder?.worker;
@@ -119,8 +121,6 @@ function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
-  // Supplied timing belongs to the session-write diagnostic owner, or to an
-  // enclosing observer here. Neither route should emit a second holder warning.
   if (timing) {
     return run(observed);
   }
@@ -173,9 +173,7 @@ function observeWriteAdmission<T>(
         fields,
         "slow agent database reservation",
       );
-    } catch {
-      // Diagnostics must not replace the settled result or its original failure.
-    }
+    } catch {}
   };
   return run(observed).then(
     (value) => {
@@ -209,7 +207,6 @@ export function runOpenClawAgentWriteAdmission<T>(
   );
 }
 
-/** A selector joins invocation order before discovering its physical writer. */
 export function runOpenClawAgentPreparedWriteAdmission<
   Source extends { options: OpenClawAgentDatabaseOptions; identity: DatabasePathIdentity },
   T,
@@ -242,7 +239,6 @@ export function runOpenClawAgentPreparedWriteAdmission<
   );
 }
 
-/** A captured physical actor needs no logical agent or ambient path resolution. */
 export function runOpenClawAgentPathWriteAdmission<T>(
   pathname: string,
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
@@ -305,7 +301,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
       }
     };
     observeBlockingWriter(storePath, observed);
-    // Cold tasks may need a host write before releasing their admission turn.
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
       () =>
@@ -314,8 +309,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           keys: concurrentBoardReads ? ["transcript"] : undefined,
-          // Worker callbacks inherit their parent's async context, but not its native
-          // writer lock. Their foreground writes must queue, never reenter that owner.
           reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
@@ -392,8 +385,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
       timing,
       (observed) => {
         observeBlockingWriter(pathname, observed);
-        // An active foreground writer must finish before cold discovery can settle.
-        // Borrow its retained identity rather than waiting behind that discovery.
         const reentrantIdentity =
           reentrant &&
           retained &&
@@ -405,7 +396,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
           )
             ? retained.identity
             : undefined;
-        // A multi-store acquisition already owns invocation order for every captured path.
         const capturedIdentity = preparedIdentity ?? reentrantIdentity;
         return capturedIdentity
           ? reserve(retained?.identity ?? capturedIdentity, observed)
@@ -423,7 +413,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
   }
 }
 
-/** Reserve a native write permit without admitting inherited foreground callbacks. */
 export async function runOpenClawAgentWorkerWrite<T>(
   options: OpenClawAgentDatabaseOptions,
   run: () => Promise<T>,
@@ -435,19 +424,18 @@ export async function runOpenClawAgentWorkerWrite<T>(
 ): Promise<T> {
   if (priority === "background") {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
-    // Rebuildable work waits outside the FIFO until existing foreground work drains.
-    // Once admitted, its bounded transaction settles under the ordinary writer rules.
-    let draining: Promise<void> | null | undefined;
-    while ((draining = admission.queues.get(storePath)?.drainPromise)) {
-      // A foreground owner can await this nested write before releasing its queue.
-      // Let the normal reservation below enforce reentrancy instead of waiting on itself.
+    const deadline = performance.now() + MAX_BACKGROUND_DEFERRAL_MS;
+    let queue = admission.queues.get(storePath);
+    while (queue?.drainPromise) {
+      const remaining = deadline - performance.now();
       if (
-        !admission.queues.get(storePath)?.holder?.worker &&
-        isActiveStoreWriter(admission.queues, storePath)
+        remaining <= 0 ||
+        (!queue.holder?.worker && isActiveStoreWriter(admission.queues, storePath))
       ) {
         break;
       }
-      await racePromiseWithAbortSignal(draining, signal, (aborted) => aborted.reason);
+      await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      queue = admission.queues.get(storePath);
     }
   }
   const worker: SqliteWorkerReservationObservation = { operations: new Set() };
@@ -470,14 +458,11 @@ export async function runOpenClawAgentWorkerWrite<T>(
   );
 }
 
-/** Board authority remains exclusive with mutations, but not certified transcript appends. */
 export function runOpenClawAgentBoardReadAdmission<T>(
   options: OpenClawAgentDatabaseOptions,
   run: () => Promise<T>,
   snapshotOnly = false,
 ): Promise<T> {
-  // Display snapshots read committed rows; document and capability consumers
-  // retain the FIFO and check current grants at their own effect boundary.
   if (snapshotOnly) {
     return run();
   }
@@ -506,7 +491,6 @@ export function runOpenClawAgentBoardReadAdmission<T>(
   );
 }
 
-/** Compose the existing foreground queues without inverting inherited acquisition order. */
 export async function runOpenClawAgentWriteAdmissions<T>(
   options: readonly (OpenClawAgentDatabaseOptions & { readIdentity?: DatabasePathIdentity })[],
   run: () => Promise<T> | T,
@@ -545,7 +529,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
         const identity = captured.get(pathname)!;
         return `${identity.key}:${identity.birthtime ?? ""}`;
       };
-      // Borrow the held queue's spelling when multiple locators name the same file.
       const representatives = new Map(
         inherited.map((pathname) => [physicalKey(pathname), pathname]),
       );
@@ -562,7 +545,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
       selected = physical;
     }
     const paths = [...selected.keys()].toSorted();
-    // A nested reader may share one foreground FIFO, never a reserved worker transaction.
     const conflicting = paths.find(
       (pathname) =>
         inherited.includes(pathname) &&
@@ -571,7 +553,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     if (conflicting !== undefined) {
       const holder = admission.queues.get(conflicting)?.holder;
       const database = shortenHomePath(conflicting);
-      // Keep the refusing admission self-identifying even when the RPC drops its stack.
       const facts = {
         database: database.length > 160 ? `...${database.slice(-157)}` : database,
         operation: holder?.operation ?? "unknown",

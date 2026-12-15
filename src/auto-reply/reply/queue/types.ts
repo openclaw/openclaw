@@ -46,7 +46,10 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
-  editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
+  editable?: {
+    entry: HistoryEntry;
+    format: (body: string, captionInQuote?: boolean) => string | undefined;
+  };
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
@@ -54,6 +57,11 @@ export type QueuedGroupHistory = Pick<
 > & {
   own: QuietGroupRow[];
   ownBlock?: string;
+  replyTarget?: {
+    entry: HistoryEntry;
+    original: string;
+    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+  };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
   carried: QuietGroupRow[];
@@ -61,7 +69,6 @@ export type QueuedGroupHistory = Pick<
   attached?: true;
 };
 
-/** A synthetic continuation or serialized run must not inherit the source's quiet rows. */
 export function bindQueuedGroupHistory(
   run: FollowupRun,
   history: QueuedGroupHistory | undefined,
@@ -71,25 +78,20 @@ export function bindQueuedGroupHistory(
   }
 }
 
-/** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
   pendingGroupHistory?: QueuedGroupHistory;
-  /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
-  /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
   groupParticipation?: {
     agentName?: string;
     replyToText?: string;
     promptComponentByMode?: Record<SourceReplyDeliveryMode, string>;
   };
-  /** Bounded background data expires with this turn; retries attach it only once. */
   ambientOverflowContext?: {
     entries: Array<{ sequence: number; line: string }>;
     attached?: true;
   };
   currentTurnImagesPrepared?: true;
-  /** Fact indexes are relative to this run's media array. */
   mediaImageLayout?: MediaImageLayout;
 };
 

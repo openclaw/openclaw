@@ -598,7 +598,6 @@ async function useRealConfigReader() {
   );
 }
 
-// Incognito handles live in the isolated test home, outside the session-store root.
 afterAll(() => closeOpenClawAgentDatabasesAsync());
 
 beforeEach(() => {
@@ -1753,7 +1752,6 @@ it.each([
     await claimSource();
     return;
   }
-  // A registered source run owns an admitted turn on its session, as in a Gateway run.
   await runInHarnessToolAuthorityForTest(
     {
       ...source,

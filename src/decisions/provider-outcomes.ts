@@ -14,7 +14,6 @@ export type ProviderDecisionOutcome =
   | {
       readonly status: "unavailable";
       readonly reason: ProviderFailureReason;
-      /** Validated and bounded by host; does not cause an automatic retry. */
       readonly retryAfterMs?: number;
     };
 

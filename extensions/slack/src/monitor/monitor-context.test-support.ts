@@ -44,6 +44,12 @@ export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorCo
     textLimit: 4000,
     typingReaction: "",
     mediaMaxBytes: 20 * 1024 * 1024,
+    mediaLimit: {
+      maxBytes: 20 * 1024 * 1024,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    },
     ...overrides,
     channelsConfigKeys: overrides.channelsConfigKeys ?? Object.keys(overrides.channelsConfig ?? {}),
   });

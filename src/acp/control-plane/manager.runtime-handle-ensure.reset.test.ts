@@ -47,6 +47,7 @@ describe("reset during ensured runtime metadata publication", () => {
       meta: persisted,
       deps: {
         requireRuntimeBackend: () => ({ id: "acpx", runtime: state.runtime }),
+        resolveRuntimeBackendOwner: () => undefined,
         loadSessionEntryAsync: async () => null,
       },
       runtimeHandles: cache,

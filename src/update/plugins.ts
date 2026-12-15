@@ -1,5 +1,3 @@
-// `openclaw update plugins`: maintenance with this release's code. Prepared updates
-// run it after the candidate is serving, before reloading the changed plugins.
 import { preparePostCorePluginConfig } from "../cli/update-cli/update-command-config.js";
 import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { updatePluginsAfterCoreUpdate } from "../cli/update-cli/update-command-plugins.js";
@@ -22,8 +20,6 @@ export async function maintainPlugins(
   },
   bootInput?: NodeJS.ReadableStream,
 ) {
-  // Older updaters can invoke the candidate before publishing their trial.
-  // Even acquiring the plugin lease would migrate the still-serving store.
   const schemaVersion = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     ({ db }) => readStateSchemaContentVersion(db),
   );

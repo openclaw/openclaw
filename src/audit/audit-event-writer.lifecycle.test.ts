@@ -382,7 +382,6 @@ describe("audit writer async settlement", () => {
       expect(writer.record(event("second"))).toBe(true);
       await advanceDispatch();
       const attempts = execute.mock.calls.length;
-      // The absent existing-only attempt falls back to the normal worker open once.
       expect(attempts).toBe(2);
       await vi.advanceTimersByTimeAsync(100);
       expect(execute).toHaveBeenCalledTimes(attempts);

@@ -2,7 +2,6 @@ import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 
 export class CliArgumentError extends Error {}
 
-// Bootstrap argument parsers use this module; keep runtime dependencies out.
 export class ExpectedCliError extends Error {
   readonly humanOutput: string;
   readonly humanOutputWritten: boolean;
@@ -26,6 +25,10 @@ export class ExpectedCliError extends Error {
   }
 }
 
+export function expectedCliError(message: string): ExpectedCliError {
+  return new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+}
+
 export function throwExpectedCliError(message: string): never {
-  throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  throw expectedCliError(message);
 }

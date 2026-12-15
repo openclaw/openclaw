@@ -280,7 +280,6 @@ describe("gateway chat metadata native session ownership", () => {
     expect(hostModels[0]).toHaveProperty("available", false);
     expect(hostModels[1]).toHaveProperty("unavailableUntil", 123_456);
 
-    // The same pin can retain native model ownership while requiring host auth.
     ownership = { ...ownership, auth: "host" };
     expect((await harness.read(request)).models).toEqual(hostModels);
     ownership = { ...ownership, auth: "native" };

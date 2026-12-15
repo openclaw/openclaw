@@ -10,12 +10,12 @@ import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-
 
 export type ExecApprovalRequestPayload = {
   command: string;
-  /** Gateway-supplied turn attribution for display, never approval authority. */
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
   scope?: ApprovalScope | null;
   cwd?: string | null;
+  envKeys?: readonly string[];
   host?: string | null;
   nodeId?: string | null;
   security?: string | null;
@@ -43,10 +43,8 @@ function parseApprovalTurnActor(value: unknown): ApprovalTurnActor | undefined {
 
 export type ExecApprovalRequest = {
   id: string;
-  /** Canonical shellless review document, including the Control UI base path. */
   urlPath?: string;
   kind: "exec" | "plugin" | "system-agent";
-  /** Exact recipient eligibility projected by the Gateway; never derived from turnActor. */
   canDecide?: boolean;
   request: ExecApprovalRequestPayload;
   pluginTitle?: string;
@@ -56,13 +54,11 @@ export type ExecApprovalRequest = {
   pluginId?: string | null;
   pluginActions?: unknown;
   proposalHash?: string | null;
-  /** Canonical raising session when this request is projected into an ancestor session. */
   sourceSessionKey?: string | null;
   createdAtMs: number;
   expiresAtMs: number;
 };
 
-/** Presentation only: resolve always rechecks the Gateway's exact approval binding. */
 export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprovals: boolean) {
   return approval.canDecide ?? canGrantApprovals;
 }
@@ -211,6 +207,7 @@ function parseApprovalRequested(
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
+            envKeys: isStringArray(request.envKeys) ? request.envKeys : undefined,
             host: readStringValue(request.host) ?? null,
             nodeId: readStringValue(request.nodeId) ?? null,
             security: readStringValue(request.security) ?? null,
@@ -299,7 +296,6 @@ export async function resolveApprovalRequest(
   });
 }
 
-/** The pending owner supplies complete reviewer-safe text; the hash binds its display. */
 export async function loadSystemAgentApprovalEvidence(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,

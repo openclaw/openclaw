@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
     githubPublicationTestMocks,
@@ -31,10 +30,7 @@ import {
   restorePublicationMemberRequester as restore,
   memberRetryMismatchCases,
 } from "./github-publication-member.test-support.js";
-import {
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-} from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   capturePublicationGuest as captureGuest,
   guestScopes,
@@ -179,21 +175,19 @@ it.each(
 
     await linkCanonicalUserProfileEmail(later, f.guestProfile);
     const controller = new AbortController();
-    const retry = await prepareGitHubPublicationRequesterV2(
-      {
+    const retry = await admitGitHubPublicationRequester(original.session, {
+      request: {
         client: original.client,
         context: original.context,
         signal: controller.signal,
       },
-      original.session,
-    );
+    });
     onTestFinished(retry.release);
     expect(retry.requester.snapshot.grant?.aliasBindingIds).toHaveLength(2);
     await releaseClaim(f, claim);
     const prepare = mocks.prepareIdentity.getMockImplementation()!;
     let preparations = 0;
     if (change === "request cancelled during pull request lookup") {
-      // A first publication: no PR is found, so the publisher would push and create one next.
       f.hooks.onCommand = (argv) => {
         if (argv.some((arg) => arg.includes("pulls?head="))) {
           controller.abort(new Error("publication retry cancelled"));
@@ -203,7 +197,6 @@ it.each(
     mocks.prepareIdentity.mockImplementation(async (...args) => {
       const identity = await prepare(...args);
       preparations += 1;
-      // The first preparation admits the retry; the next belongs to its execution.
       if (preparations === 2) {
         if (change === "later alias removed") {
           await linkCanonicalUserProfileEmail(later, other.id);
@@ -350,16 +343,15 @@ it("publishes under the assigned profile role with a null grant despite the visi
     owner: entry.owner,
     parentSessionKey: parent.sessionKey,
   });
-  const transferred = await prepareGitHubPublicationTaskRequester(
-    source.requester,
-    target,
-    {
+  const transferred = await admitGitHubPublicationRequester(target, {
+    transfer: source.requester,
+    origin: {
       ...parent,
       sessionId: entry.sessionId,
       lifecycleRevision: entry.lifecycleRevision ?? null,
     },
-    source.context.getCommittedRuntimeConfig,
-  );
+    getCommittedRuntimeConfig: source.context.getCommittedRuntimeConfig,
+  });
   onTestFinished(transferred.release);
   expect(transferred.requester.assertCurrent).not.toThrow();
   source.release();

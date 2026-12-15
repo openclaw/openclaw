@@ -9,7 +9,6 @@ import { getRegistryWorktreeProvisionedPaths } from "./registry.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-/** A broken link is orphaned only when its original repository is still available. */
 export async function hasMissingManagedWorktreeGitdir(
   record: ManagedWorktreeRecord,
   checkoutPath = record.path,
@@ -55,8 +54,6 @@ export async function inspectManagedWorktreeCheckout(
           checkoutPath: record.path,
           provisionedPaths: await getRegistryWorktreeProvisionedPaths(context.env, record.id),
         };
-  // Known provisioning ledgers need only filesystem checks. Legacy rows without
-  // a ledger retain Git admission so missing metadata still reaches orphan recovery.
   const guard = { signal: context.signal, assertCurrent: context.beforeRun };
   if (input.kind === "provisioned" && input.provisionedPaths !== undefined) {
     return await runGitWorkerOperation({ type: "worktree.cleanup-inspection", input }, guard);

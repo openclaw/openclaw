@@ -74,7 +74,6 @@ function serializeDeliveredRow(
   );
 }
 
-/** Stable producer fields retain their order around the two history-owned ancestor fields. */
 function prepareEnvelopeSerialization(
   payload: Record<string, unknown>,
   separateMessage: boolean,
@@ -156,19 +155,15 @@ function prepareEnvelopeSerialization(
   };
 }
 
-/** Bind prepared rows without exposing their implementation to transport contracts. */
 export function prepareSessionEventProjection(
   projection: SessionRowProjection,
   read?: SessionRowReadView,
   prepared?: {
-    /** Omission resolves lazily; explicit undefined means ancestry could not be certified. */
     ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>;
-    /** The transcript publisher owns the message graph for synchronous fanout. */
     encodeMessage?: true;
-    /** The producer owns a plain envelope with stable fields throughout synchronous fanout. */
     reuseEnvelope?: true;
-    /** Rechecked per recipient after row projection; exact interest always wins. */
     omitMessage?: (client: GatewayClient) => boolean;
+    skipRosterFrame?: boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -220,7 +215,6 @@ export function prepareSessionEventProjection(
     ) {
       return () => undefined;
     }
-    // Transcript producers publish one message; only the recipient envelope varies.
     let messageBytes: Buffer | undefined;
     const serializeMessage =
       event === "session.message" && prepared?.encodeMessage
@@ -283,11 +277,12 @@ export function prepareSessionEventProjection(
     let revision = projection.state.revision;
     let accessRevision = readGatewayAccessRevision();
     let factsRevision: number | undefined;
-    // Run display facts belong to this synchronous publication; recipient authority stays live.
     const runProjector = connection.createRunProjector();
     return (client) => {
-      // Check before audience payload/encoding caches: equal sharing scopes do not imply equal UI.
-      if (prepared?.controlUiOnly && !isControlUiClient(client.connect.client)) {
+      if (
+        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
+      ) {
         return undefined;
       }
       if (!connection.isCurrentProjection(projection) || !projection.isCurrent(record)) {
@@ -328,8 +323,6 @@ export function prepareSessionEventProjection(
               return [prepareSessionAncestor(presented)];
             })
           : undefined;
-        // Different identities can receive identical immutable rows. Share delivery work
-        // only after current disclosure, including every visible and hidden ancestor.
         const contentKey = reuseEnvelope
           ? JSON.stringify([
               sessionRowId(row),
@@ -370,7 +363,6 @@ export function prepareSessionEventProjection(
           audience.ancestors,
           ancestorRevision,
           rowDeltas ? diff : undefined,
-          // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
           publicationRows,
         );
@@ -378,7 +370,6 @@ export function prepareSessionEventProjection(
           variants: [],
           payload: {
             ...base,
-            // Restore only slots owned by this producer; compact message envelopes never had pin fields.
             pinned: Object.hasOwn(base, "pinned") ? row.pinned : undefined,
             pinnedAt:
               Object.hasOwn(base, "pinnedAt") && row.pinned !== undefined
@@ -416,7 +407,6 @@ export function prepareSessionEventProjection(
           serializeSession: () => {
             if (!sessionBytes) {
               const sessionJSON = serializeDeliveredRow(row, plan.rows, 0, serializeRow);
-              // Different roster histories can deliver identical bytes in this audience.
               sessionBytes = audience.sessionEncodings.get(sessionJSON);
               if (!sessionBytes) {
                 sessionBytes = Buffer.from(`"session":${sessionJSON}}`);
@@ -442,7 +432,6 @@ export function prepareSessionEventProjection(
         if (!template) {
           let refs = fieldRefs ? envelope.fieldRefs : undefined;
           if (fieldRefs && !refs) {
-            // Names index the immutable full row; values need no per-audience entry tuples.
             // oxlint-disable-next-line unicorn/no-array-sort -- Object.keys creates a private array.
             const fields = (audience.rowFields ??= Object.keys(row).sort());
             if (!audience.rowFieldIndices) {
@@ -468,7 +457,6 @@ export function prepareSessionEventProjection(
           }
           let wirePayload = envelope.payload;
           if (refs || omitMessage) {
-            // fromEntries consumes these scratch tuples synchronously; only the envelope escapes.
             let count = 0;
             const keys = Object.keys(envelope.payload);
             // oxlint-disable-next-line typescript/prefer-for-of -- Keep the measured indexed traversal in this hot path.

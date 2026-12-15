@@ -1,4 +1,3 @@
-// Whatsapp tests cover index plugin behavior.
 import { describe, expect, it } from "vitest";
 import { whatsappPlugin } from "./channel-plugin-api.js";
 

@@ -27,12 +27,6 @@ export type SessionStoreSelectedEntry = SessionStoreEntrySummary & {
   storePath: string;
 };
 
-/**
- * Prepare selected stores and a fresh profile snapshot off-thread, then consume synchronously.
- * Final native session guards observe cross-process commits; stores are not one atomic snapshot.
- * Relationship matching uses the canonical owner/participant/mention projection from sessions.list.
- * Returned data carries no authority after the callback; caller policy must be checked inside it.
- */
 export async function withSessionEntriesAsync<T>(
   params: {
     stores: readonly SessionStoreSelectedEntries[];
@@ -63,8 +57,6 @@ export async function withSessionEntriesAsync<T>(
     (reads) => {
       publicationIdentity?.assertCurrent();
       relationIdentity?.assertCurrent();
-      // Writer queues cover this process only. Keep the selected-key native guard
-      // after all awaits so a separate Gateway's committed revocation is visible.
       const entries = stores.flatMap((store) =>
         listAccessorSessionEntriesReadOnly({
           ...store,
@@ -91,7 +83,6 @@ export async function withSessionEntriesAsync<T>(
           ? published.filter(({ entry }) => {
               const profile = selectionIdentity.profile;
               const identities = new Map<string, SessionActorProfileIdentity | undefined>();
-              // Only the target's canonical equivalence class is needed; all other IDs stay unrelated.
               const ids = [
                 entry.owner?.actor.id,
                 entry.owner?.assignedBy?.id,

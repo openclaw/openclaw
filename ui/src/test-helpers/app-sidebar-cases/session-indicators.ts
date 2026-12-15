@@ -189,8 +189,6 @@ describe("AppSidebar session indicators", () => {
     gatewayHarness.gateway.connection.token = "avatar-token";
     const { sidebar } = await mountSidebar(gatewayHarness.gateway, sessions.sessions);
 
-    // The pruned avatar 404s and its absence is cached under the old URL; the
-    // owner chip must keep the lead slot occupied instead of an empty circle.
     await waitForFast(() => {
       expect(fetchMock).toHaveBeenCalled();
     });
@@ -200,8 +198,6 @@ describe("AppSidebar session indicators", () => {
       expect(missingRow?.querySelector(".session-owner-chip")).not.toBeNull();
     });
 
-    // A restored/replaced backing image arrives as a new route revision; the
-    // mounted row must fetch the new URL instead of reusing the sticky 404.
     sessions.publish({
       result: reconcileSessionChanged(sessions.sessions.state.result, {
         sessionKey: avatarKey,
@@ -221,7 +217,6 @@ describe("AppSidebar session indicators", () => {
       restoredUrl,
       expect.objectContaining({ headers: { Authorization: "Bearer avatar-token" } }),
     );
-    // Once the avatar renders, the chip fallback yields to the real image.
     expect(
       sidebar.querySelector<HTMLElement>(
         `[data-session-key="${avatarKey}"] openclaw-channel-avatar > span`,
@@ -244,8 +239,6 @@ describe("AppSidebar session indicators", () => {
 
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
-    // No handshake and no token/password: the loader must not fetch, and the
-    // row must show the owner chip rather than an empty circle.
     const gatewayHarness = createGatewayHarness({} as GatewayBrowserClient);
     const pendingSnapshot = gatewayHarness.gateway.snapshot as { hello: unknown };
     pendingSnapshot.hello = null;
@@ -445,8 +438,6 @@ describe("AppSidebar session indicators", () => {
         ),
       ).not.toBeNull();
     });
-    // Pinning is not a status: a pinned child must lead exactly like an
-    // unpinned child in the same run/unread state.
     const pinnedRow = sidebar.querySelector(`[data-session-key="${pinnedKey}"]`);
     const runningRow = sidebar.querySelector(`[data-session-key="${runningKey}"]`);
     const pinnedLead = pinnedRow?.querySelector(".sidebar-session-indicator");
@@ -542,8 +533,6 @@ describe("AppSidebar session indicators", () => {
       expect(sidebar.querySelector('[data-pull-request-state="open"]')).not.toBeNull();
       expect(sidebar.querySelector('[data-pull-request-state="merged"]')).not.toBeNull();
     });
-    // Opening chat hydrates its detailed summary from the same last-known snapshot.
-    // It must not add a second PR icon beside the sidebar's existing indicator.
     sessions.sessions.setPullRequestSummary(keys.openPullRequest, { numbers: [1], state: "open" });
     await sidebar.updateComplete;
     expect(

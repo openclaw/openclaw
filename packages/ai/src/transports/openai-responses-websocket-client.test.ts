@@ -811,9 +811,6 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       () => {
         expect(isRetryableAssistantError(websocket)).toBe(true);
         expect(isRetryableAssistantError(sse)).toBe(true);
-        // An unmatched provider hook may inspect body details too. Verify the
-        // structured code can actually stop retries on either transport instead
-        // of pinning how many diagnostic candidates the shared classifier reads.
         classifyFailoverReason.mockImplementation(({ code }) =>
           code === "server_error" ? "route_unavailable" : undefined,
         );

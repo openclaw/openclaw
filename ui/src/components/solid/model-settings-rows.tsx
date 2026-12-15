@@ -234,7 +234,6 @@ export function ModelSettingsRows(props: {
     props.speed.value === undefined ? undefined : formatFastModeValue(props.speed.value),
   );
   const speeds = createMemo(() => speedOptions(props.model, speed()));
-  // Start expanded for authored advanced choices. Clearing the last one keeps its row in place.
   const reveal = createSettingsTargetReveal(
     agent() ? "agentsPage.moreModels" : "modelProviders.moreSettings",
   );

@@ -59,7 +59,6 @@ describe("channel account scheduling lifetime", () => {
       const pending = await restartRunningChannelAccounts(captureThawRestartTargets(manager), {
         shouldContinue: () => {
           if (stops.length > 0) {
-            // Simulate a suspension committing while the first stop was awaited.
             open = false;
           }
           return open;
@@ -221,7 +220,6 @@ describe("channel account scheduling lifetime", () => {
       });
       const starting = manager.startChannels();
       try {
-        // Startup handoff yields to the event loop; preparation remains unresolved.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });

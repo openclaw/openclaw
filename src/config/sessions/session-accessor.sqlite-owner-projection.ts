@@ -83,7 +83,6 @@ export function hasSqliteSessionOwnerColumns(database: EngineConnection): boolea
       }
       return available;
     }
-    // Raw maintenance handles and dynamic authorizers cannot lend retained schema facts.
     const tableInfoRows = rawOwnerColumnRead(database)(undefined).rows;
     const columns = new Set(
       tableInfoRows.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),

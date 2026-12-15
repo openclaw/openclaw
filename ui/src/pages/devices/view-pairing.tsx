@@ -53,7 +53,6 @@ type PairingOutcomeLifecycle = Extract<
   { phase: "success" | "delivery-uncertain" | "expired" }
 >;
 
-// Loopback stays the default; the owner chooses and applies a route on the Gateway host.
 function SecureAccessInstructions() {
   return (
     <>
@@ -151,7 +150,6 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
     const retired = new AbortController();
     try {
       setRefreshing(true);
-      // Read staged owner changes so closing the dialog never waits for the RPC.
       yield Promise.race([
         operation,
         until(() => !props.open || props.lifecycle !== lifecycle, { signal: retired.signal }),
@@ -164,7 +162,6 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
     let lifecycle = props.lifecycle;
     try {
       const operation = props.onRefresh();
-      // Commit the owner's admission before the optimistic presentation joins it.
       await Promise.resolve();
       lifecycle = props.lifecycle;
       await presentRefresh(operation, lifecycle);
@@ -187,7 +184,6 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
       : undefined;
   };
   const error = () => (props.lifecycle.phase === "error" ? props.lifecycle : undefined);
-  // Terminal states reuse their headline so the dialog description follows the visible state.
   const description = () =>
     t(
       props.lifecycle.phase === "success"
@@ -215,7 +211,6 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
         : { source: current.source, message: formatUiError(current.error) }
       : current;
   };
-  // A code is minted for one access level, so the choice only shows while it can still change.
   const showAccessChoices = () =>
     props.lifecycle.phase === "selection" || error()?.source === "create";
   const canSelectAccess = () => !refreshing() && showAccessChoices();
@@ -231,7 +226,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
           <header class="oc-dialog__header">
             <h2 class="oc-dialog__title">{t("devices.pairing.title")}</h2>
             <div class="oc-dialog__header-actions">
-              {/* Help is wanted at any step, so it sits beside close instead of under the title. */}
+              {}
               <a
                 class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button device-pair-setup__help"
                 href={isNodeSetup() ? NODE_PAIRING_DOCS_URL : MOBILE_PAIRING_DOCS_URL}
@@ -250,7 +245,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 onClick={() => props.onClose()}
               />
             </div>
-            {/* A finished state says its result once, in the body. */}
+            {}
             <Show when={!outcome()}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
@@ -316,7 +311,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                   : "sr-only"
               }
             >
-              {/* Keep the live region mounted so only its title is announced when setup fails. */}
+              {}
               <strong aria-live="polite" aria-atomic="true">
                 {needsSecureAccess() ? t("devices.pairing.secureAccess.title") : ""}
               </strong>
@@ -378,7 +373,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                     <Show when={props.pendingCount === 0}>
                       <p class="device-pair-setup__waiting">
                         <Show when={!isNodeSetup()} fallback={t("devices.pairing.nodeWaiting")}>
-                          {/* The app is needed to scan, so getting it sits with the scan step. */}
+                          {}
                           {t("devices.pairing.waiting")}{" "}
                           <button
                             class="device-pair-setup__link"
@@ -410,7 +405,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                         <span>{t("devices.pairing.transportLimitedHint")}</span>
                       </InlineAlert>
                     </Show>
-                    {/* Stays mounted while empty so the first request updates an existing live region. */}
+                    {}
                     <div
                       class={
                         props.pendingCount > 0
@@ -455,7 +450,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
             </Show>
           </div>
           <openclaw-modal-actions class="oc-dialog__footer device-pair-setup__footer device-pair-setup__actions">
-            {/* Review opens the same page, and says why, once a request is waiting. */}
+            {}
             <Show when={!setup() || props.pendingCount === 0}>
               <button class="btn btn--ghost" type="button" onClick={() => props.onManageDevices()}>
                 {t("devices.pairing.manageDevices")}

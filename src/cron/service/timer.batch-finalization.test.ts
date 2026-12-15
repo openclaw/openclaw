@@ -138,7 +138,6 @@ function observeFinalizationRejection(onRejected: () => void) {
 }
 
 function observeInactiveJobs(jobIds: string[]) {
-  // Durable rows can precede the finalizer's schedule maintenance and marker release.
   const inactive = new Map(jobIds.map((jobId) => [jobId, createDeferred()]));
   const markActive = activeJobs.markCronJobActive;
   vi.spyOn(activeJobs, "markCronJobActive").mockImplementation((...args) => {

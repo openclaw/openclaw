@@ -19,7 +19,6 @@ const COOLDOWN_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 const MAX_RECOVERIES = 1_000;
 const MAX_IN_FLIGHT = 8;
-// Mattermost's getPostThread endpoint rejects perPage above 200.
 const MAX_THREAD_POSTS = 200;
 const ThreadSchema = z.object({
   order: z.array(z.string()),
@@ -36,7 +35,6 @@ type ThreadTurn = {
   currentPostTimestamp: number;
 };
 type BackfillResult = {
-  /** Transient merge bounded by the server page plus one shared history window. */
   history?: HistoryEntry[];
 };
 type Recovery = {
@@ -47,7 +45,6 @@ type Recovery = {
   completion?: Promise<HistoryEntry[] | undefined>;
 };
 
-/** Recovery and pending history share one monitor lifetime, never a durable shadow store. */
 export function createMattermostThreadBackfill(params: {
   monitor: MattermostMonitorContext;
   channelHistories: Map<string, HistoryEntry[]>;
@@ -57,8 +54,6 @@ export function createMattermostThreadBackfill(params: {
   const { account, cfg, client } = monitor;
   const histories = createChannelHistoryWindow({ historyMap: channelHistories });
   const recoveries = new Map<string, Recovery>();
-  // Keep actual operations, including timed-out authorization, until they settle.
-  // Evicting an LRU marker must never free capacity for another unresolved request.
   const inFlight = new Set<Promise<HistoryEntry[]>>();
 
   const readIdentity = async (turn: ThreadTurn): Promise<string | null> => {
@@ -119,7 +114,6 @@ export function createMattermostThreadBackfill(params: {
     const senderIds = [...new Set(candidates.map((post) => post.user_id!))];
     let users: MattermostUser[] = [];
     if (senderIds.length && isDangerousNameMatchingEnabled(account.config)) {
-      // One bounded directory request, not one 30-second request per sender.
       users = await client.request<MattermostUser[]>("/users/ids", {
         method: "POST",
         body: JSON.stringify(senderIds),
@@ -202,7 +196,6 @@ export function createMattermostThreadBackfill(params: {
     }
     const previous = recoveries.get(turn.historyKey);
     if (previous === pendingRecovery && previous?.identity === identity && pendingHistory) {
-      // Preserve this caller's in-flight result while its session identity is checked.
       return { history: await pendingHistory };
     }
     let recovery = previous;
@@ -260,8 +253,6 @@ export function createMattermostThreadBackfill(params: {
     owner.completion = (async () => {
       try {
         const entries = await boundedOperation;
-        // A reset during this short fetch is best effort; the next turn observes
-        // its session identity. Concurrent live posts still win duplicate IDs.
         const live = channelHistories.get(turn.historyKey) ?? [];
         const merged = new Map<string | HistoryEntry, HistoryEntry>();
         for (const entry of [...entries, ...live]) {
@@ -272,7 +263,6 @@ export function createMattermostThreadBackfill(params: {
         );
         const window = snapshot.slice(-historyLimit);
         if (window.length) {
-          // All live entries are in the replacement; no await separates clear/record.
           histories.clear({ historyKey: turn.historyKey, limit: historyLimit });
           for (const entry of window) {
             histories.record({ historyKey: turn.historyKey, limit: historyLimit, entry });
@@ -284,8 +274,6 @@ export function createMattermostThreadBackfill(params: {
         monitor.logVerboseMessage(
           `mattermost: thread recovery retained ${entries.length} entries historyKey=${turn.historyKey}`,
         );
-        // Each waiting turn filters this bounded snapshot before truncating it.
-        // Newer live posts must not displace the older trigger's recovered context.
         return snapshot;
       } catch (error) {
         owner.status =

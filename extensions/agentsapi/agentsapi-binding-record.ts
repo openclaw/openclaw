@@ -10,7 +10,6 @@ export type LegacyAgentsApiBinding = {
   authFingerprint: string;
 };
 
-/** Cleanup needs identity, not permission to resume under new configuration. */
 export type AgentsApiCleanupBinding = Omit<AgentsApiBinding, "configFingerprint"> & {
   configFingerprint?: string;
 };
@@ -37,7 +36,6 @@ const storedBindingSchema = z
 export type StoredBinding = z.infer<typeof storedBindingSchema>;
 
 export function readRecord(raw: unknown): StoredBinding | undefined {
-  // Check the raw record before parsing can strip retired ownership metadata.
   if (
     raw &&
     typeof raw === "object" &&

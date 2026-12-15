@@ -5,7 +5,6 @@ import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { CronJobCreate } from "../../../src/cron/types.js";
 
-/** Creates through the live Gateway's authenticated automation tool, without a chat ingress. */
 export async function createAccountOwnedScheduledJob(params: {
   cfg: OpenClawConfig;
   gatewayPort: number;
@@ -15,7 +14,6 @@ export async function createAccountOwnedScheduledJob(params: {
   model: { provider: string; model: string };
   job: CronJobCreate;
 }) {
-  // Import after the outer fixture isolates its environment and starts its Gateway.
   const [
     { createTestAdmittedRunContext },
     { withGatewayToolCallerIdentity },

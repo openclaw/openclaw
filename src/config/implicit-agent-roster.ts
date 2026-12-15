@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Materialize fresh-install defaults without interpreting persisted legacy rosters. */
 export function applyImplicitAgentRosterDefaults(raw: unknown): unknown {
   if (!isRecord(raw) || (raw.agents !== undefined && !isRecord(raw.agents))) {
     return raw;

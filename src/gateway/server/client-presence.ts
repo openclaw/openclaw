@@ -25,7 +25,6 @@ function presenceIdentity(client: GatewayWsClient): string | undefined {
       : undefined;
 }
 
-/** Classify from the admitted role, not the scopes this particular device requested. */
 export function resolveClientPresenceGuest(
   role: GatewayOperatorRoleDefinition | undefined,
 ): boolean | undefined {
@@ -34,7 +33,6 @@ export function resolveClientPresenceGuest(
     : undefined;
 }
 
-/** Stage the initial row until the connection hello commits its presence. */
 export function stageClientPresence(client: GatewayWsClient): void {
   if (client.presenceKey) {
     upsertPresence(
@@ -45,7 +43,6 @@ export function stageClientPresence(client: GatewayWsClient): void {
   }
 }
 
-/** Rebuild evicted rows from their live owner, including explicit clears of old facts. */
 export function buildClientPresence(
   client: GatewayWsClient,
   observedAt = Date.now(),
@@ -79,7 +76,6 @@ export function buildClientPresence(
   };
 }
 
-/** Current transport facts are complete even when the legacy beacon cache evicts a row. */
 export function snapshotClientPresence(
   clients: ReadonlySet<GatewayWsClient>,
   observedAt = Date.now(),
@@ -89,7 +85,6 @@ export function snapshotClientPresence(
     .map((client) => buildClientPresence(client, observedAt));
 }
 
-/** Reconciles live identity/timing and returns whether a presence snapshot is needed. */
 export function refreshClientPresence(
   clients: ReadonlySet<GatewayWsClient>,
   client: GatewayWsClient,
@@ -129,14 +124,10 @@ export function refreshClientPresence(
     timing.lastActivityAt = activityAt;
     client.connectionLastActivityAt = activityAt;
   }
-  // Keep exact activity in the store; only publication is coalesced. Share the
-  // window across live peers, with weak keys so a full reconnect starts fresh.
   const nextPublication = publish
     ? { identity, at: activityAt ?? timing?.lastActivityAt ?? Date.now() }
     : publication;
   for (const peer of peers) {
-    // Copy interval facts so later profile qualification cannot leave raw and
-    // profile sockets sharing mutable activity. Nodes retain their device lifecycle.
     if (timing && peer.personPresence) {
       peer.personPresence = { ...timing };
     }
@@ -148,7 +139,6 @@ export function refreshClientPresence(
   return publish;
 }
 
-/** Records accepted human activity; copies and clients closed during admission cannot write. */
 export function recordClientPresenceActivity(
   clients: GatewayClientRegistry,
   client: GatewayClient | null,

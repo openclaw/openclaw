@@ -89,7 +89,6 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "chat-loading-performance",
-      // Avatar updates wait for the config-reload owner's application receipt.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
     });
     instance = owner;
@@ -115,8 +114,6 @@ const suite = createControlUiE2eSuite({
         },
       };
       await owner.state.writeConfig(config);
-      // Seed the shared-secret owner before setup clients or the browser could
-      // adopt this machine's account name.
       ensureGatewayOwnerProfile("Synthetic Viewer", { env: owner.env });
       await owner.startGateway();
       return { baseUrl: `http://127.0.0.1:${owner.port}/`, close: () => owner.cleanup() };
@@ -266,9 +263,6 @@ suite.define(() => {
       },
       async ({ page }) => {
         await page.addInitScript(() => {
-          // Measure short-link resolution, not cached-roster route recovery. Keep
-          // restored Home preferences; clear identity admission in each new document
-          // because the previous document can persist its boot record on pagehide.
           if (sessionStorage.getItem("loading-proof-warm-reload") !== "true") {
             for (const key of Object.keys(localStorage)) {
               if (key.startsWith("openclaw.control.bootRecord.v1:")) {
@@ -460,8 +454,6 @@ suite.define(() => {
             (image) => image.complete && image.naturalWidth > 0,
           ),
         );
-        // Transcript and roster avatars can render before the dedicated identity reply.
-        // Freeze only completed payloads; keep the earlier visibility timings unchanged.
         await waitForStartupResponses();
         const startupMetrics = structuredClone(rpc);
         await writeFile(
@@ -486,7 +478,6 @@ suite.define(() => {
         const thread = selectedPane.locator(".chat-thread");
         const loadedMessageCount = () =>
           selectedPane.evaluate((element) => (element as LoadingPane).state.chatMessages.length);
-        // Prefetched pages can commit before the preceding wheel gesture settles.
         const waitForHistoryGesture = () =>
           expect
             .poll(() =>
@@ -518,7 +509,6 @@ suite.define(() => {
           loadedMessages = nextLoadedMessages;
           olderPageCommits += 1;
           expect(loadedMessages).toBeLessThanOrEqual(transcriptLength);
-          // A committed page may stage one successor, never drain the remaining history.
           expect(olderHistoryRequests(rpc.slice(startupMetrics.length)).length).toBeLessThanOrEqual(
             olderPageCommits + 1,
           );
@@ -544,7 +534,6 @@ suite.define(() => {
             ),
           ),
         ).toEqual(Array.from({ length: transcriptLength }, (_, index) => index + 1));
-        // Each prepend preserves the reader's anchor; another gesture reaches the new start.
         await waitForHistoryGesture();
         await page.mouse.wheel(0, -1_000_000);
         await selectedPane
@@ -569,7 +558,6 @@ suite.define(() => {
           expect(metric.historyBytes).toBeLessThanOrEqual(metric.maxBytes!);
           const messages = metric.messages ?? 0;
           expect(messages).toBeGreaterThan(0);
-          // This fixture has one visible message per source row.
           coveredMessages += messages;
           olderCursor = metric.olderCursor;
         }
@@ -613,7 +601,6 @@ suite.define(() => {
           sessionKey: selectedKey,
           sidebarView: "sessions",
         };
-        // Sidebar persistence has its own writer; transcript settlement does not flush it.
         await page
           .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
           .waitFor();

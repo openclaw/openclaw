@@ -28,7 +28,6 @@ export function createCanvasTool(options?: { agentSessionKey?: string }): AnyAge
           clampPositiveTimerTimeoutMs(
             gatewayOpts.timeoutMs ?? DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS,
           ) ?? DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS;
-        // Preserve the node lookup budget while letting Gateway outlive node execution.
         const transportTimeoutMs =
           addTimerTimeoutGraceMs(timeoutMs, CANVAS_NODE_INVOKE_TRANSPORT_GRACE_MS) ?? timeoutMs;
         await callGatewayTool(

@@ -420,7 +420,6 @@ describe("comment pins", () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       frames.push(callback),
     );
-    // Resize delivery is asynchronous in a real browser; this test isolates mutations.
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -473,7 +472,6 @@ describe("comment pins", () => {
     const layouts = vi.spyOn(pins, "getBoundingClientRect");
     const settle = async () => {
       await pins.updateComplete;
-      // Mutation records reach the observer as a microtask.
       await Promise.resolve();
       for (const frame of frames.splice(0)) {
         frame(0);
@@ -486,7 +484,6 @@ describe("comment pins", () => {
     expect(pin().hidden).toBe(false);
     const top = Number.parseFloat(pin().style.top);
 
-    // Streaming below the source cannot move it in the top-aligned transcript.
     after.append(" with more streamed words", document.createElement("p"));
     after.dataset.messageText = "Streaming reply with more streamed words";
     expect(await settle()).toBe(0);
@@ -503,7 +500,6 @@ describe("comment pins", () => {
     source.append(" and its follow-up");
     expect(await settle()).toBe(1);
 
-    // An unplaced pin cannot rule anything out.
     source.remove();
     expect(await settle()).toBe(1);
     expect(pin().hidden).toBe(true);

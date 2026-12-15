@@ -106,7 +106,6 @@ it.each(["accepted", "rejected", "superseded"] as const)(
         current = false;
       }
       releaseAppend.resolve();
-      // A failed activity row is a recording failure: the tool's result stands.
       expect(await settled).toHaveProperty("result");
       expect(subscription.getReplayState().replayInvalid).toBe(true);
       expect(terminalEvents).toEqual(
@@ -131,7 +130,6 @@ it.each(["accepted", "rejected", "superseded"] as const)(
 it("reads back nested activity that a hidden coordination turn stored without display", async () => {
   const manager = SessionManager.inMemory();
   const append = manager.appendMessageAsync.bind(manager);
-  // Child coordination turns persist every run row with display:false.
   vi.spyOn(manager, "appendMessageAsync").mockImplementation(async (message, ...rest) =>
     append({ ...message, display: false } as typeof message, ...rest),
   );
@@ -168,7 +166,6 @@ it("reads back nested activity that a hidden coordination turn stored without di
   }
 });
 
-// Some OpenAI-compatible gateways encode thought signatures into the tool-call id (3-8k chars).
 const LONG_PROVIDER_CALL_ID = `call_${"x".repeat(4_000)}`;
 
 it("returns a nested tool's real result when the provider's parent call id is long", async () => {

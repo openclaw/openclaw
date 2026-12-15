@@ -160,8 +160,6 @@ export async function ensureSandboxWorkspaceLayout(
     createdSkillMountSources.some((directory) => isPathInside(workspaceDir, directory))
   ) {
     phases.mark("attempt.setup.sandbox.layout.checkpoint");
-    // Finish producer-created layout before first use, so source admission does
-    // not mistake protected mount directories for unsaved guest work.
     await localWorkspace.checkpoint({ knownMutation: true });
     assertCurrent?.();
   }

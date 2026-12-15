@@ -98,7 +98,6 @@ it.each(["revoked while queued", "revoked after starting"] as const)(
         command = runInDetachedAsyncContext(() =>
           agentCommandFromGatewayIngress(opts, ...GATEWAY_INGRESS_ARGS),
         );
-        // Observe the real mailbox waiting before withdrawing source authority.
         void command.catch(() => {});
         await awaitGateBeforeSettlement(queued.promise, command, "Ingress did not queue");
         expect(state.runAgentAttemptMock).not.toHaveBeenCalled();

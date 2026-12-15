@@ -168,9 +168,6 @@ const withoutGatewayAuthEnv = {
 };
 
 const { runtimeErrors, defaultRuntime, resetRuntimeCapture } = createCliRuntimeCapture();
-// gateway run exports --token/--password into process.env as a side effect
-// (see runGatewayCli auth wiring); snapshot and clear them so shared vitest
-// workers do not leak credentials into later files' gateway connects.
 const serviceEnvSnapshot = captureEnv([
   "OPENCLAW_SERVICE_MARKER",
   "OPENCLAW_SERVICE_KIND",
@@ -230,32 +227,6 @@ vi.mock("../../infra/shell-env.js", () => ({
   resolveShellEnvFallbackTimeoutMs: () => 15_000,
   shouldDeferShellEnvFallback: mocks.shouldDeferShellEnvFallback,
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
-}));
-
-vi.mock("../../gateway/auth.js", () => ({
-  resolveGatewayAuth: (params: {
-    authConfig?: { mode?: string; token?: unknown; password?: unknown };
-    authOverride?: { mode?: string; token?: unknown; password?: unknown };
-    env?: NodeJS.ProcessEnv;
-  }) => {
-    const mode = params.authOverride?.mode ?? params.authConfig?.mode ?? "token";
-    const token =
-      (typeof params.authOverride?.token === "string" ? params.authOverride.token : undefined) ??
-      (typeof params.authConfig?.token === "string" ? params.authConfig.token : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_TOKEN;
-    const password =
-      (typeof params.authOverride?.password === "string"
-        ? params.authOverride.password
-        : undefined) ??
-      (typeof params.authConfig?.password === "string" ? params.authConfig.password : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_PASSWORD;
-    return {
-      mode,
-      token,
-      password,
-      allowTailscale: false,
-    };
-  },
 }));
 
 vi.mock("../../gateway/net.js", async (importOriginal) => {
@@ -731,6 +702,8 @@ describe("gateway run option collisions", () => {
     await runGatewayCli([
       "gateway",
       "--ambient-channels",
+      "--dangerously-allow-sessions-as-user",
+      "research",
       "run",
       "--token",
       "tok_run",
@@ -748,6 +721,7 @@ describe("gateway run option collisions", () => {
     expect(gatewayStartOptions()).toMatchObject({
       auth: { token: "tok_run" },
       bind: "lan",
+      dangerouslyAllowSessionsAsUser: "research",
       ambientEnvTriggers: "allow",
     });
     expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);

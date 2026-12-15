@@ -1,4 +1,3 @@
-// Synthetic chat.history and sessions.diff traffic against an owned loopback Gateway.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -113,7 +112,6 @@ async function seed() {
   if (values["dirty-baseline"] && trackedFiles === 0) {
     throw new Error("--dirty-baseline requires at least one tracked file");
   }
-  // Exclusive creation makes an accidental second seed fail before changing any state.
   mkdirSync(seedDir);
   const previousEnv = process.env;
   process.env = { ...env };
@@ -416,7 +414,6 @@ async function measure() {
     }
     const preload = path.join(output, "diff-source-preload.cjs");
     const owner = new URL("../../src/sessions/session-diff.runtime.ts", import.meta.url).href;
-    // NODE_OPTIONS also installs the hook in source Git workers with their own execArgv.
     writeFileSync(
       preload,
       `const { registerHooks } = require("node:module");
@@ -530,7 +527,6 @@ registerHooks({ load(url, context, nextLoad) {
     gateway.stdout?.pipe(log);
     gateway.stderr?.pipe(log);
     if (values.allocations && gateway.stdout) {
-      // Keep V8 lines and synchronous capture markers together, without stderr interleaving.
       gcCapture = pipeline(gateway.stdout, createWriteStream(gcLogPath)).catch((error: unknown) => {
         gcCaptureFailure = error instanceof Error ? error : new Error(String(error));
       });
@@ -654,7 +650,6 @@ registerHooks({ load(url, context, nextLoad) {
     const diffHashes = new Map<string, string>();
     const mutate = (variant: (typeof variants)[number]) => {
       if (mutationBytes && variant.method === "sessions.diff") {
-        // Advance filesystem freshness without changing the response oracle.
         writeFileSync(mutationPath, mutationBytes);
       }
     };
@@ -730,7 +725,6 @@ registerHooks({ load(url, context, nextLoad) {
         rows: rows.length,
       };
     };
-    // Separate cold first use from the concurrent warmup that starts burst readers.
     const warmup = [];
     for (const variant of variants) {
       warmup.push({ variant: variant.name, sample: await request(clients[0]!, variant) });
@@ -749,7 +743,6 @@ registerHooks({ load(url, context, nextLoad) {
       if (Date.now() >= startAt) {
         throw new Error("--start-at passed before fixture readiness");
       }
-      // Run the final cohorts near the barrier, before idle retirement of burst readers.
       await delay(Math.max(0, startAt - Date.now() - 10_000));
     }
     for (let cohort = 0; cohort < warmupCohorts; cohort++) {
@@ -861,7 +854,6 @@ registerHooks({ load(url, context, nextLoad) {
         );
       }
     }
-    // Promotion parsing needs complete stdout, including the final capture's stop marker.
     if (values.allocations) {
       await cleanup();
     }

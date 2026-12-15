@@ -10,13 +10,6 @@ import type {
 export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
   Required<Pick<AcpRuntimeTurn, "promptStarted">>;
 
-/**
- * Contract for runtimes this extension resolves behind the lazy proxy. The
- * SDK keeps these hooks optional for third-party backends, but every ACPX
- * runtime (the extension's AcpxRuntime and the upstream acpx runtime)
- * implements the full surface. Requiring them here turns an absent hook into
- * a compile error instead of a silently fabricated success at runtime.
- */
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
   "ensureSession" | "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
@@ -24,7 +17,6 @@ export type CompleteAcpRuntime = Omit<
   Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
     ensureSession(
       input: Parameters<AcpRuntime["ensureSession"]>[0] & {
-        /** Receives private-worker cleanup only for an exclusively owned native admission. */
         onPreflightRelease?: (release: () => Promise<void>) => void;
       },
     ): ReturnType<AcpRuntime["ensureSession"]>;
@@ -46,10 +38,10 @@ export type CompleteAcpRuntime = Omit<
       agentId?: string;
     }): ReturnType<UpstreamRuntime["findSession"]>;
     advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
+    advertisesAntigravity(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     shutdown(): Promise<void>;
   };
 
-/** Start an ACP turn through a lazy runtime resolver without awaiting resolution up front. */
 function lazyStartRuntimeTurn(
   resolveRuntime: () => Promise<CompleteAcpRuntime>,
   input: AcpRuntimeTurnInput,
@@ -75,7 +67,6 @@ function lazyStartRuntimeTurn(
   };
 }
 
-/** Create an ACP runtime facade backed by an async runtime resolver. */
 export function createLazyAcpRuntimeProxy(
   resolveRuntime: () => Promise<CompleteAcpRuntime>,
 ): CompleteAcpRuntime {
@@ -84,6 +75,7 @@ export function createLazyAcpRuntimeProxy(
     ownerAwareSessions: 1,
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
     advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
+    advertisesAntigravity: bind((runtime) => runtime.advertisesAntigravity.bind(runtime)),
     shutdown: bind((runtime) => runtime.shutdown.bind(runtime)),
     ensureSession: bind((runtime) => runtime.ensureSession.bind(runtime)),
     startTurn(input) {
