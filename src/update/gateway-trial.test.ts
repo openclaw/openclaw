@@ -392,6 +392,9 @@ it.each([
   { outcome: "deferred retry", loaded: true },
   { outcome: "dry-run", loaded: true },
   { outcome: "failed attempt", loaded: true },
+  { outcome: "failed trial", loaded: true },
+  { outcome: "rolled-back", loaded: true },
+  { outcome: "failed same version", loaded: true },
   { outcome: "clean older repair", reloadId: "other", loaded: false },
   { outcome: "older repair", reloadId: "other", loaded: false },
   { outcome: "mixed boot publication", reloadId: "example", loaded: false },
@@ -434,7 +437,14 @@ it.each([
       reason: "already-current",
       after: { version: VERSION },
     });
-    if (outcome === "deferred retry" || outcome === "dry-run" || outcome === "failed attempt") {
+    const trial =
+      outcome === "failed trial" || outcome === "rolled-back" || outcome === "failed same version";
+    if (
+      trial ||
+      outcome === "deferred retry" ||
+      outcome === "dry-run" ||
+      outcome === "failed attempt"
+    ) {
       const retry = await writes.createUpdateRunAsync({ trigger: "cli" });
       if (outcome === "deferred retry") {
         await writes.recordUpdateRunStepAsync(retry.runId, {
@@ -444,9 +454,18 @@ it.each([
         });
       }
       await writes.finishUpdateRunAsync(retry.runId, {
-        status: outcome === "failed attempt" ? "failed" : "skipped",
-        reason:
-          outcome === "failed attempt"
+        status:
+          outcome === "rolled-back"
+            ? "rolled-back"
+            : trial || outcome === "failed attempt"
+              ? "failed"
+              : "skipped",
+        after: trial
+          ? { version: outcome === "failed same version" ? VERSION : "2027.1.1" }
+          : undefined,
+        reason: trial
+          ? "candidate failed"
+          : outcome === "failed attempt"
             ? "missing-tag"
             : outcome === "dry-run"
               ? "dry-run"

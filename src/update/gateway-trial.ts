@@ -149,16 +149,15 @@ export function schedulePluginMaintenance(): void {
       );
       const pending = pendingPluginActivation(runs);
       const lastRun = runs.find((run) => {
-        if (
-          pending === undefined ||
-          run.after.version ||
-          run.finishedAtMs === null ||
-          run.finishedAtMs > scheduledAtMs
-        ) {
+        if (run.finishedAtMs === null || run.finishedAtMs > scheduledAtMs) {
           return true;
         }
+        if (!updateRunOwesSteps(run)) {
+          return false;
+        }
         return (
-          updateRunOwesSteps(run) &&
+          pending === undefined ||
+          run.after.version ||
           !(
             run.status === "skipped" &&
             run.reason === "already-current" &&
@@ -206,6 +205,7 @@ export function schedulePluginMaintenance(): void {
         (pending !== undefined || pluginOwed);
       if (
         lastRun?.after?.version === VERSION &&
+        updateRunOwesSteps(lastRun) &&
         (lastRun.reason !== "already-current" ||
           (lastRun.finishedAtMs !== null && lastRun.finishedAtMs <= scheduledAtMs)) &&
         (settleLaterBoot ||
