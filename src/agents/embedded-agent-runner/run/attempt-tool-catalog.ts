@@ -159,11 +159,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
-    let effectiveTools = attempt.toolExecutionAllow
+    const executionTools = attempt.toolExecutionAllow
       ? gateToolExecution(uncompactedEffectiveTools, attempt.toolExecutionAllow)
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
-    const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
+    const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(executionTools, {
       hookContext: catalogToolHookContext,
       prepared: {
         abortSignal,
@@ -194,7 +194,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       model: attempt.model,
       runtimeHandle: input.setup.getProviderRuntimeHandle(),
     });
-    effectiveTools = providerTools.map((tool) =>
+    const effectiveTools = providerTools.map((tool) =>
       wrapEmbeddedAttemptToolWithActivity(
         wrapToolWithAbortSignal(tool, abortSignal),
         attempt.runId,
@@ -273,9 +273,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       clientTools,
     });
     const capabilityToolNames = collectAllowedToolNames({
-      tools: [
-        ...(deferredDirectoryToolsCallable ? uncompactedEffectiveTools : effectiveTools),
-      ].filter((tool) => {
+      tools: (deferredDirectoryToolsCallable ? executionTools : effectiveTools).filter((tool) => {
         const meta = getPluginToolMeta(tool);
         return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),

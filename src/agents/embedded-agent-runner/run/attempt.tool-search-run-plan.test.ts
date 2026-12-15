@@ -12,6 +12,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-sur
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
+import { buildAgentSystemPrompt } from "../../system-prompt.js";
 import {
   createClientToolDefinition as clientTool,
   createStubTool as tool,
@@ -38,6 +39,7 @@ async function plan(
     toolsEnabled?: boolean;
     disableTools?: boolean;
     effectiveToolsAllow?: string[];
+    toolExecutionAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
@@ -92,11 +94,12 @@ async function plan(
       thinkLevel: "off",
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
       disableTools: options.disableTools,
+      toolExecutionAllow: options.toolExecutionAllow,
       authProfileStore: { version: 1, profiles: {} },
       authStorage,
       modelRegistry: ModelRegistry.inMemory(authStorage),
     } satisfies EmbeddedRunAttemptParams;
-    const seed = surface.compactTools(uncompactedTools);
+    const seed = options.toolExecutionAllow ? undefined : surface.compactTools(uncompactedTools);
     const preparedToolBase = {
       settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
@@ -143,21 +146,23 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        compactTools: () =>
-          visibleTools
-            ? {
-                ...seed,
-                tools: visibleTools,
-                projectedTools: visibleTools,
-                diagnostics: [],
-                catalog: {
-                  ...seed.catalog,
+        compactTools: (tools, input) =>
+          !seed
+            ? surface.compactTools(tools, input)
+            : visibleTools
+              ? {
+                  ...seed,
                   tools: visibleTools,
-                  catalogRegistered: true,
-                  catalogToolCount: options.catalogToolCount ?? 0,
-                },
-              }
-            : seed,
+                  projectedTools: visibleTools,
+                  diagnostics: [],
+                  catalog: {
+                    ...seed.catalog,
+                    tools: visibleTools,
+                    catalogRegistered: true,
+                    catalogToolCount: options.catalogToolCount ?? 0,
+                  },
+                }
+              : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
       toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
@@ -186,6 +191,7 @@ async function plan(
     });
     return {
       ...result.toolSearchRunPlan,
+      deferredDirectoryToolsCallable: result.deferredDirectoryToolsCallable,
       emptyExplicitToolAllowlistError: result.emptyExplicitToolAllowlistError,
     };
   } finally {
@@ -362,6 +368,28 @@ describe("embedded attempt tool catalog", () => {
     );
     expect(result.hasCallableTools).toBe(true);
     expect(result.emptyExplicitToolAllowlistError).toBeNull();
+  });
+
+  it("uses execution-gated directory tools for prompt guidance without narrowing replay", async () => {
+    const result = await plan({
+      directory: true,
+      allow: null,
+      clientTools: [],
+      uncompactedTools: [tool("read"), tool("exec"), tool("skill_workshop")],
+      toolExecutionAllow: ["skill_workshop"],
+    });
+    expect(result.deferredDirectoryToolsCallable).toBe(true);
+    expect(result.replayAllowedToolNames.has("read")).toBe(true);
+    expect(result.capabilityToolNames.has("skill_workshop")).toBe(true);
+    const prompt = buildAgentSystemPrompt({
+      workspaceDir: "/workspace",
+      docsPath: "/docs",
+      toolNames: [...result.visibleAllowedToolNames],
+      capabilityToolNames: [...result.capabilityToolNames],
+      deferredToolsDirectlyCallable: result.deferredDirectoryToolsCallable,
+    });
+    expect(prompt).not.toContain("## Exec Approvals");
+    expect(prompt).not.toContain("read docs first");
   });
 
   it("keeps ambiguous deferred names replayable but not directly callable", async () => {
