@@ -26,6 +26,7 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
@@ -53,6 +54,7 @@ const DEFAULT_FAILURE_ALERT_AFTER = 1;
 const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
 const REJECTED_API_KEY_HINT =
   "Check or replace the provider’s API key under Models in the OpenClaw app.";
+const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
 
@@ -355,6 +357,7 @@ function buildFailureAlertPayload(params: {
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
+  authRunEnded: boolean;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
@@ -383,6 +386,13 @@ function buildFailureAlertPayload(params: {
   const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
+  const nextRunAtMs = params.job.state.nextRunAtMs;
+  const nextRunTimestamp =
+    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
+      ? formatZonedTimestamp(new Date(nextRunAtMs), {
+          timeZone: resolveUserTimezone(params.userTimezone),
+        })
+      : undefined;
   const detailLines =
     params.route.mode === "webhook"
       ? [
@@ -406,20 +416,23 @@ function buildFailureAlertPayload(params: {
               {
                 modelTarget,
                 latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+                nextRunShown: nextRunTimestamp !== undefined,
+                legacySetupTimeout:
+                  errorReason === "timeout" &&
+                  params.job.state.lastDiagnostics?.entries.some(
+                    (entry) =>
+                      entry.source === "cron-setup" && isCronTimeoutErrorText(entry.message),
+                  ),
               },
             );
-  const nextRunAtMs = params.job.state.nextRunAtMs;
-  const nextRunTimestamp =
-    errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
-      ? formatZonedTimestamp(new Date(nextRunAtMs), {
-          timeZone: resolveUserTimezone(params.userTimezone),
-        })
-      : undefined;
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
+    ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
+      ? [ONE_TIME_RUN_ENDED]
+      : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
@@ -587,6 +600,11 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
+  const authRunEnded =
+    terminal &&
+    params.job.schedule.kind === "at" &&
+    isSignInFailure(params.errorReason) &&
+    params.terminalAuthRecovery !== undefined;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -623,6 +641,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines("auth_permanent"),
+              ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
           : [
@@ -701,6 +720,7 @@ function maybeEmitFailureAlert(
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
+      authRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),

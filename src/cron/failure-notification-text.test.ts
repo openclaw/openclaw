@@ -14,7 +14,7 @@ describe("cronFailureDetailLines", () => {
     [
       "timeout",
       { kind: "agent-stall", classification: "execution_deadline" },
-      ["The automation ran out of time."],
+      ["The automation ran out of time.", "Check automation history to see where it stopped."],
     ],
     [
       "server_error",

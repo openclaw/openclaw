@@ -230,8 +230,12 @@ it.each(["announce", "webhook"] as const)(
         expect(text).toContain("Cause: timeout");
         expect(text).toContain(jobState().lastError);
         expect(text).not.toContain("The automation ran out of time.");
+        expect(text).not.toContain("Check automation history");
       } else {
-        expect(text).toContain("The automation ran out of time.");
+        expect(text).toContain(
+          "The automation ran out of time.\nCheck automation history to see where it stopped.",
+        );
+        expect(text).not.toMatch(/retry|run it again/i);
       }
     } finally {
       stop(state);

@@ -2,6 +2,8 @@ import type { FailoverReason } from "../agents/failover/signal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
+const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
+const EXECUTION_DEADLINE_DETAIL = "The automation ran out of time.";
 
 const CLASSIFIED_FAILURE_DETAIL: Record<
   FailoverReason,
@@ -12,23 +14,23 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     "OpenClaw didn’t have the access this automation needed.",
     GENERIC_FAILURE_DETAIL,
   ],
-  format: ["OpenClaw couldn’t get a usable reply."],
+  format: ["OpenClaw couldn’t get a usable reply.", GENERIC_FAILURE_DETAIL],
   rate_limit: ["A rate limit interrupted the model request."],
-  overloaded: ["The model wasn’t available to finish this run."],
+  overloaded: ["The model wasn’t available to finish this run.", CHECK_WHERE_RUN_STOPPED],
   billing: [
     "The model provider reported a billing problem.",
     "Ask the provider account owner to check billing.",
   ],
-  server_error: [
-    "A service error interrupted the automation.",
-    "Check automation history to see where it stopped.",
-  ],
+  server_error: ["A service error interrupted the automation.", CHECK_WHERE_RUN_STOPPED],
   route_unavailable: [
     "The configured connection couldn’t serve this model.",
     "Choose another model in Automations.",
   ],
   timeout: ["The run was interrupted before it finished."],
-  tls_certificate: ["OpenClaw couldn’t verify the model provider’s security certificate."],
+  tls_certificate: [
+    "OpenClaw couldn’t verify the model provider’s security certificate.",
+    GENERIC_FAILURE_DETAIL,
+  ],
   context_overflow: [
     "The input was too large for the model.",
     "In Automations, choose a model that supports larger inputs.",
@@ -92,22 +94,38 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
-  options: { latestRun?: boolean; modelTarget?: "automation" | "conversation" } = {},
+  options: {
+    latestRun?: boolean;
+    modelTarget?: "automation" | "conversation";
+    nextRunShown?: boolean;
+    legacySetupTimeout?: boolean;
+  } = {},
 ): readonly string[] {
   if (
     failureNotificationDetail?.kind === "scheduler-execution-deadline" ||
     (errorReason === "timeout" &&
-      ((failureNotificationDetail?.kind === "command-timeout" &&
-        failureNotificationDetail.mode === "wall-clock") ||
-        (failureNotificationDetail?.kind === "agent-stall" &&
-          failureNotificationDetail.classification === "execution_deadline")))
+      failureNotificationDetail?.kind === "agent-stall" &&
+      failureNotificationDetail.classification === "execution_deadline")
   ) {
-    return ["The automation ran out of time."];
+    return [EXECUTION_DEADLINE_DETAIL, CHECK_WHERE_RUN_STOPPED];
+  }
+  if (
+    errorReason === "timeout" &&
+    failureNotificationDetail?.kind === "command-timeout" &&
+    failureNotificationDetail.mode === "wall-clock"
+  ) {
+    return [EXECUTION_DEADLINE_DETAIL];
   }
   if (errorReason) {
-    const detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
+    let detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
     if (!detail) {
       return [GENERIC_FAILURE_DETAIL];
+    }
+    if (
+      (errorReason === "rate_limit" && !options.nextRunShown) ||
+      (errorReason === "timeout" && !options.legacySetupTimeout)
+    ) {
+      detail = [...detail, CHECK_WHERE_RUN_STOPPED];
     }
     if (failureNotificationDetail || (!options.latestRun && !options.modelTarget)) {
       return detail;
@@ -115,9 +133,6 @@ export function cronFailureDetailLines(
     const [cause, ...guidance] = detail;
     const conversationGuidance =
       options.modelTarget === "conversation" ? CONVERSATION_MODEL_GUIDANCE[errorReason] : undefined;
-    if (options.modelTarget && errorReason === "format") {
-      guidance.push(GENERIC_FAILURE_DETAIL);
-    }
     return [
       options.latestRun ? `Latest run: ${cause}` : cause,
       ...(conversationGuidance ? [conversationGuidance] : guidance),

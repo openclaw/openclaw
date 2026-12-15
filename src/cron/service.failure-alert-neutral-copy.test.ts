@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { coerceToFailoverError } from "../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../agents/failover-error.js";
 import { makeIsolatedAgentParamsFixture } from "./isolated-agent/job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./isolated-agent/run.suite-helpers.js";
 import * as harness from "./isolated-agent/run.test-harness.js";
@@ -38,6 +38,16 @@ const inputs = {
     "rate_limit",
     "A rate limit interrupted the model request.",
   ],
+  certificate: [
+    new FailoverError("Synthetic certificate failure", { reason: "tls_certificate" }),
+    "tls_certificate",
+    "OpenClaw couldn’t verify the model provider’s security certificate.",
+  ],
+  format: [
+    new FailoverError("Synthetic unusable reply", { reason: "format" }),
+    "format",
+    "OpenClaw couldn’t get a usable reply.",
+  ],
   missing_detail: [
     new Error("Unknown error (no error details in response)"),
     "no_error_details",
@@ -52,6 +62,9 @@ const cases = [
   { id: "auth_unrouted_one_shot", input: "auth", oneShot: true },
   { id: "auth_owner", input: "auth", owner: true },
   { id: "auth_routed", input: "auth", destination: route },
+  { id: "auth_owner_one_shot", input: "auth", owner: true, oneShot: true },
+  { id: "auth_routed_one_shot", input: "auth", destination: route, oneShot: true },
+  { id: "auth_webhook_one_shot", input: "auth", destination: webhook, oneShot: true },
   { id: "auth_webhook", input: "auth", destination: webhook },
   { id: "proxy_recurring", input: "proxy", destination: route },
   { id: "proxy_one_shot", input: "proxy", oneShot: true, destination: route },
@@ -59,6 +72,11 @@ const cases = [
   { id: "warming", input: "warming", destination: route },
   { id: "generic_404", input: "unavailable", destination: route },
   { id: "generic_429", input: "limited", destination: route },
+  { id: "terminal_429", input: "limited", oneShot: true, destination: route },
+  { id: "terminal_429_webhook", input: "limited", oneShot: true, destination: webhook },
+  { id: "disabled_429", input: "limited", disabled: true, destination: route },
+  { id: "certificate", input: "certificate", destination: route },
+  { id: "format", input: "format", destination: route },
   { id: "missing_detail", input: "missing_detail", destination: route },
   { id: "legacy_auth", input: "legacy", oneShot: true },
 ] as const;
@@ -141,6 +159,7 @@ it("uses only supported access and interruption facts in real failure alerts", a
               ? { kind: "at", at: new Date(now).toISOString() }
               : { kind: "every", everyMs: 600_000 },
           deleteAfterRun: false,
+          ...("disabled" in spec ? { enabled: false } : {}),
           ...("destination" in spec ? { failureAlert: spec.destination } : {}),
           ...("owner" in spec
             ? { owner: { agentId: "main", sessionKey: "agent:main:synthetic-owner" } }
@@ -203,7 +222,7 @@ it("uses only supported access and interruption facts in real failure alerts", a
       cases.find((row) => row.id === notice.id),
       "notice fixture",
     );
-    if (spec.id.endsWith("webhook")) {
+    if (notice.mode === "webhook") {
       return [];
     }
     const expected =
@@ -214,10 +233,42 @@ it("uses only supported access and interruption facts in real failure alerts", a
   });
   expect(mismatches).toEqual([]);
   for (const notice of notices) {
-    if (notice.id.startsWith("auth_") && !notice.id.endsWith("webhook")) {
+    const spec = expectDefined(
+      cases.find((row) => row.id === notice.id),
+      "notice fixture",
+    );
+    if ("oneShot" in spec || "disabled" in spec) {
+      expect(notice.enabled, notice.id).toBe(false);
+      expect(notice.nextRunAtMs, notice.id).toBeNull();
+    }
+    if (notice.mode === "webhook") {
+      expect(notice.text, notice.id).not.toMatch(
+        /Check automation history|This one-time run has ended/,
+      );
+      continue;
+    }
+    if (notice.id.startsWith("auth_")) {
+      expect(notice.text?.includes("This one-time run has ended."), notice.id).toBe(
+        "oneShot" in spec,
+      );
       expect(notice.text).not.toMatch(/sign in|signed in|\/login|run it again/i);
     }
-    if (notice.id.startsWith("proxy_") && !notice.id.endsWith("webhook")) {
+    if (["proxy", "warming", "certificate", "format"].includes(spec.input)) {
+      expect(notice.text?.match(/Check automation history/g), notice.id).toHaveLength(1);
+    }
+    if (spec.input === "limited") {
+      if (notice.id === "generic_429") {
+        expect(notice.nextRunAtMs).not.toBeNull();
+        expect(notice.text).toContain("Next run:");
+        expect(notice.text).not.toContain("Check automation history");
+      } else {
+        expect(notice.nextRunAtMs).toBeNull();
+        expect(notice.text).not.toContain("Next run:");
+        expect(notice.text).toContain("Check automation history to see where it stopped.");
+        expect(notice.text).not.toMatch(/retry|run it again|OpenClaw will/i);
+      }
+    }
+    if (notice.id.startsWith("proxy_")) {
       expect(notice.text).not.toMatch(/ran out of time|timed out|deadline/i);
     }
   }
