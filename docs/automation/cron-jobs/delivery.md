@@ -9,7 +9,24 @@ title: "Automation delivery"
 sidebarTitle: "Delivery"
 ---
 
-Where a finished run sends its output, what happens when a run or a delivery fails, and how to pin the reply language. Part of the [Automations](/automation/cron-jobs) guide.
+An automation can finish its work without delivering the result to you. Check where it was supposed to go before running it again.
+
+## Check a report
+
+If your morning briefing didn’t arrive, open **Automations** and select the job. Check when it last ran and whether it finished. If it didn’t run, start with [automation troubleshooting](/automation/cron-jobs/troubleshooting).
+
+Check the destination in the job’s settings. For a chat report, confirm the account, chat and topic. A blank destination doesn’t turn delivery off. OpenClaw can use a default destination, the original conversation or a previously used channel.
+
+Compare the latest delivery status with the destination:
+
+- **Delivered** means OpenClaw received confirmation, not that you read the message. Check the selected chat or thread.
+- **Not delivered** can mean the automation intentionally stayed silent or the send failed. Check the suppression reason or delivery error before retrying.
+- **Unknown** means OpenClaw can’t tell whether the message arrived. Look in the destination first. Running the job again can repeat the work or send a second report.
+- **No delivery requested** means the run has no recorded delivery request. Check the job’s delivery settings if you expected a message.
+
+If delivery succeeds after a delay, the latest status can update even when the original history entry still shows an error.
+
+To set up your first reminder, follow the [Automations quick start](/automation/cron-jobs#quick-start). For a reply you requested directly in chat, see [Find a missing reply](/concepts/messages#find-a-missing-reply).
 
 ## Delivery and output
 
@@ -36,7 +53,7 @@ open the run's session. Telegram and Discord show a compact **Inspect run**
 link instead of the full URL; other channels retain the plain `Inspect: <URL>`
 footer.
 
-An announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
+With `cron.labelResults: true`, an announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. Labels are off by default. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
 
 With `announce`, the chat that receives the result owns it. The result is added to the conversation after the channel confirms delivery, using the content actually sent after channel transforms and hooks. OpenClaw writes one assistant message into that chat's transcript so the next reply can use it as context. The result records its job and run; retries do not duplicate it, and it can commit while a turn is running. Transcript writes remain ordered, and the running turn keeps ownership of its reply. Destination creation and remembered-route updates happen only after confirmed delivery; newly created destinations inherit the source session's required sandbox policy.
 
@@ -208,7 +225,9 @@ automatically and has no current external conversation for implicit sends.
 
 A model-backed run can finish successfully even when its final reply says the requested task is blocked or could not be completed. The scheduler does not infer execution failure from assistant prose. Such a reply follows normal delivery: `announce` sends it, `none` stays silent, and `NO_REPLY` suppresses a text-only announcement without failing the run. A blocker report does not itself increment the execution-failure streak, trigger error backoff, or request a failure alert or owner-conversation repair. Runtime errors, such as provider failures and execution timeouts, still use the failure policy below.
 
-Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
+Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route generally stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
+
+If alerts aren't turned off, a sign-in failure can still post a notice in the agent's conversation even when the job has no alert or repair destination. If OpenClaw confirms that the model provider needs a new login, the notice tells you how to sign in. If the provider rejected its API key, the notice points you to Models in the OpenClaw app to check or replace the key. When OpenClaw confirms that no usable account is available for the model, the notice points to Models to check or add an account. If the final error doesn’t confirm a provider recovery step, or the automation lost Gateway access, the notice points to automation history without telling you to sign in to the provider.
 
 When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
 
@@ -250,9 +269,7 @@ A required completion-delivery failure is distinct from an execution failure: a 
 Chat failure notifications include the run start time in the agent's configured user timezone. When `gateway.publicOrigin` is configured and the Control UI is enabled, they also include an `Inspect` link to the automation run. Webhook message text stays stable; integrations can read the same instant from the structured `runAtMs` field and construct their own links.
 Chat notifications show normalized failure causes or allowlisted producer facts for known command and script failures. Arbitrary commands, paths, provider bodies, secrets, delivery errors, skip reasons, diagnostics, and stack/error text remain in automation history. Failure webhooks retain the structured raw error for diagnostic integrations.
 
-Billing and upstream-service failure notifications also explain the next step:
-resolve billing with the provider account owner, retry after a service failure,
-or choose another provider for the automation.
+For billing failures, chat notices ask the provider account owner to check billing. For service errors and runs without a usable reply, the notice points you to automation history. A service error can occur before the automation reaches the model. The notice does not promise another attempt.
 
 #### Owner-conversation repair
 
@@ -274,7 +291,9 @@ While a provider network failure, request timeout, overload, rate limit, or serv
 
 Script setup refreshes retired tools after a plugin reload before execution begins. If that recovery fails, the alert explains that tools could not be refreshed and the script did not run, then points to automation history and plugin status. A monitor that could not run has no new evidence about the system it monitors.
 
-A provider rejection of an unsupported model records `model_not_found` in the job state and run history. The failure notice points to `openclaw doctor --fix` for provider-declared retirements, or changing/removing the automation's model override. Known retired automation model routes fail before another inference request. Doctor replaces an override with the provider's declared successor when the agent's model policy allows it. Without a declared successor, it clears the override so the job inherits the agent default. If a pinned override's successor is disallowed, Doctor retains the reference and reports the required policy change. A missing account catalog entry or a discovery outage alone does not authorize a migration.
+When the job state and run history record `model_not_found`, the chat notice points to the model in Automations if the job has an editable model picker. For a system-event job that uses the main conversation, it points to that conversation’s model instead. The same distinction applies when the model can’t serve the request through its configured connection or the input is too large.
+
+Known retired automation model routes fail before another inference request. For provider-declared retirements, `openclaw doctor --fix` replaces an override with the provider's declared successor when the agent's model policy allows it. Without a declared successor, it clears the override so the job inherits the agent default. If a pinned override's successor is disallowed, Doctor retains the reference and reports the required policy change. A missing account catalog entry or a discovery outage alone does not authorize a migration.
 
 A failed run never turns a job off. A recurring job keeps its schedule, waits out its error backoff, and records the last error; a successful run resets the failure streak. A one-shot job ends after its final attempt. Only repeated schedule-computation failures auto-disable a job: after 3 errors it records `state.autoDisabled.reason` as `schedule-errors`, which `openclaw doctor` reports, and its owning agent receives a notice. Jobs disabled by earlier releases can still carry `consecutive-failures`. Raw errors stay in automation history. After fixing the cause, run `openclaw automations enable <jobId>`; enabling clears the recorded reason and failure streaks. Because disabled jobs are hidden by the default list, use `openclaw automations list --all` to inspect them.
 

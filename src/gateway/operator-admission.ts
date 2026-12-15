@@ -97,6 +97,16 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
+export function admitOperatorAgent(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  agentId: string,
+): void {
+  const agents = authority?.rolePolicy?.agents;
+  if (agents && agents !== "*" && !agents.includes(agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+}
+
 export function admitSessionPrincipalScope(
   authority: AdmittedRunOperatorAuthority,
   required: "operator.sessions.read" | "operator.sessions.write",
@@ -149,9 +159,8 @@ export function admitOperatorSessionTarget(
         : null,
     ),
   );
-  const agents = policy?.agents;
-  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
-    throw new OperatorRefusalError("agent-not-in-role");
+  if (!invited) {
+    admitOperatorAgent(authority, target.agentId);
   }
   const sandboxRequired = authority
     ? policy?.sandboxRequired && !invited

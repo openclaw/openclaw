@@ -8,7 +8,7 @@ import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-he
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
-import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
+import type { CliBackendExecute, CliBackendExecuteV2 } from "../plugins/cli-backend.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
@@ -134,7 +134,7 @@ it(
             | "missing"
             | "zero"
             | keyof typeof extraReports = "complete";
-          const execute: CliBackendExecute = async function* () {
+          const execute: CliBackendExecuteV2 = async function* () {
             if (Object.hasOwn(extraReports, usageMode)) {
               yield* extraReports[usageMode as keyof typeof extraReports];
               return;
@@ -222,7 +222,7 @@ it(
                   output: "jsonl",
                   jsonlDialect: "claude-stream-json",
                 },
-                prepareExecution: () => ({ execute, toolAvailabilityEnforced: true }),
+                prepareExecution: () => ({ executeV2: execute, toolAvailabilityEnforced: true }),
                 toolAvailabilityEnforcement: "prepare-execution",
               },
             ],

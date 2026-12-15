@@ -10,6 +10,8 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
+  LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES,
+  resolveGatewayProfileSuffix,
   resolveGatewayServiceDescription,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
@@ -33,6 +35,7 @@ import {
   type GatewayServiceEnv,
   type GatewayServiceInstallArgs,
   type GatewayServiceManageArgs,
+  type GatewayServiceUninstallResult,
 } from "./service-types.js";
 import {
   isUpdateOwnedGatewayServiceCommand,
@@ -54,11 +57,13 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
+import { uninstallUserSystemdGatewayUnit } from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
+  resolveLegacySystemdUninstallTarget,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
@@ -649,7 +654,8 @@ async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
 export async function uninstallSystemdService({
   env,
   stdout,
-}: GatewayServiceManageArgs): Promise<void> {
+  warn = (message: string) => stdout.write(`${message}\n`),
+}: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
@@ -691,5 +697,35 @@ export async function uninstallSystemdService({
     await reloadSystemdUserManager(env);
   } else {
     stdout.write(`Systemd service not found at ${unitPath}\n`);
+  }
+  if (
+    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
+    !isNodeSystemdEnvironment(env)
+  ) {
+    for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
+      const legacyName = `${name}.service`;
+      const target = await resolveLegacySystemdUninstallTarget(env, legacyName);
+      if (typeof target === "string") {
+        const message =
+          target === "running"
+            ? "The old service is still running."
+            : "The old service was left unchanged.";
+        warn(`${message} To check it, run systemctl --user status ${legacyName}`);
+        if (target === "running") {
+          return "legacy-running";
+        }
+      } else if (target) {
+        await uninstallUserSystemdGatewayUnit({
+          env: {
+            ...env,
+            OPENCLAW_SYSTEMD_UNIT: target.unitName,
+            XDG_CONFIG_HOME: path.resolve(target.unitPath, "../../.."),
+          },
+          stdout,
+          target,
+        });
+      }
+    }
   }
 }

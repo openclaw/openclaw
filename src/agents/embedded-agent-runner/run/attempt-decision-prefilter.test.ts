@@ -192,6 +192,14 @@ it("retains tools without retry on transport failure", async () => {
   expect((await evaluate()).shouldPruneTools).toBe(false);
   expect(mocks.evaluate).toHaveBeenCalledOnce();
 });
+it("keeps tools when the configured chat profile cannot assess the request", async () => {
+  mocks.evaluate.mockImplementationOnce(async (...args) => {
+    expect(args[7]).toEqual({ onProfileRejection: "unavailable" });
+    return { status: "unavailable", reason: "unsupported-input" };
+  });
+  expect((await evaluate()).shouldPruneTools).toBe(false);
+  expect(mocks.evaluate).toHaveBeenCalledOnce();
+});
 it("propagates unexpected contract errors", async () => {
   mocks.evaluate.mockRejectedValue(new Error("contract failure"));
   await expect(evaluate()).rejects.toThrow("contract failure");
