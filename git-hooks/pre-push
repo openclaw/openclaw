@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Local pre-push sanitize gate for OpenClaw Pro.
+#
+# Runs the SAME sanitize gate that CI runs (from the private gate checkout)
+# BEFORE a push, over the added commit range instead of only the head tree.
+# That closes the "committed, then removed from the tree" hole: the blob of an
+# intermediate commit stays in the range and still fails even when the pushed
+# tree is clean. No rule is duplicated here; the gate script and the hashed
+# denylist are read from the private gate checkout.
+#
+# Configuration (per checkout, never committed):
+#   git config hooks.sanitizeGateDir /path/to/gate-checkout
+#   # or export OPENCLAW_PRO_GATE_DIR=/path/to/gate-checkout
+# The directory must contain gate_pro.py and denylist.sha256.
+#
+# Unset  -> disabled; the CI gate stays the hard gate.
+# Broken -> refuses to push (fail closed).
+# Bypass one push with: git push --no-verify
+set -euo pipefail
+
+gate_dir="${OPENCLAW_PRO_GATE_DIR:-}"
+if [ -z "$gate_dir" ]; then
+  gate_dir="$(git config --get hooks.sanitizeGateDir || true)"
+fi
+if [ -z "$gate_dir" ]; then
+  echo '[pre-push] sanitize gate not configured (hooks.sanitizeGateDir / OPENCLAW_PRO_GATE_DIR); skipping local gate.'
+  exit 0
+fi
+if [ ! -f "$gate_dir/gate_pro.py" ] || [ ! -f "$gate_dir/denylist.sha256" ]; then
+  echo "[pre-push] sanitize gate dir is set but incomplete: $gate_dir" >&2
+  echo '[pre-push] expected gate_pro.py and denylist.sha256 there; refusing to push.' >&2
+  exit 1
+fi
+
+root="$(git rev-parse --show-toplevel)"
+zero='0000000000000000000000000000000000000000'
+status=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  # Deleting a remote ref carries no new objects.
+  if [ "$local_sha" = "$zero" ]; then
+    continue
+  fi
+  if [ "$remote_sha" = "$zero" ] || [ -z "${remote_sha:-}" ]; then
+    # New remote ref: compare against the merge base with the tracked upstream.
+    base=''
+    for up in origin/pro/main origin/main origin/HEAD; do
+      if git rev-parse --verify --quiet "$up" >/dev/null; then
+        base="$(git merge-base "$local_sha" "$up" 2>/dev/null || true)"
+        [ -n "$base" ] && break
+      fi
+    done
+    if [ -n "$base" ]; then
+      range="$base..$local_sha"
+    else
+      range="$local_sha"
+    fi
+  else
+    range="$remote_sha..$local_sha"
+  fi
+
+  echo "[pre-push] sanitize gate: $local_ref ($range)"
+  if ! node "$root/scripts/gate/range-gate.mjs" "$gate_dir" "$root" "$range"; then
+    status=1
+  fi
+done
+
+exit "$status"

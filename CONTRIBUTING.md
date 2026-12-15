@@ -220,6 +220,20 @@ files. Unchanged historical files and deletions are not scanned. Submodule conte
 and symlink targets are not searched. This is a local safeguard, not CI or server
 enforcement: bypassing or disabling hooks also bypasses this check.
 
+### Local pre-push sanitize gate
+
+`git-hooks/pre-push` runs the same sanitize gate that CI runs, but over the commit
+range a push adds, so a marker that was committed and later removed from the tree
+still blocks the push. Point the checkout at a gate copy (from the private gate
+repository) that holds `gate_pro.py` and `denylist.sha256`:
+
+```bash
+git config --local hooks.sanitizeGateDir /path/to/gate-checkout
+```
+
+Unset, the hook is disabled and CI stays the hard gate. A configured but unusable
+path refuses the push. Bypass a single push with `git push --no-verify`.
+
 ## Review Conversations Are Author-Owned
 
 After your PR receives Barnacle, ClawSweeper, or maintainer feedback, read the [pull request review flow](https://docs.openclaw.ai/reference/pull-request-review-flow) for how to interpret rank-up moves, proof guidance, re-review requests, and review conversation follow-up.
