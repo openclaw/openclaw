@@ -808,6 +808,21 @@ describe("inventory projections", () => {
       "C:/Node/node.exe",
       '--require "C:/npm/node_modules/openclaw/package.json" C:/Ops/report.mjs',
     ),
+    task("Report environment", [
+      {
+        ...action(
+          "C:/Node/node.exe",
+          "--env-file=C:/npm/node_modules/openclaw/worker.env C:/Ops/report.mjs",
+        ),
+        workingDirectory: "C:/Ops",
+      },
+    ]),
+    task("Relative input", [
+      {
+        ...action("node.exe", "--env-file ../npm/node_modules/openclaw/worker.env report.mjs"),
+        workingDirectory: "C:/Ops",
+      },
+    ]),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
@@ -849,7 +864,10 @@ describe("inventory projections", () => {
       ),
       task("Other", [
         {
-          ...action("node.exe", "--require ./package.json openclaw.mjs status"),
+          ...action(
+            "node.exe",
+            "--env-file worker.env --require ./package.json openclaw.mjs status",
+          ),
           workingDirectory: "C:/npm/node_modules/openclaw-other",
         },
       ]),

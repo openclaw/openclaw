@@ -326,7 +326,7 @@ export function detectWindowsServiceExecutionMarker(
           ? [command]
           : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] });
     }
-    const { position, runtimeCwd, operands } = resolveRuntimeScriptPosition(argv);
+    const { position, runtimeCwd, operands, inputFiles } = resolveRuntimeScriptPosition(argv);
     const resolveFrom = (value: string, base?: string | null) =>
       base && isLocalAbsolutePath(base) && !path.win32.isAbsolute(value)
         ? path.win32.resolve(base, value)
@@ -345,6 +345,9 @@ export function detectWindowsServiceExecutionMarker(
       if (executable && /[\\/]/u.test(executable)) {
         collect(resolveFrom(executable, cwd));
       }
+    }
+    for (const value of inputFiles) {
+      collect(resolveFrom(value, directory));
     }
     for (const { value } of operands) {
       collect(resolveFrom(value, directory));
