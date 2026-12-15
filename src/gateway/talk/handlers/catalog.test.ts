@@ -140,17 +140,21 @@ describe("talk.catalog handler", () => {
   });
 
   it("refreshes dictation on the first read after adding or removing a provider key", async () => {
-    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision");
+    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreCatalogRevision");
+    const globalRevision = vi
+      .spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision")
+      .mockReturnValue(0);
     let config = voiceCallConfig({ streaming: { provider: "deepgram" } });
     const context = { getRuntimeConfig: () => config };
     let savedKey = false;
+    let keySelected = true;
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {
         id: "deepgram",
         label: "Deepgram",
         isConfigured: ({ cfg }) =>
           Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
-          (savedKey && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
+          (savedKey && keySelected && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
         createSession: () => {
           throw new Error("unexpected session");
         },
@@ -162,6 +166,7 @@ describe("talk.catalog handler", () => {
         expect(mockCallArg(respond, 0, 1)).toMatchObject({
           transcription: { ready, providers: [{ id: "deepgram", configured: ready }] },
         });
+        return mockCallArg(respond, 0, 1);
       };
       revision.mockReturnValue(0);
       await check(false);
@@ -183,10 +188,28 @@ describe("talk.catalog handler", () => {
       await check(false);
       config = { ...config, auth: undefined };
       await check(true);
-      savedKey = false;
+      // An order-only change excludes then restores the saved profile without rotating a key.
+      keySelected = false;
       revision.mockReturnValue(2);
       await check(false);
+      keySelected = true;
+      revision.mockReturnValue(3);
+      await check(true);
+      savedKey = false;
+      revision.mockReturnValue(4);
+      const warm = await check(false);
+      globalRevision.mockReturnValue(1);
+      config = {
+        ...config,
+        models: {
+          providers: {
+            unrelated: { baseUrl: "https://example.test", models: [], apiKey: "unrelated-fixture" },
+          },
+        },
+      };
+      expect(await check(false)).toBe(warm);
     } finally {
+      globalRevision.mockRestore();
       revision.mockRestore();
     }
   });

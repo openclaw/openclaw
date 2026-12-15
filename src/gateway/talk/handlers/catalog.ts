@@ -12,8 +12,13 @@ import {
   tryResolveAmbientOwnerAgentId,
 } from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
-import { getRuntimeAuthProfileStoreCredentialsRevision } from "../../../agents/auth-profiles/runtime-snapshots.js";
+import { getPreparedSharedAuthStoreOwnership } from "../../../agents/auth-profiles/path-resolve.js";
+import {
+  getRuntimeAuthProfileStoreCatalogRevision,
+  getRuntimeAuthProfileStoreCredentialsRevision,
+} from "../../../agents/auth-profiles/runtime-snapshots.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profiles/store-runtime.js";
+import { resolveLegacyInheritedAuthDir } from "../../../agents/legacy-inherited-auth-dir.js";
 import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
@@ -76,6 +81,7 @@ import { buildTalkTtsConfig } from "./speech-config.js";
 type TalkCatalogSnapshot = Awaited<ReturnType<typeof buildTalkCatalog>>;
 type TalkCatalogEntry = {
   route: readonly unknown[];
+  snapshotConfig?: OpenClawConfig;
   snapshot?: TalkCatalogSnapshot;
   revision?: readonly unknown[];
   refreshAfter: number;
@@ -85,6 +91,36 @@ type TalkCatalogEntry = {
 const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
 const CATALOG_REFRESH_MS = 30_000;
 const CATALOG_REFRESH_DEADLINE_MS = 5_000;
+
+function dictationAuthChanged(entry: TalkCatalogEntry, config: OpenClawConfig) {
+  const previous = entry.snapshotConfig;
+  if (!previous || previous === config || !entry.snapshot) {
+    return false;
+  }
+  const group = entry.snapshot.transcription;
+  const ids = new Set<string>();
+  for (const provider of [
+    ...group.providers,
+    ...(group.streamingProviders ?? []),
+    ...(group.mediaProviders ?? []),
+  ]) {
+    ids.add(String(provider.id).toLowerCase());
+    if ("aliases" in provider && Array.isArray(provider.aliases)) {
+      for (const alias of provider.aliases) {
+        ids.add(String(alias).toLowerCase());
+      }
+    }
+  }
+  const relevant = (id: string) => ids.has(id.trim().toLowerCase());
+  const settings = (cfg: OpenClawConfig) => [
+    Object.entries(cfg.auth?.order ?? {}).filter(([id]) => relevant(id)),
+    Object.entries(cfg.auth?.profiles ?? {}).filter(([, profile]) => relevant(profile.provider)),
+    Object.entries(cfg.models?.providers ?? {})
+      .filter(([id]) => relevant(id))
+      .map(([id, provider]) => [id, provider.apiKey, provider.auth]),
+  ];
+  return !isDeepStrictEqual(settings(previous), settings(config));
+}
 
 function readTalkCatalog(
   context: GatewayRequestContext,
@@ -109,16 +145,17 @@ function readTalkCatalog(
   }
   const key = JSON.stringify([agentId, params.provider?.trim(), params.model?.trim()]);
   // Keep warm results across unrelated saves, never across dictation routes.
+  const setupOwner = tryResolveAmbientOwnerAgentId(config);
+  const authDirs = new Set<string | undefined>([resolveAgentDir(config, agentId)]);
+  if (getPreparedSharedAuthStoreOwnership(process.env)) {
+    authDirs.add(resolveLegacyInheritedAuthDir(config));
+  }
+  if (setupOwner) {
+    authDirs.add(resolveAgentDir(config, setupOwner));
+  }
   const route = [
-    tryResolveAmbientOwnerAgentId(config),
-    getRuntimeAuthProfileStoreCredentialsRevision(),
-    config.auth?.order,
-    config.auth?.profiles,
-    Object.entries(config.models?.providers ?? {}).map(([id, provider]) => [
-      id,
-      provider.apiKey,
-      provider.auth,
-    ]),
+    setupOwner,
+    ...Array.from(authDirs, (dir) => [dir, getRuntimeAuthProfileStoreCatalogRevision(dir)]),
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
@@ -126,7 +163,7 @@ function readTalkCatalog(
     config.tools?.media?.models,
   ];
   let entry = entries.get(key);
-  if (!entry || !isDeepStrictEqual(entry.route, route)) {
+  if (!entry || !isDeepStrictEqual(entry.route, route) || dictationAuthChanged(entry, config)) {
     if (!entry && entries.size >= 64) {
       const oldest = [...entries].find(([, candidate]) => !candidate.pending);
       if (!oldest) {
@@ -148,6 +185,7 @@ function readTalkCatalog(
     registry,
     getPluginRegistryVersion(registry),
     metadataSnapshot,
+    getRuntimeAuthProfileStoreCredentialsRevision(),
     getActiveSecretsRuntimeSnapshotRevisionState(),
     isSecretOwnerAvailable("capability", "talk:speech"),
     isSecretOwnerAvailable("capability", "talk:realtime"),
@@ -218,6 +256,7 @@ function readTalkCatalog(
         );
         if (!lifetime?.aborted) {
           retained.snapshot = snapshot;
+          retained.snapshotConfig = config;
         }
         if (!expired) {
           logSlow("completed");
