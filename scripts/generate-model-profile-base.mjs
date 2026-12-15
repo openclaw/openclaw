@@ -28,6 +28,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "azure-speech", task: "speech-synthesis" },
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  [
+    "GOOGLE_SPEECH",
+    "extensions/google/model-profiles/speech.yml",
+    { provider: "google", task: "speech-synthesis" },
+  ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
     "OPENAI_REALTIME_TRANSCRIPTION",
