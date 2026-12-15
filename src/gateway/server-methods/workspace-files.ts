@@ -15,6 +15,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import { foldSearchCase } from "../../shared/search-case.js";
+import type { PendingFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
 import {
@@ -165,6 +166,7 @@ async function toSessionFileEntry(
     includeContent?: boolean;
     workspaceRoot?: WorkspaceRoot;
     readRoot?: string;
+    fileConflict?: PendingFileConflict;
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
@@ -230,6 +232,24 @@ async function toSessionFileEntry(
     await populateSessionFilePreview(entry, read.buffer);
     if (read.readOnly || target.outside) {
       delete entry.hash;
+    } else if (entry.hash && root && opts.fileConflict && opts.readRoot && opts.readRoot !== root) {
+      const { managedFileVersion } = await import("./sessions-file-managed-write.js");
+      const version =
+        read.stat.mode !== undefined && opts.fileConflict.paths.includes(read.canonicalPath)
+          ? await managedFileVersion(
+              root,
+              read.canonicalPath,
+              opts.fileConflict.ref,
+              entry.hash,
+              read.stat.mode,
+              opts.assertCurrent,
+            )
+          : undefined;
+      if (version) {
+        entry.hash = version.hash;
+      } else {
+        delete entry.hash;
+      }
     }
   } else {
     const mimeType = await detectMime({ buffer: read.buffer });
@@ -398,11 +418,13 @@ export async function getSessionWorkspaceFile(
     path: string;
     assertCurrent?: () => void;
     includeContent?: boolean;
+    fileConflict?: PendingFileConflict;
   },
 ): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
   let outsideBoundary = false;
   const options = {
     readRoot: params.readRoot,
+    fileConflict: params.fileConflict,
     includeContent: params.includeContent !== false,
     assertCurrent: params.assertCurrent,
     authorizeHostRead: params.authorizeHostRead,
@@ -458,32 +480,13 @@ export async function getSessionWorkspaceFile(
   };
 }
 
-export async function resolveSessionWorkspaceCandidatePath(params: {
-  root: string;
-  fileRoot?: string;
-  filePath: string;
-}): Promise<string | undefined> {
-  const candidates = resolveSessionFileCandidates({
-    root: params.root,
-    fileRoot: params.fileRoot,
-    filePath: params.filePath,
-  });
-  for (const candidate of candidates) {
-    const candidatePath = workspaceRelativePath(params.root, candidate);
-    const stat = await statWorkspacePath(params.root, candidatePath);
-    if (stat?.isFile) {
-      return candidatePath;
-    }
-  }
-  return undefined;
-}
-
 export async function setSessionWorkspaceFile(params: {
   root?: string;
   fileRoot?: string;
   path: string;
   content: string;
   expectedHash: string;
+  custody?: import("../worker-environments/local-workspace-types.js").LocalWorkspaceCustody;
   assertCurrent?: () => void;
 }) {
   // Reject content the preview cannot round-trip, before encoding oversized input.
@@ -500,23 +503,44 @@ export async function setSessionWorkspaceFile(params: {
   if (!params.root) {
     return { status: "missing" as const };
   }
-  const browserPath = await resolveSessionWorkspaceCandidatePath({
+  const candidates = resolveSessionFileCandidates({
     root: params.root,
     fileRoot: params.fileRoot,
     filePath: params.path,
   });
+  let browserPath: string | undefined;
+  for (const candidate of candidates) {
+    const candidatePath = workspaceRelativePath(params.root, candidate);
+    const stat = await statWorkspacePath(params.root, candidatePath);
+    if (stat?.isFile) {
+      browserPath = candidatePath;
+      break;
+    }
+  }
   if (!browserPath) {
     return { status: "missing" as const };
   }
   let update: WorkspaceFileUpdateResult;
   try {
-    update = await updateWorkspaceFile(
-      params.root,
-      browserPath,
-      params.content,
-      params.expectedHash,
-      params.assertCurrent,
-    );
+    if (params.custody?.fileConflict) {
+      const { resolveManagedFileConflict } = await import("./sessions-file-managed-write.js");
+      update = await resolveManagedFileConflict({
+        root: params.root,
+        custody: params.custody,
+        path: browserPath,
+        content: params.content,
+        expectedHash: params.expectedHash,
+        assertCurrent: params.assertCurrent,
+      });
+    } else {
+      update = await updateWorkspaceFile(
+        params.root,
+        browserPath,
+        params.content,
+        params.expectedHash,
+        params.assertCurrent,
+      );
+    }
   } catch (error) {
     if (!(error instanceof FsSafeError)) {
       throw error;

@@ -30,12 +30,7 @@ import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
 import { removeLocalWorkspaceCheckpointCapture } from "./local-workspace-checkpoint.js";
-import {
-  acknowledgeConflictInState,
-  acknowledgeConflictInStore,
-} from "./local-workspace-conflict-acknowledgement.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
-import type { LocalWorkspaceConflictRecord } from "./local-workspace-conflict-resolution.js";
 import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
 import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-identity.js";
 import { runLocalWorkspaceProjection } from "./local-workspace-projection-operation.js";
@@ -191,11 +186,11 @@ export async function withSettledLocalWorkspace<T>(
     retireRuntime?: boolean;
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
+    allowFileConflict?: boolean;
     sessionOwner?: Pick<
       LocalWorkspaceOwner,
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
     >;
-    allowConflict?: boolean;
   },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
@@ -268,13 +263,6 @@ async function settleLocalWorkspace<T>(
       if (!row) {
         return await operation({
           worktreeId: params.worktree.id,
-          acknowledgeConflict: (conflictPath, reviewedGuestVersion) =>
-            acknowledgeConflictInStore(
-              store,
-              conflictPath,
-              reviewedGuestVersion,
-              store.assertCurrent,
-            ),
           assertCurrent: store.assertCurrent,
           workerAuthority: store.workerAuthority,
         });
@@ -318,23 +306,53 @@ async function settleLocalWorkspace<T>(
         owner,
         store,
         async (state, quiescence) => {
+          let fileConflict: LocalWorkspaceCustody["fileConflict"];
           if (params.finishRestore) {
             await state.finishRestore();
           } else if (params.restoreSnapshot) {
             await state.restoreSnapshot();
           } else if (state.current().baseline_ref) {
-            try {
-              await state.synchronize("canonical");
-              // Archive one accepted namespace, including canonical edits and deletions.
-              if (params.retireRuntime) {
-                await state.synchronize("projection");
+            // A retained Files edit must check its preview before synchronization.
+            // Replaying a guest patch here could overwrite a newly restored base.
+            let pending = params.allowFileConflict ? state.pendingFileConflict() : undefined;
+            if (!pending) {
+              try {
+                await state.synchronize("canonical");
+              } catch (error) {
+                if (!params.allowFileConflict || !(error instanceof LocalWorkspaceConflictError)) {
+                  throw error;
+                }
+                pending = state.pendingFileConflict();
+                if (!pending) {
+                  throw error;
+                }
               }
-            } catch (error) {
-              // An acknowledged Files save can still leave other paths pending;
-              // the caller reports that save separately from remaining conflicts.
-              if (!params.allowConflict || !(error instanceof LocalWorkspaceConflictError)) {
-                throw error;
-              }
+            }
+            if (pending) {
+              const { ref } = pending;
+              fileConflict = {
+                ...pending,
+                reserve: state.reserveFileResolution,
+                settle: async (file) => {
+                  try {
+                    await state.settle();
+                  } catch (other) {
+                    const remaining = state.pendingFileConflict();
+                    // A different file can still block the next turn after this save.
+                    if (
+                      !(other instanceof LocalWorkspaceConflictError) ||
+                      remaining?.ref !== ref ||
+                      remaining.paths.includes(file)
+                    ) {
+                      throw other;
+                    }
+                  }
+                },
+              };
+            }
+            // Archive one accepted namespace, including canonical edits and deletions.
+            if (params.retireRuntime) {
+              await state.synchronize("projection");
             }
           }
           if (params.retireRuntime) {
@@ -344,39 +362,30 @@ async function settleLocalWorkspace<T>(
             await quiescence?.retire();
           }
           const current = state.current();
-          const checkpoint = current.checkpoint_json
-            ? (JSON.parse(current.checkpoint_json) as {
-                conflicts?: LocalWorkspaceConflictRecord;
-              }) // SAFETY: Checkpoint JSON deserializes to a record.
-            : undefined;
           quiescence?.markPhase("operation.callback");
-          return await operation({
-            worktreeId: worktree.id,
-            projectionRevision: current.revision,
-            conflicts: checkpoint?.conflicts,
-            acknowledgeConflict: (conflictPath, reviewedGuestVersion) =>
-              acknowledgeConflictInState(
-                state,
-                conflictPath,
-                reviewedGuestVersion,
-                owner.assertCurrent,
-              ),
-            markPhase: quiescence?.markPhase,
-            ...(current.baseline_ref
+          return await operation(
+            current.baseline_ref
               ? {
+                  worktreeId: worktree.id,
                   projectionPath: current.projection_path,
+                  projectionRevision: current.revision,
+                  fileConflict,
                   prepareArchive: state.prepareArchive,
                   canonicalPaths: state.canonicalPaths,
                   resume: quiescence?.resume,
                   synchronizeProjection: () => state.synchronize("projection"),
+                  markPhase: quiescence?.markPhase,
                   assertCurrent: state.current,
                   workerAuthority: state.workerAuthority,
                 }
               : {
+                  worktreeId: worktree.id,
+                  projectionRevision: current.revision,
+                  markPhase: quiescence?.markPhase,
                   assertCurrent: store.assertCurrent,
                   workerAuthority: store.workerAuthority,
-                }),
-          });
+                },
+          );
         },
         {
           reason: params.retireRuntime
@@ -391,7 +400,7 @@ async function settleLocalWorkspace<T>(
 }
 
 export async function withSettledLocalWorkspacePath<T>(
-  params: { cwd: string; assertCurrent?: () => void; allowConflict?: boolean },
+  params: { cwd: string; assertCurrent?: () => void; allowFileConflict?: boolean },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(process.env);
@@ -399,7 +408,15 @@ export async function withSettledLocalWorkspacePath<T>(
   const record = await readLiveRegistryWorktreeByPath(context, params.cwd);
   params.assertCurrent?.();
   return record
-    ? await withSettledLocalWorkspace({ worktree: record, env, ...params }, operation)
+    ? await withSettledLocalWorkspace(
+        {
+          worktree: record,
+          env,
+          assertCurrent: params.assertCurrent,
+          allowFileConflict: params.allowFileConflict,
+        },
+        operation,
+      )
     : await operation();
 }
 

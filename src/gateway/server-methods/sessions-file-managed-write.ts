@@ -1,100 +1,100 @@
-import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import type { LocalWorkspaceCustody } from "../worker-environments/local-workspace-types.js";
+import { gitFileMode } from "../worker-environments/workspace-manifest.js";
 import {
-  resolveSessionWorkspaceCandidatePath,
-  setSessionWorkspaceFile,
-} from "./workspace-files.js";
+  readWorkspaceFile,
+  updateWorkspaceFile,
+  type WorkspaceFileUpdateResult,
+} from "./workspace-fs.js";
 
-export type ManagedSessionFileWrite = Awaited<ReturnType<typeof setSessionWorkspaceFile>>;
+async function localVersion(root: string, path: string, assertCurrent?: () => void) {
+  const file = await readWorkspaceFile(root, path, { assertCurrent });
+  if (
+    !file ||
+    file === "too-large" ||
+    file.readOnly ||
+    file.stat.mode === undefined ||
+    file.canonicalPath !== path
+  ) {
+    return;
+  }
+  return { hash: sha256Hex(file.buffer), mode: gitFileMode(file.stat.mode) };
+}
 
-/**
- * Saves a Files edit for a managed worktree. The selected workspace-relative
- * candidate is bound through the write, and an accepted conflict is
- * acknowledged through projection custody before the sync is attempted.
- */
-export async function writeSessionFileWithConflictRecovery(params: {
+// A guest digest alone cannot protect an administrator edit made after preview.
+// Bind Files' compare-and-swap token to both sides of this pending result.
+export async function managedFileVersion(
+  root: string,
+  path: string,
+  ref: string,
+  guestHash: string,
+  guestMode: number,
+  assertCurrent?: () => void,
+) {
+  const canonical = await localVersion(root, path, assertCurrent);
+  if (!canonical || canonical.mode !== gitFileMode(guestMode)) {
+    return;
+  }
+  const hash = sha256Hex(JSON.stringify([ref, path, canonical.mode, canonical.hash, guestHash]));
+  return { hash, canonical };
+}
+
+export async function resolveManagedFileConflict(params: {
   root: string;
-  fileRoot?: string;
-  worktreeId: string;
-  requestedPath: string;
+  path: string;
   content: string;
   expectedHash: string;
-  assertCurrent: () => void;
-}): Promise<{ update: ManagedSessionFileWrite; acknowledgedInCustody: boolean }> {
-  const { root, fileRoot, worktreeId, requestedPath, content, expectedHash, assertCurrent } =
-    params;
-  const write = (assert: () => void, hash: string, targetPath: string) =>
-    setSessionWorkspaceFile({
-      root,
-      fileRoot,
-      path: targetPath,
-      content,
-      expectedHash: hash,
-      assertCurrent: assert,
-    });
-  const candidateBrowserPath = await resolveSessionWorkspaceCandidatePath({
+  custody: LocalWorkspaceCustody;
+  assertCurrent?: () => void;
+}): Promise<WorkspaceFileUpdateResult> {
+  const { root, path, custody, content, assertCurrent } = params;
+  const conflict = custody.fileConflict;
+  if (!conflict || !custody.projectionPath || !conflict.paths.includes(path)) {
+    return { status: "unsafe" };
+  }
+  const guest = await localVersion(custody.projectionPath, path, assertCurrent);
+  if (!guest) {
+    return { status: "unsafe" };
+  }
+  const version = await managedFileVersion(
     root,
-    fileRoot,
-    filePath: requestedPath,
-  });
-  const effectivePath = candidateBrowserPath ?? requestedPath;
-  // The candidate is workspace-relative. Hand the writer an absolute path so it
-  // does not apply fileRoot a second time when that candidate is nested.
-  const writePath = candidateBrowserPath ? path.join(root, candidateBrowserPath) : requestedPath;
-  const { withSettledLocalWorkspacePath } =
-    await import("../worker-environments/local-workspace-projection.js");
-  const { resolveReconciledExpectedHash, acknowledgeLocalWorkspaceConflict } =
-    await import("../worker-environments/local-workspace-conflict-acknowledgement.js");
-  const { LocalWorkspaceConflictError } =
-    await import("../worker-environments/local-workspace-conflict-error.js");
-  let acknowledgedInCustody = false;
-  const update = await withSettledLocalWorkspacePath(
-    { cwd: root, assertCurrent, allowConflict: true },
-    async (custody) => {
-      const currentAuth = () => {
-        assertCurrent();
-        custody?.assertCurrent();
-      };
-      const { effectiveExpectedHash, reviewedGuestVersion } = await resolveReconciledExpectedHash({
-        cwd: root,
-        fileRoot,
-        path: effectivePath,
-        expectedHash,
-        projectionPath: custody?.projectionPath,
-        conflicts: custody?.conflicts,
-        assertCurrent: currentAuth,
-      });
-      const written = await write(currentAuth, effectiveExpectedHash ?? expectedHash, writePath);
-      if (written.status === "updated") {
-        if (candidateBrowserPath) {
-          // Report the workspace-relative candidate, never the host path used to write.
-          written.file.path = candidateBrowserPath;
-        }
-        if (written.file.workspacePath) {
-          if (custody?.acknowledgeConflict) {
-            await custody.acknowledgeConflict(written.file.workspacePath, reviewedGuestVersion);
-          } else {
-            await acknowledgeLocalWorkspaceConflict({
-              cwd: root,
-              worktreeId,
-              path: written.file.workspacePath,
-              reviewedGuestVersion,
-              assertCurrent: currentAuth,
-            });
-          }
-          acknowledgedInCustody = true;
-        }
-        try {
-          await custody?.synchronizeProjection?.();
-        } catch (error) {
-          // This save's accepted bytes are durable even when other paths remain
-          // conflicted; report that outcome instead of failing.
-          if (!(error instanceof LocalWorkspaceConflictError)) {
-            throw error;
-          }
-        }
-      }
-      return written;
-    },
+    path,
+    conflict.ref,
+    guest.hash,
+    guest.mode,
+    assertCurrent,
   );
-  return { update, acknowledgedInCustody };
+  if (!version) {
+    return { status: "unsafe" };
+  }
+  if (version.hash !== params.expectedHash) {
+    return { status: "conflict", currentHash: version.hash };
+  }
+
+  // Reserve before either write. A crash between them keeps both copies available
+  // for review, and settlement cannot replay the old patch over the new text.
+  assertCurrent?.();
+  await conflict.reserve(path, sha256Hex(content), version.canonical.mode);
+  const saved = await updateWorkspaceFile(
+    root,
+    path,
+    content,
+    version.canonical.hash,
+    assertCurrent,
+  );
+  if (saved.status !== "updated") {
+    return saved;
+  }
+  const projected = await updateWorkspaceFile(
+    custody.projectionPath,
+    path,
+    content,
+    guest.hash,
+    assertCurrent,
+  );
+  if (projected.status !== "updated") {
+    return projected;
+  }
+  await conflict.settle(path);
+  return saved;
 }

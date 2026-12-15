@@ -60,7 +60,6 @@ import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { getSessionWorkspaceAssets } from "./sessions-file-assets.js";
 import { respondSessionFileDownload } from "./sessions-file-download.js";
-import { writeSessionFileWithConflictRecovery } from "./sessions-file-managed-write.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 import {
@@ -308,6 +307,7 @@ async function handleSessionFilesRead(
                 : await getSessionWorkspaceFile({
                     ...loaded,
                     ...query,
+                    fileConflict: loaded.readPath?.fileConflict,
                     assertCurrent,
                     authorizeHostRead: hostRead.authorizeHostRead,
                   });
@@ -484,34 +484,53 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           throw new Error("Start this cloud session before editing its repository files.");
         }
         const worktreeId = loaded.entry.worktree?.id;
-        let acknowledgedInCustody = false;
+        const writeLocalFile = async () => {
+          const write = (
+            assertCurrent = authorize,
+            custody?: import("../worker-environments/local-workspace-types.js").LocalWorkspaceCustody,
+          ) =>
+            setSessionWorkspaceFile({
+              ...params,
+              root: loaded.root,
+              fileRoot: loaded.fileRoot,
+              custody,
+              assertCurrent,
+            });
+          if (!worktreeId || !loaded.root) {
+            return await write();
+          }
+          const { withSettledLocalWorkspacePath } =
+            await import("../worker-environments/local-workspace-projection.js");
+          return await withSettledLocalWorkspacePath(
+            { cwd: loaded.root, assertCurrent: authorize, allowFileConflict: true },
+            async (custody) => {
+              if (custody && custody.worktreeId !== worktreeId) {
+                throw new SessionMutationAuthorizationChangedError(
+                  sessionFilesError(
+                    "session_file_source_changed",
+                    "The workspace changed. Reopen the file before saving.",
+                    { path: params.path },
+                  ),
+                );
+              }
+              const update = await write(() => {
+                authorize();
+                custody?.assertCurrent();
+              }, custody);
+              if (update.status === "updated" && !custody?.fileConflict) {
+                await custody?.synchronizeProjection?.();
+              }
+              return update;
+            },
+          );
+        };
         const update = repository
           ? await repository.inspect(
               "set",
               { path: params.path, content: params.content, expectedHash: params.expectedHash },
               authorize,
             )
-          : await (async () => {
-              if (worktreeId && loaded.root) {
-                const result = await writeSessionFileWithConflictRecovery({
-                  root: loaded.root,
-                  fileRoot: loaded.fileRoot,
-                  worktreeId,
-                  requestedPath: params.path,
-                  content: params.content,
-                  expectedHash: params.expectedHash,
-                  assertCurrent: authorize,
-                });
-                acknowledgedInCustody = result.acknowledgedInCustody;
-                return result.update;
-              }
-              return await setSessionWorkspaceFile({
-                ...params,
-                root: loaded.root,
-                fileRoot: loaded.fileRoot,
-                assertCurrent: authorize,
-              });
-            })();
+          : await writeLocalFile();
         assertSourceCurrent();
         if (update.status === "missing") {
           respondSessionFileNotFound(respond, params.path);
@@ -537,16 +556,6 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             }),
           );
           return;
-        }
-        if (!repository && !acknowledgedInCustody && loaded.root && update.file.workspacePath) {
-          const { acknowledgeLocalWorkspaceConflict } =
-            await import("../worker-environments/local-workspace-conflict-acknowledgement.js");
-          await acknowledgeLocalWorkspaceConflict({
-            cwd: loaded.root,
-            worktreeId: loaded.entry?.worktree?.id,
-            path: update.file.workspacePath,
-            assertCurrent: authorize,
-          });
         }
         const workspaceDir = repository ? undefined : resolveAgentWorkspaceDir(loaded.cfg, agentId);
         if (

@@ -24,7 +24,6 @@ import {
   type LocalWorkspaceSyncTarget as Direction,
 } from "./local-workspace-checkpoint.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
-import type { LocalWorkspaceCheckpointRecord } from "./local-workspace-conflict-resolution.js";
 import {
   admitLocalWorkspaceSourcePaths,
   createLocalWorkspaceManifestReader,
@@ -359,7 +358,7 @@ export function projectionOperations(
         );
       }
       const checkpoint = current().checkpoint_json
-        ? (JSON.parse(current().checkpoint_json!) as LocalWorkspaceCheckpointRecord) // SAFETY: Owner-written checkpoint.
+        ? (JSON.parse(current().checkpoint_json!) as LocalWorkspaceManifestCheckpoint) // SAFETY: Owner-written checkpoint.
         : undefined;
       if (checkpoint && checkpoint.previousRoot !== selected.baseline_ref) {
         throw new Error("Local workspace checkpoint no longer matches its baseline");
@@ -389,12 +388,10 @@ export function projectionOperations(
           ) {
             throw new Error("Local workspace result no longer matches its accepted baseline");
           }
-          const baseRef = checkpoint?.baseManifestRef;
-          const currentRef = checkpoint?.currentManifestRef;
           if (
             checkpoint &&
-            ((baseRef && snapshot.baseManifestRef !== baseRef) ||
-              (currentRef && snapshot.currentManifestRef !== currentRef))
+            (snapshot.baseManifestRef !== checkpoint.baseManifestRef ||
+              snapshot.currentManifestRef !== checkpoint.currentManifestRef)
           ) {
             throw new Error("Local workspace checkpoint payload changed");
           }
@@ -410,36 +407,22 @@ export function projectionOperations(
               current: snapshot.current,
               assertCurrent,
               workerAuthority,
-              // Resolved imports write into the guest checkout for either target.
-              // Hold the existing guest pause through acceptance so a background
-              // guest process cannot race the verified bytes.
-              freezeTarget: quiescence?.pause,
+              freezeTarget:
+                target === "projection" || checkpoint?.fileResolutions?.length
+                  ? quiescence?.pause
+                  : undefined,
               onPhase: markPhase,
-              priorConflicts: checkpoint?.conflicts,
-              acknowledgedPaths: checkpoint?.acknowledgedPaths
-                ? new Set(checkpoint.acknowledgedPaths)
-                : undefined,
-              resolvedPaths: checkpoint?.resolvedPaths
-                ? new Set(checkpoint.resolvedPaths)
-                : undefined,
             },
             current,
             update,
             replaceBaseline,
+            baselineDocument,
             checkpoint,
             target,
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
             rawManifest: snapshot.currentManifestRaw,
             manifestRef: snapshot.currentManifestRef,
             beforeCommit: () => markPhase?.("acceptance"),
-            reconciliation: {
-              snapshot,
-              refresh,
-              baselineDocument,
-              worktreePath: owner.worktree.path,
-              projectionPath: current().projection_path,
-              baselineRef: selected.baseline_ref,
-            },
           });
           if (!refresh || !current().pending_target) {
             await quiescence?.resume();
@@ -747,7 +730,38 @@ export function projectionOperations(
       });
       await store.delete(current(), owner.workerAuthority);
     },
+    pendingFileConflict: () => {
+      const selected = current();
+      if (
+        !selected.pending_ref ||
+        selected.pending_target !== "canonical" ||
+        !selected.checkpoint_json ||
+        selected.journal_json ||
+        selected.rejectedResult ||
+        isLocalWorkspaceBaseRefreshRef(selected.pending_ref)
+      ) {
+        return;
+      }
+      // SAFETY: Only the projection owner writes checkpoint metadata.
+      const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+      if (checkpoint.fileConflicts) {
+        return { ref: selected.pending_ref, paths: checkpoint.fileConflicts };
+      }
+    },
+    reserveFileResolution: async (file: string, sha256: string, mode: number) => {
+      const selected = current();
+      const checkpoint = selected.checkpoint_json
+        ? (JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint) // SAFETY: Owner-written scan.
+        : undefined;
+      if (selected.pending_target !== "canonical" || !checkpoint?.fileConflicts?.includes(file)) {
+        throw new LocalWorkspaceConflictError();
+      }
+      const resolutions = (checkpoint.fileResolutions ?? []).filter((item) => item.path !== file);
+      resolutions.push({ path: file, sha256, mode });
+      await update({
+        checkpoint_json: JSON.stringify({ ...checkpoint, fileResolutions: resolutions }),
+      });
+    },
     rememberPaused: (value: string | null) => update({ paused_runtimes_json: value }),
-    update,
   };
 }

@@ -47,6 +47,7 @@ export async function readLocalWorkspacePath(params: {
   return {
     root: row?.baseline_ref ? row.projection_path : params.cwd,
     worktreeId: worktree.id,
+    fileConflict: row?.fileConflict,
     assertCurrent,
   };
 }

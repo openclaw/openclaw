@@ -1,6 +1,6 @@
 // QA Lab product proof for managed-workspace conflict recovery.
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -33,7 +33,8 @@ async function initializeRepository(root: string) {
   await git(repo, "config", "user.name", "OpenClaw Test");
   await git(repo, "config", "user.email", "openclaw-test@example.invalid");
   await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
+  await fs.writeFile(path.join(repo, "preview.html"), "base preview\n");
+  await git(repo, "add", "README.md", "preview.html");
   await git(repo, "commit", "-m", "initialize conflict fixture");
   return await fs.realpath(repo);
 }
@@ -58,12 +59,33 @@ async function waitForDirectory(directory: string, timeoutMs: number) {
 
 describe("managed workspace conflict recovery product proof", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const prefix = "oc-conflict-" + randomUUID().slice(0, 12) + "-";
   let owner: ReturnType<typeof createQaLiveLaneGateway> | undefined;
 
   afterEach(async () => {
     if (owner) {
-      await stopQaGatewayFixture(owner);
-      owner = undefined;
+      try {
+        await stopQaGatewayFixture(owner);
+      } finally {
+        owner = undefined;
+        // A failed first turn can provision a runtime before it returns an ID.
+        // Restrict cleanup to this isolated fixture's unique container prefix.
+        const { stdout } = await execFileAsync("docker", [
+          "ps",
+          "--all",
+          "--no-trunc",
+          "--filter",
+          "name=^/" + prefix,
+          "--format",
+          "{{.ID}} {{.Names}}",
+        ]);
+        for (const line of stdout.trim().split("\n")) {
+          const [id, name] = line.split(" ");
+          if (id && /^[a-f0-9]{64}$/u.test(id) && name?.startsWith(prefix)) {
+            await execFileAsync("docker", ["rm", "-f", id]);
+          }
+        }
+      }
     }
   });
 
@@ -98,7 +120,7 @@ describe("managed workspace conflict recovery product proof", () => {
                 workspaceRoot: path.join(fixtureRoot, "sandboxes"),
                 docker: {
                   image: process.env.OPENCLAW_SANDBOX_TEST_IMAGE ?? "openclaw-sandbox:trixie-slim",
-                  containerPrefix: `oc-conflict-${process.pid}-`,
+                  containerPrefix: prefix,
                 },
               },
             },
@@ -151,26 +173,49 @@ describe("managed workspace conflict recovery product proof", () => {
       // First turn provisions the Docker sandbox and its private projection.
       await expect(turn("Reply exactly READY.")).resolves.toMatchObject({ status: "ok" });
       await waitForDirectory(projectionDir, 60_000);
-      await fs.mkdir(projectionDir, { recursive: true });
       await fs.writeFile(guestFile, "guest draft\n");
       await fs.writeFile(canonicalFile, "administrator draft\n");
 
       // The next turn checkpoints the divergence and preserves the conflict.
-      await turn("Reply exactly CONFLICT.").catch(() => undefined);
-
-      const guestHash = createHash("sha256").update("guest draft\n").digest("hex");
+      await expect(turn("Reply exactly CONFLICT.")).resolves.toMatchObject({
+        status: "error",
+        error: expect.stringMatching(/conflict/i),
+      });
+      const sessionKey = created.key;
+      const listing = await harness.gateway.call("sessions.files.list", { sessionKey, path: "" });
+      expect(listing).toMatchObject({
+        browser: {
+          entries: expect.arrayContaining([expect.objectContaining({ path: "preview.html" })]),
+        },
+      });
+      const diff = await harness.gateway.call("sessions.diff", {
+        sessionKey,
+        scope: "uncommitted",
+      });
+      expect(diff).toMatchObject({
+        files: expect.arrayContaining([
+          expect.objectContaining({
+            path: "preview.html",
+            patch: expect.stringContaining("administrator draft"),
+          }),
+        ]),
+      });
+      const preview = (await harness.gateway.call("sessions.files.get", {
+        sessionKey,
+        path: "preview.html",
+      })) as { file: { hash: string }; source: { workspaceId: string } };
+      expect(preview).toMatchObject({
+        file: { content: "guest draft\n", hash: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+        source: { workspaceId: created.worktree.id },
+      });
       const saved = await harness.gateway.call(
         "sessions.files.set",
         {
           sessionKey: created.key,
           path: "preview.html",
           content: "merged administrator and guest draft\n",
-          expectedHash: guestHash,
-          expectedSource: {
-            workspaceId: created.worktree.id,
-            root: created.worktree.path,
-            fileRoot: created.worktree.path,
-          },
+          expectedHash: preview.file.hash,
+          expectedSource: preview.source,
         },
         { timeoutMs: 120_000 },
       );

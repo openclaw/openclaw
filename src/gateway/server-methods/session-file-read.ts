@@ -6,6 +6,7 @@ import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-s
 import { isPathInside } from "../../infra/path-guards.js";
 import type { SessionFileSandboxWorkspace } from "../session-file-workspace.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
+import type { PendingFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import type { WorkspaceRoot } from "./workspace-fs.js";
 
@@ -27,7 +28,12 @@ export async function prepareSessionFileReadPath(
     assertCurrent: () => void;
     assertReadCurrent: () => void;
   },
-): Promise<{ path: string | null | undefined; readRoot?: string; assertCurrent?: () => void }> {
+): Promise<{
+  path: string | null | undefined;
+  readRoot?: string;
+  fileConflict?: PendingFileConflict;
+  assertCurrent?: () => void;
+}> {
   const sandbox = params.sandboxWorkspace;
   const absolute =
     params.filePath && params.root
@@ -51,6 +57,7 @@ export async function prepareSessionFileReadPath(
   let runtimeWorkspaceDir: string | undefined = sandbox?.runtimeWorkspaceDir;
   let backingRoot = sandbox?.hostRoot;
   let readRoot: string | undefined;
+  let fileConflict: PendingFileConflict | undefined;
   if (sandbox && params.worktreeId && params.root && !params.historical) {
     const { readLocalWorkspacePath } =
       await import("../worker-environments/local-workspace-read.js");
@@ -64,11 +71,12 @@ export async function prepareSessionFileReadPath(
     }
     assertWorkspaceCurrent = backing.assertCurrent;
     readRoot = backing.root;
+    fileConflict = backing.fileConflict;
     runtimeWorkspaceDir = backingRoot = readRoot;
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    return { path: params.filePath, readRoot, assertCurrent };
+    return { path: params.filePath, readRoot, fileConflict, assertCurrent };
   }
   if (
     !params.root ||
@@ -90,7 +98,7 @@ export async function prepareSessionFileReadPath(
       assertCurrent,
     });
     assertBackingCurrent();
-    return { path: mapped.hostPath, readRoot, assertCurrent: assertBackingCurrent };
+    return { path: mapped.hostPath, readRoot, fileConflict, assertCurrent: assertBackingCurrent };
   } catch {
     params.assertReadCurrent();
     // An unavailable or shadowed alias is never retried as a host filesystem grant.

@@ -20,8 +20,8 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
-  commitLocalWorkspaceReconciliation,
-  type LocalWorkspaceCheckpointRecord,
+  resolvedWorkspaceBaseline,
+  verifyWorkspaceResolutions,
 } from "./local-workspace-conflict-resolution.js";
 import {
   withLocalWorkspaceReconciliation,
@@ -34,11 +34,11 @@ import type {
   LocalWorkspacePreparedEntry,
   LocalWorkspaceRejectedResult,
 } from "./local-workspace-store.types.js";
+import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   parseWorkerWorkspaceReconciliationPlan,
   serializeWorkerWorkspaceReconciliationPlan,
 } from "./workspace-manifest.js";
-import type { WorkerWorkspaceManifest } from "./workspace-manifest.js";
 import {
   applyStagedWorkerWorkspace,
   recoverWorkerWorkspaceReconciliation,
@@ -557,36 +557,33 @@ export function applyLocalWorkspaceCheckpoint(params: {
     ref: string,
     patch: Parameters<LocalWorkspaceStore["update"]>[1],
   ) => Promise<void>;
-  checkpoint?: LocalWorkspaceCheckpointRecord;
+  checkpoint?: LocalWorkspaceManifestCheckpoint;
   target: LocalWorkspaceSyncTarget;
   refreshBaseCommit?: string;
   rawManifest: string;
   manifestRef: string;
   beforeCommit: () => void;
-  reconciliation: {
-    snapshot: {
-      current: WorkerWorkspaceManifest;
-      currentManifestRaw: string;
-      currentManifestRef: string;
-      baseManifestRaw?: string;
-      baseManifestRef?: string;
-    };
-    refresh?: boolean;
-    baselineDocument?: () => Promise<{ rawManifest: string; manifestRef: string }>;
-    worktreePath: string;
-    projectionPath: string;
-    baselineRef?: string | null;
-  };
+  baselineDocument: () => Promise<{ rawManifest: string; manifestRef: string }>;
 }): ReturnType<typeof applyStagedWorkerWorkspace> {
   params.current();
-  let accepted:
-    | {
-        conflictPaths: string[];
-        resolvedCanonicalPaths?: string[];
-        manifest: WorkerWorkspaceManifest;
-        manifestRef: string;
-      }
-    | undefined;
+  let conflictPaths: string[] | undefined;
+  const checkpoint =
+    params.target === "canonical" && !params.refreshBaseCommit ? params.checkpoint : undefined;
+  const resolutions = checkpoint?.fileResolutions;
+  let reconciliation = params.application.reconciliation;
+  if (resolutions?.length) {
+    // Even an interrupted save owns its path. Replaying the staged guest patch
+    // here could undo a resolution that intentionally restored the original text.
+    const resolved = new Set(resolutions.map((item) => item.path));
+    const { preflight } = reconciliation;
+    reconciliation = {
+      ...reconciliation,
+      preflight: {
+        ...preflight,
+        changedPaths: preflight.changedPaths.filter((file) => !resolved.has(file)),
+      },
+    };
+  }
   const acceptance = {
     journal: {
       load: async () => undefined,
@@ -607,42 +604,83 @@ export function applyLocalWorkspaceCheckpoint(params: {
       abort: async () => {
         await params.update({ journal_json: null, journal_pack: null });
       },
-      commit: async (manifestRef) => {
+      commit: async () => {
         params.beforeCommit();
-        if (!accepted) {
+        if (!conflictPaths) {
           throw new Error("Local workspace acceptance is missing");
         }
-        // commitLocalWorkspaceReconciliation records the accepted publication and
-        // wraps its own failures as indeterminate publication outcomes.
-        await commitLocalWorkspaceReconciliation({
-          conflictPaths: accepted.conflictPaths,
-          resolvedCanonicalPaths: accepted.resolvedCanonicalPaths,
-          resolvedManifest: accepted.manifest,
-          resolvedManifestRef: accepted.manifestRef || manifestRef,
-          checkpoint: params.checkpoint,
-          snapshot: params.reconciliation.snapshot,
-          refresh: params.reconciliation.refresh ?? Boolean(params.refreshBaseCommit),
-          target: params.target,
-          assertCurrent: params.application.assertCurrent,
-          update: params.update,
-          replaceBaseline: params.replaceBaseline,
-          baselineDocument: params.reconciliation.baselineDocument,
-          worktreePath: params.reconciliation.worktreePath,
-          projectionPath: params.reconciliation.projectionPath,
-          baselineRef: params.reconciliation.baselineRef,
-        });
+        // A conflicting result remains a durable pending receipt. No guest
+        // bytes are discarded or silently replaced by the canonical side.
+        try {
+          const verified =
+            checkpoint && resolutions?.length
+              ? await verifyWorkspaceResolutions(
+                  checkpoint,
+                  params.application.root,
+                  params.current().projection_path,
+                  conflictPaths,
+                )
+              : undefined;
+          if (conflictPaths.length) {
+            // Only staged regular files have an entry that can be replaced in the
+            // accepted manifest. Recreated deletions and type changes stay pending.
+            const files = new Set(
+              params.application.current.entries
+                .filter((entry) => entry.type === "file")
+                .map((entry) => entry.path),
+            );
+            // Keep the same immutable result through partial saves and restart.
+            await params.update({
+              journal_json: null,
+              journal_pack: null,
+              ...(checkpoint
+                ? {
+                    checkpoint_json: JSON.stringify({
+                      ...checkpoint,
+                      fileConflicts: conflictPaths.filter((file) => files.has(file)),
+                    }),
+                  }
+                : {}),
+            });
+          } else if (params.refreshBaseCommit && params.target === "canonical") {
+            await params.update({
+              pending_target: "projection",
+              journal_json: null,
+              journal_pack: null,
+            });
+          } else {
+            const patch = {
+              ...(params.refreshBaseCommit ? { base_commit: params.refreshBaseCommit } : {}),
+              pending_target: null,
+              journal_json: null,
+              journal_pack: null,
+            };
+            if (checkpoint && verified) {
+              const { raw, ref } = resolvedWorkspaceBaseline(
+                checkpoint,
+                await params.baselineDocument(),
+                verified,
+              );
+              await params.replaceBaseline(raw, ref, { ...patch, checkpoint_json: null });
+            } else if (params.checkpoint) {
+              await params.update(patch, {
+                ...params.checkpoint,
+                fingerprintsFromCheckpoint: params.checkpoint.fingerprints ? true : undefined,
+              });
+            } else {
+              await params.replaceBaseline(params.rawManifest, params.manifestRef, patch);
+            }
+          }
+        } catch (error) {
+          throw new AcceptedWorkspacePublicationIndeterminateError("commit", error);
+        }
       },
     },
     acceptance: {
-      kind: "checkpoint" as const,
-      publish: async (value: {
-        conflictPaths: string[];
-        resolvedCanonicalPaths?: string[];
-        manifest: WorkerWorkspaceManifest;
-        manifestRef: string;
-      }) => {
+      kind: "checkpoint",
+      publish: async (paths) => {
         params.current();
-        accepted = value;
+        conflictPaths = paths;
       },
     },
   } satisfies Pick<Parameters<typeof applyStagedWorkerWorkspace>[0], "journal" | "acceptance">;
@@ -658,12 +696,13 @@ export function applyLocalWorkspaceCheckpoint(params: {
     (markPhase) =>
       applyStagedWorkerWorkspace({
         ...params.application,
+        reconciliation,
         ...acceptance,
         journal: {
           ...acceptance.journal,
-          commit: (manifestRef) => {
+          commit: () => {
             markPhase("acceptance");
-            return acceptance.journal.commit(manifestRef);
+            return acceptance.journal.commit();
           },
         },
         onPhase: (phase) => {
