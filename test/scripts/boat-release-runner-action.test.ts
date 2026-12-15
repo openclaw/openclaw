@@ -53,7 +53,7 @@ it("authenticates artifact receipts on the hosted provisioner", () => {
   for (const [name, kind] of [
     ["Save Boat VM cleanup receipt", "vm"],
     ["Save Actions runner cleanup receipt", "runner"],
-  ]) {
+  ] as const) {
     const save = step(name);
     expect(save.run).toContain(`scripts/boat-release-runner.mjs seal-${kind}`);
     expect(save.env?.BOAT_API_KEY).toBe("${{ inputs.api-key }}");
