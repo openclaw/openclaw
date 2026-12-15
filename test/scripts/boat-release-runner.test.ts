@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -18,7 +18,7 @@ function fixture(mode = "", role = "decision") {
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
-const root = process.env.RUNNER_TEMP;
+const root = process.env.FIXTURE_ROOT;
 const value = (name) => args[args.indexOf(name) + 1];
 const statePath = path.join(root, "state.json");
 const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) : {};
@@ -49,6 +49,7 @@ if (args[0] === "warmup") {
 }
 if (args[0] === "inspect") console.log(JSON.stringify({id: state.leaseID, serverId: "bx_owned", labels: {ascii_box_created_at: state.createdAt, private: "fixture-secret"}, sshKey: "fixture-private-key", expiresAt: new Date(Date.now() + (process.env.FIXTURE_MODE === "short-ttl" ? 3600000 : 86400000)).toISOString()}));
 if (args[0] === "actions" && args[1] === "register") {
+  if (process.env.FIXTURE_MODE === "register-no-receipt") process.exit(23);
   fs.writeFileSync(value("--receipt"), JSON.stringify({version: 1, leaseID: value("--id"), scope: "orgs/example", runnerID: 43, name: value("--name")}));
   if (process.env.FIXTURE_MODE === "register-failed") {
     console.error("fixture-secret fixture-private-key");
@@ -86,6 +87,7 @@ if (args.includes("deletion")) {
     PATH: `${root}:${process.env.PATH}`,
     HOME: root,
     RUNNER_TEMP: root,
+    FIXTURE_ROOT: root,
     GITHUB_OUTPUT: output,
     GITHUB_REPOSITORY: "example/project",
     GITHUB_WORKFLOW_REF: "example/project/.github/workflows/release.yml@refs/heads/main",
@@ -123,7 +125,11 @@ if (args.includes("deletion")) {
       .map((line) => JSON.parse(line) as string[]);
   const history = (data: unknown) =>
     writeFileSync(join(root, "history.json"), JSON.stringify(data));
-  return { run, value, calls, history };
+  const freshJob = () => {
+    rmSync(join(root, "boat-" + role + "-runner.json"), { force: true });
+    writeFileSync(output, "");
+  };
+  return { run, value, calls, history, freshJob, output };
 }
 
 function priorAllocationJob() {
@@ -211,6 +217,21 @@ linuxRunnerTest("keeps replacement blocked until earlier partial cleanup succeed
   expect(f.calls().filter((args) => args[0] === "warmup")).toHaveLength(1);
 });
 
+linuxRunnerTest("does not leave an old cleanup receipt in the next registration path", () => {
+  const f = recoveryFixture();
+  f.freshJob();
+  expect(f.recover().status).toBe(0);
+  expect(f.run("provision", { GITHUB_RUN_ATTEMPT: "2" }).status).toBe(0);
+  const registration = f.run("register", {
+    GITHUB_RUN_ATTEMPT: "2",
+    BOAT_VM_RECEIPT: f.value("vm"),
+    FIXTURE_MODE: "register-no-receipt",
+  });
+  expect(registration.status).not.toBe(0);
+  expect(registration.stderr).toContain("Boat runner registration failed (23)");
+  expect(readFileSync(f.output, "utf8")).not.toContain("runner=");
+});
+
 linuxRunnerTest("reports inaccessible history without exposing provider output", () => {
   const f = recoveryFixture();
   const result = f.recover("2", { FIXTURE_MODE: "history-forbidden" });
@@ -279,7 +300,12 @@ linuxRunnerTest.each(["expired", "different-head", "different-job-head", "differ
     if (mode === "different-lease") {
       artifact.receipt.leaseID = "cbx_other";
     }
-    expect(f.recover().status).not.toBe(0);
+    const result = f.recover();
+    expect(result.status).not.toBe(0);
+    if (mode === "expired") {
+      expect(result.stderr).toContain("attempt 1");
+      expect(result.stderr).toContain("start a new workflow run");
+    }
     expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
   },
 );

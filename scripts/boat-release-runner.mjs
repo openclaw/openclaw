@@ -164,13 +164,15 @@ function githubCollection(endpoint, field, token) {
   return entries;
 }
 
-function downloadReceipt(artifact, kind, root) {
+function downloadReceipt(artifact, kind, root, previous) {
   if (
     artifact.expired !== false ||
     artifact.workflow_run?.id !== Number(env.GITHUB_RUN_ID) ||
     artifact.workflow_run?.head_sha !== env.GITHUB_SHA
   ) {
-    throw new Error(`Original Boat ${kind} artifact is unavailable or belongs to another source.`);
+    throw new Error(
+      `Original Boat ${kind} artifact for attempt ${previous} is unavailable or belongs to another source; reconcile that allocation and start a new workflow run.`,
+    );
   }
   const directory = mkdtempSync(join(root, `${kind}-`));
   const downloaded = run(
@@ -270,11 +272,11 @@ function recover() {
         );
       }
       const expected = allocationIdentity(String(previous));
-      const vm = downloadReceipt(vmArtifact, "vm", root);
+      const vm = downloadReceipt(vmArtifact, "vm", root, previous);
       vmReceipt(vm, expected.leaseID);
       let runner = "";
       if (runnerArtifact) {
-        runner = downloadReceipt(runnerArtifact, "runner", root);
+        runner = downloadReceipt(runnerArtifact, "runner", root, previous);
         runnerReceipt(runner, expected);
       } else {
         const runners = githubCollection(
@@ -295,6 +297,7 @@ function recover() {
         undefined,
         {
           ...childEnv,
+          RUNNER_TEMP: root,
           BOAT_VM_RECEIPT: vm,
           BOAT_RUNNER_RECEIPT: runner,
           BOAT_RUNNER_ATTEMPT: String(previous),
