@@ -206,12 +206,17 @@ async function seedDirectAppGateway() {
   };
   const savedScope = { kind: "gateway", env: { ...env, ...environment } } as const;
   await fs.mkdir(path.dirname(plistPath), { recursive: true });
-  const writeCommand = (programArguments: string[], sqliteLibrary?: string) =>
+  const writeCommand = (
+    programArguments: string[],
+    sqliteLibrary?: string,
+    workingDirectory?: string,
+  ) =>
     fs.writeFile(
       plistPath,
       buildLaunchAgentPlist({
         label: env.OPENCLAW_LAUNCHD_LABEL!,
         programArguments,
+        workingDirectory,
         environment: { ...environment, OPENCLAW_SQLITE_LIBRARY: sqliteLibrary },
         stdoutPath: "/dev/null",
         stderrPath: "/dev/null",
@@ -445,7 +450,12 @@ it.runIf(process.platform === "darwin").each([
     const library = path.join(stateDir, "libsqlite3.dylib");
     await fs.writeFile(library, "");
     const stale = entry === "direct" ? path.join(stateDir, "removed.dylib") : undefined;
-    await writeCommand(args(previous, entry === "launcher" ? launcher : direct), stale);
+    const workingDirectory = entry === "forced direct" ? stateDir : undefined;
+    await writeCommand(
+      args(previous, entry === "launcher" ? launcher : direct),
+      workingDirectory ? path.basename(library) : stale,
+      workingDirectory,
+    );
     const pinned = binding === "direct" || binding === "per-build launcher" ? previous : stable;
     const programArguments = args(pinned, binding === "direct" ? direct : launcher);
     if (binding === "different port") {
@@ -458,7 +468,7 @@ it.runIf(process.platform === "darwin").each([
           expected: readDaemonRuntimePin(savedScope, null),
           pin: { runtime: "bun", path: pinned },
         },
-        { programArguments },
+        { programArguments, workingDirectory },
       );
     });
     const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
@@ -481,13 +491,19 @@ it.runIf(process.platform === "darwin").each([
       if (binding === "missing stable launcher") {
         await fs.unlink(launcher);
       }
-      vi.spyOn(runtimePaths, "resolveRecordedDaemonRuntime").mockResolvedValue(undefined);
+      const probe = vi
+        .spyOn(runtimePaths, "resolveRecordedDaemonRuntime")
+        .mockResolvedValue(undefined);
       vi.spyOn(launchdInstall, "installLaunchAgent").mockImplementation(async (_, repair) => {
         await repair!.stage();
         repair!.commitPin();
         return { plistPath };
       });
       await expect(force()).resolves.toBe(true);
+      expect(probe).toHaveBeenCalledWith(
+        stable,
+        expect.objectContaining({ OPENCLAW_SQLITE_LIBRARY: library }),
+      );
     } else {
       vi.stubEnv("OPENCLAW_SQLITE_LIBRARY", library);
       const stage = () => stageGatewayBunLaunchAgent({ env, runtimePath: stable });

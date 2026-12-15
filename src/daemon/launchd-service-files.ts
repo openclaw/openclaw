@@ -602,12 +602,12 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   ) {
     return false;
   }
+  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
+  const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
+  const savedLibrary =
+    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
   const resolveBun = async (runtimePath: string, effectiveEnv: GatewayServiceEnv) => {
     const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
-    const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
-    const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
-    const savedLibrary =
-      savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
     const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
     const sqliteLibrary =
       requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
@@ -661,6 +661,7 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
     packagedRoot: packaged ? oldRoot : undefined,
     resident,
     resolveBun,
+    savedLibrary,
     label,
     publication,
     publish,
@@ -837,6 +838,7 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
         resolveReplacementServiceNode,
         resolvePreferredBunPath,
       } = await import("./runtime-paths.js");
+      serviceEnv.OPENCLAW_SQLITE_LIBRARY = agent.savedLibrary;
       const recorded = await resolveRecordedDaemonRuntime(programArguments[0], serviceEnv);
       if (recorded && recorded.status !== "supported") {
         let replacement: string | undefined;
