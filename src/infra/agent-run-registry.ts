@@ -481,27 +481,34 @@ export function claimAgentRunApprovalAuthority(
   if (!context?.delegatedAuthority || !validateAgentRunDelegatedAuthority(parent)) {
     throw new Error("The approval scope ended. Start a new turn to retry.");
   }
-  const leases = (context.approvalLeases ??= new AgentRunApprovalLeases(
-    (authority, reason) => notifyDelegatedAuthorityClosed(state, authority, reason),
-    (authority) => {
-      const cancelled = (state.toolCancelledApprovalClaimIds ??= new Set());
-      cancelled.add(authority.claimId);
-      if (cancelled.size > 256) {
-        const oldest = cancelled.values().next().value;
-        if (oldest !== undefined) {
-          cancelled.delete(oldest);
-        }
-      }
-    },
+  const leases = (context.approvalLeases ??= new AgentRunApprovalLeases((authority, reason) =>
+    notifyDelegatedAuthorityClosed(state, authority, reason),
   ));
-  return leases.claim(context.delegatedAuthority, parent, inputSignals);
+  const authority = leases.claim(context.delegatedAuthority, parent, inputSignals);
+  if (inputSignals.length > 0) {
+    const retained = (state.approvalClaimCancellationSignals ??= new Map());
+    if (!retained.has(authority.claimId)) {
+      retained.set(authority.claimId, [...new Set(inputSignals)]);
+    }
+  }
+  return authority;
+}
+
+export function releaseAgentRunApprovalAuthorityCancellation(
+  authority: AgentRunDelegatedAuthority,
+): void {
+  getAgentRunRegistryState().approvalClaimCancellationSignals?.delete(authority.claimId);
 }
 
 export function isAgentRunApprovalAuthorityToolCancelled(
   authority: AgentRunDelegatedAuthority,
 ): boolean {
   const state = getAgentRunRegistryState();
-  if (state.toolCancelledApprovalClaimIds?.has(authority.claimId)) {
+  if (
+    state.approvalClaimCancellationSignals
+      ?.get(authority.claimId)
+      ?.some((signal) => signal.aborted) === true
+  ) {
     return true;
   }
   return (
@@ -769,7 +776,7 @@ export function resetAgentRunRegistryForTest(): void {
   resetAgentRunUsageForTest();
   state.contexts.clear();
   state.owners.clear();
-  state.toolCancelledApprovalClaimIds?.clear();
+  state.approvalClaimCancellationSignals?.clear();
   state.queuedRunContextLeases = undefined;
   if (hadRunContexts) {
     bumpAgentRunIndexVersion();

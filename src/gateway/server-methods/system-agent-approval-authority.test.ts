@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunApprovalAuthority,
   claimAgentRunDelegatedAuthority,
+  clearAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
@@ -683,6 +684,48 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     const operationalRunInstance = createOperationalRunInstanceRef("wire-tool-cancelled-run");
     const root = claimAgentRunDelegatedAuthority(operationalRunInstance);
     const authority = claimAgentRunApprovalAuthority(root, [tool.signal]);
+    await expect(
+      resolveTestProposal({
+        context: {
+          validateAgentRuntimeApprovalAuthority: () => true,
+          chatRunState: { hasAbortMarker: () => false },
+        } as unknown as GatewayRequestContext,
+        sessions: new Map([["delegate-wire", session]]),
+        session,
+        sessionId: "delegate-wire",
+        delegation: { agentId: "main", sessionKey: "agent:main:main" },
+        proposal,
+        trustedAgentRuntime: wireIdentity({
+          operationalRunInstance,
+          delegatedAuthority: { kind: "local", ...authority },
+          fullPermission: true,
+          assertion: () => {},
+        }),
+      }),
+    ).rejects.toThrow(/cancelled/i);
+    expect(resolve.mock.calls[0]?.[0]).toBe("allow-once");
+  });
+
+  it("cancels an approved wire write when the exact tool aborts after the source run retires", async () => {
+    const tool = new AbortController();
+    const operationalRunInstance = createOperationalRunInstanceRef("wire-retired-tool-run");
+    const root = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const authority = claimAgentRunApprovalAuthority(root, [tool.signal]);
+    const resolve = vi.fn(
+      async (
+        _decision: ExecApprovalDecision,
+        _hash: string,
+        assertCurrent?: () => void,
+      ): Promise<{ text: string; action: string; applied: boolean }> => {
+        // Normal source-run retirement removes the lease before the admitted write commits.
+        clearAgentRunContext(operationalRunInstance.runId);
+        tool.abort(new Error("tool deadline after retirement"));
+        assertCurrent?.();
+        return { text: "Applied", action: "none", applied: true };
+      },
+    );
+    const proposal = { operation: { kind: "gateway-restart" as const }, hash: "7".repeat(64) };
+    const session = approvalSession(proposal, resolve);
     await expect(
       resolveTestProposal({
         context: {

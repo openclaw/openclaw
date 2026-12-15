@@ -4,6 +4,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   getActiveAgentRunDelegatedAuthority,
   isAgentRunApprovalAuthorityToolCancelled,
+  releaseAgentRunApprovalAuthorityCancellation,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
@@ -214,6 +215,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
   // that retires normally after the human decision must not undo the admitted apply
   // (approved operation lifetime, #201998).
   const isApprovalAdmissionOpen = (): boolean => isAuthorityActive() && !isApprovalCancelled();
+  const releaseCancellation = () => releaseAgentRunApprovalAuthorityCancellation(approvalAuthority);
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
       throw new Error(
@@ -370,11 +372,22 @@ export async function prepareDelegatedSystemAgentApproval(params: {
             `Automatic OpenClaw approval audit failed: ${String(error)}`,
           );
         });
-        const reply = await applyDecision("allow-once");
-        if (!reply) {
-          throw new Error("OpenClaw change is no longer pending. Retry the request.");
+        try {
+          const reply = await applyDecision("allow-once");
+          if (!reply) {
+            throw new Error("OpenClaw change is no longer pending. Retry the request.");
+          }
+          const resolved = (await resolveCorrection(reply)) ?? { kind: "completed", reply };
+          if (resolved.kind === "completed") {
+            releaseCancellation();
+          } else {
+            void resolved.completion.then(releaseCancellation, releaseCancellation);
+          }
+          return resolved;
+        } catch (error) {
+          releaseCancellation();
+          throw error;
         }
-        return (await resolveCorrection(reply)) ?? { kind: "completed", reply };
       }
       if (!manager) {
         throw new Error("OpenClaw approval registry unavailable");
@@ -416,6 +429,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         proposalHash: proposal.hash,
         completion: completion.promise,
       };
+      void completion.promise.then(releaseCancellation, releaseCancellation);
       const cancelledReply = {
         text: SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES.cancelled,
         action: "none" as const,
