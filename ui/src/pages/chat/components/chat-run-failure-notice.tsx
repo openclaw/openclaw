@@ -185,7 +185,7 @@ export function ChatRunFailureNotice(props: {
               {t("chat.recovery.startNewSession")}
             </button>
           </Match>
-          <Match when={props.onRetry}>
+          <Match when={!props.summaryAsTitle && props.onRetry}>
             <button
               type="button"
               class="btn primary btn--sm chat-run-failure__retry"
