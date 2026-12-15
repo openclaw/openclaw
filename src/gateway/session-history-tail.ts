@@ -474,7 +474,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   let scanLimit = rawHistoryWindowMessages;
   let scannedBytes = 0;
   const unmeasuredPages: unknown[][] = [];
-  let nextChunkMessages = SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES;
+  let nextChunkMessages =
+    offset === 0 && !params.preserveProjectionContext && result.projected.length >= params.max / 2
+      ? Math.min(params.max, SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES)
+      : SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES;
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&

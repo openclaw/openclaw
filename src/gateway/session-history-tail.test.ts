@@ -345,3 +345,38 @@ it.each(["offset", "sparse"] as const)(
     });
   },
 );
+
+it("fills a nearly complete recent page without loading distant tool results", async () => {
+  await withHistoryState(async (state) => {
+    const readScope = historyTarget(state, "short-refill");
+    const ids = Array.from({ length: 65 }, (_, index) => `row-${index}`);
+    await replaceTranscriptEvents(readScope, [
+      { type: "session", version: 3, id: readScope.sessionId },
+      ...ids.map((id, index) =>
+        messageEvent(
+          id,
+          index < 40
+            ? { role: "toolResult", toolName: "exec", toolCallId: id, content: "x".repeat(8192) }
+            : index < 48
+              ? { role: index % 2 ? "assistant" : "user", content: id }
+              : { role: "assistant", content: "NO_REPLY" },
+          ids[index - 1] ?? null,
+        ),
+      ),
+    ]);
+    await waitForSessionTranscriptProjection(readScope);
+    const reads: number[] = [];
+    const tail = await readIncrementalChatHistoryTail({
+      ...tailDefaults,
+      readScope,
+      readers: recordingReaders(({ messages }) => reads.push(messages.length)),
+      max: 8,
+      toolResultMaxChars: 512,
+      maxBytes: 256 * 1024,
+    });
+    expectMessageIds(tail.projected, ids.slice(40, 48));
+    expect(tail.hasOlder).toBe(true);
+    expect(reads).toHaveLength(2);
+    expect(reads[1]).toBeLessThanOrEqual(21);
+  });
+});
