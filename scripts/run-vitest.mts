@@ -1105,10 +1105,11 @@ export async function runVitest(
           i++;
         }
       }
-      const { runIsolatedVitest } = await import("./lib/vitest-isolated.mts");
+      const { isolatedControlUiImage, runIsolatedVitest } =
+        await import("./lib/vitest-isolated.mts");
       process.exitCode = await runIsolatedVitest(
         repoRoot,
-        "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea",
+        isolatedControlUiImage,
         args,
         env,
         (await import("./lib/test-runtime.mts")).resolveTestRuntime(env),

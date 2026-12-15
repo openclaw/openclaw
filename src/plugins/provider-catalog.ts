@@ -160,9 +160,29 @@ function buildManifestCatalogModel(
   };
 }
 
+export function applyProviderManifestModelDefaults(
+  provider: ModelProviderConfig,
+  defaults: ProviderCatalogContext["manifestModelDefaults"],
+): ModelProviderConfig {
+  if (!defaults?.models.length) {
+    return provider;
+  }
+  let changed = false;
+  const models = provider.models.map((model) => {
+    const source = defaults.models.find((row) => row.id === model.id);
+    if (!source) {
+      return model;
+    }
+    changed = true;
+    return { ...model, compat: { ...model.compat, ...source.compat } };
+  });
+  return changed ? { ...provider, models } : provider;
+}
+
 export function buildManifestModelProviderConfig(params: {
   providerId: string;
   catalog: unknown;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
 }): ModelProviderConfig {
   const catalog = normalizeModelCatalog(
     { providers: { [params.providerId]: params.catalog } },
@@ -178,17 +198,20 @@ export function buildManifestModelProviderConfig(params: {
   if (rawModelCount !== undefined && rawModelCount !== catalog.models.length) {
     throw new Error(`Invalid modelCatalog.providers.${params.providerId}.models`);
   }
-  return {
-    baseUrl: catalog.baseUrl,
-    ...(catalog.api ? { api: catalog.api } : {}),
-    ...(catalog.headers ? { headers: { ...catalog.headers } } : {}),
-    models: catalog.models.map((model) =>
-      buildManifestCatalogModel(
-        catalog.family && !model.family ? { ...model, family: catalog.family } : model,
-        { providerId: params.providerId },
+  return applyProviderManifestModelDefaults(
+    {
+      baseUrl: catalog.baseUrl,
+      ...(catalog.api ? { api: catalog.api } : {}),
+      ...(catalog.headers ? { headers: { ...catalog.headers } } : {}),
+      models: catalog.models.map((model) =>
+        buildManifestCatalogModel(
+          catalog.family && !model.family ? { ...model, family: catalog.family } : model,
+          { providerId: params.providerId },
+        ),
       ),
-    ),
-  };
+    },
+    params.manifestModelDefaults,
+  );
 }
 
 export function buildEffectiveManifestProviderConfig(

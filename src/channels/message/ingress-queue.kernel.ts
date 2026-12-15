@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { expressionBuilder, type Expression } from "kysely";
+import {
+  jsonNativeFieldsValid,
+  jsonRemoveKey,
+  jsonType,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -105,34 +111,55 @@ export function readChannelIngressClaimSnapshotInDatabase(
   };
 }
 
+function retainedFailureData(db: EngineConnection, omitMetadataKeys?: readonly string[]) {
+  const eb = expressionBuilder<DB, "channel_ingress_events">();
+  const payload = eb
+    .case()
+    .when("payload_json", "=", "null")
+    .then(FAILED_NULL_PAYLOAD_SENTINEL)
+    .else(eb.ref("payload_json"))
+    .end();
+  if (!omitMetadataKeys?.length) {
+    return { payload_json: payload };
+  }
+  const metadata = eb.ref("metadata_json");
+  const metadataType = eb
+    .case()
+    .when(jsonNativeFieldsValid(db, metadata))
+    .then(jsonType(db, metadata))
+    .end();
+  const cleaned = omitMetadataKeys.reduce<Expression<string | null>>(
+    (value, key) => jsonRemoveKey(db, value, key),
+    metadata,
+  );
+  return {
+    payload_json: payload,
+    metadata_json: eb.case().when(metadataType, "=", "object").then(cleaned).else(metadata).end(),
+  };
+}
+
 function tombstoneCorruptRow(
   db: EngineConnection,
   row: ChannelIngressRow,
   now: number,
   reason: "corrupt_payload" | "corrupt_claim",
+  omitMetadataKeys?: readonly string[],
 ) {
   return executeSqliteQueryTakeFirstSync(
     db,
     getQueue(db)
       .updateTable("channel_ingress_events")
-      .set((eb) => ({
+      .set({
         status: "failed",
         failed_at: now,
         failed_reason: reason,
         last_error: null,
         ...(reason === "corrupt_payload"
           ? { payload_json: "null", metadata_json: null }
-          : {
-              payload_json: eb
-                .case()
-                .when("payload_json", "=", "null")
-                .then(FAILED_NULL_PAYLOAD_SENTINEL)
-                .else(eb.ref("payload_json"))
-                .end(),
-            }),
+          : retainedFailureData(db, omitMetadataKeys)),
         ...CLEARED_CLAIM_COLUMNS,
         updated_at: now,
-      }))
+      })
       .where("queue_name", "=", row.queue_name)
       .where("event_id", "=", row.event_id)
       .returningAll(),
@@ -319,7 +346,12 @@ export function claimNextChannelIngressInDatabase(
 
 export function recoverChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: { row: ChannelIngressRow; cutoff: number; now: number },
+  input: {
+    row: ChannelIngressRow;
+    cutoff: number;
+    now: number;
+    omitMetadataKeys?: readonly string[];
+  },
 ): boolean {
   const current = selectRow(db, input.row.queue_name, input.row.event_id);
   if (!current || JSON.stringify(current) !== JSON.stringify(input.row)) {
@@ -327,7 +359,13 @@ export function recoverChannelIngressClaimInDatabase(
   }
   const claim = decodeClaimColumns(current);
   if (!claim || !claimedRecord(current)) {
-    tombstoneCorruptRow(db, current, input.now, claim ? "corrupt_payload" : "corrupt_claim");
+    tombstoneCorruptRow(
+      db,
+      current,
+      input.now,
+      claim ? "corrupt_payload" : "corrupt_claim",
+      input.omitMetadataKeys,
+    );
     return true;
   }
   return executeMutation(
@@ -366,11 +404,15 @@ function selectedMutation(db: EngineConnection, input: ChannelIngressMutation) {
 
 export function refreshChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation,
+  input: ChannelIngressMutation & { metadataJson?: string },
 ): boolean {
   return executeMutation(
     db,
-    selectedMutation(db, input).set({ claimed_at: input.now, updated_at: input.now }),
+    selectedMutation(db, input).set({
+      claimed_at: input.now,
+      updated_at: input.now,
+      ...(input.metadataJson === undefined ? {} : { metadata_json: input.metadataJson }),
+    }),
   );
 }
 
@@ -441,24 +483,23 @@ export function releaseChannelIngressInDatabase(
 
 export function failChannelIngressInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation & { reason: string; message?: string },
+  input: ChannelIngressMutation & {
+    reason: string;
+    message?: string;
+    omitMetadataKeys?: readonly string[];
+  },
 ): boolean {
   return executeMutation(
     db,
-    selectedMutation(db, input).set((eb) => ({
+    selectedMutation(db, input).set({
       status: "failed",
       failed_at: input.now,
       failed_reason: input.reason,
       last_error: input.message ?? null,
-      payload_json: eb
-        .case()
-        .when("payload_json", "=", "null")
-        .then(FAILED_NULL_PAYLOAD_SENTINEL)
-        .else(eb.ref("payload_json"))
-        .end(),
+      ...retainedFailureData(db, input.omitMetadataKeys),
       ...CLEARED_CLAIM_COLUMNS,
       updated_at: input.now,
-    })),
+    }),
   );
 }
 

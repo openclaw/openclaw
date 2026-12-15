@@ -60,6 +60,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   sessionKey: string;
   agentId?: string;
   message: string;
+  displayMessage?: string;
   label?: string;
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
@@ -117,7 +118,15 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
           { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
         ]
       : retainAssistantModelContent(displayContent),
-    [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]:
+      params.displayMessage === undefined
+        ? displayContent
+        : params.displayMessage
+          ? applyAssistantDeliveryDirectives({
+              role: "assistant",
+              content: [{ type: "text", text: params.displayMessage }],
+            }).content
+          : [],
     timestamp: now,
     stopReason: params.stopReason ?? "stop",
     usage: {

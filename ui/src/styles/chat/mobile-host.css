@@ -573,39 +573,27 @@
 .sidebar-region--mobile-host > .chat-mobile-host[data-mobile-page="session-group"] {
   max-height: calc(100% - env(safe-area-inset-top));
   padding-top: 4px;
-}
 
-.sidebar-region--mobile-host
-  > .chat-mobile-host[data-mobile-page="session-group"]
   > .chat-mobile-host__header {
-  flex-basis: 52px;
-  padding: 6px 16px 10px;
-}
+    flex-basis: 52px;
+    padding: 6px 16px 10px;
+  }
 
-.sidebar-region--mobile-host
-  > .chat-mobile-host[data-mobile-page="session-group"]
   > .chat-mobile-host__grabber {
-  flex-basis: 14px;
-}
+    flex-basis: 14px;
+  }
 
-.sidebar-region--mobile-host
-  > .chat-mobile-host[data-mobile-page="session-group"]
-  > .chat-mobile-host__grabber
-  span {
-  transform: none;
-}
+  > .chat-mobile-host__grabber span {
+    transform: none;
+  }
 
-.sidebar-region--mobile-host
-  > .chat-mobile-host[data-mobile-page="session-group"]
-  > .chat-mobile-host__header
-  .chat-mobile-host__title {
-  text-align: center;
-}
+  > .chat-mobile-host__header .chat-mobile-host__title {
+    text-align: center;
+  }
 
-.sidebar-region--mobile-host
-  > .chat-mobile-host[data-mobile-page="session-group"]
   > .chat-mobile-host__page {
-  scrollbar-gutter: auto;
+    scrollbar-gutter: auto;
+  }
 }
 
 .chat-mobile-host__panels:has(.chat-subagents-mobile__header) .chat-mobile-host__local-back {
