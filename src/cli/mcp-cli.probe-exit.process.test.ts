@@ -130,12 +130,17 @@ describe("mcp probe process exit", () => {
       });
       const url = `http://127.0.0.1:${listener.claim.port}/mcp`;
       await writeConfig(home, {
-        limited: { url, connectionTimeoutMs: scenario === "deadline" ? 3_000 : 10_000 },
+        limited: {
+          transport: "streamable-http",
+          url,
+          connectionTimeoutMs: scenario === "deadline" ? 3_000 : 10_000,
+        },
       });
 
       const result = await runProbe(home, ["mcp", "probe", "limited", "--json"]);
       const completedAt = performance.now() - started;
-      const sanitize = (text: string) => text.replaceAll(home, "<state>").replaceAll(url, "<mcp>");
+      const sanitize = (text: string) =>
+        text.replaceAll(home, "<state>").replaceAll(new URL(url).origin, "<mcp>");
       console.info(
         JSON.stringify({
           scenario,
