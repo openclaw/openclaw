@@ -255,9 +255,12 @@ async function toSessionFileEntry(
       opts.readRoot !== root
     ) {
       const pending = await opts.readFileConflict();
+      if (!pending) {
+        return entry;
+      }
       const { managedFileVersion } = await import("./sessions-file-managed-write.js");
       const version =
-        read.stat.mode !== undefined && pending?.paths.includes(read.canonicalPath)
+        read.stat.mode !== undefined && pending.paths.includes(read.canonicalPath)
           ? await managedFileVersion(
               root,
               read.canonicalPath,

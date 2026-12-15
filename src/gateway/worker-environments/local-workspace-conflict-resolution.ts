@@ -50,10 +50,12 @@ export async function pendingWorkspaceFiles(
     throw new Error("Local workspace checkpoint payload changed");
   }
   const pending = await preflightWorkspaceApply({ root, ...staged.reconciliation.preflight });
-  return {
-    ref,
-    paths: pendingRegularFiles(staged.current.entries, retainedConflictPaths(pending)),
-  };
+  const paths = retainedConflictPaths(pending);
+  // A matching result can settle normally. An unresolved deletion still
+  // blocks ordinary edits even though it has no editable file.
+  return paths.length
+    ? { ref, paths: pendingRegularFiles(staged.current.entries, paths) }
+    : undefined;
 }
 
 export function pendingRegularFiles(

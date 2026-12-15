@@ -287,10 +287,14 @@ it("offers no text merge when the administrator copy is not UTF-8", async () => 
   await expectText(projection, "source.txt", "guest draft\n");
 });
 
-it.each(["unchanged", "restored"])(
+it.each(["unchanged", "restored", "matched", "deletion pending"])(
   "uses the first preview after reopening a 2026.12.12 pending scan (host %s)",
   async (host) => {
     const projection = await prepare();
+    if (host === "deletion pending") {
+      await fs.unlink(path.join(projection, "other.txt"));
+      await writeText(canonical, "other.txt", "administrator draft\n");
+    }
     await conflict(projection, "source.txt");
     const retained = await withLocalWorkspaceStore(
       { worktreeId: owner.worktree.id },
@@ -307,8 +311,18 @@ it.each(["unchanged", "restored"])(
         return await store.update(row, { checkpoint_json: JSON.stringify(scan) });
       },
     );
+    if (host === "matched" || host === "deletion pending") {
+      await writeText(canonical, "source.txt", "guest draft\n");
+    }
     await closeOpenClawStateDatabaseAsync();
-    const first = await review("source.txt");
+    if (host === "deletion pending") {
+      await expect(review("sub/handover.md")).rejects.toThrow("Missing Files version");
+      await expectText(canonical, "other.txt", "administrator draft\n");
+      expect((await readProjection())?.pending_ref).toBe(retained.pending_ref);
+      return;
+    }
+    const file = host === "matched" ? "sub/handover.md" : "source.txt";
+    const first = await review(file);
     expect((await readProjection())?.checkpoint_json).toBe(retained.checkpoint_json);
     if (host === "restored") {
       await writeText(canonical, "source.txt", "original\n");
@@ -321,8 +335,8 @@ it.each(["unchanged", "restored"])(
     await expect(first("merged\n")).resolves.toMatchObject({ status: "updated" });
     expect((await readProjection())?.pending_ref).toBeNull();
     await prepare();
-    await expectText(canonical, "source.txt", "merged\n");
-    await expectText(projection, "source.txt", "merged\n");
+    await expectText(canonical, file, "merged\n");
+    await expectText(projection, file, "merged\n");
   },
 );
 
