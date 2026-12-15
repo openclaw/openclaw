@@ -1,4 +1,9 @@
-import { operationError, type Arm, type TrialDependencies } from "../ios-release-e2e.js";
+import {
+  OperationError,
+  operationError,
+  type Arm,
+  type TrialDependencies,
+} from "../ios-release-e2e.js";
 import { requireExactTestResults } from "./ios-test-results.mjs";
 
 export const IOS_SIMULATOR_CAPABILITY_TESTS = [
@@ -13,6 +18,7 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
     cleanup: "passed" | "failed";
     tests: { testIdentifier: string; testResult: string }[];
     errors: string[];
+    diagnostics: OperationError["diagnostic"][];
   }[] = [];
   for (const arm of ["stock", "simslim"] as const) {
     if (dependencies.signal.aborted) {
@@ -24,6 +30,7 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
       cleanup: "failed",
       tests: [],
       errors: [],
+      diagnostics: [],
     };
     trials.push(trial);
     let resources: Awaited<ReturnType<TrialDependencies["create"]>> | undefined;
@@ -40,7 +47,10 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
       );
       trial.status = "passed";
     } catch (error) {
-      trial.errors.push(operationError("native-test", error).message);
+      const failure =
+        error instanceof OperationError ? error : operationError("native-test", error);
+      trial.errors.push(failure.message);
+      trial.diagnostics.push(failure.diagnostic);
     } finally {
       try {
         if (resources) {

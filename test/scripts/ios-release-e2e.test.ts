@@ -1034,6 +1034,22 @@ it("ignores unknown activity fields in native chat failure markers", () => {
   expect(error.diagnostic.context).toEqual([]);
 });
 
+it("retains bounded Swift build locations without paths or diagnostic contents", () => {
+  const error = new OperationError(
+    "native-build",
+    "exit",
+    65,
+    "/private/build/project/apps/ios/Tests/Example.swift:42:8: error: private compiler details\n" +
+      "/private/build/project/apps/ios/Tests/Example.swift:42:8: error: duplicate\n** BUILD FAILED **",
+  );
+  expect(error.diagnostic).toEqual({
+    operation: "native-build",
+    code: "exit",
+    exitCode: 65,
+    context: ["build-failed", "swift-location:Example.swift:42"],
+  });
+});
+
 it.each([
   "client-source",
   "client-source-separate-candidate",

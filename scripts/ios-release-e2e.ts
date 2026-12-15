@@ -93,6 +93,16 @@ export class OperationError extends Error {
         .filter(([match]) => output.toLowerCase().includes(match))
         .map(([, tag]) => tag),
     };
+    if (operation === "native-build") {
+      const locations = [
+        ...output.matchAll(
+          /(?:^|\n)[^\n]*\/([A-Za-z0-9_.+-]+\.swift):([1-9][0-9]{0,5}):(?:[0-9]+:)? error:/gu,
+        ),
+      ].map((match) => `${match[1]}:${match[2]}`);
+      this.diagnostic.context.push(
+        ...[...new Set(locations)].slice(0, 8).map((location) => `swift-location:${location}`),
+      );
+    }
     if (operation === "native-test") {
       const chatFailure = output.match(IOS_RELEASE_CHAT_FAILURE);
       if (chatFailure) {

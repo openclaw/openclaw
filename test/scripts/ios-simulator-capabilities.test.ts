@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TrialDependencies } from "../../scripts/ios-release-e2e.js";
+import { OperationError, type TrialDependencies } from "../../scripts/ios-release-e2e.js";
 import {
   IOS_SIMULATOR_CAPABILITY_TESTS,
   runSimulatorCapabilities,
@@ -56,6 +56,18 @@ function fixture(failure?: "test" | "cleanup") {
 }
 
 describe("simulator capability pair", () => {
+  it("preserves native operation identity and sanitized failure evidence", async () => {
+    const { dependencies } = fixture();
+    dependencies.create = async () => {
+      throw new OperationError("native-build", "exit", 65, "** BUILD FAILED **");
+    };
+    const result = await runSimulatorCapabilities(dependencies);
+    expect(result.trials[0]?.errors).toEqual(["native-build:exit"]);
+    expect(result.trials[0]?.diagnostics).toEqual([
+      { operation: "native-build", code: "exit", exitCode: 65, context: ["build-failed"] },
+    ]);
+  });
+
   it("finishes stock cleanup before creating the slim trial without collecting measurements", async () => {
     const { dependencies, events, measure } = fixture();
     const result = await runSimulatorCapabilities(dependencies);

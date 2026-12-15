@@ -2,7 +2,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { operationError } from "./ios-release-e2e.js";
+import { OperationError, operationError } from "./ios-release-e2e.js";
 import { createNativeDependencies } from "./lib/ios-release-e2e-native.js";
 import { runSimulatorCapabilities } from "./lib/ios-simulator-capabilities.js";
 
@@ -68,7 +68,9 @@ async function main() {
     await native.assertCurrentSource();
     proof.status = result.complete ? "passed" : "failed";
   } catch (error) {
-    (proof.errors as string[]).push(operationError("native-test", error).message);
+    const failure = error instanceof OperationError ? error : operationError("native-test", error);
+    (proof.errors as string[]).push(failure.message);
+    proof.diagnostics = [failure.diagnostic];
   } finally {
     try {
       await cleanup?.();
