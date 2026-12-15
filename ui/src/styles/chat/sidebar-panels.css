@@ -1526,7 +1526,7 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   }
 }
 
-.session-diff--desktop {
+:is(.session-diff--desktop) {
   .session-diff__file {
     flex: none;
     overflow: visible;
@@ -1581,7 +1581,8 @@ openclaw-session-diff:has(> .session-diff--desktop) {
     font-size: inherit;
   }
 
-  .session-diff__file-header :is(.session-diff__open-file, .session-diff__file-menu) {
+  .session-diff__file-header .session-diff__open-file,
+  .session-diff__file-header .session-diff__file-menu {
     width: 26px;
     height: 26px;
     min-height: 26px;
