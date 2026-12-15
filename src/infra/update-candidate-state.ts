@@ -26,7 +26,10 @@ import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-direct
 import { tryInspectSqliteReadOnlyInProcess } from "./sqlite-readonly-inspection.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
-import { databaseFileIdentityKey } from "./sqlite-worker-identity.js";
+import {
+  databaseFileIdentityKey,
+  readSqliteDatabaseAdmissionIdentity,
+} from "./sqlite-worker-identity.js";
 import {
   StateDatabaseDiscoverySchema,
   UPDATE_CANDIDATE_PLUGIN_PLAN_FILENAME,
@@ -543,7 +546,7 @@ export async function snapshotUpdateCandidateState(
   const published = new Map<
     string,
     {
-      source: FileMutationFingerprint;
+      source: string;
       target: FileMutationFingerprint;
       version: Omit<UpdateStateSchemaVersion, "path">;
     }
@@ -561,16 +564,17 @@ export async function snapshotUpdateCandidateState(
       continue;
     }
     const target = targetPath(file);
-    // Directory discovery and registration can differ only in case. Reuse a
-    // published copy only if both files match, keeping every raw rollback key.
+    // A serving WAL checkpoint can change the source after online backup.
+    // Match its identity, but require the private copy to remain unchanged
+    // when a second rollback spelling reaches the same destination.
+    const sourceIdentity =
+      sourceStat.isFile() && sourceStat.ino !== 0n && sourceStat.nlink === 1n
+        ? readSqliteDatabaseAdmissionIdentity(sourceStat)
+        : undefined;
     const existing = await fs.lstat(target, { bigint: true }).catch(ignoreMissingPath);
-    if (existing?.isFile()) {
+    if (sourceIdentity && existing?.isFile()) {
       const prior = published.get(databaseFileIdentityKey(existing));
-      if (
-        prior &&
-        sameFileMutationFingerprint(existing, prior.target) &&
-        sameFileMutationFingerprint(sourceStat, prior.source)
-      ) {
+      if (prior?.source === sourceIdentity && sameFileMutationFingerprint(existing, prior.target)) {
         inspected.set(identity, prior.version);
         continue;
       }
@@ -689,15 +693,14 @@ export async function snapshotUpdateCandidateState(
     };
     inspected.set(identity, version);
     if (
-      sourceStat.isFile() &&
-      sourceStat.ino !== 0n &&
-      sourceStat.nlink === 1n &&
+      sourceIdentity &&
       copied.isFile() &&
       copied.ino !== 0n &&
-      copied.nlink === 1n
+      copied.nlink === 1n &&
+      readSqliteDatabaseAdmissionIdentity(await fs.stat(file, { bigint: true })) === sourceIdentity
     ) {
       published.set(databaseFileIdentityKey(copied), {
-        source: sourceStat,
+        source: sourceIdentity,
         target: copied,
         version,
       });

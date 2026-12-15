@@ -28,8 +28,12 @@ import {
   prepareUpdateCandidatePlugins,
 } from "./update-candidate-plugins.js";
 import { prepareUpdateCandidateRehearsal } from "./update-candidate-rehearsal.js";
-import { readUpdateStateSchemaVersions } from "./update-candidate-state.js";
 import {
+  readUpdateStateSchemaVersions,
+  snapshotUpdateCandidateState,
+} from "./update-candidate-state.js";
+import {
+  inventoryUpdateCandidateStateWorker,
   materializeUpdateCandidateStateWorker,
   runUpdateCandidateSnapshotWorker,
 } from "./update-candidate-state.test-support.js";
@@ -168,7 +172,7 @@ function readEvidence(file: string) {
   return database.prepare("SELECT value FROM evidence").get();
 }
 
-it.for(["alias", "distinct"] as const)(
+it.for(["alias", "checkpoint", "distinct"] as const)(
   "snapshots case-equivalent agent directories with %s files",
   async (layout, { skip }) => {
     const source = path.join(root, "source");
@@ -209,17 +213,37 @@ it.for(["alias", "distinct"] as const)(
       .run("demo", configured);
     await closeOpenClawStateDatabaseByPathAsync(path.join(source, "state", "openclaw.sqlite"));
     const config = { agents: { entries: { demo: {} } } };
-    const versions = await runUpdateCandidateSnapshotWorker({
-      stateDir: source,
-      targetStateDir: target,
-      config,
-      candidateRoot: root,
-    });
+    const input = { stateDir: source, targetStateDir: target, config, candidateRoot: root };
+    async function snapshotWithCheckpoint() {
+      const admission = await inventoryUpdateCandidateStateWorker(input);
+      using writer = openNodeSqliteDatabase(original);
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      const { versions } = await snapshotUpdateCandidateState({
+        ...input,
+        ...admission,
+        onProgress(progress) {
+          if (progress.path === original && progress.snapshot?.status === "completed") {
+            // Commit between the first publication and the next spelling.
+            writer.exec(`
+              UPDATE evidence SET value = 'newer';
+              CREATE TABLE extra_page(value TEXT);
+              PRAGMA wal_checkpoint(TRUNCATE);
+            `);
+          }
+        },
+      });
+      expect(readEvidence(original)).toEqual({ value: "newer" });
+      return versions;
+    }
+    const versions =
+      layout === "checkpoint"
+        ? await snapshotWithCheckpoint()
+        : await runUpdateCandidateSnapshotWorker(input);
     expect(versions).toEqual(await readUpdateStateSchemaVersions({ stateDir: source, config }));
     expect(versions).toEqual(
       expect.arrayContaining([
         { path: original, userVersion: 3 },
-        { path: configured, userVersion: layout === "alias" ? 3 : 4 },
+        { path: configured, userVersion: layout === "distinct" ? 4 : 3 },
       ]),
     );
     using copied = openNodeSqliteDatabase(path.join(target, "state", "openclaw.sqlite"));
@@ -231,7 +255,7 @@ it.for(["alias", "distinct"] as const)(
     }
     expect(readEvidence(path.join(target, relative("Demo")))).toEqual({ value: "preserved" });
     expect(readEvidence(path.join(target, relative("demo")))).toEqual({
-      value: layout === "alias" ? "preserved" : "second",
+      value: layout === "distinct" ? "second" : "preserved",
     });
   },
 );
