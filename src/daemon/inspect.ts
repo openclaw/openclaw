@@ -567,6 +567,7 @@ async function scanGatewayServices(
           argv,
           task.actions?.[index]?.workingDirectory,
           npmCommands,
+          task.actions?.[index]?.arguments,
         ),
       );
       const hasGatewayAction = actionArgv.some(

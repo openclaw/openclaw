@@ -804,21 +804,24 @@ describe("inventory projections", () => {
     await expect(blocked("C:/npm")).resolves.toBe(true);
   });
 
-  it("uses the invoked launcher in a quoted command, ignoring arguments that only mention it", async () => {
-    const dir = "C:/Program Files/npm";
-    const entry = `"${dir}/openclaw.cmd" status`;
-    const blocked = (command: string) => {
-      vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-        task("Command Prompt", "C:/Windows/System32/cmd.exe", `/d /c ${command}`),
-      ]);
-      return hasOtherWindowsServiceBindings(
+  const spacedPrefix = "C:/Program Files/npm";
+  const quotedEntry = `"${spacedPrefix}/openclaw.cmd" status`;
+  it.each([
+    [`/d /c echo ${quotedEntry}`, false],
+    [`/d /c call ${quotedEntry}`, true],
+    [`/d /s /c "${quotedEntry}"`, true],
+    [`/d /c "echo ${spacedPrefix}/openclaw.cmd"`, false],
+  ] as const)("checks only the invoked launcher in %s", async (command, blocked) => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task("Command Prompt", "C:/Windows/System32/cmd.exe", command),
+    ]);
+    await expect(
+      hasOtherWindowsServiceBindings(
         environment(),
         "OpenClaw Gateway",
-        `${dir}/node_modules/openclaw`,
-      );
-    };
-    await expect(blocked(`echo ${entry}`)).resolves.toBe(false);
-    await expect(blocked(`call ${entry}`)).resolves.toBe(true);
+        `${spacedPrefix}/node_modules/openclaw`,
+      ),
+    ).resolves.toBe(blocked);
   });
 
   it("retains npm for a Node launcher in a custom multi-action task", async () => {

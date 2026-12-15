@@ -292,17 +292,28 @@ export function detectWindowsServiceExecutionMarker(
   args: string[],
   cwd?: string,
   npmCommands?: Set<string>,
+  rawCommand?: string,
 ): Marker | null {
   if (npmCommands) {
     const argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
-    const inline = extractShellWrapperInlineCommand(argv)?.replace(/^@?(?:call|&)\s+/iu, "");
     let file = argv[0];
+    const cmd = file && /^cmd(?:\.exe)?$/iu.test(path.win32.basename(file));
+    const inline = extractShellWrapperInlineCommand(
+      cmd && file && rawCommand ? [file, ...rawCommand.trim().split(/[ \t]/u)] : argv,
+    );
     if (inline) {
+      let command = inline;
+      if (cmd && command.startsWith('"') && command.endsWith('"')) {
+        const inner = command.slice(1, -1);
+        if (inner.includes('"') || !path.win32.isAbsolute(inner)) {
+          command = inner;
+        }
+      }
+      command = command.replace(/^@?(?:call|&)\s+/iu, "");
       file =
-        argv.find(
-          (arg) =>
-            arg && (inline === arg || inline.startsWith(arg + " ")) && isOpenClawWindowsShim(arg),
-        ) ?? splitArgsPreservingQuotes(inline, { quoteChars: ['"', "'"] })[0];
+        path.win32.isAbsolute(command) && isOpenClawWindowsShim(command)
+          ? command
+          : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] })[0];
     }
     if (file && isOpenClawWindowsShim(file)) {
       if (!path.win32.isAbsolute(file) && cwd && isLocalAbsolutePath(cwd)) {
@@ -350,7 +361,7 @@ export function detectLauncherGatewayMarker(
     }
     if (npmCommands && (command.includes("node") || command.includes("openclaw."))) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
-      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands);
+      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands, text);
       if (marker) {
         return marker;
       }
