@@ -16,6 +16,7 @@ import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
 } from "./models-config.providers.implicit.js";
+import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
 
 const fixture = vi.hoisted(() => ({ providers: new Array<ProviderPlugin>() }));
 vi.mock("../plugins/provider-discovery.runtime.js", () => ({
@@ -108,6 +109,44 @@ it.each([200, 403])("keeps custom HTTP %i separate from plugin inventory", async
     });
     expect(run).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("refreshes the canonical hook for a manifest-only alias offline", async () => {
+  await withOpenClawTestState({ label: "offline-catalog-alias" }, async (state) => {
+    const pluginId = "catalog-owner";
+    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: pluginId,
+          providers: ["canonical", "sibling"],
+          modelCatalog: { aliases: { alias: { provider: "canonical" } } },
+        },
+      ],
+    });
+    const run = vi.fn<Catalog["run"]>().mockResolvedValue({
+      provider: { ...catalog("learned"), api: "openai-completions" },
+    });
+    const sibling = vi.fn<Catalog["run"]>().mockResolvedValue(null);
+    fixture.providers = [
+      plugin("canonical", "simple", run, { pluginId }),
+      plugin("sibling", "simple", sibling, { pluginId }),
+    ];
+    const { config, authStore } = discovery();
+    const input = { agentDir: state.agentDir(), config, env: state.env };
+    await captureProviderCatalogExpiries(
+      () =>
+        prepareAgentCatalogSource(
+          { input, env: state.env, providerIds: ["canonical", "sibling"] },
+          { pluginMetadataSnapshot },
+          "live",
+          false,
+          { authStore },
+        ),
+      { refresh: true, providerIds: ["alias"] },
+    );
+    expect(run.mock.calls.map(([ctx]) => ctx.providerIds)).toEqual([["canonical"]]);
+    expect(sibling).not.toHaveBeenCalled();
   });
 });
 

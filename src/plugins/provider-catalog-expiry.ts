@@ -73,7 +73,11 @@ export function resolveProviderCatalogDiscoveryTimeoutMs(providerId: string, tim
 
 export async function captureProviderCatalogExpiries<T>(
   load: () => Promise<T>,
-  options: { refresh?: boolean; providerIds?: readonly string[] } = {},
+  options: {
+    refresh?: boolean;
+    providerIds?: readonly string[];
+    normalizeProvider?: (provider: string) => string;
+  } = {},
 ) {
   const providers = new Map<string, number>();
   const refresh = options.refresh
@@ -89,7 +93,10 @@ export async function captureProviderCatalogExpiries<T>(
   const value = await capture.run(
     {
       providers,
-      refresh,
+      refresh:
+        refresh?.providerIds && options.normalizeProvider
+          ? { ...refresh, providerIds: refresh.providerIds.map(options.normalizeProvider) }
+          : refresh,
       servingLimits,
       discoveryBudget: capture.getStore()?.discoveryBudget,
     },
