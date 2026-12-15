@@ -392,6 +392,7 @@ it.each([
   ["crabbox", { action: "create" }, "running", "Creating Crabbox"],
   ["browser", { action: "status" }, "completed", "Checked browser status"],
   ["file_fetch", {}, "failed", "Fetch file"],
+  ["exec", { command: "npm test" }, "failed", "npm test"],
   ["message", { action: "send", dryRun: true }, "running", "Preview: Send message"],
 ] as const)(
   "uses the recorded %s action in the closed group (%j, %s)",

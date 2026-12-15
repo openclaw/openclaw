@@ -113,17 +113,14 @@ export function toolOperation(
   if (input.kind === "command") {
     const command = typeof args?.command === "string" ? args.command : undefined;
     if (command?.trim()) {
-      return {
-        label:
-          outcome === "running"
-            ? t("chat.toolCards.runningCommand", { command: commandPreview(command) })
-            : t(
-                outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
-                  ? "chat.toolCards.ranCommand"
-                  : "chat.toolCards.runCommand",
-                { command: commandPreview(command) },
-              ),
-      };
+      const preview = commandPreview(command);
+      const key = byOutcome(
+        outcome,
+        "runningCommand",
+        "ranCommand",
+        outcome === "unrecorded" ? "runCommand" : undefined,
+      );
+      return { label: key ? t("chat.toolCards." + key, { command: preview }) : preview };
     }
     const title = call.name.trim().toLowerCase() === "exec" && resolveExecTitle(args);
     if (title) {
