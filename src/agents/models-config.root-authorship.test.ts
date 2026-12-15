@@ -192,6 +192,37 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
     rootContents = planned.modelsJsonContents;
     pluginContents = generated.contents;
   }
+
+  const fresh = modelDefinition("fresh", { contextWindow: 98_304, contextTokens: 64_000 });
+  discoverProviders.mockResolvedValue([discovery({ ...native, models: [fresh] })]);
+  const config = configForProviders({ fixture: { ...native, models: [] } });
+  const replanned = await planSource(config, agentDir, {
+    ...context(),
+    providerDiscoveryProviderIds: ["fixture"],
+    providerDiscoveryEntriesOnly: true,
+  });
+  const [catalog] = replanned.pluginCatalogs;
+  assert(catalog);
+  const provider = JSON.parse(catalog.contents).providers.fixture;
+  expect(provider.baseUrl).toBe("https://persisted.example/v1");
+  expect(ids(provider)).toEqual([fresh.id]);
+  expect(provider.models[0]).not.toHaveProperty("contextWindow");
+  expect(provider.models[0]).not.toHaveProperty("contextTokens");
+
+  const pinned = modelDefinition(fresh.id, { baseUrl: native.baseUrl });
+  const withPin = await publishFixture({ ...native, models: [pinned] }, "fixture");
+  expect(withPin.models[0]?.contextWindow).toBe(fresh.contextWindow);
+  const unpinned = { ...native, models: [modelDefinition(fresh.id)] };
+  expect(readFixture(unpinned).registry.find("fixture", fresh.id)?.contextWindow).toBe(128_000);
+
+  const renamed = modelDefinition(fresh.id, { name: "Renamed" });
+  await publishFixture({ ...native, models: [renamed] }, "fixture");
+  discoverProviders.mockResolvedValue([]);
+  const restored = await publishFixture({ ...native, models: [] }, "custom");
+  expect(ids(restored)).toEqual([fresh.id]);
+  expect(restored.models[0]?.name).toBe(fresh.name);
+  expect(restored.models[0]).not.toHaveProperty("contextWindow");
+  expect(restored.models[0]).not.toHaveProperty("contextTokens");
 });
 
 it("drops a removed custom window when publishing without a listing", async () => {
@@ -233,10 +264,18 @@ it.each([native.api, undefined])("keeps unselected models with provider API %s",
     },
   });
   const config = configForProviders({
-    fixture: providerEntry(native.baseUrl, { models: [...native.models, pinned] }),
+    Fixture: providerEntry(native.baseUrl, { api: "openai-responses" }),
+    fixture: providerEntry(native.baseUrl, { api, models: [...native.models, pinned] }),
     "cached-fixture": { ...native, api },
     custom: manualProvider,
   });
+  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+    config,
+    modelsJsonContents: null,
+    pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
+    pluginMetadataSnapshot: metadata,
+  });
+  expect.soft(registry.find("fixture", "discovered")?.api).toBe(native.api);
   await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
     refresh: true,
     providerIds: ["custom"],

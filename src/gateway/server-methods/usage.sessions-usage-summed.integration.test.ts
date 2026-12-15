@@ -19,6 +19,7 @@ import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runti
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import {
@@ -275,7 +276,7 @@ it.for(["owner", "invited viewer"] as const)(
 );
 
 it.for(["owner", "invited viewer"] as const)(
-  "reuses the %s overview snapshot after session creation and reloads after changes it shows",
+  "reuses the %s overview after a store retry and session creation, and reloads visible changes",
   async (who) => {
     await withOpenClawTestState(
       { label: "usage-snapshot-reuse", prepareProfileCatalog: true },
@@ -293,9 +294,14 @@ it.for(["owner", "invited viewer"] as const)(
         );
         const client = who === "owner" ? usageClient() : usageClient(viewer.id);
         using observers = new DisposableStack();
+        const run = usageWorkerRuntime.runUsageCostWorker;
         const worker = observers.adopt(vi.spyOn(usageWorkerRuntime, "runUsageCostWorker"), (spy) =>
           spy.mockRestore(),
         );
+        worker.mockImplementationOnce((...args) => {
+          sessionChanges.emit({ all: true, scope: { agentId, topology: true } });
+          return run(...args);
+        });
         const overviewReads = () =>
           worker.mock.calls.filter(([, operation]) => operation.kind === "overview-sql").length;
         const read = async () => {
@@ -313,6 +319,7 @@ it.for(["owner", "invited viewer"] as const)(
         try {
           expect((await read()).totals.totalTokens).toBe(40);
           const loaded = overviewReads();
+          expect(loaded).toBe(2);
           for (let index = 0; index < 3; index += 1) {
             const created = scope(`created-${index}`);
             await upsertSessionEntryCore(created, {

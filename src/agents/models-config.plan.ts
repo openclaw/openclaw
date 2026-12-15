@@ -336,13 +336,13 @@ function reconcilePluginModels(
   current: ProviderConfig,
   sources: ConfiguredModelSources,
   inheritedRoutes: InheritedRoutes,
-  sourceModelFields?: SourceModelFields,
+  fresh?: { config: ProviderConfig; sourceModelFields: SourceModelFields },
 ) {
-  const configured = new Map(current.models?.map((model) => [model.id, model]));
+  const configured = new Map((fresh?.config ?? current).models?.map((model) => [model.id, model]));
   const originals = sources.get(id);
-  const retained = saved.models.filter((row) => {
+  const retained = saved.models.flatMap((row) => {
     if (!isRecord(row) || typeof row.id !== "string") {
-      return false;
+      return [];
     }
     const inherited = inheritedRoutes.get(row);
     const route = { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl };
@@ -352,22 +352,30 @@ function reconcilePluginModels(
     if (inherited?.baseUrl) {
       delete row.baseUrl;
     }
-    const matches = (target: ProviderConfig["models"][number]) =>
+    const matches = (target: ProviderConfig["models"][number], provider = current) =>
       modelTransportRoutesPhysicallyMatch(route, {
-        api: target.api ?? current.api,
-        baseUrl: target.baseUrl ?? current.baseUrl,
+        api: target.api ?? provider.api,
+        baseUrl: target.baseUrl ?? provider.baseUrl,
       });
     let model = configured.get(row.id);
     const originalMatches = matches(row);
-    if (!model) {
-      return originalMatches;
-    }
-    if (row.api || row.baseUrl) {
+    if (model && (row.api || row.baseUrl)) {
       model = { ...model, api: model.api ?? row.api, baseUrl: model.baseUrl ?? row.baseUrl };
     }
-    const modelMatches = matches(model);
+    const modelMatches = model ? matches(model) : originalMatches;
     if (!originalMatches && !modelMatches) {
-      return false;
+      if (!fresh || !matches(row, fresh.config)) {
+        return [];
+      }
+      const { contextWindow: _window, contextTokens: _tokens, ...inventory } = row;
+      if (model) {
+        originals?.set(row.id, inventory);
+        return [];
+      }
+      return [inventory];
+    }
+    if (!model) {
+      return [row];
     }
     configured.set(row.id, model);
     if (originals?.get(row.id) === null) {
@@ -382,14 +390,14 @@ function reconcilePluginModels(
             },
       );
     }
-    return modelMatches;
+    return modelMatches ? [row] : [];
   });
   const { models } = mergeProviderModels(
     { ...saved, models: retained },
     { ...current, models: [...configured.values()] },
-    { providerId: id, modelIdMatching: "exact", sourceModelFields },
+    { providerId: id, modelIdMatching: "exact", sourceModelFields: fresh?.sourceModelFields },
   );
-  if (sourceModelFields) {
+  if (fresh) {
     return models;
   }
   const positions = new Map(saved.models.map((row, index) => [row?.id, index]));
@@ -455,7 +463,7 @@ export async function planOpenClawModelsJson(params: {
     if (!catalog || !isRecord(catalog.providers)) {
       continue;
     }
-    restorePluginModelSources(catalog, cfg, inheritedRoutes);
+    restorePluginModelSources(catalog, declarations, inheritedRoutes);
     const accepted = filterGeneratedPluginModelCatalogProviders({
       catalogPluginId: pluginId,
       config: context.cfg,
@@ -492,10 +500,10 @@ export async function planOpenClawModelsJson(params: {
       const models = reconcilePluginModels(
         id,
         saved,
-        fresh ? { ...current, models: config.models } : current,
+        current,
         configuredModelSources,
         inheritedRoutes,
-        fresh ? sourceModelFields : undefined,
+        fresh ? { config, sourceModelFields } : undefined,
       );
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
     }

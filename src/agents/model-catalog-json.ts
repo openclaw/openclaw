@@ -1,7 +1,6 @@
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ModelDefinitionConfig } from "../config/types.models.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 
 type InheritedRoute = { api: boolean; baseUrl: boolean };
@@ -11,7 +10,7 @@ export type ConfiguredModelSources = Map<string, Map<string, PluginModelSource |
 
 export function restorePluginModelSources(
   catalog: unknown,
-  config: OpenClawConfig,
+  declarations: Readonly<Record<string, ModelProviderConfig>>,
   inheritedRoutes?: InheritedRoutes,
 ): void {
   if (!isRecord(catalog) || !isRecord(catalog.providers)) {
@@ -23,7 +22,7 @@ export function restorePluginModelSources(
     }
     const only = isRecord(catalog.configuredOnlyModelIds) && catalog.configuredOnlyModelIds[id];
     const originals = isRecord(catalog.pluginModelDefaults) && catalog.pluginModelDefaults[id];
-    const current = findNormalizedProviderValue(config.models?.providers, id);
+    const current = declarations[normalizeProviderId(id)];
     const api = current?.api ?? provider.api;
     if (!Array.isArray(only) && !isRecord(originals) && api === provider.api) {
       continue;
@@ -57,7 +56,7 @@ export function restorePluginModelSources(
       if (
         flags.baseUrl &&
         !modelTransportRoutesPhysicallyMatch(model, {
-          baseUrl: current?.baseUrl ?? provider.baseUrl,
+          baseUrl: api === provider.api ? provider.baseUrl : current?.baseUrl,
         }) &&
         (!override?.baseUrl || !modelTransportRoutesPhysicallyMatch(model, override))
       ) {
