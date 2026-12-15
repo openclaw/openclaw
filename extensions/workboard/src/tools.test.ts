@@ -494,6 +494,36 @@ describe("workboard tools", () => {
     expect((await stores.cards.lookup(id))?.card.metadata?.claim).toBeUndefined();
   });
 
+  it("answers comment, heartbeat, and release without resending the card's history", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const tools = toolSet(store);
+    const notes = "n".repeat(2000);
+    const card = await store.create({ title: "Long-lived card", notes });
+    for (let i = 0; i < 20; i += 1) {
+      await store.addComment(card.id, { body: `${i} ${"x".repeat(700)}` });
+    }
+    const { token } = await runTool(tools, "claim", { id: card.id });
+    const results = {
+      comment: await runTool(tools, "comment", { id: card.id, token, body: "one more" }),
+      heartbeat: await runTool(tools, "heartbeat", { id: card.id, token }),
+      release: await runTool(tools, "release", { id: card.id, token, status: "review" }),
+    };
+    for (const [name, result] of Object.entries(results)) {
+      expect(result.card, name).toMatchObject({ id: card.id, title: "Long-lived card" });
+      expect(JSON.stringify(result).length, name).toBeLessThan(1000);
+    }
+    const saved = expectDefined(await store.get(card.id), "saved card");
+    expect(results.comment).toMatchObject({
+      commentId: saved.metadata?.comments?.at(-1)?.id,
+      commentCount: 21,
+    });
+    expect(results.heartbeat.card).toMatchObject({ claim: { ownerId: "main" } });
+    expect(results.release.card).toMatchObject({ status: "review" });
+    expect((results.release.card as { claim?: unknown }).claim).toBeUndefined();
+    const read = await runTool(tools, "read", { id: card.id });
+    expect(read.card).toMatchObject({ notes, metadata: { comments: saved.metadata?.comments } });
+  });
+
   it("requires claim scope before creating or linking dependencies against claimed cards", async () => {
     const store = createWorkboardSqliteTestStore();
     const mainTools = toolSet(store);

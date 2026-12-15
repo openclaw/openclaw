@@ -13,6 +13,10 @@ type WorkboardCardMutation = (
   scope: WorkboardMutationScope,
 ) => Promise<WorkboardCard>;
 
+type WorkboardCardResult = (card: WorkboardCard) => Record<string, unknown>;
+
+const fullCardResult: WorkboardCardResult = (card) => ({ card: redactClaimToken(card) });
+
 export function createWorkboardCardMutations(
   store: WorkboardStore,
   ownerId: string,
@@ -33,15 +37,17 @@ export function createWorkboardCardMutations(
     return { record, id: card.id, scope: { ownerId, token, runId } };
   };
   const cardMutation =
-    (mutate: WorkboardCardMutation, requireClaim = false) =>
+    (mutate: WorkboardCardMutation, requireClaim: boolean, result: WorkboardCardResult) =>
     async (_toolCallId: string, rawParams: unknown) => {
       const { record, id, scope } = await readParams(rawParams, requireClaim);
-      return jsonResult({ card: redactClaimToken(await mutate(id, record, scope)) });
+      return jsonResult(result(await mutate(id, record, scope)));
     };
   return {
     readScopedCardToolParams: (rawParams: unknown) => readParams(rawParams),
-    scopedCardMutation: cardMutation,
-    claimedCardMutation: (mutate: WorkboardCardMutation) => cardMutation(mutate, true),
+    scopedCardMutation: (mutate: WorkboardCardMutation, result = fullCardResult) =>
+      cardMutation(mutate, false, result),
+    claimedCardMutation: (mutate: WorkboardCardMutation) =>
+      cardMutation(mutate, true, fullCardResult),
   };
 }
 

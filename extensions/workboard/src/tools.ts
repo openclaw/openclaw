@@ -52,6 +52,10 @@ function summarizeCard(card: WorkboardCard) {
   };
 }
 
+function compactCardResult(card: WorkboardCard) {
+  return { card: summarizeCard(card) };
+}
+
 function redactedProofResult(card: WorkboardCard) {
   const proofId = card.metadata?.proof?.at(-1)?.id;
   if (!proofId) {
@@ -338,8 +342,9 @@ export function createWorkboardTools(params: {
       description:
         "Refresh this agent's Workboard claim heartbeat. Use during long-running card work so diagnostics do not mark it stale.",
       parameters: toolSchemas.heartbeat,
-      execute: scopedCardMutation((id, record, scope) =>
-        store.heartbeat(id, { ...scope, note: record.note }),
+      execute: scopedCardMutation(
+        (id, record, scope) => store.heartbeat(id, { ...scope, note: record.note }),
+        compactCardResult,
       ),
     },
     {
@@ -348,8 +353,9 @@ export function createWorkboardTools(params: {
       description:
         "Release this agent's Workboard claim. Omitting status only clears the claim and preserves the current card status, including running. Pass status (e.g. todo, ready, or review) to pause or hand off work.",
       parameters: toolSchemas.release,
-      execute: scopedCardMutation((id, record, scope) =>
-        store.releaseClaim(id, { ...scope, status: record.status }),
+      execute: scopedCardMutation(
+        (id, record, scope) => store.releaseClaim(id, { ...scope, status: record.status }),
+        compactCardResult,
       ),
     },
     {
@@ -357,8 +363,13 @@ export function createWorkboardTools(params: {
       label: "Workboard Comment",
       description: "Append a compact comment to a Workboard card.",
       parameters: toolSchemas.comment,
-      execute: scopedCardMutation((id, record, scope) =>
-        store.addComment(id, { body: record.body }, scope),
+      execute: scopedCardMutation(
+        (id, record, scope) => store.addComment(id, { body: record.body }, scope),
+        (card) => ({
+          ...compactCardResult(card),
+          commentId: card.metadata?.comments?.at(-1)?.id,
+          commentCount: card.metadata?.comments?.length ?? 0,
+        }),
       ),
     },
     {
