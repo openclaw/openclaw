@@ -201,29 +201,88 @@ it.each([true, false])(
   },
 );
 
-it("reports a recorded no-op without the manual shell command", async () => {
-  const command = "openclaw update --channel stable";
-  const reason = "managed-service-handoff-unavailable";
-  dispatch.mockResolvedValue({
-    run: { status: "skipped", reason } satisfies Pick<UpdateRunRecord, "status" | "reason">,
+const handoffUnavailable = "managed-service-handoff-unavailable";
+const notStarted = "The update didn’t start automatically.";
+const unknownOutcome = "Couldn’t confirm the outcome of the update request.";
+const directions = "Check Settings → Updates in the OpenClaw app.";
+
+it.each([
+  {
+    gateway: {
+      publicOrigin: "https://gateway.example.test",
+      controlUi: { basePath: "/operator/" },
+    },
+    command: "openclaw update --channel stable",
+    next: " Run `openclaw update --channel stable` in a terminal on the Gateway host to continue.\n\n[Open Updates](https://gateway.example.test/operator/settings/updates)",
+  },
+  { gateway: {}, command: "openclaw update; arbitrary text", next: " " + directions },
+  {
+    gateway: { controlUi: { enabled: false } },
+    command: "openclaw update",
+    next: " Run `openclaw update` in a terminal on the Gateway host to continue.",
+  },
+])(
+  "reports a confirmed handoff refusal with the available next step (%j)",
+  async ({ gateway, command, next }) => {
+    params.cfg.gateway = gateway;
+    dispatch.mockResolvedValueOnce({
+      ok: false,
+      runId,
+      result: { status: "skipped", reason: handoffUnavailable },
+      handoff: { status: "unavailable", command, message: "Internal handoff diagnostic." },
+    });
+    dispatch.mockResolvedValueOnce({
+      run: { status: "skipped", reason: handoffUnavailable } satisfies Pick<
+        UpdateRunRecord,
+        "status" | "reason"
+      >,
+    });
+    await expectStopped(notStarted + next);
+    expect(dispatch.mock.calls[1]?.slice(0, 2)).toEqual(["update.runs.get", { runId }]);
+  },
+);
+
+it("does not report a confirmed pre-run refusal as an unknown outcome", async () => {
+  dispatch.mockResolvedValueOnce({
+    ok: false,
+    runId: null,
+    result: { status: "skipped", reason: "update-campaign-applying" },
   });
+  await expectStopped("A scheduled update is already being applied. " + directions);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    "webchat",
+    { controlUi: { basePath: "/operator/" } },
+    "\n\n[Open Updates](/operator/settings/updates)",
+  ],
+  ["telegram", {}, " " + directions],
+  [
+    "telegram",
+    { controlUi: { enabled: false } },
+    " Ask the Gateway operator to check its update status.",
+  ],
+] as const)(
+  "checks rather than retries after an uncertain %s update (%j)",
+  async (channel, gateway, next) => {
+    params.command.channel = channel;
+    params.cfg.gateway = gateway;
+    dispatch.mockRejectedValueOnce(new Error("gateway connection refused"));
+    await expectStopped(unknownOutcome + next);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not suggest a manual update if a request’s run cannot be read back", async () => {
   dispatch.mockResolvedValueOnce({
     ok: false,
     runId,
-    result: { status: "skipped", reason, steps: [] },
-    handoff: {
-      status: "unavailable",
-      command,
-      message: "Managed handoff unavailable.\nRun the update from a terminal.",
-    },
+    result: { status: "skipped", reason: handoffUnavailable },
+    handoff: { status: "unavailable", command: "openclaw update" },
   });
-
-  await expectStopped("OpenClaw wasn’t updated.");
-  expect(dispatch.mock.calls[1]?.slice(0, 2)).toEqual(["update.runs.get", { runId }]);
-});
-
-it("turns a gateway transport error into a visible failure reply", async () => {
-  dispatch.mockRejectedValueOnce(new Error("gateway connection refused"));
-
-  await expectStopped("Couldn’t confirm the outcome of the update request.");
+  dispatch.mockResolvedValueOnce({ run: null });
+  await expectStopped(unknownOutcome + " " + directions);
+  expect(dispatch).toHaveBeenCalledTimes(2);
 });

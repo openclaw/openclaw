@@ -30,7 +30,7 @@ import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from 
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { resolveUpdateNoticeDetailsUrl } from "./control-ui-shared.js";
+import { resolveUpdateNoticeDetails } from "./control-ui-shared.js";
 import { deliverQueuedGeneratedMediaCompletion } from "./server-restart-sentinel-agent-delivery.js";
 import {
   deliverRestartSentinelNotice,
@@ -301,7 +301,7 @@ async function loadRestartSentinelStartupTask(params: {
       ? (renderUpdateRunNotice(
           updateRun,
           "finished",
-          resolveUpdateNoticeDetailsUrl(cfg, target.kind === "internal" ? "internal" : "channel"),
+          resolveUpdateNoticeDetails(cfg, target.kind === "internal" ? "internal" : "channel"),
         ) ?? message)
       : message;
     const route = target.kind === "route" ? target.route : undefined;

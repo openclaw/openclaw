@@ -4,14 +4,14 @@ import {
   getInProcessGatewayToolContext,
 } from "../../agents/tools/in-process-gateway.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
-import { resolveUpdateNoticeDetailsUrl } from "../../gateway/control-ui-shared.js";
+import { resolveUpdateNoticeDetails } from "../../gateway/control-ui-shared.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
   summarizeUpdateRunResponse,
 } from "../../gateway/update-run-summary.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import { renderUpdateRunConversationOutcome } from "../../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { commandReply, defineGatewayControlCommand } from "./command-gates.js";
@@ -21,6 +21,13 @@ import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
   "/update",
   async (params) => {
+    const details = () =>
+      resolveUpdateNoticeDetails(
+        params.cfg,
+        isInternalMessageChannel(params.command.channel ?? params.ctx.Provider)
+          ? "internal"
+          : "channel",
+      );
     try {
       const gatewayOptions = {
         resolveGatewayContext:
@@ -65,7 +72,9 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
               gatewayOptions,
             )
           ).run
-        : undefined;
+        : summary.status === "skipped" && !summary.ok && summary.reason
+          ? { status: "skipped" as const, reason: summary.reason }
+          : undefined;
       if (!run) {
         throw new Error(
           summary.message ??
@@ -73,18 +82,16 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
             "Update run unavailable; run openclaw update status to inspect the outcome.",
         );
       }
-      const detailsUrl = resolveUpdateNoticeDetailsUrl(
-        params.cfg,
-        isInternalMessageChannel(params.command.channel ?? params.ctx.Provider)
-          ? "internal"
-          : "channel",
-      );
       return commandReply(
-        renderUpdateRunNotice(run, "finished", detailsUrl) ?? "OpenClaw is updating.",
+        renderUpdateRunConversationOutcome(run, {
+          ...details(),
+          manualCommand:
+            summary.handoff?.status === "unavailable" ? summary.handoff.command : undefined,
+        }) ?? "OpenClaw is updating.",
       );
     } catch (err) {
       logVerbose(`Update request failed: ${formatErrorMessage(err)}`);
-      return commandReply("Couldn’t confirm the outcome of the update request.");
+      return commandReply(renderUpdateRunConversationOutcome(undefined, details()) ?? undefined);
     }
   },
 );

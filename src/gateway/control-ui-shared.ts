@@ -47,6 +47,13 @@ export function resolveUpdateNoticeDetailsUrl(
     : undefined;
 }
 
+export function resolveUpdateNoticeDetails(cfg: OpenClawConfig, target: "internal" | "channel") {
+  return {
+    detailsUrl: resolveUpdateNoticeDetailsUrl(cfg, target),
+    settingsAvailable: cfg.gateway?.controlUi?.enabled !== false,
+  };
+}
+
 export function resolveControlUiWebPushUrl(
   cfg: OpenClawConfig,
   relativePath: string,

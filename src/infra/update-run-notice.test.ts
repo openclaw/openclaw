@@ -89,6 +89,49 @@ describe("update conversation notices", () => {
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
+  it("points to Updates when an earlier update is still blocking this request", () => {
+    const run = {
+      status: "skipped" as const,
+      phase: "finished" as const,
+      reason: "managed-service-handoff-already-running",
+    };
+    const text =
+      "An earlier update is still blocking this request.\n\n[Open Updates](/settings/updates)";
+    expect(renderUpdateRunNotice(run, "finished", { detailsUrl: "/settings/updates" })).toBe(text);
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    expect(isUpdateRunTerminalNoticeText("A previous update still holds this installation.")).toBe(
+      true,
+    );
+  });
+
+  it("recognizes a queued words-only outcome but never a queued progress message", () => {
+    const directions = " Check Settings → Updates in the OpenClaw app.";
+    expect(
+      isUpdateRunTerminalNoticeText("The update didn’t start automatically." + directions),
+    ).toBe(true);
+    expect(isUpdateRunTerminalNoticeText("OpenClaw is updating." + directions)).toBe(false);
+  });
+
+  it("offers a link for unresolved readiness, but adds nothing on a clean outcome", () => {
+    const options = { detailsUrl: "/settings/updates", settingsAvailable: true };
+    const skipped = { status: "skipped" as const, phase: "finished" as const };
+    expect(
+      renderUpdateRunNotice(
+        { ...skipped, reason: "gateway-readiness-unverified" },
+        "finished",
+        options,
+      ),
+    ).toBe(
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.\n\n[Open Updates](/settings/updates)",
+    );
+    expect(
+      renderUpdateRunNotice({ ...skipped, reason: "already-current" }, "finished", options),
+    ).toBe("OpenClaw is already up to date.");
+    expect(
+      renderUpdateRunNotice({ ...skipped, status: "succeeded", reason: null }, "finished", options),
+    ).toBe("OpenClaw updated.");
+  });
+
   it("does not promote plugin diagnostics to retry guidance", () => {
     const text = renderUpdateRunSummary({
       status: "succeeded",
@@ -295,6 +338,14 @@ describe("update conversation notices", () => {
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("abandoned update reconciled");
     expect(text).not.toContain("openclaw update repair");
+    expect(
+      renderUpdateRunNotice({ ...run, phase: "finished" }, "finished", {
+        detailsUrl: "/settings/updates",
+      }),
+    ).toBe(
+      "OpenClaw marked an earlier interrupted update as handled.\n\n[Open Updates](/settings/updates)",
+    );
+    expect(isUpdateRunTerminalNoticeText("OpenClaw reconciled an abandoned update.")).toBe(true);
     expect(run.status).toBe("failed");
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });

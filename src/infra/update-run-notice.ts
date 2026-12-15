@@ -1,4 +1,5 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { normalizeUpdateChannel } from "./update-channels.js";
 import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
@@ -211,7 +212,11 @@ export function renderUpdateRunSummary(
 const CONVERSATION_FAILED = "OpenClaw couldn’t finish the update.";
 const CONVERSATION_REPAIR_FAILED = "OpenClaw couldn’t finish the repair.";
 const CONVERSATION_ROLLBACK = "The update failed. OpenClaw returned to the previous version.";
-const CONVERSATION_ABANDONED = "OpenClaw reconciled an abandoned update.";
+const CONVERSATION_ABANDONED = "OpenClaw marked an earlier interrupted update as handled.";
+const CONVERSATION_BUSY = "An earlier update is still blocking this request.";
+const CONVERSATION_NOT_STARTED = "The update didn’t start automatically.";
+const CHECK_UPDATES = " Check Settings → Updates in the OpenClaw app.";
+const CHECK_WITH_OPERATOR = " Ask the Gateway operator to check its update status.";
 const CONVERSATION_NOT_UPDATED = "OpenClaw wasn’t updated.";
 const CONVERSATION_PLUGIN_FAILURE = ", but plugin maintenance didn’t finish.";
 const CONVERSATION_PARTIAL = ", but some update work didn’t finish.";
@@ -269,7 +274,9 @@ const CONVERSATION_SKIPPED = new Map<string, string>([
     "gateway-readiness-unverified",
     "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
   ],
-  ["managed-service-handoff-already-running", "A previous update still holds this installation."],
+  ["managed-service-handoff-already-running", CONVERSATION_BUSY],
+  ["managed-service-handoff-unavailable", CONVERSATION_NOT_STARTED],
+  ["update-campaign-applying", "A scheduled update is already being applied."],
   [
     "managed-service-handoff-started",
     "The update was handed off, but the result isn’t confirmed yet.",
@@ -277,14 +284,30 @@ const CONVERSATION_SKIPPED = new Map<string, string>([
   ["restart-health-pending", "OpenClaw hasn’t confirmed that the Gateway is ready yet."],
 ]);
 
-function renderUpdateRunConversationOutcome(run: NoticeRun, detailsUrl?: string): string | null {
-  const withDetails = (text: string) =>
-    detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text;
+type UpdateRunNoticeOptions = {
+  detailsUrl?: string;
+  settingsAvailable?: boolean;
+  manualCommand?: string;
+};
+
+export function renderUpdateRunConversationOutcome(
+  run: NoticeRun | undefined,
+  { detailsUrl, settingsAvailable, manualCommand }: UpdateRunNoticeOptions = {},
+): string | null {
+  const withDetails = (text: string, fallback = "") =>
+    detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text + fallback;
+  const settings = settingsAvailable ? CHECK_UPDATES : "";
+  if (!run) {
+    return withDetails(
+      "Couldn’t confirm the outcome of the update request.",
+      settings || CHECK_WITH_OPERATOR,
+    );
+  }
   if (run.status === "running") {
     return null;
   }
   if (run.steps && isAcknowledgedAbandonedUpdateRun({ ...run, steps: run.steps })) {
-    return CONVERSATION_ABANDONED;
+    return withDetails(CONVERSATION_ABANDONED, settings);
   }
   const repair = run.steps ? isUpdateRepairRun({ steps: run.steps }) : false;
   if (run.status === "failed" || run.status === "rolled-back") {
@@ -312,12 +335,26 @@ function renderUpdateRunConversationOutcome(run: NoticeRun, detailsUrl?: string)
         ? `OpenClaw completed the repair${version ? ` for ${version}` : ""}.`
         : `OpenClaw updated${version ? ` to ${version}` : ""}.`
       : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
+  if (run.status === "skipped" && run.reason === "managed-service-handoff-unavailable") {
+    // Render only the supported update command shape, never prose or arbitrary shell arguments.
+    const command = /^openclaw update(?: --channel ([a-z-]+))?$/u.exec(manualCommand ?? "");
+    const channel = command?.[1];
+    if (command && (!channel || normalizeUpdateChannel(channel))) {
+      return withDetails(
+        `${outcome} Run \`openclaw update${channel ? ` --channel ${channel}` : ""}\` in a terminal on the Gateway host to continue.`,
+      );
+    }
+    return withDetails(outcome, settings || CHECK_WITH_OPERATOR);
+  }
   const failed = lastFailedReportStep(updateFailureReportSteps(run.steps));
-  return failed
-    ? withDetails(
-        `${outcome.slice(0, -1)}${failed.step === "plugins" ? CONVERSATION_PLUGIN_FAILURE : CONVERSATION_PARTIAL}`,
-      )
-    : outcome;
+  if (failed) {
+    return withDetails(
+      `${outcome.slice(0, -1)}${failed.step === "plugins" ? CONVERSATION_PLUGIN_FAILURE : CONVERSATION_PARTIAL}`,
+    );
+  }
+  return run.status === "succeeded" || run.reason === "already-current"
+    ? outcome
+    : withDetails(outcome, settings);
 }
 
 const CONVERSATION_FAILURE_HEADLINES = new Set([
@@ -349,7 +386,10 @@ function isUpdateRunConversationOutcome(text: string): boolean {
     CONVERSATION_SUCCESS.test(outcome) ||
     [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
     outcome === CONVERSATION_NOT_UPDATED ||
-    (!partial && outcome === CONVERSATION_ABANDONED)
+    outcome === "A previous update still holds this installation." ||
+    (!partial &&
+      (outcome === CONVERSATION_ABANDONED ||
+        outcome === "OpenClaw reconciled an abandoned update."))
   );
 }
 
@@ -358,7 +398,15 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     /\n\n\[Open Updates\]\((?:https:\/\/[^\s/()]+)?\/[^\s()]*settings\/updates\)$/u,
     "",
   );
-  if (isUpdateRunConversationOutcome(outcome)) {
+  if (
+    isUpdateRunConversationOutcome(
+      outcome.endsWith(CHECK_UPDATES)
+        ? outcome.slice(0, -CHECK_UPDATES.length)
+        : outcome.endsWith(CHECK_WITH_OPERATOR)
+          ? outcome.slice(0, -CHECK_WITH_OPERATOR.length)
+          : outcome,
+    )
+  ) {
     return true;
   }
   const currentText = text.replace(
@@ -437,10 +485,10 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
 export function renderUpdateRunNotice(
   run: NoticeRun & Pick<UpdateRunRecord, "phase">,
   kind: UpdateRunNoticeKind,
-  detailsUrl?: string,
+  options?: UpdateRunNoticeOptions,
 ): string | null {
   if (kind === "finished") {
-    return renderUpdateRunConversationOutcome(run, detailsUrl);
+    return renderUpdateRunConversationOutcome(run, options);
   }
   const noticePhase = kind === "ack" || kind === "parking" ? "requested" : kind;
   if (run.status !== "running" || run.phase !== noticePhase) {

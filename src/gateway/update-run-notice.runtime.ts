@@ -24,7 +24,7 @@ import {
   recordUpdateRunVerificationAsync as recordUpdateRunVerification,
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { resolveUpdateNoticeDetailsUrl } from "./control-ui-shared.js";
+import { resolveUpdateNoticeDetails } from "./control-ui-shared.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
 import {
   authorizeUpdateRunNoticeTarget,
@@ -112,7 +112,7 @@ export async function createUpdateRunNotifier(
         run,
         kind,
         kind === "finished" && currentTarget.kind !== "none"
-          ? resolveUpdateNoticeDetailsUrl(
+          ? resolveUpdateNoticeDetails(
               cfg,
               currentTarget.kind === "internal" ? "internal" : "channel",
             )
