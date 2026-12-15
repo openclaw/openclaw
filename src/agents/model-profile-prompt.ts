@@ -30,7 +30,9 @@ function inlinePromptText(
     return undefined;
   }
   if (!("text" in source)) {
-    unsupportedProfilePrompt("Model profile prompt files require a pack-local file loader.");
+    unsupportedProfilePrompt(
+      "Model profile prompt files require a pack-local file loader. Use inline text here.",
+    );
   }
   return source.text;
 }
@@ -49,7 +51,9 @@ export function prepareModelProfilePrompt(
       id !== "execution_bias" &&
       (id !== "tool_call_style" || source !== null)
     ) {
-      unsupportedProfilePrompt(`Unsupported model profile section replacement: ${id}.`);
+      unsupportedProfilePrompt(
+        `Unsupported model profile section replacement: ${id}. Remove this replacement from the profile.`,
+      );
     }
     const origin = resolved.origins["/behavior/chat/prompt/sectionReplacements/" + id];
     if (origin) {
@@ -67,7 +71,7 @@ export function prepareModelProfilePrompt(
     Buffer.byteLength(dynamicSuffix) > PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES
   ) {
     unsupportedProfilePrompt(
-      "Model profile runtime instructions exceed the dynamic suffix byte budget.",
+      `Model profile runtime instructions exceed the dynamic suffix byte budget. Shorten the text to ${PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES} UTF-8 bytes or fewer.`,
     );
   }
   const contribution =

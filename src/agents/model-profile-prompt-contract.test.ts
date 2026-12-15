@@ -60,7 +60,7 @@ describe("embedded profile prompt contract", () => {
     async (section) => {
       const sectionReplacements = { [section]: { text: "Replacement." } };
       const result = Promise.resolve().then(() => prepare({ sectionReplacements }));
-      await expect(result).rejects.toThrow(/section|replacement/i);
+      await expect(result).rejects.toThrow(`${section}. Remove this replacement`);
       await expect(result).rejects.toSatisfy(isRecordedModelFallbackStop);
     },
   );
@@ -68,12 +68,14 @@ describe("embedded profile prompt contract", () => {
   it("bounds a complete suffix by encoded bytes without truncating it", () => {
     const text = "é".repeat(4096);
     expect(prepare({ runtimeInstructions: { text } }).contribution?.dynamicSuffix).toBe(text);
-    expect(() => prepare({ runtimeInstructions: { text: text + "a" } })).toThrow(/byte budget/);
+    expect(() => prepare({ runtimeInstructions: { text: text + "a" } })).toThrow(
+      /byte budget.*8192 UTF-8 bytes/,
+    );
   });
 
   it("rejects runtime instruction files without a pack loader", () => {
     const runtimeInstructions = { file: { path: "prompts/turn.md" } };
-    expect(() => prepare({ runtimeInstructions })).toThrow(/file/i);
+    expect(() => prepare({ runtimeInstructions })).toThrow(/files.*Use inline text/);
   });
 
   it("retains a suffix alone and permits null suppression without hiding approvals", () => {
