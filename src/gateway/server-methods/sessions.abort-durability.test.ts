@@ -2,7 +2,11 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { createMockSubsystemLogger } from "../../../test/helpers/mock-subsystem-logger.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
@@ -19,6 +23,7 @@ import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payloa
 import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { heartbeatNotifications } from "../../infra/heartbeat-events.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
@@ -27,16 +32,80 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as abortLifecycle from "../chat-abort-lifecycle-internal.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
-import type { RespondFn } from "./types.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const log = createMockSubsystemLogger("sessions-abort-durability-test");
+
+const identity = {
+  sessionKey: "agent:main:abort-durability",
+  sessionId: "abort-durability-session",
+  agentId: "main",
+};
+const { sessionId } = identity;
+
+function registerRun(
+  controllerTarget: ReturnType<typeof captureSessionTarget>,
+  runId: string,
+  ownerConnId?: string,
+) {
+  return registerChatAbortController({
+    ...identity,
+    target: controllerTarget,
+    runId,
+    kind: "agent",
+    timeoutMs: 60_000,
+    ownerConnId,
+  });
+}
+
+function withAbortSession(
+  run: (fixture: {
+    root: string;
+    target: { sessionKey: string; storePath: string; agentId: string };
+    context: GatewayRequestContext;
+    controllerTarget: ReturnType<typeof captureSessionTarget>;
+  }) => Promise<void>,
+) {
+  return withOpenClawTestState({ label: "abort-durability" }, async (state) => {
+    const stateOwner = acquireGatewayStateOwner({
+      databasePath: resolveOpenClawStateSqlitePath(state.env),
+      payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
+    });
+    await using _ = {
+      [Symbol.asyncDispose]: () => state.restoreEnv().finally(stateOwner.release),
+    };
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    const target = {
+      agentId: identity.agentId,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+      sessionKey: identity.sessionKey,
+    };
+    await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
+    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+    const controllerTarget = captureSessionTarget({
+      storeScope: target.storePath,
+      agentId: identity.agentId,
+      sessionKey: identity.sessionKey,
+      incarnation: sessionId,
+    });
+    await run({ root: state.root, target, context, controllerTarget });
+  });
+}
 
 it.each([
   { mode: "controller", outcome: "persisted" },
@@ -49,26 +118,8 @@ it.each([
 ])(
   "sessions.abort keeps $mode acknowledgement behind its $outcome writer outcome",
   async ({ mode, outcome }) => {
-    await withOpenClawTestState({ label: "abort-durability" }, async (state) => {
-      const stateOwner = acquireGatewayStateOwner({
-        databasePath: resolveOpenClawStateSqlitePath(state.env),
-        payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
-      });
-      await using _ = {
-        [Symbol.asyncDispose]: () => state.restoreEnv().finally(stateOwner.release),
-      };
-      const cfg = { agents: { entries: { main: {} } } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      const target = {
-        agentId: "main",
-        storePath: path.join(state.sessionsDir(), "sessions.json"),
-        sessionKey: "agent:main:abort-durability",
-      };
-      const sessionId = "abort-durability-session";
-      await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
+    await withAbortSession(async ({ root, target, context, controllerTarget }) => {
       const runId = "abort-durability-run";
-      const identity = { sessionKey: target.sessionKey, sessionId, agentId: target.agentId };
-      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const aborted = createDeferred();
       const embeddedState = {
         runId,
@@ -79,20 +130,8 @@ it.each([
         },
       };
       const embedded = createEmbeddedRunHandle(embeddedState);
-      const controllerTarget = captureSessionTarget({
-        storeScope: target.storePath,
-        sessionKey: target.sessionKey,
-        agentId: target.agentId,
-        incarnation: sessionId,
-      });
       const registration = mode.startsWith("controller")
-        ? registerChatAbortController({
-            target: controllerTarget,
-            ...identity,
-            runId,
-            kind: "agent",
-            timeoutMs: 60_000,
-          })
+        ? registerRun(controllerTarget, runId)
         : undefined;
       const releaseController = registration?.entry
         ? await claimRpcSourceForTest(registration.entry)
@@ -229,8 +268,8 @@ it.each([
           return;
         }
         expect(responseRows[0]).toMatchObject({ status: "killed", abortedLastRun: true });
-        await closeOpenClawAgentDatabasesAsync(state.root);
-        closeOpenClawAgentDatabasesForTest(state.root);
+        await closeOpenClawAgentDatabasesAsync(root);
+        closeOpenClawAgentDatabasesForTest(root);
         expect(loadSessionEntry({ ...target, readConsistency: "latest" })).toMatchObject({
           status: "killed",
           abortedLastRun: true,
@@ -255,3 +294,92 @@ it.each([
     });
   },
 );
+
+it("reports one session-wide Stop outcome per run across the cleanup deadline", async ({
+  signal,
+}) => {
+  await withAbortSession(async ({ controllerTarget, context }) => {
+    const client = createOperatorWsClient();
+    const resolveGatewayContext = () => context;
+    context.resolveGatewayContext = resolveGatewayContext;
+    const { dispatcher, send } = createDispatchTestHarness({
+      buildRequestContext: resolveGatewayContext,
+    });
+    const frames: unknown[] = [];
+    send.mockImplementation((frame) => {
+      frames.push(JSON.parse(serializeGatewayFrame(frame).toString()));
+      return { kind: "sent" };
+    });
+    const expectedFrames: unknown[] = [];
+    for (const outcome of ["pending", "saved", "failed"] as const) {
+      const id = `stop-${outcome}`;
+      const runId = `run-${outcome}`;
+      const terminal = createDeferred();
+      const registration = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+        registerRun(controllerTarget, runId, client.connId),
+      );
+      const entry = registration.entry;
+      if (!entry) {
+        throw new Error("Expected a registered active run");
+      }
+      const release = await claimRpcSourceForTest(entry);
+      entry.adapter.projectSessionTerminalPersistence = terminal.promise;
+      registration.controller.signal.addEventListener("abort", release, { once: true });
+      const armed = createDeferred();
+      const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
+      using _ = vi
+        .spyOn(abortLifecycle, "waitForChatAbortAcknowledgment")
+        .mockImplementationOnce((settlement) => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const acknowledgment = acknowledge(settlement);
+          armed.resolve();
+          return acknowledgment;
+        });
+      const request = dispatcher.dispatch(
+        requestFrame(id, "sessions.abort", { key: identity.sessionKey, userInitiated: true }),
+        client,
+      );
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(armed.promise, request, "Stop skipped terminal cleanup"),
+          signal,
+        );
+        expect(registration.controller.signal.aborted).toBe(true);
+        if (outcome === "failed") {
+          terminal.reject(new Error("terminal session write failed"));
+        } else {
+          await vi.advanceTimersByTimeAsync(14_999);
+          expect(frames).toStrictEqual(expectedFrames);
+          if (outcome === "saved") {
+            terminal.resolve();
+          } else {
+            await vi.advanceTimersByTimeAsync(1);
+            expect(frames).toHaveLength(expectedFrames.length + 1);
+          }
+        }
+        await withinTest(request, signal);
+        const envelope = { type: "res", id, ok: outcome === "saved" };
+        if (outcome === "saved") {
+          expectedFrames.push({
+            ...envelope,
+            payload: { ok: true, abortedRunId: runId, status: "aborted" },
+          });
+        } else {
+          const message =
+            outcome === "pending"
+              ? "Error: Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop."
+              : "Error: terminal session write failed";
+          expectedFrames.push({ ...envelope, error: { code: "UNAVAILABLE", message } });
+        }
+        expect(frames).toStrictEqual(expectedFrames);
+      } finally {
+        terminal.resolve();
+        release();
+        registration.cleanup();
+        await Promise.allSettled([request, entry.input.settlement.promise]);
+        vi.useRealTimers();
+      }
+      expect(frames).toStrictEqual(expectedFrames);
+    }
+  });
+});
