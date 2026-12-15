@@ -6,6 +6,7 @@ import {
   linkSync,
   openSync,
   promises as fs,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -1072,26 +1073,35 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    function injectNoSpace(filePath: string, plan: ReadonlyArray<"write" | "partial">) {
-      const noSpace = () =>
-        Object.assign(new Error("ENOSPC: no space left on device, write"), {
-          code: "ENOSPC",
-          errno: -28,
-          syscall: "write",
-        });
+    type WriteStep = "write" | "partial";
+
+    function ioError(code: "ENOSPC" | "EIO", syscall: string) {
+      const text = code === "ENOSPC" ? "no space left on device" : "i/o error";
+      return Object.assign(new Error(`${code}: ${text}, ${syscall}`), {
+        code,
+        errno: code === "ENOSPC" ? -28 : -5,
+        syscall,
+      });
+    }
+
+    function injectNoSpace(
+      filePath: string,
+      plan: ReadonlyArray<WriteStep>,
+      options: { readBack?: "fail" } = {},
+    ) {
       const sizesAtFailure: number[] = [];
       let call = 0;
       const writeFile = fs.writeFile.bind(fs);
       const writeFileSpy = vi
         .spyOn(fs, "writeFile")
-        .mockImplementation(async (file, data, options) => {
+        .mockImplementation(async (file, data, writeOptions) => {
           if (file !== filePath || typeof data !== "string") {
-            return writeFile(file, data, options);
+            return writeFile(file, data, writeOptions);
           }
           const bytes = Buffer.from(data, "utf8");
           await writeFile(file, bytes.subarray(0, Math.ceil(bytes.length / 2)));
           sizesAtFailure.push(statSync(filePath).size);
-          throw noSpace();
+          throw ioError("ENOSPC", "write");
         });
       const open = fs.open.bind(fs);
       const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -1112,8 +1122,11 @@ describe("openclaw path CLI", () => {
               await write(buffer, offset, Math.ceil(length / 2), position);
             }
             sizesAtFailure.push(statSync(filePath).size);
-            throw noSpace();
+            throw ioError("ENOSPC", "write");
           }) as typeof handle.write);
+          if (options.readBack === "fail") {
+            vi.spyOn(handle, "readFile").mockRejectedValue(ioError("EIO", "read"));
+          }
         }
         return handle;
       });
@@ -1155,20 +1168,23 @@ describe("openclaw path CLI", () => {
       expect(statSync(filePath).ino).toBe(identity.ino);
       expect(out.error.message).toContain("ENOSPC");
       expect(out.error.message).toContain("The file was left unchanged");
+      expect(out.error.message).not.toContain("restore it from a backup");
     });
 
-    it.runIf(process.platform !== "win32").each([
-      ["saves a private copy", true],
-      ["says so", false],
+    it.each<[string, ReadonlyArray<WriteStep>, "fail" | undefined]>([
+      ["the rollback also runs out of space", ["write", "partial"], undefined],
+      ["the file cannot be read back", ["partial"], "fail"],
     ])(
-      "CLI-S14 when rollback also fails, %s of the original content",
-      async (_outcome, copyDirExists) => {
+      "CLI-S14 says to restore from a backup and saves no copy when %s",
+      async (_case, plan, readBack) => {
         const { workspaceDir, filePath } = fileFixture("config.json");
         const before = '{"name":"old","notes":"these bytes must survive the failed write"}\n';
         writeFileSync(filePath, before, "utf-8");
-        const copyRoot = tempDirs.make("oc-path-copy-");
-        vi.stubEnv("TMPDIR", copyDirExists ? copyRoot : join(copyRoot, "missing"));
-        const noSpace = injectNoSpace(filePath, ["write", "partial"]);
+        const tmpRoot = tempDirs.make("oc-path-tmp-");
+        for (const name of ["TMPDIR", "TMP", "TEMP"]) {
+          vi.stubEnv(name, tmpRoot);
+        }
+        const noSpace = injectNoSpace(filePath, plan, { readBack });
         const rt = createTestRuntime();
         try {
           await pathSetCommand(
@@ -1186,19 +1202,49 @@ describe("openclaw path CLI", () => {
           ok: false,
           error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
         });
-        expect(readFileSync(filePath, "utf-8")).not.toBe(before);
-        expect(out.error.message).toContain("The file may be partially written");
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message).toContain(
+          "may have left the file incomplete, so restore it from a backup before retrying",
+        );
         expect(out.error.message).not.toContain("left unchanged");
-        if (!copyDirExists) {
-          expect(out.error.message).toContain("Restore the file from a backup");
-          return;
+        expect(readdirSync(tmpRoot)).toEqual([]);
+        expect(readdirSync(workspaceDir)).toEqual(["config.json"]);
+        const after = readFileSync(filePath, "utf-8");
+        if (readBack === "fail") {
+          expect(after).toBe(before);
+        } else {
+          expect(after).not.toBe(before);
         }
-        const copyPath = /saved to (\S+\/config\.json)\. /.exec(out.error.message)?.[1];
-        expect(copyPath?.startsWith(copyRoot)).toBe(true);
-        expect(readFileSync(copyPath ?? "", "utf-8")).toBe(before);
-        expect(statSync(copyPath ?? "").mode & 0o777).toBe(0o600);
       },
     );
+
+    it("CLI-S15 reports a completed write as success when the volume cannot sync", async () => {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+      const open = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === filePath) {
+          vi.spyOn(handle, "sync").mockRejectedValue(ioError("EIO", "fsync"));
+          vi.spyOn(handle, "datasync").mockRejectedValue(ioError("EIO", "fdatasync"));
+        }
+        return handle;
+      });
+      const rt = createTestRuntime();
+      try {
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(rt.exitCode).toBe(0);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: true, dryRun: false });
+      expect(readFileSync(filePath, "utf-8")).toBe("---\nname: new\n---\nbody\n");
+    });
   });
 
   describe("find", () => {
