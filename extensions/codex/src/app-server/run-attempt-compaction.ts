@@ -1,7 +1,10 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { invalidateCodexComputerFrame } from "./computer-context.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
-import { restoreCodexThreadInstructionsAfterCompaction } from "./thread-policy.js";
+import {
+  restoreCodexSourceDeliveryAfterCompaction,
+  restoreCodexThreadInstructionsAfterCompaction,
+} from "./thread-policy.js";
 
 export async function restoreCodexAttemptCompactionContext(
   resources: StartedCodexAttemptResources,
@@ -39,6 +42,15 @@ export async function restoreCodexAttemptCompactionContext(
     client,
     threadId: thread.threadId,
     ephemeralPolicy: thread.liveThreadEphemeralPolicy,
+    timeoutMs: connection.appServer.requestTimeoutMs,
+    signal: runAbortController.signal,
+    assertCurrent,
+    withCurrent: connection.withCurrent,
+  });
+  await restoreCodexSourceDeliveryAfterCompaction({
+    client,
+    threadId: thread.threadId,
+    sourceDeliveryPolicy: state.unproxiedSourceDeliveryPolicy,
     timeoutMs: connection.appServer.requestTimeoutMs,
     signal: runAbortController.signal,
     assertCurrent,
