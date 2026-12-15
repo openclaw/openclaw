@@ -522,6 +522,8 @@ export type SessionControllerInput = {
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
+  queuedBehindStuckRun?: true;
   steer?: {
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -681,6 +683,8 @@ export type ReplyOperationRunState = {
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
   followupQueueDisposition?: FollowupQueueDisposition;
+  /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
+  queuedBehindStuckRun?: true;
   questionInputHandled?: true;
   messageInjectionAborted?: true;
   agentTurnOwner?: ReplyOperation;
@@ -799,6 +803,7 @@ export type SessionStopChildrenResult = Readonly<{
   stopped: number;
   failed: number;
   execAborted?: boolean;
+  continuationRetired?: true;
 }>;
 
 export type CapturedSessionControllerEffect = Readonly<{

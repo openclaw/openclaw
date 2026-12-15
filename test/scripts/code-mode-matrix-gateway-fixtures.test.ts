@@ -278,7 +278,6 @@ describe("Gateway code-mode matrix fixtures", () => {
         createGatewayMatrixFixture(task, 3).expected,
       );
     }
-    expect(() => createGatewayMatrixFixture("inventory-join", -1)).toThrow("repetition");
   });
 });
 

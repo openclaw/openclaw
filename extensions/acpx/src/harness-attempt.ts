@@ -37,7 +37,12 @@ import {
   type EmbeddedRunAttemptResult,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  selectNativeSwitchHistory,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   buildSessionContext,
   type SessionEntry,
@@ -49,6 +54,7 @@ import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -61,7 +67,12 @@ import {
   isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
-import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
+import {
+  compactedSinceLastRequest,
+  lastRecordedRequestId,
+  retryRequestId,
+  sendAcpCompact,
+} from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 import {
@@ -93,7 +104,11 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_VERIFICATION_REQUIRED = "Verification Required";
+const AGY_RETRY_BACKOFF_MS = 2_000;
+const AGY_RETRY_PROMPT = "continue";
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
@@ -479,7 +494,27 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
   let fallbackBoundary = false;
-  const joinedText = () => (text ? `${text}\n\n${segmentText}` : segmentText);
+  let antigravity = false;
+  const joinedText = () => {
+    if (!text) {
+      return segmentText;
+    }
+    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const control = `${SILENT_REPLY_TOKEN}\n`;
+    return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+  };
+  const visibleText = () => {
+    if (!antigravity) {
+      return joinedText();
+    }
+    const joined = joinedText().trimEnd();
+    const notice = AGY_NOTICE.exec(joined);
+    if (!notice) {
+      return joined;
+    }
+    const visible = joined.slice(0, notice.index).trimEnd();
+    return isSilentReplyText(visible) ? "" : visible;
+  };
   const finishSegment = () => {
     if (isSilentReplyText(segmentText)) {
       sawSilentSegment = true;
@@ -493,7 +528,7 @@ export async function runAcpHarnessAttempt(params: {
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
-  let accountCheckFailed = false;
+  let backendFailed = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -513,13 +548,14 @@ export async function runAcpHarnessAttempt(params: {
   let failure: unknown;
   let cancelled = false;
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
+  // The switch view this attempt seeds, which its reply records for the run's later seeds.
+  let handoffRecord: ContextHandoffRecord | undefined;
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
   let contextTokens: number | undefined;
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
-  const mayBeAccountCheck = () => params.agent === "antigravity" && toolUpdates.size === 0;
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   const closeLoopback = () => {
@@ -704,7 +740,9 @@ export async function runAcpHarnessAttempt(params: {
       handle = await runtime.ensureSession(target());
       assertActive();
     }
-    return { handle, status, lastRequestId, mcpServers };
+    const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
+    assertActive();
+    return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
   try {
     assertActive();
@@ -737,6 +775,7 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     assertActive();
     const prepared = await retryStaleHandle(prepareSession, contained, closeLoopback);
+    antigravity = prepared.advertisesAntigravity;
     const { lastRequestId } = prepared;
     let previousIndex = -1;
     if (lastRequestId) {
@@ -836,7 +875,7 @@ export async function runAcpHarnessAttempt(params: {
         ? previousEntry.message.usage?.contextUsage
         : undefined;
     const sameNativeContext =
-      Boolean(lastRequestId) && lastRequestId === prepared.status.lastRequestId;
+      Boolean(lastRequestId) && !compactedSinceLastRequest(prepared.status.lastRequestId);
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
     const promptTokenRoom = windowTokens - occupiedTokens - inputImages.length * IMAGE_BLOCK_TOKENS;
     const promptByteRoom = Math.min(
@@ -848,25 +887,50 @@ export async function runAcpHarnessAttempt(params: {
       input.pluginRuntimeRefreshMessages !== undefined ||
       input.skipPreparedUserTurnMessage === true ||
       input.replayCurrentTranscript !== undefined;
+    const excludeCurrent = (message: AgentMessage) =>
+      !admission?.idempotencyKey ||
+      Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey;
     const fixedText = [instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR);
-    const textAllowanceBytes =
+    const roomBytes =
       promptByteRoom -
       Buffer.byteLength(fixedText) -
       separatorBytes -
       Buffer.byteLength(CONTEXT_HEADER);
+    // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
+    // text it sends within the room left after fixed input. A resumed session keeps its own
+    // context and the missed-history budget.
+    const switched =
+      lastRequestId ||
+      handoffRoute ||
+      (input.contextEngine && input.contextEngine.info.id !== "legacy")
+        ? undefined
+        : selectNativeSwitchHistory({
+            messages: buildReplayMessages(entries, previousIndex, admission?.entryId).filter(
+              excludeCurrent,
+            ),
+            route: `${input.provider}/${input.modelId}`,
+            sessionKey,
+            historyTool: targetToolNames.includes("sessions_history"),
+            searchTool: targetToolNames.includes("sessions_search"),
+            contextTokens: windowTokens,
+            config: input.config,
+            maxBytes: Math.max(0, roomBytes),
+            messageBytes: (message) =>
+              Buffer.byteLength(serializeMessages([message])) + separatorBytes,
+          });
+    handoffRecord = switched?.record;
+    // The switch cap also bounds the attachment text restored for that history.
+    const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
     const textAllowanceTokens =
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
-    const previous = (
-      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+    const previous =
+      switched?.messages ??
+      (!lastRequestId && input.hostCapabilities.prepareBoundedSeed
         ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
           ? []
           : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
         : buildReplayMessages(entries, previousIndex, admission?.entryId)
-    ).filter(
-      (message) =>
-        !admission?.idempotencyKey ||
-        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
-    );
+      ).filter(excludeCurrent);
     const handoffContext = handoffRoute
       ? await assembleHandoffContext({
           instructions,
@@ -1265,12 +1329,18 @@ export async function runAcpHarnessAttempt(params: {
         if (event.type === "status") {
           contextTokens = asPositiveFiniteNumber(event.size) ?? contextTokens;
           contextUsed = asPositiveFiniteNumber(event.used) ?? contextUsed;
+          if (event.tag === "usage_update" && params.agent === "antigravity") {
+            fallbackBoundary = true;
+          }
         }
       },
       onPromptStarted: () => {
         replaySafe = false;
-        started = true;
         lastActivityAtMs = Date.now();
+        if (started) {
+          return;
+        }
+        started = true;
         recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
@@ -1309,11 +1379,10 @@ export async function runAcpHarnessAttempt(params: {
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText) ||
-                (mayBeAccountCheck() && ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
+                isSilentReplyText(segmentText);
             }
             if (!segmentMayBeSilent) {
-              await publishText(joinedText());
+              await publishText(visibleText());
             }
           }
         } else {
@@ -1336,24 +1405,84 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
-    const outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
-      turn.handle = (await prepareSession(contained, prepared)).handle;
+    let requestTextStart = 0;
+    let requestToolStart = 0;
+    const takeBackendError = (mayRetry: boolean) => {
+      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      const body = notice?.[1] ?? "";
+      const backend = AGY_BACKEND_ERROR.exec(body);
+      if (
+        !notice ||
+        (!backend &&
+          (body !== AGY_VERIFICATION_REQUIRED ||
+            text.slice(requestTextStart, notice.index).trim() ||
+            toolUpdates.size > requestToolStart))
+      ) {
+        return undefined;
+      }
+      text = text.slice(0, notice.index).trimEnd();
+      if (isSilentReplyText(text)) {
+        sawSilentSegment = true;
+        text = "";
+      }
+      if (!backend) {
+        return {
+          retry: false,
+          error: new Error(
+            `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+            {
+              cause: new ProviderAuthFailure("provider_unavailable", {
+                providerDetail:
+                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+              }),
+            },
+          ),
+        };
+      }
+      const [, code, httpStatus, message] = backend;
+      const status = Number(httpStatus);
+      return {
+        retry:
+          mayRetry &&
+          (status === 429 ||
+            status >= 500 ||
+            (status === 404 && Boolean(text || sawSilentSegment || reasoning || toolUpdates.size))),
+        error: Object.assign(
+          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+          { status, code },
+        ),
+      };
+    };
+    let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
+      const refreshed = await prepareSession(contained, prepared);
+      turn.handle = refreshed.handle;
+      antigravity = refreshed.advertisesAntigravity;
     });
     assertActive();
     finishSegment();
+    let backendError = takeBackendError(true);
+    if (
+      backendError?.retry &&
+      !approvalFailure &&
+      outcome.terminalStatus !== "cancelled" &&
+      !promptStop.signal.aborted
+    ) {
+      await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
+      assertActive();
+      requestTextStart = text.length;
+      requestToolStart = toolUpdates.size;
+      turn.text = AGY_RETRY_PROMPT;
+      turn.requestId = retryRequestId(requestId);
+      delete turn.attachments;
+      outcome = await consumeAcpTurnStream(stream);
+      assertActive();
+      finishSegment();
+      backendError = takeBackendError(false);
+    }
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
-    if (mayBeAccountCheck() && text.trim() === ACCOUNT_CHECK_REPLY) {
-      text = "";
-      accountCheckFailed = true;
-      throw new Error(
-        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
-        {
-          cause: new ProviderAuthFailure("provider_unavailable", {
-            providerDetail:
-              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
-          }),
-        },
-      );
+    if (backendError) {
+      backendFailed = true;
+      throw approvalFailure ?? backendError.error;
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
@@ -1402,7 +1531,28 @@ export async function runAcpHarnessAttempt(params: {
       }
       return undefined;
     });
-    const usage = finalStatus?.usage?.perRequest?.[requestId];
+    const [firstUsage, retryUsage] = [requestId, retryRequestId(requestId)].map(
+      (id) => finalStatus?.usage?.perRequest?.[id],
+    );
+    const addUsage = (a: number | undefined, b: number | undefined) =>
+      a === undefined || b === undefined ? (a ?? b) : a + b;
+    const requestTotal = (request: NonNullable<typeof firstUsage>) =>
+      request.totalTokens ??
+      (request.inputTokens ?? 0) +
+        (request.outputTokens ?? 0) +
+        (request.cachedReadTokens ?? 0) +
+        (request.cachedWriteTokens ?? 0);
+    const usage =
+      firstUsage && retryUsage
+        ? {
+            inputTokens: addUsage(firstUsage.inputTokens, retryUsage.inputTokens),
+            outputTokens: addUsage(firstUsage.outputTokens, retryUsage.outputTokens),
+            cachedReadTokens: addUsage(firstUsage.cachedReadTokens, retryUsage.cachedReadTokens),
+            cachedWriteTokens: addUsage(firstUsage.cachedWriteTokens, retryUsage.cachedWriteTokens),
+            thoughtTokens: addUsage(firstUsage.thoughtTokens, retryUsage.thoughtTokens),
+            totalTokens: requestTotal(firstUsage) + requestTotal(retryUsage),
+          }
+        : (firstUsage ?? retryUsage);
     assertActive();
     const inputTokens = usage?.inputTokens ?? 0;
     const outputTokens = usage?.outputTokens ?? 0;
@@ -1488,7 +1638,11 @@ export async function runAcpHarnessAttempt(params: {
     )) {
       await append(message, idempotencyKey, "tool");
     }
-    const written = await append(assistant, assistantItemId, "assistant");
+    const written = await append(
+      handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
+      assistantItemId,
+      "assistant",
+    );
     assistant = written.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
@@ -1563,7 +1717,7 @@ export async function runAcpHarnessAttempt(params: {
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || accountCheckFailed,
+      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
     },
     itemLifecycle: {
       startedCount: toolMetas.length,
