@@ -243,7 +243,15 @@ export class SensitiveSnapshotValues {
     }
   }
 
-  redactLinkText(text: string): string {
+  redactLinkText(text: string, ariaLabel?: string): string {
+    // The DOM can include decorations excluded from the accessibility tree.
+    if (
+      ariaLabel &&
+      (this.maskedLinkLabels.has(linkLabelKey(ariaLabel)) ||
+        this.redactLabel(ariaLabel, 120) === REDACTED_FIELD_VALUE)
+    ) {
+      return REDACTED_FIELD_VALUE;
+    }
     // Match the complete display text. A masked "Account" must not hide "Account settings".
     const label = linkLabelKey(text);
     return this.maskedLinkLabels.has(label) ? REDACTED_FIELD_VALUE : this.redactLabel(text, 120);

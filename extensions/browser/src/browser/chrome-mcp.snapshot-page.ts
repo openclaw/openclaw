@@ -29,12 +29,13 @@ export async function collectChromeMcpSnapshotUrls(
       for (const anchor of document.querySelectorAll("a[href]")) {
         const href = anchor.href || "";
         if (!href || seen.has(href)) continue;
-        const text = (anchor.innerText || anchor.textContent || anchor.getAttribute("aria-label") || "")
+        const ariaLabel = anchor.getAttribute("aria-label")?.trim().slice(0, 121);
+        const text = (anchor.innerText || anchor.textContent || ariaLabel || "")
           .replace(/\\s+/g, " ")
           .trim()
           .slice(0, 121) || href;
         seen.add(href);
-        out.push({ text, url: href });
+        out.push({ text, url: href, ariaLabel });
         if (out.length >= 100) break;
       }
       return out;
@@ -42,8 +43,11 @@ export async function collectChromeMcpSnapshotUrls(
   }).catch(() => []);
   return Array.isArray(result)
     ? result.filter(
-        (entry: unknown): entry is { text: string; url: string } =>
-          isRecord(entry) && typeof entry.text === "string" && typeof entry.url === "string",
+        (entry: unknown): entry is SnapshotUrlEntry =>
+          isRecord(entry) &&
+          typeof entry.text === "string" &&
+          typeof entry.url === "string" &&
+          (entry.ariaLabel === undefined || typeof entry.ariaLabel === "string"),
       )
     : [];
 }

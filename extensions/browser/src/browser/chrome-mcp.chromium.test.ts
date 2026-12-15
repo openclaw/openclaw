@@ -229,6 +229,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         <a href="https://example.test/b" aria-label="GoldPine">Pine ↗</a>
         <a href="https://example.test/c" aria-label="GoldPine Account">Account</a>
         <a href="https://example.test/d">Account settings</a>
+        <input type="password" value="OakCloud">
+        <a href="https://example.test/e" aria-label="OakCloud">Oak<span aria-hidden="true"> ↗</span></a>
+        <a href="https://example.test/f" aria-label="OakCloud">Cloud<span aria-hidden="true"> ↗</span></a>
         <a href="https://example.test/clean">Proceed</a>
         <input aria-label="PIN" type="password" value="SECRET-PIN">
         <select aria-label="Action">
@@ -274,7 +277,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           "Account settings -> https://example.test/d",
         );
         expect(JSON.stringify(response.body)).not.toMatch(
-          /SECRET-|Alpha|Beta|Gamma|123 456|Frost|Cedar|Snow|Birch|Gold|Pine/,
+          /SECRET-|Alpha|Beta|Gamma|123 456|Frost|Cedar|Snow|Birch|Gold|Pine|Oak|Cloud/,
         );
         await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
         await page

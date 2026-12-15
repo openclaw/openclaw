@@ -2,6 +2,7 @@ import type { SensitiveSnapshotValues } from "./sensitive-field-values.js";
 
 export type SnapshotUrlEntry = {
   text: string;
+  ariaLabel?: string;
   url: string;
 };
 
@@ -15,7 +16,7 @@ export function appendSnapshotUrls(
   }
   const lines = urls.map(
     (entry, index) =>
-      `${index + 1}. ${sensitive.redactLinkText(entry.text) || entry.url} -> ${entry.url}`,
+      `${index + 1}. ${sensitive.redactLinkText(entry.text, entry.ariaLabel) || entry.url} -> ${entry.url}`,
   );
   return `${snapshot}\n\nLinks:\n${lines.join("\n")}`;
 }

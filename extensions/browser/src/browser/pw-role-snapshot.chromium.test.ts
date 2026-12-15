@@ -380,6 +380,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="https://example.test/b" aria-label="GoldPine">Pine ↗</a>
           <a href="https://example.test/c" aria-label="GoldPine Account">Account</a>
           <a href="https://example.test/d">Account settings</a>
+          <input type="password" value="OakCloud">
+          <a href="https://example.test/e" aria-label="OakCloud">Oak<span aria-hidden="true"> ↗</span></a>
+          <a href="https://example.test/f" aria-label="OakCloud">Cloud<span aria-hidden="true"> ↗</span></a>
           <a href="https://example.test/clean">Proceed</a>
           <p id="hint">Code SECRET-OTP-123</p>
           <input aria-label="PIN" type="password" value="SECRET-PIN">
@@ -512,7 +515,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(result.snapshot).toContain("1. [redacted] -> https://example.test/");
             expect(result.snapshot).toContain("Proceed -> https://example.test/clean");
             expect(result.snapshot).toContain("Account settings -> https://example.test/d");
-            expect(result.snapshot).not.toMatch(/Frost|Cedar|Snow|Birch|Gold|Pine/);
+            expect(result.snapshot).not.toMatch(/Frost|Cedar|Snow|Birch|Gold|Pine|Oak|Cloud/);
           }
           await page.locator("#pw").evaluate((input) => input.setAttribute("type", "text"));
           await page

@@ -23,13 +23,11 @@ export async function collectSnapshotUrls(page: Page | Frame): Promise<SnapshotU
         if (!href || seen.has(href)) {
           continue;
         }
+        const ariaLabel = anchor.getAttribute("aria-label")?.trim().slice(0, 121);
         const text =
-          (anchor.textContent || anchor.getAttribute("aria-label") || "")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 121) || href;
+          (anchor.textContent || ariaLabel || "").replace(/\s+/g, " ").trim().slice(0, 121) || href;
         seen.add(href);
-        out.push({ text, url: href });
+        out.push({ text, url: href, ariaLabel });
         if (out.length >= 100) {
           break;
         }
