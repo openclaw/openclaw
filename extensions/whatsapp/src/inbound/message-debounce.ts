@@ -174,13 +174,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       }
       const turns = entries.length > 1 ? splitTurns(entries) : undefined;
       let { admission, completion } = flushTurn(turns?.[0] ?? entries, createFlush);
-      for (let i = 1; turns && i < turns.length; i++) {
-        const next = admission.then(() => flushTurn(turns[i]!, createFlush));
-        admission = next.then((flush) => flush.admission);
-        completion = Promise.all([
-          completion.catch(options.onError),
-          next.then((flush) => flush.completion),
-        ]).then(() => {});
+      if (turns) {
+        for (let i = 1; i < turns.length; i++) {
+          const next = admission.then(() => flushTurn(turns[i]!, createFlush));
+          admission = next.then((flush) => flush.admission);
+          completion = Promise.all([
+            completion.catch(options.onError),
+            next.then((flush) => flush.completion),
+          ]).then(() => {});
+        }
       }
       activeFlushes.add(completion);
       options.onPendingWorkChanged();

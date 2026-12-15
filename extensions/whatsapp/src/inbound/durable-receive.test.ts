@@ -349,7 +349,6 @@ describe("WhatsApp durable receive", () => {
     }
   });
   const mixedReplay = {
-    holdBeforeOwner: true,
     batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
     uncheckpointed: ["legacy-2", "C2"],
     live: ["A1\nA2", "legacy-2", "C2"],
@@ -392,8 +391,13 @@ describe("WhatsApp durable receive", () => {
       sameSender: true,
       live: ["A1\nB", "C2", "A2"],
     },
-    { ...mixedReplay, scenario: "mixed replay with debounce disabled" },
-    { ...mixedReplay, scenario: "mixed replay with debounce enabled", debounceOnRestart: true },
+    { ...mixedReplay, holdBeforeOwner: true, scenario: "mixed replay with debounce disabled" },
+    {
+      ...mixedReplay,
+      holdBeforeOwner: true,
+      scenario: "mixed replay with debounce enabled",
+      debounceOnRestart: true,
+    },
     {
       scenario: "three interleaved turns at the same millisecond with debounce disabled on restart",
       batches: [["A1", "A2"], ["B"], ["C2"]],
