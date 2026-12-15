@@ -196,8 +196,12 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       (entry) => normalizeProviderId(entry.provider) === id,
     );
     const profiles = owner?.profiles.filter((profile) => profile.type === "api_key") ?? [];
+    const defaultId = resolveDefaultTokenProfileId(id);
     const saved = profiles.map((profile) => ({
-      value: profile.profileId,
+      value:
+        profile.configuredForProvider && profile.profileId === defaultId
+          ? "config"
+          : profile.profileId,
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
       configured: profile.configuredForProvider,
@@ -206,7 +210,6 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
     if (owner?.apiKey?.source !== "config") {
       return saved;
     }
-    const defaultId = resolveDefaultTokenProfileId(id);
     const shared = saved.find((key) => key.profileId === defaultId);
     return [
       ...saved,
