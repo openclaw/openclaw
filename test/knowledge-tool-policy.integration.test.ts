@@ -162,12 +162,13 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const text = "The gallery pass is valid from " + start + " until it expires on " + end;
   const annual = "The 2025 gallery pass expires on " + end + ".";
   const day = "The gallery pass expires on May 1, 2025.";
+  const permit = "The permit was issued on 2025-04-01 and expires on " + end + ".";
   const timed = "The pass expires on 2025-05-01 17:00 UTC.";
   const noon = "The gallery pass expires on May 1, 2025 at noon.";
   const old = "The permit expires on May 1, 2025.";
   const original = old + " Keep the receipt.\nAnother note.";
   const clock = "The pass expires at 5pm UTC on May 1, 2025.";
-  const note = [text, annual, day, timed, noon, clock, original].join("\n\n");
+  const note = [text, annual, day, permit, timed, noon, clock, original].join("\n\n");
   const { f, file, workspace } = await openImport(note);
   const save = (
     bounds: { valid_from?: string; expires_at?: string },
@@ -183,7 +184,7 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
-  for (const claim of [annual, day]) {
+  for (const claim of [annual, day, permit]) {
     expect((await save({ expires_at: end }, claim)).saved).toBe(1);
   }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
