@@ -119,9 +119,13 @@ it.each(["missing tip", "present tip", "unreferenced object"])(
     expect(reported).toBe(true);
     expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
     expect(await rawRef("refs/remotes/origin/retired")).toBe(`${retired}\n`);
-    expect((await executeGitCommand(clone, ["cat-file", "-t", tip], { env })).code).toBe(
-      kind === "missing tip" ? 0 : 128,
-    );
+    expect(
+      (
+        await executeGitCommand(clone, ["cat-file", "-t", tip], {
+          env: { ...env, GIT_ALLOW_PROTOCOL: "" },
+        })
+      ).code,
+    ).toBe(kind === "missing tip" ? 0 : 128);
   },
 );
 
