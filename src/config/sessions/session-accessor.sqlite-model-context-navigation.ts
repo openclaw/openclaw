@@ -8,9 +8,16 @@ import {
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
+  createSqliteQueryCache,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
+import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import {
@@ -20,14 +27,23 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
+
+const verifiedMessagePrefixes = createSqliteQueryCache(
+  () =>
+    new Map<string, { token: string; start: number; version: SessionTranscriptContextVersion }>(),
+);
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -85,11 +101,15 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
-  options?: { includeObservedSeqs?: boolean },
+  options: { kind: "model" | "messages"; throughEntryId?: string },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (projection.hasUnindexedPrefix) {
+      if (
+        projection.hasUnindexedPrefix ||
+        (options.throughEntryId !== undefined &&
+          projection.state.leafEventId !== options.throughEntryId)
+      ) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
@@ -137,6 +157,19 @@ export function readCompactedModelContextNavigation(
           activeRows.where("active.active_position", ">=", start),
         ),
       );
+      const token =
+        options.kind === "messages" &&
+        projection.version.generation !== null &&
+        !hasUncommittedSqliteWrites(database.db)
+          ? readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
+          : undefined;
+      const verified =
+        token === undefined ? undefined : verifiedMessagePrefixes(database.db).get(sessionId);
+      const reusePrefix =
+        verified !== undefined &&
+        verified.token === token &&
+        verified.start === start &&
+        sameSessionTranscriptContextVersion(verified.version, projection.version);
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -186,7 +219,7 @@ export function readCompactedModelContextNavigation(
       );
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
-      for (const row of prefix) {
+      for (const row of reusePrefix ? [] : prefix) {
         if (row.event_id === null || row.event_type === null) {
           return undefined;
         }
@@ -255,6 +288,15 @@ export function readCompactedModelContextNavigation(
         if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
           return undefined;
         }
+        if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
+          return undefined;
+        }
+        if (
+          entry.parentId === entry.id ||
+          (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
+        ) {
+          return undefined;
+        }
         let placement: BackgroundResultPlacement | undefined;
         try {
           placement = readBackgroundResultPlacement(entry);
@@ -267,11 +309,17 @@ export function readCompactedModelContextNavigation(
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
+      if (token !== undefined && !reusePrefix && pending.size === 0) {
+        const prefixes = verifiedMessagePrefixes(database.db);
+        prefixes.delete(sessionId);
+        prefixes.set(sessionId, { token, start, version: projection.version });
+        pruneMapToMaxSize(prefixes, 64);
+      }
       return {
         rows,
         entries,
         observedSeqs:
-          options?.includeObservedSeqs === false
+          options.kind === "messages"
             ? []
             : readCompactedModelContextPageSequences(
                 database,

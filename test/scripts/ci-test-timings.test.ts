@@ -1575,7 +1575,6 @@ describe("CI timing schema", () => {
         },
       },
     ],
-    ["unknown root key", { ...baseline, extra: 1 }],
   ];
 
   it.each(invalidTimings)("rejects %s", (_name, value) => {

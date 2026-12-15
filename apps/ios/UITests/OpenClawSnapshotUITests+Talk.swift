@@ -56,10 +56,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(talk.waitForExistence(timeout: 8))
         talk.tap()
         XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].exists)
-        // Talk hides the model chip; the row under the card takes its place.
+        XCTAssertTrue(app.staticTexts["Sign-in failed for this model"].waitForExistence(timeout: 3))
+        // Talk hides the model chip; the status strip above the composer keeps Sign in, with no second row.
         XCTAssertFalse(app.buttons["chat-composer-inline-model"].exists)
-        let signIn = app.buttons["chat-model-sign-in"]
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
+        let signIn = app.buttons["Sign in again"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 3))
         XCTAssertEqual(signIn.label, "Sign in again")
         self.attachScreenshot(named: "talk-model-auth-failed")
@@ -180,6 +181,26 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(status.waitForNonExistence(timeout: 3))
         self.waitForValue("Keep this draft", of: input)
         XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))
+    }
+
+    func testTalkKeepsAudioRetryButNotPlay() throws {
+        let app = try self.launchTalkFixture(
+            "listening",
+            live: false,
+            extra: ["--openclaw-resource-tile-fixture", "--openclaw-talk-fixture-start-after", "14"])
+        let play = app.buttons.matching(NSPredicate(format: "label == %@", "Play"))
+        XCTAssertTrue(play.element(boundBy: 1).waitForExistence(timeout: 8))
+        play.element(boundBy: 1).tap()
+        let retry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Audio unavailable")).firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 25))
+        let notice = app.staticTexts.matching(
+            NSPredicate(format: "label == %@", "Available after Talk mode or voice input finishes."))
+        XCTAssertTrue(notice.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(notice.count, 1, "Only the playable tile explains the block")
+        XCTAssertFalse(play.firstMatch.isEnabled)
+        XCTAssertTrue(retry.isEnabled)
+        self.attachScreenshot(named: "talk-audio-retry")
     }
 
     private func waitForLabel(_ label: String, of element: XCUIElement, timeout: TimeInterval = 3) {

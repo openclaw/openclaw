@@ -260,6 +260,7 @@ export function canApplySessionListSnapshot(
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
       existing.sessionId !== next.sessionId ||
       existing.kind !== next.kind ||
+      (sortBy === "activity" && next.createdVia === "cron") ||
       (options.excludeDock !== false && (existing.isDock === true || next.isDock === true)) ||
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
