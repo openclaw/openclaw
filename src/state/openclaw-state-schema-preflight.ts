@@ -39,6 +39,7 @@ import {
 import { inspectOpenClawStateOwnershipFromDatabase } from "./openclaw-state-ownership.js";
 import { inspectCurrentStateStartupSchema } from "./openclaw-state-schema-inspection.js";
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
+import type { StateStartupVerification } from "./openclaw-state-startup-verification.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
 
 export type StateSchemaInspectionInput = {
@@ -55,6 +56,8 @@ export type StateSchemaInspection = {
   registeredDatabases?: { agentId: string; path: string }[];
   deletionJournal?: AgentDeletionJournalDisposition;
   inspectionErrors: unknown[];
+  freshFullVerificationAt?: number;
+  startupVerification?: StateStartupVerification;
   startupMetrics?: {
     stateIntegrityCheckCount: number;
     stateIntegrityMs: number;
@@ -166,6 +169,9 @@ export function inspectStateDatabaseSchema(
               })
             : undefined,
         );
+        if (runtime && contentVersion === supportedVersion) {
+          inspection.freshFullVerificationAt = Date.now();
+        }
         if (metrics) {
           metrics.stateIntegrityMs = performance.now() - integrityStartedAt;
         }

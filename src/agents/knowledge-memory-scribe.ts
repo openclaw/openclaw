@@ -34,6 +34,7 @@ const savedMemoryRecovery = {
   "plugin-required": "Install or update the Memory LanceDB plugin and allow it to run.",
   incomplete:
     "A saved memory was only partly copied. Restore the exact version you started copying.",
+  "source-changed": "Saved memories changed during the copy.",
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {

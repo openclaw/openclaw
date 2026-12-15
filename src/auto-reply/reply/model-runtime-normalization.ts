@@ -1,5 +1,8 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core";
-import { normalizeOptionalAgentRuntimeId } from "../../agents/agent-runtime-id.js";
+import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+} from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -134,7 +137,17 @@ export async function prepareModelSelectionRuntime(params: {
   let validateRuntimeSelection: (() => string | undefined) | undefined;
   let harness: AgentHarnessImplementation | undefined;
   let inheritedCliRuntime: string | undefined;
-  let needsRuntimeChoice = runtime.kind === "set";
+  const savedRuntime =
+    runtime.kind === "unchanged"
+      ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
+      : undefined;
+  const requestedRuntime =
+    runtime.kind === "set"
+      ? runtime.runtime
+      : isDefaultAgentRuntimeId(savedRuntime)
+        ? undefined
+        : savedRuntime;
+  let needsRuntimeChoice = requestedRuntime !== undefined;
   const runtimeFacts = {
     agentId: params.agentId,
     provider: params.provider,
@@ -158,18 +171,14 @@ export async function prepareModelSelectionRuntime(params: {
         authProfileId: sessionEntry?.authProfileOverride,
       });
     }
-    needsRuntimeChoice = Boolean(
+    needsRuntimeChoice ||= Boolean(
       selected?.nativeRuntime ||
       effectiveRuntime !== "openclaw" ||
       inheritedCliRuntime ||
       (policy.forcedByEnvironment && policy.runtime !== "openclaw"),
     );
   }
-  if (
-    runtime.kind === "set" &&
-    runtime.runtime === "openclaw" &&
-    !sessionEntry?.authProfileOverride
-  ) {
+  if (requestedRuntime === "openclaw" && !sessionEntry?.authProfileOverride) {
     const requiredProfile = params.cfg.cloudWorkers?.requiredProfile;
     const workerProfile = requiredProfile
       ? params.cfg.cloudWorkers?.profiles?.[requiredProfile]
@@ -190,11 +199,8 @@ export async function prepareModelSelectionRuntime(params: {
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: runtime.kind === "set" ? runtime.runtime : undefined,
-      preferredRuntimeId:
-        (runtime.kind === "unchanged"
-          ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
-          : undefined) ?? inheritedCliRuntime,
+      runtimeId: requestedRuntime,
+      preferredRuntimeId: inheritedCliRuntime,
     });
     if (choice.kind === "unavailable") {
       return { status: "rejected", reason: "invalid-runtime", message: choice.message };
