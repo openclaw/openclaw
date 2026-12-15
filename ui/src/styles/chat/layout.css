@@ -463,44 +463,56 @@ openclaw-pending-session-create {
 }
 
 @scope (.chat-main__conversation-column) {
-  .chat-topbar-notices--recall,
-  .chat-topbar-notices--worker,
-  .chat-gutter-stack:has(.chat-topbar-notices--recall, .chat-topbar-notices--worker) {
-    position: static;
-    order: -1;
-    align-self: center;
-    flex: none;
-    transform: none;
+  :scope {
+    --chat-notice-height: 4rem;
   }
 
-  .chat-topbar-notices.chat-topbar-notices--recall,
-  .chat-topbar-notices.chat-topbar-notices--worker {
-    display: flex;
-    flex-direction: column;
+  .chat-thread-viewport {
+    margin-block-start: min(var(--chat-notice-height), 25cqh);
+  }
+
+  .chat-thread {
+    --chat-thread-padding-top: 6px;
+  }
+
+  .chat-topbar-notices {
+    width: min(60rem, calc(100% - 28px));
+    max-width: none;
+    max-height: min(calc(var(--chat-notice-height, 4rem) - 10px), 23cqh);
     justify-content: safe center;
-    width: min(34rem, 100%);
-    height: min(5rem, 35cqh);
-    gap: 4px;
-    overflow-y: auto;
-  }
-
-  .chat-topbar-notices--worker.chat-topbar-notices--recall {
-    height: min(10rem, 40cqh);
+    overflow: auto;
   }
 
   .chat-topbar-notices > .callout {
     flex: none;
     max-width: 100%;
+    padding: 5px 10px;
     overflow-wrap: anywhere;
   }
 
-  .chat-error__retry {
+  .chat-topbar-notices .callout__body {
+    flex-wrap: nowrap;
+  }
+
+  .chat-topbar-notices .btn {
     min-height: 36px;
   }
 
-  .chat-topbar-notices .callout__content {
-    max-height: min(16rem, 32cqh);
-    overflow: auto;
+  @container (max-width: 760px) {
+    .chat-thread-viewport,
+    .chat-topbar-notices {
+      --chat-notice-height: 6.25rem;
+    }
+
+    .chat-topbar-notices {
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .chat-topbar-notices > .callout {
+      padding-block: 3px;
+      line-height: 1.3;
+    }
   }
 }
 

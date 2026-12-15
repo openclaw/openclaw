@@ -613,11 +613,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const header = paneHeader && {
       header: paneHeader,
       notice:
-        !conversationVisible && chatProps.error
+        !conversationVisible && (chatProps.error || chatProps.recallError)
           ? {
               error: chatProps.error,
               errorDetail: chatProps.errorDetail,
-              onRetryError: chatProps.onRetryError,
+              recallError: chatProps.recallError,
               onDismissError: chatProps.onDismissError,
             }
           : undefined,

@@ -295,7 +295,6 @@ export function createPageState(
   state.handleChatInputHistoryKey = (input) =>
     handleChatInputHistoryKey(state, input, {
       load: async (messageId, sessionId) => {
-        setChatError(state, null);
         const result = await createSidebarFullMessageLoader(
           state,
           context.gateway,
@@ -313,7 +312,7 @@ export function createPageState(
           ? extractText(message)
           : null;
       },
-      onError: () => state.setRecoverableChatError(t("chat.composer.recallUnavailable")),
+      onError: () => setChatError(state, t("chat.composer.recallUnavailable")),
     });
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(

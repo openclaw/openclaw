@@ -3,7 +3,6 @@ import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts"
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { projectChatFields } from "./chat-field-projection.ts";
 
 const CHAT_INPUT_HISTORY_LIMIT = 100;
 
@@ -28,8 +27,7 @@ type ChatInputRecall = {
   pending?: {
     input: ChatInputHistoryKeyInput;
     request?: Promise<boolean>;
-    error?: string | null;
-    clearError?: () => void;
+    failed?: boolean;
     resume?: () => void;
   };
 };
@@ -41,7 +39,6 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
   connected: boolean;
-  lastError?: string | null;
   currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
@@ -80,7 +77,6 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
 }
 
 export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
-  state.chatInputRecall?.pending?.clearError?.();
   state.chatInputRecall = undefined;
 }
 
@@ -92,24 +88,6 @@ export function handleChatDraftChange(
   state.chatMentions = mentions ?? updateHumanMentions(state.chatMessage, next, state.chatMentions);
   state.chatMessage = next;
   resetChatInputHistoryNavigation(state);
-}
-
-function isCapped(message: unknown) {
-  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
-}
-
-export function hasCappedChatInput(messages: readonly unknown[] = []): boolean {
-  let inputs = 0;
-  for (let i = messages.length - 1; i >= 0 && inputs < CHAT_INPUT_HISTORY_LIMIT; i--) {
-    const entry = asOptionalRecord(messages[i]);
-    if (typeof entry?.role === "string" && entry.role.toLowerCase() === "user") {
-      if (isCapped(entry) && nativeHistoryMessageSourceId(entry)) {
-        return true;
-      }
-      inputs += 1;
-    }
-  }
-  return false;
 }
 
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
@@ -132,7 +110,8 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
     if (!text || !text.trim()) {
       continue;
     }
-    const truncated = isCapped(message);
+    const truncated =
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
     candidates.push({
       input: truncated ? { messageId: nativeHistoryMessageSourceId(message) } : text,
       ts: typeof entry.timestamp === "number" ? entry.timestamp : 0,
@@ -155,7 +134,7 @@ export function handleChatInputHistoryKey(
   input: ChatInputHistoryKeyInput,
   recovery?: {
     load: (messageId: string, sessionId: string | null | undefined) => Promise<string | null>;
-    onError: () => () => void;
+    onError: () => void;
   },
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
@@ -175,25 +154,16 @@ export function handleChatInputHistoryKey(
     if (up) {
       return recall.pending.request;
     }
-    recall.pending = undefined;
-    if (recall.index === -1) {
-      resetChatInputHistoryNavigation(state);
-    }
+    state.chatInputRecall = recall.index === -1 ? undefined : { ...recall, pending: undefined };
     return true;
   }
-  const round =
-    recall ??
-    projectChatFields<ChatInputRecall>(
-      {
-        sessionKey: state.sessionKey,
-        sessionId: state.currentSessionId,
-        items: collectChatInputHistory(state),
-        index: -1,
-        draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
-        pending: undefined,
-      },
-      ["pending"],
-    );
+  const round: ChatInputRecall = recall ?? {
+    sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId,
+    items: collectChatInputHistory(state),
+    index: -1,
+    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
+  };
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {
     index += up ? 1 : -1;
@@ -208,10 +178,7 @@ export function handleChatInputHistoryKey(
     return false;
   }
   const select = (message: string) => {
-    round.pending?.clearError?.();
-    round.pending = undefined;
-    round.index = index;
-    state.chatInputRecall = round;
+    state.chatInputRecall = { ...round, index, pending: undefined };
     state.chatMessage = message;
     state.chatMentions = [];
     return true;
@@ -223,30 +190,24 @@ export function handleChatInputHistoryKey(
     recovery?.onError();
     return false;
   }
-  state.chatInputRecall = round;
   const pending = recovery
     .load(text.messageId, round.sessionId)
     .catch(() => null)
     .then((full) => {
       if (
-        activeChatInputRecall(state) !== round ||
-        state.currentSessionId !== round.sessionId ||
-        round.pending?.request !== pending
+        activeChatInputRecall(state)?.pending?.request !== pending ||
+        state.currentSessionId !== round.sessionId
       ) {
         return false;
       }
       if (full === null) {
-        round.pending = undefined;
-        if (!state.lastError) {
-          const clearError = recovery.onError();
-          round.pending = { input, error: state.lastError, clearError };
-        }
+        state.chatInputRecall = { ...round, pending: { input, failed: true } };
         return false;
       }
       const normalized = full.replace(/\r\n?/g, "\n");
       round.items[index] = normalized;
       return select(normalized);
     });
-  round.pending = { input, request: pending };
+  state.chatInputRecall = { ...round, pending: { input, request: pending } };
   return pending;
 }

@@ -247,6 +247,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           navigate: this.context.navigate,
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
+    const recall = activeChatInputRecall(state);
     const publicationScope = this.captureConnectionScope();
     const readPublicationRow = () => {
       const row = selectedChatSessionRow(state);
@@ -652,14 +653,17 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeTalk: () => (providerPaused ? undefined : void state.toggleRealtimeTalk()),
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
-      onRetryError: state.lastError ? this.messageRecallRetry(state) : undefined,
-      onDismissError: () => {
-        const recall = activeChatInputRecall(state);
-        if (recall?.pending?.error && recall.pending.error === state.lastError) {
-          recall.pending = undefined;
-        }
-        dismissChatError(state);
-      },
+      recallError: recall?.pending?.failed
+        ? {
+            retry: this.messageRecallRetry(state),
+            dismiss: () => {
+              if (state.chatInputRecall === recall) {
+                state.chatInputRecall = { ...recall, pending: undefined };
+              }
+            },
+          }
+        : undefined,
+      onDismissError: () => dismissChatError(state),
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),

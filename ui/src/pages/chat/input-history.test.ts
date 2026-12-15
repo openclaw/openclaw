@@ -54,7 +54,7 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
       expect(state.chatMessage).toBe("Unsent draft");
     }
     if (action === "unavailable") {
-      expect(state.chatError).toBe("Couldn’t load the full text of your earlier message.");
+      expect(state.chatInputRecall?.pending?.failed).toBe(true);
     }
   },
 );
