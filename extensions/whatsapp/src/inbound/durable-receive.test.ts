@@ -391,11 +391,19 @@ describe("WhatsApp durable receive", () => {
       sameSender: true,
       live: ["A1\nB", "C2", "A2"],
     },
-    { ...mixedReplay, holdBeforeOwner: true, scenario: "mixed replay with debounce disabled" },
     {
-      ...mixedReplay,
+      scenario: "mixed replay with debounce disabled",
       holdBeforeOwner: true,
+      batches: mixedReplay.batches,
+      uncheckpointed: mixedReplay.uncheckpointed,
+      live: mixedReplay.live,
+    },
+    {
       scenario: "mixed replay with debounce enabled",
+      holdBeforeOwner: true,
+      batches: mixedReplay.batches,
+      uncheckpointed: mixedReplay.uncheckpointed,
+      live: mixedReplay.live,
       debounceOnRestart: true,
     },
     {
