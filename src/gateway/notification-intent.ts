@@ -367,7 +367,7 @@ export function approvalRequestDetail(
 }
 
 const ACCESS_PAGE_PATH = "access";
-const OPENCLAW_ID_JOIN_REVIEW_TITLE = "OpenClaw ID: Review join requests in Access";
+const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
@@ -395,7 +395,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Join request waiting for approval",
-      identifiedTitle: OPENCLAW_ID_JOIN_REVIEW_TITLE,
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -404,7 +404,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Node join request waiting for approval",
-      identifiedTitle: OPENCLAW_ID_JOIN_REVIEW_TITLE,
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
       path: ACCESS_PAGE_PATH,
     };
