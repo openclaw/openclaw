@@ -114,6 +114,7 @@ credentials, OpenClaw declines that delegated
 change. An admin with access to the computer running OpenClaw can inspect and
 apply it through the existing [config CLI](/cli/config#config-set-modes).
 For MCP server arguments, submit the complete `args` list for delegated review.
+The approval includes the currently configured command when one exists.
 OpenClaw declines individual indexed argument changes because the proposal does
 not include the surrounding arguments needed to identify credential values.
 Retry by submitting the complete updated list through the same delegated flow.

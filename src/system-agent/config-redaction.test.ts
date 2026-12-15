@@ -101,6 +101,25 @@ describe("configuration approval evidence", () => {
   );
 
   it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "includes the configured executable when replacing %s arguments",
+    (path) => {
+      const command = "C:\\tools\\runner\u202e.exe";
+      const server = { command, args: ["old-argument"] };
+      const config: OpenClawConfig = {
+        mcp: { servers: { docs: server } },
+        nodeHost: { mcp: { servers: { docs: server } } },
+        security: { installPolicy: { exec: { source: "exec", ...server } } },
+      };
+      setRuntimeConfigSnapshot(config, config);
+      expect(
+        configSet(`${path}.args`, ["--token", "synthetic-secret", "visible-argument"]),
+      ).toEqual({
+        description: `set config ${path}.args to ["--token","<redacted>","visible-argument"]\nCurrent command: "C:\\\\tools\\\\runner\\u202e.exe"`,
+      });
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
     "redacts values introduced by adjacent credential flags at %s",
     (path) => {
       for (const flag of ["--password", "${SYNTHETIC_FLAG:---password}"]) {
@@ -727,9 +746,17 @@ describe("configuration approval evidence", () => {
                       command: { type: "string" },
                     },
                   },
+                  ordinary: {
+                    type: "object",
+                    properties: {
+                      source: { type: "string" },
+                      provider: { type: "string" },
+                      id: { type: "string" },
+                    },
+                  },
                 },
               },
-              uiHints: { payload: { sensitive: true } },
+              uiHints: { payload: { sensitive: true }, "ordinary.id": { sensitive: true } },
             },
           },
         },
@@ -750,6 +777,16 @@ describe("configuration approval evidence", () => {
             command: "/usr/bin/true",
           }),
         ).toEqual({ unavailable: true });
+        expect(
+          configSet("channels.proofchat.ordinary", {
+            source: "env",
+            provider: "default",
+            id: "SYNTHETIC_CREDENTIAL",
+          }),
+        ).toEqual({
+          description:
+            'set config channels.proofchat.ordinary to {"source":"env","provider":"default","id":"<redacted>"}',
+        });
       },
       { config },
     );

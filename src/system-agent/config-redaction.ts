@@ -568,7 +568,13 @@ export function describeSystemAgentConfigApproval(
         unavailable = true;
         return "<redacted>";
       }
-      return value;
+      if (
+        !CONFIG_SECRET_REF_FIELDS.some(
+          (field) => resolveConfigUiHint([...parts, field], metadata.uiHints)?.sensitive === true,
+        )
+      ) {
+        return value;
+      }
     }
     if (!recordDestination && typeof value === "string" && parseEnvTemplateSecretRef(value)) {
       return value;
@@ -627,6 +633,18 @@ export function describeSystemAgentConfigApproval(
           id: operation.id,
         };
   const projected = project(parts, value);
+  const currentCommandPath = [...parts.slice(0, -1), "command"];
+  const currentCommand =
+    contextualArgsConfigPathKind(parts) === "array"
+      ? getAtPath(
+          getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(),
+          currentCommandPath,
+        ).value
+      : undefined;
+  const commandContext =
+    typeof currentCommand === "string"
+      ? `\nCurrent command: ${escapeApprovalReviewJson(JSON.stringify(project(currentCommandPath, currentCommand)))}`
+      : "";
   if (unavailable) {
     return { unavailable: true };
   }
@@ -641,7 +659,7 @@ export function describeSystemAgentConfigApproval(
     };
   }
   return {
-    description: `set config ${formatSystemAgentConfigReviewPath(operation.path)} to ${escapeApprovalReviewJson(JSON.stringify(projected))}`,
+    description: `set config ${formatSystemAgentConfigReviewPath(operation.path)} to ${escapeApprovalReviewJson(JSON.stringify(projected))}${commandContext}`,
   };
 }
 
