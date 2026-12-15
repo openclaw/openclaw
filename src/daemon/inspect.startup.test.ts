@@ -719,6 +719,7 @@ describe("inventory projections", () => {
     "@call openclaw status",
     'cd /d "C:/npm"\r\ncd "D:/other"\r\nnode .\\node_modules\\openclaw\\dist\\entry.js --version',
     'cd /d "C:/npm/node_modules/openclaw"\r\nnode .\\dist\\entry.js --version',
+    'cd /d "C:/npm/node_modules/openclaw"\r\nbun .\\dist\\entry.js --version',
     'node.exe "C:/npm/node_modules/openclaw/openclaw.mjs" status',
     'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
   ])("checks a Startup command without managing its batch file: %s", async (command) => {
@@ -730,7 +731,7 @@ describe("inventory projections", () => {
     const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot);
     await fs.writeFile(
       file,
-      `@echo off\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
+      `@echo off\r\ntype C:/clawdbot/readme.txt\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
     );
     await expect(blocked()).resolves.toBe(false);
     await fs.writeFile(file, command);

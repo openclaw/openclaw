@@ -455,10 +455,10 @@ export function detectLauncherGatewayMarker(
         continue;
       }
     }
-    if (npmCommands && (command.includes("node") || command.includes("openclaw"))) {
+    if (npmCommands) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
       const marker = detectWindowsServiceExecutionMarker(args, cwd, npmCommands, text);
-      if (marker) {
+      if (marker && (command.includes("node") || command.includes("openclaw"))) {
         return marker;
       }
       if (args[0]?.toLowerCase() === "start") {
