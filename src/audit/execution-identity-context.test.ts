@@ -361,15 +361,22 @@ describe("execution identity context storage", () => {
     if (isPostgresSqlConnection(opened.db)) {
       throw new Error("expected SQLite state database");
     }
-    const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
-      if (sql.includes('from "execution_identity_contexts"') && sql.includes("count(*)")) {
-        return "count";
-      }
-      if (sql.startsWith('delete from "execution_identity_contexts"')) {
-        return "delete";
-      }
-      return null;
-    });
+    const work = trackSqliteStatementExecutions(
+      opened.db,
+      ["count", "delete", "freshness"],
+      (sql) => {
+        if (/\bdata_version\b/iu.test(sql)) {
+          return "freshness";
+        }
+        if (sql.includes('from "execution_identity_contexts"') && sql.includes("count(*)")) {
+          return "count";
+        }
+        if (sql.startsWith('delete from "execution_identity_contexts"')) {
+          return "delete";
+        }
+        return null;
+      },
+    );
     try {
       for (let i = 0; i < 5; i++) {
         store.prepare(`run-cached-${i}`, {
@@ -401,6 +408,7 @@ describe("execution identity context storage", () => {
       }
       expect(work.counts.count).toBe(1);
       expect(work.counts.delete).toBe(4);
+      expect(work.counts.freshness).toBe(0);
       expect(
         rows(opened.db, "SELECT context_id FROM execution_identity_contexts").map(
           (row) => row.context_id,

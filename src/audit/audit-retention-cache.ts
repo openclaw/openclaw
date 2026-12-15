@@ -1,11 +1,9 @@
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
-import { readSqliteDataVersion } from "../infra/sqlite-user-version.js";
 
 type AuditRetentionState = {
   rowCount: number;
   nextExpiryAt: number;
-  dataVersion: number;
 };
 
 type AuditRetentionPrunerConfig = {
@@ -32,23 +30,24 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       insertedAt: number,
       limits: { maxRows: number; pruneBatchRows: number },
     ): void {
-      stageSqliteTransactionState(db, {
-        commit: () => {},
-        rollback: () => cache.delete(db),
-        invalidate: () => cache.delete(db),
-      });
-      const dataVersion = readSqliteDataVersion(db);
-      const cached = dataVersion === undefined ? undefined : cache.get(db);
-      const retention =
-        cached && cached.dataVersion === dataVersion
-          ? {
-              rowCount: cached.rowCount + 1,
-              nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
-            }
-          : {
-              rowCount: config.readRowCount(db),
-              nextExpiryAt: readNextExpiryAt(db),
-            };
+      const cacheable = !isPostgresSqlConnection(db);
+      if (cacheable) {
+        stageSqliteTransactionState(db, {
+          commit: () => {},
+          rollback: () => cache.delete(db),
+          invalidate: () => cache.delete(db),
+        });
+      }
+      const cached = cacheable ? cache.get(db) : undefined;
+      const retention = cached
+        ? {
+            rowCount: cached.rowCount + 1,
+            nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
+          }
+        : {
+            rowCount: config.readRowCount(db),
+            nextExpiryAt: readNextExpiryAt(db),
+          };
       let remaining = limits.pruneBatchRows;
       let pruned = false;
       let staleCount = false;
@@ -70,14 +69,14 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
           }
         }
       }
-      if (dataVersion !== undefined) {
+      if (cacheable) {
         if (staleCount) {
           cache.delete(db);
         } else {
           if (pruned) {
             retention.nextExpiryAt = readNextExpiryAt(db);
           }
-          cache.set(db, { ...retention, dataVersion });
+          cache.set(db, retention);
         }
       }
     },

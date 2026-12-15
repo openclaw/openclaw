@@ -931,15 +931,22 @@ describe("execution decision facts", () => {
     if (isPostgresSqlConnection(opened.db)) {
       throw new Error("expected SQLite state database");
     }
-    const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
-      if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
-        return "count";
-      }
-      if (sql.startsWith('delete from "execution_decision_facts"')) {
-        return "delete";
-      }
-      return null;
-    });
+    const work = trackSqliteStatementExecutions(
+      opened.db,
+      ["count", "delete", "freshness"],
+      (sql) => {
+        if (/\bdata_version\b/iu.test(sql)) {
+          return "freshness";
+        }
+        if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
+          return "count";
+        }
+        if (sql.startsWith('delete from "execution_decision_facts"')) {
+          return "delete";
+        }
+        return null;
+      },
+    );
     try {
       for (let i = 0; i < 5; i++) {
         recordExecutionDecisionFactInDatabase(receipt(`cached-${i}`, 100 + i), {
@@ -975,6 +982,7 @@ describe("execution decision facts", () => {
       }
       expect(work.counts.count).toBe(1);
       expect(work.counts.delete).toBe(4);
+      expect(work.counts.freshness).toBe(0);
       expect(
         opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
       ).toEqual({ count: 3 });
