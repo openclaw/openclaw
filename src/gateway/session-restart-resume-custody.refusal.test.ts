@@ -25,9 +25,9 @@ beforeEach(() => {
 
 const DAY_MS = 24 * 60 * 60_000;
 const NOTICE =
-  "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
+  "OpenClaw did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
 const MISSING_SOURCE_NOTICE =
-  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+  "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 const target = () => ({
   agentId: "main",
   physicalAgentId: "main",

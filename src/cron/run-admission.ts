@@ -63,7 +63,7 @@ export function prepareCronRunAdmission(params: {
     throw new Error(
       result.status === "fail"
         ? result.error
-        : "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+        : "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
     );
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
