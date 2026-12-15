@@ -292,7 +292,16 @@ export class ImapAccountWatcher {
       { uid: true },
     )) {
       if (isImapUid(message.uid) && message.uid > cursor.lastSeenUid) {
-        if (!pending.has(message.uid) || message.size !== undefined) {
+        const previous = pending.get(message.uid);
+        if (
+          previous?.size !== undefined &&
+          message.size !== undefined &&
+          previous.size !== message.size
+        ) {
+          client.close();
+          throw new Error(`imap: conflicting message sizes for uid=${message.uid}`);
+        }
+        if (!previous || message.size !== undefined) {
           pending.set(message.uid, message);
         }
       }
@@ -325,7 +334,7 @@ export class ImapAccountWatcher {
               uid: true,
               internalDate: true,
               size: true,
-              source: { maxLength: MAX_SOURCE_BYTES },
+              source: true,
             },
             { uid: true },
           )
@@ -339,9 +348,10 @@ export class ImapAccountWatcher {
         if (this.scheduler.signal.aborted || this.client !== client) {
           return;
         }
-        if (oversized.includes(message)) {
+        const size = Math.max(message.size ?? 0, message.source?.length ?? 0);
+        if (size > MAX_SOURCE_BYTES) {
           this.options.context.logger.warn(
-            `imap: account=${this.options.accountId} uid=${message.uid} gate=message-too-large skipped email: ${message.size} bytes exceeds the ${MAX_SOURCE_BYTES}-byte source limit; original remains in mailbox`,
+            `imap: account=${this.options.accountId} uid=${message.uid} gate=message-too-large skipped email: ${size} bytes exceeds the ${MAX_SOURCE_BYTES}-byte source limit; original remains in mailbox`,
           );
         } else if (!(await this.processMessage(message, cursor.uidValidity))) {
           return;
@@ -405,7 +415,6 @@ export class ImapAccountWatcher {
       ReturnType<ImapWatcherOptions["runtime"]["hooks"]["dispatchHookAgentTurn"]>
     >;
     try {
-      const sourceTruncated = (message.size ?? 0) > MAX_SOURCE_BYTES;
       const body = account.includeBody ? (mail.text ?? "") : "";
       const snippet = truncateUtf16Safe(body.replace(/\s+/gu, " "), 240);
       const attachments = mail.attachments.flatMap((attachment) =>
@@ -420,7 +429,7 @@ export class ImapAccountWatcher {
         ...(body ? [body] : []),
       ].join("\n");
       let prompt = text;
-      if (!(Buffer.byteLength(text) <= account.maxBytes && !sourceTruncated)) {
+      if (Buffer.byteLength(text) > account.maxBytes) {
         const marker = "\n[truncated: email content exceeded the configured byte limit]";
         const available = Math.max(0, account.maxBytes - Buffer.byteLength(marker));
         prompt = `${truncateUtf8Prefix(text, available)}${marker}`;
