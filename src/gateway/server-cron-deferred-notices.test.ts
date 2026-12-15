@@ -310,6 +310,7 @@ it.each([
   "unread after rename",
   "recovered one-shot",
   "automatic retry",
+  "automatic retry corrected while enabled",
   "automatic retry interrupted",
   "automatic retry interrupted before separate enable",
   "automatic retry after reset",
@@ -454,6 +455,19 @@ it.each([
     if (automaticRetry) {
       const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
       expect(retryAt).toBeGreaterThan(now);
+      if (mode === "automatic retry corrected while enabled") {
+        now += 2;
+        expect(now).toBeLessThan(retryAt!);
+        const corrected = await cron.update(job.id, { schedule });
+        expect(corrected.state.nextRunAtMs).toBe(start + 2 * day);
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([[a], []]);
+        now = corrected.state.nextRunAtMs!;
+        await cron.run(job.id, "due");
+        expect(turns).toEqual([[a], [], [b, "future"]]);
+        expect(await noticeStore(job.id).count()).toBe(0);
+        return;
+      }
       if (mode === "automatic retry") {
         cron.stop();
         await cron.waitForIdle();

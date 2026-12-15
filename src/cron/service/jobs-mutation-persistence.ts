@@ -36,6 +36,10 @@ import { persistCronJobMutation, type captureCronJobMutationSource } from "./sto
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
+function hasRepeatingChecks(job: CronStoredJob) {
+  return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
+}
+
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
@@ -79,19 +83,17 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
+  const wasEnabled = isJobEnabled(previousJob);
   const disabling =
     (params.jobMutation.kind === "update" && params.jobMutation.patch.enabled === false) ||
-    (isJobEnabled(previousJob) && !isJobEnabled(nextJob));
-  const enabling = !isJobEnabled(previousJob) && isJobEnabled(nextJob);
+    (wasEnabled && !isJobEnabled(nextJob));
+  const resumesRepeating = !hasRepeatingChecks(previousJob) && hasRepeatingChecks(nextJob);
   const touchesReceiver =
     canReceiveDeferredSessionEvents(previousJob) || canReceiveDeferredSessionEvents(nextJob);
   const discardAll =
     disabling ||
     ownerChanged ||
-    (enabling &&
-      (!touchesReceiver ||
-        !isRecurringTimeSchedule(nextJob.schedule) ||
-        nextJob.trigger?.once === true));
+    (!wasEnabled && isJobEnabled(nextJob) && (!touchesReceiver || !resumesRepeating));
   const noticeContextChanged =
     scheduleChanged ||
     previousJob.agentId !== nextJob.agentId ||
@@ -99,10 +101,10 @@ export async function persistUpdatedJob(params: {
     previousJob.state.lastRunAtMs !== nextJob.state.lastRunAtMs ||
     previousJob.state.lastError !== nextJob.state.lastError;
   const pending =
-    !discardAll && !isJobEnabled(previousJob) && touchesReceiver && noticeContextChanged
+    !discardAll && (!wasEnabled || resumesRepeating) && touchesReceiver && noticeContextChanged
       ? await state.deps.planDeferredSessionEventEdit?.(previousJob)
       : undefined;
-  const recover = enabling ? pending?.overflow : undefined;
+  const recover = resumesRepeating ? pending?.overflow : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
@@ -195,11 +197,11 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (discardAll || pending) {
+  if (discardAll || (!wasEnabled && pending)) {
     await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (
     touchesReceiver &&
-    isJobEnabled(previousJob) &&
+    wasEnabled &&
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
     (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||

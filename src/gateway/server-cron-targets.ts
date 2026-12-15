@@ -1098,13 +1098,14 @@ export function createGatewayCronTargetResolver(
         const entries = await inbox(key).entries();
         const conversation = entries.length ? await currentConversation(job) : undefined;
         for (const { key: id, value } of entries) {
+          const waiting = waitingForRun(job, key, id, value);
           if (
+            waiting &&
             value.overflowForJobCreatedAtMs === job.createdAtMs &&
-            value.conversation === conversation &&
-            waitingForRun(job, key, id, value)
+            value.conversation === conversation
           ) {
             overflow.add(id);
-          } else {
+          } else if (!isJobEnabled(job) || (value.custody?.kind === "scheduled" && !waiting)) {
             discardOnEdit.push(id);
           }
         }
