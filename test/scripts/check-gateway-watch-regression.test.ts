@@ -317,7 +317,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
-it("reports a directory removed after its metadata was collected", () => {
+it.each(["ENOENT", "ENOTDIR"])("reports %s after directory metadata was collected", (code) => {
   const root = tempDirs.make("openclaw-watch-removed-directory-");
   const nested = path.join(root, "dist/nested");
   fs.mkdirSync(nested, { recursive: true });
@@ -332,11 +332,14 @@ it("reports a directory removed after its metadata was collected", () => {
     return result;
   });
   vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
-    if (String(args[0]) === nested && measured) fs.rmSync(nested, { recursive: true });
+    if (String(args[0]) === nested && measured) {
+      fs.rmSync(nested, { recursive: true });
+      if (code === "ENOTDIR") fs.writeFileSync(nested, "file");
+    }
     return readdir(...args);
   });
   const output = path.join(root, "evidence");
-  expect(() => writeSnapshot(output)).toThrow(/ENOENT/);
+  expect(() => writeSnapshot(output)).toThrow(code);
   expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toContain("dist/nested\n");
 });
 

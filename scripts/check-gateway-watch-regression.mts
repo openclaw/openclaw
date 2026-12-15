@@ -308,7 +308,7 @@ function snapshotTree(rootName: string): {
       if (
         code === "ENOENT" ||
         !current.collectPaths ||
-        (code === "ENOTDIR" && !current.collectStats && current.filePath !== rootPath)
+        (code === "ENOTDIR" && current.filePath !== rootPath)
       ) {
         if (current.collectStats) {
           failure ??= { error };
