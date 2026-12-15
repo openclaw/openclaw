@@ -33,6 +33,7 @@ import {
   resolveSuccessfulToolNames,
 } from "./run/run-attempt-result.js";
 import { createPendingToolMediaCarry } from "./run/tool-media-payloads.js";
+import type { EmbeddedRunAttemptResult } from "./run/types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { toNormalizedUsage } from "./usage-accumulator.js";
 
@@ -68,6 +69,14 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continuation = undefined;
     refresh.close();
   };
+  // Keeps what a superseded attempt already did or produced for the attempt that replaces it.
+  const carryAttempt = (attempt: EmbeddedRunAttemptResult) => {
+    for (const name of resolveSuccessfulToolNames(attempt)) {
+      successfulToolNames.add(name);
+    }
+    delivered = copyAttemptDeliveryState(attempt);
+    pendingToolMedia.capture(attempt);
+  };
 
   function buildContinuation(
     input: ContinuationInput,
@@ -83,11 +92,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      for (const name of resolveSuccessfulToolNames(attempt)) {
-        successfulToolNames.add(name);
-      }
-      delivered = copyAttemptDeliveryState(attempt);
-      pendingToolMedia.capture(attempt);
+      carryAttempt(attempt);
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
@@ -183,6 +188,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
     continueAfterAttempt,
     continueAfterSupersededRuntime,
+    carryAttempt,
     mergeToolMedia: pendingToolMedia.merge,
     applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,

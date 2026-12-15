@@ -549,8 +549,18 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       emitBlockReplySafely(payload, deferredToolMedia);
     }
   };
-  const clearDeferredBlockReplies = () => {
-    state.deferredBlockReplies.length = 0;
+  const clearDeferredBlockReplies = (options?: { keepToolMedia?: boolean }) => {
+    const replies = state.deferredBlockReplies.splice(0);
+    if (!options?.keepToolMedia) {
+      return;
+    }
+    // A discarded draft takes only its text: tool media it absorbed goes back to pending.
+    for (const payload of replies.toReversed()) {
+      const deferred = deferredToolMediaReplies.get(payload);
+      if (deferred) {
+        restorePendingToolMediaReply(state, deferred.pendingToolMedia);
+      }
+    }
   };
 
   const rememberAssistantText = (text: string, normalizedText?: string) => {

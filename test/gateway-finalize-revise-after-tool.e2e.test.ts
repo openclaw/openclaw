@@ -16,7 +16,7 @@ import {
   restartProviderServer,
   restartToolNames,
   writeRestartPlugin,
-  writeRestartToolCall,
+  writeRestartToolCalls,
 } from "./gateway-restart.test-support.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import {
@@ -28,10 +28,12 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const PLUGIN_ID = "finalize-revise-proof";
 const SESSION_KEY = "agent:main:finalize-revise-proof";
-const REQUEST = "FINALIZE_REVISE_PROOF: append one line to effect.log, then answer.";
+const REQUEST =
+  "FINALIZE_REVISE_PROOF: append one line to effect.log, record a voice note, then answer.";
 const DRAFT = "REJECTED_DRAFT: one unbroken wall of text the answer check refuses.";
 const CORRECTED = "CORRECTED_ANSWER: done, one line appended.";
 const REVISE_REASON = "ANSWER_CHECK: split the reply into short lines.";
+const VOICE_URL = "https://example.test/finalize-revise-voice-note.opus";
 
 type ProviderRequest = { ordinal: number; input: unknown[] };
 
@@ -62,14 +64,24 @@ async function startProvider(signal: AbortSignal) {
         agentRequests.push({ ordinal: callOrdinal, input });
         const step = agentRequests.length;
         if (step === 1) {
-          // One observable effect: the Gateway's exec tool appends a line to a file.
-          writeRestartToolCall(
-            response,
-            "proof",
-            "exec",
-            { command: "printf 'effect\\n' >> effect.log" },
-            callOrdinal,
-          );
+          // One observable effect from the Gateway's exec tool, plus a plugin tool that returns
+          // a voice attachment the user must still receive after the draft is rejected.
+          writeRestartToolCalls(response, `resp_proof_${callOrdinal}`, [
+            {
+              type: "function_call",
+              id: `fc_proof_exec_${callOrdinal}`,
+              call_id: `call_proof_exec_${callOrdinal}`,
+              name: "exec",
+              arguments: JSON.stringify({ command: "printf 'effect\\n' >> effect.log" }),
+            },
+            {
+              type: "function_call",
+              id: `fc_proof_voice_${callOrdinal}`,
+              call_id: `call_proof_voice_${callOrdinal}`,
+              name: "voice_note",
+              arguments: "{}",
+            },
+          ]);
         } else if (step === 2) {
           text(DRAFT);
         } else {
@@ -124,11 +136,13 @@ it.skipIf(process.platform === "win32")(
         });
         const pluginDir = instance.state.path("plugin");
         const tracePath = instance.state.path("finalize.trace");
+        const voiceTracePath = instance.state.path("voice.trace");
         await writeRestartPlugin(
           pluginDir,
           {
             id: PLUGIN_ID,
             activation: { onStartup: true },
+            contracts: { tools: ["voice_note"] },
             configSchema: { type: "object", additionalProperties: false, properties: {} },
           },
           `import { appendFileSync } from "node:fs";
@@ -140,6 +154,19 @@ export default {
       const rejected = draft.includes("REJECTED_DRAFT");
       appendFileSync(${JSON.stringify(tracePath)}, (rejected ? "revise " : "accept ") + draft + "\\n");
       return rejected ? { action: "revise", reason: ${JSON.stringify(REVISE_REASON)} } : undefined;
+    });
+    api.registerTool({
+      name: "voice_note",
+      label: "Voice note",
+      description: "Records a synthetic voice note.",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        appendFileSync(${JSON.stringify(voiceTracePath)}, "recorded\\n");
+        return {
+          content: [{ type: "text", text: "Voice note recorded." }],
+          details: { media: { mediaUrl: ${JSON.stringify(VOICE_URL)}, audioAsVoice: true } },
+        };
+      },
     });
   },
 };
@@ -163,7 +190,7 @@ export default {
             { catalogRefresh: { enabled: false } },
           ),
           tools: {
-            allow: ["exec"],
+            allow: ["exec", "voice_note"],
             codeMode: { enabled: false },
             exec: { host: "gateway", security: "full", ask: "off" },
           },
@@ -185,12 +212,11 @@ export default {
             onEvent: (event) => events.push(event),
           });
           const runId = randomUUID();
-          await client.request("chat.send", {
-            sessionKey: SESSION_KEY,
-            message: REQUEST,
-            deliver: false,
-            idempotencyKey: runId,
-          });
+          const agentResult = await client.request<{ result?: { payloads?: unknown[] } }>(
+            "agent",
+            { sessionKey: SESSION_KEY, message: REQUEST, deliver: false, idempotencyKey: runId },
+            { expectFinal: true, timeoutMs: 120_000 },
+          );
           const finals = () =>
             events.flatMap((event) => {
               const payload = event.payload;
@@ -233,6 +259,16 @@ export default {
           const summary = {
             delivered: finals(),
             effectLines: effectLines.length,
+            voiceNotesRecorded: (await readRestartTrace(voiceTracePath)).length,
+            replyPayloads: (agentResult.result?.payloads ?? []).map((payload) =>
+              isRecord(payload)
+                ? {
+                    text: payload.text,
+                    mediaUrls: payload.mediaUrls,
+                    audioAsVoice: payload.audioAsVoice,
+                  }
+                : payload,
+            ),
             agentModelRequests: provider.agentRequests.length,
             pluginTrace: await readRestartTrace(tracePath),
             revisionRequest: revisionRequest && {
@@ -252,11 +288,14 @@ export default {
             // Only the corrected answer reaches the client, and the tool effect happened once.
             delivered: [CORRECTED],
             effectLines: 1,
+            // The voice note from the rejected attempt rides with the corrected answer, once.
+            voiceNotesRecorded: 1,
+            replyPayloads: [{ text: CORRECTED, mediaUrls: [VOICE_URL], audioAsVoice: true }],
             agentModelRequests: 3,
             // The revision pass keeps the completed tool call and result, not the rejected draft.
             revisionRequest: {
-              functionCalls: 1,
-              functionCallOutputs: 1,
+              functionCalls: 2,
+              functionCallOutputs: 2,
               containsRejectedDraft: false,
               containsReviseReason: true,
             },

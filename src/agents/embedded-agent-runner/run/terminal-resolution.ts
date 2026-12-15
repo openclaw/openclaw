@@ -145,6 +145,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   traceAttempts: TraceAttempt[];
   thinkLevel?: string;
   contextRecoveryState: EmbeddedRunContextRecoveryState;
+  carryAttempt?: (attempt: EmbeddedRunAttemptResult) => void;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
   const pendingToolName = retryState.pendingTextToolCallName;
@@ -396,6 +397,8 @@ export async function resolveEmbeddedRunTerminal(input: {
     !emptyAssistantReplyIsSilent
   ) {
     retryState.beforeFinalizeRevisionAttempts += 1;
+    // The revision discards this attempt's draft, not what its tools sent or produced.
+    input.carryAttempt?.(attempt);
     sessionPromptState.activateInternalPrompt(
       `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
     );

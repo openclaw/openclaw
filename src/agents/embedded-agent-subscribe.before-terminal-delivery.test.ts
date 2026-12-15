@@ -255,6 +255,22 @@ it.each(["synchronous", "deferred"] as const)(
   },
 );
 
+it("keeps queued tool media when a revision discards the deferred draft", async () => {
+  const h = setup({
+    builtinToolNames: new Set(["tts"]),
+    onBeforeTerminalDelivery: async () => ({ suppressTerminalDelivery: true as const }),
+  });
+  h.tool("tts", voiceResult);
+  await h.drain();
+  const draft = answer("Rejected draft.");
+  h.message(draft);
+  // The deferred draft block has absorbed the voice result.
+  expect(h.subscription.getPendingToolMediaReply()).toBeNull();
+  await h.finish([draft]);
+  expectNoReplies(h);
+  expectMediaState(h, voiceMedia, 0);
+});
+
 it("delivers queued media after a rejected reasoning reply", async () => {
   const callback = vi
     .fn()

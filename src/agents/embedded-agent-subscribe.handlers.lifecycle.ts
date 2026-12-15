@@ -509,7 +509,7 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies();
+      ctx.clearDeferredBlockReplies({ keepToolMedia: true });
       finalizeAgentEnd();
       return undefined;
     }
@@ -551,6 +551,7 @@ export function handleAgentEnd(
         isError,
         incompleteTerminalAssistant,
         hadDeterministicSideEffect: hadBeforeFinalizeSideEffect,
+        hasEarlierAnswerSegment: ctx.state.answerSegments.length > 0,
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||

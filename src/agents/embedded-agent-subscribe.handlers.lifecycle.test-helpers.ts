@@ -30,6 +30,7 @@ export function createContext(
     },
     state: {
       assistantTexts: [],
+      answerSegments: [],
       toolMetas: [],
       toolMetaById: new Map(),
       toolActivityPresentation: new ToolActivityPresentation(),

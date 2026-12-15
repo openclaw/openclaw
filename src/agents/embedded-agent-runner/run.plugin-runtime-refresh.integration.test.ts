@@ -638,6 +638,38 @@ it.each(["generated", "host-owned", "tts", "foreign-tts"])(
     }
   },
 );
+it("carries a revised draft's tool media and sends into the corrected reply exactly once", async () => {
+  const voice = "https://example.test/voice-result.opus";
+  const sent = delivered({ text: "Progress sent with the message tool." });
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["Rejected draft."],
+      ...sent,
+      toolMetas: succeeded("tts", "message"),
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      toolMediaUrls: [voice],
+      toolAudioAsVoice: true,
+      toolTrustedLocalMedia: true,
+      beforeAgentFinalizeRevisionReason: "Split the reply into short lines.",
+    }),
+  );
+  finalAttempt("Corrected reply.");
+  buildPayloads.mockImplementation(textPayloads);
+  const result = await run();
+  expect(attempt).toHaveBeenCalledTimes(2);
+  const payloads = result.payloads ?? [];
+  expect(payloads.map((payload) => payload.text).filter(Boolean)).toEqual(["Corrected reply."]);
+  expect(payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([voice]);
+  expect(payloads.find((payload) => payload.mediaUrls?.length)?.audioAsVoice).toBe(true);
+  // What the rejected attempt already sent stays visible to reply dedupe and the receipt.
+  expect(result).toMatchObject({
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: sent.messagingToolSentTexts,
+  });
+  expect(result.meta.agentMeta?.terminalReceipt?.successfulToolNames).toEqual(
+    expect.arrayContaining(["tts", "message"]),
+  );
+});
 it("does not readmit completed work after a provider-shaped handoff failure", async () => {
   const onAgentEvent = vi.fn();
   const completedEffect = vi.fn();

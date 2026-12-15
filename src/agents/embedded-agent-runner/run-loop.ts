@@ -698,6 +698,7 @@ export async function runPreparedEmbeddedLoop(
           traceAttempts,
           thinkLevel: assistantFailureOutcome.thinkLevel,
           contextRecoveryState,
+          carryAttempt: refresh.carryAttempt,
         });
         if (terminalResolution.action === "retry") {
           continue;
