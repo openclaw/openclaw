@@ -643,7 +643,7 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
-    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
+    var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false

@@ -712,8 +712,13 @@ export function finalizeCronFailureNotifications(
             `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
           ]
         : cronFailureDetailLines(params.job.state.lastErrorReason);
+    const jobName = job.name || job.id;
+    const headline =
+      route.mode === "webhook"
+        ? `Automation "${jobName}" delivery failed`
+        : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
     const payload: ReplyPayload = {
-      text: [`Automation "${job.name || job.id}" delivery failed`, ...detailLines].join("\n"),
+      text: [headline, ...detailLines].join("\n"),
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
