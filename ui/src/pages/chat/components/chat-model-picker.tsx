@@ -22,6 +22,7 @@ import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
 import {
   compactModelOptionName,
+  hasModelPickerOptions,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -82,10 +83,9 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState?.status === "ready" &&
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
-        params.modelOptions.length === 0 &&
+        !hasModelPickerOptions(params) &&
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
-        !params.targetGroups?.length &&
         !params.modelSelectionLocked &&
         params.onModelSetup,
       )}
@@ -122,7 +122,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     void params.onOpen?.();
     search.focusOnOpen();
   }, "top");
-  const hasOptions = () => params.modelOptions.length > 0 || Boolean(params.targetGroups?.length);
+  const controls = createMemo(() => (search.open() && search.inputView()?.controls()) || undefined);
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
     return triggerModelValue === ""
@@ -242,7 +242,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               data-chat-model-filtering={search.query().trim() ? "" : undefined}
               data-chat-model-compact={
                 params.modelSelectionLocked ||
-                (!hasOptions() &&
+                (!hasModelPickerOptions(params) &&
                   params.modelCatalogState?.status === "ready" &&
                   !isModelCatalogLoading(params.modelCatalogState) &&
                   params.modelCatalogState.modelSelectionPolicy?.restricted)
@@ -253,7 +253,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               <Show
                 when={
                   !params.modelSelectionLocked &&
-                  (hasOptions() ||
+                  (hasModelPickerOptions(params) ||
                     params.accountSection ||
                     isModelCatalogLoading(params.modelCatalogState))
                 }
@@ -267,8 +267,8 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                     type="search"
                     role="combobox"
                     aria-autocomplete="list"
-                    aria-controls={search.inputView()?.controls()}
-                    aria-expanded={search.open() ? "true" : "false"}
+                    aria-controls={controls()}
+                    aria-expanded={controls() ? "true" : "false"}
                     aria-activedescendant={search.activeDescendant()}
                     value={search.query()}
                     autocomplete="off"

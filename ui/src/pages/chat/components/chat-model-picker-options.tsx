@@ -16,6 +16,7 @@ import { ChatContextWindowControl } from "./chat-context-window-control.tsx";
 import { ChatModelCatalogState } from "./chat-model-catalog-state.tsx";
 import {
   FAVORITES_GROUP,
+  hasModelPickerOptions,
   isModelPickerOptionSelected,
   modelPickerOptionKey,
   modelRowKey,
@@ -727,7 +728,6 @@ export function prepareChatModelPickerPanel(
   );
   const targetGroups = params.targetGroups ?? [];
   const targetOptionCount = targetGroups.reduce((count, group) => count + group.options.length, 0);
-  const hasOptions = params.modelOptions.length > 0 || targetGroups.length > 0;
   const hasSelectableModelOptions = params.modelOptions.some((option) => !option.disabled);
   return {
     orderedProviderGroups,
@@ -737,7 +737,7 @@ export function prepareChatModelPickerPanel(
     optionIndex,
     targetGroups,
     targetOptionCount,
-    hasOptions,
+    hasOptions: hasModelPickerOptions(params),
     hasSelectableModelOptions,
   };
 }

@@ -60,6 +60,13 @@ export type ChatModelPickerTargetGroup = {
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
+export function hasModelPickerOptions(params: {
+  modelOptions: readonly ChatModelPickerOption[];
+  targetGroups?: readonly ChatModelPickerTargetGroup[];
+}): boolean {
+  return params.modelOptions.length > 0 || Boolean(params.targetGroups?.length);
+}
+
 export type ChatModelPickerOptionProps = {
   rowKey?: string;
   groupLabel?: string;

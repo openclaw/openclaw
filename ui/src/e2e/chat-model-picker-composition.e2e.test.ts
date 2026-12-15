@@ -40,13 +40,13 @@ const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
         .map((row) => row.getAttribute("data-chat-model-option")),
     );
 
+const pickerPanel = () =>
+  controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-model-picker-panel.tsx");
+
 suite.define(() => {
   it("keeps the first edits in model search while choices load", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
-      const panel = await holdModuleResponse(
-        page,
-        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-model-picker-panel.tsx"),
-      );
+      const panel = await holdModuleResponse(page, pickerPanel());
       const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
       const gateway = await installMockGateway(page, {
         agentModel: "fixture/echo",
@@ -82,11 +82,17 @@ suite.define(() => {
         await expectBrowser(search).toBeFocused();
         await expectBrowser(search).toHaveValue("Juniper");
         await panel.request;
+        expect(await search.getAttribute("aria-expanded")).toBe("false");
+        expect(await search.getAttribute("aria-controls")).toBeNull();
         await gateway.waitForRequest("users.listModelAccounts");
       } finally {
         panel.release();
       }
-      await expectBrowser(option("account:account:fixture:alt")).toBeVisible();
+      const account = option("account:account:fixture:alt");
+      await expectBrowser(account).toBeVisible();
+      await expectBrowser(search).toHaveAttribute("aria-expanded", "true");
+      const list = await account.evaluate((row) => row.closest('[role="listbox"]')?.id);
+      expect((await search.getAttribute("aria-controls"))?.split(" ")).toContain(list);
       await expectBrowser(search).toBeFocused();
       await expectBrowser(search).toHaveValue("Juniper");
       expect(await gateway.getRequests("users.listModelAccounts")).toHaveLength(1);
@@ -95,6 +101,25 @@ suite.define(() => {
       expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
         model: "fixture/echo@fixture:alt",
       });
+    });
+  });
+
+  it("keeps search collapsed and editable when choices fail to load", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      await page.route(pickerPanel(), (route) => route.abort());
+      await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models: [{ id: "echo", name: "Echo", provider: "fixture" }],
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href);
+      const { picker, trigger, search } = modelPicker(page);
+      await trigger.click();
+      await expectBrowser(picker.getByRole("alert")).toBeVisible();
+      await expectBrowser(search).toBeFocused();
+      await page.keyboard.type("Echo");
+      await expectBrowser(search).toHaveValue("Echo");
+      expect(await search.getAttribute("aria-expanded")).toBe("false");
+      expect(await search.getAttribute("aria-controls")).toBeNull();
     });
   });
 
@@ -468,6 +493,8 @@ suite.define(() => {
         await expect.poll(favoriteIconFill).not.toBe("none");
         await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
+        await polledAttribute(search, "aria-expanded").toBe("false");
+        await polledAttribute(search, "aria-controls").toBeNull();
         await trigger.click();
         await polledAttribute(favorites, "aria-selected").toBe("true");
         await openai.click();

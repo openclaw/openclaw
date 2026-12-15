@@ -179,7 +179,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           group.more.length ? [provider, `${provider}:more`] : [provider],
         ),
         ...targetGroups.map((group) => `target:${group.id}`),
-        ...(account ? ["accounts"] : []),
+        ...(account && filtering() && showBrowser() ? ["accounts"] : []),
       ],
       rows: [
         ...modelOptionSearchRows(modelSearchProps, defaultLabel),
