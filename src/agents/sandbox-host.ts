@@ -424,7 +424,11 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       if (event.data?.method === "ui/notifications/sandbox-resource-ready") {
         const params = event.data.params ?? {};
         if (typeof params.html === "string") {
-          innerPortToken = crypto.randomUUID();
+          // getRandomValues works on supported plain-HTTP LAN origins;
+          // randomUUID is restricted to secure contexts and would blank Apps.
+          innerPortToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join("");
           const guardedHtml = guardDocument(params.html);
           // Replace the browsing context so a superseded document cannot race
           // the new wrapper's first private bridge-port offer.

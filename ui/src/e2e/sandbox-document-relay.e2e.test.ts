@@ -10,6 +10,10 @@ suite.define(() => {
     await suite.withPage(
       { serviceWorkers: "block", permissions: ["local-network-access"] },
       async ({ page }) => {
+        // Match the Web Crypto API surface of a plain-HTTP LAN origin.
+        await page.addInitScript(() => {
+          Object.defineProperty(Crypto.prototype, "randomUUID", { value: undefined });
+        });
         const metadata = sandbox("");
         const source = new URL(metadata.sandboxUrl, suite.server.baseUrl);
         source.port = String(metadata.sandboxPort);
@@ -34,7 +38,7 @@ suite.define(() => {
         );
         await page.goto(new URL("document-relay-proof", suite.server.baseUrl).href);
         const messages = () =>
-          page.evaluate(() => (window as Window & { received: unknown[] }).received);
+          page.evaluate(() => (window as unknown as Window & { received: unknown[] }).received);
         await expect
           .poll(messages)
           .toContainEqual(
