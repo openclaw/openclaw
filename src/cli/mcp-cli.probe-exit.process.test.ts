@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { json } from "node:stream/consumers";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -61,12 +63,12 @@ describe("mcp probe process exit", () => {
     expect(result.stderr).toContain(`MCP check failed for "broken" in ${configPath}:`);
   });
 
-  it.each(["recover", "deadline", "refused"] as const)(
+  it.for(["recover", "deadline", "refused"] as const)(
     "reports initialize rate-limit %s through the Node CLI",
     async (scenario, context) => {
       const home = await createTempHome();
       const server = new McpServer({ name: "rate-limit-proof", version: "1" });
-      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
       server.registerTool("echo", { description: "Return fixture text" }, async () => ({
         content: [{ type: "text", text: "connected" }],
       }));
@@ -102,7 +104,7 @@ describe("mcp probe process exit", () => {
                 initializes += 1;
                 if (initializes === 1) {
                   response
-                    .writeHead(429, { "Retry-After": scenario === "deadline" ? "60" : "1" })
+                    .writeHead(429, { "Retry-After": scenario === "deadline" ? "60" : "2" })
                     .end("rate limited");
                   return;
                 }
@@ -132,6 +134,7 @@ describe("mcp probe process exit", () => {
       });
 
       const result = await runProbe(home, ["mcp", "probe", "limited", "--json"]);
+      const completedAt = performance.now() - started;
       const sanitize = (text: string) => text.replaceAll(home, "<state>").replaceAll(url, "<mcp>");
       console.info(
         JSON.stringify({
@@ -149,6 +152,18 @@ describe("mcp probe process exit", () => {
       });
       expect(errors, failure).toEqual([]);
       expect(result.signal, failure).toBeNull();
+      const attempts = requests.filter(({ method }) => method === "initialize");
+      expect(attempts.map(({ status }) => status)).toEqual(
+        scenario === "recover" ? [429, 200] : scenario === "deadline" ? [429] : [429, 403],
+      );
+      const firstAttempt = expectDefined(attempts[0], "first initialize request");
+      if (scenario === "deadline") {
+        expect(completedAt - firstAttempt.elapsedMs).toBeGreaterThanOrEqual(2_000);
+        expect(completedAt - firstAttempt.elapsedMs).toBeLessThan(15_000);
+      } else {
+        const secondAttempt = expectDefined(attempts[1], "second initialize request");
+        expect(secondAttempt.elapsedMs - firstAttempt.elapsedMs).toBeGreaterThanOrEqual(1_900);
+      }
       const output = JSON.parse(result.stdout) as {
         diagnostics: Array<{ message: string; serverName: string }>;
         servers: Record<string, { tools: number }>;
@@ -161,6 +176,7 @@ describe("mcp probe process exit", () => {
         expect(output.servers.limited).toMatchObject({ tools: 1 });
         expect(output.tools).toHaveLength(1);
         expect(requests.map(({ method }) => method)).toContain("tools/list");
+        expect(requests.find(({ method }) => method === "tools/list")?.status).toBe(200);
       } else {
         expect(result.code, failure).toBe(1);
         expect(initializes, failure).toBe(scenario === "deadline" ? 1 : 2);
