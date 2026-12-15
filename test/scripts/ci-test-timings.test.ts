@@ -385,6 +385,86 @@ if (args[1] === "--help") {
 }
 
 describe("CI test timing refit", () => {
+  it.each([
+    { name: "longer outer spans", elapsed: 80, reported: [68.85], expected: 80 },
+    { name: "overlapping completions", elapsed: 0.142, reported: [40, 68.85], expected: 69 },
+    { name: "failed spans", elapsed: 0.142, reported: [68.85], exit: 1, expected: undefined },
+    { name: "reversed timestamps", elapsed: -1, reported: [68.85], expected: undefined },
+    {
+      name: "ambiguous starts",
+      elapsed: 0.142,
+      reported: [68.85],
+      repeat: true,
+      expected: undefined,
+    },
+  ])(
+    "retains compact timing boundaries for $name",
+    ({ elapsed, reported, exit, repeat, expected }) => {
+      const key = "measured-group";
+      const [begin, end] = compactLog(elapsed, key).split("\n");
+      const text = [
+        `2026-08-27T23:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([{ shard_name: key, configs: ["test/vitest/vitest.infra.config.ts"] }])}`,
+        `2026-08-27T23:00:00Z [shard:${key}] [test] passed 1 Vitest shard in 999s`,
+        begin,
+        ...(repeat ? [begin] : []),
+        ...reported.map(
+          (value) =>
+            `2026-08-27T23:00:00Z [shard:${key}] [test] passed 1 Vitest shard in ${value}s`,
+        ),
+        exit ? end!.replace("exit 0", `exit ${exit}`) : end,
+        `2026-08-27T23:00:00Z [shard:${key}] [test] passed 1 Vitest shard in 999s`,
+      ].join("\n");
+      const result = refitTestTimings([1, 2].map((id) => compactRun(id, text)));
+      expect(result.timings.compactGroupSeconds.blacksmith[key]).toBe(expected);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps buffered compact logs above their reported runtime (build: %s)",
+    (runtimeBuild) => {
+      const shard = "auto-reply-reply-agent-runner";
+      const key = `${shard}-parallel-2`;
+      const configs = ["test/vitest/vitest.auto-reply.config.ts"];
+      const includePatterns = ["src/auto-reply/reply/agent-runner.test.ts"];
+      const text = [
+        "2026-08-27T23:00:00Z OPENCLAW_CI_TEST_RUNTIME_POLICY: bun-all",
+        "2026-08-27T23:00:00Z OPENCLAW_VITEST_MAX_WORKERS: 2",
+        `2026-08-27T23:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([{ shard_name: shard, timing_key: key, configs, includePatterns }])}`,
+        `2026-08-27T23:00:00.000Z [shard:bun:${key}] begin`,
+        ...(runtimeBuild
+          ? [
+              `2026-08-27T23:00:00.001Z [shard:bun:${shard}] [test] preparing runtime runtime before Vitest workers`,
+            ]
+          : []),
+        `2026-08-27T23:00:00.138Z [shard:bun:${shard}] Test Files 31 passed (31)`,
+        `2026-08-27T23:00:00.139Z [shard:bun:${shard}] Tests 317 passed (317)`,
+        `2026-08-27T23:00:00.140Z [shard:bun:${shard}] Duration 67.11s (tests 48%, import 31%)`,
+        `2026-08-27T23:00:00.141Z [shard:bun:${shard}] [test] passed 1 Vitest shard in 68.85s`,
+        `2026-08-27T23:00:00.141Z [shard:bun:${shard}] [shard:nested] [test] passed 1 Vitest shard in 999s`,
+        "2026-08-27T23:00:00.141Z [shard:bun:another-group] [test] passed 1 Vitest shard in 999s",
+        `2026-08-27T23:00:00.142Z [shard:bun:${key}] end (exit 0)`,
+      ].join("\n");
+      const result = refitTestTimings([1, 2].map((id) => compactRun(id, text, "ubuntu-24.04")));
+      expect(result.timings.compactGroupSeconds.github[`bun-all:${key}`]).toBe(69);
+      expect(result.timings.runtimePlacementTimings.github).toEqual(
+        runtimeBuild
+          ? [
+              {
+                configs,
+                includePatterns,
+                env: {
+                  OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
+                  OPENCLAW_VITEST_MAX_WORKERS: "2",
+                },
+                pretestBuildMode: "runtime",
+                seconds: 69,
+              },
+            ]
+          : [],
+      );
+    },
+  );
+
   it.each(["uiE2e", "repoE2e"] as const)(
     "ingests native %s reporters without losing case progress or suite hooks",
     async (kind) => {

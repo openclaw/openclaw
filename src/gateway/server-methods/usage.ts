@@ -300,7 +300,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
-        load: async (sharedBudget) => {
+        load: async (sharedBudget, beginStoreRead) => {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
@@ -317,6 +317,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             ? await readBudget.read(
                 async () =>
                   loadUsageOverviewSqlAgents({
+                    beginStoreRead,
                     config,
                     agentId: effectiveAgentId,
                     startMs,
