@@ -253,11 +253,14 @@ async function chargeContinuationChainFold(
   };
 }
 
-async function seedChild(sessionKey: string): Promise<void> {
+async function seedChild(
+  sessionKey: string,
+  options?: { withLifecycleRevision?: boolean },
+): Promise<void> {
   await upsertSessionEntryCore(
     { ...chargeScope(sessionKey), agentId: "main" },
     {
-      lifecycleRevision: `rev-${sessionKey}`,
+      ...(options?.withLifecycleRevision ? { lifecycleRevision: `rev-${sessionKey}` } : {}),
       continuationChainId: `chain-${sessionKey}`,
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
@@ -551,7 +554,7 @@ describe("fold payment across the state and agent databases", () => {
     "treats a row an older build rewrote (fold now %i) as no longer carrying its cohort",
     async (oldBuildFold) => {
       const sessionKey = "agent:main:subagent:fold-rollback";
-      await seedChild(sessionKey);
+      await seedChild(sessionKey, { withLifecycleRevision: true });
       const row = await queuedWithCohort(sessionKey);
       const bound = expectDefined(await readCustodyRecordForTest(row.recordId), "bound row");
       // An older build rewrites the row as it always did: state and revision, never the
@@ -593,7 +596,7 @@ describe("fold payment across the state and agent databases", () => {
 
   it("prunes ended carriers past retention with their memberships and the paid cohort", async () => {
     const sessionKey = "agent:main:subagent:fold-retention";
-    await seedChild(sessionKey);
+    await seedChild(sessionKey, { withLifecycleRevision: true });
     const row = await queuedWithCohort(sessionKey);
     const later = await enqueuePendingDelegate(sessionKey, {
       task: "B",
@@ -623,7 +626,7 @@ describe("fold payment across the state and agent databases", () => {
 
   it("keeps a fold no annotation named when a new annotation lands on its row", async () => {
     const sessionKey = "agent:main:subagent:fold-adopt";
-    await seedChild(sessionKey);
+    await seedChild(sessionKey, { withLifecycleRevision: true });
     await enqueuePendingDelegate(sessionKey, {
       task: "A",
       originRunId: "run-A",
