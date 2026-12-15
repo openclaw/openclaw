@@ -42,7 +42,7 @@ internal class WearAudioFocusController(
     if (hasFocus) return true
     val granted =
       audioManager.requestAudioFocus(focusRequest) ==
-      AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     hasFocus = granted
     if (granted) requestPending = true
     return hasFocus
