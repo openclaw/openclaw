@@ -7,8 +7,8 @@ import {
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { requestOlderChatHistoryPage } from "./chat-history-older-request.ts";
 import {
+  requestOlderChatHistoryPage,
   type captureOlderHistoryClaim,
   type chatHistoryOlderSelector,
   chatHistoryBoundarySelector,
@@ -24,22 +24,23 @@ import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
   selectChatInput,
-  type ChatInputHistoryRound,
+  inputIdentity,
+  type ChatInputRecall,
 } from "./input-history.ts";
 
 function appendOlderInputs(
-  items: ChatInputHistoryRound["items"],
+  items: ChatInputRecall["items"],
   messages: unknown[],
   end = messages.length,
 ) {
   if (end <= 0) {
     return;
   }
-  const known = new Set(items);
+  const known = new Set(items.map(inputIdentity));
   for (let i = end - 1; i >= 0 && items.length < CHAT_INPUT_HISTORY_LIMIT; i--) {
     const text = userInput(asOptionalRecord(messages[i]));
-    if (text && !known.has(text)) {
-      known.add(text);
+    if (text && !known.has(inputIdentity(text))) {
+      known.add(inputIdentity(text));
       items.push(text);
     }
   }
@@ -48,17 +49,17 @@ function appendOlderInputs(
 export async function recallOlderInput(
   input: ChatPageHost,
   gateway: ApplicationGateway,
-  round: ChatInputHistoryRound,
+  round: ChatInputRecall,
   claim: ReturnType<typeof captureOlderHistoryClaim> | null,
   cursor: { selector: ReturnType<typeof chatHistoryOlderSelector>; boundaryId?: string },
   sessionId: string | null | undefined,
   signal: AbortSignal,
   current: () => boolean,
-): Promise<"up" | null> {
+): Promise<boolean> {
   const { items, index } = round;
   // The user may cancel while the optional module itself is loading.
   if (!current()) {
-    return null;
+    return false;
   }
   for (const key of ["lastError", "chatError"] as const) {
     if (input.recallError && input[key] === input.recallError) {
@@ -76,7 +77,7 @@ export async function recallOlderInput(
     }
   }
   if (!claim) {
-    return null;
+    return false;
   }
   try {
     for (let page = 0; page < 3 && cursor.selector; page++) {
@@ -94,7 +95,7 @@ export async function recallOlderInput(
         signal,
       );
       if (!current()) {
-        return null;
+        return false;
       }
       const next = resolveChatHistoryPagination(result);
       if (
@@ -121,19 +122,19 @@ export async function recallOlderInput(
       setChatError(input, (input.recallError = formatChatHistoryLoadError(error)));
     }
   }
-  return null;
+  return false;
 }
 
 export async function selectFullInput(
   state: ChatPageHost,
   gateway: ApplicationGateway,
-  round: ChatInputHistoryRound,
+  round: ChatInputRecall,
   index: number,
   current: () => boolean,
-): Promise<"up" | null> {
+): Promise<boolean> {
   const item = round.items[index];
   if (typeof item === "string") return selectChatInput(state, round, index, item);
-  if (!state.connected) return null;
+  if (!state.connected) return false;
   let full: string | null = null;
   if (item?.messageId) {
     setChatError(state, null);
@@ -159,10 +160,10 @@ export async function selectFullInput(
       // An unavailable full prompt must never replace the draft with its excerpt.
     }
   }
-  if (!current()) return null;
+  if (!current()) return false;
   if (full === null) {
-    setChatError(state, t("chat.messages.fullContentLoadExhausted"));
-    return null;
+    setChatError(state, t("chat.composer.recallUnavailable"));
+    return false;
   }
   return selectChatInput(state, round, index, full.replace(/\r\n?/g, "\n"));
 }

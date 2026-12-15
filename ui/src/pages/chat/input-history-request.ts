@@ -9,19 +9,30 @@ import {
 } from "./chat-history-request.ts";
 import { acceptsHistoryResult, setChatError } from "./chat-history-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { handleChatInputHistoryKey, type ChatInputHistoryRound } from "./input-history.ts";
+import { handleChatInputHistoryKey, type ChatInputRecall } from "./input-history.ts";
 
+type OlderPage = {
+  current(): boolean;
+  hasMore(): boolean;
+  read(
+    consume: typeof import("./input-history-older.ts").recallOlderInput,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<boolean>;
+};
 const olderPrompts = lazyModule(() => import("./input-history-older.ts"));
 
 export function createInputHistoryNavigation(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): ChatPageHost["handleChatInputHistoryKey"] {
-  const read = (round: ChatInputHistoryRound, index: number) => {
+  const olderPages = new WeakMap<ChatInputRecall, OlderPage>();
+  const read = (round: ChatInputRecall, index: number) => {
     const { client, connected, currentSessionId, connectionEpoch, chatMessage } = state;
     const agentId = resolveChatAgentId(state);
     const paged = index >= round.items.length;
-    if (paged && !round.older?.current()) {
+    let older = paged ? olderPages.get(round) : undefined;
+    if (paged && !older?.current()) {
       const selector = client && state.connected ? chatHistoryOlderSelector(state) : null;
       const cursor = {
         selector,
@@ -29,7 +40,7 @@ export function createInputHistoryNavigation(
       };
       const pagination = state.chatHistoryPagination;
       const claim = client && captureOlderHistoryClaim(state, client);
-      round.older = {
+      older = {
         current: () =>
           state.currentSessionId === currentSessionId &&
           state.chatHistoryPagination === pagination &&
@@ -43,13 +54,14 @@ export function createInputHistoryNavigation(
         read: (consume, signal, current) =>
           consume(state, gateway, round, claim, cursor, currentSessionId, signal, current),
       };
+      olderPages.set(round, older);
     }
-    const older = paged ? round.older : undefined;
     if (paged && !older?.hasMore()) return null;
     const controller = new AbortController();
     const current = () =>
       !controller.signal.aborted &&
-      state.chatInputHistory === round &&
+      state.chatInputRecall === round &&
+      round.pending?.controller === controller &&
       !state.chatLoading &&
       state.chatMessage === chatMessage &&
       state.sessionKey === round.sessionKey &&
@@ -61,14 +73,14 @@ export function createInputHistoryNavigation(
       (!older || older.current());
     const result = olderPrompts()
       .then(({ recallOlderInput, selectFullInput }) => {
-        if (!current()) return null;
+        if (!current()) return false;
         return older
           ? older.read(recallOlderInput, controller.signal, current)
           : selectFullInput(state, gateway, round, index, current);
       })
       .catch(() => {
         if (current()) setChatError(state, (state.recallError = t("lazyView.staleSubtitle")));
-        return null;
+        return false;
       })
       .finally(() => {
         if (round.pending?.controller === controller) round.pending = undefined;
