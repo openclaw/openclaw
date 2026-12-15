@@ -181,7 +181,7 @@ async function run(c: Capture) {
 it.each([
   ["absent", "warning"],
   ["failed", "unresolved"],
-  ["unavailable", "unverified"],
+  ["unavailable", "unreadable"],
   ["maintenance", "unreadable"],
 ] as const)("reuses one injected %s ledger observation", async (state, status) => {
   const c = await capture();
@@ -458,56 +458,6 @@ it("names the mismatched configuration when only the config path differs", async
   expect(set.message).toContain(otherConfig);
   expect(set.message).toContain("configuration");
 });
-it("keeps a configuration failure out of the ledger retry path", async () => {
-  const c = await capture();
-  await fs.writeFile(configPath, "{ not json");
-  await updateStatus({ json: true });
-  const [set] = result().recoverySets;
-  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
-  expect(set.status).not.toBe("unverified");
-  expect(set.nextAction).not.toBe("openclaw update status");
-  expect(await text(c.manifestPath)).toBe(c.raw);
-});
-it("reports an unavailable ledger as transient and keeps the capture", async () => {
-  const c = await capture();
-  mocks.readRun.mockRejectedValue(new Error("selected state engine unavailable"));
-  const [set] = (await inspect()).recoverySets;
-  expect(set).toMatchObject({ directory: c.directory, status: "unverified" });
-  expect(set.message).toContain("selected state engine unavailable");
-  expect(set.message).toContain("Please rerun the command");
-  expect(set.message).not.toContain("unreadable");
-  expect(set.nextAction).toBe("openclaw update status");
-  expect(await text(c.manifestPath)).toBe(c.raw);
-});
-it.each([
-  [
-    "corrupt",
-    Object.assign(new Error("file is not a database"), { code: "ERR_SQLITE_ERROR", errcode: 26 }),
-    "shared state database is unreadable",
-    "restore this file from a verified backup",
-  ],
-  [
-    "disk-failing",
-    Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR", errcode: 10 }),
-    "shared state database inspection did not complete",
-    "Check disk health",
-  ],
-] as const)(
-  "gives a %s ledger the shared state database recovery instead of a retry",
-  async (_kind, error, problem, recovery) => {
-    const c = await capture();
-    mocks.readRun.mockRejectedValue(error);
-    const [set] = (await inspect()).recoverySets;
-    expect(set).toMatchObject({ directory: c.directory, status: "unverified" });
-    expect(set.message).toContain(problem);
-    expect(set.message).toContain(recovery);
-    expect(set.message).toContain(error.message);
-    expect(set.message).not.toContain("run `openclaw update status` again");
-    expect(set.nextAction).toContain(recovery);
-    expect(set.nextAction).not.toBe("openclaw update status");
-    expect(await text(c.manifestPath)).toBe(c.raw);
-  },
-);
 it.each(["unreadable", "orphan"] as const)(
   "keeps failed recovery ambiguous beside %s marked evidence",
   async (kind) => {

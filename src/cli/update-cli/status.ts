@@ -39,7 +39,6 @@ import {
   formatGitInstallLabel,
   type UpdateCheckResult,
 } from "../../infra/update-check.js";
-import { UpdateRecoverySetupError } from "../../infra/update-recovery-backup-reader.js";
 import { projectUpdateRunHistory } from "../../infra/update-run-history-projection.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
@@ -200,7 +199,7 @@ async function inspectUpdateStatus(
               "recovery sets",
               () =>
                 readUpdateRecoverySetStatus(async () => {
-                  throw new UpdateRecoverySetupError(message);
+                  throw new Error(message);
                 }),
               { recoverySetsError: "Recovery set inspection unavailable" },
             ),
@@ -651,7 +650,6 @@ async function inspectUpdateStatus(
         set.status === "incomplete" ||
         set.status === "unreadable" ||
         set.status === "foreign" ||
-        set.status === "unverified" ||
         set.status === "warning"
       ) {
         defaultRuntime.log(`Update capture: ${set.status}`);

@@ -1,12 +1,9 @@
 import { collectUpdateCaptureInventory } from "../commands/update-capture-cleanup.js";
 import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
-import { describeUnreadableStateDatabase } from "./state-repair-message.js";
 import {
   type UpdateRecoveryBackupRead,
-  type UpdateRecoveryCaptureFault,
   hasUpdateRecoveryForwardResolution,
   readUpdateRecoveryBackups,
 } from "./update-recovery-backup-reader.js";
@@ -31,38 +28,16 @@ function resolveUpdateRecoveryTerminalOutcome(
   return undefined;
 }
 
-function unreadableCapture(
-  directory: string,
-  error: unknown,
-  isCapture = true,
-  fault?: UpdateRecoveryCaptureFault,
-  faultDetail?: string,
-) {
+function unreadableCapture(directory: string, error: unknown, isCapture = true, foreign?: string) {
   const maintenance = error instanceof StateDatabaseOfflineMaintenanceError;
   const inspection = formatUpdateStatusInspectionError(error);
   const detail = inspection.replace(/\.+$/u, "");
-  if (fault === "foreign") {
-    // The capture was read; it records another state directory or run, so it is not damaged.
+  if (foreign !== undefined) {
     return {
       directory,
       status: "foreign" as const,
       nextAction: "openclaw update cleanup --dry-run",
-      message: `Update capture at ${directory} belongs to another state or update run: ${faultDetail ?? detail}. It is not used for recovery here. \`openclaw update cleanup --dry-run\` shows whether cleanup would retire it and why; nothing is removed without confirmation.`,
-    };
-  }
-  if (fault === "unverified") {
-    // The capture may be intact; the ledger read failed. Reuse the shared state database
-    // classification so confirmed damage gets its restore advice and only an interrupted read is retried.
-    const ledger = describeUnreadableStateDatabase(
-      resolveOpenClawStateSqlitePath(process.env),
-      (faultDetail ?? detail).replace(/\.+$/u, ""),
-      { cause: error },
-    );
-    return {
-      directory,
-      status: "unverified" as const,
-      nextAction: ledger.kind === "interrupted" ? "openclaw update status" : ledger.recovery,
-      message: `Update capture at ${directory} could not be verified: ${ledger.problem}. ${ledger.recovery} Retained files are unverified evidence for manual inspection.`,
+      message: `Update capture at ${directory} belongs to another state, configuration or update run: ${foreign}. It is not used for recovery here. \`openclaw update cleanup --dry-run\` shows whether cleanup would retire it and why; nothing is removed without confirmation.`,
     };
   }
   const subject = isCapture ? "Update capture" : "Update capture root";
@@ -122,8 +97,7 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
           entry.directory,
           entry.error,
           captures.has(entry.directory),
-          entry.fault,
-          entry.detail,
+          entry.foreign,
         );
       }
       const directory = entry.kind === "sealed" ? entry.ref.directory : entry.directory;

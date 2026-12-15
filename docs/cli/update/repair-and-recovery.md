@@ -276,13 +276,10 @@ capture as restored only when the restoration evidence identifies its manifest.
 Standalone Doctor copies appear as `manual`; their presence does not record a
 successful or failed repair. An unfinished capture appears as `incomplete`
 alongside valid captures, with its directory and no sealed manifest reference.
-A capture that records another state directory or update run appears as `foreign`
-with what it recorded, and one whose update ledger could not be read
-appears as `unverified`. Rerun `openclaw update status` when the ledger read was
-interrupted; when the ledger is damaged, status gives the shared state database
-recovery instead (stop OpenClaw processes and restore it from a verified backup). A capture
-with damaged files, a malformed or mismatched manifest, or a changed identity still
-appears as `unreadable`.
+A capture that records another state directory, configuration or update run
+appears as `foreign`, with what it recorded, and points to
+`openclaw update cleanup --dry-run`. Any other capture that cannot be read or
+checked still appears as `unreadable`.
 Discovery recognizes capture directories by their `.openclaw-private-update-capture`
 marker; unrelated files and unmarked directories do not hide retained captures.
 Keep current data and inspect the originals before attempting restoration.

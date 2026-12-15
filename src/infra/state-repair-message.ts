@@ -16,7 +16,7 @@ export function describeUnreadableStateDatabase(
   path: string,
   reason: string,
   options?: ErrorOptions,
-): { problem: string; recovery: string; kind: "corrupted" | "io" | "interrupted" } {
+): { problem: string; recovery: string } {
   const corrupted = collectNestedErrorCandidates(options?.cause).some(
     (cause) =>
       isSqliteCorruptionError(cause) ||
@@ -26,7 +26,6 @@ export function describeUnreadableStateDatabase(
   if (!corrupted) {
     const ioFailure = classifyGatewayStorageFailure(options?.cause) === "SQLITE_IOERR";
     return {
-      kind: ioFailure ? "io" : "interrupted",
       problem: `shared state database inspection ${ioFailure ? "did not complete" : "was interrupted"} at ${path}: ${reason}`,
       recovery: ioFailure
         ? "Check disk health and available disk space or quota, then rerun the command. The database was left unchanged."
@@ -34,7 +33,6 @@ export function describeUnreadableStateDatabase(
     };
   }
   return {
-    kind: "corrupted",
     problem: `shared state database is unreadable at ${path}: ${reason}`,
     recovery:
       "Stop OpenClaw processes, then restore this file from a verified backup; the unreadable database was left unchanged.",

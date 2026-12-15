@@ -11,7 +11,6 @@ export async function readUpdateRecoverySetStatus(readRun?: typeof getUpdateRunA
         set.status === "incomplete" ||
         set.status === "unreadable" ||
         set.status === "foreign" ||
-        set.status === "unverified" ||
         set.status === "warning"
           ? set
           : {
