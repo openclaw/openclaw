@@ -162,7 +162,11 @@ it("admits the actual plugin RPC through ambient run authority", async () => {
   });
 });
 
-it("binds an admitted plugin preview to its configured conversation and dedicated attachment", async () => {
+it.each([
+  { sharedHost: false, owner: false },
+  { sharedHost: undefined, owner: true },
+  { sharedHost: true, owner: true },
+])("opens attached preview ($owner/$sharedHost)", async ({ sharedHost, owner }) => {
   const previewIdentity = {
     ...identity,
     sessionKey: "agent:main:portal-preview",
@@ -194,7 +198,7 @@ it("binds an admitted plugin preview to its configured conversation and dedicate
       provision: async () => ({
         leaseId: "portal-lease",
         node: { deviceId: "portal-node" },
-        sharedHost: false,
+        sharedHost,
       }),
     },
     { ensureNodeWorkerBundle: async () => structuredClone(support.BOOTSTRAP_RECEIPT) },
@@ -231,8 +235,12 @@ it("binds an admitted plugin preview to its configured conversation and dedicate
   bindSessionRowProjection(context, () => projection);
   await projection.ensureMaterialized();
   const registry = createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(portalHandlers));
-  const open = async (selected: string) => {
+  const open = async (selected: string, asOwner = owner) => {
     const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
+    rpc.options.client = createSyntheticPluginRuntimeClient({
+      pluginRuntimeOwnerId: "crabbox",
+      scopes: [asOwner ? "operator.admin" : "operator.write"],
+    });
     await handleGatewayRequest({
       ...rpc.options,
       req: { ...rpc.options.req, params: rpc.options.params },
@@ -264,6 +272,9 @@ it("binds an admitted plugin preview to its configured conversation and dedicate
         state.config.tools = { deny: ["portal"] };
         expect((await open(environmentId))?.[0]).toBe(false);
         state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+        if (sharedHost !== false) {
+          expect((await open(environmentId, false))?.[0]).toBe(false);
+        }
         expect(openNodePortal).not.toHaveBeenCalled();
         const response = await open(environmentId);
         expect(response?.[0], JSON.stringify(response?.[2])).toBe(true);
@@ -299,6 +310,11 @@ it("binds an admitted plugin preview to its configured conversation and dedicate
     expect((await operatorOpen(creator.id))?.[0]).toBe(false);
     state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
     const owned = await operatorOpen(creator.id);
+    if (sharedHost !== false) {
+      expect(owned?.[0]).toBe(false);
+      expect(openNodePortal).toHaveBeenCalledTimes(1);
+      return;
+    }
     expect(owned?.[0], JSON.stringify(owned?.[2])).toBe(true);
     expect(await requestText(owned?.[1].url)).toMatchObject({
       status: 200,

@@ -45,6 +45,7 @@ async function portalOperations(
   openingPort?: number,
 ) {
   const opening = openingPort !== undefined;
+  const admission = readGatewayRequestAdmission(options.client);
   const configuredPermanent = opening && !environmentId && service.isPermanentPort(openingPort);
   if (opening && !configuredPermanent) {
     assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
@@ -59,7 +60,6 @@ async function portalOperations(
     (ambient?.operationalRunInstance ? ambient : undefined);
   if (!environmentId) {
     if (opening) {
-      const admission = readGatewayRequestAdmission(options.client);
       admitGatewayPortalOpen(
         admission,
         configuredPermanent
@@ -95,7 +95,7 @@ async function portalOperations(
   }
   const { context } = options;
   if (opening) {
-    admitGatewayPortalOpen(readGatewayRequestAdmission(options.client), {
+    admitGatewayPortalOpen(admission, {
       kind: "attached-environment",
       hasSessionToolCaller: Boolean(toolCaller),
     });
@@ -107,7 +107,9 @@ async function portalOperations(
   const caller = await resolveSessionEnvironmentCaller(options);
   try {
     const target = opening
-      ? captureSessionPortalTarget(environments, caller.identity, environmentId)
+      ? admission.grant.owner
+        ? { ...environments.captureSessionAttachment(caller.identity), signal: undefined }
+        : captureSessionPortalTarget(environments, caller.identity, environmentId)
       : undefined;
     if (opening) {
       captureSessionEnvironmentToolPolicy(options, caller, "portal").assertAllowed();
