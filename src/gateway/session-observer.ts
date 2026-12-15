@@ -13,6 +13,7 @@ import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/obs
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getLlmRuntimeLifecycleFailureKind } from "../plugins/runtime/runtime-llm-error.js";
 import {
   createSessionObserverAudience,
   createSessionObserverAudienceLifecycle,
@@ -316,10 +317,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const retireSelectedNotes = () => {
       state.lastDigestNoteSequence = Math.max(state.lastDigestNoteSequence, lastSelectedSequence);
     };
-    const digestIsStale = () =>
-      !modelStateIsCurrent(state) || (!final && state.terminalHealth !== undefined);
     const acceptDigestPublication = (session: ReturnType<typeof readSession>) => {
-      if (digestIsStale()) {
+      if (!modelStateIsCurrent(state) || (!final && state.terminalHealth !== undefined)) {
         retireSelectedNotes();
         if (final && lifecycle.isTracked(state)) {
           retireTerminalState(state);
@@ -327,6 +326,19 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         return false;
       }
       return lifecycle.acceptPublication(state, session);
+    };
+    const pauseForRuntimeReplacement = (error: unknown): boolean => {
+      const kind = getLlmRuntimeLifecycleFailureKind(error);
+      if (!kind) {
+        return false;
+      }
+      // Runtime replacement is not a provider failure; the next digest needs fresh admission.
+      observerLog.debug(`session observer paused: ${kind}`, { runId: state.runId });
+      state.preparedPromise = undefined;
+      if (final || state.finalPending || state.terminalHealth) {
+        retireTerminalState(state);
+      }
+      return true;
     };
     state.digestCount += 1;
     work.background(async () => {
@@ -381,7 +393,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         }
       } catch (error) {
         await work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => {
-          if (!acceptDigestPublication(session)) {
+          if (!acceptDigestPublication(session) || pauseForRuntimeReplacement(error)) {
             return;
           }
           const refused = error instanceof SessionObserverOwnerRefusal;

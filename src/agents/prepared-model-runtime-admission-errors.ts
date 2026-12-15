@@ -146,10 +146,19 @@ export function isPreparedModelRuntimePublicationSupersededAssistantError(
 
 export class PreparedModelRuntimePluginGenerationRetiredError extends Error {}
 
+export function getPreparedModelRuntimePluginLifecycleFailureKind(error: unknown) {
+  if (error instanceof PluginInstanceUnavailableError) {
+    return "plugin-instance-unavailable";
+  }
+  if (error instanceof PreparedModelRuntimePluginGenerationRetiredError) {
+    return "plugin-generation-retired";
+  }
+  if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+    return "publication-superseded";
+  }
+  return undefined;
+}
+
 export function isPreparedModelRuntimePluginLifecycleFailure(error: unknown): boolean {
-  return (
-    error instanceof PluginInstanceUnavailableError ||
-    error instanceof PreparedModelRuntimePluginGenerationRetiredError ||
-    error instanceof PreparedModelRuntimePublicationSupersededError
-  );
+  return getPreparedModelRuntimePluginLifecycleFailureKind(error) !== undefined;
 }

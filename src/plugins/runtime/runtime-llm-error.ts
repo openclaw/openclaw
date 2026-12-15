@@ -1,7 +1,7 @@
 import {
-  isPreparedModelRuntimePluginLifecycleFailure,
+  getPreparedModelRuntimePluginLifecycleFailureKind,
   PreparedModelRuntimeOwnerNotPublishedError,
-} from "../../agents/prepared-model-runtime.errors.js";
+} from "../../agents/prepared-model-runtime-admission-errors.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
 import { PluginInventoryRetiredError } from "../plugin-instance-error.js";
 import type { LlmCompleteErrorCode } from "./runtime-llm.types.js";
@@ -37,12 +37,7 @@ export function isLlmOperatorAuthorizationError(error: unknown): error is Error 
 }
 
 export function isLlmRuntimeLifecycleFailure(error: unknown): error is Error {
-  return (
-    error instanceof AsyncWorkScopeClosedError ||
-    error instanceof PluginInventoryRetiredError ||
-    isPreparedModelRuntimePluginLifecycleFailure(error) ||
-    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked)
-  );
+  return getLlmRuntimeLifecycleFailureKind(error) !== undefined;
 }
 
 export function withLlmRuntimeLifecycleErrors<P, R>(
@@ -54,4 +49,19 @@ export function withLlmRuntimeLifecycleErrors<P, R>(
         ? createLlmCompleteError("LLM_RUNTIME_LIFECYCLE", error.message, error)
         : error;
     });
+}
+
+export function getLlmRuntimeLifecycleFailureKind(error: unknown) {
+  if (error instanceof AsyncWorkScopeClosedError) {
+    return "work-scope-closed";
+  }
+  if (error instanceof PluginInventoryRetiredError) {
+    return "plugin-inventory-retired";
+  }
+  return (
+    getPreparedModelRuntimePluginLifecycleFailureKind(error) ??
+    (error instanceof PreparedModelRuntimeOwnerNotPublishedError && error.admissionBlocked
+      ? "runtime-admission-blocked"
+      : undefined)
+  );
 }
