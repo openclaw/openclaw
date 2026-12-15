@@ -5,7 +5,6 @@ import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
-import { resolveClaudeCommand } from "./cli-command.js";
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
 import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transport.js";
 
@@ -24,7 +23,7 @@ export async function discoverClaudeCliModels(params: {
     delete env[name];
   }
   const program = resolveWindowsSpawnProgram({
-    command: resolveClaudeCommand(env),
+    command: "claude",
     env,
     packageName: "@anthropic-ai/claude-code",
   });

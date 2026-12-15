@@ -28,8 +28,11 @@ import {
   resolveClaudeWebSessionKey,
 } from "./claude-usage.js";
 import { probeClaudeCliAuthStatus } from "./cli-auth-seam.js";
-import { resolveClaudeCommand } from "./cli-command.js";
-import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
+import {
+  CLAUDE_CLI_BACKEND_ID,
+  CLAUDE_CLI_COMMAND,
+  CLAUDE_CLI_PROFILE_ID,
+} from "./cli-constants.js";
 
 const ANTHROPIC_COST_URL = "https://api.anthropic.com/v1/organizations/cost_report";
 const ANTHROPIC_MESSAGES_USAGE_URL =
@@ -284,7 +287,7 @@ async function resolveClaudeNativeLoginUsageAuth(
     return { handled: true };
   }
   const status = await probeClaudeCliAuthStatus({
-    command: resolveClaudeCommand(ctx.env),
+    command: CLAUDE_CLI_COMMAND,
     env: ctx.env,
     signal: ctx.signal,
   });

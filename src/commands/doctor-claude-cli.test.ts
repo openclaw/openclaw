@@ -171,51 +171,6 @@ it.each([
   expect(body).not.toContain("claude auth login");
 });
 
-it.skipIf(process.platform === "win32")(
-  "uses the private launcher for Claude recovery without PATH",
-  () => {
-    const launcher = path.join(homeDir, ".openclaw/tools/claude-code/bin/claude");
-    fs.mkdirSync(path.dirname(launcher), { recursive: true });
-    fs.copyFileSync(commandPath, launcher);
-    fs.unlinkSync(commandPath);
-    resolveCliBackendConfigMock.mockReturnValue({
-      id: "claude-cli",
-      pluginId: "anthropic",
-      config: { command: launcher },
-    });
-    const spawn = mockClaudeAuthentication(false);
-    expect(checkHealth()).toContain("~/.openclaw/tools/claude-code/bin/claude auth login");
-    spawn.mockReturnValue({ ...authResult(false), stdout: "{}" });
-    expect(checkHealth()).toContain("~/.openclaw/tools/claude-code/bin/claude auth status --json");
-  },
-);
-
-it.runIf(process.platform === "win32")("probes the private npm shim through its executable", () => {
-  const launcher = path.join(homeDir, ".openclaw/tools/claude-code/claude.cmd");
-  const exe = path.join(
-    path.dirname(launcher),
-    "node_modules/@anthropic-ai/claude-code/bin/claude.exe",
-  );
-  fs.mkdirSync(path.dirname(exe), { recursive: true });
-  fs.writeFileSync(exe, "");
-  fs.writeFileSync(
-    launcher,
-    '@ECHO off\r\n"%~dp0\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n',
-  );
-  resolveCliBackendConfigMock.mockReturnValue({
-    id: "claude-cli",
-    pluginId: "anthropic",
-    config: { command: launcher },
-  });
-  const spawn = mockClaudeAuthentication(true);
-  noteClaudeCliHealth(defaultClaudeConfig, { workspaceDir, noteFn: vi.fn() });
-  expect(spawn).toHaveBeenCalledWith(
-    exe,
-    ["auth", "status", "--json"],
-    expect.objectContaining({ windowsHide: true }),
-  );
-});
-
 it("warns when the Claude binary is missing", () => {
   fs.rmSync(commandPath);
   const body = checkHealth();

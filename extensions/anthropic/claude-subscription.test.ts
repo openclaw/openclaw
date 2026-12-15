@@ -8,12 +8,10 @@ import {
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/provider-auth";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
-import { runAnthropicCliMigration } from "./auth.runtime.js";
-import { normalizeClaudeBackendConfig } from "./cli-shared.js";
 import { buildAnthropicProvider } from "./register.runtime.js";
 
 it.skipIf(process.platform === "win32")(
-  "installs only with consent and uses the same private Claude launcher for login and chat without a PATH change",
+  "requires Claude Code and verifies the signed-in subscription before starting a chat",
   () =>
     withTempDir("claude-connect-", async (home) => {
       const method = buildAnthropicProvider().auth.find((entry) => entry.id === "cli");
@@ -42,21 +40,10 @@ it.skipIf(process.platform === "win32")(
         openUrl: vi.fn(),
         oauth: { createVpsAwareHandlers: vi.fn() },
       };
+      await expect(method.runGuided(ctx)).rejects.toThrow(`install Claude Code on ${hostname()}`);
+      expect(messages).toHaveLength(0);
       await fs.writeFile(
-        path.join(home, "npm"),
-        `#!/bin/sh
-set -eu
-[ "$1 $2 $3" = "install --global --prefix" ]
-[ "$8" = "@anthropic-ai/claude-code@latest" ]
-[ -z "\${ANTHROPIC_API_KEY:-}" ]
-/bin/mkdir -p "$4/bin"
-/bin/cp "$HOME/fixture" "$4/bin/claude"
-echo "$4/bin/claude" > "$HOME/installed"
-`,
-        { mode: 0o755 },
-      );
-      await fs.writeFile(
-        path.join(home, "fixture"),
+        path.join(home, "claude"),
         `#!/bin/sh
 set -eu
 [ -z "\${ANTHROPIC_API_KEY:-}" ]
@@ -76,18 +63,17 @@ esac
         { mode: 0o755 },
       );
       await expect(method.runGuided(ctx)).rejects.toThrow(/cancel/i);
-      await expect(fs.stat(path.join(home, "installed"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(path.join(home, "login"))).rejects.toMatchObject({ code: "ENOENT" });
       await expect(method.runGuided(ctx)).resolves.toMatchObject({
         profiles: [],
         agentRuntimeId: "claude-cli",
         defaultModel: "anthropic/claude-opus-5-5",
       });
-      expect(messages).toHaveLength(4);
+      expect(messages).toHaveLength(3);
       expect(messages[1]).toContain(hostname());
-      expect(messages[2]).toContain(hostname());
-      expect(messages[2]).toContain("CLAUDE_CONFIG_DIR");
-      expect(messages[2]).toContain("CLAUDE_SECURESTORAGE_CONFIG_DIR");
-      expect(messages[3]).toMatch(/user@example.test.*Max/);
+      expect(messages[1]).toContain("CLAUDE_CONFIG_DIR");
+      expect(messages[1]).toContain("CLAUDE_SECURESTORAGE_CONFIG_DIR");
+      expect(messages[2]).toMatch(/user@example.test.*Max/);
       expect(ctx.openUrl).not.toHaveBeenCalled();
       const login = path.join(home, "login");
       ctx.prompter.confirm = async () => {
@@ -97,18 +83,5 @@ esac
       await expect(method.runGuided(ctx)).rejects.toThrow(/account changed/);
       await fs.writeFile(login, "redacted\n");
       await expect(method.runGuided(ctx)).rejects.toThrow(/supported subscription plan/);
-      await fs.unlink(login);
-      await expect(runAnthropicCliMigration(ctx)).rejects.toThrow(
-        /CLAUDE_CONFIG_DIR.*CLAUDE_SECURESTORAGE_CONFIG_DIR.*~\/\.openclaw\/tools\/claude-code\/bin\/claude auth login/,
-      );
-      vi.stubEnv("HOME", home);
-      vi.stubEnv("PATH", home);
-      try {
-        expect(normalizeClaudeBackendConfig({ command: "claude" }).command).toBe(
-          (await fs.readFile(path.join(home, "installed"), "utf8")).trim(),
-        );
-      } finally {
-        vi.unstubAllEnvs();
-      }
     }),
 );

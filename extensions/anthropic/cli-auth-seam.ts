@@ -9,7 +9,6 @@ import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
-import { resolveClaudeCommand } from "./cli-command.js";
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
 
 const CLAUDE_CLI_AUTH_TIMEOUT_MS = 10_000;
@@ -57,7 +56,7 @@ export async function signInToLocalClaudeCode(params: {
 }) {
   const env = claudeAuthEnvironment(params.env);
   const program = resolveWindowsSpawnProgram({
-    command: resolveClaudeCommand(env),
+    command: "claude",
     env,
     packageName: "@anthropic-ai/claude-code",
   });
@@ -81,7 +80,7 @@ export async function probeClaudeCliAuthStatus(params?: {
   const env = claudeAuthEnvironment(params?.env);
   try {
     const program = resolveWindowsSpawnProgram({
-      command: params?.command ?? resolveClaudeCommand(env),
+      command: params?.command ?? "claude",
       env,
       packageName: "@anthropic-ai/claude-code",
     });

@@ -14,13 +14,10 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveCliBackendConfig } from "../agents/cli-backends.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../agents/command/claude-cli-project-dir.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
-import {
-  resolveWindowsSpawnProgram,
-  materializeWindowsSpawnProgram,
-} from "../plugin-sdk/windows-spawn.js";
 import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { shortenHomePath } from "../utils.js";
 
@@ -29,10 +26,6 @@ const CLAUDE_CLI_PROVIDER = "claude-cli";
 type ClaudeCliDirHealth = "present" | "missing" | "not_directory" | "unreadable" | "readonly";
 
 type ClaudeCliDiscoveryApi = {
-  claudeLoginInstructions: (
-    env: NodeJS.ProcessEnv,
-    command: string,
-  ) => { setup: string; login: string; status: string };
   resolveClaudeTerminalExecutable: (
     env: NodeJS.ProcessEnv,
     options: { pathStrategy: "direct" },
@@ -43,21 +36,7 @@ function readClaudeCliAuthentication(
   commandPath: string,
   env: NodeJS.ProcessEnv,
 ): boolean | undefined {
-  let invocation;
-  try {
-    invocation = materializeWindowsSpawnProgram(
-      resolveWindowsSpawnProgram({
-        command: commandPath,
-        env,
-        packageName: "@anthropic-ai/claude-code",
-        allowShellFallback: false,
-      }),
-      ["auth", "status", "--json"],
-    );
-  } catch {
-    return undefined;
-  }
-  const result = spawnSync(invocation.command, invocation.argv, {
+  const result = spawnSync(commandPath, ["auth", "status", "--json"], {
     encoding: "utf8",
     env,
     maxBuffer: 64 * 1024,
@@ -153,14 +132,16 @@ export function noteClaudeCliHealth(
   const backend = resolveCliBackendConfig(CLAUDE_CLI_PROVIDER, cfg);
   const command = backend?.config.command ?? "claude";
   const commandOnPath = resolveExecutablePath(command, { env });
-  const claudeApi = loadBundledPluginPublicArtifactModuleFromCandidatesSync<ClaudeCliDiscoveryApi>({
-    dirName: "anthropic",
-    artifactCandidates: ["cli-auth-api.js"],
-  });
-  const commandPath =
-    command === "claude" && claudeApi
-      ? claudeApi.resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable
-      : commandOnPath;
+  const claudeApi =
+    command === "claude"
+      ? loadBundledPluginPublicArtifactModuleFromCandidatesSync<ClaudeCliDiscoveryApi>({
+          dirName: "anthropic",
+          artifactCandidates: ["cli-auth-api.js"],
+        })
+      : null;
+  const commandPath = claudeApi
+    ? claudeApi.resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable
+    : commandOnPath;
   const authEnv = { ...env };
   for (const envName of backend?.config.clearEnv ?? []) {
     delete authEnv[envName];
@@ -183,19 +164,14 @@ export function noteClaudeCliHealth(
     lines.push(`- Binary: found at ${shortenHomePath(commandPath)} (not on service PATH).`);
   }
 
-  if (commandPath && !authenticated) {
-    const guidance = claudeApi?.claudeLoginInstructions(authEnv, command);
-    const action = authenticated === undefined ? guidance?.status : guidance?.login;
-    lines.push(
-      authenticated === undefined
-        ? "- Claude auth: status check unavailable."
-        : "- Claude auth: not logged in.",
-    );
+  if (commandPath && authenticated === undefined) {
+    lines.push("- Claude auth: status check unavailable.");
     fixHints.push(
-      guidance && action
-        ? `- Fix: ${guidance.setup}Run ${action} as the Gateway user.`
-        : "- Fix: check the configured Claude Code login on the Gateway computer and retry.",
+      `- Fix: run ${formatCliCommand("claude auth status --json")} to check Claude CLI authentication.`,
     );
+  } else if (commandPath && !authenticated) {
+    lines.push("- Claude auth: not logged in.");
+    fixHints.push(`- Fix: run ${formatCliCommand("claude auth login")}.`);
   }
 
   for (const target of workspaceTargets) {
