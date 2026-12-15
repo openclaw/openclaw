@@ -8,6 +8,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
+import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import {
   buildMinimalGatewayHelloOkPayload,
   closeMinimalGatewayServer,
@@ -235,6 +236,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       await expect(peer.update({ channel: "beta", storedChannel: "stable" })).rejects.toThrow(
         "does not support",
       );
+      expect(mutateConfigFileWithRetry).not.toHaveBeenCalled();
       expect(peer.requests).toEqual([]);
       expect(context().createRun).not.toHaveBeenCalled();
       expect(context().prepared).toEqual([]);

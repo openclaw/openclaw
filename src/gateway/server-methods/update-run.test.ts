@@ -356,9 +356,13 @@ it("uses the originating chat for a mobile agent tool request", async () => {
   expect((await listUpdateRunsAsync())[0]?.origin.sessionKey).toBe(sessionKey);
 });
 
-it.each(["waiting", "applying"] as const)(
-  "switches away from a scheduled beta only before it starts (%s)",
-  async (state) => {
+it.each([
+  { state: "waiting", channel: "stable" },
+  { state: "waiting", channel: "beta" },
+  { state: "applying", channel: "stable" },
+] as const)(
+  "resolves a $channel request with a $state beta campaign",
+  async ({ state, channel }) => {
     install.kind = "package";
     const campaign = new UpdateCampaignController(lifecycle.scheduler);
     lifecycle.campaign = campaign;
@@ -377,7 +381,7 @@ it.each(["waiting", "applying"] as const)(
     if (state === "applying") {
       campaign.adopt();
     }
-    const { payload } = await invoke({ channel: "stable" });
+    const { payload } = await invoke({ channel });
     if (state === "applying") {
       expect(payload).toMatchObject({ ok: false, code: "update-campaign-applying" });
       expect(prepareUpdate).not.toHaveBeenCalled();
@@ -386,7 +390,7 @@ it.each(["waiting", "applying"] as const)(
     expect(payload).toMatchObject({ ok: true });
     await vi.waitFor(() =>
       expect(prepareUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ channel: "stable", tag: undefined }),
+        expect.objectContaining({ channel, tag: channel === "beta" ? target.version : undefined }),
       ),
     );
   },
