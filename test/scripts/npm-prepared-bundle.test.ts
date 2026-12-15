@@ -764,74 +764,69 @@ it.each([
   },
 );
 
-it.each(["valid", "beta", "missing", "wrong source"])(
-  "handles build-only npm locks: %s",
-  async (scenario) => {
-    const fixture = await bundleFixture(workflowPath, scenario === "beta" ? "beta" : "latest");
-    const directory = tempDirs.make("npm-bundle-");
-    const inputDir = join(directory, "prepared");
-    const outputDir = join(directory, "sealed");
-    await downloadFixture(fixture, inputDir);
-    const report = {
-      schemaVersion: 1,
-      lockfileVersion: 3,
-      generatedAt: "2026-08-01T00:00:00Z",
-      sourceSha: scenario === "wrong source" ? "f".repeat(40) : sourceSha,
-      packageVersion: fixture.manifest.packageVersion,
-      packages: [{ name: "@openclaw/acpx", version: fixture.manifest.packageVersion }],
-    };
-    const proof = await qualificationFixture(
-      fixture.descriptor,
-      {},
-      {
-        "npm-package-locks.json": report,
-      },
+it.each([
+  ["latest", "valid"],
+  ["beta", "valid"],
+  ["latest", "missing"],
+  ["beta", "missing"],
+  ["latest", "wrong source"],
+] as const)("handles %s build-only npm locks: %s", async (npmDistTag, scenario) => {
+  const fixture = await bundleFixture(workflowPath, npmDistTag);
+  const directory = tempDirs.make("npm-bundle-");
+  const inputDir = join(directory, "prepared");
+  const outputDir = join(directory, "sealed");
+  await downloadFixture(fixture, inputDir);
+  const report = {
+    schemaVersion: 1,
+    lockfileVersion: 3,
+    generatedAt: "2026-08-01T00:00:00Z",
+    sourceSha: scenario === "wrong source" ? "f".repeat(40) : sourceSha,
+    packageVersion: fixture.manifest.packageVersion,
+    packages: [{ name: "@openclaw/acpx", version: fixture.manifest.packageVersion }],
+  };
+  const proof = await qualificationFixture(
+    fixture.descriptor,
+    {},
+    {
+      "npm-package-locks.json": report,
+    },
+  );
+  const { descriptor } = fixture;
+  const seal = npm.qualifyNpmPackageBundle({
+    descriptor,
+    inputDir,
+    outputDir,
+    producer: { ...descriptor.producer, jobId: "50", jobName: "Qualify prepared npm package" },
+    validationMode: "build-only",
+    dependencyProof: scenario === "missing" ? undefined : { ...proof.dependencyProof, npmDistTag },
+    runGh: proof.runGh,
+    fetchImpl: proof.fetchImpl,
+    token: proof.token,
+  });
+  if (scenario !== "valid") {
+    await expect(seal).rejects.toThrow(
+      scenario === "missing" ? "qualification proof" : "lock report",
     );
-    const { descriptor } = fixture;
-    const seal = npm.qualifyNpmPackageBundle({
-      descriptor,
-      inputDir,
-      outputDir,
-      producer: { ...descriptor.producer, jobId: "50", jobName: "Qualify prepared npm package" },
-      validationMode: "build-only",
-      dependencyProof:
-        scenario === "missing" || scenario === "beta"
-          ? undefined
-          : { ...proof.dependencyProof, npmDistTag: "latest" },
-      runGh: proof.runGh,
-      fetchImpl: proof.fetchImpl,
-      token: proof.token,
-    });
-    if (scenario === "beta") {
-      expect(npm.isBuildOnlyNpmPreflight(await seal)).toBe(true);
-      expect(existsSync(join(outputDir, "dependency-evidence"))).toBe(false);
-      return;
-    }
-    if (scenario !== "valid") {
-      await expect(seal).rejects.toThrow(
-        scenario === "missing" ? "qualification proof" : "lock report",
-      );
-      expect(existsSync(outputDir)).toBe(false);
-      return;
-    }
-    const manifest = await seal;
-    expect(npm.isBuildOnlyNpmPreflight(manifest)).toBe(true);
-    const dir = join(outputDir, "dependency-evidence");
-    expect(JSON.parse(readFileSync(join(dir, "npm-package-locks.json"), "utf8"))).toEqual(report);
-    expect(
-      JSON.parse(readFileSync(join(dir, "dependency-evidence-manifest.json"), "utf8")),
-    ).toMatchObject({
-      releaseTag: fixture.manifest.releaseTag,
-      releaseSha: sourceSha,
-      mode: "locks-only",
-    });
-    const verify = () =>
-      npm.verifyBuildOnlyNpmLocks(outputDir, manifest, fixture.manifest.releaseTag, sourceSha);
-    verify();
-    writeFileSync(join(dir, "npm-package-locks.json"), "{}");
-    expect(verify).toThrow("Invalid build-only npm lock evidence");
-  },
-);
+    expect(existsSync(outputDir)).toBe(false);
+    return;
+  }
+  const manifest = await seal;
+  expect(npm.isBuildOnlyNpmPreflight(manifest)).toBe(true);
+  const dir = join(outputDir, "dependency-evidence");
+  expect(JSON.parse(readFileSync(join(dir, "npm-package-locks.json"), "utf8"))).toEqual(report);
+  expect(
+    JSON.parse(readFileSync(join(dir, "dependency-evidence-manifest.json"), "utf8")),
+  ).toMatchObject({
+    releaseTag: fixture.manifest.releaseTag,
+    releaseSha: sourceSha,
+    mode: "locks-only",
+  });
+  const verify = () =>
+    npm.verifyBuildOnlyNpmLocks(outputDir, manifest, fixture.manifest.releaseTag, sourceSha);
+  verify();
+  writeFileSync(join(dir, "npm-package-locks.json"), "{}");
+  expect(verify).toThrow("Invalid build-only npm lock evidence");
+});
 
 it("qualifies exact package bytes with large SDK and npm lock evidence", async () => {
   const fixture = await bundleFixture();

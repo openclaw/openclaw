@@ -790,6 +790,8 @@ describe("npm qualification", () => {
     ["lock missing", "extended-stable"],
     ["lock changed", "latest"],
     ["valid", "beta"],
+    ["lock missing", "beta"],
+    ["lock changed", "beta"],
   ] as const)(
     "admits the exact qualified archive: %s (build-only dist-tag: %s)",
     async (outcome, buildOnlyTag) => {
@@ -797,7 +799,7 @@ describe("npm qualification", () => {
       const npmLockBytes = Buffer.from(
         `${JSON.stringify({ packages: [{ lock: "x".repeat(buildOnlyTag ? 1 : 3 * 1024 * 1024) }] })}\n`,
       );
-      const hasLocks = buildOnlyTag !== "beta" && outcome !== "lock missing";
+      const hasLocks = outcome !== "lock missing";
       const lockHash = digest(npmLockBytes);
       const bundle = buildOnlyTag
         ? {

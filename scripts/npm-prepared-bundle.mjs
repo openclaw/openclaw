@@ -1089,8 +1089,7 @@ export async function qualifyNpmPackageBundle({
       runGh,
     });
   }
-  // Build-only skips dependency qualification, not the sealed lock inputs for stable.
-  const needsLocks = buildOnly && prepared.npmDistTag !== "beta";
+  // Build-only skips dependency qualification, not the sealed lock inputs.
   const verifyProof = (kind, proof) =>
     verifyNpmQualificationProof({
       proof,
@@ -1103,11 +1102,11 @@ export async function qualifyNpmPackageBundle({
     });
   const [sdkFiles, dependencyFiles] = await Promise.all([
     buildOnly ? undefined : verifyProof("sdk", sdkProof),
-    !buildOnly || needsLocks ? verifyProof("dependencies", dependencyProof) : undefined,
+    verifyProof("dependencies", dependencyProof),
     buildOnly ? undefined : verifyProof("contents", contentsProof),
   ]);
-  const lockBytes = needsLocks ? dependencyFiles.get("npm-package-locks.json") : undefined;
-  if (needsLocks) {
+  const lockBytes = buildOnly ? dependencyFiles.get("npm-package-locks.json") : undefined;
+  if (buildOnly) {
     const report = lockBytes && JSON.parse(lockBytes.toString("utf8"));
     if (
       report?.schemaVersion !== 1 ||
@@ -1293,10 +1292,7 @@ async function main() {
       validationMode: command === "seal" ? "build-only" : "full",
       sourceCheck: command === "seal" ? undefined : readJson(values["source-check"]),
       sdkProof: command === "seal" ? undefined : readJson(values["sdk-proof"]),
-      dependencyProof:
-        command === "qualify" || values["dependency-proof"]
-          ? readJson(values["dependency-proof"])
-          : undefined,
+      dependencyProof: readJson(values["dependency-proof"]),
       contentsProof: command === "seal" ? undefined : readJson(values["contents-proof"]),
       token: process.env.GH_TOKEN,
     });

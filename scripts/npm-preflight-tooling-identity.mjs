@@ -368,12 +368,12 @@ export async function downloadFullReleaseNpmPreflight({
   }
   // Qualification can predate the publisher. Fail before dispatching npm, not
   // during the later GitHub release upload after registry publication.
-  if (descriptor.schema === SEALED_NPM_PREFLIGHT_SCHEMA && npmManifest.npmDistTag !== "beta") {
+  if (descriptor.schema === SEALED_NPM_PREFLIGHT_SCHEMA) {
     try {
       verifyBuildOnlyNpmLocks(outputDir, npmManifest, npmManifest.releaseTag, options.sourceSha);
     } catch (cause) {
       throw new Error(
-        "Missing or invalid stable build-only npm locks. Requalify the same candidate with updated tooling before publishing.",
+        "Missing or invalid build-only npm locks. Requalify the same candidate with updated tooling before publishing.",
         { cause },
       );
     }

@@ -1177,14 +1177,8 @@ await verifyNpmPreflightPublicationLineage({ manifest, fastTrackRequest: env.FAS
   repository: env.GITHUB_REPOSITORY, sourceSha: env.TARGET_SHA, toolingSha: npm.producer.workflowSha,
   publisherSha: env.PARENT_WORKFLOW_SHA, publisherFullRef: env.PARENT_WORKFLOW_FULL_REF,
   producerRunId: npm.producer.runId, producerRunAttempt: npm.producer.runAttempt });
-if (npm.npmDistTag !== 'beta') {
-  verifyBuildOnlyNpmLocks(env.BUILD_ONLY_NPM_DIR, npm, env.RELEASE_TAG, env.TARGET_SHA);
-}
+verifyBuildOnlyNpmLocks(env.BUILD_ONLY_NPM_DIR, npm, env.RELEASE_TAG, env.TARGET_SHA);
 NODE
-    if [[ "$RELEASE_NPM_DIST_TAG" == "beta" ]]; then
-      echo "- Dependency validation evidence: skipped by the exact approved build-only release" >> "$GITHUB_STEP_SUMMARY"
-      return 0
-    fi
   fi
   if [[ ! -d "${download_dir}/dependency-evidence" ]]; then
     echo "Dependency evidence is missing from OpenClaw npm preflight artifact." >&2
