@@ -29,6 +29,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   [
+    "GOOGLE_REALTIME_CONVERSATION",
+    "extensions/google/model-profiles/realtime-conversation.yml",
+    {
+      provider: "google",
+      task: "realtime",
+      classId: "openclaw:google-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "GOOGLE_SPEECH",
     "extensions/google/model-profiles/speech.yml",
     { provider: "google", task: "speech-synthesis" },

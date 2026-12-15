@@ -52,6 +52,7 @@ import { z } from "zod";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
+import { GOOGLE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
@@ -78,7 +79,6 @@ import {
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 
-const GOOGLE_REALTIME_DEFAULT_VOICE = "Kore";
 const GOOGLE_REALTIME_DEFAULT_API_VERSION = "v1beta";
 const DEFAULT_AUDIO_STREAM_END_SILENCE_MS = 500;
 const GOOGLE_REALTIME_BROWSER_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -299,7 +299,8 @@ function buildGoogleLiveConnectConfig(
   model: string,
 ): LiveConnectConfig {
   const translating = isGoogleLiveTranslateModel(model);
-  const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const voice =
+    config.voice ?? (translating ? undefined : GOOGLE_REALTIME_CONVERSATION_DEFAULTS.voice);
   const audioConfig = {
     responseModalities: [Modality.AUDIO],
     inputAudioTranscription: {},
@@ -1178,7 +1179,7 @@ async function createGoogleRealtimeBrowserSession(
   const voice =
     req.voice ??
     config.voice ??
-    (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+    (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_CONVERSATION_DEFAULTS.voice);
   const apiVersion =
     isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
   const liveConfig = buildGoogleLiveConnectConfig(
