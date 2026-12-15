@@ -10,8 +10,12 @@ import type { OpenClawPluginService, OpenClawPluginServiceContext } from "opencl
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "./runtime-api.js";
 import { ACPX_NATIVE_AGENT_IDS } from "./src/config-schema.js";
-import { createAcpAgentHarness } from "./src/harness.js";
+import { createAcpAgentHarness, createAcpNativeSessionControls } from "./src/harness.js";
 import { isAcpxNativeAgentEnabled, listAcpxNativeAgents } from "./src/native-agents.js";
+import {
+  createAcpxNativeSessionCommand,
+  type AcpxSessionAgent,
+} from "./src/native-session-command.js";
 import { registerPiSessionCatalog } from "./src/pi-session-catalog-plugin.js";
 import { createLazyAcpRuntimeProxy, type CompleteAcpRuntime } from "./src/runtime-proxy.js";
 
@@ -232,23 +236,38 @@ const plugin = {
     api.registerService(service);
     const currentConfig = () => api.runtime.config.current().plugins?.entries?.acpx?.config;
     const registry = createAgentRegistry();
+    const sessionAgents = new Map<string, AcpxSessionAgent>();
     const nativeAgents = ACPX_NATIVE_AGENT_IDS.map((agentId) => {
       const agent = registry.inspect(agentId);
       if (!agent) {
         throw new Error(`Unknown ACP harness: ${agentId}`);
       }
+      const runtimeId = `acp-${agentId}`;
+      const isEnabled = () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId);
+      sessionAgents.set(runtimeId, {
+        label: agent.name,
+        controls: createAcpNativeSessionControls({
+          agent: agentId,
+          label: agent.name,
+          api,
+          getRuntime: service.getRuntime,
+        }),
+        containedTurns: agentId === "antigravity",
+        isEnabled,
+      });
       api.registerAgentHarness(
         createAcpAgentHarness({
           agent: agentId,
           label: agent.name,
-          isEnabled: () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId),
+          isEnabled,
           api,
           getRuntime: service.getRuntime,
           shutdown: () => stopPromise ?? (ctx ? service.stop?.(ctx) : undefined),
         }),
       );
-      return { id: agentId, name: agent.name, runtimeId: `acp-${agentId}` };
+      return { id: agentId, name: agent.name, runtimeId };
     });
+    api.registerCommand(createAcpxNativeSessionCommand({ api, agents: sessionAgents }));
     api.registerReload({ noopPrefixes: ["plugins.entries.acpx.config.nativeAgents"] });
     api.registerGatewayMethod(
       "acpx.agents.list",
