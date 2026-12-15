@@ -1,7 +1,6 @@
 import {
   participationAllowsTool,
   resolveParticipationToolRefusal,
-  resolveParticipationTools,
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
@@ -17,7 +16,6 @@ import {
   resolveOperatorScopedToolDenylist,
 } from "../security/dangerous-tools.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
-import { resolveOperatorRolePolicyForProfile } from "./operator-role-policy.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import {
   runExclusiveSharingMutation,
@@ -176,18 +174,6 @@ export async function revokeParticipantSessionToolGrant(params: {
     sessionKey: target.canonicalKey,
     agentId: target.agentId,
   });
-  const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
-  const roleTools = resolveParticipationTools(
-    resolveOperatorRolePolicyForProfile(person, cfg)?.sessions,
-  );
-  if (
-    participationAllowsTool(
-      { kind: "send", profileId: person, sessionKey: target.canonicalKey, tools: roleTools },
-      tool,
-    )
-  ) {
-    return { changed };
-  }
   return {
     changed,
     stop: stopWorkStartedBy(context, {

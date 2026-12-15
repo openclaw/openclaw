@@ -588,8 +588,7 @@ session**, with each tool and who allowed it. The session creator and session
 administrators can **Revoke** a grant there or with
 `session.members.revokeToolGrant`; `session.members.listEvidence` returns the
 grants as `toolGrants`. Revoking stops that participant's running work that was
-admitted with the tool, unless their role already lists it, and their next
-message no longer has it. Grants end when the participant is removed or lowered
+admitted with the tool, and their next message no longer has it. Grants end when the participant is removed or lowered
 below send access, when the session is reset, and when the session gets a new
 transcript. They are not copied to forks. Inviting the participant again does
 not restore them. Agent tool policy and each tool's authorization checks
