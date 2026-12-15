@@ -8,7 +8,7 @@ fixture_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "$RUNNER_TEMP/notification-control.XXXXXX")"
 proof="$RUNNER_TEMP/notification-authorization-control.json"
 bundle="dev.openclaw.notification-authorization-control"
-runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+runtime="${CONTROL_OLDER_RUNTIME:?reference runtime not admitted}"
 device="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 sim=""
 interrupted=0
@@ -17,8 +17,9 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'authorization-options-scheduling-control',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'older-sdk-scheduling-reference',
                'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
+               'simulatorUIWasRunning':{'1':True,'0':False}.get(os.getenv('CONTROL_OLDER_GUI_PRESENT')),
                'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
@@ -115,9 +116,11 @@ d.update(xcode=version[0].removeprefix('Xcode '), xcodeBuild=version[1].removepr
          runtimeIdentifier=os.environ['CONTROL_RUNTIME'],deviceType=os.environ['CONTROL_DEVICE'],
          architecture=platform.machine(),appSourceSha256=hashlib.sha256((w/'App.swift').read_bytes()).hexdigest())
 p.write_text(json.dumps(d))
-assert d['xcode']=='27.1' and d['xcodeBuild']=='27A9275','control Xcode mismatch'
+assert d['xcode']=='26.3' and d['xcodeBuild']=='17C529','control Xcode mismatch'
 runtime=next((r for r in json.loads((w/'runtimes.json').read_text())['runtimes'] if r['identifier']==d['runtimeIdentifier'] and r.get('isAvailable') is True),None)
 assert runtime is not None, 'control runtime unavailable'
+version=tuple(int(part) for part in runtime.get('version','').split('.'))
+assert len(version)>=2 and version[0]==26 and version >= (26,2), 'wrong reference runtime'
 d['runtimeVersion']=runtime.get('version'); d['runtimeBuild']=runtime.get('buildversion')
 for key, flag in [('macOS','-productVersion'),('macOSBuild','-buildVersion')]:
     value=subprocess.run(['sw_vers',flag],capture_output=True,text=True,timeout=5)

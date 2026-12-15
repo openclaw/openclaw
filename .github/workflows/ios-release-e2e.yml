@@ -9,27 +9,64 @@ permissions:
 jobs:
   control:
     cache-mode: none
-    runs-on: xcode-27-xlarge
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      CONTROL_INCLUDE_ALERT: ${{ matrix.include_alert }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include_alert: [false, true]
-    env:
-      CONTROL_INCLUDE_ALERT: ${{ matrix.include_alert }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Select Xcode and install pinned XcodeGen
+      - name: Select installed reference runtime
         run: |
-          set -euo pipefail
-          source scripts/lib/swift-toolchain.sh
-          select_xcode_toolchain
-          tools_dir="$RUNNER_TEMP/notification-control-tools"
-          ./scripts/install-xcodegen.sh "$tools_dir"
-          echo "$tools_dir" >> "$GITHUB_PATH"
+          python3 - <<'PY'
+          import json, os, pathlib, platform, re, subprocess
+          proof=pathlib.Path(os.environ['RUNNER_TEMP'])/'notification-authorization-control.json'
+          d={'schema':1,'kind':'older-sdk-admission','sourceSha':os.environ['GITHUB_SHA'],
+             'comparisonRole':'older-sdk-reference','qualifiesCurrentTarget':False,'status':'failed',
+             'architecture':platform.machine()}
+          proof.write_text(json.dumps(d))
+          def output(args):
+              return subprocess.run(args,capture_output=True,text=True,check=True,timeout=30).stdout
+          lines=output(['xcodebuild','-version']).splitlines()
+          d.update(xcode=lines[0].removeprefix('Xcode '),xcodeBuild=lines[1].removeprefix('Build version '))
+          gui=subprocess.run(['pgrep','-x','Simulator'],capture_output=True,timeout=5)
+          d['simulatorUIWasRunning']=True if gui.returncode==0 else (False if gui.returncode==1 else None)
+          proof.write_text(json.dumps(d))
+          assert d['architecture']=='arm64' and d['xcode']=='26.3' and d['xcodeBuild']=='17C529', 'reference toolchain mismatch'
+          d['macOS']=output(['sw_vers','-productVersion']).strip()
+          d['macOSBuild']=output(['sw_vers','-buildVersion']).strip()
+          runtimes=json.loads(output(['xcrun','simctl','list','runtimes','--json']))['runtimes']
+          types=json.loads(output(['xcrun','simctl','list','devicetypes','--json']))['devicetypes']
+          d['referenceDeviceAvailable']=any(t.get('identifier')=='com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro' for t in types)
+          d['availableIOSRuntimes']=[{k:r.get(k) for k in ['identifier','version','buildversion']} for r in runtimes if r.get('isAvailable') is True and r.get('identifier','').startswith('com.apple.CoreSimulator.SimRuntime.iOS-')][:32]
+          proof.write_text(json.dumps(d,indent=2))
+          assert d['referenceDeviceAvailable'], 'reference device type absent'
+          candidates=[]
+          for runtime in runtimes:
+              version=runtime.get('version','')
+              if runtime.get('isAvailable') is not True or not re.fullmatch(r'26\.\d+(?:\.\d+)?',version): continue
+              numbers=tuple(int(x) for x in version.split('.'))
+              if numbers >= (26,2) and re.fullmatch(r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+',runtime.get('identifier','')):
+                  candidates.append((numbers,runtime))
+          assert candidates, 'compatible installed reference runtime absent'
+          runtime=max(candidates,key=lambda r:r[0])[1]
+          d.update(runtimeIdentifier=runtime['identifier'],runtimeVersion=runtime['version'],runtimeBuild=runtime.get('buildversion'),status='admitted')
+          proof.write_text(json.dumps(d,indent=2))
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('CONTROL_OLDER_RUNTIME='+runtime['identifier']+'\n')
+              f.write('CONTROL_OLDER_GUI_PRESENT='+('1' if d['simulatorUIWasRunning'] is True else '0' if d['simulatorUIWasRunning'] is False else 'unknown')+'\n')
+          PY
+      - name: Install pinned generator
+        run: |
+          ./scripts/install-xcodegen.sh "$RUNNER_TEMP/notification-control-tools"
+          echo "$RUNNER_TEMP/notification-control-tools" >> "$GITHUB_PATH"
       - name: Run independent authorization control
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
         run: /bin/bash test/fixtures/ios-notification-authorization-control/run.sh
