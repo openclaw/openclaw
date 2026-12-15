@@ -629,6 +629,13 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     channel: "signal",
     resolveDebounceMs: (entry) => resolveInboundDebounceMs({ cfg: entry.cfg, channel: "signal" }),
     buildKey: (entry) => resolveSignalInboundDebounceKey(deps.accountId, entry),
+    // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+    canAppend: (entry, pending) =>
+      pending.every(
+        (item) =>
+          formatSignalSenderAliasIds(item.sender)?.join(",") ===
+          formatSignalSenderAliasIds(entry.sender)?.join(","),
+      ),
     shouldDebounce: (entry) =>
       shouldDebounceTextInbound({
         text: entry.commandBody,

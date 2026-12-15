@@ -1054,9 +1054,10 @@ describe("signal createSignalEventHandler inbound context", () => {
 
   const aliasUuid = "123e4567-e89b-12d3-a456-426614174000";
   it.each([
-    ["keeps a UUID-aliased message out of a later number-only batch", null, ["first", "second"]],
-    ["still combines a same-identity burst", aliasUuid, ["first\nsecond"]],
-  ])("debounce %s", async (_label, secondUuid, bodies) => {
+    ["keeps a UUID-aliased message out of a later number-only batch", [null], ["first", "second"]],
+    ["still combines a same-identity burst", [aliasUuid], ["first\nsecond"]],
+    ["keeps order when the UUID comes and goes", [null, aliasUuid], ["first", "second", "third"]],
+  ])("debounce %s", async (_label, laterUuids, bodies) => {
     vi.useFakeTimers();
     const uuid = aliasUuid;
     const cfg = createDirectConfig({
@@ -1069,7 +1070,10 @@ describe("signal createSignalEventHandler inbound context", () => {
     try {
       const sourceNumber = "+15550001111";
       await receiveGroupMessage(handler, "first", {}, { sourceNumber, sourceUuid: uuid });
-      await receiveGroupMessage(handler, "second", {}, { sourceNumber, sourceUuid: secondUuid });
+      for (const [index, sourceUuid] of laterUuids.entries()) {
+        const message = index === 0 ? "second" : "third";
+        await receiveGroupMessage(handler, message, {}, { sourceNumber, sourceUuid });
+      }
       await vi.advanceTimersByTimeAsync(10);
       await vi.waitFor(() => {
         expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(bodies.length);
