@@ -161,7 +161,9 @@
       white-space: nowrap;
     }
 
-    :is(.agent-chat__composer-footer, .agent-chat__composer-lead, .agent-chat__composer-trail) {
+    .agent-chat__composer-footer,
+    .agent-chat__composer-lead,
+    .agent-chat__composer-trail {
       display: contents;
     }
 
@@ -202,22 +204,22 @@
     flex-shrink: 0;
   }
 
-  &[data-composer-resting="true"] {
+  &[data-composer-resting="true"]
     .agent-chat__input:has(
       .agent-chat__composer-combobox[data-prediction],
       .agent-chat__dictation-status
     ) {
-      --chat-composer-action-row: 3;
-      grid-template-rows: max-content max-content 36px;
-    }
+    --chat-composer-action-row: 3;
+    grid-template-rows: max-content max-content 36px;
+  }
 
+  &[data-composer-resting="true"]
     .agent-chat__input:not(:has(.agent-chat__dictation-status))
-      .agent-chat__composer-input-row:has(.agent-chat__composer-combobox[data-prediction]) {
-      grid-column: 1 / -1;
-      grid-row: 2;
-      padding: 0 6px 6px;
-      transform: none;
-    }
+    .agent-chat__composer-input-row:has(.agent-chat__composer-combobox[data-prediction]) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding: 0 6px 6px;
+    transform: none;
   }
 
   .chat-queue {
@@ -232,19 +234,17 @@
     overscroll-behavior: contain;
   }
 
-  &[data-composer-resting="true"] {
-    .agent-chat__input-btn--attach {
-      width: 32px;
-      min-width: 32px;
-      height: 36px;
-      padding: 0;
-      background: transparent;
-      box-shadow: none;
-    }
+  &[data-composer-resting="true"] .agent-chat__input-btn--attach {
+    width: 32px;
+    min-width: 32px;
+    height: 36px;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+  }
 
-    .agent-chat__input-btn--attach svg {
-      width: var(--chat-composer-plus-icon-size);
-      height: var(--chat-composer-plus-icon-size);
-    }
+  &[data-composer-resting="true"] .agent-chat__input-btn--attach svg {
+    width: var(--chat-composer-plus-icon-size);
+    height: var(--chat-composer-plus-icon-size);
   }
 }
