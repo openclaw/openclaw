@@ -21,23 +21,19 @@ import {
 } from "./interactions.js";
 import { resolveMattermostTrustedChatKind } from "./monitor-auth.js";
 import { normalizeMention } from "./monitor-helpers.js";
-import {
-  createMattermostIngressMonitor,
-  type MattermostIngressLifecycle,
-  type MattermostIngressPost,
-} from "./monitor-ingress.js";
+import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import {
   createMattermostPostHandler,
   mattermostHistoryLimit,
-  type MattermostHistoryEdit,
+  type MattermostBufferedPost as DebounceEntry,
 } from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
-import { createMattermostConnectOnce, type MattermostEventPayload } from "./monitor-websocket.js";
+import { createMattermostConnectOnce } from "./monitor-websocket.js";
 import { runWithReconnect } from "./reconnect.js";
 import type { ChannelAccountSnapshot, OpenClawConfig, RuntimeEnv } from "./runtime-api.js";
 import {
@@ -217,15 +213,6 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const slashEnabled = getSlashCommandState(account.accountId) != null;
   const handleReactionEvent = createMattermostReactionHandler(monitor);
 
-  type DebounceEntry = {
-    post: MattermostIngressPost;
-    payload: MattermostEventPayload;
-    turnAdoptionLifecycle: MattermostIngressLifecycle;
-    separateRoot?: boolean;
-    admission?: Promise<void>;
-    failure?: Error;
-    historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
-  };
   const separateRoots =
     mattermostHistoryLimit(monitor) > 0 &&
     (resolveMattermostReplyToMode(account, "channel") !== "off" ||
@@ -233,38 +220,21 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   const pendingPosts = new Set<DebounceEntry>();
   const cancellationSettlements: Promise<void>[] = [];
   const shutdown = new AbortController();
-  const buildDebounceKey = (entry: Pick<DebounceEntry, "post" | "payload">) => {
-    const channelId =
-      entry.post.channel_id ??
-      entry.payload.data?.channel_id ??
-      entry.payload.broadcast?.channel_id;
+  const channelIdFor = ({ post, payload }: DebounceEntry) =>
+    post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
+  const buildDebounceKey = (entry: DebounceEntry) => {
+    const channelId = channelIdFor(entry);
     return channelId && entry.post.user_id ? `mattermost:${account.accountId}:${channelId}` : null;
   };
-  const handlePost = createMattermostPostHandler(monitor, (post, lifecycle) => {
-    const entry = Array.from(pendingPosts).find(
+  const handlePost = createMattermostPostHandler(monitor, (post, channelId) =>
+    Array.from(pendingPosts).find(
       (item) =>
         item.post.id === post.id &&
         item.post.user_id === post.user_id &&
+        channelIdFor(item) === channelId &&
         normalizeOptionalString(item.post.root_id) === normalizeOptionalString(post.root_id),
-    );
-    if (!entry || entry.payload.data?.channel_type?.trim().toUpperCase() === "D") {
-      return undefined;
-    }
-    return async (edit) => {
-      if (buildDebounceKey(entry) !== `mattermost:${account.accountId}:${edit.scope}`) {
-        return false;
-      }
-      if (entry.admission) {
-        await entry.admission;
-        if (entry.failure) {
-          throw entry.failure;
-        }
-        return false;
-      }
-      (entry.historyEdits ??= []).push({ edit, lifecycle });
-      return true;
-    };
-  });
+    ),
+  );
   const lifecycles = (entries: DebounceEntry[]) =>
     fanInChannelIngressLifecycles(
       entries.flatMap((entry) => [
@@ -394,8 +364,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
               buildDebounceKey(item) === key,
           )
         ) {
-          const channelId =
-            post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
+          const channelId = channelIdFor(entry);
           const channelType =
             normalizeOptionalString(payload.data?.channel_type) ??
             (channelId &&

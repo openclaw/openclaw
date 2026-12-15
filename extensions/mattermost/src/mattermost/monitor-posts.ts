@@ -59,14 +59,24 @@ export function mattermostHistoryLimit({ account, cfg }: MattermostMonitorContex
   );
 }
 
-export type MattermostHistoryEdit = ChannelHistoryEdit & { historyOnly: boolean };
+type MattermostHistoryEdit = ChannelHistoryEdit & { historyOnly: boolean };
+
+export type MattermostBufferedPost = {
+  post: MattermostIngressPost;
+  payload: MattermostEventPayload;
+  turnAdoptionLifecycle: MattermostIngressLifecycle;
+  separateRoot?: boolean;
+  admission?: Promise<void>;
+  failure?: Error;
+  historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
+};
 
 export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
-  prepareEdit?: (
+  findBufferedPost?: (
     post: MattermostIngressPost,
-    lifecycle?: MattermostIngressLifecycle,
-  ) => ((edit: MattermostHistoryEdit) => Promise<boolean>) | undefined,
+    channelId: string,
+  ) => MattermostBufferedPost | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -122,10 +132,14 @@ export function createMattermostPostHandler(
     if (isEdit && (!historyLimit || typeof post.message !== "string" || post.delete_at)) {
       return;
     }
-    const attachEdit = isEdit ? prepareEdit?.(post, turnAdoptionLifecycle) : undefined;
+    const buffered = isEdit ? findBufferedPost?.(post, channelId) : undefined;
+    const original = buffered?.payload.data;
+    if (original?.channel_type?.trim().toUpperCase() === "D") {
+      return;
+    }
     if (
       isEdit &&
-      !attachEdit &&
+      !buffered &&
       !edits.hasTarget({ scope: channelId, senderId, messageId: post.id })
     ) {
       return;
@@ -135,8 +149,8 @@ export function createMattermostPostHandler(
       senderId,
       postId: post.id,
       threadRootId: normalizeOptionalString(post.root_id),
-      channelTypeFallback: payload.data?.channel_type,
-      teamId: payload.data?.team_id,
+      channelTypeFallback: payload.data?.channel_type?.trim() || original?.channel_type,
+      teamId: payload.data?.team_id ?? original?.team_id,
       channelName: payload.data?.channel_name,
       channelDisplay: payload.data?.channel_display_name,
       dropLabel: "post",
@@ -214,7 +228,13 @@ export function createMattermostPostHandler(
         });
         edits.edit({ ...edit, historyKey: root.sessionKey });
       }
-      if (await attachEdit?.(edit)) {
+      if (buffered?.admission) {
+        await buffered.admission;
+        if (buffered.failure) {
+          throw buffered.failure;
+        }
+      } else if (buffered) {
+        (buffered.historyEdits ??= []).push({ edit, lifecycle: turnAdoptionLifecycle });
         return { kind: "deferred" } as const;
       }
       edits.edit(edit);

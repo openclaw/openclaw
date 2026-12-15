@@ -34,7 +34,7 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
   function match(entry: HistoryEntry, target: EditTarget) {
     const source = sources.get(entry);
     if (!source || source.scope !== target.scope || source.senderId !== target.senderId) {
-      return;
+      return undefined;
     }
     const part = source.parts.find((item) => item.messageId === target.messageId);
     return part && { source, part };

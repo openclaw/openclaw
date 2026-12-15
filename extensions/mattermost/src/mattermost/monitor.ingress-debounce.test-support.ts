@@ -322,7 +322,9 @@ export function registerMattermostIngressDebounceTests(harness: {
       dangerouslyAllowNameMatching: true,
     });
     const provider = await f.start();
-    await f.post(provider, { id: "first", message: "first" });
+    await f.post(provider, { id: "first", message: "first", channelType: "O" });
+    await vi.advanceTimersByTimeAsync(200);
+    mockState.resolveChannelInfo.mockResolvedValueOnce(null);
     await f.edit({ id: "first", message: "/reset" });
     await f.edit({ id: "first", message: "history only", senderName: "mallory" });
     await f.post(provider, { id: "second", message: "second" });
