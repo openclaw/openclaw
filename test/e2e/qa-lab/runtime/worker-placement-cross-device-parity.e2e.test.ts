@@ -9,8 +9,10 @@ import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture
 import {
   approvePairing,
   createChildEnv,
+  readNode,
   startNodeProcess,
   stopChild,
+  WAIT_OPTIONS,
   waitForNode,
   type CapturedChild,
 } from "./gateway-node-mcp.test-support.js";
@@ -30,6 +32,8 @@ import {
 } from "./paired-node-worker-wire-fixture.js";
 
 const [providerId, modelId] = MODEL_REF.split("/");
+// startNodeProcess names every node host it starts this way.
+const DEVICE_B_NAME = "QA MCP parity node";
 type Side = "local" | "paired";
 type ProviderMessage = { role: string; content?: unknown };
 type ProviderTool = { function?: { name?: string } };
@@ -188,12 +192,24 @@ it.skipIf(process.platform === "win32")(
           },
         });
         const port = Number(new URL(gateway.baseUrl).port);
-        const first = await startNodeProcess(port, env, context.signal);
-        children.push(first);
-        otherNodeId = await approvePairing(gateway, "device");
-        await stopChild(first);
         children.push(await startNodeProcess(port, env, context.signal));
-        await approvePairing(gateway, "node", otherNodeId);
+        // The Gateway admits local device pairing itself; the node still needs node approval.
+        await expect
+          .poll(async () => {
+            const listed = (await gateway.call("node.list", {})) as {
+              nodes?: Array<{ nodeId: string; displayName?: string }>;
+            };
+            otherNodeId =
+              listed.nodes?.find(
+                (entry) =>
+                  entry.nodeId !== node!.identity.deviceId && entry.displayName === DEVICE_B_NAME,
+              )?.nodeId ?? "";
+            return otherNodeId;
+          }, WAIT_OPTIONS)
+          .not.toBe("");
+        if ((await readNode(gateway, otherNodeId))?.approvalState !== "approved") {
+          await approvePairing(gateway, "node", otherNodeId);
+        }
         await waitForNode(gateway, otherNodeId);
 
         for (const side of ["local", "paired"] as const) {
