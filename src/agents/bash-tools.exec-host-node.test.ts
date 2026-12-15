@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SAFE_TIMEOUT_DELAY_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { onAgentEventForRun } from "../infra/agent-events.js";
 import { requiresExecApproval } from "../infra/exec-approvals-policy.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
@@ -133,7 +134,6 @@ const registerApprovalMock = vi.hoisted(() =>
   >(),
 );
 const inlineEvalMock = vi.hoisted(() => vi.fn<() => typeof INLINE_EVAL_HIT | null>());
-
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/exec-approvals.js")>();
   return {
@@ -1711,4 +1711,40 @@ describe("executeNodeHostCommand", () => {
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["allow-once", "deny"] as const)(
+    "emits approval lifecycle events around a node approval that ends in %s",
+    async (decision) => {
+      const run = { runId: "run-node", sessionKey: "agent:main:node", sessionId: "session-node" };
+      setHostPolicy("full", "always");
+      const answer = createDeferred<string | null>();
+      approvalDecisionMock.mockReturnValueOnce(answer.promise);
+      const lifecycle: unknown[] = [];
+      const stop = onAgentEventForRun(run.runId, ({ stream, sessionKey, sessionId, data }) => {
+        if (stream === "lifecycle") {
+          lifecycle.push({ sessionKey, sessionId, data });
+        }
+      });
+      try {
+        const result = runNode({ ...run, toolCallId: "tool-node" });
+        await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
+        expect(lifecycle).toHaveLength(1);
+        answer.resolve(decision);
+        if (decision === "deny") {
+          await expect(result).rejects.toThrow("exec denied: user-denied");
+        } else {
+          expect((await result).details?.status).toBe("completed");
+        }
+      } finally {
+        stop();
+      }
+      expect(lifecycle).toEqual(
+        ["waiting-approval", "approval-resolved"].map((phase) => ({
+          sessionKey: run.sessionKey,
+          sessionId: run.sessionId,
+          data: { phase, approvalId: "approval-1", toolCallId: "tool-node" },
+        })),
+      );
+    },
+  );
 });
