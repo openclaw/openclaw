@@ -8,7 +8,7 @@ struct OpenClawIDSessionRenewalTests {
     private static let now: Int64 = 1_800_000_000
     private static let issuerURL = URL(string: "https://id.example.test/api/auth")!
 
-    @Test func `a session with more than an hour left is used without renewing`() async throws {
+    @Test func `a session with more than an hour left is used without renewing`() async {
         let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 2 * 3600))
         #expect(await renewal.session() == storage.load())
         #expect(await http.requests.isEmpty)
@@ -28,12 +28,12 @@ struct OpenClawIDSessionRenewalTests {
         #expect(create.bearer == "id_2")
     }
 
-    @Test func `an expired or missing session is renewed`() async throws {
+    @Test func `an expired or missing session is renewed`() async {
         let (renewal, _, _) = Self.fixture(saved: Self.session(expiresIn: -60))
         #expect(await renewal.session()?.token == "ds_renewed")
     }
 
-    @Test func `a refused refresh token deletes the session and is never retried`() async throws {
+    @Test func `a refused refresh token deletes the session and is never retried`() async {
         let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 1800))
         await http.reply(token: .init(status: 400, body: Data(#"{"error":"invalid_grant"}"#.utf8)))
         #expect(await renewal.session() == nil)
@@ -44,7 +44,7 @@ struct OpenClawIDSessionRenewalTests {
     }
 
     @Test(arguments: [false, true])
-    func `an unreachable issuer keeps everything for the next verification`(expired: Bool) async throws {
+    func `an unreachable issuer keeps everything for the next verification`(expired: Bool) async {
         let saved = Self.session(expiresIn: expired ? -60 : 1800)
         let (renewal, storage, http) = Self.fixture(saved: saved)
         await http.reply(token: nil)
@@ -57,7 +57,7 @@ struct OpenClawIDSessionRenewalTests {
         #expect(await renewal.session()?.token == "ds_renewed")
     }
 
-    @Test func `the rotated refresh token is saved before Discovery answers`() async throws {
+    @Test func `the rotated refresh token is saved before Discovery answers`() async {
         let saved = Self.session(expiresIn: 1800)
         let (renewal, storage, http) = Self.fixture(saved: saved)
         await http.failDiscovery(true)
@@ -70,7 +70,7 @@ struct OpenClawIDSessionRenewalTests {
         #expect(spent == ["rt_1", "rt_2"])
     }
 
-    @Test func `concurrent verifications spend the refresh token once`() async throws {
+    @Test func `concurrent verifications spend the refresh token once`() async {
         let (renewal, _, http) = Self.fixture(saved: Self.session(expiresIn: 1800))
         async let first = renewal.session()
         async let second = renewal.session()
@@ -80,10 +80,13 @@ struct OpenClawIDSessionRenewalTests {
         #expect(await http.requests.filter { $0.path.hasSuffix("/oauth2/token") }.count == 1)
     }
 
-    @Test func `a sign in that lands during renewal wins`() async throws {
+    @Test func `a sign in that lands during renewal wins`() async {
         let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 1800))
         let replacement = OpenClawIDDiscoverySession(
-            token: "ds_signed_in", accountID: "acct", email: nil, expiresAt: Self.now + 12 * 3600,
+            token: "ds_signed_in",
+            accountID: "acct",
+            email: nil,
+            expiresAt: Self.now + 12 * 3600,
             refreshToken: "rt_other")
         await http.onToken { storage.save(replacement) }
         #expect(await renewal.session() == replacement)
@@ -91,7 +94,7 @@ struct OpenClawIDSessionRenewalTests {
         #expect(await http.requests.allSatisfy { $0.path != "/v1/sessions" })
     }
 
-    @Test func `a session Discovery refused is renewed, or deleted without a refresh token`() async throws {
+    @Test func `a session Discovery refused is renewed, or deleted without a refresh token`() async {
         let saved = Self.session(expiresIn: 6 * 3600)
         let (renewal, storage, _) = Self.fixture(saved: saved)
         #expect(await renewal.refused(saved)?.token == "ds_renewed")
@@ -135,7 +138,12 @@ struct OpenClawIDSessionRenewalTests {
     }
 
     private static func session(expiresIn seconds: Int64) -> OpenClawIDDiscoverySession {
-        .init(token: "ds_1", accountID: "acct", email: "a@example.test", expiresAt: now + seconds, refreshToken: "rt_1")
+        .init(
+            token: "ds_1",
+            accountID: "acct",
+            email: "a@example.test",
+            expiresAt: self.now + seconds,
+            refreshToken: "rt_1")
     }
 
     private static var tokens: OpenClawIDNodeEnrollmentHTTPResponse {
@@ -192,7 +200,7 @@ struct OpenClawIDSessionRenewalTests {
 
         func send(_ request: URLRequest) async throws -> OpenClawIDNodeEnrollmentHTTPResponse {
             let path = request.url?.path ?? ""
-            let pairs = URLComponents(string: "?" + String(decoding: request.httpBody ?? Data(), as: UTF8.self))?
+            let pairs = URLComponents(string: "?" + (String(bytes: request.httpBody ?? Data(), encoding: .utf8) ?? ""))?
                 .queryItems?.map { ($0.name, $0.value ?? "") } ?? []
             self.requests.append(.init(
                 path: path,
@@ -207,7 +215,9 @@ struct OpenClawIDSessionRenewalTests {
                  "token_endpoint":"https://id.example.test/api/auth/oauth2/token"}
                 """.utf8))
             case "/api/auth/oauth2/token":
-                for _ in 0..<20 { await Task.yield() }
+                for _ in 0..<20 {
+                    await Task.yield()
+                }
                 self.tokenHook?()
                 guard let token = self.token else { throw URLError(.notConnectedToInternet) }
                 return token

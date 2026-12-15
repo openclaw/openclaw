@@ -85,7 +85,7 @@ public actor OpenClawIDSessionRenewal {
     /// Discovery refused `session`. While it is still the saved one, it is renewed regardless of
     /// its expiry, or deleted when it has no refresh token.
     public func refused(_ session: OpenClawIDDiscoverySession) async -> OpenClawIDDiscoverySession? {
-        return await self.exclusive { await $0.renew(refused: session.token) }
+        await self.exclusive { await $0.renew(refused: session.token) }
     }
 
     /// Revokes the refresh token at the issuer, then deletes the session and the token. Deletion
@@ -102,7 +102,9 @@ public actor OpenClawIDSessionRenewal {
         _ work: @escaping @Sendable (isolated OpenClawIDSessionRenewal) async -> OpenClawIDDiscoverySession?)
         async -> OpenClawIDDiscoverySession?
     {
-        while let running { _ = await running.value }
+        while let running {
+            _ = await running.value
+        }
         let task = Task {
             let result = await work(self)
             self.running = nil
