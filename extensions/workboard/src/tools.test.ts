@@ -513,10 +513,8 @@ describe("workboard tools", () => {
       expect(JSON.stringify(result).length, name).toBeLessThan(1000);
     }
     const saved = expectDefined(await store.get(card.id), "saved card");
-    expect(results.comment).toMatchObject({
-      commentId: saved.metadata?.comments?.at(-1)?.id,
-      commentCount: 21,
-    });
+    expect(results.comment.commentId).toBe(saved.metadata?.comments?.at(-1)?.id);
+    expect(saved.metadata?.comments).toHaveLength(21);
     expect(results.heartbeat.card).toMatchObject({ claim: { ownerId: "main" } });
     expect(results.release.card).toMatchObject({ status: "review" });
     expect((results.release.card as { claim?: unknown }).claim).toBeUndefined();

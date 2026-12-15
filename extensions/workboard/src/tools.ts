@@ -368,7 +368,6 @@ export function createWorkboardTools(params: {
         (card) => ({
           ...compactCardResult(card),
           commentId: card.metadata?.comments?.at(-1)?.id,
-          commentCount: card.metadata?.comments?.length ?? 0,
         }),
       ),
     },
