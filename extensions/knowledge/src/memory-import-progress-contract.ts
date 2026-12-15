@@ -52,6 +52,7 @@ export const SavedMemoryImportInput = Type.Union([
 const lanceDbRecovery = Type.Union([
   Type.Literal("migration-required"),
   Type.Literal("plugin-required"),
+  Type.Literal("source-changed"),
 ]);
 export const LanceDbImportRecovery = Type.Object({ lanceDbStatus: lanceDbRecovery });
 export const LanceDbImportPage = Type.Object({
