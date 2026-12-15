@@ -389,6 +389,58 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     ]);
   });
 
+  it("commits in another namespace while an exclusive store writer remains held", async () => {
+    const firstIdentity = await fixture();
+    const secondIdentity = await fixture();
+    expect(firstIdentity.key).not.toBe(secondIdentity.key);
+    const first = launch({
+      ...firstIdentity,
+      mode: "single",
+      id: "first",
+      holdStatement: true,
+    });
+    const second = launch({
+      ...secondIdentity,
+      mode: "concurrent",
+      id: "second",
+      lockTimeoutMs: 1_000,
+    });
+    workers.push(first, second);
+    await Promise.all([first.wait("ready"), second.wait("ready")]);
+    first.release(0);
+    await first.wait("statement");
+    const firstToken = readSqliteDatabaseWriteTokenForPath(firstIdentity.path);
+    expect(firstToken).toEqual(expect.any(String));
+    expect(await lockIsFree(firstIdentity.key)).toBe(false);
+    second.release(0);
+    const committedSecond = await second.wait("done");
+    await second.exited;
+    await second.stopped;
+    expect(committedSecond).toMatchObject({
+      before: expect.any(String),
+      after: expect.any(String),
+    });
+    expect(committedSecond.after).not.toBe(committedSecond.before);
+    expect(readSqliteDatabaseWriteTokenForPath(secondIdentity.path)).toBe(committedSecond.after);
+    expect(readSqliteDatabaseWriteTokenForPath(firstIdentity.path)).toBe(firstToken);
+    expect(await lockIsFree(firstIdentity.key)).toBe(false);
+    expect(await rows(`SELECT id FROM "${firstIdentity.schema}".events`)).toEqual([]);
+    expect(await rows(`SELECT id FROM "${secondIdentity.schema}".events`)).toEqual([
+      { id: "second" },
+    ]);
+    first.release(2);
+    const committedFirst = await first.wait("done");
+    expect(committedFirst.after).toEqual(expect.any(String));
+    expect(committedFirst.after).not.toBe(firstToken);
+    expect(readSqliteDatabaseWriteTokenForPath(secondIdentity.path)).toBe(committedSecond.after);
+    expect(await rows(`SELECT id FROM "${firstIdentity.schema}".events`)).toEqual([
+      { id: "first" },
+    ]);
+    expect(await rows(`SELECT id FROM "${secondIdentity.schema}".events`)).toEqual([
+      { id: "second" },
+    ]);
+  });
+
   it("keeps a later shared writer behind an already queued exclusive writer", async () => {
     const identity = await fixture();
     await admin.query("BEGIN");

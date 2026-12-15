@@ -6,6 +6,10 @@ import pg from "pg";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { configSnapshotOperations } from "../../config/config-journal-snapshot.worker.js";
+import {
+  configHealthReadOperations,
+  readConfigHealthReceipt,
+} from "../../config/io.health-state.kernel.js";
 import { machineStateOperations } from "../../state/config-machine-state.worker.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -182,6 +186,37 @@ it.skipIf(!connection)(
             context,
           ),
         ).toBe(true);
+        const prior = configHealthReadOperations["config.health.read"](undefined, database.db);
+        const expected = prior.snapshot.basis[pathname];
+        assert(expected, "Expected the original config-health basis");
+        const initialReceipt = readConfigHealthReceipt(pathname);
+        expect(initialReceipt).toBeDefined();
+        expect(
+          configSnapshotOperations["config.health.patch"](
+            {
+              configPath: pathname,
+              patch: { last_observed_suspicious_signature: "winner" },
+              expected,
+              updatedAtMs: 2,
+            },
+            context,
+          ),
+        ).toBe(true);
+        const winningReceipt = readConfigHealthReceipt(pathname);
+        expect(winningReceipt).toBeDefined();
+        expect(winningReceipt).not.toBe(initialReceipt);
+        expect(
+          configSnapshotOperations["config.health.patch"](
+            {
+              configPath: pathname,
+              patch: { last_observed_suspicious_signature: "stale" },
+              expected,
+              updatedAtMs: 3,
+            },
+            context,
+          ),
+        ).toBe(false);
+        expect(readConfigHealthReceipt(pathname)).toBe(winningReceipt);
         expect(() =>
           runOpenClawStateWriteTransaction(
             () => {
@@ -203,11 +238,11 @@ it.skipIf(!connection)(
       expect(
         (
           await blocker.query(
-            `SELECT last_observed_suspicious_signature FROM "${namespace}".config_health_entries WHERE config_path = $1`,
+            `SELECT last_observed_suspicious_signature, updated_at_ms::integer AS updated_at_ms FROM "${namespace}".config_health_entries WHERE config_path = $1`,
             [pathname],
           )
         ).rows,
-      ).toEqual([{ last_observed_suspicious_signature: "observed" }]);
+      ).toEqual([{ last_observed_suspicious_signature: "winner", updated_at_ms: 2 }]);
     } finally {
       await blocker.query("ROLLBACK");
       await closeOpenClawStateDatabaseByPathAsync(pathname);
