@@ -185,7 +185,6 @@ async function openShopify(
     },
     { gatewayUrl: server.baseUrl.replace(/^http/u, "ws") },
   );
-  // Serve packaged artwork; plugins without an icon keep their initial.
   const artwork: Record<string, string> = {
     shopify: "lobster",
     workboard: "workboard",
@@ -314,7 +313,6 @@ describeControlUiE2e("Customize sidebar plugins", () => {
     await page.mouse.move(1220, 445);
     await captureScreenshot(page, "long-inventory.png", "viewport");
 
-    // Start on a different route so Enter must navigate, not just retain selection.
     await link("Shopify AI Toolkit").click();
     await page.getByRole("heading", { name: "Shopify AI Toolkit", level: 1 }).waitFor();
     await link("Shopify AI Toolkit").focus();
@@ -387,7 +385,6 @@ describeControlUiE2e("Customize sidebar plugins", () => {
     });
     await gateway.emitGatewayEvent("plugins.changed", { generation: 2 });
     await shortcut.locator("img").waitFor({ state: "visible", timeout: 5_000 });
-    // Shopify gained art, but Knowledge must never return to its loading tile.
     expect(await unchanged.evaluate((image, previous) => image === previous, original)).toBe(true);
   });
 });

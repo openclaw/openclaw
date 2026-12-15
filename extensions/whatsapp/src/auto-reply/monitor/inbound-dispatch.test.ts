@@ -566,7 +566,6 @@ describe("WhatsApp reply delivery", () => {
     expect(clear).toHaveBeenCalledOnce();
     await clear.mock.results[0]?.value;
     expect(reactions).toEqual(["👀", ""]);
-    // Recovery has no source callback; even a retained caller cannot revive finished activity.
     settle(terminal);
     expect(reactions).toEqual(["👀", ""]);
     expect(clear).toHaveBeenCalledOnce();

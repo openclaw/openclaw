@@ -1,6 +1,5 @@
 import { inferControlUiPublicAssetPath } from "../../../app/public-assets.ts";
 import { getMediaFileExtension } from "../../../lib/media-file-extension.ts";
-// The icon owns its CSS so composer and transcript call sites cannot render it unstyled.
 import "../../../styles/chat/attachments.css";
 
 export type AttachmentFileVisualMode = "preview-with-favicon" | "large-placeholder";

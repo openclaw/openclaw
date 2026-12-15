@@ -19,7 +19,6 @@ import {
 import { retireSharedCodexAppServerClientIfCurrent } from "./shared-client-lifecycle.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 
-/** Called only after a native failure and its output projection have settled. */
 export function retireCodexTransportAfterFailure(
   {
     client,
@@ -35,12 +34,9 @@ export function retireCodexTransportAfterFailure(
   ) {
     return;
   }
-  // Optional recovery must preserve process-only Incognito history and sibling
-  // ownership, even when no shared-client lease keeps that history alive.
   if (hasCodexAppServerSiblingThreadWork(client, thread.threadId)) {
     return;
   }
-  // Detach future acquisitions without replaying completed tools.
   const retired = retireSharedCodexAppServerClientIfCurrent(client);
   if (retired) {
     embeddedAgentLog.warn("codex inference transport retired after settled failure", {
@@ -58,7 +54,6 @@ export function canClearCodexBindingForRecovery(
   operation: string,
 ): boolean {
   if (expectedSessionRuntimeOwnership) {
-    // Optional recovery preserves both native ownership and the completed turn's outcome.
     embeddedAgentLog.warn(
       "codex app-server preserved native binding instead of recovery rotation",
       {
@@ -99,9 +94,6 @@ export function shouldUseFreshCodexThreadAfterContextOverflow(params: {
   thread: CodexAppServerThreadLifecycleBinding;
 }): boolean {
   const message = formatErrorMessage(params.error);
-  // A byte-limit rejection does not fill Codex's token window, so native auto-
-  // compaction never runs. The next turn must use the host's bounded history seed.
-  // Keep this exact to the local relay; unrelated upstream errors retain their thread.
   if (message.includes(CODEX_INFERENCE_REQUEST_TOO_LARGE)) {
     return true;
   }
@@ -127,8 +119,6 @@ export function prependCurrentInboundContext(
   prompt: string,
   context: EmbeddedRunAttemptParams["currentInboundContext"],
 ): string {
-  // Inbound context carries quoted replies and room backlog, not the raw
-  // current request; Codex must not resolve explicit mentions from it.
   const text = context?.text.trim();
   return text
     ? [neutralizeCodexExplicitMentionSigils(text), prompt].filter(Boolean).join("\n\n")

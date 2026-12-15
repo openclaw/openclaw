@@ -1,23 +1,3 @@
-/**
- * Local, synthetic owner benchmark for the pull formerly in ai-transport-host.ts.
- * Current production chain: ai-transport-host -> buildGuardedModelFetch ->
- * wrapGuardedBodyStream -> prepareOpenAISdkSseResponse (these real owners below).
- * Run: node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/transport-pull-allocation-measure.mjs <artifact-dir> [marked] [sse-source]
- * Optional sse-source is an absolute path to a pristine baseline owner module.
- * Use an empty second argument for unmarked baseline/candidate measurements.
- * No Gateway, credentials, remote hosts, MessagePorts, or provider API calls.
- * Fixtures are prepared before sampling; network/SDK JSON parsing is excluded.
- * The three modes are attribution controls, NOT baseline/candidate optimizations.
- * 8 warmed streams/mode; 4 KiB sampling includes objects collected by both GCs.
- * Marked mode labels native decoder/encoder calls and counts their input/output.
- * Hashes verify expected wire bytes, including Unicode split across chunks.
- * firstTokenMs measures availability of the complete first text-delta SSE event
- * from stream construction, not real provider/Gateway request latency.
- * Stop without production changes if dominant costs implement required semantics.
- * Any proposed fix requires identical output/backpressure and five alternating
- * baseline/candidate samples of allocation per MB and first delivered event.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -251,7 +231,6 @@ for (const mode of ["passthrough", "observe", "sanitize"]) {
     inspector.disconnect();
   }
 }
-// Paced first-byte measurements are separate from allocation instrumentation.
 for (const mode of ["passthrough", "observe", "sanitize"]) {
   results.modes[mode].paced = [];
   for (let index = 0; index < 5; index++) {

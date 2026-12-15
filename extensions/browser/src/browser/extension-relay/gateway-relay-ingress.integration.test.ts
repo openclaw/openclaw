@@ -36,7 +36,6 @@ it.each(["peer-close", "preparation-failure", "superseded"] as const)(
       const prepared = createDeferred<WebSocket>();
       const prepareIngress = client.prepareIngress.bind(client);
       vi.spyOn(client, "prepareIngress").mockImplementation(async (ws) => {
-        // Pause only the handoff, after real owner authentication and stream allocation.
         const attach = await prepareIngress(ws);
         prepared.resolve(ws);
         await release.promise;
@@ -69,7 +68,6 @@ it.each(["peer-close", "preparation-failure", "superseded"] as const)(
         sendHello({ onMessage: (frame) => candidate.send(frame) }, []);
         const ws = await prepared.promise;
         expect(ws.isPaused).toBe(true);
-        // A hello waiting in the transport must not replace the active extension.
         await expect(client.status()).resolves.toMatchObject({
           identity: { browserVersion: "Chrome/test" },
         });
@@ -94,7 +92,6 @@ it.each(["peer-close", "preparation-failure", "superseded"] as const)(
             ready: true,
             identity: { browserVersion: "Chrome/test" },
           });
-          // Exhaust the owner budget to prove the abandoned ingress released its stream.
           for (let index = 0; index < RELAY_OWNER_LIMIT; index += 1) {
             await client.openTransport();
           }

@@ -11,8 +11,6 @@ import type {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-// Settled child windows are replaced on membership changes. Releasing the
-// published array also releases its membership index.
 const childKeysByWindow = new WeakMap<readonly GatewaySessionRow[], ReadonlySet<string>>();
 
 function childWindowContains(rows: readonly GatewaySessionRow[] | undefined, key: string): boolean {
@@ -27,7 +25,6 @@ function childWindowContains(rows: readonly GatewaySessionRow[] | undefined, key
   return keys.has(key);
 }
 
-/** The roster, pin descriptors and adopted catalog rows share one visibility policy. */
 export function projectSidebarAgentVisibility(
   host: {
     readonly sessionData: SessionDataOwner;
@@ -108,7 +105,6 @@ function projectSidebarArchiveVisibility(input: {
   );
   const isChildSessionVisible = (parentKey: string, childKey: string, row?: GatewaySessionRow) => {
     const known = row ?? knownRows.get(childKey);
-    // A categorized child loaded on expansion must honor the same Active filter as its group root.
     if (
       known
         ? isSessionHidden(known) ||
@@ -117,14 +113,10 @@ function projectSidebarArchiveVisibility(input: {
             Boolean(known.category?.trim()))
         : input.statusFilter === "snoozed" ||
           isLifecycleHidden(childKey) ||
-          // Child windows omit publication custody rows, so their reserved key is the only evidence.
           (!input.showSystem && isReservedGitHubPublicationSessionKey(childKey))
     ) {
       return false;
     }
-    // Raw lineage includes archives. Only a complete active child window can
-    // establish absence; unread and failed windows retain discovery links. A
-    // refresh keeps the settled window's answer until its replacement lands.
     return (
       (input.statusFilter !== "active" && input.statusFilter !== "snoozed") ||
       !input.sessionData.loadedChildSessionKeys.has(parentKey) ||

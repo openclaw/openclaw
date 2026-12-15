@@ -1,11 +1,3 @@
-/**
- * `openclaw path` — shell access to the OcPath substrate verbs.
- *
- * Subcommands: `resolve` / `set` / `find` / `validate` / `emit`.
- * TTY-aware output: human when interactive, JSON when piped; `--json`
- * / `--human` override.
- */
-
 import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { resolve as resolvePath } from "node:path";
@@ -35,14 +27,10 @@ interface PathCommandOptions {
 
 type OutputMode = "human" | "json";
 
-// Keep every parser behind the shipped JSONC ceiling so user-selected files
-// cannot allocate an unbounded input before format-specific validation runs.
 const MAX_OC_PATH_INPUT_BYTES = MAX_JSONC_INPUT_BYTES;
 
 const SCRUB_PLACEHOLDER = "[REDACTED]";
 
-// Defense-in-depth: replace the redaction sentinel with `[REDACTED]`
-// before writing, even if upstream emits it.
 function scrubSentinel(s: string): string {
   return s.replaceAll(REDACTED_SENTINEL, SCRUB_PLACEHOLDER);
 }
@@ -98,8 +86,6 @@ async function loadOcPathFile(
   const kind = addressKind ?? inferKind(absPath);
   let raw: string;
   try {
-    // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
-    // preserves regular-file and symlink reads while making that check reachable.
     const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
@@ -108,7 +94,6 @@ async function loadOcPathFile(
         process.exitCode = 2;
         return null;
       }
-      // `end` is inclusive, so a raced growth can return at most the cap plus one byte.
       const bytes =
         stat.size > MAX_OC_PATH_INPUT_BYTES
           ? null
@@ -126,8 +111,6 @@ async function loadOcPathFile(
         process.exitCode = 2;
         return null;
       }
-      // Both set and emit return file contents. Replacement decoding would
-      // silently change bytes before either command can report the result.
       if (params.requireUtf8 === true && !isUtf8(bytes)) {
         emitError(
           mode,
@@ -143,8 +126,6 @@ async function loadOcPathFile(
       await handle.close();
     }
   } catch (err) {
-    // fs failures (ENOENT/EACCES/EISDIR/EMFILE/...) escape the domain paths above;
-    // keep them in the documented error envelope so the cause stays visible.
     const message = err instanceof Error ? err.message : String(err);
     emitError(
       mode,
@@ -183,7 +164,6 @@ function resolveFsPath(path: OcPath, options: PathCommandOptions): string {
   return resolvePath(options.cwd ?? process.cwd(), path.file);
 }
 
-// Inspection summaries are terminal text; emit and dry-run preserve source bytes.
 function formatMatchHuman(match: OcMatch): string {
   if (match.kind === "leaf") {
     return terminalText`leaf @ L${match.line}: ${JSON.stringify(match.valueText)} (${match.leafType})`;
@@ -216,8 +196,6 @@ function formatUnifiedDiff(oldBytes: string, newBytes: string, fsPath: string): 
   const contextStart = Math.max(0, start - 3);
   const trailing = Math.min(3, oldLines.length - oldEnd);
 
-  // Empty-side patches preserve newline markers without a quadratic search
-  // when a Markdown edit normalizes every CRLF line in a large file.
   const formatLines = (prefix: string, lines: string[]) =>
     (structuredPatch("", "", "", lines.join("")).hunks[0]?.lines ?? []).map((line) =>
       line.startsWith("+") ? `${prefix}${line.slice(1)}` : line,
@@ -272,7 +250,6 @@ export function registerPathCli(program: Command): void {
       match = resolveOcPath(ast, ocPath);
     } catch (err) {
       if (err instanceof OcPathError) {
-        // resolveOcPath throws on wildcard patterns — point at find.
         emitError(mode, `resolve refused: ${err.message}`, err.code);
         process.exitCode = 2;
         return;
@@ -298,8 +275,6 @@ export function registerPathCli(program: Command): void {
     if (pattern === null) {
       return;
     }
-    // The parser already split query delimiters; a remaining ? is a literal filename character.
-    // File-slot * wildcards would silently ENOENT during readFile; reject.
     if (pattern.file.includes("*")) {
       emitError(
         mode,
@@ -389,7 +364,6 @@ export function registerPathCli(program: Command): void {
         process.exitCode = 1;
         return;
       }
-      // Keep sentinel errors inside the scrubbed --json error boundary.
       if (err instanceof OcEmitSentinelError) {
         emitError(mode, `set refused: ${err.message}`, "OC_EMIT_SENTINEL");
         process.exitCode = 1;
@@ -397,7 +371,6 @@ export function registerPathCli(program: Command): void {
       }
       throw err;
     }
-    // Setters guard edits and publish the rebuilt bytes; round-trip emission reads them verbatim.
     const newBytes = updated.raw;
     const byteLength = Buffer.byteLength(newBytes, "utf8");
 
@@ -416,9 +389,7 @@ export function registerPathCli(program: Command): void {
     try {
       await fs.writeFile(fsPath, newBytes, "utf-8");
     } catch (err) {
-      // Write failures (ENOSPC/EACCES/...) stay in the documented envelope too.
       const message = err instanceof Error ? err.message : String(err);
-      // fs.writeFile truncates only after open succeeds; an open failure leaves the bytes intact.
       const untouched =
         typeof err === "object" && err !== null && "syscall" in err && err.syscall === "open";
       emitError(
@@ -518,8 +489,6 @@ export function registerPathCli(program: Command): void {
     process.stdout.write(bytes);
   });
 
-  // Bare `openclaw path` prints help and exits 0 (matches the core
-  // applyParentDefaultHelpAction contract).
   path.action(() => {
     path.outputHelp();
     process.exitCode = 0;

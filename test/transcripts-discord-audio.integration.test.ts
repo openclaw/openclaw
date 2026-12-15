@@ -69,8 +69,6 @@ defineDiscordVoiceTests((h) => {
         source: "test/transcripts-discord-audio.integration.test.ts",
         provider: { id: audioId, capabilities: ["audio"], transcribeAudio: provider },
       });
-      // Keep the synthetic runtime and discovery inventory in one generation;
-      // transcription must not materialize unrelated bundled plugin owners.
       const metadataSnapshot = createPluginMetadataSnapshotFixture({
         plugins: [{ id: audioId, contracts: { mediaUnderstandingProviders: [audioId] } }],
       });
@@ -127,7 +125,6 @@ defineDiscordVoiceTests((h) => {
         const wav = await fs.readFile(params.filePath);
         wavSizes.push(wav.length);
         const isOpening = wav[44] === 1;
-        // Uncaptured conversation and captured audio may finish out of order.
         if (opening === "empty CLI" && isOpening) {
           await suffixTranscribed.promise;
         }
@@ -149,9 +146,6 @@ defineDiscordVoiceTests((h) => {
         : receiving;
       const recordingStream = oversized ? new PassThrough({ objectMode: true }) : stream;
       try {
-        // Main rejects oversized uncaptured input before writing a WAV. A later
-        // capture scan may record its suffix, but cannot admit it as a new command.
-        // Successful-empty and fallback siblings use a one-second opening chunk.
         for (let frame = 0; frame < openingFrames; frame++) {
           if (stream.destroyed) {
             break;
@@ -175,11 +169,9 @@ defineDiscordVoiceTests((h) => {
         recordingStream.end();
         await receivingOutcome;
         if (oversized) {
-          // The capture scan owns a new receive operation after the rejected opening.
           await recorded.promise;
         }
         await entry.processingQueue;
-        // Join owned work even when transcription fails and produces no sink/dispatch call.
         await Promise.all(conversations.mock.results.map((result) => result.value));
         expect(h.loggerWarnMock).not.toHaveBeenCalledWith(expect.stringContaining("cli-missing-"));
         expect(wavSizes).toEqual(oversized ? [192_044] : [192_044, 192_044]);
@@ -250,7 +242,6 @@ defineDiscordVoiceTests((h) => {
         () => transcribeAudioFile(params),
       );
     });
-    // This joins receive, recording, and conversation completion, including refusal.
     await h.receiveRecordedSpeech(manager);
     expect(h.transcribeAudioFileMock).toHaveBeenCalledOnce();
     expect(h.loggerWarnMock).toHaveBeenCalledWith(

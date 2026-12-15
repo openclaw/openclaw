@@ -168,7 +168,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       "Tool progress QA check: use the read tool exactly once on `QA_KICKOFF_TASK.md` before answering. After that read completes, reply with only this exact marker and no other text: `OTEL-GATEWAY-SUCCESS-OK`.",
       "OTEL-GATEWAY-SUCCESS-OK",
     );
-    // The channel can complete before its spans reach the receiver.
     const success = await waitForReadTrace(false);
     expectTraceParents(success.spans, success.tool);
     const requestCursor = await readDebug<{ cursor: number }>("request-cursor");

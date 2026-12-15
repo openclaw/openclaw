@@ -2,7 +2,6 @@ import type { SessionConfig } from "@github/copilot-sdk";
 
 const COPILOT_ISOLATED_EXCLUDED_TOOLS = ["builtin:*", "mcp:*", "custom:*"] as const;
 
-/** Disable ambient startup capabilities; callers disable remote export before sending. */
 export function createCopilotIsolatedSessionRestrictions(): Partial<SessionConfig> {
   return {
     availableTools: [],

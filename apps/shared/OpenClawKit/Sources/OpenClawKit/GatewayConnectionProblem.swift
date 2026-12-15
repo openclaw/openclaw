@@ -150,6 +150,12 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
         }
     }
 
+    /// The Gateway command is the fix itself, not an alternate route: a network problem's command (a new
+    /// setup code for a refused port) stays secondary to retrying from the app.
+    public var commandIsTheFix: Bool {
+        self.actionCommand != nil && self.owner != .network
+    }
+
     public var suggestsOnboardingReset: Bool {
         self.kind == .gatewayAuthTokenMismatch
     }

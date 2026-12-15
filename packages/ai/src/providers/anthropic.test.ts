@@ -344,7 +344,47 @@ describe("Anthropic provider", () => {
     expect(result.usage.cost).not.toHaveProperty("totalOrigin");
   });
 
+  it.each([20, 25])(
+    "keeps split Anthropic iteration counters across nulls through output %i",
+    async (output) => {
+      const client = createAnthropicSseClient([
+        messageStart(wireUsage(50, 0, 6000, 0), "claude-fable-5"),
+        messageDelta({}, { output_tokens: 8, iterations: [wireUsage(50, 8, 6000, 0)] }),
+        messageDelta(
+          {},
+          {
+            input_tokens: null,
+            cache_read_input_tokens: null,
+            cache_creation_input_tokens: null,
+            output_tokens: 20,
+          },
+        ),
+        messageDelta({}, { output_tokens: 20 }),
+        ...messageEnd({ output_tokens: output }),
+      ]);
+      const result = await startStream(client, {
+        id: "claude-fable-5",
+        name: "Claude Fable 5",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 50,
+        output,
+        cacheRead: 6000,
+        cacheWrite: 0,
+        totalTokens: 6050 + output,
+        contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6050 + output },
+      });
+    },
+  );
+
   it.each([
+    {
+      name: "advances matching single-iteration context with terminal output",
+      initial: { ...wireUsage(50, 8, 6000, 0), iterations: [wireUsage(50, 8, 6000, 0)] },
+      final: { output_tokens: 20 },
+      expectedUsage: { output: 20, totalTokens: 6070 },
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    },
     {
       name: "keeps final context unavailable for a malformed final iteration",
       initial: wireUsage(12, 0, 120_000, 0),

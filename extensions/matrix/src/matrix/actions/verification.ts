@@ -419,11 +419,6 @@ export async function confirmMatrixVerificationSas(
 ) {
   return await withTrackedMatrixVerification(opts, async (crypto, client) => {
     const summary = await crypto.confirmVerificationSas(resolveVerificationId(requestId));
-    // For self-verifications, mirror the trust-own-identity step that the
-    // higher-level runMatrixSelfVerification path already performs at
-    // completeMatrixSelfVerification: cross-sign the operator's master key
-    // from the bot side so Element X clears the "Verify" prompt without
-    // waiting for a passive sync tick. Non-self verifications are a no-op.
     if (summary.isSelfVerification && summary.completed && !summary.error) {
       await client.trustOwnIdentityAfterSelfVerification();
     }

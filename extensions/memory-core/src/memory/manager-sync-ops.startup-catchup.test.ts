@@ -141,7 +141,6 @@ describe("session startup catch-up", () => {
     const session = await writeSqliteSession({
       sessionId: "cron-base",
       sessionKey: "agent:main:cron:synthetic-job",
-      // Keep the synthetic session recent so retention cannot prune it.
       updatedAt: Date.now(),
       message: {
         role: "user",
@@ -497,7 +496,6 @@ describe("session startup catch-up", () => {
       sibling.startTranscriptListener();
       restarted.startTranscriptListener();
       try {
-        // Retiring one subscriber must leave both independent native listeners attached.
         harness.stopTranscriptListener();
         await append(session, "after restart", "assistant");
         await publishSessionTranscriptUpdateByIdentity(session);

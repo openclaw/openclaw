@@ -1,10 +1,3 @@
-/**
- * Run: pnpm exec tsx scripts/perf/exec-env-measure.mts <baseline exec-spawn module>
- * Materialize baseline beside its imports with git show; remove it after measurement.
- * Synthetic 180-key environment, 10,000 Git command preparations, five AA/AB pairs.
- * CPU and sampled allocation captures are separate. Require equal environment
- * contents, unchanged inputs, and lower median CPU/allocation with no p95 regression.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import path from "node:path";

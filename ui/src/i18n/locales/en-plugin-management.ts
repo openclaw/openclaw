@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Plugin management and its lazy sibling surfaces register this shared copy on use.
 const enPluginManagement = {
   pluginUi: {
     actionSessionUnavailable: "This session is no longer available. Reopen the session menu.",
@@ -466,17 +465,21 @@ const enPluginManagement = {
     detailNoReadme: "This plugin does not include a README.",
     detailRequired: "Required",
     detailOptional: "Optional",
-    detailMcpServer: "MCP server",
-    detailMcpServers: "MCP servers",
+    detailApps: "Apps",
     mcpDetails: {
+      transports: {
+        "streamable-http": "Streamable HTTP",
+        sse: "Server-sent events",
+        stdio: "Standard I/O",
+      },
       endpoint: "Endpoint",
       endpointRedacted: "Withheld because the endpoint may contain private connection details.",
       transport: "Transport",
       authentication: "Authentication",
       scope: "Requested permissions",
-      description: "What this server does",
+      appId: "App ID",
       unavailable: "Connection details are not included in this plugin’s catalog metadata.",
-      auth: { oauth: "OAuth", "api-key": "API key", none: "None" },
+      auth: { oauth: "OAuth", "api-key": "API key", none: "Not specified" },
     },
     detailTabs: {
       readme: "Readme",

@@ -39,7 +39,9 @@ import {
   assertMigratedStateTableIntegrity,
   assertOpenClawStateDatabaseForMaintenance,
   executeCanonicalStateSchema,
+  getOpenClawStateReplaySchema,
   migrateBoundedStateSchema,
+  resolveOpenClawStateCanonicalSchema,
   openClawStateMigrationAssertions,
   runStateSchemaMigrationTransaction,
   versionedStateMigrations,
@@ -73,7 +75,6 @@ import * as retirements from "./openclaw-state-db-table-retirements.js";
 import { describeAgentPathMigration, warnAgentPathMigration } from "./openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
-import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { assertGatewayServiceSchemaMigrationAllowed } from "./openclaw-state-service-installation.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
@@ -253,7 +254,7 @@ export function ensureOpenClawStateRuntimeSchema(
           ensureFirstUseAdditiveStateColumnsForStrictMigration(db);
           const strict = migrateSqliteSchemaToStrictInTransaction(
             db,
-            getOpenClawStateRuntimeSchema({
+            getOpenClawStateReplaySchema(db, {
               includeVersionLazyAdditiveTables: true,
               includeAgentDeletionJournal,
             }),
@@ -265,7 +266,7 @@ export function ensureOpenClawStateRuntimeSchema(
             );
           }
         }
-        repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
+        repairCanonicalSqliteIndexes(db, pathname, resolveOpenClawStateCanonicalSchema(db), {
           verifyPhysicalIntegrity: false,
         });
         writeCurrentStateSchemaMetadata(db, now);

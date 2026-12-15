@@ -15,8 +15,6 @@ import type { PairedDevice } from "../../src/infra/device-pairing.types.js";
 import type { WorkerProvider } from "../../src/plugins/types.js";
 import type { NodeWorkerLaunchInput } from "../../src/worker/node-supervisor-protocol.js";
 
-// Real placement sidecar, stores, service, tunnel and launch adapter. Only the remote
-// provider/node boundary is synthetic; no model, WebSocket Gateway or worker child runs.
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
@@ -256,7 +254,6 @@ const readDevice = async (phase: string) => {
     holdDeviceRead &&
     (deviceInspection === phase || (slowProviderInspection && phase === "provider"))
   ) {
-    // The real device provider must stop awaiting a read whose API has no signal.
     await fetch(`http://127.0.0.1:${inspectionPort}/device`, {
       signal: deviceReadCleanup.signal,
     }).then((response) => response.text());
@@ -324,7 +321,6 @@ const transport: NodeWorkerSupervisorTransport = {
         cancellationsReady.resolve();
       }
     }
-    // The real adapter/tunnel must bound even a transport that ignores cancellation.
     return await new Promise<never>(() => {});
   },
 };
@@ -416,7 +412,6 @@ const sidecar = await runtime.startRuntime({
   unregisterSidecar: () => {},
 });
 assert(sidecar);
-// Drain the empty startup sweep before creating the measured active owners.
 clockOffsetMs += 60_001;
 assert(wake);
 await wake();
@@ -582,8 +577,6 @@ if (values["start-at"]) {
   await sleep(startAt - Date.now());
 }
 startGatewayRestartTrace("synthetic-reconcile-shutdown");
-// A changed provider isolation fact stops old tunnel owners before committing the new
-// scope. This is a real reconciliation path that holds launch cancellation settlement.
 let ownerReads = 0;
 let sweep: Promise<unknown>;
 let ready: Promise<unknown>;
@@ -598,7 +591,6 @@ if (remoteInspection) {
     if (++ownerReads === 2) {
       readsEntered.resolve();
     }
-    // Controlled stalled read, not an assertion about the production incident's exact await.
     await sleep(85_000, undefined, { signal });
     return readEnvironmentOwner(environmentId, signal);
   };
@@ -657,8 +649,6 @@ const shutdownStartedAtMs = Date.now();
 const shutdownStarted = performance.now();
 const postShutdownStoreOperations: string[] = [];
 if (blockedShutdownTail) {
-  // Model a busy shared-store queue without copying production data. This holds
-  // only newly submitted work, never an already accepted write's settlement.
   const waitForStore = async (operation: string) => {
     postShutdownStoreOperations.push(operation);
     await sleep(Math.max(0, shutdownStartedAtMs + 35_000 - Date.now()));

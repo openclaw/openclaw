@@ -48,7 +48,6 @@ const CODEX_NATIVE_HOOK_RELAY_EVENTS: readonly NativeHookRelayEvent[] = [
 const CODEX_NATIVE_HOOK_RELAY_EVENTS_WITH_APP_SERVER_APPROVALS =
   CODEX_NATIVE_HOOK_RELAY_EVENTS.filter((event) => event !== "permission_request");
 const CODEX_NATIVE_HOOK_RELAY_MIN_TTL_MS = 30 * 60_000;
-/** Extra relay lifetime after the expected turn budget, preventing late hook drops. */
 export const CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS = 5 * 60_000;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MIN_PARENT_MARGIN_MS = 250;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS = 1_000;
@@ -82,7 +81,6 @@ export class CodexManagedHooksOnlyError extends Error {
   }
 }
 
-/** Enterprise managed-only policy silently drops the session-layer hooks that enforce OpenClaw. */
 export async function assertCodexNativeHookRelayAllowed(
   client: Pick<CodexAppServerClient, "request">,
   signal?: AbortSignal,
@@ -111,7 +109,6 @@ export async function assertCodexNativeHookRelayAllowed(
   }
 }
 
-/** Defers relay unregister so late native hook subprocesses can still resolve. */
 export function scheduleCodexNativeHookRelayUnregister(params: {
   relay: ReturnType<typeof registerNativeHookRelayForBundledRuntime>;
   hookTimeoutSec?: number;
@@ -127,7 +124,6 @@ export function scheduleCodexNativeHookRelayUnregister(params: {
   );
 }
 
-/** Records a native pre-tool failure that Codex does not project as a tool item. */
 export function emitCodexNativePreToolUseFailureDiagnostic(params: {
   agentId: string | undefined;
   sessionId: string;
@@ -298,7 +294,6 @@ export function createCodexNativeHookRelay(params: {
                 if (toolName.endsWith("spawn_agent")) {
                   return () => {
                     assertAdmissionCurrent();
-                    // An admitted child's inherited relay has its own source custody.
                     if (!readCodexNativeChildThreadId(payload)) {
                       try {
                         params.hostCapabilities.assertNativeSubagentSpawnAllowed?.();
@@ -382,8 +377,6 @@ export function createCodexNativeHookRelay(params: {
     assertActiveAsync: params.assertCurrentAsync,
     retention: {
       readClaim: readCodexNativeChildThreadId,
-      // A child claim identifies the subject; successful parent finalization
-      // separately authorizes its lifetime beyond foreground closure.
       shouldRetainAfterForegroundClose: () =>
         successfulYieldRetentionAuthorized && directChildClaims.size > 0,
       allowPreToolUse: (childThreadId) => directChildClaims.has(childThreadId),
@@ -412,8 +405,6 @@ export function createCodexNativeHookRelay(params: {
         )
           .then((claim) => assertClaim(childThreadId, claim))
           .finally(() => {
-            // Duplicate callbacks share admission, but each owns its wait. A
-            // disconnected last waiter releases capacity without revoking a child.
             admission.waiters--;
             if (
               admission.waiters === 0 &&
@@ -544,10 +535,6 @@ export function resolveCodexNativeHookRelayEvents(params: {
   if (params.configuredEvents?.length) {
     return params.configuredEvents;
   }
-  // Codex emits PermissionRequest before the app-server approval reviewer has
-  // resolved the command. In native approval modes, let Codex's app-server
-  // approval bridge own the real escalation instead of surfacing a stale
-  // pre-guardian OpenClaw plugin approval prompt.
   return params.appServer.approvalPolicy === "never"
     ? CODEX_NATIVE_HOOK_RELAY_EVENTS
     : CODEX_NATIVE_HOOK_RELAY_EVENTS_WITH_APP_SERVER_APPROVALS;
@@ -639,8 +626,6 @@ export function buildCodexNativeHookRelayConfig(params: {
       params.relay.toolMatcherForEvent(event),
       params.nativeToolNames,
     );
-    // Codex hashes the installed matcher group; retain the omitted match-all
-    // matcher because null becomes an empty TOML string before native hashing.
     const group = {
       ...(matcher ? { matcher } : {}),
       hooks: [
@@ -709,8 +694,6 @@ function buildCodexNativeToolMatcher(
   if (toolIds.has("") || toolIds.has("*")) {
     throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
   }
-  // Inverts the relay's resolution table; unmapped tool ids match their own native name,
-  // case-insensitively because the relay lowercases unmapped names.
   for (const [nativeName, toolId] of nativeToolNames) {
     if (toolIds.has(toolId)) {
       toolIds.add(nativeName);

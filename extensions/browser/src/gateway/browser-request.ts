@@ -165,7 +165,6 @@ export async function handleBrowserGatewayRequest({
   }
   const tabScope = parsedTabScope?.data;
 
-  // Apply session membership only after the execution owner has completed the route.
   const applyTabScope = async (scopeParams: {
     result: unknown;
     nodeTarget?: BrowserNodeTarget;
@@ -209,7 +208,6 @@ export async function handleBrowserGatewayRequest({
                 value,
                 targetId,
                 tabId: normalizeOptionalString(tab?.tabId),
-                // Only operator listings contain these; they belong to no session.
                 operatorOnly: isOperatorOnlyBrowserPageUrl(normalizeOptionalString(tab?.url)),
               },
             ]
@@ -271,7 +269,6 @@ export async function handleBrowserGatewayRequest({
       authority,
     });
     if (openTab) {
-      // Session tab records reach agent tools; operator-only pages stay out of them.
       if (
         !isOperatorOnlyBrowserPageUrl(
           normalizeOptionalString(asNullableRecord(scopeParams.result)?.url),
@@ -402,9 +399,6 @@ export async function handleBrowserGatewayRequest({
   }
   const cfg = getRuntimeConfig();
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
-  // System-profile listing and import can only run where the local Keychain and
-  // Chrome profiles live, so they must never route to a browser node. Force
-  // host-local dispatch even when gateway.nodes.browser auto-selects a node.
   const forceHostLocal =
     Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
   if (forceHostLocal && explicitNode) {
@@ -420,8 +414,6 @@ export async function handleBrowserGatewayRequest({
             nodes?: Array<{ nodeId: string; displayName?: string }>;
           }>("node.list", {}, { signal: requestSignal });
           const names = new Map(catalog?.nodes?.map((node) => [node.nodeId, node.displayName]));
-          // The catalog owns approved names and operator renames. Live sessions
-          // still supply the command surface used by the invocation checks.
           return context.nodeRegistry
             .listConnected()
             .map((node) => Object.assign({}, node, { displayName: names.get(node.nodeId) }));
@@ -547,8 +539,6 @@ export async function handleBrowserGatewayRequest({
     const allowAutomaticHostFallback =
       !explicitNode && !configuredNode && isBrowserControlHostUnavailableError(res.error);
     if (allowAutomaticHostFallback && !res.ok) {
-      // This node-host error is raised before route dispatch. Other failures
-      // stay on the node path because retrying could duplicate an action.
       logger.warn(
         `browser node ${nodeTarget.displayName ?? nodeTarget.nodeId} control host unavailable; falling back to Gateway host`,
       );
@@ -614,9 +604,6 @@ export async function handleBrowserGatewayRequest({
     }
   }
 
-  // `browser.request` already requires operator.admin. The owning host may run
-  // profile administration; the node-proxy branch above stays denied because
-  // `browser.proxy` is a separate remote-host authority.
   const ready = await startBrowserControlServiceFromConfig();
   if (!ready) {
     reject(ErrorCodes.UNAVAILABLE, await describeBrowserControlUnavailable());
@@ -631,7 +618,6 @@ export async function handleBrowserGatewayRequest({
     return;
   }
 
-  // Invalidation precedes the socket's close event; retain live authority separately.
   const requesterSignal = connectionSignal;
   const requester =
     client && requesterSignal
@@ -642,8 +628,6 @@ export async function handleBrowserGatewayRequest({
             client.invalidated !== true &&
             !requesterSignal.aborted &&
             hasCurrentClientAuthority?.() !== false,
-          // Chrome settings pages are operator-only: only an authenticated Control UI
-          // socket qualifies; agent tools (synthetic clients), CLI and nodes never do.
           ...(client.internal?.authenticatedControlUi === true &&
           client.internal.syntheticClient !== true
             ? { operatorUi: true as const }

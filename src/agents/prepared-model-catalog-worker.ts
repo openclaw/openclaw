@@ -46,6 +46,7 @@ import {
   GATEWAY_CATALOG_WORKERS,
 } from "./prepared-model-catalog-worker.pool.js";
 import type {
+  PreparedModelCatalogHostRequest,
   PreparedModelCatalogWorkerInput,
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerCommand,
@@ -518,6 +519,7 @@ export function createPreparedModelCatalogWorker(
         pool ??
         new CatalogWorkerTaskPool(workerInput.input.env, (result) => receiveResult(result));
       const contexts = getOrCreateWeakOwnerMap(acknowledgedContexts, requestPool);
+      const publishSourceAdmission = requestPool.publishSourceAdmission;
       pending = requestPool.run(
         () => {
           assertCurrent();
@@ -590,7 +592,20 @@ export function createPreparedModelCatalogWorker(
             }
             progress = next;
           },
-          onRequest: async () => {
+          onRequest: async (payload, { signal }) => {
+            // SAFETY: The catalog worker is the sole producer on this private task channel.
+            const hostRequest = payload as PreparedModelCatalogHostRequest;
+            if (hostRequest?.kind === "source-admission") {
+              signal.throwIfAborted();
+              assertCurrent();
+              let accepted = false;
+              try {
+                accepted = (await publishSourceAdmission?.(hostRequest.publication)) ?? false;
+              } catch (error) {
+                process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
+              }
+              return { input: accepted };
+            }
             watchdog.stop();
             return {
               input: !stoppedError && params.isCurrent(),

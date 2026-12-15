@@ -348,7 +348,6 @@ describe("chat pane composer controls", () => {
       state.sessionKey = "agent:main:main";
       state.chatModelCatalogInitialized = false;
       state.chatModelPickerOpenSessionKey = state.sessionKey;
-      // The test owns refresh admission; opening only exposes the live state.
       const container = mountPicker(state, true, () => checking.resolve({ models: [] }));
       if (retained) {
         const scope = seedCatalog(client, state.sessionKey, { models: cachedModels });

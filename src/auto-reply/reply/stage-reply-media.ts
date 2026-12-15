@@ -24,6 +24,9 @@ export async function stageReplyMedia(params: {
     params.assertCurrent?.();
   };
   assertCurrent();
+  if (sessionEntry?.deviceFolder) {
+    return { staged: new Map<number, string>() };
+  }
   const stagingWorkspaceDir =
     resolveIngressWorkspaceOverrideForSessionRun({
       spawnedBy: sessionEntry?.spawnedBy,

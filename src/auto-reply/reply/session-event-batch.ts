@@ -5,6 +5,10 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
 import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import {
+  getSharedGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
@@ -309,11 +313,15 @@ function startSharedTurn(
   }
   let receipt: SessionEventReceipt;
   try {
-    receipt = enqueueSessionEventForHost(text, {
-      ...first.options,
-      expectedTarget: target,
-      occurrences,
-    });
+    const resolveGatewayContext = getSharedGatewayContextResolver(
+      group.map((member) => member.options.expectedTarget),
+    );
+    receipt = withPluginRuntimeGatewayContextResolver(
+      resolveGatewayContext,
+      () =>
+        enqueueSessionEventForHost(text, { ...first.options, expectedTarget: target, occurrences }),
+      { inheritRequestScope: false },
+    );
   } catch (error) {
     refuseSharedTurn(key, held, group, occurrences, error);
     return;

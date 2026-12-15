@@ -236,8 +236,6 @@ setInterval(() => {}, 1000);
         "utf8",
       );
 
-      // Keep real processes, but advance deadlines only after child-owned readiness.
-      // The driver isolates Node mock timers from Vitest and the fixture processes.
       const result = runBenchmarkCli(
         [
           "--input-type=module",
@@ -298,8 +296,6 @@ try {
       expect(isProcessAlive(Number(readFileSync(leaderPidPath, "utf8")))).toBe(false);
       expect(isProcessAlive(Number(readFileSync(childPidPath, "utf8")))).toBe(false);
     } finally {
-      // The leader registers before spawning: failures before child readiness still
-      // leave a known group to kill, including an unregistered descendant.
       if (existsSync(leaderPidPath)) {
         const leader = Number(readFileSync(leaderPidPath, "utf8"));
         forceKillVitestProcessGroup({ pid: leader });

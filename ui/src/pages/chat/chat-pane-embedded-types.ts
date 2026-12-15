@@ -122,7 +122,6 @@ export type SidebarPanelDefinitionParams = {
   isPluginPanelPresented: (slot: SidebarSlotId) => PresentationValue;
 };
 
-/** The retained panel chooses its native view from the existing sidebar slot. */
 export type SidebarPanelData = SidebarPanelDefinitionParams & {
   workspaceState: SessionWorkspaceState;
   detailContent: SidebarSelection | null;

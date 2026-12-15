@@ -97,7 +97,6 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
     },
   });
   await waitForSolid(() => expect(section()).toBeNull());
-  // sessions.describe omits the owner from participants and omits empty metadata on the wire.
   await select({ owner: { actor }, createdActor: actor }, false);
   await select({ owner: { actor }, participants: [], participantCount: 0 }, false);
   await select({ ...onlySelf, participantCount: undefined }, false);
@@ -139,8 +138,6 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   await waitForSolid(() => expect(section()).not.toBeNull());
   publish({ ...gateway.snapshot, selfUser: undefined });
   await waitForSolid(() => expect(section()).not.toBeNull());
-  // The pane projects its account-scoped display profile while hello is pending. A
-  // solitary matching profile still isn't proof that the previous People list settled.
   await updateDetails(element, { sessionFactsReady: false, userId: self.identity.id });
   expect(section()).not.toBeNull();
   await updateDetails(element, {
@@ -490,13 +487,11 @@ it("groups every direct subagent with counts, live activity first, and a bounded
   expect(summary.querySelector(".chat-details__tally-summary")?.textContent).toBe(
     "1 running · 1 queued · 1 done · 1 failed · 1 stopped",
   );
-  // The bar sits in the heading so a collapsed group still shows it.
   expect(
     [...summary.querySelectorAll<HTMLElement>(".chat-details__tally-segment")].map(
       (segment) => segment.dataset.state,
     ),
   ).toEqual(["done", "failed", "stopped", "running", "queued"]);
-  // Load the lazy live activity first: a cold CI import can outlast a polling budget.
   await vi.dynamicImportSettled();
   const live = lane.querySelector(".chat-subagent-activity")!;
   expect(live).not.toBeNull();
@@ -853,7 +848,6 @@ it("keeps unresolved publication recovery and a different unpublished branch ava
 it.each([false, true])(
   "shows only textual Changes facts without binary metadata (mobile=%s)",
   async (mobile) => {
-    // jsdom has no Web Animations API; arrival motion has separate browser proof.
     const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
     Object.defineProperty(Element.prototype, "animate", {
       configurable: true,

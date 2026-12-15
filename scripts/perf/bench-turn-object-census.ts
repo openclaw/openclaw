@@ -20,25 +20,34 @@ async function run(count: number) {
   const cpu = process.cpuUsage();
   const start = performance.now();
   for (let index = 0; index < count; index++) {
+    const outer = { index };
+    registerTurnObjectOwner("reply_operation", outer, undefined, "chat");
+    registerReplyTurnStore(outer, { outer });
+    registerReplyTurnStore(outer, { outer });
     const operation = { index };
     registerTurnObjectOwner("reply_operation", operation, undefined, "chat");
     registerReplyTurnStore(operation, { operation });
+    registerReplyTurnStore(operation, { operation });
     await runWithTurnObjectOwner(operation, () =>
       runWithTurnObjectCensus(
-        "codex",
+        "embedded",
         "chat",
         { operation },
         async () => {
-          registerTurnObject("turn_async_store", { index });
           registerTurnObject("session_manager", { index });
           registerTurnObject("prepared_tools", [{ index }]);
-          registerTurnObject("host_capability_snapshot", { index });
-          registerSessionPatchEntry({ index });
+          for (let store = 0; store < 4; store++) {
+            registerTurnObject("turn_async_store", { index, store });
+          }
+          for (let patch = 0; patch < 6; patch++) {
+            registerSessionPatchEntry({ index, patch });
+          }
         },
         () => "ok",
       ),
     );
     settleTurnObjectOwner(operation, "ok");
+    settleTurnObjectOwner(outer, "ok");
   }
   const elapsed = performance.now() - start;
   const usage = process.cpuUsage(cpu);

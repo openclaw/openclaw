@@ -62,7 +62,6 @@ const publications = resolveGlobalSingleton(
   },
 );
 
-/** Native pairing writers retire the node projection after their transaction commits. */
 export function invalidateDevicePairingNodeSnapshot(path: string): void {
   const publication = publications.get(path);
   if (publication) {
@@ -117,7 +116,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
         return undefined;
       }
       const device = captured.devices[deviceId];
-      // Public callers own mutable rows; never lend them the authorization publication.
       return device === undefined && !captured.complete
         ? undefined
         : structuredClone(device ?? null);
@@ -140,7 +138,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             bindings.set(deviceId, Object.freeze({ ...binding }));
           }
         }
-        // Complete receipts already carry the committed rows; discovery must not reread them.
         const paired = Object.values(captured.devices)
           .filter((device) => device !== null)
           .toSorted((a, b) => b.approvedAtMs - a.approvedAtMs);
@@ -169,8 +166,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
         captured.blocked = false;
         return true;
       }
-      // Rows are per-device facts: receipts and each device's own lookup refresh them, so a
-      // revision this cache missed leaves unrelated nodes known; only a full list replaces all.
       if (captured.revision !== revision) {
         captured.epoch++;
         captured.nodes = undefined;
@@ -203,7 +198,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
           captured.revision = receipt.revision;
           captured.blocked = false;
           captured.mutation = undefined;
-          // A reader admitted during this transaction cannot republish its older snapshot.
           captured.epoch++;
         },
         finish(settled: boolean) {
@@ -223,12 +217,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   };
 }
 
-/**
- * Unknown facts suppress use without declaring an otherwise live node revoked.
- * In-flight writes are not unknown: rows stay authoritative until COMMIT, and the pending
- * services below install a committed receipt before this read. Gateway revocations also
- * retire live clients directly.
- */
 function currentDevicePublication(deviceId: string, baseDir?: string): Publication {
   const path = resolveOpenClawStateSqlitePath(
     baseDir ? { ...process.env, OPENCLAW_STATE_DIR: baseDir } : process.env,
@@ -256,7 +244,6 @@ export function getPublishedPairedDeviceBinding(
   return binding ? { ...binding } : null;
 }
 
-/** Exact role-token admission checked against committed owner memory, with no file/SQL reads. */
 function resolvePublishedPairedDeviceTokenExact(
   identity: PairedDeviceTokenIdentity,
   role: string,

@@ -1,10 +1,13 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
-import type { AuthProfileFailureReason, ProfileUsageStats } from "./types.js";
+import type { AuthProfileFailureReason, ModelCooldown, ProfileUsageStats } from "./types.js";
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
   isModelScopedCooldownReason,
   resolveProfileUnusableUntil,
+  readModelCooldowns,
+  modelCooldownFields,
+  sharedResetUntil,
 } from "./usage-state.js";
 
 export function resolveUsageWindowUntil(now: number, durationMs: number): number {
@@ -78,11 +81,39 @@ function resolveNextCooldownModel(
   return !previousModel || previousModel === modelId ? previousModel : undefined;
 }
 
+function combineModelCooldowns(existing: ProfileUsageStats, now: number, incoming: ModelCooldown) {
+  if (
+    !isActiveUnusableWindow(existing.cooldownUntil, now) ||
+    (!existing.otherModelCooldowns &&
+      (existing.cooldownModel === incoming.model ||
+        (incoming.reason === "model_not_found" &&
+          existing.cooldownReason === "model_not_found" &&
+          !existing.rateLimitReset)))
+  ) {
+    return undefined;
+  }
+  const active = readModelCooldowns(existing).filter((entry) => entry.at > now);
+  if (!active.length) {
+    return undefined;
+  }
+  const previous = active.find((entry) => entry.model === incoming.model);
+  const next = active.filter((entry) => entry.model !== incoming.model);
+  if (previous && incoming.reason !== "rate_limit") {
+    next.push({ ...previous, reason: incoming.reason });
+  } else if (previous && incoming.reason === "rate_limit") {
+    next.push({ ...incoming, at: Math.max(previous.at, incoming.at) });
+  } else {
+    next.push(incoming);
+  }
+  return modelCooldownFields(next.toSorted((a, b) => b.at - a.at));
+}
+
 function computeRateLimitUsageStats(params: {
   existing: ProfileUsageStats;
   now: number;
   modelId?: string;
   retryAfterMs?: number;
+  sharedRateLimit?: boolean;
 }): ProfileUsageStats {
   const { existing, now } = params;
   const providerUntil = resolveUsageWindowUntil(now, params.retryAfterMs ?? 0);
@@ -92,15 +123,43 @@ function computeRateLimitUsageStats(params: {
   const activeUntil = isActiveUnusableWindow(existing.cooldownUntil, now)
     ? (existing.cooldownUntil ?? 0)
     : 0;
+  const model = params.modelId;
+  const prior =
+    activeUntil && model
+      ? readModelCooldowns(existing).find((entry) => entry.model === model)?.reset
+      : undefined;
+  const at = Math.max(providerUntil, prior?.at ?? 0);
+  const sharedUntil = Math.max(
+    sharedResetUntil(prior) ?? 0,
+    params.sharedRateLimit ? providerUntil : 0,
+  );
+  const reset =
+    !model || sharedUntil === at
+      ? { at }
+      : sharedUntil > now
+        ? { at, model, sharedUntil }
+        : { at, model };
+  const windows =
+    model &&
+    combineModelCooldowns(existing, now, {
+      model,
+      reason: "rate_limit",
+      at: providerUntil,
+      reset,
+    });
+  if (windows) {
+    return { ...existing, lastRateLimitAt: now, ...windows };
+  }
   return {
     ...existing,
+    otherModelCooldowns: undefined,
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
     rateLimitReset:
-      activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
+      !prior && activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
         ? existing.rateLimitReset
-        : { at: providerUntil, model: params.modelId },
+        : reset,
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };
@@ -112,6 +171,7 @@ export function computeNextProfileUsageStats(params: {
   reason: AuthProfileFailureReason;
   modelId?: string;
   retryAfterMs?: number;
+  sharedRateLimit?: boolean;
 }): ProfileUsageStats {
   if (params.reason === "rate_limit") {
     return params.existing.blockedReason === "subscription_limit" &&
@@ -152,6 +212,16 @@ export function computeNextProfileUsageStats(params: {
   const window = disabledFailureReason ? "disabledUntil" : "cooldownUntil";
   const existingUntil = params.existing[window];
   const recomputedUntil = resolveUsageWindowUntil(params.now, backoffMs);
+  if (params.modelId && (params.reason === "timeout" || params.reason === "model_not_found")) {
+    const windows = combineModelCooldowns(params.existing, params.now, {
+      model: params.modelId,
+      reason: params.reason,
+      at: recomputedUntil,
+    });
+    if (windows) {
+      return { ...updatedStats, ...windows };
+    }
+  }
   updatedStats[window] =
     typeof existingUntil === "number" && existingUntil > params.now
       ? existingUntil
@@ -162,6 +232,7 @@ export function computeNextProfileUsageStats(params: {
     if (updatedStats.cooldownUntil !== existingUntil) {
       updatedStats.rateLimitReset = undefined;
     }
+    updatedStats.otherModelCooldowns = undefined;
     updatedStats.cooldownReason = params.reason;
     updatedStats.cooldownModel = resolveNextCooldownModel(
       params.existing,

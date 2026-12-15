@@ -3,7 +3,7 @@ import { assertTransactionUsable } from "./sqlite-transaction.js";
 import { SqliteWorkerAdmissionTimeoutError } from "./sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-settlement.js";
 
-export const SQLITE_WORKER_ADMISSION_DEADLINE_MS = 1_000;
+export { SQLITE_WORKER_ADMISSION_DEADLINE_MS } from "./sqlite-worker-contract.js";
 
 export function retrySqliteWorkerAdmission<T>(
   operation: () => T,

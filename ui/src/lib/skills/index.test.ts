@@ -36,7 +36,6 @@ beforeEach(() => {
   state.client = { request } as unknown as SkillsState["client"];
   state.runtimeConfig = {
     runExternalMutation: async (task, options) => {
-      // As executeConfigExternalMutation: canDispatch is checked right before the task runs.
       if (options?.canDispatch?.() === false) {
         return { ok: false, reason: "unavailable", error: options.dispatchError ?? "refused" };
       }

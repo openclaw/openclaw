@@ -34,7 +34,6 @@ const SEARXNG_BASE_URL_ENV_VAR = "SEARXNG_BASE_URL";
 const SEARXNG_BASE_URL_PATH = "plugins.entries.searxng.config.webSearch.baseUrl";
 const DEFAULT_TIMEOUT_SECONDS = 20;
 const MAX_RESPONSE_BYTES = 1_000_000;
-// SearXNG serializes each unresponsive engine as [engine, errorType, ...].
 function readUnresponsiveEngines(parsed: unknown): string[] {
   const raw = asOptionalObjectRecord(parsed)?.unresponsive_engines;
   const engines: string[] = [];
@@ -135,7 +134,6 @@ export async function runSearxngSearch(params: {
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
   params.signal?.throwIfAborted();
-  // SearXNG supports language; the other shared web_search filters would be silently dropped.
   const unsupportedResponse = buildUnsupportedSearchFilterResponse(
     {
       country: params.country,
@@ -273,8 +271,6 @@ export async function runSearxngSearch(params: {
       }
     }
     const { results, unresponsiveEngines } = page;
-    // No results while engines were suspended, rate-limited or timing out is a failed
-    // search, not an empty one: fail so the caller does not treat (and cache) it as "nothing found".
     if (results.length === 0 && unresponsiveEngines.length > 0) {
       throw new Error(
         `SearXNG returned no results and reported unresponsive engines: ${unresponsiveEngines.join(", ")}.`,

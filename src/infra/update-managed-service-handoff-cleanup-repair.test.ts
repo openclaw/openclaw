@@ -121,7 +121,6 @@ describe("managed handoff repair facts", () => {
   });
 
   it("finds a Gateway-started macOS helper under the service TMPDIR", async () => {
-    // The LaunchAgent's TMPDIR is <state>/tmp; this CLI's os.tmpdir() is another root.
     const serviceTmp = path.join(env.OPENCLAW_STATE_DIR!, "tmp");
     await fs.mkdir(serviceTmp, { recursive: true, mode: 0o700 });
     const directory = await helper("gateway", {}, serviceTmp);
