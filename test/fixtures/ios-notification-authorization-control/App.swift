@@ -2,6 +2,19 @@ import Foundation
 import UIKit
 @preconcurrency import UserNotifications
 
+private final class AuthorizationCallbackArrival: @unchecked Sendable {
+    private let lock = NSLock()
+    private var arrived = false
+
+    func mark() {
+        self.lock.withLock { self.arrived = true }
+    }
+
+    func snapshot() -> Bool {
+        self.lock.withLock { self.arrived }
+    }
+}
+
 @main
 @MainActor
 final class ControlAppDelegate: UIResponder, UIApplicationDelegate {
@@ -23,6 +36,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var started = false
     private var finished = false
     private var callbackReceived = false
+    private let callbackArrival = AuthorizationCallbackArrival()
     private var granted: Bool?
     private var errorCategory = "none"
     private var errorCode: Int?
@@ -55,7 +69,9 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             self.write(self.callbackReceived ? "settings-timeout" : "request-timeout")
         }
         let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.provisional]) { @Sendable [weak self] granted, error in
+        let arrival = self.callbackArrival
+        center.requestAuthorization(options: [.provisional]) { @Sendable [weak self, arrival] ok, error in
+            arrival.mark()
             let category: String
             let code: Int?
             if let error = error as NSError? {
@@ -68,7 +84,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             DispatchQueue.main.async {
                 guard let self, !self.finished else { return }
                 self.callbackReceived = true
-                self.granted = granted
+                self.granted = ok
                 self.errorCategory = category
                 self.errorCode = code
                 self.write("callback-received")
@@ -81,7 +97,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                         self.finished = true
                         self.authorizationStatus = authorization
                         self.notificationCenterSetting = center
-                        self.write(granted && provisional ? "passed" : "failed")
+                        self.write(ok && provisional ? "passed" : "failed")
                     }
                 }
             }
@@ -94,6 +110,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "state": state,
             "applicationState": UIApplication.shared.applicationState.rawValue,
             "callbackReceived": self.callbackReceived,
+            "callbackArrived": self.callbackArrival.snapshot(),
             "errorCategory": self.errorCategory,
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
         ]
