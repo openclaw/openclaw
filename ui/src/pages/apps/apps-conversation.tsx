@@ -24,7 +24,7 @@ export default function AppsConversation(props: {
           <Loading fallback={<p role="status">{t("mcpApp.loading")}</p>}>
             <DiscoveryStatus
               request={props.request}
-              emptyMessage={props.missingApp ? t("mcpApp.missingApp") : t("mcpApp.invalidLink")}
+              emptyMessage={props.missingApp ? t("appsPage.missingApp") : t("mcpApp.invalidLink")}
               emptyRole="alert"
             />
           </Loading>
