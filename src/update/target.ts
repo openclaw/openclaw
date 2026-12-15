@@ -52,13 +52,12 @@ export async function resolveLocalGitPin(
   { sha, restart, channel }: { sha?: string; restart: boolean; channel?: UpdateChannel | null },
   env = process.env,
 ) {
-  if (!sha) {
+  if (!sha || !isFullGitObjectId(sha)) {
     return undefined;
   }
   const prefix = resolvePrefix(env);
   const nested = !(await readTrial(prefix)) && (await readNestedGitSlot(prefix, restart));
-  const local = nested || (!restart && !channel);
-  return { nested, sha: local && isFullGitObjectId(sha) ? sha : undefined };
+  return nested || (!restart && !channel) ? sha : undefined;
 }
 
 export function resolveGitReleaseTag({

@@ -259,7 +259,11 @@ export async function prepareUpdate(params: {
         }
       }
       const firstSwitch = params.firstDevSwitch;
-      const gitPin = sha && !firstSwitch && resolveTargetKind("git", requestedChannel) === "git";
+      const gitPin =
+        sha &&
+        isFullGitObjectId(sha) &&
+        !firstSwitch &&
+        resolveTargetKind("git", requestedChannel) === "git";
       const legacyPin = !trial && gitPin && (await readNestedGitSlot(prefix));
       const serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,

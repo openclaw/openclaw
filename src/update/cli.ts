@@ -320,11 +320,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const local = switchingToPackage ? undefined : await resolveLocalGitPin(opts);
-  const pin = opts.gitTag ?? local?.sha;
-  const prepareLocally = Boolean(
-    pin || opts.tag || opts.firstDevSwitch || switchingToPackage || local?.nested,
-  );
+  const pin = opts.gitTag ?? (switchingToPackage ? undefined : await resolveLocalGitPin(opts));
+  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   const viaGateway = opts.restart && !prepareLocally;
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
