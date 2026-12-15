@@ -40,6 +40,23 @@ async function status(port: number, host: string, path: string) {
 }
 
 describe("Gateway portal ingress startup", () => {
+  it("rejects the first open after shutdown without starting the portal service", async () => {
+    const create = vi.spyOn(portals, "createGatewayPortalService");
+    try {
+      const runtime = await createGatewayRuntimeStateForTest();
+      runtimes.push(runtime);
+      await runtime.portalService.closeAll();
+      const onClose = vi.fn();
+      await expect(runtime.portalService.open({ targetPort: 3000, onClose })).rejects.toThrow(
+        "portals unavailable",
+      );
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it("allocates unconfigured portals only on first open and never after shutdown", async () => {
     const create = vi.spyOn(portals, "createGatewayPortalService");
     try {
