@@ -133,7 +133,6 @@ export async function dispatchToolDelegates(
           updatedAtOrBefore: params.includeRunningUpdatedAtOrBefore,
         })
       : [];
-  const ownerSession = createContinuationOwnerSessionLoader(sessionKey, ctx.ownerAgentId);
   const claimRequesterOccurrence =
     params.freshSpawnRequesterOccurrence?.sessionId &&
     params.freshSpawnRequesterOccurrence?.lifecycleRevision
@@ -184,6 +183,7 @@ export async function dispatchToolDelegates(
   if (toolDelegates.length === 0 && unresolvedClaims.length === 0) {
     return { dispatched: 0, rejected: 0, chainState };
   }
+  const ownerSession = createContinuationOwnerSessionLoader(sessionKey, ctx.ownerAgentId);
   const ownerEventOptions = bindContinuationOwner(ownerSession.agentId);
 
   log.info(

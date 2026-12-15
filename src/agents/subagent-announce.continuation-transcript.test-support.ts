@@ -133,6 +133,9 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
     task: params.task ?? "",
     cleanup: params.cleanup,
     createdAt: params.startedAt ?? 1,
+    continuationCustodyArmed:
+      replyText.includes("[[CONTINUE_") ||
+      getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true,
     execution: {
       status: "terminal",
       startedAt: params.startedAt ?? 1,

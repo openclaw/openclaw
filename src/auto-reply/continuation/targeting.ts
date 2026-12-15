@@ -40,7 +40,6 @@ import type {
 export {
   CONTINUATION_DELEGATE_FANOUT_MODES,
   hasCrossSessionDelegateTargeting,
-  normalizeContinuationTargetKey,
   normalizeContinuationTargetKeys,
 };
 export function resolveContinuationReturnTargetSessionKeys(

@@ -1,6 +1,7 @@
 import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -118,7 +119,7 @@ async function runSubagentAnnounceFlowBound(
     Boolean(params.hasPendingContinuationElection) ||
     initialChildRun?.continuationBracketPresence === "present" ||
     (initialChildRun !== undefined && initialChildRun.continuationCustodyArmed !== false) ||
-    getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
     params.isChildSessionEffectsAllowed?.() !== false;

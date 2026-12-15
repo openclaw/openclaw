@@ -730,7 +730,7 @@ it("a committed reset mark survives a crash before its child resume and returns 
   const [marked] = await markContinuationRunsRetainedByReset({
     cfg: getRuntimeConfig(),
     reset: { resetId: "reset-mark-crash", sessionKey: parent, agentId: "main" },
-    fromRevision: "before-reset",
+    fromRevision: "rev-parent",
     toRevision: "after-reset",
   });
   expect(marked).toBe(delegate.runId);

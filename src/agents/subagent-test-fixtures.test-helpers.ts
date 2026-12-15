@@ -1,4 +1,5 @@
 import { expect, onTestFinished, vi } from "vitest";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { SessionOrigin } from "../config/sessions/types.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
@@ -190,6 +191,8 @@ export type SubagentRunRecordOverrides = Pick<SubagentRunRecord, "runId"> &
 
 export function createSubagentRunRecord(overrides: SubagentRunRecordOverrides): SubagentRunRecord {
   const { startedAt, endedAt, outcome, execution, ...record } = overrides;
+  const defaultCustodyArmed =
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
   return {
     childSessionKey: "agent:main:subagent:child",
     requesterSessionKey: "agent:main:main",
@@ -197,6 +200,7 @@ export function createSubagentRunRecord(overrides: SubagentRunRecordOverrides): 
     task: overrides.runId,
     cleanup: "keep",
     createdAt: Date.now(),
+    continuationCustodyArmed: defaultCustodyArmed,
     completion: { required: overrides.expectsCompletionMessage === true },
     delivery: { status: overrides.expectsCompletionMessage === false ? "not_required" : "pending" },
     ...record,

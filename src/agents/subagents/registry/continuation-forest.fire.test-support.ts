@@ -5,6 +5,7 @@
 import { resolveSpawnRecipientAuthorityBinding } from "../../../auto-reply/continuation/recipient-authority-binding.js";
 import type { getReplyFromConfig } from "../../../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { ContinuationRecipientAuthorityBinding } from "../../../config/sessions/session-recipient-authority-types.js";
 import type { EmbeddedAgentRunResult, runEmbeddedAgent } from "../../embedded-agent.js";
 import { routeSubagentContinuationReturn } from "../../subagent-announce.continuation-return.js";
@@ -163,7 +164,12 @@ export async function admitRunner(
   const childRunId = params.continuationChildRunId ?? `annex-runner-${forest.spawns.length}`;
   const childId = `${owner.id}.runner-${forest.spawns.length}`;
   const childSessionKey = nodeKey(childId);
-  await writeChildSession(forest.stateDir, childSessionKey, `${childId}-head-1`);
+  await writeChildSession(
+    forest.stateDir,
+    childSessionKey,
+    `${childId}-head-1`,
+    `${childId}-rev-1`,
+  );
   forest.addRoom(childSessionKey);
   const binding = await resolveSpawnRecipientAuthorityBinding({
     binding: params.continuationRecipientAuthorityBinding,
@@ -172,6 +178,15 @@ export async function admitRunner(
     targetSessionKeys: params.continuationTargetSessionKeys,
     fanoutMode: params.continuationFanoutMode,
   });
+  const requesterEntry = loadSessionEntry({
+    hydrateSkillPromptRefs: false,
+    readConsistency: "latest",
+    sessionKey: context.agentSessionKey,
+    storePath: forest.storePath,
+  });
+  const hasFullRequesterOccurrence = Boolean(
+    requesterEntry?.sessionId && requesterEntry?.lifecycleRevision,
+  );
   await registerSubagentRun({
     runId: childRunId,
     childSessionKey,
@@ -180,6 +195,12 @@ export async function admitRunner(
     requesterSessionKey: context.agentSessionKey,
     requesterAgentId: AGENT_ID,
     requesterDisplayKey: context.agentSessionKey,
+    ...(hasFullRequesterOccurrence
+      ? {
+          completionRequesterSessionId: requesterEntry!.sessionId,
+          completionRequesterLifecycleRevision: requesterEntry!.lifecycleRevision,
+        }
+      : {}),
     task: params.task,
     cleanup: "keep",
     expectsCompletionMessage: true,

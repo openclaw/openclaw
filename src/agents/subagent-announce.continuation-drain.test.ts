@@ -237,7 +237,7 @@ vi.mock("./subagents/announce/subagent-announce-delivery.js", () => ({
     return entry &&
       typeof entry.sessionId === "string" &&
       !entry.lifecycleRevision &&
-      entry.__preserveSparse !== true
+      entry.preserveSparse !== true
       ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
       : entry;
   },
@@ -1003,7 +1003,7 @@ describe("subagent-announce continuation drain (F7)", () => {
       await import("./subagent-announce.continuation.runtime.js");
     const childEntry: Record<string, unknown> = {
       sessionId: "session-child",
-      __preserveSparse: true,
+      preserveSparse: true,
       updatedAt: Date.now(),
       continuationChainCount: 0,
       continuationChainTokens: 0,
