@@ -84,6 +84,94 @@ describe("parseCliJsonl", () => {
   const settled = (output: ReturnType<typeof readClaude>) =>
     resolveSettledSessionGoalTokens(output.diagnosticUsage ?? output.usage);
 
+  describe("Claude turn measurement boundaries", () => {
+    const interim = resultFrame("accepted", { openclaw_interim_result: true, usage: positive });
+    const sourceReply = resultFrame("delivered", { openclaw_source_reply: true });
+    const partial = (id: string, usage: Record<string, number>) => ({
+      type: "assistant",
+      message: {
+        id,
+        role: "assistant",
+        model: "claude",
+        stop_reason: null,
+        usage,
+        content: [textBlock("draft")],
+      },
+    });
+
+    it("does not settle accepted interim output until a final result arrives", () => {
+      const output = readClaude(interim);
+      expect(output.text).toBe("accepted");
+      expect(output.diagnosticUsage).toMatchObject({ input: 10, output: 2 });
+      expect(settled(output)).toBeUndefined();
+    });
+
+    it("does not finalize a provisional assistant snapshot without final usage", () => {
+      const output = readClaude(
+        partial("tool", positive),
+        {
+          type: "assistant",
+          message: {
+            id: "tool",
+            stop_reason: "tool_use",
+            content: [{ type: "tool_use", id: "t", name: "Read", input: {} }],
+          },
+        },
+        sourceReply,
+      );
+      expect(settled(output)).toBeUndefined();
+    });
+
+    it.each([false, true])(
+      "keeps cache-only terminal spend partial across later queries: %s",
+      (later) => {
+        const output = readClaude(
+          measuredCall("call", positive),
+          resultFrame("partial", {
+            usage: { cache_read_input_tokens: 4 },
+            openclaw_interim_result: later,
+          }),
+          ...(later ? [resultFrame("done", { usage: positive })] : []),
+        );
+        expect(settled(output)).toBeUndefined();
+        expect(output.diagnosticUsage?.cacheRead).toBe(4);
+      },
+    );
+
+    it("refines sparse same-call snapshots before a final delta", () => {
+      const output = readClaude(
+        claudeStreamEvent({
+          type: "message_start",
+          message: { id: "sparse", usage: { input_tokens: 9 } },
+        }),
+        partial("sparse", { output_tokens: 1 }),
+        claudeStreamEvent({
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: 3 },
+        }),
+        sourceReply,
+      );
+      expect(settled(output)).toBe(12);
+      expect(output.usage).toMatchObject({ input: 9, output: 3 });
+    });
+
+    it("accepts measured zero in supported prompt/completion counters", () => {
+      expect(
+        settled(
+          readClaude(resultFrame("zero", { usage: { prompt_tokens: 0, completion_tokens: 0 } })),
+        ),
+      ).toBe(0);
+    });
+
+    it("prices each finalized pending call exactly once without settling interrupted spend", () => {
+      const frame = measuredCall("second", { input_tokens: 8, output_tokens: 1 });
+      const output = readClaude(interim, frame, frame);
+      expect(settled(output)).toBeUndefined();
+      expect(output.diagnosticUsage).toMatchObject({ input: 18, output: 3 });
+    });
+  });
+
   it.each([false, true])("retains incomplete spend on interruption (interim: %s)", (interim) => {
     const parser = createClaudeParser({ backend: createClaudeBackend("claude") });
     const frames = [

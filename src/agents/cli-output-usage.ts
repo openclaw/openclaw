@@ -15,176 +15,213 @@ import {
   deriveSessionTotalTokens,
   normalizeUsage,
   type NormalizedUsage,
+  USAGE_COST_COMPONENTS,
   type UsageLike,
 } from "./usage.js";
+
+type CallMeasurement = {
+  raw?: UsageLike;
+  known?: NormalizedUsage;
+  final: boolean;
+  refinedByDelta?: boolean;
+};
 
 function tokenCount(value: unknown): boolean {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function completeClaudeMeasurement(
-  raw: unknown,
-  positive: CliUsage | undefined,
-): NormalizedUsage | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
+function outputCount(raw: UsageLike) {
+  return (
+    raw.output ??
+    raw.outputTokens ??
+    raw.output_tokens ??
+    raw.completionTokens ??
+    raw.completion_tokens ??
+    raw.predicted_n ??
+    raw.timings?.predicted_n
+  );
+}
+
+function completeMeasurement(raw: UsageLike | undefined): boolean {
+  if (!raw) {
+    return false;
   }
   const total = raw.total ?? raw.totalTokens ?? raw.total_tokens;
-  const input = raw.input ?? raw.inputTokens ?? raw.input_tokens;
-  const output = raw.output ?? raw.outputTokens ?? raw.output_tokens;
-  if (!(total !== undefined ? tokenCount(total) : tokenCount(input) && tokenCount(output))) {
+  const input =
+    raw.input ??
+    raw.inputTokens ??
+    raw.input_tokens ??
+    raw.promptTokens ??
+    raw.prompt_tokens ??
+    raw.prompt_n ??
+    raw.timings?.prompt_n;
+  return total !== undefined
+    ? tokenCount(total)
+    : tokenCount(input) && tokenCount(outputCount(raw));
+}
+
+function measuredUsage(raw: UsageLike | undefined): NormalizedUsage | undefined {
+  if (!raw) {
     return undefined;
   }
-  return positive ?? { ...normalizeUsage(raw as UsageLike), usageReport: { state: "available" } };
+  return (
+    readCliUsage({ usage: raw }) ??
+    (completeMeasurement(raw)
+      ? { ...normalizeUsage(raw), usageReport: { state: "available" } }
+      : undefined)
+  );
+}
+
+function refineMeasurement(previous: UsageLike | undefined, patch: UsageLike): UsageLike {
+  if (!previous) {
+    return patch;
+  }
+  const raw = {
+    ...previous,
+    ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v != null)),
+  };
+  if (
+    patch.cache_creation == null &&
+    patch.cache_creation_input_tokens != null &&
+    patch.cache_creation_input_tokens !== previous.cache_creation_input_tokens
+  ) {
+    delete raw.cache_creation;
+  }
+  return raw;
+}
+
+function querySubtotal(calls: Iterable<CallMeasurement>, partial?: NormalizedUsage) {
+  const sum = createUsageAccumulator();
+  for (const call of calls) {
+    mergeUsageIntoAccumulator(sum, call.known);
+  }
+  if (partial) {
+    for (const key of USAGE_COST_COMPONENTS) {
+      sum[key] = Math.max(sum[key], partial[key] ?? 0);
+    }
+    sum.cacheWrite1h = Math.max(sum.cacheWrite1h ?? 0, partial.cacheWrite1h ?? 0);
+    sum.total = Math.max(
+      sum.total,
+      partial.total ?? 0,
+      sum.input + sum.output + sum.cacheRead + sum.cacheWrite,
+    );
+  }
+  return toNormalizedUsage(sum);
 }
 
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
-  const claudeStreamJson = isClaudeStreamJsonDialect(params);
-  let parentStreamId: string | undefined;
-  let refinedParentId: string | undefined;
-  let streamUsage: Record<string, unknown> | undefined;
-  let hasMeasuredResult = false;
-  const resultTotals = createUsageAccumulator();
-  const queryCalls = new Map<string, NormalizedUsage | undefined>();
-  let unidentifiedQueryCall = false;
-  let diagnosticUsage: NormalizedUsage | undefined;
-  let missingQueryAggregate = false;
-  let pendingQuery = false;
-  return (parsed: Record<string, unknown>, previousUsage: CliUsage | undefined) => {
-    let usage = previousUsage;
-    const nextUsage = readCliUsage(parsed);
-    let reportedUsage = nextUsage;
-    const isClaudeTerminalResult =
-      claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
-    const terminalUsage =
-      nextUsage ??
-      (isClaudeTerminalResult ? completeClaudeMeasurement(parsed.usage, undefined) : undefined);
-    const sourceReplyAggregateComplete =
-      parsed.openclaw_source_reply === true &&
-      !unidentifiedQueryCall &&
-      queryCalls.size > 0 &&
-      [...queryCalls.values()].every((call) => call !== undefined);
-    if (isClaudeTerminalResult && terminalUsage) {
-      const continuation = hasMeasuredResult;
-      hasMeasuredResult = true;
-      mergeUsageIntoAccumulator(resultTotals, terminalUsage);
-      if (continuation) {
-        diagnosticUsage = toNormalizedUsage(resultTotals);
-      } else if (usage || !nextUsage || parsed.openclaw_interim_result === true) {
-        diagnosticUsage = terminalUsage;
+  const claude = isClaudeStreamJsonDialect(params);
+  const closed = createUsageAccumulator();
+  const calls = new Map<string | undefined, CallMeasurement>();
+  let streamId: string | undefined;
+  let hasClosedQuery = false;
+  let missingClosedUsage = false;
+  let awaitingFinal = false;
+  let settledDiagnostic: NormalizedUsage | undefined;
+
+  function diagnosticUsage() {
+    if (!awaitingFinal) {
+      return settledDiagnostic;
+    }
+    const sum = { ...closed };
+    mergeUsageIntoAccumulator(sum, querySubtotal(calls.values()));
+    const known = toNormalizedUsage(sum);
+    return known && { ...known, usageReport: { state: "unavailable" as const } };
+  }
+
+  function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined) {
+    const next = readCliUsage(parsed);
+    const terminal = parsed.type === "result";
+    if (!claude || isClaudeSubagentRecord(parsed)) {
+      if (next) {
+        params.onUsage?.(next, false);
       }
-      reportedUsage = diagnosticUsage ?? terminalUsage;
-    } else if (isClaudeTerminalResult && parsed.openclaw_source_reply === true) {
-      for (const call of queryCalls.values()) {
-        if (call) {
-          hasMeasuredResult = true;
-          mergeUsageIntoAccumulator(resultTotals, call);
-        }
-      }
-      diagnosticUsage = toNormalizedUsage(resultTotals);
-      reportedUsage = diagnosticUsage;
+      return !claude && (!supportsCliJsonlToolEvents(params) || !terminal || !usage)
+        ? (next ?? usage)
+        : usage;
     }
-    if (isClaudeTerminalResult) {
-      missingQueryAggregate ||= terminalUsage === undefined && !sourceReplyAggregateComplete;
-      pendingQuery = false;
-      unidentifiedQueryCall = false;
-      queryCalls.clear();
-    }
-    if (reportedUsage) {
-      params.onUsage?.(reportedUsage, isClaudeTerminalResult);
-    }
-    if (claudeStreamJson && !isClaudeSubagentRecord(parsed)) {
-      const evt =
-        parsed.type === "stream_event" && isRecord(parsed.event) ? parsed.event : undefined;
-      const message =
-        parsed.type === "assistant"
-          ? parsed.message
-          : evt?.type === "message_start"
-            ? evt.message
+
+    if (terminal) {
+      const candidate =
+        parsed.usage ??
+        parsed.stats ??
+        (isRecord(parsed.message) ? parsed.message.usage : undefined);
+      const raw: UsageLike | undefined = isRecord(candidate) ? candidate : undefined;
+      const complete = completeMeasurement(raw);
+      const nativeComplete =
+        parsed.openclaw_source_reply === true &&
+        !raw &&
+        calls.size > 0 &&
+        !calls.has(undefined) &&
+        [...calls.values()].every((call) => call.final);
+      const report = measuredUsage(raw);
+      const measurement = complete ? report : querySubtotal(calls.values(), report);
+      mergeUsageIntoAccumulator(closed, measurement);
+      missingClosedUsage ||= !complete && !nativeComplete;
+      awaitingFinal = parsed.openclaw_interim_result === true;
+      const combined = hasClosedQuery || !complete ? toNormalizedUsage(closed) : measurement;
+      settledDiagnostic =
+        missingClosedUsage && combined
+          ? { ...combined, usageReport: { state: "unavailable" } }
+          : hasClosedQuery || usage || !next || awaitingFinal || nativeComplete
+            ? combined
             : undefined;
-      const id = isRecord(message) && typeof message.id === "string" ? message.id : undefined;
-      if (isRecord(message) && message.model !== "<synthetic>") {
-        pendingQuery = true;
-        if (id) {
-          if (!queryCalls.has(id)) {
-            queryCalls.set(id, undefined);
-          }
-        } else {
-          unidentifiedQueryCall = true;
-        }
+      hasClosedQuery = true;
+      calls.clear();
+      streamId = undefined;
+      const observed = diagnosticUsage() ?? next;
+      if (observed) {
+        params.onUsage?.(observed, true);
       }
-      const messageUsage =
-        isRecord(message) && message.model !== "<synthetic>" && isRecord(message.usage)
-          ? message.usage
-          : undefined;
-      if (evt?.type === "message_start") {
-        parentStreamId = id;
-        refinedParentId = undefined;
-        streamUsage = messageUsage;
-      } else if (id && id === parentStreamId && id !== refinedParentId && messageUsage) {
-        streamUsage = messageUsage;
-      }
-      const delta =
-        evt?.type === "message_delta" && parentStreamId !== undefined && isRecord(evt.usage)
-          ? evt.usage
-          : undefined;
-      if (delta) {
-        streamUsage = {
-          ...delta,
-          input_tokens: delta.input_tokens ?? streamUsage?.input_tokens,
-          output_tokens: delta.output_tokens ?? streamUsage?.output_tokens,
-          cache_read_input_tokens:
-            delta.cache_read_input_tokens ?? streamUsage?.cache_read_input_tokens,
-          cache_creation_input_tokens:
-            delta.cache_creation_input_tokens ?? streamUsage?.cache_creation_input_tokens,
-          cache_creation:
-            delta.cache_creation ??
-            (delta.cache_creation_input_tokens == null ||
-            delta.cache_creation_input_tokens === streamUsage?.cache_creation_input_tokens
-              ? streamUsage?.cache_creation
-              : undefined),
-        };
-      }
-      const raw = delta ? streamUsage : !id || id !== refinedParentId ? messageUsage : undefined;
-      const measured = raw ? readCliUsage({ usage: raw }) : undefined;
-      const callId = delta ? parentStreamId : id;
-      if (
-        callId &&
-        raw &&
-        (parsed.type === "assistant" ||
-          (delta && (tokenCount(delta.output_tokens) || tokenCount(delta.total_tokens))))
-      ) {
-        const final = completeClaudeMeasurement(raw, measured);
-        if (final) {
-          queryCalls.set(callId, final);
-          if (delta) {
-            refinedParentId = callId;
-          }
-        }
-      }
-      const tokens = deriveSessionTotalTokens({ lastCallUsage: measured });
-      if (measured && tokens !== undefined) {
-        usage = measured;
-        params.onContextTokens?.(tokens);
-      } else if (isClaudeTerminalResult && !usage && parsed.openclaw_interim_result !== true) {
-        usage = nextUsage;
-      }
-      if (evt?.type === "message_stop") {
-        parentStreamId = undefined;
-        streamUsage = undefined;
-      }
-    } else if (
-      !claudeStreamJson &&
-      (!supportsCliJsonlToolEvents(params) || parsed.type !== "result" || !usage)
-    ) {
-      usage = nextUsage ?? usage;
+      return !usage && !awaitingFinal ? next : usage;
     }
-    return {
-      usage,
-      diagnosticUsage:
-        (missingQueryAggregate || pendingQuery) && (diagnosticUsage || usage)
-          ? { ...(diagnosticUsage ?? usage), usageReport: { state: "unavailable" as const } }
-          : diagnosticUsage,
-    };
-  };
+
+    if (next) {
+      params.onUsage?.(next, false);
+    }
+    const evt = parsed.type === "stream_event" && isRecord(parsed.event) ? parsed.event : undefined;
+    const start = evt?.type === "message_start";
+    const message = start ? evt.message : parsed.type === "assistant" ? parsed.message : undefined;
+    if (evt?.type === "message_stop") {
+      streamId = undefined;
+    }
+    const id = isRecord(message) && typeof message.id === "string" ? message.id : undefined;
+    if (start) {
+      streamId = isRecord(message) && message.model !== "<synthetic>" ? id : undefined;
+    }
+    const delta = evt?.type === "message_delta" && streamId !== undefined && isRecord(evt.usage);
+    if (!delta && (!isRecord(message) || message.model === "<synthetic>")) {
+      return usage;
+    }
+    awaitingFinal = true;
+    const key = delta ? streamId : id;
+    const call = calls.get(key) ?? { final: false };
+    calls.set(key, call);
+    const patch = delta ? evt.usage : isRecord(message) ? message.usage : undefined;
+    if (isRecord(patch) && (delta || !call.refinedByDelta)) {
+      const rawPatch: UsageLike = patch;
+      const provisional = start || (isRecord(message) && message.stop_reason === null);
+      if (!provisional || !call.final) {
+        call.raw = refineMeasurement(call.raw, rawPatch);
+        call.known = measuredUsage(call.raw);
+        if (
+          !provisional &&
+          completeMeasurement(call.raw) &&
+          (tokenCount(outputCount(rawPatch)) ||
+            tokenCount(rawPatch.total ?? rawPatch.totalTokens ?? rawPatch.total_tokens))
+        ) {
+          call.final = true;
+          call.refinedByDelta = delta;
+        }
+        const context = readCliUsage({ usage: call.raw });
+        const tokens = deriveSessionTotalTokens({ lastCallUsage: context });
+        if (context && tokens !== undefined) {
+          params.onContextTokens?.(tokens);
+          return context;
+        }
+      }
+    }
+    return usage;
+  }
+  return { observe, diagnosticUsage };
 }

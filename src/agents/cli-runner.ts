@@ -728,6 +728,14 @@ async function runPreparedCliAgentOwned(
             total: totalTokens,
             usageReport: { state: tokensComplete ? "available" : "unavailable" },
           };
+        } else if (
+          runResult.meta.agentMeta?.diagnosticUsage &&
+          pricedUsage.usage.cost.status === "partial"
+        ) {
+          runResult.meta.agentMeta.diagnosticUsage = {
+            ...runResult.meta.agentMeta.diagnosticUsage,
+            cost: pricedUsage.usage.cost,
+          };
         }
         if (!terminalInterruption && !output.yielded && assistantTranscript.idempotencyKey) {
           completed = runResult;

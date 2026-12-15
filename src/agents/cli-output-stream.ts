@@ -82,8 +82,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
   let usage: CliUsage | undefined;
-  let diagnosticUsage: CliOutput["diagnosticUsage"];
-  const observeUsage = createCliUsageObserver(params);
+  const usageObserver = createCliUsageObserver(params);
   let output: CliOutput | null = null;
   let parseErrorText = "";
   let rawChars = 0;
@@ -337,7 +336,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     let nativeSource: string | false = false;
     observeSessionId(parsed);
-    ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
+    usage = usageObserver.observe(parsed, usage);
     const assistant =
       parsed.type === "assistant" && isRecord(parsed.message) && !isClaudeSubagentRecord(parsed)
         ? parsed.message
@@ -462,6 +461,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
       const completedInterim = interim && completedText;
+      const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
         ...(accepted?.length ? { preToolText: accepted } : {}),
@@ -715,7 +715,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         params,
         output,
         parseErrorText,
-        diagnosticUsage,
+        diagnosticUsage: usageObserver.diagnosticUsage(),
         pendingNativeText,
         texts,
         assistantText: assistantText.slice(nativeReplies.rejectedAt),

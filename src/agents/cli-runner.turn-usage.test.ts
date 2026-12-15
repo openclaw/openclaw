@@ -76,6 +76,34 @@ const measured = {
   diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
 };
 
+it.each(["command", "runner"] as const)(
+  "persists the priced incomplete parent subtotal with the %s writer",
+  async (writer) => {
+    const { context, persistFallback, messages } = await createTurn();
+    context.params.persistAssistantTranscript = writer === "runner";
+    executePreparedCliRunMock.mockResolvedValue({
+      text: "done",
+      ...measured,
+      diagnosticUsage: { ...measured.diagnosticUsage, usageReport: { state: "unavailable" } },
+    });
+    const result = await runPreparedCliAgent(context);
+    expect(result.meta.agentMeta?.costUsd).toBeUndefined();
+    if (writer === "command") {
+      expect(await messages()).toEqual([]);
+      await persistFallback(result);
+    }
+    expect(await messages()).toMatchObject([
+      {
+        usage: {
+          totalTokens: 54714,
+          contextUsage: { state: "available", totalTokens: 27379 },
+          cost: { total: expect.closeTo(0.0062451, 12), status: "partial" },
+        },
+      },
+    ]);
+  },
+);
+
 it("persists the terminal Claude turn usage for a multi-call turn", async () => {
   const { context, messages: readMessages } = await createTurn();
   executePreparedCliRunMock.mockResolvedValue({ text: "done", rawText: "done", ...measured });
