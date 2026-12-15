@@ -366,7 +366,7 @@ async function scanCandidates<T>(params: {
   return {
     entries,
     exhausted,
-    nextBeforeSequence: entries.at(-1)?.position.sequence ?? beforeSequence,
+    nextBeforeSequence: beforeSequence,
   };
 }
 
@@ -460,36 +460,29 @@ function consumePendingCollapse(pending: PendingCollapse[], candidate: ChangeCan
   return true;
 }
 
-async function initialBefore<T>(store: AuditStore<T>): Promise<number> {
-  const sequence = (await store.latest({ limit: 1 }))[0]?.sequence;
+function openChangeStore<T>(scope: ChangeScope): AuditStore<T> {
+  const store = createSqliteAuditRecordReader<T>({ scope, env: process.env });
+  return { latest: store.latest.bind(store) };
+}
+
+async function initialBefore<T>(latest: AuditStore<T>["latest"]): Promise<number> {
+  const sequence = (await latest({ limit: 1 }))[0]?.sequence;
   return sequence === undefined ? 0 : sequence + 1;
 }
 
 export async function listSystemChanges(
   params: SystemChangesListParams,
 ): Promise<SystemChangesListResult> {
-  const env = process.env;
-  const systemStore: AuditStore<SystemAgentAuditEntry> = createSqliteAuditRecordReader({
-    scope: SYSTEM_AGENT_AUDIT_SCOPE,
-    env,
-  });
-  const configStore: AuditStore<ConfigAuditRecord> = createSqliteAuditRecordReader({
-    scope: CONFIG_AUDIT_SCOPE,
-    env,
-  });
-  const profileStore = createSqliteAuditRecordReader<ProfileChangeAuditEntry>({
-    scope: PROFILE_CHANGE_AUDIT_SCOPE,
-    env,
-  });
+  const systemStore = openChangeStore<SystemAgentAuditEntry>(SYSTEM_AGENT_AUDIT_SCOPE);
+  const configStore = openChangeStore<ConfigAuditRecord>(CONFIG_AUDIT_SCOPE);
+  const profileStore = openChangeStore<ProfileChangeAuditEntry>(PROFILE_CHANGE_AUDIT_SCOPE);
   const cursor = params.beforeCursor
     ? decodeCursor(params.beforeCursor)
     : {
         version: 1 as const,
-        // Freeze the journal heads before scanning so page two cannot admit a
-        // record inserted into the untouched scope after page one was read.
-        systemAgentBefore: await initialBefore(systemStore),
-        configBefore: await initialBefore(configStore),
-        profileBefore: await initialBefore(profileStore),
+        systemAgentBefore: await initialBefore(systemStore.latest),
+        configBefore: await initialBefore(configStore.latest),
+        profileBefore: await initialBefore(profileStore.latest),
       };
   const limit = Math.min(MAX_CHANGE_LIMIT, Math.max(1, params.limit ?? DEFAULT_CHANGE_LIMIT));
   const target = limit + 1;
@@ -505,9 +498,6 @@ export async function listSystemChanges(
     latest: configStore.latest,
     project: toConfigCandidate,
   });
-  const systemCandidates = systemScan.entries;
-  const configCandidates = configScan.entries;
-  // Cursors issued before this scope was introduced have no profile snapshot.
   const profileCursorBefore = cursor.profileBefore ?? 0;
   const profileCandidates =
     profileCursorBefore > 0
@@ -515,6 +505,8 @@ export async function listSystemChanges(
           toProfileCandidate,
         )
       : [];
+  const systemCandidates = systemScan.entries;
+  const configCandidates = configScan.entries;
   // A visible write can enrich the operation immediately. Its cursor position
   // stays in the config stream and is suppressed only when that stream reaches it.
   const plannedMatches = planConfigMatches(systemCandidates, configCandidates);
@@ -549,6 +541,9 @@ export async function listSystemChanges(
   while (true) {
     const system = systemCandidates[systemIndex];
     const config = configCandidates[configIndex];
+    if ((!system && !systemScan.exhausted) || (!config && !configScan.exhausted)) {
+      break;
+    }
     const profile = profileCandidates[profileIndex];
     const systemOrConfig =
       system && config
@@ -592,9 +587,9 @@ export async function listSystemChanges(
     }
   }
 
+  const hasBufferedProfileEntries = profileIndex < profileCandidates.length;
   const hasBufferedSystemEntries = systemIndex < systemCandidates.length;
   const hasBufferedConfigEntries = configIndex < configCandidates.length;
-  const hasBufferedProfileEntries = profileIndex < profileCandidates.length;
   // Payload timestamps can move backwards, so only discard markers after every
   // remaining config record has passed the cursor and none was a partner.
   const pendingCollapse = configScan.exhausted && !hasBufferedConfigEntries ? [] : collapseMarkers;

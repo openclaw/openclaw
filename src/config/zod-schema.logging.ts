@@ -58,7 +58,6 @@ export const LoggingConfigSchema = z
     consoleStyle: z.union([z.literal("pretty"), z.literal("json")]).optional(),
     /** Regex patterns used to redact sensitive tokens from logs and diagnostics. */
     redactPatterns: z.array(z.string()).optional(),
-    /** Metadata-only activity and change-history collection settings. */
     audit: z
       .strictObject({
         /**

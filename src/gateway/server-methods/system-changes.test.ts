@@ -451,11 +451,29 @@ describe("openclaw.changes.list", () => {
       const third = await listSystemChanges({ limit: 1, beforeCursor: second.nextCursor });
       expectEntries(third.entries, [{ changedPaths: ["gateway.port"] }]);
       expect(third.nextCursor).toBeUndefined();
+
+      const { systemAgentBefore, configBefore } = JSON.parse(
+        Buffer.from(first.nextCursor!, "base64url").toString("utf8"),
+      ) as { systemAgentBefore: number; configBefore: number };
+      const legacyCursor = Buffer.from(
+        JSON.stringify({ version: 1, systemAgentBefore, configBefore }),
+      ).toString("base64url");
+      const legacy = await listSystemChanges({ limit: 1, beforeCursor: legacyCursor });
+      expectEntries(legacy.entries, [{ changedPaths: ["gateway.port"] }]);
+      expect(legacy.nextCursor).toBeUndefined();
     });
   });
 
-  it("bounds filtered journal scans and resumes from the scanned frontier", async () => {
+  it("keeps older profile edits behind a bounded filtered scan and resumes from its frontier", async () => {
     await withAuditStores(async ({ configStore }) => {
+      const profiles = createSqliteAuditRecordStore({
+        scope: PROFILE_CHANGE_AUDIT_SCOPE,
+        maxEntries: 2,
+        env: process.env,
+      });
+      profiles.upsert("older", { profileId: "older" }, 1);
+      writeConfigs(configStore, ["hidden", 2, "c", "d", "gateway.port", "config-rpc"]);
+      profiles.upsert("tied", { profileId: "tied" }, 2);
       for (let index = 0; index < SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE + 250; index += 1) {
         configStore.upsert(
           `ineligible-${index}`,
@@ -467,7 +485,7 @@ describe("openclaw.changes.list", () => {
                 previousHash: `before-${index}`,
                 nextHash: `after-${index}`,
               }),
-          index,
+          index + 3,
         );
       }
 
@@ -509,7 +527,11 @@ describe("openclaw.changes.list", () => {
         calls: secondCalls,
         rawRows: secondRawRows,
       } = await readPage(first.nextCursor);
-      expect(second.entries).toEqual([]);
+      expectEntries(second.entries, [
+        { summary: "Display name for profile tied changed by an unidentified requester" },
+        { changedPaths: ["gateway.port"] },
+        { summary: "Display name for profile older changed by an unidentified requester" },
+      ]);
       expect(second.nextCursor).toBeUndefined();
       expect(secondCalls[0]?.beforeSequence).toBe(firstCursor.configBefore);
       expect(secondRawRows).toBeLessThanOrEqual(SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE);
