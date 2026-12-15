@@ -74,10 +74,7 @@ export const button = (container: HTMLElement, label: string) =>
 
 export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
   let last: StatusResult | undefined;
-  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-    if (params?.action === "invite_token") {
-      return { token: "sealed-invitation" };
-    }
+  const request = vi.fn(async (method: string) => {
     if (method === "openclawId.status") {
       last = statuses.length > 1 ? statuses.shift() : statuses[0];
       return { ...last, link: { linked: last!.link.linked, hostname: last!.link.hostname } };

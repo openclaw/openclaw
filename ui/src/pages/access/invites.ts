@@ -48,26 +48,27 @@ export async function createInvite(
     single_use: true,
     secret_hash: await inviteSecretHash(proofKey),
   });
-  const { token } = await request<{ token: string }>("openclawId.authority", {
-    action: "invite_token",
-    email,
-    expiresAt,
-  });
-  const registered = await request<{ profileId?: string } | undefined>("openclawId.authority", {
+  const registered = await request<{ profileId?: string; token?: string }>("openclawId.authority", {
     action: "register_invite",
+    returning: "invite_token",
     cap,
     proofKey: bytesToBase64url(proofKey),
     ...profile,
   });
+  if (!registered?.token) {
+    throw Object.assign(new Error("Invitation sign-in is unavailable."), {
+      code: "invite_signin_unavailable",
+    });
+  }
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   const url = buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp });
   return {
     inviteId: invite_id,
     email,
-    url: `${url}&invite_token=${encodeURIComponent(token)}`,
+    url: `${url}&invite_token=${encodeURIComponent(registered.token)}`,
     expiresAt,
-    ...(registered?.profileId ? { profileId: registered.profileId } : {}),
+    ...(registered.profileId ? { profileId: registered.profileId } : {}),
   };
 }
 

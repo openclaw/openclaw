@@ -521,12 +521,23 @@ export function createOpenClawIdAuthority(
         const inviteId = Object.keys(result.state.invites).find(
           (id) => !Object.hasOwn(current.authority.invites, id),
         )!;
-        const existingProfile = await selectInviteProfile(
-          input,
-          current,
-          result.state.invites[inviteId]!,
-          profiles,
-        );
+        const invite = result.state.invites[inviteId]!;
+        let token: string | null = null;
+        if (input.issueToken) {
+          const { audience, expires_at } = invite.cap;
+          if (audience.kind !== "email") {
+            return { ok: false, code: "malformed", detail: "An email invitation is required." };
+          }
+          token = await input.issueToken(audience.value, expires_at);
+          if (!token) {
+            return {
+              ok: false,
+              code: "invite_signin_unavailable",
+              detail: "OpenClaw ID is unavailable.",
+            };
+          }
+        }
+        const existingProfile = await selectInviteProfile(input, current, invite, profiles);
         if (existingProfile && "ok" in existingProfile) {
           return existingProfile;
         }
@@ -542,6 +553,7 @@ export function createOpenClawIdAuthority(
           ok: true,
           status: result.status,
           events: [...events, ...result.events],
+          ...(token ? { token } : {}),
           ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
         };
       }).catch(refuseMemberRole);
