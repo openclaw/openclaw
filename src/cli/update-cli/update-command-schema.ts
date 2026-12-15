@@ -486,6 +486,19 @@ export async function preflightUpdateCommandSchemas(params: {
         target.schemaVersions,
         installedContexts,
       );
+      if (
+        updateInstallKind === "package" &&
+        !params.packageAlreadyCurrent &&
+        !hasSchemaRefusal(packageSchemaPreflight)
+      ) {
+        const context = admission.contexts.at(-1);
+        if (context) {
+          await assertNodeServiceReleasesUpdateState({
+            env: context.env,
+            timeoutMs: updateStepTimeoutMs,
+          });
+        }
+      }
       if (opts.dryRun && updateInstallKind === "git") {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
@@ -573,7 +586,10 @@ export async function preflightUpdateCommandSchemas(params: {
       if (!(error instanceof UpdatePreMutationError)) {
         throw error;
       }
-      if (
+      if (error.reason === "database-migration-owner-live") {
+        preflightFailures.push({ reason: error.reason, message: error.message });
+        preflightNotes.push(`Would refuse update: ${error.message}`);
+      } else if (
         error.reason === "database-schema-preflight" ||
         error.reason === "target-metadata-preflight" ||
         error.reason === "invalid-config" ||
@@ -715,8 +731,10 @@ export async function assertNodeServiceReleasesUpdateState(params: {
     return;
   }
   const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
+  const instruction = `Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}.`;
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `Node host${pid} keeps the state open and does not stop for updates. Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}. Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
+    `Node host${pid} keeps the state open and does not stop for updates. ${instruction} Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
+    { recoverySteps: [{ kind: "continue-update", instruction }] },
   );
 }

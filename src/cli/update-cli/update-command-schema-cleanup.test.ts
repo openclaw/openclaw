@@ -15,6 +15,14 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { inspectUpdateDatabaseContexts } from "./update-command-database-context.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
 
+const nodeRuntime = vi.hoisted(() => vi.fn());
+vi.mock("../../daemon/node-service.js", () => ({
+  resolveNodeService: () => ({
+    readCommand: async () => ({ environment: { OPENCLAW_SERVICE_KIND: "node", ...env } }),
+    readRuntime: nodeRuntime,
+  }),
+}));
+
 vi.mock("./update-command-database-context.js", async (original) => ({
   ...(await original<typeof import("./update-command-database-context.js")>()),
   inspectUpdateDatabaseContexts: vi.fn(),
@@ -42,6 +50,7 @@ let original: Buffer;
 let prepared: ReturnType<typeof adoptPreparedLocation>;
 let releaseReader: (() => void) | undefined;
 beforeEach(() => {
+  nodeRuntime.mockResolvedValue({ status: "stopped" });
   root = fs.realpathSync(dirs.make("update-schema-cleanup-"));
   const handoff = path.join(root, "handoff");
   fs.mkdirSync(handoff);
@@ -60,7 +69,7 @@ beforeEach(() => {
     return prepared;
   });
   vi.mocked(inspectUpdateDatabaseContexts).mockResolvedValue({
-    contexts: [{ config: {}, env }],
+    contexts: [{ config: {}, configSnapshot: { sourceConfig: {} }, env }],
     services: new Map(),
     foreground: true,
   } as Awaited<ReturnType<typeof inspectUpdateDatabaseContexts>>);
@@ -74,7 +83,7 @@ function makeSnapshot(name: string, onFailure?: Parameters<typeof adoptPreparedL
   return adoptPreparedLocation(location, directory, false, onFailure);
 }
 
-function runUpdate(packageAlreadyCurrent = false) {
+function runUpdate(packageAlreadyCurrent = false, dryRun = false, refuseUpdate = vi.fn()) {
   return preflightUpdateCommandSchemas({
     root,
     updateInstallKind: "package",
@@ -85,10 +94,34 @@ function runUpdate(packageAlreadyCurrent = false) {
     channel: "stable",
     packageTargetSchemaVersions: packageAlreadyCurrent ? { state: 0, agent: 0 } : versions,
     packageAlreadyCurrent,
-    opts: {},
-    refuseUpdate: vi.fn(),
+    opts: { dryRun },
+    refuseUpdate,
   });
 }
+
+it("previews a live node refusal before package preparation in dry run", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  const refuse = vi.fn();
+  const preview = await runUpdate(false, true, refuse);
+  expect(refuse).not.toHaveBeenCalled();
+  expect(preview?.preflightFailures).toMatchObject([{ reason: "database-migration-owner-live" }]);
+  expect(preview?.preflightNotes.join(" ")).toMatch(/node stop.*update.*node start/u);
+});
+
+it("refuses a live node before package preparation and retains recovery", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  const refuse = vi.fn();
+  await expect(runUpdate(false, false, refuse)).resolves.toBeUndefined();
+  expect(refuse.mock.calls[0][0]).toBe("database-migration-owner-live");
+  expect(refuse.mock.calls[0][3]).toMatchObject([
+    { instruction: expect.stringMatching(/node stop.*update.*node start/u) },
+  ]);
+});
+
+it("skips node checks for an already current package", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  await expect(runUpdate(true)).resolves.toMatchObject(admittedSchemas);
+});
 
 it.each([
   ["DELETE", false],
