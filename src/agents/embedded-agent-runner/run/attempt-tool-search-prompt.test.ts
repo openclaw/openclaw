@@ -35,10 +35,20 @@ async function promptFixture(
   codeMode = false,
   mode: "tools" | "directory" = "tools",
   skillsDeferred = false,
+  directMcp = false,
 ) {
   const config = {
     agents: { defaults: { experimental: { localModelLean: false } } },
-    tools: { codeMode, ...(!codeMode && { toolSearch: { enabled: true, mode } }) },
+    tools: {
+      codeMode,
+      ...(!codeMode && {
+        toolSearch: {
+          enabled: true,
+          mode,
+          ...(directMcp ? { include: [{ source: "openclaw" as const }] } : {}),
+        },
+      }),
+    },
   };
   const fixture = createFixture({ pendingImageCount: 0 });
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
@@ -167,21 +177,29 @@ it.each(["tools", "directory"] as const)(
   },
 );
 
-it("uses the exact native skill IDs when MCP tools share the deferred names", async () => {
-  const { runtime, prepared, sourceTools } = await promptFixture(false, "tools", true);
-  const names = ["skills_read", "skills_search"];
-  const lookalikes = names.map((name) => {
-    const foreign = createMcpStubTool("remote", name);
-    foreign.name = name;
-    return foreign;
-  });
-  const surface = runtime.compactTools([...sourceTools, ...lookalikes]);
-  const refresh = await prepared.prepareToolPrompt!(surface.tools);
-  const prompt = refresh(prepared.systemPromptText);
-  for (const name of names) {
-    expect(prompt).toContain(`"id":"openclaw:core:${name}"`);
-  }
-});
+it.each([false, true])(
+  "uses exact native skill IDs when MCP names collide (direct MCP: %s)",
+  async (directMcp) => {
+    const { runtime, prepared, sourceTools } = await promptFixture(false, "tools", true, directMcp);
+    const names = ["skills_read", "skills_search"];
+    const lookalikes = names.map((name) => {
+      const foreign = createMcpStubTool("remote", name);
+      foreign.name = name;
+      return foreign;
+    });
+    const surface = runtime.compactTools([...sourceTools, ...lookalikes]);
+    expect(surface.tools.some((tool) => tool.name === "skills_read")).toBe(directMcp);
+    const refresh = await prepared.prepareToolPrompt!(surface.tools);
+    const prompt = refresh(prepared.systemPromptText);
+    for (const name of names) {
+      expect(prompt).toContain(`"id":"openclaw:core:${name}"`);
+    }
+    const restricted = await prepared.prepareToolPrompt!(
+      surface.tools.filter((tool) => tool.name !== "dispatch_action"),
+    );
+    expect(restricted(prompt)).not.toContain("## Skills");
+  },
+);
 
 it.each(["read", "sessions_spawn"])(
   "does not recommend an ambiguous deferred %s by name",

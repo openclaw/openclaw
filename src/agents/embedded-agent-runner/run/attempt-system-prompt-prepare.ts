@@ -7,6 +7,7 @@ import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
 } from "../../../plugins/provider-runtime.js";
+import { classifyAgentToolSource } from "../../../plugins/tool-metadata.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -304,6 +305,11 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     const tools = effectiveTools.filter(
       (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
     );
+    const directNative = new Set(
+      tools
+        .filter((tool) => classifyAgentToolSource(tool).source === "openclaw")
+        .map((tool) => tool.name),
+    );
     const catalogEntries = params.toolSearchCatalogRef?.current?.entries;
     const catalogReachable =
       (!params.codeModeActive && !params.toolSearchDirectoryEnabled) ||
@@ -314,9 +320,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       );
     const capabilities = new Set(params.capabilityToolNames);
     if (!catalogReachable) {
-      const direct = new Set(tools.map((tool) => tool.name));
       for (const name of capabilities) {
-        if (!direct.has(name)) {
+        if (!directNative.has(name)) {
           capabilities.delete(name);
         }
       }
@@ -324,12 +329,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     const skillDispatchIds: Partial<Record<"skills_read" | "skills_search", string>> = {};
     if (!params.codeModeActive && catalogEntries && catalogReachable) {
       for (const name of exactIdOnlyPromptNames(catalogEntries)) {
-        if (!capabilities.has(name) || tools.some((tool) => tool.name === name)) {
+        if (!capabilities.has(name) || directNative.has(name)) {
           continue;
         }
         if (
           (name === "skills_read" || name === "skills_search") &&
-          tools.some((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME)
+          directNative.has(TOOL_CALL_RAW_TOOL_NAME)
         ) {
           const native = catalogEntries.filter(
             (entry) =>
