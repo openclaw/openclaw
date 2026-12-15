@@ -193,8 +193,8 @@ struct ClientCredentialStartupTests {
             // Background launches print this and exit, so it must name the next step, not a wait.
             let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
             #expect(alert.title == "OpenClaw state maintenance is still running")
-            #expect(alert.message.contains("Reopen OpenClaw"))
-            #expect(!alert.message.contains("doctor --fix"))
+            #expect(alert.message == "Reopen OpenClaw after maintenance finishes.")
+            #expect(AppDelegate.credentialMaintenanceRetryPrompt.message == "Choose Retry when maintenance finishes.")
         }
         #expect(clock.sleepRegistrations == UInt64(ClientCredentialStartup.maintenanceRetryLimit))
         #expect(!DeviceCredentialAccess.owns(root: root))
@@ -207,6 +207,23 @@ struct ClientCredentialStartupTests {
         cancelled.cancel()
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(!DeviceCredentialAccess.owns(root: root))
+    }
+
+    @Test func `maintenance prompts require an interactive launch that permits activation`() {
+        let busy = OpenClawNativeStateError("Maintenance", code: .busy)
+        let failure = OpenClawNativeStateError("Preparation failed")
+        let launches: [[String]] = [
+            [],
+            ["--no-activate"],
+            ["--background-only"],
+            ["--background-only", "--no-activate"],
+            ["--elevation-host"],
+        ]
+        for arguments in launches {
+            let plan = AppLaunchRuntimePlan(arguments: arguments)
+            #expect(AppDelegate.shouldPresentCredentialAlert(for: busy, launchPlan: plan) == arguments.isEmpty)
+            #expect(AppDelegate.shouldPresentCredentialAlert(for: failure, launchPlan: plan) == plan.allowsActivation)
+        }
     }
 
     @Test func `unrelated credential failures still report recovery without waiting`() async throws {

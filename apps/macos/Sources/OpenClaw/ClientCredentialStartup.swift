@@ -18,21 +18,8 @@ enum ClientCredentialStartup {
         var waits = 0
         while true {
             do {
-                do {
-                    try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
-                } catch let source as VersionedCredentialSource {
-                    let identity = try OpenClawClientCredentialStore.canonicalPath(identityRoot)
-                    let database = URL(fileURLWithPath: identity).appendingPathComponent("state/openclaw.sqlite")
-                    guard BundledRuntime.isBundledApp, source.databaseURL.path == database.path,
-                          try identity != OpenClawClientCredentialStore.canonicalPath(executionRoot)
-                    else { throw source }
-                    // Native custody has unwound. Doctor verifies shared ownership before migrating this root.
-                    try await self.prepare(
-                        root: identityRoot,
-                        configURL: identityRoot.appendingPathComponent("openclaw.json"),
-                        legacyIdentity: true)
-                    try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
-                }
+                try Task.checkCancellation()
+                try await self.admitAppRootsOnce(identityRoot: identityRoot, executionRoot: executionRoot)
                 return
             } catch let busy as OpenClawNativeStateError
                 where busy.code == .busy && waits < self.maintenanceRetryLimit
@@ -44,6 +31,23 @@ enum ClientCredentialStartup {
                 waits += 1
                 try await clock.sleep(for: self.maintenanceRetryInterval)
             }
+        }
+    }
+
+    private static func admitAppRootsOnce(identityRoot: URL, executionRoot: URL) async throws {
+        do {
+            try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
+        } catch let source as VersionedCredentialSource {
+            let identity = try OpenClawClientCredentialStore.canonicalPath(identityRoot)
+            let database = URL(fileURLWithPath: identity).appendingPathComponent("state/openclaw.sqlite")
+            guard BundledRuntime.isBundledApp, source.databaseURL.path == database.path,
+                  try identity != OpenClawClientCredentialStore.canonicalPath(executionRoot) else { throw source }
+            // Native custody has unwound. Doctor verifies shared ownership before migrating this root.
+            try await self.prepare(
+                root: identityRoot,
+                configURL: identityRoot.appendingPathComponent("openclaw.json"),
+                legacyIdentity: true)
+            try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
         }
     }
 

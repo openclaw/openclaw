@@ -373,9 +373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         try await ClientCredentialStartup.admitAppRoots(
                             identityRoot: root, executionRoot: executionRoot)
                         break
-                    } catch let busy as OpenClawNativeStateError
-                        where busy.code == .busy && AppLaunchRuntimePlan.current.allowsActivation
-                    {
+                    } catch let busy as OpenClawNativeStateError where busy.code == .busy {
+                        guard Self.shouldPresentCredentialAlert(for: busy, launchPlan: launchPlan) else { throw busy }
                         try Task.checkCancellation()
                         let (title, message) = Self.credentialMaintenanceRetryPrompt
                         self.credentialLogger.error(
@@ -431,11 +430,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    static func shouldPresentCredentialAlert(for error: Error, launchPlan: AppLaunchRuntimePlan) -> Bool {
+        // The CLI can pass --background-only without --no-activate. Waiting for a
+        // choice there would leave the control socket unavailable indefinitely.
+        let maintenance = (error as? OpenClawNativeStateError)?.code == .busy
+        return launchPlan.allowsActivation && (!maintenance || launchPlan.allowsAutomaticPresentation)
+    }
+
     /// Interactive launches offer Retry/Quit once the bounded maintenance wait expires.
     static var credentialMaintenanceRetryPrompt: (title: String, message: String) {
         (
             String(localized: "OpenClaw is waiting for state maintenance"),
-            String(localized: "Your credentials were not changed. Choose Retry when maintenance finishes."))
+            String(localized: "Choose Retry when maintenance finishes."))
     }
 
     static func credentialStartupAlert(
@@ -452,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Background launches cannot offer Retry, so name the next step instead of implying a wait.
             return (
                 String(localized: "OpenClaw state maintenance is still running"),
-                String(localized: "Your credentials were not changed. Reopen OpenClaw after maintenance finishes."))
+                String(localized: "Reopen OpenClaw after maintenance finishes."))
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
@@ -472,7 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     {
         let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
         self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
-        if AppLaunchRuntimePlan.current.allowsActivation {
+        if Self.shouldPresentCredentialAlert(for: error, launchPlan: .current) {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
