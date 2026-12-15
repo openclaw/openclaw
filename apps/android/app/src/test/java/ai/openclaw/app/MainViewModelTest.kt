@@ -293,7 +293,10 @@ class MainViewModelTest {
       talkStartWindowMillis = remainingAssistantTalkStartWindow(20_000L, nowMillis = 620_000L),
     )
     assertNull(viewModel.pendingAssistantTalkStart.value)
-    assertEquals(MainViewModel.AssistantTalkStartRefusal.Expired.message, viewModel.pendingTalkSetupMessage.value)
+    assertEquals(
+      "The assistant request expired before Talk could start. Invoke the assistant again to start Talk.",
+      (viewModel.pendingTalkSetupMessage.value as NativeText.Resource).source,
+    )
     assertFalse(viewModel.runtimeInitialized.value)
   }
 

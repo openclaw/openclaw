@@ -330,7 +330,7 @@ class MainViewModel internal constructor(
     val message: NativeText?,
   ) {
     Superseded(null),
-    Expired(nativeText("Invoke the assistant again to start Talk.")),
+    Expired(nativeText("The assistant request expired before Talk could start. Invoke the assistant again to start Talk.")),
     SetupIncomplete(nativeText("Finish setup, then invoke the assistant again to start Talk.")),
     Locked(nativeText("Talk can't start from the lock screen. Unlock your device, then invoke the assistant again.")),
     GatewayUnavailable(nativeText("Gateway not connected. Reconnect, then invoke the assistant again to start Talk.")),
