@@ -124,6 +124,101 @@ fs.mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
 const children = new Set();
 const save = (name, value) =>
   fs.writeFileSync(path.join(artifacts, name), JSON.stringify(value, null, 2) + "\n");
+function processStat(pid, stat = `/proc/${pid}/stat`) {
+  let text;
+  try {
+    text = fs.readFileSync(stat, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ESRCH") {
+      return undefined;
+    }
+    throw error;
+  }
+  const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+  return {
+    pid,
+    state: fields[0],
+    parent: Number(fields[1]),
+    group: Number(fields[2]),
+    session: Number(fields[3]),
+    birth: fields[19],
+  };
+}
+function live(stat) {
+  return stat && stat.state !== "Z" && stat.state !== "X";
+}
+function ownGroup(task, leader) {
+  assert(
+    leader &&
+      Number.isSafeInteger(leader.pid) &&
+      leader.pid > 1 &&
+      leader.pid <= 0x7fffffff &&
+      leader.group === leader.pid &&
+      leader.session === leader.pid,
+    "Expected an isolated workload process group",
+  );
+  task.groups.set(leader.pid, leader.birth);
+}
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") {
+      return false;
+    }
+    throw error;
+  }
+}
+function groupLive(pid, birth) {
+  if (!signalGroup(pid, 0)) {
+    return false;
+  }
+  const leader = processStat(pid);
+  if (leader && leader.birth !== birth) {
+    return false;
+  }
+  if (live(leader)) {
+    return true;
+  }
+  let found = false;
+  for (const entry of fs.readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) {
+      continue;
+    }
+    const member = processStat(Number(entry));
+    if (member?.group !== pid || member.session !== pid) {
+      continue;
+    }
+    found = true;
+    if (live(member)) {
+      return true;
+    }
+    let tids;
+    try {
+      tids = fs.readdirSync(`/proc/${entry}/task`);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        continue;
+      }
+      throw error;
+    }
+    if (tids.some((tid) => live(processStat(Number(tid), `/proc/${entry}/task/${tid}/stat`)))) {
+      return true;
+    }
+  }
+  return !found && signalGroup(pid, 0);
+}
+function liveGroups(task, signal) {
+  for (const [pid, birth] of task.groups) {
+    if (!groupLive(pid, birth)) {
+      task.groups.delete(pid);
+    } else if (signal) {
+      signalGroup(pid, signal);
+    }
+  }
+  return task.groups.size;
+}
 function start(name, args, nodeArgs = []) {
   const stdout = fs.openSync(path.join(artifacts, name + ".stdout"), "w");
   const stderr = fs.openSync(path.join(artifacts, name + ".stderr"), "w");
@@ -132,13 +227,21 @@ function start(name, args, nodeArgs = []) {
       ? { ...env, NODE_OPTIONS: nodeArgs.map((arg) => JSON.stringify(arg)).join(" ") }
       : env,
     cwd: home,
+    detached: true,
     stdio: ["ignore", stdout, stderr],
   });
   fs.closeSync(stdout);
   fs.closeSync(stderr);
-  children.add(child);
-  child.once("exit", () => children.delete(child));
-  return child;
+  const task = {
+    child,
+    groups: new Map(),
+    exited: once(child, "exit").catch((error) => [null, error.message]),
+  };
+  children.add(task);
+  if (child.pid !== undefined) {
+    ownGroup(task, processStat(child.pid));
+  }
+  return task;
 }
 const captures = [];
 function startGateway(name) {
@@ -148,17 +251,43 @@ function startGateway(name) {
   }
   const directory = path.join(profileDir, name);
   fs.mkdirSync(directory, { mode: 0o700 });
-  const child = start(name, args, ["--cpu-prof", "--cpu-prof-dir=" + directory]);
-  captures.push({ name, directory, launcherPid: child.pid, launchArgs: child.spawnargs });
-  return child;
+  const task = start(name, args, ["--cpu-prof", "--cpu-prof-dir=" + directory]);
+  captures.push({ name, directory, launcherPid: task.child.pid, launchArgs: task.child.spawnargs });
+  return task;
 }
-function collectGatewayProfile(capture) {
-  const { name, directory } = capture;
+function servingPid(name) {
   const stdout = fs.readFileSync(path.join(artifacts, name + ".stdout"), "utf8");
   const runtime = [...stdout.matchAll(/\[gateway\] native runtime: (\{[^\n]+\})/gu)];
   assert.equal(runtime.length, 1, "Expected one serving Gateway runtime: " + name);
   const { pid } = JSON.parse(runtime[0][1]);
-  assert(Number.isSafeInteger(pid) && pid > 0, "Invalid serving Gateway PID");
+  assert(Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff, "Invalid serving Gateway PID");
+  return pid;
+}
+function bindServingGateway(task, name) {
+  const runtime = processStat(servingPid(name));
+  let ancestor = runtime;
+  const groups = [];
+  while (ancestor && ancestor.pid !== task.child.pid && ancestor.pid > 1) {
+    if (ancestor.group === ancestor.pid && ancestor.session === ancestor.pid) {
+      groups.push(ancestor);
+    }
+    ancestor = processStat(ancestor.parent);
+  }
+  assert(
+    live(runtime) &&
+      live(ancestor) &&
+      ancestor.pid === task.child.pid &&
+      ancestor.birth === task.groups.get(task.child.pid),
+    "Serving Gateway is not a live child of the workload launcher",
+  );
+  for (const group of groups) {
+    ownGroup(task, group);
+  }
+  task.serving = runtime;
+}
+function collectGatewayProfile(capture) {
+  const { name, directory } = capture;
+  const pid = servingPid(name);
   const files = fs
     .readdirSync(directory)
     .filter((file) => file.endsWith(".cpuprofile"))
@@ -187,20 +316,15 @@ function collectGatewayProfile(capture) {
   };
 }
 async function command(name, args) {
-  const child = start(name, args);
-  let termination;
-  const timer = setTimeout(() => {
-    termination = requestTermination(child);
-  }, 300000);
-  try {
-    const [code, signal] = await once(child, "exit");
-    assert(!termination, name + " timed out");
-    assert.equal(code, 0, name + " failed: " + (signal ?? code));
-    return fs.readFileSync(path.join(artifacts, name + ".stdout"), "utf8");
-  } finally {
-    clearTimeout(timer);
-    clearTimeout(termination?.timer);
+  const task = start(name, args);
+  const exit = await join(task, 300000);
+  if (!exit) {
+    await terminate(task);
+    throw new Error(name + " timed out");
   }
+  const [code, signal] = exit;
+  assert.equal(code, 0, name + " failed: " + (signal ?? code));
+  return fs.readFileSync(path.join(artifacts, name + ".stdout"), "utf8");
 }
 function json(text) {
   const i = text.indexOf("{");
@@ -212,21 +336,65 @@ async function call(name, method, params) {
     await command(name, ["gateway", "call", method, "--json", "--params", JSON.stringify(params)]),
   );
 }
-function requestTermination(child) {
-  const sent = child.kill("SIGTERM");
-  return { sent, timer: setTimeout(() => child.kill("SIGKILL"), 30000) };
-}
-async function stopRunning(child) {
-  const exited = once(child, "exit");
-  const { sent, timer } = requestTermination(child);
+async function join(task, ms, stopRemaining = false) {
+  let timer;
+  let expired = false;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve(null);
+    }, ms);
+  });
   try {
-    const [code, signal] = await exited;
-    assert(sent && code === 0, "Gateway shutdown failed: " + (signal ?? code));
+    const exit = await Promise.race([task.exited, deadline]);
+    if (!exit) {
+      return null;
+    }
+    if (stopRemaining) {
+      liveGroups(task, "SIGTERM");
+    }
+    while (liveGroups(task)) {
+      if (expired) {
+        return null;
+      }
+      await delay(20);
+    }
+    children.delete(task);
+    return exit;
   } finally {
     clearTimeout(timer);
   }
 }
-async function ready(child) {
+async function terminate(task, strict = false) {
+  if (strict) {
+    const current = processStat(task.serving.pid);
+    assert(
+      live(current) &&
+        current.birth === task.serving.birth &&
+        task.child.exitCode === null &&
+        task.child.signalCode === null &&
+        live(processStat(task.child.pid)),
+      "Gateway exited before requested shutdown",
+    );
+  }
+  const sent = strict && task.child.kill("SIGTERM");
+  if (!strict) {
+    liveGroups(task, "SIGTERM");
+  }
+  let exit = await join(task, 30000, true);
+  const forced = !exit;
+  if (forced) {
+    liveGroups(task, "SIGKILL");
+    exit = await join(task, 5000);
+    assert(exit, "Workload process group did not exit after SIGKILL");
+  }
+  if (strict) {
+    const [code, signal] = exit;
+    assert(!forced, "Gateway shutdown required SIGKILL");
+    assert(sent && code === 0, "Gateway shutdown failed: " + (signal ?? code));
+  }
+}
+async function ready({ child }) {
   const deadline = Date.now() + 180000;
   while (Date.now() < deadline) {
     assert(child.exitCode === null && child.signalCode === null, "Gateway exited before ready");
@@ -475,6 +643,7 @@ try {
   await call("rpc-read", "status", {});
   summary.beforeServing = await serving("probe-before");
   assert.equal(summary.beforeServing.buildId, baseline.buildId);
+  bindServingGateway(current, "gateway-before");
   const session = await call("session-create", "sessions.create", {
     agentId: "main",
     key: "agent:main:issue196154-" + randomUUID(),
@@ -521,16 +690,17 @@ try {
   summary.lateMessageId = late.messageId;
   assert(!fs.existsSync(statePreimage), "State preimage already existed before stop");
   assert(
-    current.exitCode === null && current.signalCode === null,
+    current.child.exitCode === null && current.child.signalCode === null,
     "Gateway exited before measured stop",
   );
   const stoppedAt = performance.now();
-  await stopRunning(current);
+  await terminate(current, true);
   current = startGateway("gateway-after");
   await ready(current);
   stopToReadyMs = performance.now() - stoppedAt;
   summary.afterServing = await serving("probe-after");
   assert.equal(summary.afterServing.buildId, expected.buildId);
+  bindServingGateway(current, "gateway-after");
   const history = await call("history-after", "chat.history", {
     agentId: "main",
     sessionKey: session.key,
@@ -547,17 +717,16 @@ try {
     assert.equal(summary.after[role].storeId, summary.before[role].storeId);
   }
   summary.recovery = await checkRecovery(summary);
+  await terminate(current, true);
   summary.status = "passed";
 } catch (error) {
   summary.status = "failed";
   summary.error = error instanceof Error ? error.message : String(error);
   process.exitCode = 1;
 } finally {
-  for (const child of children) {
+  for (const task of children) {
     try {
-      if (child.exitCode === null && child.signalCode === null) {
-        await stopRunning(child);
-      }
+      await terminate(task);
     } catch (error) {
       summary.status = "failed";
       summary.cleanupError = String(error);
