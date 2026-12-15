@@ -489,6 +489,7 @@ export function createSessionActivity(notify: () => void) {
       limit: 100,
       includePeople: true,
       excludeSubagents: true,
+      excludeCron: true,
       excludeSystem: true,
       includeActivitySummary: true,
       sortBy: "activity",

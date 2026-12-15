@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.js";
-import { formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
+import { formatLocalDate, LOG_PREFIX, LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 import { fileLogTransport } from "./logger-file-transport.js";
 
-const ROLLING_LOG_FILE_RE = /^(openclaw(?:-[a-z0-9-]+)?)-(\d{4}-\d{2}-\d{2})\.log$/u;
 const MAX_LOG_PROFILE_SEGMENT_LENGTH = 220;
 
 function encodeLogProfileSegment(profile: string): string {

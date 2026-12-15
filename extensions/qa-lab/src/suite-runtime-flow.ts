@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,6 +59,10 @@ type QaSuiteScenarioFlowEnv = {
 
 const qaSuiteScenarioIdentityDeps = {
   fs,
+  readTextFileSnapshot: (file: string) => ({
+    contents: readFileSync(file, "utf8"),
+    stat: statSync(file),
+  }),
   path,
   sleep,
   randomUUID,
