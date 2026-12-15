@@ -303,20 +303,35 @@ class WearReplyReceiver : BroadcastReceiver() {
         }
       try {
         withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
+          if (retryingPending && gatewayRoute != null) {
+            val transcript = app.gatewayRepository.history(sessionKey, phoneNodeId, gatewayRoute)
+            val terminal =
+              transcript
+                .takeIf { it.sessionKey == sessionKey && it.phoneNodeId == phoneNodeId }
+                ?.terminalFor(inputId)
+            if (terminal != null) {
+              WearReplyNotifier(context).reconcileHistory(transcript, gatewayRoute)
+              if (terminal.outcome != WearReplyOutcome.Error) return@withTimeout
+              NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
+              attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, inputId, reply))
+              retryingPending = false
+              remembered = store.remember(attempt, replyTag)
+            }
+          }
           val outcome =
             try {
               app.gatewayRepository.send(attempt)
             } catch (err: WearProxyException) {
               if (!err.cancelledInput || (gatewayRoute != null && typedReply != null)) throw err
               synchronized(store) {
-                store.resolve(inputId, phoneNodeId, sessionKey, gatewayRoute)
+                store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute)
                 if (gatewayRoute == null) {
-                  WearReplyNotifier(context).showCancelledReply(replyTag, inputId)
+                  WearReplyNotifier(context).showCancelledReply(replyTag, attempt.idempotencyKey)
                   return@withTimeout
                 }
-                NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
+                NotificationManagerCompat.from(context).cancel(attempt.idempotencyKey, NOTIFICATION_ID)
               }
-              attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, inputId, reply))
+              attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, attempt.idempotencyKey, reply))
               retryingPending = false
               remembered = store.remember(attempt, replyTag)
               app.gatewayRepository.send(attempt)
