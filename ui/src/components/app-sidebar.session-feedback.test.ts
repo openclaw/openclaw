@@ -41,7 +41,11 @@ import {
 } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 import "./app-sidebar.tsx";
-import { setSessionsGrouping, setSessionsShowCron } from "./session-organizer-menu.runtime.ts";
+import {
+  setSessionsGrouping,
+  setSessionsShowCron,
+  setSessionsShowSystem,
+} from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
 const localPagination = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
@@ -751,6 +755,41 @@ describe("sidebar session feedback", () => {
       expect(describeWorker).not.toHaveBeenCalled();
     },
   );
+
+  it("looks up workers only as their children become visible", async () => {
+    const { sidebar, list, child, worker, describeWorker } = await mountWorkerPage();
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    setSessionsShowSystem(sidebar.sessionOrganizer, false);
+    const snoozed = {
+      ...child,
+      key: child.key + "-later",
+      spawnedBy: worker.key + "-later",
+      snoozedUntil: Date.now() + 6000,
+    };
+    const system = {
+      ...child,
+      key: child.key + "-system",
+      spawnedBy: worker.key + "-system",
+      createdActor: { type: "system" as const, id: "test-system" },
+    };
+    list.mockResolvedValue({
+      ...sessionsResult([snoozed, system, child]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    describeWorker.mockImplementation((key: string) => ({ session: { ...worker, key } }));
+    vi.useFakeTimers();
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(describeWorker.mock.calls).toEqual([[worker.key]]);
+    setSessionsShowSystem(sidebar.sessionOrganizer, true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(describeWorker).toHaveBeenLastCalledWith(system.spawnedBy);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(describeWorker).toHaveBeenLastCalledWith(snoozed.spawnedBy);
+    expect(describeWorker).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledOnce();
+  });
 
   it("paces a page of distinct missing worker parents", async () => {
     const hold = createDeferred();

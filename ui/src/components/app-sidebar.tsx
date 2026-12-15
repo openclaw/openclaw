@@ -145,6 +145,7 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
+    () => owner.sessionData.sidebarContinuation?.synchronize(true),
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {

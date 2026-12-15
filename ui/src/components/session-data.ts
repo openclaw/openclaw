@@ -86,14 +86,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsResult: SessionsListResult | null = null;
   sidebarContinuation?: SidebarContinuation;
 
-  get sessionsGrouping() {
-    return this.inputs.effectiveSessionsGrouping();
-  }
-
-  get sessionsShowCron(): boolean {
-    return this.inputs.sessionsShowCron;
-  }
-
   async loadMoreSidebarSessions(): Promise<boolean | undefined> {
     const sessions = this.context.sessions;
     const connection = sessions.captureConnectionScope();
@@ -179,7 +171,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   );
 
   constructor(
-    private readonly inputs: SessionDataInputs,
+    readonly inputs: SessionDataInputs,
     private readonly notify: () => void,
   ) {
     this.presentationScope = this.readPresentationScope();

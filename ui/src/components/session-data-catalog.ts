@@ -36,6 +36,7 @@ import type {
   SidebarCatalogSessionMutationScope,
   SidebarSessionOwnerFilter,
   SidebarSessionStatusFilter,
+  SidebarSavedPinTime,
 } from "./app-sidebar-session-types.ts";
 import {
   completePanelRefresh,
@@ -54,6 +55,8 @@ export interface SessionDataInputs {
   readonly contextualSidebar?: ContextualSidebar;
   readonly sidebarAgentsMode: "chip" | "roster";
   readonly sessionsShowCron: boolean;
+  readonly sessionsShowSystem: boolean;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   shouldPublishSessionData(): boolean;
   readonly activeRouteId?: string;

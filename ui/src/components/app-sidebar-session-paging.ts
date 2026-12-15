@@ -19,6 +19,7 @@ import {
 import type { SessionListSnapshot } from "../lib/sessions/session-types.ts";
 import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
 import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
 import { RosterLoadMore } from "./app-sidebar-session-pagination.tsx";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import { isIndependentSessionRoot } from "./app-sidebar-session-tree.ts";
@@ -148,12 +149,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     window.result?.sessions.filter((row) => !isCronSessionDisplayKey(row.key)).length ?? 0;
   let keepCount = 0;
   const { sessions, gateway, connectionBootstrap } = owner.context;
+  const { inputs } = owner;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
   let scope = {
     ...query,
     excludeSubagentKeys: true,
-    excludeCron: !owner.sessionsShowCron,
+    excludeCron: !inputs.sessionsShowCron,
   };
   let snapshot = sessions.listSnapshot(scope);
   if (restore && snapshot.readSucceeded === undefined) {
@@ -161,7 +163,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   }
   const refreshingPage = { hasMore: true, nextOffset: undefined };
   const projection = new SidebarProjectionMemo<SessionsListResult | null>();
-  let grouping = owner.sessionsGrouping;
+  let grouping = inputs.effectiveSessionsGrouping();
+  let showSystem = inputs.sessionsShowSystem;
   let lineageRevision = 0;
   let queue = Promise.resolve();
   type WorkerLookup = {
@@ -202,7 +205,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       return scope;
     },
     error: snapshot.error,
-    synchronize() {
+    synchronize(snoozeExpired = false) {
       const connection = owner.context.gateway.snapshot;
       if (connection.phase !== "connected") {
         return;
@@ -210,16 +213,23 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (!supportsWorkerKeyFilter(connection)) {
         entry.dispose();
         entry.publish();
-      } else if (scope.excludeCron === owner.sessionsShowCron) {
+      } else if (scope.excludeCron === inputs.sessionsShowCron) {
         retained ??= snapshot;
         keepCount = ordinaryCount(retained);
         observation?.dispose();
-        scope = { ...scope, excludeCron: !owner.sessionsShowCron };
+        scope = { ...scope, excludeCron: !inputs.sessionsShowCron };
         snapshot = sessions.listSnapshot(scope);
         observe();
       }
-      if (owner.sidebarContinuation === entry && grouping !== owner.sessionsGrouping) {
-        grouping = owner.sessionsGrouping;
+      if (
+        owner.sidebarContinuation === entry &&
+        (grouping !== inputs.effectiveSessionsGrouping() ||
+          showSystem !== inputs.sessionsShowSystem ||
+          snoozeExpired)
+      ) {
+        grouping = inputs.effectiveSessionsGrouping();
+        showSystem = inputs.sessionsShowSystem;
+        lineageRevision += 1;
         entry.publish();
       }
     },
@@ -242,7 +252,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       const continuation = retained?.result ?? snapshot.result;
       const page = retained ? refreshingPage : (snapshot.pagination ?? continuation);
       const result = projection.read(
-        () => [base, continuation, page, lineageRevision, grouping],
+        () => [base, continuation, page, lineageRevision],
         () => {
           const rows = projectWorkers(base?.sessions ?? [], continuation?.sessions ?? []);
           return base && page
@@ -368,6 +378,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     if (query.archivedFilter === "archived") {
       return held;
     }
+    const now = Date.now();
+    const hidden = sidebarSessionFilter({
+      statusFilter: query.archivedFilter,
+      showSystem,
+      now,
+      gatewayTimeForSavedPin: inputs.gatewayTimeForSavedPin,
+    });
     const needed = new Set<string>();
     pendingLineage.clear();
     const stillShown = new Set<string>();
@@ -376,8 +393,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (
         stillShown.has(row.key) ||
         isSubagentSessionKey(row.key) ||
-        (!owner.sessionsShowCron && isCronSessionDisplayKey(row.key))
+        (!inputs.sessionsShowCron && isCronSessionDisplayKey(row.key))
       ) {
+        continue;
+      }
+      if (hidden(row)) {
         continue;
       }
       if (isIndependentSessionRoot(row, grouping)) {
@@ -441,7 +461,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     if (retained && next.pagination && next.pagination !== previous.pagination) {
       const { hasMore, nextOffset } = next.pagination;
       if (
-        owner.sessionsShowCron &&
+        inputs.sessionsShowCron &&
         hasMore &&
         typeof nextOffset === "number" &&
         ordinaryCount(next) < keepCount

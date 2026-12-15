@@ -53,6 +53,24 @@ export function projectSidebarAgentVisibility(
   });
 }
 
+export function sidebarSessionFilter(input: {
+  statusFilter: SidebarSessionStatusFilter;
+  showSystem?: boolean;
+  now: number;
+  gatewayTimeForSavedPin?: SidebarSavedPinTime;
+}) {
+  const snoozed = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
+    isSessionSnoozed(row, input.gatewayTimeForSavedPin?.(row) ?? input.now);
+  return (
+    row: Parameters<typeof isSystemCreatedSessionRow>[0] &
+      Pick<GatewaySessionRow, "archived" | "snoozedUntil">,
+  ) =>
+    (!input.showSystem && isSystemCreatedSessionRow(row)) ||
+    (input.statusFilter === "archived" && row.archived !== true) ||
+    (input.statusFilter === "active" && snoozed(row)) ||
+    (input.statusFilter === "snoozed" && (row.archived === true || !snoozed(row)));
+}
+
 function projectSidebarArchiveVisibility(input: {
   sessionData: Pick<
     SessionDataOwner,
@@ -79,17 +97,9 @@ function projectSidebarArchiveVisibility(input: {
         visibility === "archived")
     );
   };
-  const snoozed = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
-    isSessionSnoozed(row, input.gatewayTimeForSavedPin?.(row) ?? input.now);
-  const isSessionHidden = (
-    row: Parameters<typeof isSystemCreatedSessionRow>[0] &
-      Pick<GatewaySessionRow, "archived" | "snoozedUntil">,
-  ) =>
-    isLifecycleHidden(row.key) ||
-    (!input.showSystem && isSystemCreatedSessionRow(row)) ||
-    (input.statusFilter === "archived" && row.archived !== true) ||
-    (input.statusFilter === "active" && snoozed(row)) ||
-    (input.statusFilter === "snoozed" && (row.archived === true || !snoozed(row)));
+  const filtered = sidebarSessionFilter(input);
+  const isSessionHidden = (row: Parameters<typeof filtered>[0]) =>
+    isLifecycleHidden(row.key) || filtered(row);
   const sourceRows = input.sourceRows;
   const knownRows = new Map(
     [...Object.values(input.sessionData.childSessionRowsByParent).flat(), ...sourceRows].map(

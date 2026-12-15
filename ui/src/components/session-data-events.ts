@@ -23,7 +23,7 @@ export type SidebarContinuation = {
   readonly pendingLineage: ReadonlySet<string>;
   scope: SessionListOptions;
   error: string | null;
-  synchronize(): void;
+  synchronize(snoozeExpired?: boolean): void;
   publish(): void;
   project(base: SessionListSnapshot): SessionListSnapshot;
   loadMore(): Promise<boolean | undefined>;
