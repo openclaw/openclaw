@@ -325,6 +325,10 @@ export function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeI
 }
 
 async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
+  const selectedConnection =
+    process.env.CONTAINER_HOST || process.env.CONTAINER_CONNECTION
+      ? await assertSupportedPodmanConnection("")
+      : undefined;
   const result = await probePodman([
     "info",
     "--format",
@@ -340,7 +344,8 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
   let machine = false;
   let target: SandboxContainerEngineTarget = { key: "local", globalArgs: [] };
   if (serviceIsRemote === "true") {
-    ({ machine, target } = await assertSupportedPodmanConnection(remoteSocketPath));
+    ({ machine, target } =
+      selectedConnection ?? (await assertSupportedPodmanConnection(remoteSocketPath)));
   }
   return { machine, rootless: rootless === "true", target, version };
 }

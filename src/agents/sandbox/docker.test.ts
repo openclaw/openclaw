@@ -294,6 +294,23 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
   });
 
   it.each([
+    ["5.0.0", "", "ssh://192.0.2.10/run/user/1000/podman/podman.sock"],
+    ["5.0.0", "remote", ""],
+    ["4.7.2", "missing", "ssh://192.0.2.10/run/user/1000/podman/podman.sock"],
+    ["4.8.0", "remote", "unix:///tmp/losing-host.sock"],
+  ])("classifies an explicit remote before contacting it (%s, %s)", async (version, name, host) => {
+    spawnState.infoAvailable.podman = false;
+    spawnState.podmanClientVersion = `podman version ${version}\n`;
+    selectConnection("remote", "ssh://192.0.2.10/run/user/1000/podman/podman.sock");
+    await withEnvAsync({ CONTAINER_CONNECTION: name, CONTAINER_HOST: host }, async () => {
+      await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toBeInstanceOf(
+        podmanRuntime.UnsupportedPodmanRemoteConnectionError,
+      );
+      expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(false);
+    });
+  });
+
+  it.each([
     ["ssh://example.test/run/user/1000/podman/podman.sock", "[]", 0, true],
     ["tcp://192.0.2.10:8080", "[]", 0, true],
     ["tcp://127.0.0.1:8080", "[]", 0, false],
