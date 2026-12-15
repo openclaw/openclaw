@@ -8,6 +8,9 @@ import {
   pcmToMulaw,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 
+const MULAW_POSITIVE_ZERO = 0xff;
+const MULAW_NEGATIVE_ZERO = 0x7f;
+
 function parsePcmSampleRate(mimeType: string | undefined): number {
   const match = mimeType?.match(/(?:^|[;,\s])rate=(\d+)/i);
   const parsed = match ? Number.parseInt(match[1] ?? "", 10) : Number.NaN;
@@ -63,6 +66,9 @@ export class GoogleLiveOutputAudio {
     }
     this.callbacks.onAudio(audio);
     this.callbacks.onMark?.(`audio-${randomUUID()}`);
-    return pcm.some((byte) => byte !== 0);
+    if (this.format.encoding === "pcm16") {
+      return audio.some((byte) => byte !== 0);
+    }
+    return audio.some((byte) => byte !== MULAW_POSITIVE_ZERO && byte !== MULAW_NEGATIVE_ZERO);
   }
 }

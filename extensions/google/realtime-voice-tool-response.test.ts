@@ -1,6 +1,8 @@
 import { type LiveConnectParameters, LiveServerMessage } from "@google/genai";
 import {
+  REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+  type RealtimeVoiceAudioFormat,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,8 +15,8 @@ const CONSULT_TOOL: RealtimeVoiceTool = {
   description: "Contract test tool",
   parameters: { type: "object", properties: {} },
 };
-function audio(data: string) {
-  return { modelTurn: { parts: [{ inlineData: { data, mimeType: "audio/pcm;rate=24000" } }] } };
+function audio(data: string, rate = 24_000) {
+  return { modelTurn: { parts: [{ inlineData: { data, mimeType: `audio/pcm;rate=${rate}` } }] } };
 }
 const SPEECH = audio("AQACAA==");
 const DIGITAL_SILENCE = audio("AAAAAA==");
@@ -45,11 +47,13 @@ function receive(message: Partial<LiveServerMessage>): void {
 function callConsult(id: string): void {
   receive({ toolCall: { functionCalls: [{ id, name: CONSULT, args: { question: "hi" } }] } });
 }
-async function connectBridge() {
+async function connectBridge(
+  audioFormat: RealtimeVoiceAudioFormat = REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+) {
   const onAudio = vi.fn();
   const bridge = buildGoogleRealtimeVoiceProvider().createBridge({
     providerConfig: { apiKey: "test-key", model: "gemini-3.8-live" },
-    audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+    audioFormat,
     tools: [CONSULT_TOOL],
     onAudio,
     onClearAudio: vi.fn(),
@@ -96,6 +100,25 @@ describe("Google Live consult result scheduling", () => {
       ["consult-call", "WHEN_IDLE", undefined],
     ]);
   });
+
+  it.each([
+    [
+      "phone audio that encodes to digital silence",
+      "AQABAAEAAQABAAEAAQABAAEAAQABAAEA",
+      "WHEN_IDLE",
+    ],
+    ["audible phone audio", "AED/vwBA/78AQP+/AED/vwBA/78AQP+/", "SILENT"],
+  ] as const)(
+    "schedules a call after %s by the emitted mu-law bytes",
+    async (_case, data, scheduling) => {
+      const results = await connectBridge(REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ);
+      receive({ serverContent: audio(data, 8_000) });
+      callConsult("consult-call");
+      results.working("consult-call");
+      expect(results.onAudio).toHaveBeenCalled();
+      expect(sentScheduling()).toEqual([["consult-call", scheduling, true]]);
+    },
+  );
 
   it("counts speech that follows the call in the same turn", async () => {
     const results = await connectBridge();
