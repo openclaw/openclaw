@@ -290,7 +290,7 @@ export async function saveWorkflowResult(
 }
 
 export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkflowResult>) {
-  const [destination, agentId, storePath, , sessionKey, assertCurrent] = args;
+  const [destination, agentId, storePath, result, sessionKey, assertCurrent] = args;
   let expected = destination.delivery;
   if (!expected) {
     return false;
@@ -332,7 +332,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
     }
     expected = claim;
   }
-  let delivery: typeof destination.delivery = "failed";
+  let delivery: typeof destination.delivery = result === undefined ? "waiting" : "failed";
   try {
     const saved = await saveWorkflowResult(...args);
     if (saved.ok || saved.code === "session-rebound") {

@@ -160,7 +160,7 @@ it.each([
     }
     expect(route.key).toBe(key);
     const answer =
-      status === "long" || status === "repaired"
+      status === "long" || status === "repaired" || status === "read failure"
         ? "Verified stock. ".repeat(350) + "End of report."
         : status === "ellipsis"
           ? "One more thing…"
@@ -210,7 +210,7 @@ it.each([
               )
               .mockRejectedValueOnce(new Error("Write failed"));
       try {
-        await settle(runId, status === "read failure" ? answer.repeat(700) : answer);
+        await settle(runId, answer);
         expect(await messages()).toEqual([]);
         expect(hasBackgroundTurnOwner(read()!)).toBe(false);
         using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -378,6 +378,17 @@ it.each([
         await owner.drain();
       }
     } else {
+      if (status === "read failure") {
+        await persistSessionTranscriptTurn(
+          { ...scope, sessionId: source.sessionId },
+          {
+            runId,
+            messages: [{ message: { role: "assistant", stopReason: "stop", content: answer } }],
+            updateMode: "none",
+            touchSessionEntry: false,
+          },
+        );
+      }
       await settle(runId, answer);
     }
     if (status === "long" || status === "transcript-only") {

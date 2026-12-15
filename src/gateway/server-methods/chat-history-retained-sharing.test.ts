@@ -65,6 +65,7 @@ describe("retained transcript sharing", () => {
           await upsertSessionEntryCore(scope, {
             sessionId: scope.sessionId,
             forkSource: { sessionId: source.sessionId, sessionKey: source.sessionKey },
+            $workflowResultUnavailable: true,
             parentSessionKey: source.sessionKey,
             updatedAt: 1,
             visibility: "shared",
@@ -129,10 +130,11 @@ describe("retained transcript sharing", () => {
                 openclawAutomation: { kind: "session", sessionKey: source.sessionKey },
               },
             });
-            const transcript = async () => {
+            const transcript = async (shared = false) => {
               const [ok, page, error] = await call(false);
               expect(ok, JSON.stringify(error)).toBe(true);
               expect(JSON.stringify(page)).toContain("Invitation-only message");
+              expect(JSON.stringify(page).includes("workflowResultUnavailable")).toBe(shared);
               if (method === "chat.history") {
                 const respond = vi.fn<RespondFn>();
                 const get = "sessions.get";
@@ -159,7 +161,7 @@ describe("retained transcript sharing", () => {
             };
             expect(await transcript(), "copy alone").not.toContain("Workflow receipt");
             await addSessionMember(source, { identityId: viewer, addedBy: "creator" });
-            expect(await transcript(), "both chats").toContain("Workflow receipt");
+            expect(await transcript(true), "both chats").toContain("Workflow receipt");
             await removeSessionMember(source, viewer);
             expect(await transcript(), "source access removed").not.toContain("Workflow receipt");
           }
