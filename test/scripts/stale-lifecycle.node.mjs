@@ -2407,13 +2407,15 @@ describe("Barnacle PR inactivity", () => {
     assert.deepEqual(h.writes, []);
   });
 
-  for (const [failure, expected, expectedCalls] of [
+  /** @type {[string, RegExp | { code: string }, number][]} */
+  const discoveryFailures = [
     ["HTTP", /injected failure/, 2],
     ["quota", { code: "STALE_PR_BUDGET" }, 1],
     ["cycle", /pagination repeated a position/, 2],
     ["shared ceiling", /pagination incomplete after 198 pages/, 198],
     ["numeric ceiling", /pagination incomplete after 100 pages/, 100],
-  ]) {
+  ];
+  for (const [failure, expected, expectedCalls] of discoveryFailures) {
     it(`keeps the checkpoint intact when repository issue discovery hits ${failure}`, async () => {
       const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));
       try {
