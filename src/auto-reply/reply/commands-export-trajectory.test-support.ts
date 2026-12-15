@@ -179,54 +179,62 @@ describe("buildExportTrajectoryCommandReply", () => {
     },
   );
 
-  it.each(["no route", "suppressed", "pending"] as const)("group export: %s", async (outcome) => {
-    const hasRoute = outcome !== "no route";
-    const { execCalls, privateReplies } = mockCommandBoundaries({
-      deliveryOutcome: hasRoute ? outcome : undefined,
-      privateTargets: hasRoute
-        ? [
-            { channel: "telegram", to: "owner-dm", accountId: "account-1" },
-            { channel: "whatsapp", to: "backup-owner-dm", accountId: "account-2" },
-          ]
-        : [],
-    });
-    const params = makeParams();
-    params.isGroup = true;
-    params.command.to = "group-1";
-    params.ctx.OriginatingTo = "origin-group";
-    params.ctx.MessageThreadId = 42;
+  it.each(["no route", "suppressed", "pending", "failed"] as const)(
+    "group: %s",
+    async (outcome) => {
+      const hasRoute = outcome !== "no route";
+      const { execCalls, privateReplies } = mockCommandBoundaries({
+        deliveryOutcome: hasRoute ? outcome : undefined,
+        privateTargets: hasRoute
+          ? [
+              { channel: "telegram", to: "owner-dm", accountId: "account-1" },
+              { channel: "whatsapp", to: "backup-owner-dm", accountId: "account-2" },
+            ]
+          : [],
+      });
+      const params = makeParams();
+      params.isGroup = true;
+      params.command.to = "group-1";
+      params.ctx.OriginatingTo = "origin-group";
+      params.ctx.MessageThreadId = 42;
 
-    const reply = await buildExportTrajectoryCommandReply(params);
-    if (!hasRoute) {
+      const reply = await buildExportTrajectoryCommandReply(params);
+      if (!hasRoute) {
+        expect(reply.text).toBe(
+          "OpenClaw couldn’t find a private chat with an owner for the export request. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.",
+        );
+        expect(execCalls).toHaveLength(0);
+        expect(privateReplies).toHaveLength(0);
+        return;
+      }
       expect(reply.text).toBe(
-        "No private owner approval route is available for the trajectory export. Run /export-trajectory from an owner DM so the sensitive trajectory bundle is not posted in this chat.",
+        {
+          pending:
+            "Trajectory exports are sensitive. OpenClaw can’t confirm private delivery of the export request to the owner yet.",
+          suppressed:
+            "Trajectory exports are sensitive. Private delivery of the export request was suppressed.",
+          failed:
+            "OpenClaw couldn’t send the export request to an owner privately. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.",
+        }[outcome],
       );
-      expect(execCalls).toHaveLength(0);
-      expect(privateReplies).toHaveLength(0);
-      return;
-    }
-    expect(reply.text).toBe(
-      outcome === "pending"
-        ? "Trajectory exports are sensitive. OpenClaw can’t confirm private delivery of the export request to the owner yet."
-        : "Trajectory exports are sensitive. Private delivery of the export request was suppressed.",
-    );
-    expect(reply.text).not.toContain(params.workspaceDir);
-    expect(reply.text).not.toContain("traj-approval");
-    expect(reply.text).not.toContain("--request-json-base64");
-    expect(reply.text).not.toContain("agent:target:session");
-    expect(privateReplies).toHaveLength(1);
-    expect(privateReplies[0]?.targets).toEqual([
-      { channel: "telegram", to: "owner-dm", accountId: "account-1" },
-    ]);
-    expect(privateReplies[0]?.text).toContain("Trajectory exports can include prompts");
-    expect(privateReplies[0]?.text).toContain("openclaw sessions export-trajectory");
-    expect(privateReplies[0]?.text).toContain("Session: agent:target:session");
-    expect(execCalls).toHaveLength(1);
-    const execCall = expectDefined(execCalls[0], "exec call");
-    expect(execCall.defaults).toMatchObject({
-      messageProvider: "telegram",
-      currentChannelId: "owner-dm",
-      accountId: "account-1",
-    });
-  });
+      expect(reply.text).not.toContain(params.workspaceDir);
+      expect(reply.text).not.toContain("traj-approval");
+      expect(reply.text).not.toContain("--request-json-base64");
+      expect(reply.text).not.toContain("agent:target:session");
+      expect(privateReplies).toHaveLength(1);
+      expect(privateReplies[0]?.targets).toEqual([
+        { channel: "telegram", to: "owner-dm", accountId: "account-1" },
+      ]);
+      expect(privateReplies[0]?.text).toContain("Trajectory exports can include prompts");
+      expect(privateReplies[0]?.text).toContain("openclaw sessions export-trajectory");
+      expect(privateReplies[0]?.text).toContain("Session: agent:target:session");
+      expect(execCalls).toHaveLength(1);
+      const execCall = expectDefined(execCalls[0], "exec call");
+      expect(execCall.defaults).toMatchObject({
+        messageProvider: "telegram",
+        currentChannelId: "owner-dm",
+        accountId: "account-1",
+      });
+    },
+  );
 });

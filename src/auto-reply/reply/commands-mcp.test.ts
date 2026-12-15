@@ -232,7 +232,12 @@ it.each(["no private owner target", "private delivery failure"])(
     const result = await runMcp("/mcp show billing-server", { group: true });
     const groupText = result.reply?.text ?? "";
     expect(groupText).toBe(
-      "No private owner route is available for MCP configuration. Run /mcp show from an owner DM so sensitive server details are not posted in this chat.",
+      route === "no private owner target"
+        ? "OpenClaw couldn’t find a private chat with an owner for the MCP configuration. If you’re an owner, run /mcp show in a direct chat with OpenClaw."
+        : "OpenClaw couldn’t send the MCP configuration to an owner privately. If you’re an owner, run /mcp show in a direct chat with OpenClaw.",
+    );
+    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(
+      route === "no private owner target" ? 0 : 1,
     );
     expect(groupText).not.toContain("billing-server");
     expect(groupText).not.toContain("/tmp/openclaw.json");
