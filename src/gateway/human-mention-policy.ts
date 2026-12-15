@@ -25,8 +25,10 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { foldSearchCase } from "../shared/search-case.js";
 import { readUserProfileVersion } from "../state/user-profile-events.js";
-import { profileCatalogPath } from "../state/user-profile-identity.read.js";
-import { readResidentUserProfileRevision } from "../state/user-profile-list.js";
+import {
+  projectUserProfileDisplay,
+  readResidentUserProfileRevision,
+} from "../state/user-profile-list.js";
 import { readUserProfileDirectory } from "../state/user-profile-reads.js";
 import {
   resolveCurrentUserProfileDisplay,
@@ -99,6 +101,7 @@ export function humanMentionDisplayLabel(label: string | undefined, profileId: s
 }
 
 export function createHumanMentionPolicy(params: {
+  databasePath: string;
   getRuntimeConfig: () => OpenClawConfig;
   getClients: () => Iterable<GatewayClient>;
   readSessionTarget: (sessionKey: string, agentId?: string) => MentionSharingTarget | null;
@@ -106,6 +109,12 @@ export function createHumanMentionPolicy(params: {
   let active = true;
   let profileVersion = -1;
   const displays = new Map<string, CurrentUserProfileDisplay>();
+  const readResidentProfile = (id: string) =>
+    readResidentUserProfileRevision(id, params.databasePath);
+  const readDisplay = (id: string) => {
+    const profile = readResidentProfile(id);
+    return profile && projectUserProfileDisplay(profile);
+  };
   let directory: { profiles: { id: string; logins: string[] }[]; truncated: boolean } | undefined;
   let eligibleDirectory:
     | {
@@ -135,7 +144,9 @@ export function createHumanMentionPolicy(params: {
       return;
     }
     const version = profileVersion;
-    const prepared = await readUserProfileDirectory(MAX_DIRECTORY_PROFILES);
+    const prepared = await readUserProfileDirectory(MAX_DIRECTORY_PROFILES, {
+      path: params.databasePath,
+    });
     if (active && version === readUserProfileVersion()) {
       directory = prepared;
     }
@@ -145,7 +156,7 @@ export function createHumanMentionPolicy(params: {
     synchronizeProfileVersion();
     let profile = displays.get(profileId);
     if (!profile) {
-      profile = resolveCurrentUserProfileDisplay(profileId);
+      profile = resolveCurrentUserProfileDisplay(profileId, readDisplay);
       if (profile.kind === "resolved") {
         pruneMapToMaxSize(displays, MAX_DIRECTORY_PROFILES - 1);
         displays.set(profileId, profile);
@@ -539,9 +550,7 @@ export function createHumanMentionPolicy(params: {
               profiles: [
                 {
                   id: input.profileId,
-                  logins:
-                    readResidentUserProfileRevision(input.profileId, profileCatalogPath({}))
-                      ?.githubLogins ?? [],
+                  logins: readResidentProfile(input.profileId)?.githubLogins ?? [],
                 },
               ],
               truncated: false,

@@ -73,6 +73,7 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
   );
   const policy = createHumanMentionPolicy({
     ...params,
+    databasePath: context.admission.databasePath,
     readSessionTarget: (sessionKey, agentId) =>
       readTarget(mentionTargetKey(sessionKey, agentId))?.target ?? null,
   });
