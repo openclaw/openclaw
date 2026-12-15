@@ -20,18 +20,14 @@ type NormalizedOpenAICompletionsDelta = {
 };
 
 export function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
-  const tc = toolCall as Record<string, unknown> | undefined;
+  const tc = asOptionalRecord(toolCall);
   if (!tc) {
     return undefined;
   }
-  const extra = (tc.extra_content as Record<string, unknown> | undefined)?.google as
-    | Record<string, unknown>
-    | undefined;
+  const extra = asOptionalRecord(asOptionalRecord(tc.extra_content)?.google);
   return (
     readNonEmptyStringPreservingWhitespace(extra?.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
-    ) ??
+    readNonEmptyStringPreservingWhitespace(asOptionalRecord(tc.function)?.thought_signature) ??
     readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
     // LiteLLM proxies return Gemini signatures here.
     readNonEmptyStringPreservingWhitespace(
