@@ -303,10 +303,22 @@ export function detectWindowsServiceExecutionMarker(
     );
     if (inline) {
       let command = inline;
-      if (cmd && command.startsWith('"') && command.endsWith('"')) {
-        const inner = command.slice(1, -1);
-        if (inner.includes('"') || !path.win32.isAbsolute(inner)) {
-          command = inner;
+      if (cmd && command.startsWith('"')) {
+        const end = command.lastIndexOf('"');
+        const options = argv.slice(
+          1,
+          argv.findIndex((arg) => /^[/-][ck]$/iu.test(arg)),
+        );
+        const strip = options.some((arg) => /^\/s$/iu.test(arg));
+        const inner = command.slice(1, end);
+        if (
+          end > 0 &&
+          (strip ||
+            inner.includes('"') ||
+            !path.win32.isAbsolute(inner) ||
+            !isOpenClawWindowsShim(inner))
+        ) {
+          command = inner + command.slice(end + 1);
         }
       }
       command = command.replace(/^@?(?:call|&)\s+/iu, "");

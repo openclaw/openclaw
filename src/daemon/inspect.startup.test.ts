@@ -776,6 +776,7 @@ describe("inventory projections", () => {
   it.each([
     task("OpenClaw Node", []),
     task("Command Prompt", "cmd.exe", String.raw`/d /c C:\npm\openclaw.cmd status`),
+    task("CMD command string", "cmd.exe", String.raw`/d /s /c "C:\npm\openclaw.cmd status"`),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
