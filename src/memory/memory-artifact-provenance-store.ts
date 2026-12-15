@@ -32,6 +32,7 @@ export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
 };
 
 const resourceInitializations = new Map<string, Promise<void>>();
+const legacySnapshots = new Map<string, Promise<void>>();
 
 export function openMemoryArtifactProvenanceStore(resourceId: string | null = null) {
   return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
@@ -45,6 +46,43 @@ export function openMemoryArtifactProvenanceStore(resourceId: string | null = nu
   });
 }
 
+function openLegacySnapshot(sourceKey: string) {
+  return createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: `workspace-legacy-${sourceKey}`,
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+async function prepareLegacySnapshot(sourceKey: string) {
+  await enqueueKeyedTask({
+    tails: legacySnapshots,
+    key: sourceKey,
+    task: async () => {
+      const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
+        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+        namespace: "workspace-legacy-snapshots",
+        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+        overflowPolicy: "reject-new",
+      });
+      if (await initialized.lookup(sourceKey)) return;
+      const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
+        keyStartInclusive: `${sourceKey}:`,
+        keyEndExclusive: `${sourceKey};`,
+        limit: Number.MAX_SAFE_INTEGER,
+        order: "asc",
+      });
+      if (await initialized.lookup(sourceKey)) return;
+      const snapshot = openLegacySnapshot(sourceKey);
+      for (const entry of entries) {
+        await snapshot.registerIfAbsent(entry.key, entry.value);
+      }
+      await initialized.registerIfAbsent(sourceKey, { version: 1 });
+    },
+  });
+}
+
 export async function initializeMemoryArtifactResource(params: {
   sourceWorkspaceKey: string;
   resourceId: string;
@@ -55,14 +93,6 @@ export async function initializeMemoryArtifactResource(params: {
     key: workspaceKey,
     task: async () => {
       const sourceKey = params.sourceWorkspaceKey;
-      const sources = createCorePluginStateKeyedStore<{ version: 1; resourceId: string }>({
-        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-        namespace: "workspace-legacy-resources",
-        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-        overflowPolicy: "reject-new",
-      });
-      await sources.registerIfAbsent(sourceKey, { version: 1, resourceId: params.resourceId });
-      if ((await sources.lookup(sourceKey))?.resourceId !== params.resourceId) return;
       const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
         ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
         namespace: "workspace-resources",
@@ -73,12 +103,8 @@ export async function initializeMemoryArtifactResource(params: {
       if (await initialized.lookup(markerKey)) {
         return;
       }
-      const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
-        keyStartInclusive: `${sourceKey}:`,
-        keyEndExclusive: `${sourceKey};`,
-        limit: Number.MAX_SAFE_INTEGER,
-        order: "asc",
-      });
+      await prepareLegacySnapshot(sourceKey);
+      const entries = await openLegacySnapshot(sourceKey).entries();
       const store = openMemoryArtifactProvenanceStore(params.resourceId);
       for (const entry of entries) {
         const stored = normalizeStoredProvenance(entry.value, {

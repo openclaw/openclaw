@@ -148,10 +148,10 @@ must survive reconnects and Gateway restarts, and must change when the binding
 selects a different resource. File Transfer uses the paired node ID and normalized
 remote root. Older adapters may omit it; their compatibility identity follows
 the configured Gateway workspace path and cannot distinguish later remote-root
-rebindings. Memory provenance remains Gateway-owned. The first canonical resource
-claims each legacy workspace's existing provenance before local mutation can
-replace it. Later rebindings to different resources do not import newer host-only
-records. Writes and deletions are then tracked independently of Gateway-local files.
+rebindings. Memory provenance remains Gateway-owned. A legacy workspace's
+provenance is frozen before local mutation can replace it. Each canonical resource
+inherits that snapshot; later rebindings cannot import newer host-only records.
+Writes and deletions are then tracked independently of Gateway-local files.
 
 When the resource is physically shared with the Gateway, include an absolute
 `hostRoot` in that same descriptor. The provider owns this assertion: it must

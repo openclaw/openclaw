@@ -77,7 +77,7 @@ type WorkspaceBinding = {
   legacyWorkspaceKeys: readonly string[];
 };
 const bindings = new Map<string, WorkspaceBinding>();
-const memoryHostRoots = new Map<string, string | undefined>();
+const memoryHostRoots = new Map<string, { workspaceDir: string; hostRoot: string }>();
 const memoryResourcePreparations = new WeakMap<WorkspaceBinding, Promise<void>>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
@@ -157,7 +157,24 @@ function createMemoryBinding(
       ...(memoryResource.hostRoot ? [resourceWorkspaceKey(memoryResource.hostRoot, null)] : []),
     ]),
   ];
-  memoryHostRoots.set(resource.id, resource.hostRoot ?? activeRoots[0]);
+  const retained = memoryHostRoots.get(resource.id);
+  if (resource.hostRoot) {
+    memoryHostRoots.set(resource.id, { workspaceDir: key, hostRoot: resource.hostRoot });
+  } else if (retained?.workspaceDir === key) {
+    const replacement = [...bindings].find(
+      ([workspace, binding]) =>
+        workspace !== key &&
+        binding.active &&
+        binding.memoryResource.id === resource.id &&
+        binding.memoryResource.hostRoot === retained.hostRoot,
+    );
+    if (replacement)
+      memoryHostRoots.set(resource.id, {
+        workspaceDir: replacement[0],
+        hostRoot: retained.hostRoot,
+      });
+    else memoryHostRoots.delete(resource.id);
+  }
   return { memoryResource, legacyWorkspaceKeys };
 }
 
@@ -252,7 +269,7 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   const seen = new Set<string>();
   for (const [workspaceDir, binding] of bindings) {
     const { hostRoot, id } = binding.memoryResource;
-    if (!hostRoot || memoryHostRoots.get(id) !== hostRoot) continue;
+    if (!hostRoot || memoryHostRoots.get(id)?.hostRoot !== hostRoot) continue;
     const relative = path.relative(hostRoot, hostPath);
     if (path.isAbsolute(relative)) continue;
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));

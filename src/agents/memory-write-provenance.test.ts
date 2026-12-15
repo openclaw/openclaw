@@ -25,7 +25,8 @@ it("retires a disconnected host mapping when the same resource moves", async () 
   await withStateDirEnv("openclaw-memory-moved-host-", async ({ tempRoot }) => {
     const oldRoot = path.join(tempRoot, "old");
     const newRoot = path.join(tempRoot, "new");
-    await Promise.all([oldRoot, newRoot].map((root) => fs.mkdir(root)));
+    const alias = path.join(tempRoot, "alias");
+    await Promise.all([oldRoot, newRoot, alias].map((root) => fs.mkdir(root)));
     const id = "test-node:moved-host";
     const bind = (root: string) =>
       registerAgentWorkspaceAccess(root, {
@@ -50,6 +51,20 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     const releaseOld = bind(oldRoot);
     await mutate(oldRoot, "live quarantine");
     releaseOld();
+    const releaseAlias = registerAgentWorkspaceAccess(alias, {
+      memoryResource: { version: 1, id },
+      bridge: {
+        readFile: ({ filePath }) => fs.readFile(path.join(oldRoot, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    await mutate(oldRoot, "updated live quarantine");
+    expect(
+      (await readMemoryArtifactProvenance({ workspaceDir: alias, relativePath: "MEMORY.md" }))
+        ?.originClass,
+    ).toBe("untrusted");
+    releaseAlias();
     await fs.copyFile(path.join(oldRoot, "MEMORY.md"), path.join(newRoot, "MEMORY.md"));
     const releaseNew = bind(newRoot);
     try {

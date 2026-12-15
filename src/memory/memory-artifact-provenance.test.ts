@@ -41,7 +41,7 @@ test("does not import later host-only quarantine into a different remote resourc
 }) => {
   const address = { workspaceDir: tempRoot, relativePath: "memory/daily.md" };
   await mkdir(path.join(tempRoot, "memory"));
-  await write(address, "", "legacy daily", 1, "untrusted");
+  await write(address, "", "legacy daily", 1, "agent");
   await writeFile(path.join(tempRoot, address.relativePath), "legacy daily");
   const bind = (id: string, content: string) =>
     registerAgentWorkspaceAccess(tempRoot, {
@@ -53,7 +53,7 @@ test("does not import later host-only quarantine into a different remote resourc
       },
     });
   const releaseFirst = bind("test-node:legacy-first", "legacy daily");
-  await expectOrigin(address, "untrusted", 1);
+  await expectOrigin(address, "agent", 1);
   releaseFirst();
   await write(
     { ...address, resourceId: null },
@@ -65,10 +65,41 @@ test("does not import later host-only quarantine into a different remote resourc
   await writeFile(path.join(tempRoot, address.relativePath), "host-only quarantine");
   const releaseSecond = bind("test-node:legacy-second", "unrelated owner daily");
   try {
-    expect(await read(address)).toBeUndefined();
+    await expectOrigin(address, "agent", 1);
     expect((await read({ ...address, resourceId: null }))?.originClass).toBe("untrusted");
   } finally {
     releaseSecond();
+  }
+});
+
+test("preserves the legacy snapshot when the initial resource is rebound before preparation", async ({
+  address,
+  tempRoot,
+}) => {
+  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
+  const first = { version: 1 as const, id: "test-node:unprepared-first" };
+  const second = { version: 1 as const, id: "test-node:unprepared-second" };
+  const bind = (memoryResource: typeof first) =>
+    registerAgentWorkspaceAccess(tempRoot, {
+      memoryResource,
+      bridge: {
+        readFile: async () => Buffer.from("legacy quarantine"),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  declareAgentWorkspaceAccess(tempRoot, first);
+  declareAgentWorkspaceAccess(tempRoot, second);
+  const releaseSecond = bind(second);
+  await expectOrigin(address, "untrusted", 1);
+  releaseSecond();
+  declareAgentWorkspaceAccess(tempRoot, first);
+  const releaseFirst = bind(first);
+  try {
+    await expectOrigin(address, "untrusted", 1);
+  } finally {
+    releaseFirst();
   }
 });
 
