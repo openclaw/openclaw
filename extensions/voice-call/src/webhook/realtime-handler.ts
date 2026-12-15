@@ -1002,8 +1002,8 @@ export class RealtimeCallHandler {
           return;
         }
         if (text.trim()) {
-          outboundGreeting.claim();
           if (role === "user") {
+            outboundGreeting.claim();
             activity.noteCallerSpeech();
           } else {
             activity.noteSpeech();

@@ -320,6 +320,8 @@ it("recovers an unheard opening and a cut-off check-in after a provider reset", 
     request.onReady?.();
   };
   request.onReady?.();
+  request.onTranscript?.("assistant", "Welcome", false);
+  request.onAudio(modelAudio(1_000).fill(0xff, 0, 1_600));
   reconnect();
   expect(triggerGreeting).toHaveBeenCalledTimes(2);
   expect(triggerGreeting).toHaveBeenLastCalledWith(expect.stringContaining("Welcome"));
@@ -333,6 +335,30 @@ it("recovers an unheard opening and a cut-off check-in after a provider reset", 
   request.onAudio(modelAudio(3_000));
   reconnect();
   expect(triggerGreeting).toHaveBeenCalledTimes(4);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+});
+it("accepts the check-in answer when the opening never signalled completion", async () => {
+  const sendAudio = vi.fn();
+  const { request, triggerGreeting, ws, endCall } = await connectCall("CA-no-terminal", {
+    call: makeCall("CA-no-terminal", { metadata: { initialMessage: "Welcome" } }),
+    bridge: { announcesResponseStart: false, handlesInputAudioBargeIn: true, sendAudio },
+    idleHangupMs: 1_000,
+  });
+  request.onReady?.();
+  request.onAudio(modelAudio(100));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  request.onAudio(modelAudio(100));
+  request.onTranscript?.("user", "Are you still there?", true);
+  await keepSilent(ws, 45);
+  expect(endCall).not.toHaveBeenCalled();
+  sendAudio.mockClear();
+  await sendFrames(ws, 4);
+  expect(sendAudio).toHaveBeenCalledTimes(4);
+  request.onTranscript?.("user", "Yes, I am here", true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(endCall).not.toHaveBeenCalled();
+  expect(triggerGreeting).toHaveBeenCalledTimes(3);
   expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
 });
 it("sends a deferred check-in once and keeps its receipt when the session resumes", async () => {

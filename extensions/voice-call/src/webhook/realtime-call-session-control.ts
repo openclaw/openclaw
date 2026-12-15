@@ -371,7 +371,6 @@ export function createRealtimeCallAudioController(params: {
   isOpen: () => boolean;
   isBlocked?: () => boolean;
   isOpening?: () => boolean;
-  onAudibleOutput?: () => void;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
@@ -392,6 +391,9 @@ export function createRealtimeCallAudioController(params: {
   ): void => {
     if (source === "host") {
       callerSpeechDetected = false;
+      if (params.isOpening?.()) {
+        greetingPending = false;
+      }
     }
     const outputAudioActive = params.harness.talk.outputAudioActive;
     const pendingTelephonyAudio = params.audioPacer.hasPendingAudio();
@@ -430,9 +432,6 @@ export function createRealtimeCallAudioController(params: {
         return;
       }
       isGreetingPlaying();
-      if (muLaw.length > 0 && calculateMulawRms(muLaw) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
-        params.onAudibleOutput?.();
-      }
       params.harness.recordOutputAudio(muLaw);
       params.audioPacer.sendAudio(muLaw, metadata);
     },

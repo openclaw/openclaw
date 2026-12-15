@@ -68,6 +68,7 @@ export function createRealtimeCallPlayback(params: {
     },
     onAudioSent: (audio) => {
       if (isAudible(audio)) {
+        outboundGreeting.claim();
         hostSpeech.noteAudibleOutput();
         activity.noteSpeech();
       }
@@ -291,7 +292,6 @@ export function createRealtimeCallPlayback(params: {
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
     isBlocked: () => outboundGreeting.isBlocked() && !hostSpeech.isActive(),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
-    onAudibleOutput: outboundGreeting.claim,
     pendingMarkAcks,
     providerCallId: callSid,
   });
