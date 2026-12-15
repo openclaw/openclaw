@@ -1,4 +1,8 @@
-import { parseAgentProfileV2Yaml } from "agentprofiles";
+import {
+  type AgentProfileV2BindingSelector,
+  type AgentProfileV2Resource,
+  parseAgentProfileV2Yaml,
+} from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import {
@@ -22,26 +26,37 @@ import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
-const BASE_PROFILE_ID = "openclaw/base";
-
-const profiles = [
-  parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
-  GPT5_MODEL_PROFILE,
-  OPENAI_GPT5_MODEL_PROFILE,
-  OPENAI_MODEL_PROFILE,
-  GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
-  ANTHROPIC_OPUS_55_MODEL_PROFILE,
-  ANTHROPIC_SONNET_55_MODEL_PROFILE,
-  ANTHROPIC_HAIKU_55_MODEL_PROFILE,
-  MINIMAX_M31_FLASH_MODEL_PROFILE,
-  ZAI_GLM_52_MODEL_PROFILE,
-  ZAI_GLM_53_MODEL_PROFILE,
-  META_MUSE_SPARK_1_3_MODEL_PROFILE,
-  QWEN_38_FLASH_MODEL_PROFILE,
-  QWEN_38_MAX_MODEL_PROFILE,
-  QWEN_4_MAX_MODEL_PROFILE,
-  DEEPSEEK_V4_FLASH_MODEL_PROFILE,
+type HostBinding = readonly [
+  profile: AgentProfileV2Resource,
+  selector: AgentProfileV2BindingSelector,
 ];
+
+const hostBindings: readonly HostBinding[] = [
+  [GPT5_MODEL_PROFILE, { classId: GPT5_PROMPT_CLASS }],
+  [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
+  [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
+  [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
+  [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
+  [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
+  [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
+  [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
+  [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
+  [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
+  [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
+  [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
+  [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
+  [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
+  [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
+];
+
+function profileId({ metadata }: AgentProfileV2Resource) {
+  return `${metadata.namespace}/${metadata.name}`;
+}
+
+const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
+const baseProfileId = profileId(baseProfile);
+const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
+const profiles = [baseProfile, ...hostBindings.map(([profile]) => profile)];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
 );
@@ -57,66 +72,17 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
     schemaVersion: 2,
     profiles,
-    bindings: [
-      { selector: { classId: GPT5_PROMPT_CLASS }, profileId: "openclaw/gpt-5" },
-      { selector: { classId: "openclaw:openai-gpt-5" }, profileId: "openclaw/openai-gpt-5" },
-      { selector: { classId: "openclaw:openai" }, profileId: "openclaw/openai" },
-      {
-        selector: { canonicalModelId: "gemini-3.5-flash" },
-        profileId: "openclaw/google-gemini-3-5-flash",
-      },
-      {
-        selector: { classId: "openclaw:anthropic-opus-5-5" },
-        profileId: "openclaw/anthropic-opus-5-5",
-      },
-      {
-        selector: { classId: "openclaw:anthropic-sonnet-5-5" },
-        profileId: "openclaw/anthropic-sonnet-5-5",
-      },
-      {
-        selector: { classId: "openclaw:anthropic-haiku-5-5" },
-        profileId: "openclaw/anthropic-haiku-5-5",
-      },
-      {
-        selector: { canonicalModelId: "MiniMax-M3.1-Flash" },
-        profileId: "openclaw/minimax-m31-flash",
-      },
-      { selector: { canonicalModelId: "glm-5.2" }, profileId: "openclaw/zai-glm-5-2" },
-      { selector: { canonicalModelId: "glm-5.3" }, profileId: "openclaw/zai-glm-5-3" },
-      { selector: { canonicalModelId: "qwen3.8-flash" }, profileId: "openclaw/qwen-3-8-flash" },
-      { selector: { canonicalModelId: "qwen3.8-max" }, profileId: "openclaw/qwen-3-8-max" },
-      { selector: { canonicalModelId: "qwen4-max" }, profileId: "openclaw/qwen-4-max" },
-      {
-        selector: { canonicalModelId: "muse-spark-1.3" },
-        profileId: "openclaw/meta-muse-spark-1-3",
-      },
-      {
-        selector: { canonicalModelId: "deepseek-v4-flash" },
-        profileId: "openclaw/deepseek-v4-flash",
-      },
-    ],
+    bindings: hostBindings.map(([profile, selector]) => ({
+      selector,
+      profileId: profileId(profile),
+    })),
   },
   {
-    fallbackProfileId: BASE_PROFILE_ID,
-    baseProfileIds: [BASE_PROFILE_ID],
-    packIdentities: {
-      [BASE_PROFILE_ID]: "openclaw/built-in",
-      "openclaw/gpt-5": "openclaw/built-in",
-      "openclaw/openai-gpt-5": "openclaw/built-in",
-      "openclaw/openai": "openclaw/built-in",
-      "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
-      "openclaw/anthropic-opus-5-5": "openclaw/built-in",
-      "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
-      "openclaw/anthropic-haiku-5-5": "openclaw/built-in",
-      "openclaw/minimax-m31-flash": "openclaw/built-in",
-      "openclaw/zai-glm-5-2": "openclaw/built-in",
-      "openclaw/zai-glm-5-3": "openclaw/built-in",
-      "openclaw/meta-muse-spark-1-3": "openclaw/built-in",
-      "openclaw/qwen-3-8-flash": "openclaw/built-in",
-      "openclaw/qwen-3-8-max": "openclaw/built-in",
-      "openclaw/qwen-4-max": "openclaw/built-in",
-      "openclaw/deepseek-v4-flash": "openclaw/built-in",
-    },
+    fallbackProfileId: baseProfileId,
+    baseProfileIds: [baseProfileId],
+    packIdentities: Object.fromEntries(
+      profiles.map((profile) => [profileId(profile), packIdentity]),
+    ),
   },
 );
 
