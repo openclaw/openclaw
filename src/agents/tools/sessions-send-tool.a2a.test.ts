@@ -394,8 +394,10 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       sourceSessionKey: "agent:worker:discord:group:dev",
       sourceTool: "sessions_send",
     });
-    expect(stepInput.message).toContain("sessions_send delivery to");
-    expect(stepInput.message).toContain("target run failed after delivery acceptance");
+    expect(stepInput.message).toBe(
+      "sessions_send delivery to agent:worker:discord:group:dev failed: target run failed after delivery acceptance. The target may not have received the message.",
+    );
+    expect(stepInput.extraSystemPrompt).toContain("Inspect the accepted operation before retrying");
     expectNoSend();
   });
 
@@ -413,9 +415,9 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
 
     const stepInput = deliveredStep();
-    expect(stepInput.message).toContain(wait.error);
-    expect(stepInput.message).toContain("final reply was already delivered");
-    expect(stepInput.message).toContain("Do not resend");
+    expect(stepInput.message).toBe(
+      "sessions_send target run for agent:main:discord:channel:target-room failed: backend stalled after sending. The target's final reply was already delivered to its source conversation.",
+    );
     expect(stepInput.extraSystemPrompt).toContain("Do not resend");
     expect(gatewayCalls).toEqual([]);
   });
