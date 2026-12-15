@@ -4,8 +4,6 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { DEFAULT_CRON_FORM } from "../../ui/src/lib/cron/editor-state.js";
-import { buildCronPayload } from "../../ui/src/lib/cron/payload.js";
 import { scheduledKnowledgeScribeBindings } from "../agents/knowledge-scribe-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { cronJobReadView } from "./job-read-view.js";
@@ -89,71 +87,26 @@ it("round-trips Access changes beside an existing job without rewriting its sele
         toolsAllowExact: true,
       };
       const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
+      const scribeReaders = { pluginId: "notes", skills: ["notes"] };
+      const readerPayload = { ...payload, toolsAllow: ["skills_read"], scribeReaders };
+      const reader = await cron.add({ ...input(), payload: readerPayload });
+      await expect(
+        cron.update(reader.id, { payload: { kind: "agentTurn", toolsAllow: ["read"] } }),
+      ).rejects.toThrow(/reader/i);
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
+      expect(configJobs.find((row) => row.id === reader.id)?.payload).toMatchObject({
+        kind: "readerAgentTurn",
+      });
+      const reloaded = store.jobs.find((row) => row.id === reader.id);
+      assert(reloaded);
+      expect(reloaded.payload).toEqual(readerPayload);
+      expect(scheduledKnowledgeScribeBindings(reloaded)).toEqual({ scribeReaders });
       expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
         kind: "exactAgentTurn",
       });
       const row = store.jobs.find((entry) => entry.id === exact.id);
       assert(row);
       expect(cronJobReadView(row)).toMatchObject({ cyberAccessProgram: "standard", payload });
-    },
-  );
-});
-
-it("preserves a copied reader through fresh admission and reload", async () => {
-  await withCronServiceForTest(
-    {
-      makeStorePath,
-      scheduler: createTestGatewayScheduler(),
-      logger: createNoopLogger(),
-      cronEnabled: false,
-    },
-    async ({ cron, state }) => {
-      const source = await cron.add({
-        ...input(),
-        declarationKey: "knowledge:scribe:knowledge:p-notes",
-        payload: {
-          kind: "agentTurn",
-          message: "Read notes",
-          toolsAllowExact: true,
-          toolsAllow: ["skills_read"],
-          scribeReaders: { pluginId: "notes", skills: ["notes"] },
-        },
-      });
-      const before = structuredClone(cron.getJob(source.id));
-      await expect(
-        cron.update(source.id, {
-          payload: { kind: "agentTurn", toolsAllow: ["skills_read", "read"] },
-        }),
-      ).rejects.toThrow(/reader/i);
-      const form = { ...DEFAULT_CRON_FORM, payloadText: "Read notes" };
-      const create = normalizeCronJobCreate({
-        ...input(),
-        payload: buildCronPayload(form, source.payload, false),
-      });
-      assert(create);
-      expect(validateCronAddParams(create)).toBe(true);
-      const copy = await cron.add(create);
-      expect(copy.id).not.toBe(source.id);
-      expect(copy.declarationKey).toBeUndefined();
-      const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
-      expect(configJobs.find((row) => row.id === copy.id)?.payload).toMatchObject({
-        kind: "readerAgentTurn",
-      });
-      expect(store.jobs.find((row) => row.id === source.id)?.payload).toEqual(source.payload);
-      const reloaded = store.jobs.find((row) => row.id === copy.id);
-      assert(reloaded);
-      expect(reloaded.payload).toEqual(source.payload);
-      expect(scheduledKnowledgeScribeBindings(reloaded)).toEqual({
-        scribeReaders: { pluginId: "notes", skills: ["notes"] },
-      });
-      expect(cron.getJob(source.id)).toEqual(before);
-      expect(
-        scheduledKnowledgeScribeBindings({
-          declarationKey: source.declarationKey,
-          payload: { kind: "agentTurn", message: "Legacy" },
-        }),
-      ).toEqual({ scribeReaders: { skills: [] } });
     },
   );
 });

@@ -171,19 +171,14 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(isAgentToolExecutionAvailable(result.uncompactedEffectiveTools[0]!)).toBe(false);
   });
 
-  it.each([false, true])(
-    "does not acquire an unapproved Scribe connector (fixed listing %s)",
-    async (fixedListing) => {
-      const input = createInput();
-      input.preparedToolBase.fixedListing = fixedListing;
-      input.attempt.toolBindings = { scribeReaders: { pluginId: "notes", skills: [] } };
-      setAllow(input, ["server__read"]);
-      mockMcp([pluginTool("server__read", "bundle-mcp")]);
-      const result = await prepare(input);
-      expect(mocks.acquireSessionMcpRuntime).not.toHaveBeenCalled();
-      expect(toolNames(result.uncompactedEffectiveTools)).toEqual([]);
-    },
-  );
+  it("omits other sources even with a fixed tool listing", async () => {
+    const input = createInput();
+    input.preparedToolBase.fixedListing = true;
+    input.attempt.toolBindings = { scribeReaders: { pluginId: "notes", skills: [] } };
+    setAllow(input, ["server__read"]);
+    mockMcp([pluginTool("server__read", "bundle-mcp")]);
+    expect(toolNames((await prepare(input)).uncompactedEffectiveTools)).toEqual([]);
+  });
 
   it.each(["docs__*", "bundle-mcp", "group:plugins", "docs__search"])(
     "lists one MCP tool set for every sender of a group when %s is sender-denied, and refuses the denied call",

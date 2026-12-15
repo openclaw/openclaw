@@ -32,9 +32,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
-      declarationKey:
-        params.declarationKey ??
-        (params.scribeReaders ? "knowledge:scribe:knowledge:p-notes" : undefined),
+      declarationKey: params.declarationKey,
       payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"

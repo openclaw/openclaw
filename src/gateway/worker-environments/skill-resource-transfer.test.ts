@@ -319,9 +319,11 @@ it.each(["prompt", "discovery"])(
         expect(catalog[0]!.location).toBe(`${resources!.mounts[0]!.containerPath}/SKILL.md`);
         expect(catalog[0]!.location).not.toBe(filePath);
         expect(catalog[0]!.promptListed).toBe(mode === "prompt");
-        const tools = createInstalledSkillTools(catalog, {
-          scribeReaders: { clawhub, skills: ["source"] },
-        });
+        const reader = (registry: string) =>
+          createInstalledSkillTools(catalog, {
+            scribeReaders: { clawhub: { ...clawhub, registry }, skills: ["source"] },
+          });
+        const tools = reader(clawhub.registry);
         finalizeAgentToolAvailability(tools);
         expect((await tools[0]!.execute("search", { query: "data.bin" })).details).toMatchObject({
           skills: [{ name: "source" }],
@@ -330,6 +332,9 @@ it.each(["prompt", "discovery"])(
           content:
             "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
         });
+        await expect(
+          reader("https://other.example")[1]!.execute("read", { name: "source" }),
+        ).rejects.toThrow("approved ClawHub source");
         active = false;
         expect(getCatalog).toThrow("turn claim closed");
         await expect(tools[0]!.execute("closed-search", { query: "data.bin" })).rejects.toThrow(

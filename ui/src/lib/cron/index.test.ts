@@ -483,7 +483,11 @@ it("copies complete Scribe readers without a declaration or inherited owner", as
     toolsAllowExact: true,
     scribeReaders: { pluginId: "notes", skills: ["notes"] },
   });
-  const source = makeJob({ declarationKey: "knowledge:scribe:knowledge:p-notes", payload });
+  const source = makeJob({
+    declarationKey: "knowledge:scribe:knowledge:p-notes",
+    payload,
+    owner: { agentId: "main", sessionKey: "agent:main:main", accountId: "source" },
+  });
   const original = structuredClone(source);
   const create = await cloneJob(source).submit();
   expect(create.payload).toEqual(payload);

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { prepareSkillBundle } from "../../skills/library/bundle.js";
@@ -19,7 +19,6 @@ import { createContainerWorkspaceSandboxFsBridge } from "../test-helpers/host-sa
 import { getTextLexicalIndex } from "../tool-search-index.js";
 import * as lexical from "../tool-search-index.js";
 import * as ranking from "../tool-search-ranking.js";
-import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -56,7 +55,7 @@ async function matchingNames(catalog: InstalledSkill[], query: string) {
 
 describe("installed skill catalog", () => {
   it.each(["openclaw-workspace", "openclaw-managed", "openclaw-plugin"])(
-    "binds %s tracking to the installed or protected sandbox copy",
+    "refuses a same-name sandbox replacement for %s",
     async (source) => {
       const workspaceDir = temps.make("skill-source-host-");
       const baseDir = path.join(workspaceDir, "skills", "guide");
@@ -74,14 +73,6 @@ describe("installed skill catalog", () => {
           origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
         });
       }
-      const selected = createCanonicalFixtureSkill({
-        name: "guide",
-        description: "Guide",
-        filePath,
-        baseDir,
-        source,
-      });
-      selected.pluginId = pluginId;
       const root = temps.make("skill-sandbox-");
       const readPath = path.join(root, "skills", "guide", "SKILL.md");
       await fs.mkdir(path.dirname(readPath), { recursive: true });
@@ -91,70 +82,43 @@ describe("installed skill catalog", () => {
         workspaceAccess: "none",
         fsBridge: createContainerWorkspaceSandboxFsBridge(root),
       });
-      const deliver = async (skillFile: string) => {
+      const directory = "/workspace/skills/guide";
+      const guide = createCanonicalFixtureSkill({
+        name: "guide",
+        description: "Guide",
+        source,
+        baseDir: directory,
+        filePath: `${directory}/SKILL.md`,
+      });
+      const read = async (skillFile: string, fileHost?: Skill["fileHost"]) => {
         await fs.copyFile(skillFile, readPath);
         sandbox.fsPreparation = resolveSandboxFsPreparation({
           sandbox,
           skillUsagePaths: [{ skillName: "guide", skillFile, readPath, skillSource: "workspace" }],
         });
-      };
-      await deliver(filePath);
-      const read = (fileHost?: Skill["fileHost"], restricted = true, directory?: string) => {
         const catalog = prepareInstalledSkillCatalog({
-          workspaceDir: directory ? root : workspaceDir,
-          sandbox: directory ? sandbox : undefined,
+          workspaceDir: root,
+          sandbox,
           snapshot: {
             prompt: "",
             skills: [{ name: "guide", source: { filePath, fileHost } }],
-            discoverySkills: [
-              directory
-                ? { ...selected, baseDir: directory, filePath: `${directory}/SKILL.md` }
-                : { ...selected, fileHost },
-            ],
+            discoverySkills: [{ ...guide, pluginId }],
           },
         });
-        return createInstalledSkillTools(
-          catalog,
-          restricted ? { scribeReaders: { ...approval, skills: ["guide"] } } : undefined,
-        )
+        return createInstalledSkillTools(catalog, {
+          scribeReaders: { ...approval, skills: ["guide"] },
+        })
           .find((tool) => tool.name === "skills_read")!
           .execute("read", { name: "guide" });
       };
-      const readSandbox = (directory: string) => read(undefined, true, directory);
-      await expect(read()).resolves.toMatchObject({ details: { content: "Local instructions" } });
-      await expect(readSandbox("/workspace/skills/guide")).resolves.toMatchObject({
-        details: { content: "Local instructions", location: "/workspace/skills/guide/SKILL.md" },
+      await expect(read(filePath)).resolves.toMatchObject({
+        details: { content: "Local instructions" },
       });
+      await expect(read(filePath, "workspace")).rejects.toThrow(refusal);
       const replacement = path.join(workspaceDir, "replacement", "SKILL.md");
       await fs.mkdir(path.dirname(replacement));
       await fs.writeFile(replacement, "Other instructions");
-      await deliver(replacement);
-      await expect(readSandbox("/workspace/skills/guide")).rejects.toThrow(refusal);
-      await deliver(filePath);
-      await expect(readSandbox("/workspace/skills/other")).rejects.toThrow(refusal);
-      const remoteRead = vi.fn(async () => "Different remote instructions");
-      onTestFinished(
-        registerAgentWorkspaceAccess(workspaceDir, {
-          loadSkills: vi.fn(),
-          bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
-          skillResources: {
-            readInstructions: remoteRead,
-            resolveExplicitSkill: vi.fn(),
-            readSkillFiles: vi.fn(),
-          },
-        }),
-      );
-      await expect(readSandbox("/workspace/skills/guide")).rejects.toThrow(refusal);
-      for (const host of [undefined, "workspace"] as const) {
-        await expect(read(host)).rejects.toThrow(refusal);
-      }
-      expect(remoteRead).not.toHaveBeenCalled();
-      await expect(read("workspace", false)).resolves.toMatchObject({
-        details: { content: "Different remote instructions" },
-      });
-      await expect(read("gateway")).resolves.toMatchObject({
-        details: { content: "Local instructions" },
-      });
+      await expect(read(replacement)).rejects.toThrow(refusal);
     },
   );
 

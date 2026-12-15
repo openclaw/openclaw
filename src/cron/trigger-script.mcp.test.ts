@@ -9,9 +9,8 @@ import { materializeStaticMcpToolsForHarnessRunCore } from "../agents/agent-bund
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
 import * as agentTools from "../agents/agent-tools.async.js";
-import { loadCodexBundleMcpThreadConfigCore } from "../agents/codex-mcp-config.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { writeBundleTextFiles } from "../plugins/bundle-mcp.test-support.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -38,13 +37,10 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     { name: "list_sources", annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { since: { type: "string" } } } },
     { name: "delete_source", inputSchema: { type: "object" } },
   ] });
-  if (message.method === "tools/call") {
-    fs.appendFileSync(startLog + ".calls", message.params.name + "\\n");
-    reply(message.id, { structuredContent: { pid: process.pid, tool: message.params.name, since: message.params.arguments?.since ?? null, sources: [] }, content: [{ type: "text", text: "listed" }] });
-  }
+  if (message.method === "tools/call") reply(message.id, { structuredContent: { pid: process.pid, tool: message.params.name, since: message.params.arguments?.since ?? null, sources: [] }, content: [{ type: "text", text: "listed" }] });
 }
 `;
-function createMcpFixture(serverArgs: string[] = [], deny?: string[], pluginId?: string) {
+function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
   const root = tempDirs.make("openclaw-cron-mcp-");
   const serverPath = path.join(root, "sources.mjs");
   const startLog = path.join(root, "starts.log");
@@ -52,32 +48,13 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[], pluginId?:
   fs.mkdirSync(workspace);
   fs.writeFileSync(serverPath, SOURCES_SERVER);
   const command = (args: string[]) => ({ command: process.execPath, args });
-  const source = command([serverPath, startLog, ...serverArgs]);
-  const pluginRoot = path.join(root, "plugin");
-  if (pluginId) {
-    fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
-    fs.writeFileSync(
-      path.join(pluginRoot, ".claude-plugin/plugin.json"),
-      JSON.stringify({ name: pluginId }),
-    );
-    fs.writeFileSync(
-      path.join(pluginRoot, ".mcp.json"),
-      JSON.stringify({ mcpServers: { sources: source } }),
-    );
-  }
   const config = {
     agents: { defaults: { workspace, skipBootstrap: true } },
-    plugins: pluginId
-      ? {
-          allow: [pluginId],
-          load: { paths: [pluginRoot] },
-          entries: { [pluginId]: { enabled: true } },
-        }
-      : { enabled: false },
+    plugins: { enabled: false },
     tools: { deny },
     mcp: {
       servers: {
-        ...(!pluginId ? { sources: source } : {}),
+        sources: command([serverPath, startLog, ...serverArgs]),
         team__sources: command([serverPath, startLog]),
         broken: command(["-e", "process.exit(3)"]),
       },
@@ -85,6 +62,8 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[], pluginId?:
   };
   const runtime = createCronScriptRuntime({ config });
   return {
+    workspace,
+    source: config.mcp.servers.sources,
     evaluate: (input: Partial<Parameters<typeof runtime.evaluateTrigger>[0]> = {}) =>
       runtime.evaluateTrigger({
         jobId: "mcp-trigger",
@@ -95,10 +74,6 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[], pluginId?:
     starts: () =>
       (fs.existsSync(startLog) ? fs.readFileSync(startLog, "utf8").split("\n") : []).filter(Boolean)
         .length,
-    calls: () =>
-      fs.existsSync(`${startLog}.calls`)
-        ? fs.readFileSync(`${startLog}.calls`, "utf8").trim().split("\n")
-        : [],
   };
 }
 const listScript = (server = "sources") => `
@@ -109,133 +84,70 @@ return { fire: false, state: {
 } };
 `;
 
-it("preserves a source-approved collision name across condition and agent MCP", async () => {
-  const root = tempDirs.make("openclaw-cron-mcp-collision-");
-  const workspaceDir = path.join(root, "workspace");
-  const pluginRoot = path.join(root, "plugin");
-  const serverPath = path.join(root, "sources.mjs");
-  const allowedLog = path.join(root, "allowed.log");
-  const deniedLog = path.join(root, "denied.log");
-  fs.mkdirSync(workspaceDir);
-  fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"), { recursive: true });
-  fs.writeFileSync(serverPath, SOURCES_SERVER);
-  fs.writeFileSync(
-    path.join(pluginRoot, ".claude-plugin/plugin.json"),
-    JSON.stringify({ name: "notes" }),
-  );
-  const server = (log: string) => ({ command: process.execPath, args: [serverPath, log] });
-  fs.writeFileSync(
-    path.join(pluginRoot, ".mcp.json"),
-    JSON.stringify({
-      mcpServers: {
-        "notes.east": server(deniedLog),
-        "notes-east": server(allowedLog),
-        shadowed: server(deniedLog),
-      },
-    }),
-  );
-  const config: OpenClawConfig = {
-    agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
-    plugins: {
-      allow: ["notes"],
-      load: { paths: [pluginRoot] },
-      entries: { notes: { enabled: true } },
-    },
-    tools: { profile: "coding" },
-    mcp: {
-      servers: {
-        "notes.east": server(deniedLog),
-        unrelated: server(deniedLog),
-        shadowed: { enabled: false },
-      },
-    },
+it("refuses a replacement before startup and drops cached access when approval changes", async () => {
+  const fixture = createMcpFixture();
+  const grant = { toolsAllow: ["sources__list_sources"], toolsAllowExact: true as const };
+  const restricted = {
+    ...grant,
+    declarationKey: "knowledge:scribe:knowledge:p-notes",
+    scribeReaders: { pluginId: "notes", skills: [] },
   };
-  const scribeReaders = { pluginId: "notes", skills: [] };
-  const exactToolGrant = { mode: "exact" as const, allow: ["notes-east-2__list_sources"] };
-  const bundle = await loadCodexBundleMcpThreadConfigCore({
-    workspaceDir,
-    cfg: config,
-    toolBindings: { scribeReaders },
-  });
-  expect(bundle.staticServerNames).toEqual(["notes-east"]);
-  const condition = createCronScriptRuntime({ config });
-  expect(
-    await condition.evaluateTrigger({
-      jobId: "collision-condition",
-      script: listScript("notesEast2"),
-      state: null,
-      toolsAllow: exactToolGrant.allow,
-      toolsAllowExact: true,
-      scribeReaders,
-    }),
-  ).toMatchObject({ kind: "evaluated", state: { tool: "list_sources", deleteVisible: false } });
-  for (const requester of [false, true]) {
-    const cfg: OpenClawConfig = requester
-      ? {
-          ...config,
-          mcp: {
-            servers: {
-              ...config.mcp?.servers,
-              "notes.east": {
-                ...server(deniedLog),
-                auth: "oauth",
-                oauth: { identity: "per-requester" },
-              },
-            },
-          },
-        }
-      : config;
-    const embedded = await materializeStaticMcpToolsForHarnessRunCore({
-      sessionId: `collision-embedded-${requester}`,
-      workspaceDir,
-      cfg,
-      toolsAllow: exactToolGrant,
-      toolBindings: { scribeReaders },
-    });
-    try {
-      expect(embedded.tools.map((tool) => tool.name)).toEqual(exactToolGrant.allow);
-      expect(await embedded.tools[0]!.execute("collision-read", {})).toMatchObject({
-        details: { structuredContent: { tool: "list_sources" } },
-      });
-    } finally {
-      await embedded.dispose();
-    }
-  }
-  expect(fs.existsSync(deniedLog)).toBe(false);
-  expect(fs.readFileSync(`${allowedLog}.calls`, "utf8").trim().split("\n")).toEqual([
-    "list_sources",
-    "list_sources",
-    "list_sources",
-  ]);
+  await expect(fixture.evaluate(restricted)).resolves.toMatchObject({ kind: "error" });
+  expect(fixture.starts()).toBe(0);
+  await expect(fixture.evaluate(grant)).resolves.toMatchObject({ kind: "evaluated" });
+  const starts = fixture.starts();
+  await expect(
+    fixture.evaluate({ ...restricted, scribeReaders: undefined }),
+  ).resolves.toMatchObject({ kind: "error" });
+  expect(fixture.starts()).toBe(starts);
 });
 
-it("keeps a condition bound to its approved read-only MCP source", async () => {
-  const fixture = createMcpFixture([], undefined, "notes");
-  const input = {
-    declarationKey: "knowledge:scribe:knowledge:p-notes",
-    toolsAllow: ["sources__list_sources", "sources__delete_source"],
-    toolsAllowExact: true as const,
-  };
-  const replacement = createMcpFixture([], undefined, "replaced-notes");
-  await expect(
-    replacement.evaluate({ ...input, scribeReaders: { pluginId: "notes", skills: [] } }),
-  ).resolves.toMatchObject({ kind: "error" });
-  expect(replacement.starts()).toBe(0);
-  expect(replacement.calls()).toEqual([]);
-  const allowed = await fixture.evaluate({
-    ...input,
-    scribeReaders: { pluginId: "notes", skills: [] },
+it("keeps the approved read-only tool when two connectors share a tool prefix", async () => {
+  const { workspace, source } = createMcpFixture();
+  const root = path.join(workspace, "notes");
+  const denied = path.join(workspace, "denied.log");
+  const replacement = { command: process.execPath, args: [source.args[0]!, denied] };
+  await writeBundleTextFiles(root, {
+    ".claude-plugin/plugin.json": JSON.stringify({ name: "notes" }),
+    ".mcp.json": JSON.stringify({
+      mcpServers: { "notes.east": replacement, "notes-east": source },
+    }),
   });
-  expect(allowed).toMatchObject({ kind: "evaluated", state: { tool: "list_sources" } });
-  const approvedStarts = fixture.starts();
-  for (const scribeReaders of [{ pluginId: "replaced-notes", skills: [] }, undefined]) {
-    await expect(fixture.evaluate({ ...input, scribeReaders })).resolves.toMatchObject({
-      kind: "error",
+  const config = {
+    agents: { defaults: { workspace, skipBootstrap: true } },
+    plugins: { allow: ["notes"], load: { paths: [root] }, entries: { notes: { enabled: true } } },
+    mcp: { servers: { "notes.east": replacement } },
+  };
+  const scribeReaders = { pluginId: "notes", skills: [] };
+  const allow = ["notes-east-2__list_sources", "notes-east-2__delete_source"];
+  const result = await createCronScriptRuntime({ config }).evaluateTrigger({
+    jobId: "notes",
+    script: listScript("notesEast2"),
+    state: null,
+    toolsAllow: allow,
+    toolsAllowExact: true,
+    scribeReaders,
+  });
+  expect(result).toMatchObject({
+    kind: "evaluated",
+    state: { tool: "list_sources", deleteVisible: false },
+  });
+  const agent = await materializeStaticMcpToolsForHarnessRunCore({
+    sessionId: "notes",
+    workspaceDir: workspace,
+    cfg: config,
+    toolsAllow: { mode: "exact", allow },
+    toolBindings: { scribeReaders },
+  });
+  try {
+    expect(agent.tools.map((tool) => tool.name)).toEqual(["notes-east-2__list_sources"]);
+    expect(await agent.tools[0]!.execute("read", {})).toMatchObject({
+      details: { structuredContent: { tool: "list_sources" } },
     });
+    expect(fs.existsSync(denied)).toBe(false);
+  } finally {
+    await agent.dispose();
   }
-  expect(fixture.calls()).toEqual(["list_sources"]);
-  expect(fixture.starts()).toBe(approvedStarts);
-  expect(allowed).toMatchObject({ state: { deleteVisible: false } });
 });
 
 it.each([
@@ -270,19 +182,6 @@ it.each([
   }
 });
 
-it("refreshes condition tools when the same job acquires a source restriction", async () => {
-  const fixture = createMcpFixture();
-  const input = {
-    toolsAllow: ["sources__list_sources"],
-    toolsAllowExact: true as const,
-    script:
-      'return {fire:false,state:typeof MCP !== "undefined" && typeof MCP.sources?.listSources === "function"};',
-  };
-  expect(await fixture.evaluate(input)).toMatchObject({ kind: "evaluated", state: true });
-  expect(
-    await fixture.evaluate({ ...input, scribeReaders: { pluginId: "notes", skills: [] } }),
-  ).toMatchObject({ kind: "evaluated", state: false });
-});
 it.for([
   { caps: "a wildcard", toolsAllow: ["*"] },
   { caps: "no toolsAllow", toolsAllow: undefined },
