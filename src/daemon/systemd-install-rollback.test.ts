@@ -368,7 +368,7 @@ it.each(["success", "failure", "interruption"] as const)(
       }
     });
     let activationFailed = false;
-    let restoredReload = false;
+    let restartedOriginal = false;
     let inputPresentAtReload = false;
     const warnings: string[] = [];
     native.active.mockResolvedValue({ ok: true, value: true });
@@ -392,9 +392,11 @@ it.each(["success", "failure", "interruption"] as const)(
               stderr: `rollback reload ${reload}`,
             };
           }
-          restoredReload = true;
         }
         cachedUnit = diskUnit;
+      }
+      if (args[0] === "restart" && activationFailed) {
+        restartedOriginal = cachedUnit === original;
       }
       if (args[0] === "restart" && !activationFailed) {
         expect(cachedUnit).toContain(environment);
@@ -404,17 +406,22 @@ it.each(["success", "failure", "interruption"] as const)(
       }
       return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
     });
-    const installation = installSystemdService({
-      ...installArgs,
-      env: profile,
-      programArguments,
-      warn: (message) => warnings.push(message),
-    });
+    const installation = withGatewayServiceUpdateAuthority(
+      undefined,
+      () =>
+        installSystemdService({
+          ...installArgs,
+          env: profile,
+          programArguments,
+          warn: (message) => warnings.push(message),
+        }),
+      { updateOwned: false },
+    );
     await expect(installation).rejects.toThrow("candidate failed");
     expect(await fs.readFile(unit, "utf8")).toBe(original);
     expect(inputPresentAtReload).toBe(true);
     if (reload === "success") {
-      expect(restoredReload).toBe(true);
+      expect(restartedOriginal).toBe(true);
       expect(cachedUnit).toBe(original);
       await expect(fs.stat(environment)).rejects.toMatchObject({ code: "ENOENT" });
       expect(warnings).toEqual([]);

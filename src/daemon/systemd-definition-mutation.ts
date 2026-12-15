@@ -37,6 +37,7 @@ import {
   assertNoSystemGatewayOwnership,
   assertSystemdGatewayUnitUnowned,
   systemdGatewayOwnershipUnits,
+  systemdLifecycleOperation,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
@@ -53,6 +54,7 @@ type SystemdDefinitionMutation = {
   snapshots: Map<string, Snapshot>;
   publish: (file: string, contents: string | Buffer, mode: number) => Promise<void>;
   restore: (file: string, snapshot: Snapshot) => Promise<boolean>;
+  assertRestoreAllowed: () => Promise<void>;
   restoreAll: () => Promise<boolean>;
   remove: (file: string) => Promise<void>;
 };
@@ -329,13 +331,14 @@ export async function readSystemdDefinitionMutationCapability(
 export async function assertSystemdInstallAllowed(
   env: GatewayServiceEnv,
   stagedUnit?: string,
+  operation = systemdLifecycleOperation(),
   timeoutMs?: number,
 ) {
   const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
   if (legacy && legacy !== stagedUnit && `${resolveSystemdServiceName(env)}.service` === legacy) {
     await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined }, timeoutMs);
   }
-  await assertNoSystemGatewayOwnership(env, timeoutMs, stagedUnit ? "write" : "lifecycle");
+  await assertNoSystemGatewayOwnership(env, timeoutMs, stagedUnit ? "write" : operation);
 }
 
 export async function withSystemdDefinitionMutation<T>(
@@ -352,6 +355,7 @@ export async function withSystemdDefinitionMutation<T>(
     options?.timeoutMs && options.timeoutMs > 0 ? performance.now() + options.timeoutMs : undefined;
   const remainingTimeoutMs = () =>
     deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - performance.now());
+  const recoveryOperation = systemdLifecycleOperation();
   const { unit, generated } = resolveMutationTargets(env, environment);
   const canonicalTargets = () =>
     Promise.all([unit, generated].map(canonicalPathFromExistingAncestor));
@@ -425,16 +429,16 @@ export async function withSystemdDefinitionMutation<T>(
     const snapshots = initial.snapshots;
     const publications = new Map<string, string>();
     let reloadPending = false;
+    const assertRestoreAllowed = () =>
+      options?.definitionTransaction
+        ? assertNoSystemGatewayOwnership(env, remainingTimeoutMs())
+        : assertSystemdInstallAllowed(env, undefined, recoveryOperation, remainingTimeoutMs());
     const reloadRestoredDefinition = async () => {
       if (!reloadPending) {
         return;
       }
       try {
-        if (options?.definitionTransaction) {
-          await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
-        } else {
-          await assertSystemdInstallAllowed(env, undefined, remainingTimeoutMs());
-        }
+        await assertRestoreAllowed();
         const result = await execSystemctlUser(
           env,
           ["daemon-reload"],
@@ -580,6 +584,7 @@ export async function withSystemdDefinitionMutation<T>(
       snapshots,
       publish,
       restore,
+      assertRestoreAllowed,
       restoreAll: async () => {
         let restored = false;
         let failure: Error | undefined;

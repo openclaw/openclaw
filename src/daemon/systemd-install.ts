@@ -297,7 +297,7 @@ async function writeSystemdUnit(
                       return;
                     }
                     const run = async (args: string[]) => {
-                      await assertSystemdInstallAllowed(env);
+                      await mutation.assertRestoreAllowed();
                       const result = await execSystemctlUser(env, args);
                       if (result.code !== 0) {
                         throw new Error(

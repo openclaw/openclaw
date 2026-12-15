@@ -228,12 +228,16 @@ export function resolveSystemdTemplateInstanceName(
   return `${template}@${instance}.service`;
 }
 
+export function systemdLifecycleOperation(): "write" | "lifecycle" {
+  return isUpdateOwnedGatewayServiceCommand() ? "write" : "lifecycle";
+}
+
 export function systemdGatewayOwnershipUnits(
   env: GatewayServiceEnv,
   selected: string,
   operation: "write" | "lifecycle" = "write",
 ): string[] {
-  if (operation === "lifecycle" && !isUpdateOwnedGatewayServiceCommand()) {
+  if (operation === "lifecycle") {
     return [selected];
   }
   if (isNamedProfile(env) && env.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND) {
@@ -331,7 +335,7 @@ export async function admitUserUnitActivationPastUnverifiableOwnership(
     await import("./systemd-definition-mutation.js");
   const capability = await readSystemdDefinitionMutationCapability(env, {
     requireLoaded: true,
-    operation: "lifecycle",
+    operation: systemdLifecycleOperation(),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   }).catch((inspectionError: unknown) => {
     if (hasCommandProcessCleanupError(inspectionError)) {
@@ -349,7 +353,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   timeoutMs?: number,
 ): Promise<void> {
   try {
-    await assertNoSystemGatewayOwnership(env, timeoutMs, "lifecycle");
+    await assertNoSystemGatewayOwnership(env, timeoutMs, systemdLifecycleOperation());
   } catch (error) {
     await admitUserUnitActivationPastUnverifiableOwnership(env, error, timeoutMs);
   }
