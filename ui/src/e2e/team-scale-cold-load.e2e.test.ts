@@ -262,6 +262,18 @@ suite.define(() => {
       });
       expect(fontState).toContainEqual({ family: "TeamMetric", status: "loaded" });
       const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+      // The dashboard can finish loading before the transcript has anchored its initial range.
+      await page.waitForFunction(() => {
+        const pane = document.querySelector(".chat-pane-cache__pane--active");
+        const scroller = pane?.querySelector(".chat-thread");
+        return (
+          pane &&
+          Reflect.get(pane, "transcriptReady") &&
+          scroller &&
+          scroller.scrollTop > 0 &&
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
+        );
+      });
       // Use the gutter outside widget frames and sample after native wheel delivery.
       await thread.hover({ position: { x: 24, y: 24 } });
       const coverage = await thread.evaluateHandle((element) => {
@@ -297,7 +309,10 @@ suite.define(() => {
       await page.mouse.wheel(0, -1800);
       const sampled = await coverage.evaluate(({ sample }) => sample);
       await coverage.dispose();
-      expect(sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop)).toBe(true);
+      expect(
+        sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop),
+        JSON.stringify(sampled),
+      ).toBe(true);
       expect(
         sampled.frames.every((frame) => frame.covered),
         JSON.stringify(sampled),
