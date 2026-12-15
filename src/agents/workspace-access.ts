@@ -146,15 +146,17 @@ function createMemoryBinding(
   resource: AgentWorkspaceMemoryResourceV1,
   memoryIdentityDeclared: boolean,
 ): Pick<WorkspaceBinding, "memoryResource" | "memoryIdentityDeclared"> {
-  const activeRoots = [...bindings].flatMap(([workspace, binding]) =>
-    workspace !== key &&
-    binding.active &&
-    binding.memoryResource.id === resource.id &&
-    binding.memoryResource.hostRoot
-      ? [binding.memoryResource.hostRoot]
-      : [],
+  const retainedRoot = memoryResources.get(resource.id)?.hostRoot;
+  const hasActiveBinding = [...bindings].some(
+    ([workspace, binding]) =>
+      workspace !== key && binding.active && binding.memoryResource.id === resource.id,
   );
-  if (resource.hostRoot !== undefined && activeRoots.some((root) => root !== resource.hostRoot)) {
+  if (
+    resource.hostRoot !== undefined &&
+    retainedRoot !== undefined &&
+    hasActiveBinding &&
+    retainedRoot !== resource.hostRoot
+  ) {
     throw new Error("Conflicting physical host mappings for workspace memory resource");
   }
   const keys = [
@@ -227,20 +229,6 @@ async function prepareMemoryResources(resourceIds: ReadonlySet<string>): Promise
       .filter((resource) => resourceIds.has(resource.id))
       .map(prepareMemoryResource),
   );
-}
-
-export async function prepareDeclaredAgentWorkspaceMemoryResource(
-  workspaceDir: string,
-): Promise<void> {
-  const workspaceKey = resourceWorkspaceKey(workspaceDir, null);
-  const owner = await import("../memory/memory-artifact-provenance-store.js");
-  await owner.prepareLegacyMemoryArtifactSnapshot(workspaceKey);
-  const resourceIds = new Set(
-    [...memoryResources.values()]
-      .filter((resource) => resource.legacyWorkspaceKeys.has(workspaceKey))
-      .map((resource) => resource.id),
-  );
-  await prepareMemoryResources(resourceIds);
 }
 
 export async function prepareAgentWorkspaceMemoryResourceIdentity(

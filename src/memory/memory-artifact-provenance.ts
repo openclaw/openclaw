@@ -6,7 +6,6 @@ import {
   getAgentWorkspaceAccess,
   prepareAgentWorkspaceMemoryResource,
   prepareAgentWorkspaceMemoryResourceIdentity,
-  prepareDeclaredAgentWorkspaceMemoryResource,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
@@ -17,6 +16,7 @@ import {
 } from "./memory-artifact-path.js";
 import {
   normalizeStoredProvenance,
+  prepareLegacyMemoryArtifactSnapshot,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
   toPublicProvenance,
@@ -42,7 +42,7 @@ type MemoryArtifactResource = { resourceId?: string | null };
 
 async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifactResource) {
   if (params.resourceId === null) {
-    await prepareDeclaredAgentWorkspaceMemoryResource(params.workspaceDir);
+    await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
     return null;
   }
   if (params.resourceId !== undefined) {
@@ -53,7 +53,8 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
     return resourceId;
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
-  if (!resource) await prepareDeclaredAgentWorkspaceMemoryResource(params.workspaceDir);
+  if (!resource)
+    await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
   return resource?.resourceId ?? null;
 }
 

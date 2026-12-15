@@ -41,8 +41,10 @@ it("refuses a new canonical mutation when the resource inventory is full", async
         }),
       ),
     );
-    const target = path.join(tempRoot, "MEMORY.md");
-    await fs.writeFile(target, "owner note");
+    const target = path.join(tempRoot, "remote", "MEMORY.md");
+    const localTarget = path.join(tempRoot, "MEMORY.md");
+    await fs.mkdir(path.dirname(target));
+    await Promise.all([target, localTarget].map((file) => fs.writeFile(file, "owner note")));
     const id = "test-node:inventory-full";
     const release = registerAgentWorkspaceAccess(tempRoot, {
       memoryResource: { version: 1, id },
@@ -73,6 +75,26 @@ it("refuses a new canonical mutation when the resource inventory is full", async
       expect(commit).not.toHaveBeenCalled();
       expect(await fs.readFile(target, "utf8")).toBe("owner note");
       expect(await listAgentWorkspaceMemoryResourceIds()).toContain("capacity:0");
+      await createMemoryWriteProvenanceObserver({
+        mutationRoot: tempRoot,
+        workspaceDir: tempRoot,
+        resolveOriginClass: () => "untrusted",
+      }).write({
+        absolutePath: localTarget,
+        contentBefore: "owner note",
+        contentAfter: "local quarantine",
+        commit: () => fs.writeFile(localTarget, "local quarantine"),
+      });
+      expect(
+        (
+          await readMemoryArtifactProvenance({
+            workspaceDir: tempRoot,
+            relativePath: "MEMORY.md",
+            resourceId: null,
+          })
+        )?.originClass,
+      ).toBe("untrusted");
+      expect(await fs.readFile(target, "utf8")).toBe("owner note");
     } finally {
       release();
     }
@@ -194,6 +216,17 @@ it("retires a disconnected host mapping when the same resource moves", async () 
         stat: async () => null,
       },
     });
+    expect(() => bind(newRoot)).toThrow("Conflicting physical host mappings");
+    expect(() =>
+      registerAgentWorkspaceAccess(newRoot, {
+        memoryResource: { version: 1, id, hostRoot: null },
+        bridge: {
+          readFile: () => fs.readFile(path.join(remote, "MEMORY.md")),
+          writeFile: async () => {},
+          stat: async () => null,
+        },
+      }),
+    ).toThrow("Conflicting physical host mappings");
     await mutate(oldRoot, "updated live quarantine");
     expect(
       (await readMemoryArtifactProvenance({ workspaceDir: alias, relativePath: "MEMORY.md" }))
