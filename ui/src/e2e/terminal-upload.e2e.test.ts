@@ -301,8 +301,6 @@ suite.define(() => {
           await gateway.waitForRequest("terminal.open");
 
           const composer = embedded.locator(".tp-composer input");
-          // The Sessions view covers the embedded composer until the current session is selected.
-          await embedded.locator(".tp-session.is-current").click();
           await composer.waitFor({ state: "visible" });
 
           await page.evaluate(() => navigator.clipboard.writeText("plain text paste"));
@@ -321,7 +319,9 @@ suite.define(() => {
             }
             context2d.fillStyle = "#ff0000";
             context2d.fillRect(0, 0, 2, 2);
-            const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
+            const blob = await new Promise<Blob | null>((resolve) => {
+              canvas.toBlob(resolve);
+            });
             if (!blob) {
               throw new Error("canvas produced no PNG blob");
             }
