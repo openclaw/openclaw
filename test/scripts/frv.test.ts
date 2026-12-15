@@ -3182,6 +3182,7 @@ describe("FRV watch", () => {
   it.each([
     ["retry-after", "Retry-After: 120", 120_000],
     ["primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500120", 120_000],
+    ["short primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500005", 60_000],
     ["secondary throttle", "", 60_000],
   ])(
     "waits through %s across watcher restarts without duplicate notifications",

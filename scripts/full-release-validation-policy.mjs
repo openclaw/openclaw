@@ -457,7 +457,7 @@ export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0,
     return undefined;
   }
   const reset = response.remaining === 0 ? Date.parse(response.resetUtc) : Number.NaN;
-  if (reset > now - resetGraceMs && response.retryAfter === undefined) {
+  if (resetGraceMs > 0 && reset > now - resetGraceMs && response.retryAfter === undefined) {
     return Math.max(reset, now + 1000);
   }
   const delay =

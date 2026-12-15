@@ -51,6 +51,20 @@ it("retries only transient GitHub reads and honors rate-limit guidance", async (
     }),
   ).resolves.toBe("verified");
   expect(waits).toEqual([7000]);
+  read.mockRejectedValueOnce(
+    Object.assign(new Error("gh: HTTP 429"), {
+      stdout: "HTTP/2 429 Too Many Requests\nx-ratelimit-remaining: 0\nx-ratelimit-reset: 5\n\n",
+    }),
+  );
+  await expect(
+    retryPluginNpmRead(read, {
+      attempts: 2,
+      deadlineMs: 65_000,
+      now: () => 0,
+      delay: async (delayMs: number) => void waits.push(delayMs),
+    }),
+  ).resolves.toBe("verified");
+  expect(waits).toEqual([7000, 60_000]);
 
   const permanent = vi.fn(async () => {
     throw new Error("plugin artifact integrity or provenance differs");
