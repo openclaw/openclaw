@@ -775,6 +775,7 @@ describe("inventory projections", () => {
 
   it.each([
     task("OpenClaw Node", []),
+    task("Command Prompt", "cmd.exe", String.raw`/d /c C:\npm\openclaw.cmd status`),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
@@ -801,6 +802,23 @@ describe("inventory projections", () => {
     };
     await expect(blocked("C:/other")).resolves.toBe(false);
     await expect(blocked("C:/npm")).resolves.toBe(true);
+  });
+
+  it("uses the invoked launcher in a quoted command, ignoring arguments that only mention it", async () => {
+    const dir = "C:/Program Files/npm";
+    const entry = `"${dir}/openclaw.cmd" status`;
+    const blocked = (command: string) => {
+      vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+        task("Command Prompt", "C:/Windows/System32/cmd.exe", `/d /c ${command}`),
+      ]);
+      return hasOtherWindowsServiceBindings(
+        environment(),
+        "OpenClaw Gateway",
+        `${dir}/node_modules/openclaw`,
+      );
+    };
+    await expect(blocked(`echo ${entry}`)).resolves.toBe(false);
+    await expect(blocked(`call ${entry}`)).resolves.toBe(true);
   });
 
   it("retains npm for a Node launcher in a custom multi-action task", async () => {

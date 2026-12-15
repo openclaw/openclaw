@@ -13,11 +13,12 @@ import { readPackageName } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
-  isPowerShellInlineFileCommandFlag,
   resolveInlineCommandMatch,
-  resolvePowerShellInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import { POSIX_SHELL_WRAPPERS, POWERSHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import {
+  POSIX_SHELL_WRAPPERS,
+  extractShellWrapperInlineCommand,
+} from "../infra/shell-wrapper-resolution.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { splitArgsPreservingQuotes } from "./arg-split.js";
@@ -283,6 +284,10 @@ export async function classifyWindowsRecoveryTask(
   return { status: "missing", path: missingPath };
 }
 
+function isOpenClawWindowsShim(file: string): boolean {
+  return /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file));
+}
+
 export function detectWindowsServiceExecutionMarker(
   args: string[],
   cwd?: string,
@@ -290,17 +295,16 @@ export function detectWindowsServiceExecutionMarker(
 ): Marker | null {
   if (npmCommands) {
     const argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
+    const inline = extractShellWrapperInlineCommand(argv)?.replace(/^@?(?:call|&)\s+/iu, "");
     let file = argv[0];
-    if (file && POWERSHELL_WRAPPERS.has(path.win32.basename(file).toLowerCase())) {
-      const { valueTokenIndex } = resolvePowerShellInlineCommandMatch(argv);
-      if (
-        valueTokenIndex !== null &&
-        isPowerShellInlineFileCommandFlag(argv[valueTokenIndex - 1] ?? "")
-      ) {
-        file = argv[valueTokenIndex];
-      }
+    if (inline) {
+      file =
+        argv.find(
+          (arg) =>
+            arg && (inline === arg || inline.startsWith(arg + " ")) && isOpenClawWindowsShim(arg),
+        ) ?? splitArgsPreservingQuotes(inline, { quoteChars: ['"', "'"] })[0];
     }
-    if (file && /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file))) {
+    if (file && isOpenClawWindowsShim(file)) {
       if (!path.win32.isAbsolute(file) && cwd && isLocalAbsolutePath(cwd)) {
         file = path.win32.resolve(cwd, file);
       }
