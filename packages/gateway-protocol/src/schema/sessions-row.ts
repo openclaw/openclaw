@@ -289,6 +289,7 @@ export const SessionRowSchema = Type.Object(
     ),
     backgroundRunId: Type.Optional(NonEmptyString),
     movedRunId: Type.Optional(NonEmptyString),
+    workflowResultUnavailable: Type.Optional(Type.Literal(true)),
     previousSessionId: Type.Optional(Type.String()),
     inputTokens: Type.Optional(Type.Number()),
     outputTokens: Type.Optional(Type.Number()),

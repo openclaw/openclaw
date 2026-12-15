@@ -145,7 +145,7 @@ export function createSessionLifecyclePersistenceOwner() {
         const entry = projection.capture(query)?.entry;
         const route = entry?.$backgroundTurn;
         return entry &&
-          route?.acceptsReply &&
+          route?.delivery === "pending" &&
           matchesPersistedClientRunId(route.executionRunId ?? route.runId, runId) &&
           isSameSessionOccurrence(
             { sessionId: entry.sessionId },
@@ -160,14 +160,21 @@ export function createSessionLifecyclePersistenceOwner() {
         return undefined;
       }
       return track(async () => {
-        const { saveWorkflowResult } = await import("./session-background-turn.js");
+        const { deliverWorkflowResult } = await import("./session-background-turn.js");
         const assertCurrent = () => {
           const current = lookup();
           if (!current || current.key !== route.key || !isSameSessionOccurrence(current, route)) {
             throw createAgentRunStaleLifecycleError();
           }
         };
-        await saveWorkflowResult(route, agentId, storePath, undefined, sessionKey, assertCurrent);
+        await deliverWorkflowResult(
+          route,
+          agentId,
+          storePath,
+          undefined,
+          sessionKey,
+          assertCurrent,
+        );
       });
     },
     persist: (params: LifecyclePersistenceParams) => {

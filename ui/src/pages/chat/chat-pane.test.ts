@@ -183,6 +183,10 @@ describe("chat pane header state", () => {
     const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
     state.sessionsResult = sessionsResult([row]);
     expect(move()).toBeTypeOf("function");
+    state.sessionsResult = sessionsResult([{ ...row, workflowResultUnavailable: true }]);
+    expect(getPaneTestRuntime(pane).render().sessionChat!.error).toContain(
+      "Check the original chat",
+    );
     for (const backgroundRunId of ["workflow", "another"]) {
       state.sessionsResult = sessionsResult([{ ...row, movedRunId: "previous", backgroundRunId }]);
       expect(move()).toBeUndefined();

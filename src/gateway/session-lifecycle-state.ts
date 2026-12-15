@@ -291,10 +291,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
                   "The background workflow couldn’t finish. Check the original chat for details.",
               }
             : undefined;
-    if (result || route.acceptsReply) {
+    if (result || route.delivery === "pending") {
       try {
-        const { saveWorkflowResult } = await import("./session-background-turn.js");
-        const saved = await saveWorkflowResult(
+        const { deliverWorkflowResult } = await import("./session-background-turn.js");
+        await deliverWorkflowResult(
           route,
           sessionEntry.agentId,
           sessionEntry.storePath,
@@ -302,9 +302,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           sessionEntry.canonicalKey,
           params.assertCommitAllowed,
         );
-        if (!saved.ok) {
-          logWarn("The workflow finished but its copy could not receive the result.");
-        }
       } catch {
         logWarn("The workflow result remains in the original conversation.");
       }

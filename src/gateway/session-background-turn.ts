@@ -1,10 +1,12 @@
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import {
   applySessionEntryReplacements,
+  patchSessionEntryCore,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
+import { sessionEntryCommitGuardOptions } from "../config/sessions/session-source-authority.js";
 import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -27,7 +29,7 @@ export type BackgroundTurn = {
 
 export function hasBackgroundTurnOwner(entry: SessionEntry) {
   const route = entry.$backgroundTurn;
-  const running = route && route.endedAt === undefined;
+  const running = route && (route.endedAt === undefined || route.delivery === "pending");
   return Boolean(entry.spawnedBy || running || entry.completionOwnerSessionKey);
 }
 
@@ -175,7 +177,11 @@ export async function saveWorkflowResult(
     }
   }
   if (!text) {
-    return { ok: false, reason: "No visible workflow reply was saved." };
+    return {
+      ok: false as const,
+      code: "pending" as const,
+      reason: "No visible workflow reply was saved.",
+    };
   }
   const append = (message: ReturnType<typeof buildBackgroundResultMessage>) =>
     appendExactAssistantMessageToSessionTranscript({
@@ -223,5 +229,47 @@ export async function saveWorkflowResult(
       excludeFromContext: stored.excludeFromContext === true ? true : undefined,
       openclawModelPlacement: stored.openclawModelPlacement === "pending" ? "pending" : undefined,
     });
+  }
+}
+
+export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkflowResult>) {
+  const [destination, agentId, storePath, , sessionKey, assertCurrent] = args;
+  let delivery: typeof destination.delivery = "failed";
+  try {
+    const saved = await saveWorkflowResult(...args);
+    if (saved.ok || saved.code === "session-rebound") {
+      delivery = undefined;
+    } else if (saved.code === "pending") {
+      delivery = "pending";
+    }
+  } finally {
+    if (delivery !== destination.delivery) {
+      await patchSessionEntryCore(
+        { agentId, storePath, sessionKey },
+        (entry) => {
+          const route = entry.$backgroundTurn;
+          if (
+            !route ||
+            !matchesPersistedClientRunId(route.runId, destination.runId) ||
+            route.key !== destination.key ||
+            !isSameSessionOccurrence(route, destination) ||
+            route.delivery !== destination.delivery ||
+            !isSameSessionOccurrence(
+              { sessionId: entry.sessionId },
+              { sessionId: destination.sourceId },
+            )
+          ) {
+            return null;
+          }
+          return { $backgroundTurn: { ...route, delivery } };
+        },
+        {
+          ...sessionEntryCommitGuardOptions(assertCurrent),
+          preserveActivity: true,
+          requireWriteSuccess: true,
+          skipMaintenance: true,
+        },
+      );
+    }
   }
 }

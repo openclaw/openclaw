@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { sanitizeAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import {
   persistAssistantTranscriptRepairRecord,
@@ -84,7 +84,7 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
   });
 });
 
-it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis"] as const)(
+it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis", "retry"] as const)(
   "delivers a %s workflow once without making the original a child",
   async (status) => {
     await withOpenClawTestState({}, async (state) => {
@@ -172,8 +172,27 @@ it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis"] a
       await settle("another-run", "other");
       expect(await messages()).toEqual([]);
       const late = status === "transcript-only" || status === "long" || status === "repaired";
+      if (status === "retry") {
+        const runtime = await import("../config/sessions/transcript.runtime.js");
+        const append = vi
+          .spyOn(runtime, "appendExactAssistantMessageToSessionTranscript")
+          .mockRejectedValueOnce(new Error("Write failed"));
+        try {
+          await settle(runId, answer);
+          expect(await messages()).toEqual([]);
+          using projection = await createTestProjection({ cfg, modelCatalog: [] });
+          await projection.ensureMaterialized();
+          expect(
+            prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
+              .workflowResultUnavailable,
+          ).toBe(true);
+        } finally {
+          append.mockRestore();
+        }
+      }
       if (late) {
         await settle(runId, answer, 150);
+        expect(hasBackgroundTurnOwner(read()!)).toBe(true);
         expect(await messages()).toEqual([]);
         using projection = await createTestProjection({ cfg, modelCatalog: [] });
         await projection.ensureMaterialized();
@@ -236,6 +255,8 @@ it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis"] a
       expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
       const expected = status === "stopped" ? "workflow" : answer;
       const result = await messages();
+      expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
+      expect(hasBackgroundTurnOwner(read()!)).toBe(false);
       const replay = (outcome: string | { interrupted: string }) =>
         saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
       const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);

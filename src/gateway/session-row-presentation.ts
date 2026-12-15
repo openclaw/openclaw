@@ -692,13 +692,13 @@ export function prepareProjectedSessionPresentation(
         { sessionId: attached.sourceId },
         { sessionId: record.entry.sessionId },
       ) &&
-      attached.endedAt === undefined
+      (attached.endedAt === undefined || attached.delivery === "pending")
         ? attached.runId
         : undefined;
-    const movedRunId =
+    const destination =
       parent &&
       route &&
-      route.endedAt === undefined &&
+      (route.endedAt === undefined || route.delivery === "failed") &&
       isSameSessionOccurrence(
         { sessionId: route.sourceId },
         { sessionId: parent.entry.sessionId },
@@ -706,11 +706,14 @@ export function prepareProjectedSessionPresentation(
       route.key === record.key &&
       isSameSessionOccurrence(route, record.entry) &&
       canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
-        ? route.runId
+        ? route
         : undefined;
+    const movedRunId = destination?.endedAt === undefined ? destination?.runId : undefined;
+    const unavailable = destination?.delivery === "failed";
     recipientFacts[12] = movedRunId;
     recipientFacts[13] = backgroundRunId;
-    recipientFacts.length = 14;
+    recipientFacts[14] = unavailable;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -739,6 +742,9 @@ export function prepareProjectedSessionPresentation(
     }
     if (movedRunId) {
       row.movedRunId = movedRunId;
+    }
+    if (unavailable) {
+      row.workflowResultUnavailable = true;
     }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];

@@ -442,10 +442,11 @@ export function projectSessionLifecyclePatch(
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
     const reply = params.event.data?.terminalReply;
     if (
+      entry.$backgroundTurn?.endedAt === undefined &&
       patch.status === "done" &&
       (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")
     ) {
-      patch.$backgroundTurn.acceptsReply = true;
+      patch.$backgroundTurn.delivery = "pending";
     }
     effects.workflowDestination = patch.$backgroundTurn;
   }
