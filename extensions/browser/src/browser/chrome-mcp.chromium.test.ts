@@ -283,7 +283,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await page.setContent(
           '<input type=password><input type=email value="visible@example.test"><button>Copy</button>',
         );
-        await blockPasswordMarkerSetter(page);
+        await blockPasswordMarkerSetter(page, "ignore");
         expect(JSON.stringify(await capture())).not.toContain(REDACTED_FIELD_VALUE);
         const password = page.locator("input[type=password]");
         await password.fill("SECRET-PIN");

@@ -486,7 +486,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             Object.defineProperty(input, "setAttribute", { value: null });
           });
           if (refsMode === "aria") {
-            await blockPasswordMarkerSetter(page);
+            await blockPasswordMarkerSetter(page, "throw");
             await page.locator("body").evaluate((body) => body.setAttribute("aria-hidden", "true"));
           }
           const initial = await capture();

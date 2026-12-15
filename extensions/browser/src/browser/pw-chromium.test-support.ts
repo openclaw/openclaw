@@ -6,15 +6,18 @@ import { getFreePort } from "./test-port.js";
 
 export type ChromiumTarget = { cdpUrl: string; targetId: string };
 
-export async function blockPasswordMarkerSetter(page: Page) {
-  await page.evaluate(() => {
+export async function blockPasswordMarkerSetter(page: Page, mode: "ignore" | "throw") {
+  await page.evaluate((behavior) => {
     Element.prototype.setAttribute = function (name, value) {
       if (name === "data-openclaw-password") {
-        throw new Error("Marker unavailable");
+        if (behavior === "throw") {
+          throw new Error("Marker unavailable");
+        }
+        return;
       }
       this.setAttributeNS(null, name, value);
     };
-  });
+  }, mode);
 }
 
 export async function readTargetId(page: Page): Promise<string> {
