@@ -75,6 +75,7 @@ struct ChatActivityDock: View {
     var body: some View {
         #if os(iOS)
         let signature = self.viewModel.progressCard.map { String(describing: $0) }
+        let hideProgress: () -> Void = { if let signature { self.dismissedProgressCards.insert(signature) } }
         let notDismissed = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
         let showsProgress = self.showsTaskProgress && notDismissed
         let childRequest = self.viewModel.healthOK ? self.viewModel.activityChildrenRequest : nil
@@ -123,6 +124,7 @@ struct ChatActivityDock: View {
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,
+                progressMenu: { self.progressMenu(hide: hideProgress) },
                 onOpen: { kind in
                     switch kind {
                     case .subagents:
@@ -165,7 +167,7 @@ struct ChatActivityDock: View {
                         self.pendingChild = (key, name)
                         self.sheet = nil
                     },
-                    onHideProgress: { if let signature { self.dismissedProgressCards.insert(signature) } })
+                    onHideProgress: hideProgress)
                     .openClawSheetHeaderEdge()
                     // The chat can't present a PR sheet over this one, so links in it open outside the app.
                     .environment(\.openClawChatPullRequestLink, nil)
@@ -185,6 +187,23 @@ struct ChatActivityDock: View {
     }
 
     #if os(iOS)
+    @ViewBuilder
+    private func progressMenu(hide: @escaping () -> Void) -> some View {
+        Button(action: hide) { Label("Hide", systemImage: "eye.slash") }
+        if self.viewModel.progressCardRefreshAvailable {
+            let session = self.viewModel.currentSessionSnapshot()
+            Button {
+                guard self.viewModel.isCurrentSession(session),
+                      self.viewModel.progressCardRefreshAvailable else { return }
+                self.viewModel.requestProgressCardRefresh()
+            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .disabled(self.viewModel.progressCardRefreshPending)
+        }
+        Button { self.showsTaskProgress = false } label: {
+            Label("Don’t Show Again", systemImage: "nosign")
+        }
+    }
+
     private func openSelectedChild() {
         guard let child = self.pendingChild else { return }
         self.pendingChild = nil

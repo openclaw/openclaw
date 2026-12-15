@@ -639,6 +639,32 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
     }
 
+    func testTaskProgressPillMenuRefreshesOnceAndHidesOnlyThePlan() throws {
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-status-marks",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("progress", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        pill.press(forDuration: 1)
+        let hide = app.buttons["Hide"]
+        let refresh = app.buttons["Refresh"]
+        let turnOff = app.buttons["Don’t Show Again"]
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+        XCTAssertLessThan(hide.frame.midY, refresh.frame.midY)
+        XCTAssertLessThan(refresh.frame.midY, turnOff.frame.midY)
+        XCTAssertFalse(app.buttons["chat-activity-progress-clear"].exists)
+        refresh.tap()
+        XCTAssertTrue(turnOff.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(pill.label.contains("Updating saved progress"))
+        pill.press(forDuration: 1)
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        XCTAssertFalse(refresh.isEnabled)
+        hide.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(self.activityPill("subagents", in: app).exists)
+    }
+
     func testTaskProgressMenuTurnsTheFeatureOff() throws {
         launchApp(for: Self.activityTarget, additionalArguments: ["--openclaw-activity-fixture"])
         let app = try XCTUnwrap(self.app)
