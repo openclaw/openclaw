@@ -104,19 +104,21 @@ describe.each(["simple", "managed"])("Google %s thinking requests", (route) => {
         const result = await (await stream(model, context, options)).result();
         expect(result.stopReason, result.errorMessage).toBe("stop");
         expect(upstream).toHaveBeenCalledTimes(1);
-        const [url, init] = upstream.mock.calls[0] ?? [];
+        const [input, init] = upstream.mock.calls[0]!;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const body = init?.body;
         assert(typeof body === "string");
         const payload: unknown = JSON.parse(body);
         if (interactions) {
-          expect(String(url)).toContain("/interactions?alt=sse");
+          expect(url).toContain("/interactions?alt=sse");
           expect(payload).toHaveProperty("model", row.id);
           expect(payload).toHaveProperty("generation_config", {
             max_output_tokens: 64,
             ...row.interactions,
           });
         } else {
-          expect(String(url)).toContain(`/${row.id}:streamGenerateContent`);
+          expect(url).toContain(`/${row.id}:streamGenerateContent`);
           expect(payload).toHaveProperty("generationConfig", {
             maxOutputTokens: row.maxOutputTokens,
             thinkingConfig: row.thinkingConfig,
