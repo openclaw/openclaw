@@ -969,7 +969,15 @@ describe("warm text compaction at the request boundary", () => {
     reasoning: true,
     maxTokens: 3_000,
   };
-  const googleOff = { maxTokens: 1_200, reasoning: "off" } as const;
+  const explicitReply = { maxTokens: 1_200, reasoning: "off" } as const;
+  const wrappedChat = (provider: string, id: string, maxTokens: number) =>
+    [
+      { ...model, api: "openai-completions", provider, id, maxTokens, reasoning: true },
+      explicitReply,
+      true,
+      false,
+      provider,
+    ] as const;
   const native = { ...model, api: "ollama", provider: "ollama", maxTokens: 1_200 };
   const converse = {
     ...model,
@@ -1000,25 +1008,13 @@ describe("warm text compaction at the request boundary", () => {
       false,
       null,
     ],
-    [
-      {
-        ...model,
-        api: "openai-completions",
-        provider: "deepseek",
-        id: "deepseek-v4-pro",
-        maxTokens: 384_000,
-        reasoning: true,
-      },
-      { maxTokens: 1_200, reasoning: "off" },
-      true,
-      false,
-      "deepseek",
-    ],
-    [google, googleOff, true, false, "google"],
-    [{ ...google, api: "google-vertex" }, googleOff, true, false, "google"],
+    wrappedChat("deepseek", "deepseek-v4-pro", 384_000),
+    wrappedChat("groq", "openai/gpt-oss-120b", 65_536),
+    [google, explicitReply, true, false, "google"],
+    [{ ...google, api: "google-vertex" }, explicitReply, true, false, "google"],
     [
       { ...google, api: "google-interactions" },
-      { ...googleOff, maxTokens: 1_800 },
+      { ...explicitReply, maxTokens: 1_800 },
       true,
       false,
       "google",
