@@ -1,10 +1,16 @@
 import {
   type AgentProfileV2BindingSelector,
   type AgentProfileV2Resource,
+  type AgentProfileV2Task,
   parseAgentProfileV2Yaml,
 } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
-import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
+import type {
+  ModelProfileContext,
+  PreparedModelProfile,
+  PreparedTaskModelProfile,
+  ProviderModelProfilePolicy,
+} from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
@@ -86,10 +92,18 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   },
 );
 
-type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0] & {
+type BuiltInContext = ModelProfileContext<"chat"> & {
   catalogCanonicalModelId?: string;
 };
 type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
+
+export function resolveBuiltInTaskProfile<Task extends Exclude<AgentProfileV2Task, "chat">>(
+  context: ModelProfileContext<Task>,
+  selection?: BuiltInSelection,
+): PreparedTaskModelProfile<Task> {
+  return resolvePreparedBuiltInProfile(context, selection);
+}
+
 export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,

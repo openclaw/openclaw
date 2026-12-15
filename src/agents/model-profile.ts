@@ -1,17 +1,19 @@
 import {
-  AgentProfilesError,
-  type AgentProfileV2Context,
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
+  type AgentProfileV2Task,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type {
+  ModelProfileContext,
+  ModelProfileSelection,
   ModelProfileToolSearchDefaults,
   PreparedModelProfile,
+  PreparedTaskModelProfile,
   ToolSearchProjection,
 } from "./model-profile.types.js";
 
@@ -38,12 +40,10 @@ const ownerSettingsSchema = z.strictObject({
   }),
 });
 
-type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
-type ProfileSelection = {
-  agent?: string;
-  defaults?: string;
+type ProfileSelection = ModelProfileSelection & {
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
+
 function resolveExplicitProfile(
   agent: string | undefined,
   defaults: string | undefined,
@@ -53,12 +53,6 @@ function resolveExplicitProfile(
     return undefined;
   }
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
-}
-
-function profileRequirementError(message: string): Error {
-  const error = new Error(message);
-  recordModelFallbackStop(error);
-  return error;
 }
 
 /** Validate owner settings once and enforce requirements on the selected profile. */
@@ -94,41 +88,21 @@ export function prepareOpenClawModelProfiles(
     }
   }
 
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext & { runtime: "embedded" },
-    selection?: ProfileSelection,
-  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile;
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile {
-    let resolved: ReturnType<typeof resolveAgentProfileV2>;
-    try {
-      resolved = resolveAgentProfileV2(prepared, context, {
-        fallbackProfileId,
-        baseProfileIds,
-        explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
-      });
-    } catch (error) {
-      // A profile rejection cannot be repaired by trying a different model.
-      // Keep the canonical error identity through the existing fallback boundary.
-      if (error instanceof AgentProfilesError) {
-        recordModelFallbackStop(error);
-      }
-      throw error;
-    }
-
+  function resolveTask(context: ModelProfileContext, selection?: ProfileSelection) {
+    const resolved = resolveAgentProfileV2(prepared, context, {
+      fallbackProfileId,
+      baseProfileIds,
+      explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
+    });
+    const { task } = context;
+    const embeddedChat = task === "chat" && context.runtime === "embedded";
     for (const owner of resolved.requiredOwners) {
       if (
         owner.namespace !== PROFILE_OWNER_NAMESPACE ||
         owner.schemaVersion !== 1 ||
-        context.runtime !== "embedded"
+        !embeddedChat
       ) {
-        throw profileRequirementError(
+        throw new Error(
           "Model profile " +
             resolved.profileId +
             " requires unsupported owner " +
@@ -140,16 +114,31 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    const requirements = resolved.common?.behavior?.chat?.requirements;
+    const behavior = resolved.common?.behavior?.[task === "speech-synthesis" ? "synthesis" : task];
+    const requirements = behavior?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
-      throw profileRequirementError(
+      throw new Error(
         "The selected route does not satisfy model profile " +
           resolved.profileId +
           " requirements.",
       );
     }
 
-    if (context.runtime !== "embedded") {
+    if (task !== "chat") {
+      // A shared profile can also carry chat prompts and owner settings. Hand
+      // other consumers only their selected behavior and resolution evidence.
+      return Object.freeze({
+        task,
+        behavior,
+        profileId: resolved.profileId,
+        context: resolved.context,
+        selection: resolved.selection,
+        ancestry: resolved.ancestry,
+        origins: resolved.origins,
+        diagnostics: resolved.diagnostics,
+      });
+    }
+    if (!embeddedChat) {
       return Object.freeze({ resolved });
     }
 
@@ -175,6 +164,27 @@ export function prepareOpenClawModelProfiles(
       origins: Object.freeze(origins),
     };
     return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
+  }
+
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat"> & { runtime: "embedded" },
+    selection?: ProfileSelection,
+  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
+  function resolveOpenClawModelProfile<Task extends AgentProfileV2Task>(
+    context: ModelProfileContext<Task>,
+    selection?: ProfileSelection,
+  ): PreparedTaskModelProfile<Task>;
+  function resolveOpenClawModelProfile(context: ModelProfileContext, selection?: ProfileSelection) {
+    try {
+      return resolveTask(context, selection);
+    } catch (error) {
+      // Neither a selection failure nor a failed requirement check is a model
+      // outage. Keep the original error identity across the fallback boundary.
+      if (error instanceof Error) {
+        recordModelFallbackStop(error);
+      }
+      throw error;
+    }
   }
 
   return resolveOpenClawModelProfile;
