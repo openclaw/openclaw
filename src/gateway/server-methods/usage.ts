@@ -72,6 +72,7 @@ import {
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
 import {
+  hydrateUsageOverviewSqlEntries,
   loadUsageOverviewSqlAgents,
   selectUsageOverviewSqlSessions,
   summarizeUsageOverviewSql,
@@ -269,6 +270,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
+            hydrate: effectiveAgentId ? { offset: Math.max(0, p.offset ?? 0), limit } : false,
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
             selected: p.selectedSessions ?? [],
@@ -344,12 +346,16 @@ export const usageHandlers: GatewayRequestHandlers = {
             });
           const pageRows = new Set(summed?.pageKeys);
           const selectedKeys = new Set(p.selectedSessions);
+          const keepsRow = (agentId: string, key: string) =>
+            selectedKeys.has(key) || pageRows.has(usageOverviewRowKey({ agentId, key }));
+          if (summedAgents && !effectiveAgentId) {
+            await hydrateUsageOverviewSqlEntries({ agents: summedAgents, config, keeps: keepsRow });
+          }
           const visibleEntries = summedAgents
             ? selectUsageOverviewSqlSessions({
                 agents: summedAgents,
                 grouping: groupingMode,
-                keeps: (agentId, key) =>
-                  selectedKeys.has(key) || pageRows.has(usageOverviewRowKey({ agentId, key })),
+                keeps: keepsRow,
               })
             : await budget.read(
                 () =>
@@ -509,16 +515,13 @@ export const usageHandlers: GatewayRequestHandlers = {
             ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
             ...(summed ? { summed } : {}),
             sessionRevision: loadedSessionRevision,
-            changeKeys:
-              specificKey === null
-                ? new Set(
-                    summedAgents
-                      ? summedAgents.flatMap(({ report }) =>
-                          report.rangeKeys.concat(Object.keys(report.entries)),
-                        )
-                      : visibleEntries.map((entry) => entry.key),
-                  )
-                : "any",
+            changeKeys: summedAgents
+              ? new Set(
+                  summedAgents.flatMap(({ report }) =>
+                    report.rangeKeys.concat(Object.keys(report.entries)),
+                  ),
+                )
+              : "any",
           };
         },
       });

@@ -12,6 +12,7 @@ import {
   createEmptyCostUsageTotals,
 } from "../../infra/session-cost-usage-totals.js";
 import {
+  loadUsageOverviewEntriesFromCache,
   loadUsageOverviewSqlFromCache,
   type UsageOverviewSqlLoad,
   type CostUsageTotals,
@@ -19,7 +20,7 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
-import { usageOverviewRowKey } from "../../shared/usage-overview.js";
+import { rankUsageOverviewPageRows, usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
@@ -64,20 +65,38 @@ function usageOverviewSqlPageKeys(
       rows.set(usageOverviewRowKey({ agentId: agent.agentId, key: row.sessionKey }), row);
     }
   }
-  if (page.days && page.selected.length > 0) {
-    return [...rows.keys()];
-  }
-  const direction = page.ascending ? -1 : 1;
-  return [...rows]
-    .toSorted(
-      ([, left], [, right]) =>
-        direction *
-        (right.metric - left.metric ||
-          right.updatedAt - left.updatedAt ||
-          (left.sessionKey < right.sessionKey ? -1 : left.sessionKey > right.sessionKey ? 1 : 0)),
-    )
-    .slice(page.offset, page.offset + page.limit)
-    .map(([id]) => id);
+  return rankUsageOverviewPageRows(rows, page);
+}
+
+export async function hydrateUsageOverviewSqlEntries(params: {
+  agents: readonly AgentOverview[];
+  config: OpenClawConfig;
+  keeps: (agentId: string, sessionKey: string) => boolean;
+}): Promise<void> {
+  await runUsageAgentTasks(
+    params.agents.map(({ agentId, report }) => async () => {
+      const keys = new Set<string>();
+      const sessionFileOf: Record<string, string> = {};
+      for (const row of report.page) {
+        sessionFileOf[row.sessionId] = row.sessionFile;
+        if (params.keeps(agentId, row.sessionKey)) {
+          keys.add(row.sessionKey);
+          if (row.historyOwnerKey) {
+            keys.add(row.historyOwnerKey);
+          }
+        }
+      }
+      Object.assign(
+        report.entries,
+        await loadUsageOverviewEntriesFromCache({
+          config: params.config,
+          agentId,
+          keys: [...keys],
+          sessionFileOf,
+        }),
+      );
+    }),
+  );
 }
 
 export async function loadUsageOverviewSqlAgents(params: {

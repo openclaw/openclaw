@@ -579,6 +579,27 @@ export async function loadUsageOverviewSqlFromCache(params: {
   return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
 }
 
+export async function loadUsageOverviewEntriesFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  keys: string[];
+  sessionFileOf: Record<string, string>;
+}): Promise<Extract<UsageCostWorkerResult, { kind: "overview-entries" }>["entries"]> {
+  const prepared = prepareUsageCostWorker({ config: params.config, agentId: params.agentId });
+  if (prepared.memory || params.keys.length === 0) {
+    return {};
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview-entries",
+    keys: params.keys,
+    sessionFileOf: params.sessionFileOf,
+  });
+  if (result.kind !== "overview-entries") {
+    throw new Error("Usage worker returned invalid overview entries");
+  }
+  return result.entries;
+}
+
 export async function loadUsageLatencyFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;

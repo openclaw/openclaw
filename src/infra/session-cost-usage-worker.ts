@@ -34,7 +34,11 @@ import {
   readUsageLatencyInDatabase,
   type UsageLatencyResult,
 } from "./session-cost-usage-latency.worker.js";
-import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
+import {
+  readUsageOverviewPageEntriesInDatabase,
+  readUsageOverviewSqlInWorker,
+  type UsageOverviewEntriesResult,
+} from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
@@ -283,6 +287,23 @@ export async function executeUsageCostWorker(
     return readCacheOrEmpty(
       (db) => readUsageLatencyInDatabase(db, operation),
       (): UsageLatencyResult => ({ kind: "latency", rows: [] }),
+      target(location.agentId, location.storePath),
+    );
+  }
+  if (operation.kind === "overview-entries") {
+    const storePath = access.resolveSqliteStorePath(location.agentId, location.storePath);
+    return readCacheOrEmpty(
+      (db): UsageOverviewEntriesResult => ({
+        kind: "overview-entries",
+        entries: readUsageOverviewPageEntriesInDatabase(
+          db,
+          new Set(operation.keys),
+          (sessionId) =>
+            operation.sessionFileOf[sessionId] ??
+            formatSqliteSessionFileMarker({ agentId: location.agentId, sessionId, storePath }),
+        ),
+      }),
+      (): UsageOverviewEntriesResult => ({ kind: "overview-entries", entries: {} }),
       target(location.agentId, location.storePath),
     );
   }

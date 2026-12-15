@@ -9,6 +9,8 @@ import type {
 } from "./session-cost-usage-latency.worker.js";
 import type { UsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
 import type {
+  UsageOverviewEntriesOperation,
+  UsageOverviewEntriesResult,
   UsageOverviewSqlOperation,
   UsageOverviewSqlResult,
 } from "./session-cost-usage-overview-sql.worker.js";
@@ -100,6 +102,7 @@ export type UsageCostWorkerOperation =
       includeUntimestamped?: boolean;
     } & UsageCostWorkerRange)
   | UsageOverviewSqlOperation
+  | UsageOverviewEntriesOperation
   | UsageLatencyOperation
   | UsageDetailOperation
   | {
@@ -131,6 +134,7 @@ export type UsageCostWorkerResult =
       files: Array<Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId" | "mtimeMs">>;
     }
   | UsageOverviewSqlResult
+  | UsageOverviewEntriesResult
   | UsageLatencyResult
   | { kind: "logs"; logs: SessionLogEntry[] }
   | { kind: "timeseries"; timeseries: SessionUsageTimeSeries }

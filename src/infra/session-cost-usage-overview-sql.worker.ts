@@ -15,6 +15,7 @@ import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { usageCreatorKey } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar, type UsageCalendar } from "../shared/usage-calendar.js";
+import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
@@ -1121,8 +1122,23 @@ UNION ALL SELECT ${columns({
     refresh,
     refreshFiles,
   };
+  const hydrate = params.page.hydrate;
+  const wanted =
+    hydrate === undefined
+      ? undefined
+      : new Set(
+          hydrate === false
+            ? []
+            : rankUsageOverviewPageRows(new Map(report.page.map((row) => [row.sessionKey, row])), {
+                ...params.page,
+                ...hydrate,
+              }).concat(params.page.selected),
+        );
   const pageKeys = new Set<string>();
   for (const row of report.page) {
+    if (wanted && !wanted.has(row.sessionKey)) {
+      continue;
+    }
     if (storedFacts.has(row.sessionKey)) {
       pageKeys.add(row.sessionKey);
     }
@@ -1130,34 +1146,14 @@ UNION ALL SELECT ${columns({
       pageKeys.add(row.historyOwnerKey);
     }
   }
-  if (pageKeys.size > 0) {
-    const pageEntries = selectSessionEntryRows({ db }, "list")
-      .select((eb) =>
-        eb
-          .exists(
-            eb
-              .selectFrom("session_entry_snapshots")
-              .select(sql.lit(1).as("one"))
-              .whereRef("session_entry_snapshots.session_key", "=", "session_nodes.session_key")
-              .where("field", "=", "systemPromptReport"),
-          )
-          .as("has_context"),
-      )
-      .where("session_key", "in", sqliteStringSet([...pageKeys]));
-    const fileOf = new Map(
-      files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
-    );
-    for (const row of iterateSqliteQuerySync(db, pageEntries)) {
-      const entry = parseSessionEntryJson(row, "list");
-      if (entry) {
-        report.entries[row.session_key] = {
-          entry,
-          hasContext: Number(row.has_context) === 1,
-          sessionFile: fileOf.get(entry.sessionId) ?? params.sessionFileOf(entry.sessionId),
-        };
-      }
-    }
-  }
+  const fileOf = new Map(
+    files.flatMap((file) => (file.sessionId ? [[file.sessionId, file.sessionFile]] : [])),
+  );
+  report.entries = readUsageOverviewPageEntriesInDatabase(
+    db,
+    pageKeys,
+    (sessionId) => fileOf.get(sessionId) ?? params.sessionFileOf(sessionId),
+  );
   if (params.grouping === "family") {
     report.families = {};
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
@@ -1262,6 +1258,52 @@ export function readKeptUsageSourcesInDatabase(
   });
 }
 
+export function readUsageOverviewPageEntriesInDatabase(
+  db: EngineConnection,
+  keys: ReadonlySet<string>,
+  sessionFileOf: (sessionId: string) => string,
+): UsageOverviewSqlReport["entries"] {
+  const entries: UsageOverviewSqlReport["entries"] = {};
+  if (keys.size === 0) {
+    return entries;
+  }
+  const pageEntries = selectSessionEntryRows({ db }, "list")
+    .select((eb) =>
+      eb
+        .exists(
+          eb
+            .selectFrom("session_entry_snapshots")
+            .select(sql.lit(1).as("one"))
+            .whereRef("session_entry_snapshots.session_key", "=", "session_nodes.session_key")
+            .where("field", "=", "systemPromptReport"),
+        )
+        .as("has_context"),
+    )
+    .where("session_key", "in", sqliteStringSet([...keys]));
+  for (const row of iterateSqliteQuerySync(db, pageEntries)) {
+    const entry = parseSessionEntryJson(row, "list");
+    if (entry) {
+      entries[row.session_key] = {
+        entry,
+        hasContext: Number(row.has_context) === 1,
+        sessionFile: sessionFileOf(entry.sessionId),
+      };
+    }
+  }
+  return entries;
+}
+
+export type UsageOverviewEntriesOperation = {
+  kind: "overview-entries";
+  keys: string[];
+  sessionFileOf: Record<string, string>;
+};
+
+export type UsageOverviewEntriesResult = {
+  kind: "overview-entries";
+  entries: UsageOverviewSqlReport["entries"];
+};
+
 export type UsageOverviewSqlPageOrder = {
   creatorsOnly?: boolean;
   size: number;
@@ -1269,6 +1311,7 @@ export type UsageOverviewSqlPageOrder = {
   ascending: boolean;
   selected: string[];
   days?: string[];
+  hydrate?: { offset: number; limit: number } | false;
 };
 
 type UsageOverviewSqlPageRow = {
