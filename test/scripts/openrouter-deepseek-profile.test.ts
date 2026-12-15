@@ -11,6 +11,7 @@ import {
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionCore } from "../../src/agents/model-thinking-default-core.js";
+import { resolveProviderRequestCapabilities } from "../../src/agents/provider-attribution.js";
 import { buildAgentRuntimePlan } from "../../src/agents/runtime-plan/build.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
 import {
@@ -138,6 +139,7 @@ async function request(
   }
   const requests: Request[] = [];
   const host = createAiTransportHost({
+    resolveProviderRequestCapabilities,
     buildModelFetch: () => async (input, init) => {
       requests.push(new Request(input, init));
       return new Response(
@@ -203,6 +205,12 @@ it.each([flash, pro])("preserves the complete fallback request for %s", async (m
   const body = await request(modelId, selected.level, route.baseUrl, params);
   expect(body).not.toHaveProperty("provider");
   expect(body).toMatchObject({ model: modelId, reasoning: { effort: "high" } });
+  expect(body).not.toHaveProperty("store");
+  const base = candidate(modelId, modelId, {
+    agents: { defaults: { modelProfile: "openclaw/base" } },
+  });
+  expect(base.preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/base");
+  expect(body).toEqual(await request(modelId, legacy.level, route.baseUrl, base));
   expect(body).toEqual(await request(modelId, legacy.level));
   expect(body).toEqual(await request(modelId));
 });
