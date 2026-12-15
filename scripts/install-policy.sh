@@ -408,7 +408,7 @@ select_git_install_revision() {
     local repo_dir="$1" ref="$2" revision="$3"
     if [[ -n "${4:-}" ]]; then
         revision="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
-        update_running_git_gateway "$4" "$5" "$revision" "$repo_dir" || return 1
+        update_running_git_gateway "$4" "$5" "$revision" || return 1
     fi
     if [[ "$ref" != main ]]; then
         installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"
@@ -561,17 +561,18 @@ classify_git_install_checkout() {
 }
 
 activate_git_checkout_cli() {
-    local node_bin="$1" repo_dir="$2"
-    if [[ -d "$3" ]]; then
-        installer_error "Cannot install the OpenClaw command at $3 because it is a directory."
+    local node_bin="$1" repo_dir="$2" before_activation="${3:-}" wrapper="${4:-}"
+    if [[ -d "$wrapper" ]]; then
+        installer_error "Cannot install the OpenClaw command at $wrapper because it is a directory."
         return 1
     fi
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
     fi
-    publish_executable_wrapper "$3" "$node_bin" "$repo_dir/dist/entry.js" || return 1
-    [[ "${4:-}" != forwarding ]] || return 0
+    if [[ -n "$before_activation" ]]; then "$before_activation" "$node_bin" "$repo_dir" || return $?; fi
+    if [[ -n "$wrapper" ]]; then publish_executable_wrapper "$wrapper" "$node_bin" "$repo_dir/dist/entry.js" || return 1; fi
+    [[ "${5:-}" != forwarding ]] || return 0
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then
         rm -f "$repo_dir/.git/openclaw-launcher" || return $?

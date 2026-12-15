@@ -2,6 +2,28 @@ import { describe, expect, it } from "vitest";
 import { derivePastedTextExcerpt } from "./pasted-text-excerpt.ts";
 
 describe("derivePastedTextExcerpt", () => {
+  it("keeps pasted HTML out of the live document", () => {
+    const sentinel = "[data-paste-preview-sentinel]";
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(document, { childList: true, subtree: true });
+    try {
+      expect(derivePastedTextExcerpt("<p data-paste-preview-sentinel>Preview</p>")).toBe("Preview");
+      const changed = observer
+        .takeRecords()
+        .flatMap(({ addedNodes, removedNodes }) =>
+          Array.from(addedNodes).concat(Array.from(removedNodes)),
+        );
+      expect(
+        changed.some(
+          (node) =>
+            node instanceof Element && (node.matches(sentinel) || node.querySelector(sentinel)),
+        ),
+      ).toBe(false);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it.each([
     [
       "HTML blocks and entities",

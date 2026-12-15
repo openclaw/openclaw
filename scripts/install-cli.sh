@@ -1309,7 +1309,7 @@ install_openclaw_from_git() {
   run_pnpm -C "$repo_dir" build
   emit_json step name cli-build status ok
 
-  activate_git_checkout_cli "${PREFIX}/tools/node/bin/node" "$repo_dir" "${PREFIX}/bin/openclaw"
+  activate_git_checkout_cli "${PREFIX}/tools/node/bin/node" "$repo_dir" "" "${PREFIX}/bin/openclaw"
   emit_json step name openclaw status ok method git
 }
 
