@@ -58,7 +58,10 @@ import {
   ensureCanonicalUserProfileForEmail,
   mergeCanonicalUserProfiles,
 } from "../state/user-profile-writes.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
@@ -1178,7 +1181,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       await seedConversation(other.scope, "Summarize");
     }
     await service.dispose();
-    service = createService(createTestGatewayScheduler("fake-timers"));
+    const time = createGatewaySchedulerClock(Date.now());
+    const wakeSettled = vi.fn();
+    service = createService(createTestGatewayScheduler(time.clock));
     const readSource = recapSource.readActivitySummarySource;
     vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
       const source = await readSource(request);
@@ -1195,6 +1200,10 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const pair = complete.mock.calls.map(([call]) => call.abortSignal!);
       const advance = async (minutes: number) => {
         for (let tick = 0; tick < minutes * 4; tick++) {
+          const wake = time.advanceBy(15_000);
+          if (wake) {
+            void wake.then(wakeSettled);
+          }
           await vi.advanceTimersByTimeAsync(15_000);
           for (const signal of pair) {
             notifyLlmRequestActivity(signal, true);
@@ -1217,6 +1226,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         expect(utilityCompletion.hasAvailableUtilityCompletionAuth).toHaveBeenCalledTimes(4),
       );
       await advance(13);
+      expect(wakeSettled).toHaveBeenCalledTimes(1);
       expect(view(refused.scope)?.state).toBe("unavailable");
       expect(view(cooling.scope)?.state).toBe("updating");
       const resolveActive = activeRuns.resolveVisibleActiveSessionRunState;
@@ -1229,6 +1239,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       await vi.waitFor(() => expect(pair.map((signal) => signal.aborted)).toEqual([true, false]));
       expect(view(resumed.scope)?.state).toBe("stale");
       await advance(1);
+      expect(wakeSettled).toHaveBeenCalledTimes(2);
       expect(complete).toHaveBeenCalledTimes(2);
       await awaitPublication(
         () => firstCall.completion.resolve(result("Late")),

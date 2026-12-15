@@ -39,7 +39,11 @@ import {
   onSessionIdentityMutation,
   type SessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
-import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import {
+  AsyncWorkScope,
+  runOutsideAsyncWorkScope,
+  trackAsyncWork,
+} from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
@@ -679,12 +683,7 @@ export function createSessionActivitySummaries(deps: {
             deps.scheduler.schedule({
               id: "session-activity-summary-pump",
               atMs: earliest,
-              run: async () => {
-                pump();
-                while (running.size > 0) {
-                  await Promise.all(running);
-                }
-              },
+              run: pump,
             }),
           );
         }
@@ -704,7 +703,7 @@ export function createSessionActivitySummaries(deps: {
         })
         .finally(() => {
           running.delete(work);
-          pump();
+          runOutsideAsyncWorkScope(pump);
         });
       running.add(work);
     }

@@ -878,6 +878,9 @@ describe("google-interactions provider", () => {
       }).result();
       stopActivity();
       stopProgress();
+      if (!toolUse) {
+        expect(progress).toHaveBeenCalledTimes(2);
+      }
       expect(activity).toHaveBeenCalledTimes(content.length * 2 + progress.mock.calls.length);
       expect(result.content).toEqual(content);
       expect(result.stopReason).toBe(toolUse ? "toolUse" : "stop");
