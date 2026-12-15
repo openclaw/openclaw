@@ -392,7 +392,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   const attempt = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
-  return attempt?.errorIsProviderDiagnostic && attempt.reason === error.reason
+  return attempt?.errorIsProviderDiagnostic
     ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
     : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
 }

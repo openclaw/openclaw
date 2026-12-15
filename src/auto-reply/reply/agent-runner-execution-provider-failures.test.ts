@@ -1213,4 +1213,46 @@ describe("executeAgentTurn: provider failures", () => {
       /\n\nError details: Rate limit reached for requests$/u,
     );
   });
+
+  it("keeps the saved failure notice generic in groups unless details are enabled", async () => {
+    const agentEvents = await import("../../infra/agent-events.js");
+    const notices = () =>
+      vi
+        .mocked(agentEvents.emitAgentEvent)
+        .mock.calls.map(([event]) => (event.data as { errorNotice?: string }).errorNotice)
+        .filter((notice): notice is string => typeof notice === "string");
+    const error = () =>
+      new FailoverError("LLM request failed.", {
+        reason: "server_error",
+        rawError: "Upstream failed synthetic-private-tool-output",
+      });
+    vi.mocked(agentEvents.emitAgentEvent).mockClear();
+    await groupTurn(error(), false);
+    expect(notices().at(-1)).toBeDefined();
+    expect(notices().join("\n")).not.toContain("synthetic-private-tool-output");
+    vi.mocked(agentEvents.emitAgentEvent).mockClear();
+    await directTurn(error());
+    expect(notices().at(-1)).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
+  });
+
+  it("keeps the provider's reason on a returned rate-limit reply", async () => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [
+        {
+          isError: true,
+          text: '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached for requests"}}',
+        },
+      ],
+      meta: { durationMs: 0 },
+    });
+    const result = await executeTestTurn();
+    if (result.kind !== "success") {
+      throw new Error("Expected the returned rate limit to settle");
+    }
+    expect(result.runResult.payloads?.map((payload) => payload.text)).toEqual([
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: Rate limit reached for requests",
+    ]);
+  });
 });

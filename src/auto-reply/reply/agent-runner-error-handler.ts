@@ -10,7 +10,6 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
-  appendFailoverErrorDetail,
   renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
@@ -166,9 +165,13 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    const copy = payload.text;
     if (!summaryAsTitle) {
-      payload.text = appendFailoverErrorDetail(copy, err);
+      payload.text = appendAudienceFailureDetail(
+        payload.text,
+        err,
+        turn.sessionCtx,
+        params.runtimeConfig,
+      );
     }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
@@ -180,9 +183,6 @@ export async function handleAgentExecutionError(params: {
       }),
       ...terminalMetadata,
     });
-    if (!summaryAsTitle) {
-      payload.text = appendAudienceFailureDetail(copy, err, turn.sessionCtx, params.runtimeConfig);
-    }
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
     const replyExpectation = resolveReplyExpectation({

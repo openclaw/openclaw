@@ -15,6 +15,7 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import type { FailoverReason } from "../../agents/failover/signal.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
@@ -543,15 +544,20 @@ async function executeAgentTurnInternalLoop(
       }
     }
   }
-  if (isNonDirectConversationContext(params.sessionCtx)) {
-    const showDetail = runtimeConfig?.messages?.groupChat?.providerErrorDetails === true;
+  const groupChat = isNonDirectConversationContext(params.sessionCtx);
+  const showGroupDetail = runtimeConfig?.messages?.groupChat?.providerErrorDetails === true;
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
+    !groupChat
+      ? appendProviderErrorDetail(copy, raw, reason)
+      : showGroupDetail
+        ? appendProviderErrorDetail(copy, raw, reason, undefined, true)
+        : copy;
+  if (groupChat) {
     for (const payload of runResult.payloads ?? []) {
       const failure = getReplyPayloadMetadata(payload)?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
-        payload.text = showDetail
-          ? appendProviderErrorDetail(copy, failure?.rawError, failure?.reason, undefined, true)
-          : copy;
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
       }
     }
   }
@@ -585,7 +591,11 @@ async function executeAgentTurnInternalLoop(
       )?.failure;
       runResult.payloads = [
         markAgentRunFailureReplyPayload({
-          text: formattedErrorCandidate,
+          text: withDetail(
+            formattedErrorCandidate,
+            providerFailure?.rawError ?? errorCandidate,
+            candidateReason,
+          ),
           isError: true,
           ...(failure ? { failure } : {}),
         }),
