@@ -1,43 +1,76 @@
-/** Model-facing schema and input validation for the cron tool. */
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { Type, type TSchema } from "typebox";
+import {
+  AutomationOutcomeSchema,
+  AutomationResultSummarySchema,
+} from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
+import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
+import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
+import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
-  optionalFiniteNumberSchema,
   optionalNonNegativeIntegerSchema,
   optionalPositiveIntegerSchema,
   optionalStringEnum,
   stringEnum,
 } from "../schema/typebox.js";
+import type { CronToolOptions } from "./cron-tool.types.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
+
+export function resolveCronToolListing(
+  opts: CronToolOptions | undefined,
+  config: CronToolOptions["config"],
+) {
+  const callerScoped = !isCronModelManagementAllowed(config);
+  const selfRemoveOnly =
+    Boolean(opts?.selfRemoveOnlyJobId?.trim()) &&
+    (!opts?.agentSessionKey?.trim() || isCronSessionKey(opts.agentSessionKey));
+  return { callerScoped, selfRemoveOnly };
+}
+
+export const CRON_CREATION_PLAN_MAX_SLOTS = 24;
+export const CronCreationSlotsSchema = Type.Array(
+  Type.Object(
+    {
+      slotId: Type.String({ minLength: 1, maxLength: 64 }),
+      name: Type.String({ minLength: 1, maxLength: 200 }),
+    },
+    { additionalProperties: false },
+  ),
+  {
+    minItems: 1,
+    maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+    description: "Plan: ordered slots, with distinct IDs and user-facing names.",
+  },
+);
 
 export const REMINDER_CONTEXT_MESSAGES_MAX = 10;
 export const CRON_TOOL_LIST_MAX_LIMIT = 200;
-
-// Spell out job properties for the model-facing schema; runtime validation
-// still happens in normalizeCronJob* to avoid nested union schemas. One object
-// schema serves both add (full job) and update (partial patch; null clears) so
-// the near-duplicate shape ships once per prompt instead of twice (#121606).
 
 const CRON_ACTIONS = [
   "status",
   "list",
   "get",
+  "plan",
   "add",
   "update",
   "remove",
   "run",
   "runs",
-  "next_check",
   "wake",
+  "bind",
+  "scratch_get",
+  "scratch_set",
+  "record_result",
+  "next_check",
 ] as const;
 
-const CRON_SCHEDULE_KINDS = ["at", "every", "cron", "stream"] as const;
-// When cron.triggers.enabled is explicitly false, the scheduler rejects
-// stream schedules, script payloads, and condition triggers, so the
-// model-facing schema must not advertise them.
+const CRON_SELF_ACTIONS = ["status", "list", "get", "remove", "runs"] as const;
+
+const CRON_SCHEDULE_KINDS = ["at", "every", "cron", "stream", "event"] as const;
 const CRON_SCHEDULE_KINDS_TRIGGERS_DISABLED = ["at", "every", "cron"] as const;
 const CRON_WAKE_MODES = ["now", "next-heartbeat"] as const;
 const CRON_PAYLOAD_KINDS = ["systemEvent", "agentTurn", "script"] as const;
@@ -47,13 +80,11 @@ const CRON_RUN_MODES = ["due", "force"] as const;
 
 type CronToolSchemaOptions = {
   agentSessionKey?: string;
-  /**
-   * Whether cron.triggers.enabled is on for this deployment. When false, the
-   * trigger-gated surfaces (job trigger, script payloads, stream
-   * schedules) are omitted from the advertised schema so models cannot be
-   * tempted into calls the scheduler always rejects. Defaults to true so
-   * config-less callers keep the full surface.
-   */
+  management?: boolean;
+  allowCommandJobs?: boolean;
+  selfRemoveOnly?: boolean;
+  activeRun?: boolean;
+  nextCheckEnabled?: boolean;
   triggersEnabled?: boolean;
 };
 
@@ -68,15 +99,40 @@ function deliveryStringSchema(description: string) {
   return nullableStringSchema(`${description}, or null to clear`);
 }
 
-function createCronScheduleSchema(params: { triggersEnabled: boolean }): TSchema {
+function createCronScheduleSchema(params: {
+  triggersEnabled: boolean;
+  management: boolean;
+}): TSchema {
   return Type.Optional(
     Type.Object(
       {
         kind: optionalStringEnum(
-          params.triggersEnabled ? CRON_SCHEDULE_KINDS : CRON_SCHEDULE_KINDS_TRIGGERS_DISABLED,
+          [
+            ...(params.triggersEnabled
+              ? CRON_SCHEDULE_KINDS
+              : CRON_SCHEDULE_KINDS_TRIGGERS_DISABLED),
+            ...(params.management ? ["on-exit"] : []),
+          ],
           { description: "Schedule kind" },
         ),
-        at: Type.Optional(Type.String({ description: "ISO-8601 time (kind=at)" })),
+        ...(params.triggersEnabled
+          ? {
+              source: Type.Optional(
+                Type.String({ description: "Installed event-source plugin ID (kind=event)" }),
+              ),
+              options: Type.Optional(
+                Type.Record(Type.String(), Type.Unknown(), {
+                  description: "Event source options from its plugin catalog (kind=event)",
+                }),
+              ),
+            }
+          : {}),
+        at: Type.Optional(
+          Type.String({
+            description:
+              "One-shot ISO date/time. For local time, omit the offset and supply tz; do not convert to UTC.",
+          }),
+        ),
         everyMs: optionalPositiveIntegerSchema({
           description: "Interval ms (kind=every)",
           maximum: MAX_DATE_TIMESTAMP_MS,
@@ -88,32 +144,43 @@ function createCronScheduleSchema(params: { triggersEnabled: boolean }): TSchema
         expr: Type.Optional(
           Type.String({
             description:
-              'Cron wall-time expr; never UTC-convert. Missing tz=Gateway local. Example "0 18 * * *", "Asia/Shanghai".',
+              'Cron wall-time expr; never UTC-convert. Missing tz preserves the existing cron timezone on update; otherwise Gateway local. Example "0 18 * * *", "Asia/Shanghai".',
           }),
         ),
         tz: Type.Optional(
           Type.String({
             description:
-              'IANA timezone for wall-clock fields; missing=Gateway host local timezone. Example "Asia/Shanghai".',
+              'IANA zone for at/cron wall-clock fields, e.g. "Asia/Shanghai". Without tz: offsetless at is UTC; cron keeps its zone on update, otherwise Gateway host local timezone.',
           }),
         ),
         staggerMs: optionalNonNegativeIntegerSchema({
           description: "Jitter ms (kind=cron)",
           maximum: MAX_DATE_TIMESTAMP_MS,
         }),
-        ...(params.triggersEnabled
+        ...(params.triggersEnabled || params.management
           ? {
               command: Type.Optional(
-                Type.Array(Type.String({ minLength: 1 }), {
-                  minItems: 1,
-                  description:
-                    "Supervised source argv (kind=stream; disabled when cron.triggers.enabled=false)",
-                }),
+                Type.Union(
+                  [
+                    Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+                    ...(params.management ? [Type.String()] : []),
+                  ],
+                  {
+                    description:
+                      "Supervised source argv (kind=stream; disabled when cron.triggers.enabled=false)",
+                  },
+                ),
               ),
               cwd: Type.Optional(Type.String({ description: "Working directory (kind=stream)" })),
-              mode: optionalStringEnum(["line", "match"] as const),
+              mode: optionalStringEnum(["line", "match"] as const, {
+                description:
+                  "Stream output: line accepts every line; match uses the match regex without a trigger script",
+              }),
               match: Type.Optional(
-                Type.String({ description: "Regex source (stream match mode)" }),
+                Type.String({
+                  description:
+                    "Regex source for mode=match, e.g. ERROR; matching output is appended to the payload",
+                }),
               ),
               batchMs: optionalNonNegativeIntegerSchema(),
               maxBatchBytes: optionalNonNegativeIntegerSchema(),
@@ -149,16 +216,29 @@ export function assertCronPacingInput(value: unknown): void {
   parseCronPacingBounds(value as CronPacing);
 }
 
-function createCronPayloadSchema(params: { triggersEnabled: boolean }): TSchema {
+function createCronPayloadSchema(params: {
+  triggersEnabled: boolean;
+  management: boolean;
+}): TSchema {
   return Type.Optional(
     Type.Object(
       {
         kind: optionalStringEnum(
-          params.triggersEnabled ? CRON_PAYLOAD_KINDS : CRON_PAYLOAD_KINDS_TRIGGERS_DISABLED,
+          [
+            ...(params.triggersEnabled ? CRON_PAYLOAD_KINDS : CRON_PAYLOAD_KINDS_TRIGGERS_DISABLED),
+            ...(params.management ? ["command"] : []),
+          ],
           { description: "Payload kind" },
         ),
         text: Type.Optional(Type.String({ description: "systemEvent text" })),
         message: Type.Optional(Type.String({ description: "agentTurn prompt" })),
+        ...(params.management
+          ? {
+              argv: Type.Optional(
+                Type.Array(Type.String(), { description: "Existing command job argv" }),
+              ),
+            }
+          : {}),
         ...(params.triggersEnabled
           ? {
               script: Type.Optional(Type.String({ description: "Headless code-mode script" })),
@@ -166,7 +246,12 @@ function createCronPayloadSchema(params: { triggersEnabled: boolean }): TSchema 
           : {}),
         model: nullableStringSchema("Model override, or null to clear"),
         thinking: Type.Optional(Type.String({ description: "Thinking override" })),
-        timeoutSeconds: optionalFiniteNumberSchema({ minimum: 0 }),
+        timeoutSeconds: Type.Optional(
+          Type.Union([Type.Number({ minimum: 0 }), Type.Null()], {
+            description:
+              "Timeout seconds (0 = none); null restores the default on update (omission preserves it)",
+          }),
+        ),
         ...(params.triggersEnabled
           ? {
               toolBudget: optionalPositiveIntegerSchema({
@@ -179,11 +264,21 @@ function createCronPayloadSchema(params: { triggersEnabled: boolean }): TSchema 
             description: "Lightweight bootstrap context (skip full workspace context)",
           }),
         ),
+        includeReasoning: Type.Optional(
+          Type.Boolean({ description: "Include reasoning with a meaningful delivered result" }),
+        ),
+        skipIfScratchEmpty: Type.Optional(
+          Type.Boolean({
+            description: "agentTurn: skip a run whose scratch checklist is explicitly empty",
+          }),
+        ),
         allowUnsafeExternalContent: Type.Optional(
           Type.Boolean({ description: "Allow untrusted external content in prompt" }),
         ),
         fallbacks: nullableStringArraySchema("Fallback models, or null to clear"),
-        toolsAllow: nullableStringArraySchema("Allowed tool ids, or null to clear"),
+        toolsAllow: nullableStringArraySchema(
+          'Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store ["*"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy.',
+        ),
       },
       { additionalProperties: true },
     ),
@@ -228,11 +323,21 @@ function createCronDeliverySchema(): TSchema {
     Type.Object(
       {
         mode: optionalStringEnum(CRON_DELIVERY_MODES, { description: "Delivery mode" }),
+        target: Type.Optional(
+          Type.Union([Type.Literal("owner"), Type.Null()], {
+            description: "owner: resolve the owner's direct message at delivery, never a group",
+          }),
+        ),
+        directPolicy: Type.Optional(
+          Type.Union([stringEnum(["allow", "block"]), Type.Null()], {
+            description: "block: never deliver to a direct message",
+          }),
+        ),
         channel: deliveryStringSchema("Delivery channel"),
         to: deliveryStringSchema("Delivery target"),
         threadId: Type.Optional(
           Type.Union([Type.String(), Type.Number(), Type.Null()], {
-            description: "Thread/topic id",
+            description: "Thread/topic id; set only when the user names that topic",
           }),
         ),
         bestEffort: Type.Optional(
@@ -259,44 +364,64 @@ function createCronDeliverySchema(): TSchema {
   );
 }
 
-// Omitting `failureAlert` means "leave defaults/unchanged"; `false` disables regular alerts.
-// Runtime handles `failureAlert === false` in cron/service/failure-alerts.ts.
-// The schema declares `type: "object"` to stay compatible with providers that
-// enforce an OpenAPI 3.0 subset (e.g. Gemini via GitHub Copilot).  The
-// description tells the LLM that `false` is also accepted.
 function createCronFailureAlertSchema(): TSchema {
   return Type.Optional(
-    Type.Unsafe<Record<string, unknown> | false>({
-      type: "object",
-      properties: {
-        after: optionalPositiveIntegerSchema({
-          description:
-            "Consecutive execution failures before alert; delivery failures bypass this threshold",
-        }),
-        channel: Type.Optional(Type.String({ description: "Alert channel" })),
-        to: Type.Optional(Type.String({ description: "Alert target" })),
-        cooldownMs: optionalNonNegativeIntegerSchema({ description: "Alert cooldown ms" }),
-        includeSkipped: Type.Optional(Type.Boolean({ description: "Count skipped runs." })),
-        mode: optionalStringEnum(["announce", "webhook"] as const),
-        accountId: Type.Optional(Type.String()),
+    Type.Union(
+      [
+        Type.Object(
+          {
+            after: optionalPositiveIntegerSchema({
+              description:
+                "Consecutive execution failures before alert; delivery failures bypass this threshold",
+            }),
+            channel: Type.Optional(Type.String({ description: "Alert channel" })),
+            to: Type.Optional(Type.String({ description: "Alert target" })),
+            cooldownMs: optionalNonNegativeIntegerSchema({ description: "Alert cooldown ms" }),
+            includeSkipped: Type.Optional(Type.Boolean({ description: "Count skipped runs." })),
+            mode: optionalStringEnum(["announce", "webhook"] as const),
+            accountId: Type.Optional(Type.String()),
+          },
+          { additionalProperties: true },
+        ),
+        Type.Literal(false),
+        Type.Null(),
+      ],
+      {
+        description:
+          "Failure alert policy/route override; null clears. Route-backed jobs default to after=2 for execution failures and cooldownMs=3600000 for all failure alerts; false disables execution/delivery alerts but not the auto-disable safety notice.",
       },
-      additionalProperties: true,
-      description:
-        "Failure alert policy/route override. Route-backed jobs default to after=2 for execution failures and cooldownMs=3600000 for all failure alerts; false disables execution/delivery alerts but not the auto-disable safety notice.",
-    }),
+    ),
   );
 }
 
-// Flattened schema: runtime validates per-action requirements.
 export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
+  return cronToolSchemas(options);
+}
+
+const cronToolSchemas = createCachedToolSchema({
+  key: (options?: CronToolSchemaOptions) =>
+    JSON.stringify([
+      options?.triggersEnabled !== false,
+      options?.management === true,
+      options?.allowCommandJobs !== false,
+      options?.selfRemoveOnly === true,
+      options?.activeRun === true,
+      options?.nextCheckEnabled === true,
+      Boolean(options?.agentSessionKey?.trim()),
+    ]),
+  build: buildCronToolSchema,
+});
+
+function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   const triggersEnabled = options?.triggersEnabled !== false;
+  const management = options?.management === true;
   const job = Type.Optional(
     Type.Object(
       {
         name: Type.Optional(Type.String({ description: "Job name" })),
         declarationKey: Type.Optional(
           Type.String({
-            description: "Idempotent declaration key (add only).",
+            description: "Key to avoid duplicate declarations (add only).",
             minLength: 1,
             maxLength: 200,
           }),
@@ -315,19 +440,55 @@ export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
             { additionalProperties: false },
           ),
         ),
-        schedule: createCronScheduleSchema({ triggersEnabled }),
+        schedule: createCronScheduleSchema({
+          triggersEnabled,
+          management: management && options?.allowCommandJobs !== false,
+        }),
         pacing: createCronPacingSchema(),
+        activeHours: Type.Optional(
+          Type.Union(
+            [
+              Type.Object(
+                {
+                  start: Type.String(),
+                  end: Type.String(),
+                  timezone: Type.Optional(Type.String()),
+                },
+                { additionalProperties: false },
+              ),
+              Type.Null(),
+            ],
+            { description: "End-exclusive execution window, manual runs included" },
+          ),
+        ),
+        cyberAccessProgram: Type.Optional(
+          Type.Union([CyberAccessProgramSchema, Type.Null()], {
+            description:
+              "Access for this scheduled agent turn: standard, daybreak_blue, or daybreak_red. Subject to current role and account grants at execution. Null clears the override.",
+          }),
+        ),
+        idleOnly: Type.Optional(
+          Type.Union([Type.Boolean(), Type.Null()], {
+            description:
+              "True waits for agent-wide quiet, including other cron jobs and foreground sessions, not just the target session; continuations may defer indefinitely on busy shared agents. False/unset uses normal admission; null clears.",
+          }),
+        ),
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         sessionTarget: Type.Optional(
           Type.String({
-            description: "main | isolated | current (agentTurn default) | session:<id>",
+            description:
+              "current | isolated | main | session:<key>; omitted = current for agentTurn, main for systemEvent",
           }),
         ),
-        wakeMode: optionalStringEnum(CRON_WAKE_MODES, { description: "Wake timing" }),
-        payload: createCronPayloadSchema({ triggersEnabled }),
+        wakeMode: optionalStringEnum(CRON_WAKE_MODES, {
+          description: 'main jobs: "now" (default) or "next-heartbeat"',
+        }),
+        payload: createCronPayloadSchema({
+          triggersEnabled,
+          management: management && options?.allowCommandJobs !== false,
+        }),
         delivery: createCronDeliverySchema(),
-        // Session-scoped updates reject retargeting; do not advertise it to the model.
-        ...(!options?.agentSessionKey?.trim()
+        ...(management || !options?.agentSessionKey?.trim()
           ? { agentId: nullableStringSchema("Agent id, or null to clear it") }
           : {}),
         description: Type.Optional(Type.String({ description: "Human description" })),
@@ -348,21 +509,81 @@ export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       },
     ),
   );
-  return Type.Object(
+  const schema = Type.Object(
     {
-      action: stringEnum(CRON_ACTIONS),
+      action: stringEnum(
+        options?.selfRemoveOnly
+          ? [
+              ...CRON_ACTIONS.filter((action) =>
+                CRON_SELF_ACTIONS.some((allowed) => allowed === action),
+              ),
+              ...(options.activeRun
+                ? [
+                    "scratch_get",
+                    "scratch_set",
+                    "record_result",
+                    ...(options.nextCheckEnabled ? ["next_check"] : []),
+                  ]
+                : []),
+            ]
+          : CRON_ACTIONS,
+      ),
       ...gatewayCallOptionSchemaProperties(),
-      includeDisabled: Type.Optional(Type.Boolean()),
+      ...(!options?.selfRemoveOnly
+        ? {
+            names: Type.Optional(
+              Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+                minItems: 1,
+                maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+                description:
+                  "Plan: supply all automation names from the request in order, even for one job.",
+              }),
+            ),
+            position: optionalPositiveIntegerSchema({
+              maximum: CRON_CREATION_PLAN_MAX_SLOTS,
+              description: "Add: one-based position in your plan; omit for a single job.",
+            }),
+            slots: Type.Optional(CronCreationSlotsSchema),
+            planId: Type.Optional(
+              Type.String({
+                description: "Optional explicit binding for callers using slots instead of names.",
+              }),
+            ),
+            slotId: Type.Optional(
+              Type.String({
+                description: "Optional explicit slot binding; not needed with names and position.",
+              }),
+            ),
+          }
+        : {}),
+      includeDisabled: Type.Optional(
+        Type.Boolean({ description: "List: false by default; true includes disabled saved jobs." }),
+      ),
       limit: optionalPositiveIntegerSchema({
         maximum: CRON_TOOL_LIST_MAX_LIMIT,
-        description: 'Maximum jobs returned by action="list"',
+        description: 'Maximum jobs or runs returned by action="list" or action="runs"',
       }),
       offset: optionalNonNegativeIntegerSchema({
-        description: 'Job offset for action="list"; use nextOffset to load the next page',
+        description:
+          "Use nextOffset for the next list, runs, or scratch_get page (scratch_get also requires expectedRevision).",
       }),
       job,
+      toolsAllowMode: Type.Optional(
+        Type.Literal("exact", {
+          description:
+            'Add/update: use "exact" to keep the requested toolsAllow without configured default tools. Omitted adds cron.defaultTools before policy checks. An explicit [] always stays tool-less.',
+        }),
+      ),
       jobId: Type.Optional(Type.String()),
       id: Type.Optional(Type.String()),
+      content: Type.Optional(Type.Union([Type.String({ maxLength: 262144 }), Type.Null()])),
+      expectedRevision: optionalNonNegativeIntegerSchema(),
+      maxChars: optionalPositiveIntegerSchema({
+        description:
+          "scratch_get: smaller page size in UTF-16 units for retrying a cut read at the same offset.",
+      }),
+      outcome: Type.Optional(AutomationOutcomeSchema),
+      summary: Type.Optional(AutomationResultSummarySchema),
       in: Type.Optional(
         Type.String({
           description: 'Relative duration for action="next_check" (for example, "15m")',
@@ -376,8 +597,15 @@ export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         description:
           'Run mode for action="run": omitted defaults to "due"; use "force" to trigger now.',
       }),
+      runId: Type.Optional(
+        Type.String({ description: 'Run id from action="run" to read with action="runs"' }),
+      ),
       contextMessages: Type.Optional(
-        Type.Integer({ minimum: 0, maximum: REMINDER_CONTEXT_MESSAGES_MAX }),
+        Type.Integer({
+          minimum: 0,
+          maximum: REMINDER_CONTEXT_MESSAGES_MAX,
+          description: "Embed this many recent chat lines in reminder text",
+        }),
       ),
       agentId: Type.Optional(
         Type.String({
@@ -394,4 +622,19 @@ export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
     },
     { additionalProperties: true },
   );
+  if (options?.selfRemoveOnly) {
+    return Type.Pick(schema, [
+      "action",
+      "timeoutMs",
+      "includeDisabled",
+      "jobId",
+      "id",
+      "in",
+      "runId",
+      ...(options.activeRun
+        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+        : []),
+    ]);
+  }
+  return schema;
 }

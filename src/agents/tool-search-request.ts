@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Guard } from "typebox/guard";
+import { readDispatchCall, readDispatchId } from "../../packages/agent-core/src/dispatch-call.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
   MAX_TOOL_SEARCH_BATCH_QUERY_BYTES,
@@ -7,8 +8,35 @@ import {
   MAX_TOOL_SEARCH_RESULTS,
   type ToolSearchConfig,
   type ToolSearchRequest,
-} from "./tool-search-types.js";
+} from "./tool-search-protocol.js";
+import type { ToolSearchCatalogSession } from "./tool-search-types.js";
 import { asToolParamsRecord, ToolInputError } from "./tools/common.js";
+
+export function readToolSearchId(args: unknown): string {
+  const id = readDispatchId(args);
+  if (id === undefined) {
+    throw new ToolInputError("id must be a non-empty string.");
+  }
+  return id;
+}
+
+export function readToolSearchCallArgs(
+  args: unknown,
+  catalog?: ToolSearchCatalogSession,
+): { id: string; input: unknown } {
+  const call = readDispatchCall(
+    args,
+    catalog &&
+      ((value) =>
+        catalog.entries
+          .filter((entry) => entry.id === value || entry.name === value)
+          .map((entry) => entry.id)),
+  );
+  if ("error" in call) {
+    throw new ToolInputError(call.error);
+  }
+  return call;
+}
 
 export function readToolSearchLimit(value: unknown, config: ToolSearchConfig): number {
   if (value === undefined) {
@@ -20,26 +48,11 @@ export function readToolSearchLimit(value: unknown, config: ToolSearchConfig): n
   return Math.min(value, config.maxSearchLimit);
 }
 
-function readBatchToolSearchQuery(value: unknown, field: string, maxGraphemes?: number): string {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new ToolInputError(`${field} must be a non-empty string.`);
-  }
-  const query = value.trim();
-  if (maxGraphemes !== undefined && !Guard.IsMaxLength(query, maxGraphemes)) {
-    throw new ToolInputError(`${field} must not exceed ${maxGraphemes} characters.`);
-  }
-  return query;
-}
-
 function readToolSearchArgs(
-  args: unknown,
+  params: Record<string, unknown>,
+  query: string,
   config: ToolSearchConfig,
 ): { query: string; limit: number } {
-  const params = asToolParamsRecord(args);
-  const query = params.query;
-  if (typeof query !== "string") {
-    throw new ToolInputError("query must be a string.");
-  }
   const options = isRecord(params.options) ? params.options : undefined;
   return {
     query,
@@ -47,46 +60,45 @@ function readToolSearchArgs(
   };
 }
 
-export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): ToolSearchRequest {
-  const params = asToolParamsRecord(args);
-  const hasQuery = params.query !== undefined;
-  const hasQueries = params.queries !== undefined;
-  if (hasQuery === hasQueries) {
-    throw new ToolInputError("provide exactly one of query or queries.");
+type BatchToolSearchEntry = { query: string; limit: number };
+
+function readBatchToolSearchEntry(
+  value: unknown,
+  index: number,
+  config: ToolSearchConfig,
+): BatchToolSearchEntry {
+  if (!isRecord(value)) {
+    throw new ToolInputError(`queries[${index}] must be an object.`);
   }
-  if (hasQuery) {
-    return { kind: "single", search: readToolSearchArgs(params, config) };
+  const rawQuery = value.query;
+  const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
+  if (!query) {
+    throw new ToolInputError(`queries[${index}].query must be a non-empty string.`);
   }
-  if (params.limit !== undefined || params.options !== undefined) {
-    throw new ToolInputError("set limit on each batch query, not on the batch request.");
+  if (!Guard.IsMaxLength(query, MAX_TOOL_SEARCH_BATCH_QUERY_GRAPHEMES)) {
+    throw new ToolInputError(
+      `queries[${index}].query must not exceed ${MAX_TOOL_SEARCH_BATCH_QUERY_GRAPHEMES} characters.`,
+    );
   }
-  if (!Array.isArray(params.queries) || params.queries.length === 0) {
-    throw new ToolInputError("queries must be a non-empty array.");
+  try {
+    return { query, limit: readToolSearchLimit(value.limit, config) };
+  } catch (error) {
+    if (error instanceof ToolInputError) {
+      throw new ToolInputError(`queries[${index}].${error.message}`);
+    }
+    throw error;
   }
-  if (params.queries.length > MAX_TOOL_SEARCH_BATCH_QUERIES) {
+}
+
+function readBatchToolSearchRequest(
+  searches: BatchToolSearchEntry[],
+  config: ToolSearchConfig,
+): ToolSearchRequest {
+  if (searches.length > MAX_TOOL_SEARCH_BATCH_QUERIES) {
     throw new ToolInputError(
       `queries may contain at most ${MAX_TOOL_SEARCH_BATCH_QUERIES} entries.`,
     );
   }
-
-  const searches = params.queries.map((value, index) => {
-    if (!isRecord(value)) {
-      throw new ToolInputError(`queries[${index}] must be an object.`);
-    }
-    const query = readBatchToolSearchQuery(
-      value.query,
-      `queries[${index}].query`,
-      MAX_TOOL_SEARCH_BATCH_QUERY_GRAPHEMES,
-    );
-    try {
-      return { query, limit: readToolSearchLimit(value.limit, config) };
-    } catch (error) {
-      if (error instanceof ToolInputError) {
-        throw new ToolInputError(`queries[${index}].${error.message}`);
-      }
-      throw error;
-    }
-  });
   const requestedResults = searches.reduce((total, search) => total + search.limit, 0);
   if (requestedResults > MAX_TOOL_SEARCH_RESULTS) {
     throw new ToolInputError(
@@ -101,4 +113,40 @@ export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): 
     );
   }
   return { kind: "batch", searches };
+}
+
+export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): ToolSearchRequest {
+  const params = asToolParamsRecord(args);
+  const query = params.query;
+  const queries = params.queries;
+  const hasQuery = query != null;
+  const hasQueries = queries != null;
+  if (!hasQuery && !hasQueries) {
+    throw new ToolInputError("provide query or queries.");
+  }
+  if (queries != null && !Array.isArray(queries)) {
+    throw new ToolInputError("queries must be a non-empty array.");
+  }
+  const batchEntries = queries ?? [];
+  if (query != null && typeof query !== "string") {
+    throw new ToolInputError("query must be a string.");
+  }
+  const singleQuery = query?.trim() ? query : undefined;
+  if (batchEntries.length === 0) {
+    if (query == null || (singleQuery === undefined && hasQueries)) {
+      throw new ToolInputError("queries must be a non-empty array.");
+    }
+    return { kind: "single", search: readToolSearchArgs(params, query, config) };
+  }
+  if (singleQuery === undefined && (params.limit != null || params.options !== undefined)) {
+    throw new ToolInputError("set limit on each batch query, not on the batch request.");
+  }
+  const searches = batchEntries.map((value, index) =>
+    readBatchToolSearchEntry(value, index, config),
+  );
+  if (singleQuery !== undefined) {
+    const single = readToolSearchArgs(params, singleQuery, config);
+    searches.unshift({ query: single.query.trim(), limit: single.limit });
+  }
+  return readBatchToolSearchRequest(searches, config);
 }

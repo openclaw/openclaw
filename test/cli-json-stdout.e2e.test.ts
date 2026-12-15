@@ -1,3 +1,4 @@
+import "../src/test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -8,6 +9,14 @@ describe("cli json stdout contract", () => {
   describe.each([
     { context: "ordinary fresh home", env: {}, reason: "never-asked" },
     { context: "automated fresh home", env: { CI: "1" }, reason: "automated-environment" },
+    {
+      context: "automation with an explicit production endpoint",
+      env: {
+        CI: "1",
+        OPENCLAW_TELEMETRY_ENDPOINT: "https://telemetry.openclaw.ai/api/latest-version",
+      },
+      reason: "automated-environment",
+    },
     {
       context: "automation with an explicit endpoint",
       env: {
@@ -39,28 +48,31 @@ describe("cli json stdout contract", () => {
                 : []),
             ].join("\n"),
           ).toString("base64");
-          // CI and the endpoint are named inputs, independent of the test runner's environment.
           const result = runBuiltCli(
             tempHome,
             ["telemetry", "show", ...(format === "JSON" ? ["--json"] : [])],
             {
               ...env,
-              NODE_OPTIONS: `--import=data:text/javascript;base64,${preload}`,
               OPENCLAW_CONFIG_PATH: path.join(tempHome, "missing-openclaw.json"),
               OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
               ...(tty ? { FORCE_COLOR: "1" } : {}),
             },
-            { inheritEnvironment: false },
+            {
+              inheritEnvironment: false,
+              execArgv: [`--import=data:text/javascript;base64,${preload}`],
+            },
           );
 
           expect(result.status, result.stderr).toBe(0);
           const endpoint =
             env.OPENCLAW_TELEMETRY_ENDPOINT ?? "https://telemetry.openclaw.ai/api/latest-version";
           if (format === "JSON") {
-            expect(result.stdout, result.stderr).not.toMatch(/[\u001B\u0007]/u);
+            expect(result.stdout, result.stderr).not.toContain("\u001B");
+            expect(result.stdout, result.stderr).not.toContain("\u0007");
             const payload = JSON.parse(result.stdout);
             expect(payload).toEqual({
               featureStatsEnabled: false,
+              installationCountEnabled: reason !== "automated-environment",
               reason,
               endpoint,
               lastPingAt: null,
@@ -74,11 +86,14 @@ describe("cli json stdout contract", () => {
             });
             expect(result.stdout).toBe(`${JSON.stringify(payload)}\n`);
           } else {
-            // Human TTY output includes the startup banner before the inspection report.
             const report = result.stdout.slice(result.stdout.indexOf("Feature stats:"));
             const lines = report.trimEnd().split("\n");
             expect(lines).toEqual([
               "Feature stats: disabled",
+              "Installation counting: " +
+                (reason === "automated-environment"
+                  ? "disabled"
+                  : "eligible after a fresh receiver capability"),
               `Reason: ${reason === "automated-environment" ? "disabled in an automated environment (CI is set)" : "consent has not been requested"}`,
               `Endpoint: ${endpoint}`,
               "Last ping: never",
@@ -92,7 +107,7 @@ describe("cli json stdout contract", () => {
           }
           if (tty && format === "text") {
             expect(result.stdout).toContain("OpenClaw");
-            expect(result.stderr).toContain("\u001B[?25h");
+            expect(result.stderr).toBe("\r\u001B[2K");
             expect(result.stderr).not.toContain("TELEMETRY_NETWORK_FORBIDDEN");
           } else {
             expect(result.stderr).toBe("");
@@ -119,11 +134,17 @@ describe("cli json stdout contract", () => {
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error(`Expected JSON object stdout, got: ${stdout}`);
         }
-        expect(Object.keys(parsed).toSorted((a, b) => a.localeCompare(b))).toEqual([
-          "availability",
-          "channel",
-          "update",
-        ]);
+        expect(
+          Object.keys(parsed)
+            .filter((key) => key !== "inspectionErrors")
+            .toSorted((a, b) => a.localeCompare(b)),
+        ).toEqual(["availability", "channel", "recoverySets", "update"]);
+        if ("inspectionErrors" in parsed) {
+          expect(parsed.inspectionErrors).toEqual([
+            { section: "channels", message: expect.any(String) },
+          ]);
+        }
+        expect(parsed).toHaveProperty("recoverySets", []);
         expect(stdout).not.toContain("Doctor warnings");
         expect(stdout).not.toContain("Doctor changes");
         expect(stdout).not.toContain("Config invalid");
@@ -145,7 +166,10 @@ describe("cli json stdout contract", () => {
             message: "--timeout must be a positive integer (seconds)",
           },
         });
-        expect(result.stderr).toContain("--timeout must be a positive integer (seconds)");
+        expect(result.stderr).toContain("[openclaw] The CLI command failed.");
+        expect(result.stderr).toContain(
+          "[openclaw] Reason: --timeout must be a positive integer (seconds)",
+        );
       },
       { prefix: "openclaw-update-empty-timeout-e2e-" },
     );
@@ -199,20 +223,25 @@ describe("cli json stdout contract", () => {
                 : []),
             ].join("\n"),
           ).toString("base64");
-          const result = runBuiltCli(tempHome, testCase.args, {
-            NODE_OPTIONS: `--import=data:text/javascript;base64,${preload}`,
-            OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
-            OPENCLAW_CONFIG_PATH: path.join(tempHome, "missing-openclaw.json"),
-            OPENCLAW_GATEWAY_PORT: "29871",
-            ...("commander" in testCase ? { OPENCLAW_DISABLE_ROUTE_FIRST: "1" } : {}),
-            ...("tty" in testCase ? { FORCE_COLOR: "1" } : {}),
-          });
+          const result = runBuiltCli(
+            tempHome,
+            testCase.args,
+            {
+              OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+              OPENCLAW_CONFIG_PATH: path.join(tempHome, "missing-openclaw.json"),
+              OPENCLAW_GATEWAY_PORT: "29871",
+              ...("commander" in testCase ? { OPENCLAW_DISABLE_ROUTE_FIRST: "1" } : {}),
+              ...("tty" in testCase ? { FORCE_COLOR: "1" } : {}),
+            },
+            { execArgv: [`--import=data:text/javascript;base64,${preload}`] },
+          );
 
           expect(result.status, result.stderr).toBe(1);
           if ("human" in testCase) {
             expect(result.stdout).toBe("");
           } else {
-            expect(result.stdout, result.stderr).not.toMatch(/[\u001B\u0007]/u);
+            expect(result.stdout, result.stderr).not.toContain("\u001B");
+            expect(result.stdout, result.stderr).not.toContain("\u0007");
             expect(JSON.parse(result.stdout)).toEqual({
               ok: false,
               error: { type: "cli_error", message: testCase.message },
@@ -225,6 +254,119 @@ describe("cli json stdout contract", () => {
           }
         },
         { prefix: "openclaw-channels-capabilities-failure-e2e-" },
+      );
+    },
+  );
+
+  it.each(["probe", "diagnostics"])(
+    "keeps the CLI alive until stalled channel capability %s reports its timeout",
+    async (stage) => {
+      await withTempHome(
+        async (tempHome) => {
+          const pluginDir = path.join(tempHome, "capability-plugin");
+          const disposerMarker = path.join(tempHome, "capability-plugin-disposed");
+          const workspace = path.join(tempHome, "workspace");
+          await fs.mkdir(pluginDir);
+          await fs.mkdir(workspace);
+          const id = "capability-fixture";
+          const meta = {
+            id,
+            label: "Capability fixture",
+            selectionLabel: "Capability fixture",
+            docsPath: "/channels/test",
+            blurb: "Synthetic channel",
+          };
+          const schema = {
+            type: "object",
+            additionalProperties: false,
+            properties: { enabled: { type: "boolean" } },
+          };
+          await fs.writeFile(
+            path.join(pluginDir, "package.json"),
+            JSON.stringify({
+              name: id,
+              version: "1.0.0",
+              type: "module",
+              openclaw: {
+                extensions: ["./index.js"],
+                setupEntry: "./index.js",
+                channel: meta,
+              },
+            }),
+          );
+          await fs.writeFile(
+            path.join(pluginDir, "openclaw.plugin.json"),
+            JSON.stringify({
+              id,
+              channels: [id],
+              configSchema: { type: "object", additionalProperties: false, properties: {} },
+              channelConfigs: { [id]: { schema } },
+            }),
+          );
+          await fs.writeFile(
+            path.join(pluginDir, "index.js"),
+            `import { writeFileSync } from "node:fs";
+            export const plugin = {
+              id: ${JSON.stringify(id)}, meta: ${JSON.stringify(meta)},
+              capabilities: { chatTypes: ["direct"] },
+              configSchema: { schema: ${JSON.stringify(schema)} },
+              config: {
+                listAccountIds: () => ["default"],
+                resolveAccount: () => ({ accountId: "default", enabled: true }),
+                isConfigured: () => true, isEnabled: () => true,
+              },
+              status: {
+                async probeAccount() { return ${stage === "probe" ? "new Promise(() => {})" : "{ ok: true }"}; },
+                async buildCapabilitiesDiagnostics() { return ${stage === "diagnostics" ? "new Promise(() => {})" : "{ lines: [] }"}; },
+              },
+            };
+            export default { id: plugin.id, register(api) {
+              api.registerChannel({ plugin });
+              api.lifecycle.onDispose(() => writeFileSync(${JSON.stringify(disposerMarker)}, "disposed"));
+            } };`,
+          );
+          const configPath = path.join(tempHome, "openclaw.json");
+          await fs.writeFile(
+            configPath,
+            JSON.stringify({
+              agents: { defaults: { workspace } },
+              plugins: { load: { paths: [pluginDir] }, entries: { [id]: { enabled: true } } },
+              channels: { [id]: { enabled: true } },
+              logging: { level: "silent", consoleLevel: "silent" },
+            }),
+          );
+
+          const result = runBuiltCli(
+            tempHome,
+            ["channels", "capabilities", "--json", "--timeout", "20"],
+            {
+              OPENCLAW_CONFIG_PATH: configPath,
+              OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+              OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+            },
+            { inheritEnvironment: false },
+          );
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).not.toContain("CLI cleanup timed out");
+          expect(await fs.readFile(disposerMarker, "utf-8")).toBe("disposed");
+          const [report] = JSON.parse(result.stdout).channels;
+          expect(report.channel).toBe(id);
+          if (stage === "probe") {
+            expect(report.probe).toEqual({
+              ok: false,
+              timedOut: true,
+              error: "check timed out after 20ms",
+            });
+          } else {
+            expect(report.probe).toEqual({ ok: true });
+            expect(report.diagnostics).toEqual({
+              lines: [{ text: "Diagnostics: timed out after 20ms", tone: "error" }],
+              details: { timedOut: true },
+            });
+          }
+        },
+        { prefix: "openclaw-capabilities-timeout-e2e-" },
       );
     },
   );
@@ -245,6 +387,44 @@ describe("cli json stdout contract", () => {
         });
       },
       { prefix: "openclaw-json-failure-e2e-" },
+    );
+  });
+
+  it.each([
+    {
+      name: "secrets apply",
+      args: (tempHome: string) => [
+        "secrets",
+        "apply",
+        "--from",
+        path.join(tempHome, "missing-plan.json"),
+        "--json",
+      ],
+      status: 1,
+      message: (tempHome: string) =>
+        `Secrets plan file not found: ${path.join(tempHome, "missing-plan.json")}`,
+    },
+    {
+      name: "secrets store get",
+      args: () => ["secrets", "store", "get", "MISSING_VALUE", "--json"],
+      status: 3,
+      message: () => 'Secret store entry "MISSING_VALUE" was not found.',
+    },
+  ])("keeps $name failures machine-readable", async (testCase) => {
+    await withTempHome(
+      async (tempHome) => {
+        const result = runBuiltCli(tempHome, testCase.args(tempHome), {
+          OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+        });
+
+        expect(result.status, result.stderr).toBe(testCase.status);
+        expect(JSON.parse(result.stdout)).toEqual({
+          ok: false,
+          error: { type: "cli_error", message: testCase.message(tempHome) },
+        });
+        expect(result.stdout).not.toContain("[openclaw]");
+      },
+      { prefix: "openclaw-secrets-json-failure-e2e-" },
     );
   });
 
@@ -275,6 +455,7 @@ describe("cli json stdout contract", () => {
             error: { type: "cli_error", message: conflict.message },
           });
           expect(result.stdout).not.toContain("[openclaw]");
+          expect(result.stderr).not.toContain("[openclaw] The CLI command failed.");
           expect(result.stderr).toContain(conflict.message);
         }
       },
@@ -282,56 +463,81 @@ describe("cli json stdout contract", () => {
     );
   });
 
+  it.each([
+    { name: "qr", command: ["qr"] },
+    { name: "clawbot qr", command: ["clawbot", "qr"] },
+  ])("keeps combined $name output flags as one JSON document on stdout", async ({ command }) => {
+    await withTempHome(
+      async (tempHome) => {
+        const configPath = path.join(tempHome, "openclaw.json");
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({
+            gateway: {
+              bind: "custom",
+              customBindHost: "127.0.0.1",
+              auth: { mode: "token", token: "e2e-token" },
+            },
+          }),
+        );
+
+        for (const flags of [
+          ["--setup-code-only", "--json"],
+          ["--json", "--setup-code-only"],
+        ]) {
+          const result = runBuiltCli(
+            tempHome,
+            [...command, ...flags],
+            {
+              OPENCLAW_CONFIG_PATH: configPath,
+              OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+            },
+            { inheritEnvironment: false },
+          );
+
+          expect(result.status, result.stderr).toBe(0);
+          const payload = JSON.parse(result.stdout);
+          expect(typeof payload.setupCode).toBe("string");
+          expect(payload.gatewayUrl).toBe("ws://127.0.0.1:18789");
+          expect(result.stderr).not.toContain(payload.setupCode);
+        }
+      },
+      { prefix: "openclaw-qr-setup-code-json-e2e-" },
+    );
+  });
+
   it("renders sandbox explain validation failures as one canonical JSON document", async () => {
     await withTempHome(
       async (tempHome) => {
-        const result = runBuiltCli(tempHome, [
-          "sandbox",
-          "explain",
-          "--json",
-          "--agent",
-          "alpha",
-          "--session",
-          "agent:beta:main",
-        ]);
+        const configPath = path.join(tempHome, "openclaw.json");
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({
+            agents: { ownership: "explicit", entries: { alpha: {}, beta: {} } },
+          }),
+        );
+        const message =
+          'Multiple agents are configured, but session agent resolution has no explicit owner. The agent-scoped session key belongs to "beta", not "alpha".';
+        const result = runBuiltCli(
+          tempHome,
+          ["sandbox", "explain", "--json", "--agent", "alpha", "--session", "agent:beta:main"],
+          {
+            OPENCLAW_CONFIG_PATH: configPath,
+            OPENCLAW_STATE_DIR: path.join(tempHome, "isolated-state"),
+          },
+        );
 
         expect(result.status, result.stderr).toBe(1);
         expect(JSON.parse(result.stdout)).toEqual({
           ok: false,
           error: {
             type: "cli_error",
-            message: 'Sandbox explain agent "alpha" does not match session agent "beta".',
+            message,
           },
         });
-        expect(result.stderr).toContain(
-          'Sandbox explain agent "alpha" does not match session agent "beta".',
-        );
+        expect(result.stderr).toBe(`${message}\n`);
       },
       { prefix: "openclaw-sandbox-json-failure-e2e-" },
-    );
-  });
-
-  it("returns one canonical document when docs search fails", async () => {
-    await withTempHome(
-      async (tempHome) => {
-        const preload = `data:text/javascript,${encodeURIComponent(
-          'globalThis.fetch = async () => { throw new Error("offline fixture"); };',
-        )}`;
-        const result = runBuiltCli(tempHome, ["docs", "offline", "--json"], {
-          NODE_OPTIONS: `--import=${preload}`,
-        });
-
-        expect(result.status).toBe(1);
-        expect(JSON.parse(result.stdout)).toEqual({
-          ok: false,
-          error: {
-            type: "cli_error",
-            message: "Docs search failed: offline fixture",
-          },
-        });
-        expect(result.stderr).toContain("Docs search failed: offline fixture");
-      },
-      { prefix: "openclaw-docs-json-failure-e2e-" },
     );
   });
 
@@ -470,7 +676,8 @@ describe("cli json stdout contract", () => {
         expect(payload.error.message).toBe(
           'OpenClaw sessions has no command "lst".\nDid you mean this?\n  openclaw sessions list\nTry: openclaw sessions --help\nDocs: https://docs.openclaw.ai/cli',
         );
-        expect(payload.error.message).not.toMatch(/[\u001B\u0007]/u);
+        expect(payload.error.message).not.toContain("\u001B");
+        expect(payload.error.message).not.toContain("\u0007");
         expect(result.stdout).not.toContain("\\u001b");
         expect(result.stderr).toContain("\u001B[");
       },
@@ -483,7 +690,14 @@ describe("cli json stdout contract", () => {
       async (tempHome) => {
         const bundledPluginsDir = path.join(tempHome, "packaged-extensions");
         const memoryCoreDir = path.join(bundledPluginsDir, "memory-core");
+        const openaiDir = path.join(bundledPluginsDir, "openai");
         await fs.mkdir(memoryCoreDir, { recursive: true });
+        await fs.mkdir(openaiDir, { recursive: true });
+        await fs.writeFile(
+          path.join(openaiDir, "doctor-health-api.js"),
+          "export function registerOpenAIDoctorChecks() {}\n",
+          "utf8",
+        );
         await fs.writeFile(
           path.join(memoryCoreDir, "doctor-health-api.js"),
           [

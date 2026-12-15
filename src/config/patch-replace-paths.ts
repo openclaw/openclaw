@@ -1,10 +1,38 @@
-// Normalizes config.patch replacePaths shared by Gateway and agent preflight checks.
+import { isPlainObject } from "../infra/plain-object.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+
+export function formatConfigPatchPath(parentPath: string | undefined, key: string): string {
+  return parentPath ? `${parentPath}.${key}` : key;
+}
+
+export function isMergePatchObjectKeyAllowed(key: string, parentPath?: string): boolean {
+  if (!isBlockedObjectKey(key)) {
+    return true;
+  }
+  return parentPath === "browser.profiles" && (key === "constructor" || key === "prototype");
+}
+
+export function collectBaseArrayPaths(base: unknown, path: string): string[] {
+  if (Array.isArray(base)) {
+    return [path];
+  }
+  if (!isPlainObject(base)) {
+    return [];
+  }
+  const paths: string[] = [];
+  for (const [key, value] of Object.entries(base)) {
+    const childPath = formatConfigPatchPath(path, key);
+    if (!isMergePatchObjectKeyAllowed(key, path)) {
+      continue;
+    }
+    paths.push(...collectBaseArrayPaths(value, childPath));
+  }
+  return paths;
+}
+
 function normalizeConfigPatchReplacePath(value: string): string {
   const trimmed = value.trim();
-  if (trimmed.endsWith("[]")) {
-    return trimmed.slice(0, -2).replace(/\[\d+\](?=\.)/g, "[]");
-  }
-  return trimmed.replace(/\[\d+\](?=\.)/g, "[]");
+  return trimmed.replace(/\[\]$/, "").replace(/\[\d+\](?=\.)/g, "[]");
 }
 
 export function normalizeConfigPatchReplacePaths(

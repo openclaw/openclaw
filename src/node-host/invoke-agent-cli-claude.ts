@@ -1,10 +1,12 @@
-/** Validates and streams one approval-gated Claude CLI turn on a headless node. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { logWarn } from "../logger.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit, SpawnSecretInput } from "../process/supervisor/types.js";
@@ -20,15 +22,12 @@ const STDERR_TAIL_BYTES = 20_000;
 const TERMINAL_EVENT_MAX_BYTES = 1024 * 1024;
 
 function isClaudeResultLine(line: string): boolean {
-  try {
-    const value = JSON.parse(line) as { type?: unknown };
-    return value?.type === "result";
-  } catch {
+  if (Buffer.byteLength(line, "utf8") > TERMINAL_EVENT_MAX_BYTES) {
     return false;
   }
+  return safeParseJsonRecord(line)?.type === "result";
 }
 
-/** Spawn the node-resolved Claude binary and stream bounded UTF-8 stdout. */
 export async function runClaudeCliNodeCommand(params: {
   client: NodeHostClient;
   frame: NodeInvokeRequestPayload;
@@ -39,6 +38,7 @@ export async function runClaudeCliNodeCommand(params: {
   secretInput?: SpawnSecretInput;
   timeoutMs: number | undefined;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
   skillIo?: OpenClawPluginNodeHostCommandIo;
 }): Promise<RunResult> {
   const cancelledResult = (): RunResult => ({
@@ -56,8 +56,34 @@ export async function runClaudeCliNodeCommand(params: {
   let promptDir: string | undefined;
   let skillSession: Awaited<ReturnType<typeof prepareNodeClaudeSkillSession>> | undefined;
   let cleanupSkillArtifacts: (() => Promise<void>) | undefined;
+  let artifactCleanup: Promise<void> | undefined;
+  let artifactCleanupStarted = false;
   let argv = params.argv;
   try {
+    const runtime = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+      assertClaudeManagedRuntimeSupported: NonNullable<CliBackendPlugin["validateExecution"]>;
+      CLAUDE_MANAGED_INPUT_ENV: Record<string, string>;
+    }>({ dirName: "anthropic", artifactCandidates: ["cli-runtime-policy-api.js"] });
+    if (!runtime) {
+      throw new Error("Upgrade and restart this node host for managed Claude input.");
+    }
+    const env = {
+      ...(params.env ?? process.env),
+      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+      ...runtime.CLAUDE_MANAGED_INPUT_ENV,
+    };
+    const invocation = argv.slice(0, argv.length - params.request.argv.length);
+    if (invocation.length === 0) {
+      throw new Error("Claude CLI invocation is missing its executable.");
+    }
+    params.assertCurrent?.();
+    await runtime.assertClaudeManagedRuntimeSupported({
+      command: invocation[0]!,
+      leadingArgv: invocation.slice(1),
+      cwd: params.cwd ?? process.cwd(),
+      env,
+      abortSignal: params.signal,
+    });
     if (params.request.skillRuntime) {
       if (!params.skillIo) {
         throw new Error("Upgrade and restart this node host for Claude skill resources.");
@@ -75,7 +101,7 @@ export async function runClaudeCliNodeCommand(params: {
       promptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-prompt-"));
       const promptPath = path.join(promptDir, "system-prompt.md");
       await fs.writeFile(promptPath, systemPrompt, { mode: 0o600 });
-      argv = [...argv, "--append-system-prompt-file", promptPath];
+      argv = [...argv, "--system-prompt-file", promptPath];
     }
     if (params.signal?.aborted) {
       return cancelledResult();
@@ -96,10 +122,9 @@ export async function runClaudeCliNodeCommand(params: {
       client: params.client,
       frame: params.frame,
       idleTimeoutMs: params.request.idleTimeoutMs,
+      signal: params.signal,
       onError: () => supervisor.cancel(runId),
     });
-    // The runtime owns one progress sequence for duplex invocations. Do not
-    // interleave a second raw stdout sequence with its framed messages.
     let stdoutQueue = Promise.resolve();
     const writeProgress = (text: string) => {
       if (!skillSession) {
@@ -126,11 +151,7 @@ export async function runClaudeCliNodeCommand(params: {
       for (let newline = terminalLineBuffer.indexOf("\n"); newline >= 0;) {
         const line = terminalLineBuffer.slice(0, newline).replace(/\r$/u, "");
         terminalLineBuffer = terminalLineBuffer.slice(newline + 1);
-        if (
-          terminalLineTouchesTruncation &&
-          Buffer.byteLength(line, "utf8") <= TERMINAL_EVENT_MAX_BYTES &&
-          isClaudeResultLine(line)
-        ) {
+        if (terminalLineTouchesTruncation && isClaudeResultLine(line)) {
           terminalResultLine = line;
         }
         terminalLineTouchesTruncation = touchesTruncation;
@@ -148,12 +169,11 @@ export async function runClaudeCliNodeCommand(params: {
     try {
       const runPromise = supervisor.spawn({
         runId,
-        sessionId: params.request.sessionKey ?? params.frame.id,
-        backendId: "node-host-claude",
         mode: "child",
+        beforeSpawn: params.assertCurrent,
         argv,
         cwd: params.cwd,
-        env: params.env,
+        env,
         exactEnv: true,
         input:
           skillSession?.rewriteReferences(params.request.stdin ?? "") ?? params.request.stdin ?? "",
@@ -192,10 +212,13 @@ export async function runClaudeCliNodeCommand(params: {
         const ownedSkillCleanup = cleanupSkillArtifacts;
         promptDir = undefined;
         cleanupSkillArtifacts = undefined;
-        // Descendants may still own this file after their root result is already visible.
-        void run
+        artifactCleanup = run
           .waitForExtinction()
-          .then(async () => {
+          .then(async (outcome) => {
+            if (outcome && outcome.status === "uncertain") {
+              throw new Error(`Retaining Claude artifacts: ${outcome.reason}`, { cause: outcome });
+            }
+            artifactCleanupStarted = true;
             if (ownedPromptDir) {
               await fs.rm(ownedPromptDir, { recursive: true, force: true });
             }
@@ -216,11 +239,7 @@ export async function runClaudeCliNodeCommand(params: {
     void writeProgress(decoder.end());
     terminalLineBuffer += terminalDecoder.end();
     stderr = truncateUtf8Suffix(`${stderr}${stderrDecoder.end()}`, STDERR_TAIL_BYTES);
-    if (
-      terminalLineTouchesTruncation &&
-      Buffer.byteLength(terminalLineBuffer, "utf8") <= TERMINAL_EVENT_MAX_BYTES &&
-      isClaudeResultLine(terminalLineBuffer)
-    ) {
+    if (terminalLineTouchesTruncation && isClaudeResultLine(terminalLineBuffer)) {
       terminalResultLine = terminalLineBuffer;
     }
     if (truncated && terminalResultLine) {
@@ -269,6 +288,9 @@ export async function runClaudeCliNodeCommand(params: {
       } finally {
         if (promptDir) {
           await fs.rm(promptDir, { recursive: true, force: true });
+        }
+        if (artifactCleanupStarted) {
+          await artifactCleanup;
         }
       }
     }

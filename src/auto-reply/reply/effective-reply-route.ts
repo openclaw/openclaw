@@ -1,34 +1,24 @@
-/** Resolves the effective reply route from current context and persisted session route. */
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
+import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  stripOutboundTargetKindPrefix,
+  stripTargetProviderPrefix,
+} from "../../infra/outbound/channel-target-prefix.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
   sessionDeliveryRoute,
-} from "../../utils/delivery-context.shared.js";
+} from "../../utils/delivery-context.read.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
-/** Current finalized context fields used for reply route resolution. */
-type EffectiveReplyRouteContext = Pick<
-  FinalizedMsgContext,
-  | "Provider"
-  | "Surface"
-  | "OriginatingChannel"
-  | "OriginatingTo"
-  | "AccountId"
-  | "InputProvenance"
-  | "InternalTurnSource"
-  | "ChatType"
->;
-
-/** Persisted session fields used as route fallback/inheritance. */
 type EffectiveReplyRouteEntry = Pick<SessionEntry, "delivery" | "chatType">;
 
-/** Effective channel target selected for source reply delivery. */
-type EffectiveReplyRoute = {
+export type EffectiveReplyRoute = {
   channel?: string;
   to?: string;
   accountId?: string;
@@ -36,6 +26,26 @@ type EffectiveReplyRoute = {
   chatType?: ChatType;
   inheritedExternalRoute?: boolean;
 };
+
+export function normalizeEffectiveReplyTarget(
+  raw: string | undefined,
+  channel: string | null | undefined,
+  threadId?: string | number,
+): string | undefined {
+  let target = normalizeOptionalString(raw);
+  if (target && channel && threadId != null) {
+    target =
+      getLoadedChannelPluginForRead(channel)?.threading?.resolveCurrentChannelId?.({
+        to: target,
+        threadId,
+      }) ?? target;
+  }
+  return target
+    ? normalizeOptionalString(
+        stripOutboundTargetKindPrefix(stripTargetProviderPrefix(target, channel ?? "")),
+      )
+    : undefined;
+}
 
 function isSessionsSendInterSessionHandoff(inputProvenance: InputProvenance | undefined): boolean {
   return (
@@ -64,9 +74,19 @@ function resolveTrustedInheritedThreadId(
   return undefined;
 }
 
-/** Resolves current, inherited, or persisted reply route for a session turn. */
 export function resolveEffectiveReplyRoute(params: {
-  ctx: EffectiveReplyRouteContext;
+  ctx: Pick<
+    FinalizedMsgContext,
+    | "Provider"
+    | "Surface"
+    | "OriginatingChannel"
+    | "OriginatingTo"
+    | "MessageThreadId"
+    | "AccountId"
+    | "InputProvenance"
+    | "InternalTurnSource"
+    | "ChatType"
+  >;
   entry?: EffectiveReplyRouteEntry;
 }): EffectiveReplyRoute {
   const currentSurface =
@@ -99,28 +119,23 @@ export function resolveEffectiveReplyRoute(params: {
       inheritedExternalRoute: true,
     };
   }
-  if (params.ctx.InternalTurnSource === undefined) {
-    return {
-      channel: params.ctx.OriginatingChannel,
-      to: params.ctx.OriginatingTo,
-      accountId: params.ctx.AccountId,
-      ...(liveChatType ? { chatType: liveChatType } : {}),
-    };
-  }
-  const persistedChannel = persistedDeliveryContext?.channel;
   const liveChannel = params.ctx.OriginatingChannel;
   const canInheritPersistedTuple =
-    !liveChannel ||
-    normalizeMessageChannel(liveChannel) === normalizeMessageChannel(persistedChannel);
+    params.ctx.InternalTurnSource !== undefined &&
+    (!liveChannel || normalizeMessageChannel(liveChannel) === persistedDeliveryChannel);
   const chatType = liveChatType ?? (canInheritPersistedTuple ? persistedChatType : undefined);
   return {
-    channel: liveChannel ?? persistedChannel,
+    channel:
+      params.ctx.InternalTurnSource === undefined
+        ? liveChannel
+        : (liveChannel ?? persistedDeliveryContext?.channel),
     to:
       params.ctx.OriginatingTo ??
       (canInheritPersistedTuple ? persistedDeliveryContext?.to : undefined),
     accountId:
       params.ctx.AccountId ??
       (canInheritPersistedTuple ? persistedDeliveryContext?.accountId : undefined),
+    ...(params.ctx.MessageThreadId !== undefined ? { threadId: params.ctx.MessageThreadId } : {}),
     ...(chatType ? { chatType } : {}),
   };
 }

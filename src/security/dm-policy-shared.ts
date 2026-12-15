@@ -1,15 +1,7 @@
-import { expectDefined } from "@openclaw/normalization-core";
-// Shares direct-message policy normalization for channel audits.
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { resolveChannelIngressEffectiveAllowFromLists } from "../channels/message-access/effective-allow-from.js";
-import { readChannelIngressStoreAllowFromForDmPolicy } from "../channels/message-access/store-allow-from.js";
-import type { ChannelId } from "../channels/plugins/channel-id.types.js";
+import { resolveChannelIngressEffectiveAllowFromLists as resolveEffectiveAllowFromLists } from "../channels/message-access/effective-allow-from.js";
 import type { GroupPolicy } from "../config/types.base.js";
 
-/**
- * Derive a stable main-DM owner from a single-entry allowlist.
- * Wildcards, multi-owner lists, and non-main DM scopes stay unpinned so callers keep route-specific sessions.
- */
 export function resolvePinnedMainDmOwnerFromAllowlist(params: {
   dmScope?: string | null;
   allowFrom?: Array<string | number> | null;
@@ -19,39 +11,25 @@ export function resolvePinnedMainDmOwnerFromAllowlist(params: {
     return null;
   }
   const rawAllowFrom = Array.isArray(params.allowFrom) ? params.allowFrom : [];
-  if (rawAllowFrom.some((entry) => String(entry).trim() === "*")) {
-    return null;
+  const normalizedOwners = new Set<string>();
+  for (const entry of rawAllowFrom) {
+    const owner = String(entry).trim() === "*" ? "*" : params.normalizeEntry(String(entry));
+    if (owner === "*") {
+      return null;
+    }
+    if (owner) {
+      normalizedOwners.add(owner);
+    }
   }
-  const normalizedOwners = Array.from(
-    new Set(
-      rawAllowFrom
-        .map((entry) => params.normalizeEntry(String(entry)))
-        .filter((entry): entry is string => Boolean(entry)),
-    ),
-  );
-  return normalizedOwners.length === 1
-    ? expectDefined(normalizedOwners[0], "normalized owners entry at 0")
-    : null;
+  const [owner] = normalizedOwners;
+  return normalizedOwners.size === 1 && owner ? owner : null;
 }
 
 /** @deprecated Use `resolveChannelMessageIngress` from `openclaw/plugin-sdk/channel-ingress-runtime`. */
-export function resolveEffectiveAllowFromLists(params: {
-  allowFrom?: Array<string | number> | null;
-  groupAllowFrom?: Array<string | number> | null;
-  storeAllowFrom?: Array<string | number> | null;
-  dmPolicy?: string | null;
-  groupAllowFromFallbackToAllowFrom?: boolean | null;
-}): {
-  effectiveAllowFrom: string[];
-  effectiveGroupAllowFrom: string[];
-} {
-  return resolveChannelIngressEffectiveAllowFromLists(params);
-}
+export { resolveEffectiveAllowFromLists };
 
-/** Admission decision returned by legacy DM/group access helpers. */
 export type DmGroupAccessDecision = "allow" | "block" | "pairing";
 
-/** Stable reason codes used by channel plugins, command auth, and diagnostics. */
 export const DM_GROUP_ACCESS_REASON = {
   GROUP_POLICY_ALLOWED: "group_policy_allowed",
   GROUP_POLICY_DISABLED: "group_policy_disabled",
@@ -63,7 +41,6 @@ export const DM_GROUP_ACCESS_REASON = {
   DM_POLICY_PAIRING_REQUIRED: "dm_policy_pairing_required",
   DM_POLICY_NOT_ALLOWLISTED: "dm_policy_not_allowlisted",
 } as const;
-/** Machine-readable reason code for a DM/group access decision. */
 export type DmGroupAccessReasonCode =
   (typeof DM_GROUP_ACCESS_REASON)[keyof typeof DM_GROUP_ACCESS_REASON];
 type DmGroupAccessResult = {
@@ -116,15 +93,7 @@ type DmGroupAccessInputParams = {
 };
 
 /** @deprecated Use `resolveChannelMessageIngress` or `readChannelIngressStoreAllowFromForDmPolicy` from `openclaw/plugin-sdk/channel-ingress-runtime`. */
-export async function readStoreAllowFromForDmPolicy(params: {
-  provider: ChannelId;
-  accountId: string;
-  dmPolicy?: string | null;
-  shouldRead?: boolean | null;
-  readStore?: (provider: ChannelId, accountId: string) => Promise<string[]>;
-}): Promise<string[]> {
-  return await readChannelIngressStoreAllowFromForDmPolicy(params);
-}
+export { readChannelIngressStoreAllowFromForDmPolicy as readStoreAllowFromForDmPolicy } from "../channels/message-access/store-allow-from.js";
 
 function resolveLegacyDmGroupAccessDecision(params: {
   isGroup: boolean;

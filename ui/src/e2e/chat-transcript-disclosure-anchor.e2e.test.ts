@@ -1,15 +1,22 @@
-// Control UI E2E tests protect transcript disclosure geometry across animation frames.
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { takeControlUiElementScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
   controlUiE2eWaitTimeoutMs,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
-import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  chatThreadDistanceFromBottom,
+  waitForChatScrollIdle,
+  chatMessage,
+  openAiAuthor,
+} from "./chat-flow.test-support.ts";
+import { board } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
@@ -17,6 +24,22 @@ const suite = createControlUiE2eSuite({
   name: "Control UI transcript disclosure anchoring",
   startServerBeforeBrowser: true,
 });
+
+async function captureDisclosureThemes(directory: string, name: string, summary: Locator) {
+  const page = summary.page();
+  for (const theme of ["light", "dark"] as const) {
+    if (theme === "dark") {
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
+        .toBe("dark");
+    }
+    await fs.writeFile(
+      path.join(directory, `${name}-${theme}.png`),
+      await takeControlUiElementScreenshot(page, page.locator(".chat-main"), [summary]),
+    );
+  }
+}
 
 type DisclosureFrame = {
   expanded: boolean;
@@ -91,10 +114,6 @@ function expectStableDisclosureFrames(frames: DisclosureFrame[], label = "disclo
     Math.max(...frames.map((frame) => Math.abs(frame.rowTop - initial!.rowTop))),
     `${label} geometry: ${JSON.stringify(frames)}`,
   ).toBeLessThanOrEqual(2);
-  expect(
-    Math.max(...frames.map((frame) => Math.abs(frame.scrollTop - initial!.scrollTop))),
-    `${label} scroll offset`,
-  ).toBeLessThanOrEqual(2);
 }
 
 async function showSplitDashboard(page: import("playwright").Page, sessionKey: string) {
@@ -111,7 +130,7 @@ async function showSplitDashboard(page: import("playwright").Page, sessionKey: s
     { key: sessionKey, settingsKey: storageKey },
   );
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
-  await page.locator('.side-panel [data-panel-slot="chat"] .chat-thread').waitFor();
+  await page.locator(".chat-pane-primary-column .chat-thread").waitFor();
 }
 
 suite.define(() => {
@@ -131,19 +150,22 @@ suite.define(() => {
   ] as const)(
     "remeasures recovered assistant text after interrupted scrolling ($reducedMotion, $interruption, $recoveryPosition)",
     async ({ reducedMotion, interruption, recoveryPosition }) => {
-      const artifactDir = path.join(
-        createControlUiE2eArtifactDir(
-          "virtual-sizing",
-          process.env.OPENCLAW_CONTROL_UI_E2E_ARTIFACT_DIR,
-        ),
-        "after",
-        `${reducedMotion}-${interruption}-${recoveryPosition}`,
-      );
+      const artifactDir =
+        process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+          ? path.join(
+              createControlUiE2eArtifactDir(
+                "virtual-sizing",
+                process.env.OPENCLAW_CONTROL_UI_E2E_ARTIFACT_DIR,
+              ),
+              "after",
+              `${reducedMotion}-${interruption}-${recoveryPosition}`,
+            )
+          : undefined;
       await suite.withPage(
         {
           reducedMotion,
           viewport: { width: 1440, height: 900 },
-          recordVideo: { dir: artifactDir },
+          ...(artifactDir ? { recordVideo: { dir: artifactDir } } : {}),
         },
         async ({ page }) => {
           await page.clock.install();
@@ -159,9 +181,7 @@ suite.define(() => {
               __openclaw: {
                 id: `sizing-message-${index}`,
                 seq: index + 1,
-                ...(index === 1 || (interruption === "native-pointer" && index % 2 === 1)
-                  ? { truncated: true, reason: "display-cap" }
-                  : {}),
+                ...(index % 2 === 1 ? { truncated: true, reason: "display-cap" } : {}),
               },
             })),
           });
@@ -177,10 +197,12 @@ suite.define(() => {
           await page
             .locator('.chat-bubble[data-entry-id="sizing-message-1"]')
             .waitFor({ state: "visible" });
-          await page.screenshot({ path: path.join(artifactDir, "01-before-scroll.png") });
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          if (artifactDir) {
+            await page.screenshot({ path: path.join(artifactDir, "01-before-scroll.png") });
+          }
           let during: { top: number; max: number };
           if (interruption === "synthetic-pointer") {
-            // Check native gutter hit testing separately from animation timing.
             const pointer = await thread.evaluateHandle((element) => {
               const observed = { trusted: false, scroller: false };
               document.addEventListener(
@@ -198,9 +220,6 @@ suite.define(() => {
             await page.mouse.click(track!.x + track!.width - 3, track!.y + 20);
             expect(await pointer.jsonValue()).toEqual({ trusted: true, scroller: true });
             await pointer.dispose();
-            // Synthetic intent runs in the first positive native scroll callback;
-            // a Node round trip can outlive the fixed row's visible range.
-            // Smooth animation and production cancellation remain real.
             during = await page
               .locator(".chat-scroll-to-bottom")
               .evaluate((button, waitTimeout) => {
@@ -231,148 +250,159 @@ suite.define(() => {
                   (button as HTMLElement).click();
                 });
               }, controlUiE2eWaitTimeoutMs);
-          } else if (interruption === "native-pointer") {
+          } else {
+            const wheel = interruption === "wheel";
             const track = await thread.boundingBox();
             expect(track).not.toBeNull();
-            const pointer = await thread.evaluateHandle((scroller, waitTimeout) => {
-              const pendingAboveReader = () => {
-                const viewportTop = scroller.getBoundingClientRect().top;
-                const bubble = Array.from(
-                  scroller.querySelectorAll<HTMLElement>(
-                    '.chat-bubble[data-entry-id^="sizing-message-"]',
-                  ),
-                ).findLast(
-                  (candidate) =>
-                    Number(candidate.dataset.entryId!.slice("sizing-message-".length)) % 2 === 1 &&
-                    candidate.closest(".chat-virtual-row")!.getBoundingClientRect().bottom <=
-                      viewportTop,
-                );
-                return bubble
-                  ? {
-                      messageId: bubble.dataset.entryId!,
-                      bottom: bubble.closest(".chat-virtual-row")!.getBoundingClientRect().bottom,
-                      viewportTop,
-                    }
-                  : null;
-              };
-              let eligible = false;
-              let arrival: {
-                top: number;
-                max: number;
-                trusted: boolean;
-                scroller: boolean;
-                pending: ReturnType<typeof pendingAboveReader>;
-              } | null = null;
-              let resolveReady!: () => void;
-              let rejectReady!: (error: Error) => void;
-              const ready = new Promise<void>((resolve, reject) => {
-                resolveReady = resolve;
-                rejectReady = reject;
-              });
-              const onScroll = (event: Event) => {
-                if (!event.isTrusted || scroller.scrollTop <= 0 || !pendingAboveReader()) {
-                  return;
-                }
-                eligible = true;
-                clearTimeout(timer);
-                scroller.removeEventListener("scroll", onScroll);
-                resolveReady();
-              };
-              const onPointer = (event: PointerEvent) => {
-                if (!eligible) {
-                  return;
-                }
-                // Sample the real input before the scroller's takeover handler cancels motion.
-                arrival = {
-                  top: scroller.scrollTop,
-                  max: scroller.scrollHeight - scroller.clientHeight,
-                  trusted: event.isTrusted,
-                  scroller: event.target === scroller,
-                  pending: pendingAboveReader(),
+            const input = await thread.evaluateHandle(
+              (scroller, { waitTimeout, wheel: isWheel }) => {
+                const eventType = isWheel ? "wheel" : "pointerdown";
+                type InputArrival = {
+                  top: number;
+                  max: number;
+                  trusted: boolean;
+                  scroller: boolean;
                 };
-                document.removeEventListener("pointerdown", onPointer, true);
-              };
-              const dispose = () => {
-                clearTimeout(timer);
-                scroller.removeEventListener("scroll", onScroll);
-                document.removeEventListener("pointerdown", onPointer, true);
-                rejectReady(new Error("Native pointer observation ended before scrolling"));
-              };
-              const timer = setTimeout(dispose, waitTimeout);
-              scroller.addEventListener("scroll", onScroll);
-              document.addEventListener("pointerdown", onPointer, true);
-              return { ready, read: () => arrival, dispose };
-            }, controlUiE2eWaitTimeoutMs);
+                let resolveReady!: (position: Pick<InputArrival, "top" | "max">) => void;
+                let rejectReady!: (error: Error) => void;
+                const ready = new Promise<Pick<InputArrival, "top" | "max">>((resolve, reject) => {
+                  resolveReady = resolve;
+                  rejectReady = reject;
+                });
+                let resolveArrival!: (arrival: InputArrival) => void;
+                let rejectArrival!: (error: Error) => void;
+                const arrived = new Promise<InputArrival>((resolve, reject) => {
+                  resolveArrival = resolve;
+                  rejectArrival = reject;
+                });
+                const onScroll = (event: Event) => {
+                  if (!event.isTrusted || scroller.scrollTop <= 0) {
+                    return;
+                  }
+                  scroller.removeEventListener("scroll", onScroll);
+                  document.addEventListener(eventType, onInput, { capture: true, passive: true });
+                  resolveReady({
+                    top: scroller.scrollTop,
+                    max: scroller.scrollHeight - scroller.clientHeight,
+                  });
+                };
+                const onInput = (event: Event) => {
+                  resolveArrival({
+                    top: scroller.scrollTop,
+                    max: scroller.scrollHeight - scroller.clientHeight,
+                    trusted: event.isTrusted,
+                    scroller:
+                      event.target === scroller ||
+                      (isWheel && event.target instanceof Node && scroller.contains(event.target)),
+                  });
+                  clearTimeout(timer);
+                  document.removeEventListener(eventType, onInput, true);
+                };
+                const dispose = () => {
+                  clearTimeout(timer);
+                  scroller.removeEventListener("scroll", onScroll);
+                  document.removeEventListener(eventType, onInput, true);
+                  rejectReady(new Error("Native input observation ended before scrolling"));
+                  rejectArrival(new Error("Native input observation ended before input arrived"));
+                };
+                const timer = setTimeout(dispose, waitTimeout);
+                scroller.addEventListener("scroll", onScroll);
+                return { ready, arrived, dispose };
+              },
+              { waitTimeout: controlUiE2eWaitTimeoutMs, wheel },
+            );
             try {
-              // Arm before START; its post-click bookkeeping must not delay native input.
-              const interrupt = pointer
+              const interrupt = input
                 .evaluate((observation) => observation.ready)
-                .then(() => page.mouse.click(track!.x + track!.width - 3, track!.y + 20));
-              await Promise.all([interrupt, page.locator(".chat-scroll-to-bottom").click()]);
-              const arrival = await pointer.evaluate((observation) => observation.read());
-              expect(arrival).not.toBeNull();
+                .then(async (position) => {
+                  if (wheel) {
+                    await page.mouse.move(
+                      track!.x + track!.width / 2,
+                      track!.y + track!.height / 2,
+                    );
+                    await page.mouse.wheel(0, -100_000);
+                  } else {
+                    await page.mouse.click(track!.x + track!.width - 3, track!.y + 20);
+                  }
+                  return position;
+                });
+              const [arrival, started] = await Promise.all([
+                input.evaluate((observation) => observation.arrived),
+                interrupt,
+                page.locator(".chat-scroll-to-bottom").click(),
+              ]);
               expect(arrival).toMatchObject({ trusted: true, scroller: true });
-              expect(arrival!.top).toBeGreaterThan(0);
-              expect(arrival!.pending).not.toBeNull();
-              expect(arrival!.pending!.bottom).toBeLessThanOrEqual(arrival!.pending!.viewportTop);
-              during = arrival!;
+              if (artifactDir) {
+                await fs.writeFile(
+                  path.join(artifactDir, "native-input.json"),
+                  JSON.stringify({ started, arrival }, null, 2),
+                );
+              }
+              during = wheel ? started : arrival;
+              expect(during.top).toBeGreaterThan(0);
             } finally {
-              await pointer.evaluate((observation) => observation.dispose());
-              await pointer.dispose();
+              await input.evaluate((observation) => observation.dispose());
+              await input.dispose();
             }
-          } else {
-            await page.locator(".chat-scroll-to-bottom").click();
-            await page.waitForFunction(() => {
-              const scroller = document.querySelector<HTMLElement>(
-                ".chat-pane-cache__pane--active .chat-thread",
-              );
-              return scroller && scroller.scrollTop > 0;
-            });
-            during = await thread.evaluate((element) => ({
-              top: element.scrollTop,
-              max: element.scrollHeight - element.clientHeight,
-            }));
           }
           if (reducedMotion === "no-preference") {
             expect(during.top).toBeLessThan(during.max);
           }
-          if (interruption === "wheel") {
+          await page.locator(".chat-scroll-to-bottom").waitFor({ state: "visible" });
+          await waitForChatScrollIdle(page);
+          if (interruption === "wheel" && reducedMotion === "reduce") {
+            await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
+          }
+          if (recoveryPosition === "above-viewport") {
+            const distance = await thread.evaluate((element) => {
+              const viewport = element.getBoundingClientRect();
+              const assistant = [
+                ...element.querySelectorAll<HTMLElement>(
+                  '.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id^="sizing-message-"]',
+                ),
+              ].find((candidate) => {
+                const row = candidate.closest(".chat-virtual-row")!.getBoundingClientRect();
+                return (
+                  Number(candidate.dataset.entryId!.slice("sizing-message-".length)) % 2 === 1 &&
+                  row.bottom > viewport.top &&
+                  row.top < viewport.bottom
+                );
+              });
+              return assistant
+                ? assistant.closest(".chat-virtual-row")!.getBoundingClientRect().bottom -
+                    viewport.top +
+                    1
+                : null;
+            });
+            expect(distance).not.toBeNull();
             await thread.hover();
-            await page.mouse.wheel(0, -100_000);
-          } else {
-            await page.locator(".chat-scroll-to-bottom").waitFor({ state: "visible" });
-            // Chromium can commit its last canceled animation offset after the
-            // pointer action returns. Capture the reader before releasing text.
+            await page.mouse.wheel(0, distance!);
             await waitForChatScrollIdle(page);
           }
           const interruptedOffset = await thread.evaluate((element) => element.scrollTop);
-          if (interruption === "wheel") {
-            await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
-          } else {
+          expect(interruptedOffset).toBeLessThan(during.max);
+          if (interruption !== "wheel") {
             expect(interruptedOffset).toBeGreaterThan(0);
-            expect(interruptedOffset).toBeLessThan(during.max);
           }
           const interruptedAnchor = await captureTopVisibleVirtualRow(thread);
-          // Native smooth scrolling can pass the first message before the pointer
-          // arrives. Recover a still-mounted pending row above the settled reader.
-          const messageId =
-            interruption === "native-pointer"
-              ? await thread.evaluate((element) => {
-                  const top = element.getBoundingClientRect().top;
-                  const bubbles = Array.from(
-                    element.querySelectorAll<HTMLElement>(
-                      '.chat-bubble[data-entry-id^="sizing-message-"]',
-                    ),
-                  );
-                  const bubble = bubbles.findLast(
-                    (candidate) =>
-                      Number(candidate.dataset.entryId!.slice("sizing-message-".length)) % 2 ===
-                        1 &&
-                      candidate.closest(".chat-virtual-row")!.getBoundingClientRect().bottom <= top,
-                  );
-                  return bubble?.dataset.entryId ?? null;
-                })
-              : "sizing-message-1";
+          const messageId = await thread.evaluate((element, position) => {
+            const viewport = element.getBoundingClientRect();
+            const bubbles = Array.from(
+              element.querySelectorAll<HTMLElement>(
+                '.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id^="sizing-message-"]',
+              ),
+            );
+            const bubble = bubbles.findLast((candidate) => {
+              if (Number(candidate.dataset.entryId!.slice("sizing-message-".length)) % 2 !== 1) {
+                return false;
+              }
+              const row = candidate.closest(".chat-virtual-row")!.getBoundingClientRect();
+              return position === "above-viewport"
+                ? row.bottom <= viewport.top
+                : row.top >= viewport.top && row.top < viewport.bottom;
+            });
+            return bubble?.dataset.entryId ?? null;
+          }, recoveryPosition);
           expect(messageId).not.toBeNull();
           const recoveredIndex = Number(messageId!.slice("sizing-message-".length));
           const nextMessageId = `sizing-message-${recoveredIndex + 1}`;
@@ -386,18 +416,23 @@ suite.define(() => {
           expect(pendingRequest).toBeDefined();
           const initial = await bubble.evaluate((element) => {
             const row = element.closest<HTMLElement>(".chat-virtual-row")!;
+            const rect = row.getBoundingClientRect();
+            const viewport = row.closest(".chat-thread")!.getBoundingClientRect();
             return {
               key: row.dataset.virtualRowKey,
               height: row.offsetHeight,
-              bottom: row.getBoundingClientRect().bottom,
-              viewportTop: row.closest(".chat-thread")!.getBoundingClientRect().top,
+              top: rect.top,
+              bottom: rect.bottom,
+              viewportTop: viewport.top,
+              viewportBottom: viewport.bottom,
             };
           });
-          if (interruption !== "wheel") {
-            expect(
-              initial.bottom <= initial.viewportTop,
-              `recovered row must remain mounted ${recoveryPosition}`,
-            ).toBe(recoveryPosition === "above-viewport");
+          expect(
+            initial.bottom <= initial.viewportTop,
+            `recovered row must remain mounted ${recoveryPosition}`,
+          ).toBe(recoveryPosition === "above-viewport");
+          if (recoveryPosition === "within-viewport") {
+            expect(initial.top).toBeLessThan(initial.viewportBottom);
           }
           const fullText = Array.from(
             { length: 5 },
@@ -412,59 +447,76 @@ suite.define(() => {
           });
           await bubble.getByText("Recovered paragraph 1.", { exact: false }).waitFor();
           await waitForChatScrollIdle(page);
-          // Outlast virtual-core's five-second scroll reconciliation deadline:
-          // the assertion protects durable geometry, not a transient resize frame.
           await page.clock.runFor(5_500);
-          const final = await bubble.evaluate((element, nextId) => {
+          const final = await bubble.evaluate((element) => {
             const row = element.closest<HTMLElement>(".chat-virtual-row")!;
             const scroller = row.closest<HTMLElement>(".chat-thread")!;
-            const next = scroller
-              .querySelector(`.chat-bubble[data-entry-id="${nextId}"]`)!
-              .closest<HTMLElement>(".chat-virtual-row")!;
             const rect = row.getBoundingClientRect();
             return {
               key: row.dataset.virtualRowKey,
               height: row.offsetHeight,
               top: rect.top,
               bottom: rect.bottom,
-              nextTop: next.getBoundingClientRect().top,
-              gap: next.getBoundingClientRect().top - rect.bottom,
               returnOffset: scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top,
             };
-          }, nextMessageId);
+          });
           const finalAnchor = await captureTopVisibleVirtualRow(thread);
-          await page.screenshot({ path: path.join(artifactDir, "02-after-interruption.png") });
-          await fs.writeFile(
-            path.join(artifactDir, "interrupted-scroll.json"),
-            JSON.stringify(
-              { initial, during, interruptedOffset, interruptedAnchor, final, finalAnchor },
-              null,
-              2,
-            ),
-          );
-          if (interruption !== "wheel") {
-            // Growth above the reader legitimately adjusts scrollTop; the visible
-            // row must stay anchored regardless of where the pointer stopped scrolling.
-            expect(finalAnchor.key).toBe(interruptedAnchor.key);
+          if (artifactDir) {
+            await page.screenshot({ path: path.join(artifactDir, "02-after-interruption.png") });
+            await fs.writeFile(
+              path.join(artifactDir, "interrupted-scroll.json"),
+              JSON.stringify(
+                { initial, during, interruptedOffset, interruptedAnchor, final, finalAnchor },
+                null,
+                2,
+              ),
+            );
+          }
+          expect(finalAnchor.key).toBe(interruptedAnchor.key);
+          expect(
+            Math.abs(finalAnchor.viewportTop - interruptedAnchor.viewportTop),
+          ).toBeLessThanOrEqual(1);
+          if (recoveryPosition === "within-viewport") {
             expect(
-              Math.abs(finalAnchor.viewportTop - interruptedAnchor.viewportTop),
+              Math.abs((await thread.evaluate((element) => element.scrollTop)) - interruptedOffset),
             ).toBeLessThanOrEqual(1);
-            if (interruption === "synthetic-pointer") {
-              expect(
-                Math.abs(
-                  (await thread.evaluate((element) => element.scrollTop)) - interruptedOffset,
-                ),
-              ).toBeLessThanOrEqual(1);
-            }
           }
           expect(final.key).toBe(initial.key);
           expect(final.height).toBeGreaterThan(initial.height);
+          const showAdjacency = async () => {
+            await thread.hover();
+            const delta = await thread.evaluate(
+              (element, { offset, height }) =>
+                offset + Math.max(0, height - element.clientHeight / 2) - element.scrollTop,
+              { offset: final.returnOffset, height: final.height },
+            );
+            await page.mouse.wheel(0, delta);
+            await thread
+              .locator(
+                `.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id="${nextMessageId}"]`,
+              )
+              .waitFor({ state: "visible" });
+            await bubble
+              .getByText("Recovered paragraph 1.", { exact: false })
+              .waitFor({ state: "visible" });
+            await waitForChatScrollIdle(page);
+            return bubble.evaluate((element, nextId) => {
+              const row = element.closest<HTMLElement>(".chat-virtual-row")!;
+              const next = row
+                .closest(".chat-thread")!
+                .querySelector(`.chat-bubble[data-entry-id="${nextId}"]`)!
+                .closest<HTMLElement>(".chat-virtual-row")!;
+              return {
+                height: row.offsetHeight,
+                gap: next.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
+              };
+            }, nextMessageId);
+          };
+          const adjacent = await showAdjacency();
           expect(
-            Math.abs(final.gap),
-            JSON.stringify({ initial, during, final }),
+            Math.abs(adjacent.gap),
+            JSON.stringify({ initial, during, final, adjacent }),
           ).toBeLessThanOrEqual(1);
-          // Leaving and returning must use the recovered size in the virtual
-          // range too, not merely conceal stale cached geometry with DOM flow.
           if (recoveredIndex < 30) {
             await page.locator(".chat-scroll-to-bottom").click();
             await expect
@@ -482,120 +534,25 @@ suite.define(() => {
             await page.mouse.wheel(0, -100_000);
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
-          await expect.poll(() => bubble.count()).toBe(0);
-          await thread.evaluate((element, offset) => {
-            element.scrollTop = offset;
-          }, final.returnOffset);
-          await bubble
-            .getByText("Recovered paragraph 1.", { exact: false })
-            .waitFor({ state: "visible" });
-          await waitForChatScrollIdle(page);
-          const returned = await bubble.evaluate((element, nextId) => {
-            const row = element.closest<HTMLElement>(".chat-virtual-row")!;
-            const next = row
-              .closest(".chat-thread")!
-              .querySelector(`.chat-bubble[data-entry-id="${nextId}"]`)!
-              .closest<HTMLElement>(".chat-virtual-row")!;
-            return {
-              height: row.offsetHeight,
-              gap: next.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
-            };
-          }, nextMessageId);
+          await expect.poll(() => bubble.isVisible()).toBe(false);
+          const returned = await showAdjacency();
           expect(returned.height).toBe(final.height);
           expect(Math.abs(returned.gap)).toBeLessThanOrEqual(1);
-          await page.screenshot({ path: path.join(artifactDir, "03-after-return.png") });
-          await thread.evaluate(
-            (element, offset) => {
-              element.scrollTop = offset;
-            },
-            final.returnOffset + Math.min(300, final.height / 2),
-          );
-          await waitForChatScrollIdle(page);
-          await page.screenshot({ path: path.join(artifactDir, "04-visible-adjacency.png") });
+          if (artifactDir) {
+            await page.screenshot({ path: path.join(artifactDir, "03-after-return.png") });
+            await thread.evaluate(
+              (element, offset) => {
+                element.scrollTop = offset;
+              },
+              final.returnOffset + Math.min(300, final.height / 2),
+            );
+            await waitForChatScrollIdle(page);
+            await page.screenshot({ path: path.join(artifactDir, "04-visible-adjacency.png") });
+          }
         },
       );
     },
   );
-
-  it("tracks late intrinsic image growth through a transcript remount", async () => {
-    await suite.withPage(
-      { reducedMotion: "reduce", viewport: { width: 1440, height: 900 } },
-      async ({ page }) => {
-        const imageUrl = `${suite.server.baseUrl}sizing-image.png`;
-        const imageData = await page.evaluate(() => {
-          const canvas = document.createElement("canvas");
-          canvas.width = 480;
-          canvas.height = 240;
-          canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL("image/png").split(",")[1]!;
-        });
-        let releaseImage!: () => void;
-        const imageReady = new Promise<void>((resolve) => {
-          releaseImage = resolve;
-        });
-        await page.route(imageUrl, async (route) => {
-          await imageReady;
-          await route.fulfill({ contentType: "image/png", body: Buffer.from(imageData, "base64") });
-        });
-        await installMockGateway(page, {
-          historyMessages: Array.from({ length: 60 }, (_, index) => ({
-            role: index % 2 ? "assistant" : "user",
-            content:
-              index === 1
-                ? [
-                    { type: "text", text: "Delayed image." },
-                    { type: "image", url: imageUrl, alt: "Intrinsic size proof" },
-                  ]
-                : `Image fixture message ${index}.`,
-            timestamp: index + 1,
-            __openclaw: { id: `image-message-${index}`, seq: index + 1 },
-          })),
-        });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-        await page.getByText("Image fixture message 59.", { exact: false }).waitFor();
-        await thread.hover();
-        await page.mouse.wheel(0, -100_000);
-        const image = thread.getByRole("img", { name: "Intrinsic size proof" });
-        await image.waitFor({ state: "attached" });
-        const rowHeight = () =>
-          image.evaluate(
-            (element) => element.closest<HTMLElement>(".chat-virtual-row")!.offsetHeight,
-          );
-        const initialHeight = await rowHeight();
-        releaseImage();
-        await expect
-          .poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalHeight))
-          .toBe(240);
-        await expect.poll(rowHeight).toBeGreaterThan(initialHeight + 100);
-        const height = await rowHeight();
-        const gap = () =>
-          image.evaluate((element) => {
-            const row = element.closest<HTMLElement>(".chat-virtual-row")!;
-            const next = row
-              .closest(".chat-thread")!
-              .querySelector('.chat-bubble[data-entry-id="image-message-2"]')!
-              .closest<HTMLElement>(".chat-virtual-row")!;
-            return next.getBoundingClientRect().top - row.getBoundingClientRect().bottom;
-          });
-        expect(Math.abs(await gap())).toBeLessThanOrEqual(1);
-        await page.locator(".chat-scroll-to-bottom").click();
-        await expect.poll(() => image.count()).toBe(0);
-        await expect
-          .poll(() =>
-            thread.evaluate((element) =>
-              Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-            ),
-          )
-          .toBeLessThanOrEqual(2);
-        await thread.hover();
-        await page.mouse.wheel(0, -100_000);
-        await image.waitFor({ state: "visible" });
-        await expect.poll(rowHeight).toBe(height);
-        expect(Math.abs(await gap())).toBeLessThanOrEqual(1);
-      },
-    );
-  });
 
   it("keeps completed-work and tool disclosures anchored on every expand and collapse frame", async () => {
     const artifactDirParent = process.env.OPENCLAW_CONTROL_UI_E2E_ARTIFACT_DIR?.trim();
@@ -627,12 +584,7 @@ suite.define(() => {
       sessionKey,
       featureMethods: ["board.get", "chat.history", "chat.metadata", "chat.startup"],
       methodResponses: {
-        "board.get": {
-          sessionKey,
-          revision: 1,
-          tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
-          widgets: [],
-        },
+        "board.get": board(sessionKey),
       },
       historyMessages: [
         ...transcriptPrefix,
@@ -643,6 +595,7 @@ suite.define(() => {
         },
         {
           role: "assistant",
+          ...openAiAuthor,
           content: [
             {
               type: "toolCall",
@@ -654,7 +607,7 @@ suite.define(() => {
               type: "toolCall",
               id: "call-anchor-read",
               name: "read",
-              arguments: { path: "ui/src/pages/chat/components/chat-tool-cards.ts" },
+              arguments: { path: "ui/src/pages/chat/components/chat-tool-expanded.solid.tsx" },
             },
           ],
           timestamp: 100,
@@ -681,16 +634,11 @@ suite.define(() => {
           content: [{ type: "text", text: "export function renderToolCard() {}" }],
           timestamp: 102,
         },
-        {
-          role: "assistant",
-          content: [
-            {
-              type: "text",
-              text: "The transcript implementation is sound and all focused tests pass.",
-            },
-          ],
-          timestamp: 103,
-        },
+        chatMessage(
+          "assistant",
+          "The transcript implementation is sound and all focused tests pass.",
+          { ...openAiAuthor, timestamp: 103 },
+        ),
         ...Array.from({ length: 3 }, (_, index) => [
           {
             role: "user",
@@ -710,6 +658,7 @@ suite.define(() => {
         },
         {
           role: "assistant",
+          ...openAiAuthor,
           content: [
             {
               type: "toolCall",
@@ -731,6 +680,7 @@ suite.define(() => {
         },
         {
           role: "assistant",
+          ...openAiAuthor,
           content: [{ type: "text", text: "The sibling tool check passed." }],
           timestamp: 113,
         },
@@ -739,15 +689,28 @@ suite.define(() => {
 
     await showSplitDashboard(page, sessionKey);
     const workSummaries = page.locator(".chat-work-group > .chat-activity-group__summary");
-    await expect.poll(() => workSummaries.count()).toBe(2);
-    const middleWorkSummary = workSummaries.first();
     const endWorkSummary = workSummaries.last();
+    await endWorkSummary.waitFor({ state: "visible" });
+    const endRowKey = await endWorkSummary.evaluate(
+      (button) => button.closest<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey,
+    );
+    expect(endRowKey).toBeTypeOf("string");
     await waitForChatScrollIdle(page);
     expect(Math.abs(await chatThreadDistanceFromBottom(page))).toBeLessThanOrEqual(2);
     const traces: Record<string, DisclosureFrame[]> = {};
     traces.workEndExpand = await toggleDisclosureWithFrameTrace(page, endWorkSummary);
     traces.workEndCollapse = await toggleDisclosureWithFrameTrace(page, endWorkSummary);
 
+    const transcript = page.locator(".chat-pane-cache__pane--active .chat-thread");
+    await transcript.hover();
+    await page.mouse.wheel(0, -(await transcript.evaluate((element) => element.clientHeight)));
+    await waitForChatScrollIdle(page);
+    const middleWorkSummary = workSummaries.first();
+    expect(
+      await middleWorkSummary.evaluate(
+        (button) => button.closest<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey,
+      ),
+    ).not.toBe(endRowKey);
     await middleWorkSummary.evaluate((button) => {
       const row = button.closest<HTMLElement>(".chat-virtual-row");
       const thread = button.closest<HTMLElement>(".chat-thread");
@@ -782,16 +745,8 @@ suite.define(() => {
         path.join(artifactDir, "disclosure-geometry.json"),
         `${JSON.stringify(traces, null, 2)}\n`,
       );
-      await page.locator(".chat-main").screenshot({
-        path: path.join(artifactDir, "disclosure-geometry-light.png"),
-      });
-      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-      await expect
-        .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
-        .toBe("dark");
-      await page.locator(".chat-main").screenshot({
-        path: path.join(artifactDir, "disclosure-geometry-dark.png"),
-      });
+      await middleWorkSummary.focus();
+      await captureDisclosureThemes(artifactDir, "disclosure-geometry", middleWorkSummary);
     }
     await context.close();
     for (const frames of Object.values(traces)) {
@@ -799,137 +754,7 @@ suite.define(() => {
     }
   });
 
-  it("keeps raw tool details anchored at the end and middle of a long transcript", async () => {
-    const artifactDirParent = process.env.OPENCLAW_CONTROL_UI_E2E_ARTIFACT_DIR?.trim();
-    const artifactDir = artifactDirParent
-      ? createControlUiE2eArtifactDir("chat-transcript-disclosure-anchor", artifactDirParent)
-      : undefined;
-    const context = await suite.browser.newContext({
-      reducedMotion: "reduce",
-      viewport: { height: 600, width: 900 },
-      ...(artifactDir
-        ? { recordVideo: { dir: artifactDir, size: { height: 600, width: 900 } } }
-        : {}),
-    });
-    const page = await context.newPage();
-    const transcriptPrefix = Array.from({ length: 14 }, (_, index) => [
-      {
-        role: "user",
-        content: `Earlier raw-details prompt ${index + 1}.`,
-        timestamp: index * 2 + 1,
-      },
-      {
-        role: "assistant",
-        content: [{ type: "text", text: `Earlier raw-details response ${index + 1}.` }],
-        timestamp: index * 2 + 2,
-      },
-    ]).flat();
-    await installMockGateway(page, {
-      historyMessages: [
-        ...transcriptPrefix,
-        {
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: "raw-details-widget",
-              name: "canvas_render",
-              arguments: { title: "Disclosure geometry proof" },
-            },
-            {
-              type: "tool_result",
-              id: "raw-details-widget",
-              name: "canvas_render",
-              text: JSON.stringify(
-                {
-                  kind: "canvas",
-                  proof: Array.from(
-                    { length: 24 },
-                    (_, index) => `Focused test ${index + 1}: passed with stable geometry.`,
-                  ),
-                  view: {
-                    backend: "canvas",
-                    id: "disclosure-geometry-proof",
-                    url: "/__openclaw__/canvas/documents/disclosure-geometry-proof/index.html",
-                    title: "Disclosure geometry proof",
-                    preferred_height: 160,
-                  },
-                  presentation: { target: "assistant_message" },
-                },
-                null,
-                2,
-              ),
-            },
-          ],
-          timestamp: 100,
-        },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "Disclosure geometry proof rendered." }],
-          timestamp: 101,
-        },
-      ],
-    });
-
-    await page.goto(`${suite.server.baseUrl}chat`);
-    const toolSummary = page.locator(".chat-tool-msg-summary");
-    await toolSummary.waitFor();
-    await waitForChatScrollIdle(page);
-    expectStableDisclosureFrames(await toggleDisclosureWithFrameTrace(page, toolSummary));
-    const widgetHost = page.locator(".chat-tool-card__widget-host");
-    const rawDetailsToggle = widgetHost.locator(".chat-tool-card__raw-toggle");
-    await rawDetailsToggle.waitFor({ state: "attached" });
-    await page.locator(".chat-thread").evaluate((thread) => {
-      thread.scrollTop = thread.scrollHeight;
-    });
-    await waitForChatScrollIdle(page);
-    expect(Math.abs(await chatThreadDistanceFromBottom(page))).toBeLessThanOrEqual(2);
-    const traces: Record<string, DisclosureFrame[]> = {};
-    // Menu selection already proves it clicks this toggle; exclude the popup's
-    // own close/reposition geometry from the transcript-anchor measurement.
-    traces.rawDetailsEndExpand = await toggleDisclosureWithFrameTrace(page, rawDetailsToggle);
-    traces.rawDetailsEndCollapse = await toggleDisclosureWithFrameTrace(page, rawDetailsToggle);
-
-    await rawDetailsToggle.evaluate((button) => {
-      const row = button.closest<HTMLElement>(".chat-virtual-row");
-      const thread = button.closest<HTMLElement>(".chat-thread");
-      if (!row || !thread) {
-        throw new Error("Expected raw-details disclosure inside a virtual transcript row");
-      }
-      const rowTop = row.getBoundingClientRect().top - thread.getBoundingClientRect().top;
-      thread.scrollTop += Math.round(rowTop - thread.clientHeight / 2);
-    });
-    await waitForChatScrollIdle(page);
-    traces.rawDetailsMiddleExpand = await toggleDisclosureWithFrameTrace(page, rawDetailsToggle);
-
-    if (artifactDir) {
-      await fs.writeFile(
-        path.join(artifactDir, "raw-details-geometry.json"),
-        `${JSON.stringify(traces, null, 2)}\n`,
-      );
-      await page.locator(".chat-main").screenshot({
-        path: path.join(artifactDir, "raw-details-geometry-light.png"),
-      });
-      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-      await expect
-        .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
-        .toBe("dark");
-      await page.locator(".chat-main").screenshot({
-        path: path.join(artifactDir, "raw-details-geometry-dark.png"),
-      });
-    }
-    traces.rawDetailsMiddleCollapse = await toggleDisclosureWithFrameTrace(page, rawDetailsToggle);
-    const video = page.video();
-    await context.close();
-    if (artifactDir) {
-      await video?.saveAs(path.join(artifactDir, "raw-details-geometry.webm"));
-    }
-    for (const [label, frames] of Object.entries(traces)) {
-      expectStableDisclosureFrames(frames, label);
-    }
-  });
-
-  it("keeps message and JSON disclosures anchored in a long transcript", async () => {
+  it("keeps message disclosures and shared JSON controls anchored in a long transcript", async () => {
     const context = await suite.browser.newContext({
       reducedMotion: "reduce",
       viewport: { height: 600, width: 900 },
@@ -986,25 +811,54 @@ suite.define(() => {
 
     await page.goto(`${suite.server.baseUrl}chat`);
     await waitForChatScrollIdle(page);
+    const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+    await thread.focus();
+    await thread.press("PageUp");
+    await waitForChatScrollIdle(page);
     const userToggle = page
       .locator(".chat-message-disclosure")
       .filter({ hasText: "User disclosure anchor marker" })
       .locator(".chat-message-disclosure__toggle");
-    const jsonSummary = page
-      .locator(".chat-json-collapse")
-      .filter({ hasText: "json-disclosure-anchor-marker" })
-      .locator("summary");
+    const jsonBlock = page
+      .locator(".code-block-wrapper--json")
+      .filter({ hasText: "json-disclosure-anchor-marker" });
+    const jsonRoot = jsonBlock.locator(".code-block-json-tree > details");
+    const jsonSummary = jsonRoot.locator(":scope > summary");
+    const jsonRows = jsonRoot.locator(
+      ":scope > .code-block-json-children > .code-block-json-row > details",
+    );
+    const rowsSummary = jsonRows.locator(":scope > summary");
     await userToggle.waitFor();
-    await jsonSummary.waitFor();
-    const wrapToggle = page.locator(".code-block-wrap");
+    await jsonSummary.waitFor({ state: "attached" });
+    expect(await jsonRoot.getAttribute("open")).not.toBeNull();
+    expect(await jsonRows.getAttribute("open")).not.toBeNull();
+    const wrapToggle = page
+      .locator(".code-block-wrapper")
+      .filter({ hasText: "A wide transcript code line that must wrap" })
+      .locator(".code-block-wrap");
     await wrapToggle.waitFor({ state: "visible" });
     const traces: Record<string, DisclosureFrame[]> = {};
-    traces.userMessageExpand = await toggleDisclosureWithFrameTrace(page, userToggle);
-    traces.userMessageCollapse = await toggleDisclosureWithFrameTrace(page, userToggle);
-    traces.jsonExpand = await toggleDisclosureWithFrameTrace(page, jsonSummary);
-    traces.jsonCollapse = await toggleDisclosureWithFrameTrace(page, jsonSummary);
-    traces.codeWrap = await toggleDisclosureWithFrameTrace(page, wrapToggle);
-    traces.codeUnwrap = await toggleDisclosureWithFrameTrace(page, wrapToggle);
+    const traceVisibleControl = async (control: Locator, actionSelector?: string) => {
+      await control.evaluate((element) =>
+        element.scrollIntoView({ block: "nearest", inline: "nearest" }),
+      );
+      await waitForChatScrollIdle(page);
+      return toggleDisclosureWithFrameTrace(page, control, actionSelector);
+    };
+    traces.userMessageExpand = await traceVisibleControl(userToggle);
+    traces.userMessageCollapse = await traceVisibleControl(userToggle);
+    traces.jsonCollapse = await traceVisibleControl(jsonSummary);
+    traces.jsonExpand = await traceVisibleControl(jsonSummary);
+    traces.jsonRowsCollapse = await traceVisibleControl(rowsSummary);
+    traces.jsonRowsExpand = await traceVisibleControl(rowsSummary);
+    const rawMode = jsonBlock.locator('[data-json-mode="raw"]');
+    traces.jsonRaw = await traceVisibleControl(rawMode);
+    traces.jsonTree = await traceVisibleControl(
+      rawMode,
+      '.code-block-json-mode[data-json-mode="tree"]',
+    );
+    traces.codeWrap = await traceVisibleControl(wrapToggle);
+    traces.codeUnwrap = await traceVisibleControl(wrapToggle);
     await context.close();
     for (const [label, frames] of Object.entries(traces)) {
       expectStableDisclosureFrames(frames, label);

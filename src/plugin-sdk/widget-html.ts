@@ -1,6 +1,15 @@
 const COMPLETE_HTML_DOCUMENT_PATTERN = /^(?:<!doctype\s+html\b|<html\b)/i;
 
-/** Input error surfaced by tools that accept agent-supplied widget HTML. */
+export const WIDGET_CDN_ORIGINS: readonly string[] = Object.freeze([
+  "https://cdnjs.cloudflare.com",
+  "https://cdn.jsdelivr.net",
+  "https://esm.sh",
+  "https://unpkg.com",
+  "https://fonts.googleapis.com",
+  "https://fonts.gstatic.com",
+  "https://fonts.bunny.net",
+]);
+
 export class WidgetHtmlInputError extends Error {
   constructor(message: string) {
     super(message);
@@ -8,12 +17,10 @@ export class WidgetHtmlInputError extends Error {
   }
 }
 
-/** Returns true when HTML already contains its own document shell. */
 export function isCompleteHtmlDocument(html: string): boolean {
   return COMPLETE_HTML_DOCUMENT_PATTERN.test(html.trimStart());
 }
 
-/** Enforces a widget HTML size limit while preserving the caller's input label and unit. */
 export function assertWidgetHtmlSize(
   html: string,
   maxSize: number,

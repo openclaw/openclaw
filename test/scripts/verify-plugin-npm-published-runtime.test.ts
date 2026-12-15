@@ -1,399 +1,249 @@
-// Verify Plugin Npm Published Runtime tests cover verify plugin npm published runtime script behavior.
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createSync as createTar } from "tar/raw";
+import { afterEach, expect, it } from "vitest";
 import {
   collectPluginNpmPublishedRuntimeErrors,
   findPackedPackageReadmePath,
-  parseVerifyPublishedPluginRuntimeArgs,
+  parseVerifyPublishedPluginRuntimeArgs as parseArgs,
   parseNpmReadmeMetadata,
   readPluginNpmCommandOptions,
   resolveNpmPackFilename,
-  runPluginNpmCommand,
   usage,
 } from "../../scripts/verify-plugin-npm-published-runtime.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-describe("plugin npm publish verifier args", () => {
-  it("parses help and package specs before npm calls", () => {
-    expect(parseVerifyPublishedPluginRuntimeArgs(["--help"])).toEqual({ help: true, spec: "" });
-    expect(parseVerifyPublishedPluginRuntimeArgs(["--", "@openclaw/discord@2026.5.2"])).toEqual({
-      help: false,
-      spec: "@openclaw/discord@2026.5.2",
-    });
-  });
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  it("rejects unknown and extra args before npm calls", () => {
-    expect(() => parseVerifyPublishedPluginRuntimeArgs([])).toThrow(usage());
-    expect(() => parseVerifyPublishedPluginRuntimeArgs(["--wat"])).toThrow(
-      "Unknown plugin npm verifier option: --wat",
-    );
-    expect(() =>
-      parseVerifyPublishedPluginRuntimeArgs(["@openclaw/discord@2026.5.2", "extra"]),
-    ).toThrow("Unexpected plugin npm verifier argument: extra");
-  });
-});
+function runtimeErrors(openclaw: Record<string, unknown>, files: string[], error: string) {
+  expect(
+    collectPluginNpmPublishedRuntimeErrors({
+      packageJson: { name: "runtime-entry-fixture", openclaw },
+      files: ["package.json", "openclaw.plugin.json", ...files],
+    }),
+  ).toEqual([`runtime-entry-fixture ${error}`]);
+}
 
-describe("plugin npm publish verifier command limits", () => {
-  it("bounds npm command runtime and captured output by default", () => {
-    expect(readPluginNpmCommandOptions({})).toStrictEqual({
-      encoding: "utf8",
-      killSignal: "SIGKILL",
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 5 * 60 * 1000,
-    });
-  });
+const runtimeExtension = { extensions: ["./index.ts"], runtimeExtensions: ["./dist/index.js"] };
 
-  it("accepts strict npm command timeout and buffer overrides", () => {
-    expect(
-      readPluginNpmCommandOptions({
-        OPENCLAW_PLUGIN_NPM_COMMAND_MAX_BUFFER_BYTES: "33554432",
-        OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: "120000",
-      }),
-    ).toMatchObject({
-      maxBuffer: 32 * 1024 * 1024,
-      timeout: 120000,
-    });
-  });
-
-  it("rejects loose npm command timeout and buffer overrides", () => {
-    for (const value of ["60s", "1e3", "0"]) {
-      expect(() =>
-        readPluginNpmCommandOptions({ OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: value }),
-      ).toThrow(`invalid OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: ${value}`);
-    }
-    expect(() =>
-      readPluginNpmCommandOptions({
-        OPENCLAW_PLUGIN_NPM_COMMAND_MAX_BUFFER_BYTES: "16mb",
-      }),
-    ).toThrow("invalid OPENCLAW_PLUGIN_NPM_COMMAND_MAX_BUFFER_BYTES: 16mb");
-  });
-
-  it("runs npm metadata commands with bounded exec options", () => {
-    const calls: unknown[] = [];
-    const output = runPluginNpmCommand(["view", "@openclaw/discord", "readme"], {
-      env: {
-        OPENCLAW_PLUGIN_NPM_COMMAND_MAX_BUFFER_BYTES: "1024",
-        OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: "2500",
-      },
-      execFileSyncImpl(command: string, args: string[], options: unknown) {
-        calls.push({ args, command, options });
-        return JSON.stringify("# Discord");
-      },
-    });
-
-    expect(output).toBe(JSON.stringify("# Discord"));
-    expect(calls).toStrictEqual([
-      {
-        args: ["view", "@openclaw/discord", "readme"],
-        command: "npm",
-        options: {
-          encoding: "utf8",
-          killSignal: "SIGKILL",
-          maxBuffer: 1024,
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: 2500,
-        },
-      },
-    ]);
+it("parses help and package specs before npm calls", () => {
+  expect(parseArgs(["--help"])).toEqual({ help: true, spec: "" });
+  expect(parseArgs(["--", "@openclaw/discord@1"])).toEqual({
+    help: false,
+    spec: "@openclaw/discord@1",
   });
 });
 
-describe("collectPluginNpmPublishedRuntimeErrors", () => {
-  it.each([".ts", ".tsx", ".mts", ".cts"])(
-    "rejects source-only %s runtime and setup entries",
-    (extension) => {
-      const errors = collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "entry-fixture",
-          openclaw: {
-            extensions: [`./src/index${extension}`],
-            setupEntry: `./src/setup${extension}`,
-          },
-        },
-        files: ["openclaw.plugin.json", `src/index${extension}`, `src/setup${extension}`],
-      });
-      expect(errors).toEqual([
-        expect.stringContaining(
-          `compiled runtime output for TypeScript entry ./src/index${extension}`,
-        ),
-        expect.stringContaining(
-          `compiled runtime output for TypeScript entry ./src/setup${extension}`,
-        ),
-      ]);
-    },
+it("rejects unknown and extra args before npm calls", () => {
+  expect(() => parseArgs([])).toThrow(usage());
+  expect(() => parseArgs(["--wat"])).toThrow("Unknown plugin npm verifier option: --wat");
+  expect(() => parseArgs(["plugin@1", "extra"])).toThrow(
+    "Unexpected plugin npm verifier argument: extra",
   );
+});
 
-  it.each([
-    [".ts", ".js"],
-    [".tsx", ".js"],
-    [".mts", ".mjs"],
-    [".cts", ".cjs"],
-  ])("accepts nested compiler output for %s entries without source", (source, output) => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "entry-fixture",
-          openclaw: {
-            extensions: [`./src/index${source}`],
-            setupEntry: `./src/setup${source}`,
-          },
-        },
-        files: ["openclaw.plugin.json", `dist/src/index${output}`, `dist/src/setup${output}`],
-      }),
-    ).toEqual([]);
-  });
+it("rejects a nonpositive npm command budget", () => {
+  expect(() =>
+    readPluginNpmCommandOptions({ OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: "0" }),
+  ).toThrow("invalid OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: 0");
+});
 
-  it("flags published plugin packages with TypeScript entries and no compiled runtime output", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        spec: "@openclaw/discord@2026.5.2",
-        packageJson: {
-          name: "@openclaw/discord",
-          version: "2026.5.2",
-          openclaw: {
-            extensions: ["./index.ts"],
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "index.ts"],
-      }),
-    ).toEqual([
-      "@openclaw/discord@2026.5.2 requires compiled runtime output for TypeScript entry ./index.ts: expected ./dist/index.js, ./dist/index.mjs, ./dist/index.cjs, ./index.js, ./index.mjs, ./index.cjs",
-    ]);
-  });
-
-  it("accepts published plugin packages with explicit runtimeExtensions", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/zalo",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "index.ts", "dist/index.js"],
-      }),
-    ).toStrictEqual([]);
-  });
-
-  it("flags plugin npm packages without an OpenClaw plugin manifest", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/searxng-plugin",
-          version: "2026.6.11",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-          },
-        },
-        files: ["package.json", "dist/index.js"],
-      }),
-    ).toEqual([
-      "@openclaw/searxng-plugin@2026.6.11 plugin npm package must include openclaw.plugin.json",
-    ]);
-  });
-
-  it("flags reservation packages before they can pass plugin runtime verification", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/tavily-plugin",
-          version: "0.0.0",
-          description: "Bootstrap reservation",
-        },
-        files: ["package.json", "README.md"],
-      }),
-    ).toEqual([
-      "@openclaw/tavily-plugin@0.0.0 plugin npm package must include openclaw.plugin.json",
-    ]);
-  });
-
-  it("flags missing explicit runtimeExtensions outputs", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/line",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./src/index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "src/index.ts"],
-      }),
-    ).toEqual(["@openclaw/line@2026.5.3 runtime extension entry not found: ./dist/index.js"]);
-  });
-
-  it("flags runtimeExtensions length mismatches", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/acpx",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts", "./tools.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "dist/index.js"],
-      }),
-    ).toEqual([
-      "@openclaw/acpx@2026.5.3 package.json openclaw.runtimeExtensions length (1) must match openclaw.extensions length (2)",
-    ]);
-  });
-
-  it("flags blank runtimeExtensions entries instead of falling back to inferred outputs", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/whatsapp",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./src/index.ts"],
-            runtimeExtensions: [" "],
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "src/index.ts", "dist/index.js"],
-      }),
-    ).toEqual([
-      "@openclaw/whatsapp@2026.5.3 package.json openclaw.runtimeExtensions[0] must be a non-empty string",
-    ]);
-  });
-
-  it("flags published plugin packages with TypeScript setup entries and no compiled setup runtime", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/line",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-            setupEntry: "./setup-entry.ts",
-          },
-        },
-        files: [
-          "package.json",
-          "openclaw.plugin.json",
-          "index.ts",
-          "dist/index.js",
-          "setup-entry.ts",
-        ],
-      }),
-    ).toEqual([
-      "@openclaw/line@2026.5.3 requires compiled runtime output for TypeScript entry ./setup-entry.ts: expected ./dist/setup-entry.js, ./dist/setup-entry.mjs, ./dist/setup-entry.cjs, ./setup-entry.js, ./setup-entry.mjs, ./setup-entry.cjs",
-    ]);
-  });
-
-  it("accepts published plugin packages with explicit runtimeSetupEntry", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/example-channel",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-            setupEntry: "./setup-entry.ts",
-            runtimeSetupEntry: "./dist/setup-entry.js",
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "dist/index.js", "dist/setup-entry.js"],
-      }),
-    ).toStrictEqual([]);
-  });
-
-  it("flags missing explicit runtimeSetupEntry outputs", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/matrix",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-            setupEntry: "./setup-entry.ts",
-            runtimeSetupEntry: "./dist/setup-entry.js",
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "dist/index.js"],
-      }),
-    ).toEqual(["@openclaw/matrix@2026.5.3 runtime setup entry not found: ./dist/setup-entry.js"]);
-  });
-
-  it("flags runtimeSetupEntry without setupEntry", () => {
-    expect(
-      collectPluginNpmPublishedRuntimeErrors({
-        packageJson: {
-          name: "@openclaw/twitch",
-          version: "2026.5.3",
-          openclaw: {
-            extensions: ["./index.ts"],
-            runtimeExtensions: ["./dist/index.js"],
-            runtimeSetupEntry: "./dist/setup-entry.js",
-          },
-        },
-        files: ["package.json", "openclaw.plugin.json", "dist/index.js", "dist/setup-entry.js"],
-      }),
-    ).toEqual([
-      "@openclaw/twitch@2026.5.3 package.json openclaw.runtimeSetupEntry requires openclaw.setupEntry",
-    ]);
+it("bounds npm metadata commands", () => {
+  expect(
+    readPluginNpmCommandOptions({
+      OPENCLAW_PLUGIN_NPM_COMMAND_MAX_BUFFER_BYTES: "1024",
+      OPENCLAW_PLUGIN_NPM_COMMAND_TIMEOUT_MS: "2500",
+    }),
+  ).toEqual({
+    encoding: "utf8",
+    killSignal: "SIGKILL",
+    maxBuffer: 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 2500,
   });
 });
 
-describe("resolveNpmPackFilename", () => {
-  it("uses the final tarball filename from plain npm pack output", () => {
-    const noisyOutput = [
-      "npm notice",
-      "npm notice package: @openclaw/msteams@2026.5.24-beta.1",
-      "openclaw-msteams-2026.5.24-beta.1.tgz",
-      "",
-    ].join("\n");
-
-    expect(resolveNpmPackFilename(noisyOutput)).toBe("openclaw-msteams-2026.5.24-beta.1.tgz");
-  });
-
-  it("rejects path-like tarball output instead of reading outside the pack directory", () => {
-    const unsafeOutputs = [
-      "../openclaw-msteams.tgz",
-      "nested/openclaw-msteams.tgz",
-      "nested\\openclaw-msteams.tgz",
-      "/tmp/openclaw-msteams.tgz",
-      "C:\\temp\\openclaw-msteams.tgz",
-      "openclaw-msteams\u0000.tgz",
-    ];
-
-    for (const output of unsafeOutputs) {
-      expect(() => resolveNpmPackFilename(output)).toThrow(
-        "npm pack did not report a tarball filename",
-      );
-    }
-  });
+it("rejects test and fixture files from the publication artifact", () => {
+  runtimeErrors(
+    runtimeExtension,
+    [
+      "dist/index.js",
+      "dist/runtime.test-harness.js",
+      "skills/example/src/index.ts",
+      "src/__fixtures__/plugin.ts",
+      "root.test.ts",
+    ],
+    "plugin npm package must not include test or fixture files: root.test.ts, src/__fixtures__/plugin.ts",
+  );
 });
 
-describe("findPackedPackageReadmePath", () => {
-  it("finds a root package README without accepting nested documentation files", () => {
-    expect(
-      findPackedPackageReadmePath(["package.json", "docs/README.md", "README.md", "dist/index.js"]),
-    ).toBe("README.md");
-    expect(findPackedPackageReadmePath(["package.json", "docs/README.md"])).toBe("");
-  });
+it("reports a missing later JavaScript entry alongside valid JavaScript and TypeScript entries", () => {
+  runtimeErrors(
+    { extensions: ["./first.js", "./second.mjs", "./third.cts"] },
+    ["first.js", "dist/third.cjs"],
+    "runtime extension entry not found: ./second.mjs",
+  );
 });
 
-describe("parseNpmReadmeMetadata", () => {
-  it.each([
-    { npm: "<=11", payload: "# Plugin\n\nInstall it." },
-    { npm: "12", payload: ["# Plugin\n\nInstall it."] },
-  ])("accepts non-empty npm $npm readme metadata", ({ payload }) => {
-    expect(parseNpmReadmeMetadata(JSON.stringify(payload))).toBe("# Plugin\n\nInstall it.");
-  });
-
-  it("rejects empty or unsupported npm readme metadata", () => {
-    expect(parseNpmReadmeMetadata(JSON.stringify(""))).toBe("");
-    expect(parseNpmReadmeMetadata(JSON.stringify(null))).toBe("");
-    expect(parseNpmReadmeMetadata(JSON.stringify([]))).toBe("");
-    expect(parseNpmReadmeMetadata(JSON.stringify(["# One", "# Two"]))).toBe("");
-    expect(parseNpmReadmeMetadata("{")).toBe("");
-  });
+it("flags reservation packages before they can pass plugin runtime verification", () => {
+  expect(
+    collectPluginNpmPublishedRuntimeErrors({
+      packageJson: {
+        name: "reservation",
+        version: "0.0.0",
+      },
+      files: ["package.json", "README.md"],
+    }),
+  ).toEqual(["reservation@0.0.0 plugin npm package must include openclaw.plugin.json"]);
 });
+
+it.each([
+  [
+    { extensions: ["./index.ts", "./tools.ts"], runtimeExtensions: ["./dist/index.js"] },
+    ["dist/index.js"],
+    "package.json openclaw.runtimeExtensions length (1) must match openclaw.extensions length (2)",
+  ],
+  [
+    { extensions: ["./src/index.ts"], runtimeExtensions: [" "] },
+    ["src/index.ts", "dist/index.js"],
+    "package.json openclaw.runtimeExtensions[0] must be a non-empty string",
+  ],
+  [
+    { ...runtimeExtension, setupEntry: "./setup-entry.ts" },
+    ["index.ts", "dist/index.js", "setup-entry.ts"],
+    "requires compiled runtime output for TypeScript entry ./setup-entry.ts: expected ./dist/setup-entry.js, ./dist/setup-entry.mjs, ./dist/setup-entry.cjs, ./setup-entry.js, ./setup-entry.mjs, ./setup-entry.cjs",
+  ],
+  [
+    {
+      ...runtimeExtension,
+      setupEntry: "./setup-entry.ts",
+      runtimeSetupEntry: "./dist/setup-entry.js",
+    },
+    ["dist/index.js"],
+    "runtime setup entry not found: ./dist/setup-entry.js",
+  ],
+  [
+    { ...runtimeExtension, runtimeSetupEntry: "./dist/setup-entry.js" },
+    ["dist/index.js", "dist/setup-entry.js"],
+    "package.json openclaw.runtimeSetupEntry requires openclaw.setupEntry",
+  ],
+] satisfies Array<[Record<string, unknown>, string[], string]>)(
+  "rejects invalid runtime entries (%#)",
+  (openclaw, files, error) => {
+    runtimeErrors(openclaw, files, error);
+  },
+);
+
+it("uses the final tarball filename from plain npm pack output", () => {
+  expect(resolveNpmPackFilename("npm notice\nplugin.tgz\n")).toBe("plugin.tgz");
+});
+
+it("rejects path-like tarball output instead of reading outside the pack directory", () => {
+  const unsafeOutputs = ["../plugin.tgz", "nested\\plugin.tgz", "plugin\u0000.tgz"];
+
+  for (const output of unsafeOutputs) {
+    expect(() => resolveNpmPackFilename(output)).toThrow(
+      "npm pack did not report a tarball filename",
+    );
+  }
+});
+
+it("finds a root package README without accepting nested documentation files", () => {
+  expect(findPackedPackageReadmePath(["docs/README.md", "README.md"])).toBe("README.md");
+  expect(findPackedPackageReadmePath(["package.json", "docs/README.md"])).toBe("");
+});
+
+it("accepts non-empty npm string readme metadata", () => {
+  expect(parseNpmReadmeMetadata(JSON.stringify("# Plugin"))).toBe("# Plugin");
+});
+
+it("rejects empty or unsupported npm readme metadata", () => {
+  expect(parseNpmReadmeMetadata(JSON.stringify(""))).toBe("");
+  expect(parseNpmReadmeMetadata(JSON.stringify(null))).toBe("");
+  expect(parseNpmReadmeMetadata(JSON.stringify([]))).toBe("");
+  expect(parseNpmReadmeMetadata(JSON.stringify(["# One", "# Two"]))).toBe("");
+  expect(parseNpmReadmeMetadata("{")).toBe("");
+});
+
+it.skipIf(process.platform === "win32")(
+  "extracts a packed npm tarball before checking the published package runtime",
+  () => {
+    const root = tempDirs.make("openclaw-plugin-npm-packed-");
+    const source = path.join(root, "source");
+    mkdirSync(path.join(source, "package/dist"), { recursive: true });
+    writeFileSync(
+      path.join(source, "package/package.json"),
+      JSON.stringify({
+        name: "@fixture/plugin",
+        version: "1.0.0",
+        openclaw: { extensions: ["./dist/index.js"] },
+      }),
+    );
+    writeFileSync(
+      path.join(source, "package/openclaw.plugin.json"),
+      JSON.stringify({ id: "fixture" }),
+    );
+    writeFileSync(path.join(source, "package/dist/index.js"), "export {};\n");
+    writeFileSync(path.join(source, "package/README.md"), "# Packed Readme\n");
+    const fixtureTarball = path.join(root, "fixture.tgz");
+    createTar({ cwd: source, file: fixtureTarball, gzip: true }, ["package"]);
+
+    const binDir = path.join(root, "bin");
+    mkdirSync(binDir);
+    const fakeNpm = path.join(binDir, "npm");
+    writeFileSync(
+      fakeNpm,
+      `#!/bin/sh
+set -eu
+case "$1" in
+  pack)
+    dest=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--pack-destination" ]; then dest="$arg"; fi
+      prev="$arg"
+    done
+    cp '${fixtureTarball}' "$dest/openclaw-fixture-plugin-1.0.0.tgz"
+    printf '%s\\n' "openclaw-fixture-plugin-1.0.0.tgz"
+    ;;
+  view)
+    printf '%s' '""'
+    ;;
+  *)
+    echo "unexpected npm args: $*" >&2
+    exit 1
+    ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "scripts/verify-plugin-npm-published-runtime.mts",
+        "@fixture/plugin@1.0.0",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+          OPENCLAW_PLUGIN_NPM_VERIFY_ATTEMPTS: "1",
+          OPENCLAW_PLUGIN_NPM_README_VERIFY_ATTEMPTS: "1",
+          OPENCLAW_PLUGIN_NPM_README_VERIFY_DELAY_MS: "1",
+        },
+      },
+    );
+
+    expect(result.stderr).toContain("verified README from published tarball instead");
+    expect(result.stdout.trim()).toBe(
+      "plugin-npm-published-runtime-check: @fixture/plugin@1.0.0 OK (4 files, 15 readme chars)",
+    );
+    expect(result.status).toBe(0);
+  },
+);

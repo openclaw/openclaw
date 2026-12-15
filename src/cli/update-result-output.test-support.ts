@@ -1,5 +1,4 @@
 import { asResolvedSourceConfig, asRuntimeConfig } from "../config/materialize.js";
-// Exercise the real result producer and CLI output owner over a child-process pipe.
 import { defaultRuntime } from "../runtime.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 import { finishUpdate } from "./update-cli/update-command-post-update.js";
@@ -11,8 +10,9 @@ await runCliWithExitFinalization({
     await withUpdateFailureTriage(
       { json: true, invocationCwd: root },
       { root, env: process.env },
-      () =>
-        finishUpdate({
+      async () => {
+        await finishUpdate({
+          mutationStarted: true,
           result: {
             status: "error",
             mode: "git",
@@ -51,12 +51,12 @@ await runCliWithExitFinalization({
           downgradeRisk: false,
           shouldRestart: true,
           opts: { json: true },
-          showProgress: false,
           controlPlaneUpdateSentinelMeta: null,
           preUpdatePluginInstallRecords: {},
           startedAt: Date.now(),
           updateStepTimeoutMs: 1_000,
-        }),
+        });
+      },
     );
   },
   onError: (error) => {

@@ -1,19 +1,20 @@
-// Provides PTY harness helpers for TUI end-to-end tests.
 import { appendFileSync } from "node:fs";
 import * as nodePty from "@lydell/node-pty";
 import type { IPty } from "@lydell/node-pty";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import * as ansi from "../../packages/terminal-core/src/ansi.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { toErrorObject } from "../infra/errors.js";
-import { signalProcessTree } from "../process/kill-tree.js";
+import { signalProcessTree, signalPtySessionTree } from "../process/kill-tree.js";
+import { spawnTerminalPty, type TerminalPtyHandle } from "../process/terminal-pty.js";
 import { sleep } from "../utils/sleep.js";
 
-// Shared PTY harness utilities for fake-backend and local TUI smoke tests.
 type PtyExitEvent = Parameters<Parameters<IPty["onExit"]>[0]>[0];
 
-/** Handle returned by PTY tests for input, output waits, and cleanup. */
 export type PtyRun = {
   cols: number;
+  exited: Promise<PtyExitEvent>;
+  onOutput: (listener: () => void) => () => void;
   output: () => string;
   pid: number;
   rows: number;
@@ -21,17 +22,15 @@ export type PtyRun = {
   write: (data: string, opts?: { delay?: boolean }) => Promise<void>;
   waitForOutput: (needle: string, timeoutMs?: number) => Promise<string>;
   waitForExit: (timeoutMs?: number) => Promise<PtyExitEvent>;
-  /** Ends behavior-complete PTY scenarios without exercising graceful TUI shutdown. */
   forceKill: () => Promise<void>;
   dispose: () => Promise<void>;
 };
 
 export type PtyTerminalDimensions = Pick<PtyRun, "cols" | "rows">;
-type PtyTestCell = { authenticated: boolean; text: string };
+type PtyTestCell = { authenticated: boolean; text: string; linkTarget?: string };
 
 const MAX_TEST_TERMINAL_DIMENSION = 1_000;
 
-/** Minimal bounded terminal state used only to authenticate PTY test evidence. */
 export class PtyTestScreen {
   readonly cells: PtyTestCell[][];
   readonly cols: number;
@@ -53,7 +52,7 @@ export class PtyTestScreen {
     this.cells = Array.from({ length: rows }, () => this.blankRow());
   }
 
-  write(text: string, authenticated: boolean) {
+  write(text: string, authenticated: boolean, linkTarget?: string) {
     for (const part of text.split(/([\b\r\n\t])/u)) {
       if (part === "\r") {
         this.col = 0;
@@ -67,7 +66,7 @@ export class PtyTestScreen {
         this.col = Math.max(0, this.col - 1);
         this.wrapPending = false;
       } else {
-        this.writeGraphemes(part, authenticated);
+        this.writeGraphemes(part, authenticated, linkTarget);
       }
     }
   }
@@ -158,7 +157,7 @@ export class PtyTestScreen {
     this.wrapPending = false;
   }
 
-  private writeGraphemes(text: string, authenticated: boolean) {
+  private writeGraphemes(text: string, authenticated: boolean, linkTarget?: string) {
     for (const grapheme of ansi.splitGraphemes(text)) {
       if (ansi.sanitizeForLog(grapheme) !== grapheme) {
         throw new Error("unsupported terminal control in TUI PTY evidence");
@@ -180,9 +179,9 @@ export class PtyTestScreen {
       for (let col = this.col; col < this.col + width; col += 1) {
         this.clearCell(cells, col, authenticated);
       }
-      cells[this.col] = { authenticated, text: grapheme };
+      cells[this.col] = { authenticated, text: grapheme, linkTarget };
       for (let col = this.col + 1; col < this.col + width; col += 1) {
-        cells[col] = { authenticated, text: "" };
+        cells[col] = { authenticated, text: "", linkTarget };
       }
       if (this.col + width === this.cols) {
         this.col = this.cols - 1;
@@ -196,7 +195,6 @@ export class PtyTestScreen {
 
 const PTY_EXIT_SETTLE_MS = 25;
 
-/** Polls until a reader returns a value or the timeout expires. */
 export function waitFor<T>(params: {
   timeoutMs: number;
   read: () => T | null;
@@ -236,7 +234,7 @@ function readPtyDimensionEnv(name: string, fallback: number, env: NodeJS.Process
 }
 
 async function writePtyInput(
-  pty: IPty,
+  pty: Pick<IPty, "write">,
   data: string,
   env: NodeJS.ProcessEnv,
   opts: { delay?: boolean } = {},
@@ -247,7 +245,6 @@ async function writePtyInput(
     return;
   }
   const chunkSize = readPositiveIntegerEnv("OPENCLAW_TUI_PTY_TYPE_CHUNK_SIZE", env) ?? 1;
-  // Chunk by Unicode characters so stress typing never sends half of a surrogate pair.
   const characters = Array.from(data);
   for (let idx = 0; idx < characters.length; idx += chunkSize) {
     pty.write(characters.slice(idx, idx + chunkSize).join(""));
@@ -265,56 +262,112 @@ function mirrorPtyOutput(data: string) {
   appendFileSync(mirrorPath, data, "utf8");
 }
 
-/** Starts a PTY process and exposes deterministic output/exit wait helpers. */
-export function startPty(
-  command: string,
-  args: string[],
-  opts: {
-    activeRuns?: PtyRun[];
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-    exitTimeoutMs: number;
-    outputTimeoutMs: number;
-  },
-) {
-  let output = "";
-  let visibleOutput = "";
-  let exitEvent: PtyExitEvent | null = null;
-  const ansiStripper = new AnsiSequenceStripper();
+type PtySubscription = { dispose(): void };
+type TestPtyHost = Pick<IPty, "kill" | "onData" | "onExit" | "pid" | "write"> | TerminalPtyHandle;
+type PtyStartOptions = {
+  activeRuns?: PtyRun[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  exitTimeoutMs: number;
+  outputTimeoutMs: number;
+};
+
+function resolvePtyStartOptions(opts: PtyStartOptions) {
   const mergedEnv = {
     ...process.env,
     ...opts.env,
     TERM: "xterm-256color",
   };
-  const ptyEnv: Record<string, string> = {};
+  const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(mergedEnv)) {
     if (value !== undefined) {
-      ptyEnv[key] = value;
+      env[key] = value;
     }
   }
-  const cols = readPtyDimensionEnv("OPENCLAW_TUI_PTY_COLS", 100, ptyEnv);
-  const rows = readPtyDimensionEnv("OPENCLAW_TUI_PTY_ROWS", 30, ptyEnv);
+  return {
+    cols: readPtyDimensionEnv("OPENCLAW_TUI_PTY_COLS", 100, env),
+    env,
+    rows: readPtyDimensionEnv("OPENCLAW_TUI_PTY_ROWS", 30, env),
+  };
+}
+
+function asSubscription(value: PtySubscription | void): PtySubscription {
+  return value ?? { dispose() {} };
+}
+
+export function startPty(command: string, args: string[], opts: PtyStartOptions) {
+  const { cols, env, rows } = resolvePtyStartOptions(opts);
   const pty = nodePty.spawn(command, args, {
     name: "xterm-256color",
     cols,
     rows,
     cwd: opts.cwd,
-    env: ptyEnv,
+    env,
   });
+  return createPtyRun(pty, opts, { cols, env, rows }, async () => {
+    await new Promise<void>((resolve) => {
+      signalProcessTree(pty.pid, "SIGKILL", { onComplete: resolve });
+    });
+  });
+}
 
-  const dataSubscription = pty.onData((data) => {
-    output += data;
-    // PTY line wrapping and ANSI chunks must not hide visible text from behavior checks.
-    const visibleChunk = ansiStripper.write(data).replace(/\s+/gu, " ");
-    visibleOutput +=
-      visibleOutput.endsWith(" ") && visibleChunk.startsWith(" ")
-        ? visibleChunk.slice(1)
-        : visibleChunk;
-    mirrorPtyOutput(data);
+export async function startRuntimePty(
+  command: string,
+  args: string[],
+  opts: PtyStartOptions,
+): Promise<PtyRun> {
+  if (!process.versions.bun) {
+    return startPty(command, args, opts);
+  }
+  const { cols, env, rows } = resolvePtyStartOptions(opts);
+  const pty = await spawnTerminalPty({
+    file: command,
+    args,
+    cwd: opts.cwd,
+    env,
+    cols,
+    rows,
   });
-  const exitSubscription = pty.onExit((event) => {
-    exitEvent = event;
+  return createPtyRun(pty, opts, { cols, env, rows }, async () => {
+    signalPtySessionTree(pty.pid, "SIGKILL");
+    pty.kill("SIGKILL");
   });
+}
+
+function createPtyRun(
+  pty: TestPtyHost,
+  opts: PtyStartOptions,
+  resolved: { cols: number; env: Record<string, string>; rows: number },
+  forceKillTree: () => Promise<void>,
+) {
+  const { cols, env, rows } = resolved;
+  let output = "";
+  let visibleOutput = "";
+  let exitEvent: PtyExitEvent | null = null;
+  const ansiStripper = new AnsiSequenceStripper();
+  const exited = createDeferred<PtyExitEvent>();
+  const outputListeners = new Set<() => void>();
+
+  const dataSubscription = asSubscription(
+    pty.onData((data) => {
+      output += data;
+      const visibleChunk = ansiStripper.write(data).replace(/\s+/gu, " ");
+      visibleOutput +=
+        visibleOutput.endsWith(" ") && visibleChunk.startsWith(" ")
+          ? visibleChunk.slice(1)
+          : visibleChunk;
+      mirrorPtyOutput(data);
+      for (const listener of outputListeners) {
+        listener();
+      }
+    }),
+  );
+  const exitSubscription = asSubscription(
+    pty.onExit((event) => {
+      exitEvent = event;
+      exited.resolve(event);
+    }),
+  );
 
   const waitForExit = async (timeoutMs = opts.exitTimeoutMs) =>
     await waitFor({
@@ -352,29 +405,34 @@ export function startPty(
       return;
     }
     subscriptionsDisposed = true;
+    outputListeners.clear();
     dataSubscription.dispose();
     exitSubscription.dispose();
   };
 
   const forceKillPty = async () => {
     if (!exitEvent) {
-      // The PTY owns a process group; killing only its shell can leave the TUI child alive.
-      await new Promise<void>((resolve) => {
-        signalProcessTree(pty.pid, "SIGKILL", { onComplete: resolve });
-      });
-      // Native PTY backends do not consistently emit onExit after a forced tree kill.
+      await forceKillTree();
       await sleep(PTY_EXIT_SETTLE_MS);
       exitEvent ??= { exitCode: 137, signal: 9 };
+      exited.resolve(exitEvent);
     }
   };
 
   const run: PtyRun = {
     cols,
+    exited: exited.promise,
+    onOutput: (listener) => {
+      outputListeners.add(listener);
+      return () => {
+        outputListeners.delete(listener);
+      };
+    },
     output: () => output,
     pid: pty.pid,
     rows,
     visibleOutput: () => visibleOutput,
-    write: async (data, writeOpts) => await writePtyInput(pty, data, ptyEnv, writeOpts),
+    write: async (data, writeOpts) => await writePtyInput(pty, data, env, writeOpts),
     waitForOutput: async (needle, timeoutMs = opts.outputTimeoutMs) =>
       await waitForVisibleOutput(needle, timeoutMs),
     waitForExit,
@@ -399,12 +457,9 @@ export function startPty(
               pty.kill("SIGTERM");
               await waitForExit();
             } catch {
-              // Failure cleanup must not strand the PTY tree or replace the primary test error.
               await forceKillPty();
             }
           }
-          // node-pty releases its native exit callback after onExit returns.
-          // Give that release a turn before Vitest tears down the worker.
           await sleep(PTY_EXIT_SETTLE_MS);
         } finally {
           disposeSubscriptions();

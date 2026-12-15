@@ -6,9 +6,8 @@ export function userProfileAvatarUrl(
   profileId: string,
   revision: string | number,
   resourceBasePath = "",
-  documentHref?: string,
 ): string | null {
-  const pageHref = documentHref ?? globalThis.location?.href;
+  const pageHref = globalThis.location?.href;
   if (!pageHref) {
     return null;
   }
@@ -20,8 +19,6 @@ export function userProfileAvatarUrl(
     } else if (url.protocol === "wss:") {
       url.protocol = "https:";
     }
-    // The shared avatar loader authenticates cross-origin Gateway requests and
-    // turns their response into a local blob accepted by the Control UI CSP.
     if (!["http:", "https:"].includes(url.protocol)) {
       return null;
     }

@@ -1,14 +1,13 @@
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { DEFAULT_MAIN_KEY } from "./session-key.js";
 
-export const DEFAULT_MAIN_KEY = "main";
+export { DEFAULT_MAIN_KEY };
 
 const SHORT_SESSION_REF_RE = /^(?:.*-)?([0-9a-f]{8,32})$/iu;
 const FIXED_RESERVED_SESSION_RESTS = new Set(["main", "global", "boot", "sessions"]);
 const SESSION_SLUG_MAX_LENGTH = 48;
 
 export function controlUiSessionSlug(displayName: string | undefined | null): string {
-  // Hex-only trailing tokens would look like the URL's id suffix. Keep through
-  // the last token with a non-hex letter, before truncating the display slug.
   const slug =
     (displayName ?? "")
       .toLowerCase()
@@ -21,6 +20,14 @@ export function controlUiSessionSlug(displayName: string | undefined | null): st
 export function normalizeControlUiBasePath(basePath?: string): string {
   const trimmed = basePath?.trim().replace(/^\/+|\/+$/gu, "") ?? "";
   return trimmed ? `/${trimmed}` : "";
+}
+
+export function trimTrailingChar(value: string, char: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === char) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 export function isReservedSessionRest(rest: string, mainKey?: string): boolean {
@@ -36,6 +43,6 @@ export function parseShortSessionRef(
   if (!shortId) {
     return null;
   }
-  const slugHint = sessionRef.slice(0, sessionRef.length - shortId.length).replace(/-+$/u, "");
+  const slugHint = trimTrailingChar(sessionRef.slice(0, sessionRef.length - shortId.length), "-");
   return slugHint ? { shortId, slugHint } : { shortId };
 }

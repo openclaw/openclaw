@@ -1,17 +1,55 @@
-// Pure curated-memory annotation parsing shared by runtime and doctor paths.
 export const INVALID_PROJECT_ANNOTATION_KEY = "!invalid-project-annotation";
 
-// Carrier syntax is line-scoped like recall metadata parsing. Never cross a
-// newline from an unterminated marker into the next entry's valid annotation.
-const MEMORY_ANNOTATION_CARRIER_RE = /<!--\s*(?:trigger|importance|project)\s*:[^\r\n]*?-->/giu;
+function* scanMemoryAnnotations(text: string, marker: RegExp, lineScoped = false) {
+  let closing = -1;
+  let newline = -1;
+  const lineBreak = /[\r\n]/gu;
+  for (let match = marker.exec(text); match; match = marker.exec(text)) {
+    const valueStart = marker.lastIndex;
+    if (closing < valueStart) {
+      closing = text.indexOf("-->", valueStart);
+      if (closing < 0) {
+        return;
+      }
+    }
+    if (lineScoped) {
+      if (newline < valueStart) {
+        lineBreak.lastIndex = valueStart;
+        newline = lineBreak.exec(text)?.index ?? text.length;
+      }
+      if (newline < closing) {
+        continue;
+      }
+    }
+    yield {
+      start: match.index,
+      end: closing + 3,
+      kind: match[1]?.toLowerCase(),
+      value: text.slice(valueStart, closing).trim(),
+    };
+    marker.lastIndex = closing + 3;
+  }
+}
 
 export function stripMemoryAnnotationCarriers(text: string): string {
-  let stripped = false;
-  const withoutCarriers = text.replace(MEMORY_ANNOTATION_CARRIER_RE, () => {
-    stripped = true;
-    return "";
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const annotation of scanMemoryAnnotations(
+    text,
+    /<!--\s*(trigger|importance|project)\s*:/giu,
+    true,
+  )) {
+    parts.push(text.slice(cursor, annotation.start));
+    cursor = annotation.end;
+  }
+  if (cursor === 0) {
+    return text;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join("").replace(/[ \t]+/gu, (space, offset, source: string) => {
+    const end = offset + space.length;
+    return end === source.length || /[\r\n\u2028\u2029]/u.test(source.charAt(end)) ? "" : space;
   });
-  return stripped ? withoutCarriers.replace(/[ \t]+(?=\r?$)/gmu, "") : text;
 }
 
 export type CuratedProjectAnnotations = {
@@ -34,9 +72,6 @@ export function normalizeProjectAnnotationKey(value: string): string | null {
   if (separator < 1) {
     return trimmed;
   }
-  // Preserve remote path case so case-sensitive hosts fail closed. Providers
-  // with case-insensitive slugs may miss boosts/digests across casing variants,
-  // but folding paths could cross-inject memory between distinct repositories.
   return `${trimmed.slice(0, separator).toLowerCase()}${trimmed.slice(separator)}`;
 }
 
@@ -46,9 +81,9 @@ export function extractProjectKeysFromCuratedEntry(text: string): CuratedProject
   let parsedCount = 0;
   let rawCount = 0;
   let validCount = 0;
-  for (const match of text.matchAll(/<!--\s*project\s*:\s*([\s\S]*?)\s*-->/giu)) {
+  for (const annotation of scanMemoryAnnotations(text, /<!--\s*(project)\s*:/giu)) {
     parsedCount += 1;
-    for (const rawKey of (match[1] ?? "").split(";")) {
+    for (const rawKey of annotation.value.split(";")) {
       rawCount += 1;
       const key = normalizeProjectAnnotationKey(rawKey);
       if (key) {
@@ -64,5 +99,49 @@ export function extractProjectKeysFromCuratedEntry(text: string): CuratedProject
     keys: [...keys],
     rawCount,
     validCount,
+  };
+}
+
+export function extractCuratedEntryRecallMetadata(params: {
+  sourceLines: string[];
+  curatedRoot: boolean;
+  projectScopeEligible: boolean;
+}): { importance: number | null; triggers: string | null; projectKey: string | null } {
+  const phrases = new Set<string>();
+  let importance: number | null = null;
+  const projectAnnotations = params.projectScopeEligible
+    ? extractProjectKeysFromCuratedEntry(params.sourceLines.join("\n"))
+    : { annotated: false, valid: true, keys: [] };
+  for (const line of params.curatedRoot ? params.sourceLines : []) {
+    if (!line.trimEnd().endsWith("-->")) {
+      continue;
+    }
+    for (const { kind, value } of scanMemoryAnnotations(
+      line,
+      /<!--\s*(trigger|importance|project)\s*:/giu,
+    )) {
+      if (kind === "trigger") {
+        for (const phrase of value.split(/[,;]/u).map((entry) => entry.trim())) {
+          if (phrase) {
+            phrases.add(phrase);
+          }
+        }
+      } else if (kind === "importance" && /^\d+$/u.test(value)) {
+        const parsed = Number.parseInt(value, 10);
+        if (parsed >= 1 && parsed <= 10) {
+          importance = Math.max(importance ?? parsed, parsed);
+        }
+      }
+    }
+  }
+  return {
+    importance,
+    triggers: phrases.size > 0 ? [...phrases].join("; ") : null,
+    projectKey:
+      projectAnnotations.annotated && !projectAnnotations.valid
+        ? INVALID_PROJECT_ANNOTATION_KEY
+        : projectAnnotations.keys.length > 0
+          ? projectAnnotations.keys.join("; ")
+          : null,
   };
 }

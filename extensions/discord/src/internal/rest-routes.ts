@@ -1,4 +1,3 @@
-// Discord plugin module implements rest routes behavior.
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import {
   asDateTimestampMs,
@@ -16,8 +15,6 @@ function redactWebhookTokenInPath(path: string): string {
   if (segments[0] !== "webhooks" || !segments[1] || !segments[2]) {
     return path;
   }
-  // Webhook tokens are route identity, but they are also credentials. Keep
-  // stable grouping without retaining the raw token in scheduler diagnostics.
   segments[2] = redactIdentifier(segments[2], {
     len: DISCORD_ROUTE_IDENTIFIER_HASH_LENGTH,
   });

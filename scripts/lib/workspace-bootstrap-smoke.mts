@@ -1,12 +1,8 @@
-// Verifies installed packages can bootstrap the default OpenClaw workspace files.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-/**
- * Template pack files that must be present in installed packages.
- */
 export const WORKSPACE_TEMPLATE_PACK_PATHS: readonly string[] = [
   "docs/reference/templates/AGENTS.md",
   "docs/reference/templates/SOUL.md",
@@ -15,20 +11,13 @@ export const WORKSPACE_TEMPLATE_PACK_PATHS: readonly string[] = [
   "docs/reference/templates/BOOTSTRAP.md",
 ];
 
-const REQUIRED_BOOTSTRAP_WORKSPACE_FILES = [
-  "AGENTS.md",
-  "SOUL.md",
-  "IDENTITY.md",
-  "USER.md",
-  "BOOTSTRAP.md",
-];
+const REQUIRED_BOOTSTRAP_WORKSPACE_FILES = WORKSPACE_TEMPLATE_PACK_PATHS.map((file) =>
+  basename(file),
+);
 
 const WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS = 15_000;
 const SAFE_UNIX_SMOKE_PATH = "/usr/bin:/bin";
 
-/**
- * Creates a minimal isolated environment for workspace bootstrap smoke runs.
- */
 export function createWorkspaceBootstrapSmokeEnv(
   env: NodeJS.ProcessEnv,
   homeDir: string,
@@ -82,26 +71,19 @@ function describeExecFailure(error: unknown): string {
   if (!(error instanceof Error)) {
     return String(error);
   }
-  const execStdout = "stdout" in error ? error.stdout : undefined;
-  const execStderr = "stderr" in error ? error.stderr : undefined;
-  const stdout =
-    typeof execStdout === "string"
-      ? execStdout.trim()
-      : execStdout instanceof Uint8Array
-        ? Buffer.from(execStdout).toString("utf8").trim()
-        : "";
-  const stderr =
-    typeof execStderr === "string"
-      ? execStderr.trim()
-      : execStderr instanceof Uint8Array
-        ? Buffer.from(execStderr).toString("utf8").trim()
-        : "";
-  return [error.message, stdout, stderr].filter(Boolean).join(" | ");
+  const output = [
+    "stdout" in error ? error.stdout : undefined,
+    "stderr" in error ? error.stderr : undefined,
+  ].map((value) =>
+    typeof value === "string"
+      ? value.trim()
+      : value instanceof Uint8Array
+        ? Buffer.from(value).toString("utf8").trim()
+        : "",
+  );
+  return [error.message, ...output].filter(Boolean).join(" | ");
 }
 
-/**
- * Runs the installed CLI workspace bootstrap smoke and validates created files.
- */
 export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: string }): void {
   const tempRoot = mkdtempSync(join(tmpdir(), "openclaw-workspace-bootstrap-smoke-"));
   const homeDir = join(tempRoot, "home");
@@ -109,21 +91,19 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
 
-  let combinedOutput = "";
+  const workspaceDir = join(cwd, "workspace");
   try {
     try {
       execFileSync(
         process.execPath,
         [
           join(params.packageRoot, "openclaw.mjs"),
-          "agent",
-          "--message",
-          "workspace bootstrap smoke",
-          "--session-id",
+          "agents",
+          "add",
           "workspace-bootstrap-smoke",
-          "--local",
-          "--timeout",
-          "1",
+          "--non-interactive",
+          "--workspace",
+          workspaceDir,
           "--json",
         ],
         {
@@ -136,28 +116,20 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
         },
       );
     } catch (error) {
-      combinedOutput = describeExecFailure(error);
+      throw new Error(`installed workspace bootstrap failed: ${describeExecFailure(error)}`, {
+        cause: error,
+      });
     }
 
-    if (combinedOutput.includes("Missing workspace template:")) {
-      throw new Error(
-        `installed workspace bootstrap failed before agent execution: ${combinedOutput}`,
-      );
-    }
-
-    const workspaceDir = join(homeDir, ".openclaw", "workspace");
     const missingFiles = collectMissingBootstrapWorkspaceFiles(workspaceDir);
     if (missingFiles.length > 0) {
-      const outputDetails = combinedOutput.length > 0 ? `\nCommand output:\n${combinedOutput}` : "";
       throw new Error(
-        `installed workspace bootstrap did not create required files in ${workspaceDir}: ${missingFiles.join(", ")}${outputDetails}`,
+        `installed workspace bootstrap did not create required files in ${workspaceDir}: ${missingFiles.join(", ")}`,
       );
     }
   } finally {
     try {
       rmSync(tempRoot, { force: true, recursive: true });
-    } catch {
-      // best effort cleanup only
-    }
+    } catch {}
   }
 }

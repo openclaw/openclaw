@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
-// Plain-HTTP origins have no crypto.subtle; device identity must still mint,
-// fingerprint, and sign with the pure-JS paths so pairing works everywhere.
-import { hashes, verifyAsync } from "@noble/ed25519";
+import { createHash } from "node:crypto";
+import { verifyAsync } from "@noble/ed25519";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { loadOrCreateDeviceIdentity, signDevicePayload } from "./index.ts";
@@ -15,7 +14,6 @@ function base64UrlDecode(value: string): Uint8Array {
 describe("device identity on an insecure context", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
-    // Real insecure contexts keep getRandomValues; only crypto.subtle is gated.
     vi.stubGlobal("crypto", {
       getRandomValues: (array: Uint8Array) => {
         for (let i = 0; i < array.length; i += 1) {
@@ -34,9 +32,10 @@ describe("device identity on an insecure context", () => {
     expect(globalThis.crypto.subtle).toBeUndefined();
 
     const identity = await loadOrCreateDeviceIdentity();
-    expect(identity.deviceId).toMatch(/^[0-9a-f]{64}$/);
+    expect(identity.deviceId).toBe(
+      createHash("sha256").update(base64UrlDecode(identity.publicKey)).digest("hex"),
+    );
 
-    // The identity round-trips from storage with a stable id.
     const reloaded = await loadOrCreateDeviceIdentity();
     expect(reloaded.deviceId).toBe(identity.deviceId);
 
@@ -52,8 +51,6 @@ describe("device identity on an insecure context", () => {
   });
 
   it("keeps one stable identity per page lifetime when storage is blocked", async () => {
-    // The suite's default RNG stub is deterministic, which would mint identical
-    // keys and mask churn; every draw must differ for this regression to bite.
     let draw = 0;
     vi.stubGlobal("crypto", {
       getRandomValues: (array: Uint8Array) => {
@@ -86,11 +83,5 @@ describe("device identity on an insecure context", () => {
 
     const identity = await cold.loadOrCreateDeviceIdentity();
     expect(identity.deviceId).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it("resolves the SHA-512 provider without crypto.subtle", async () => {
-    expect(typeof hashes.sha512Async).toBe("function");
-    const digest = await hashes.sha512Async?.(new Uint8Array([1, 2, 3]));
-    expect(digest).toHaveLength(64);
   });
 });

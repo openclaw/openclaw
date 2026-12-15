@@ -1,11 +1,18 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
+import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { resolveThreadBindingSpawnPolicy } from "../../../channels/thread-bindings-policy.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { SubagentSpawnPreparation } from "../../../context-engine/types.js";
+import type { ContextEngine, SubagentSpawnPreparation } from "../../../context-engine/types.js";
+import { rememberCliForkRequester } from "../../cli-fork-requester.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
-import { getSubagentSpawnDeps } from "./subagent-spawn-deps.js";
-import { resolveGatewaySessionStoreTarget } from "./subagent-spawn.runtime.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
+import {
+  ensureContextEnginesInitialized,
+  forkSessionEntryFromParent,
+  resolveContextEngine,
+  resolveGatewaySessionStoreTargetInWorker,
+} from "./subagent-spawn.runtime.js";
 import type { SpawnSubagentContextMode } from "./subagent-spawn.types.js";
 
 type PreparedSpawnContext =
@@ -27,6 +34,7 @@ type PreparedSpawnContext =
   | { status: "error"; error: string };
 
 export async function prepareSubagentSessionContext(params: {
+  assertActive?: () => void;
   cfg: OpenClawConfig;
   contextMode: SpawnSubagentContextMode;
   requesterAgentId: string;
@@ -37,32 +45,45 @@ export async function prepareSubagentSessionContext(params: {
   if (params.contextMode === "isolated") {
     return { status: "ok", mode: "isolated" };
   }
-  const childTarget = resolveGatewaySessionStoreTarget({
-    cfg: params.cfg,
-    key: params.childSessionKey,
-    agentId: params.targetAgentId,
-  });
-  const parentTarget = resolveGatewaySessionStoreTarget({
-    cfg: params.cfg,
-    key: params.requesterInternalKey,
-    agentId: params.requesterAgentId,
-  });
-
   try {
+    const childTarget = await resolveGatewaySessionStoreTargetInWorker({
+      cfg: params.cfg,
+      key: params.childSessionKey,
+      agentId: params.targetAgentId,
+      assertActive: params.assertActive,
+    });
+    const parentTarget = await resolveGatewaySessionStoreTargetInWorker({
+      cfg: params.cfg,
+      key: params.requesterInternalKey,
+      agentId: params.requesterAgentId,
+      assertActive: params.assertActive,
+    });
+
     if (params.targetAgentId !== params.requesterAgentId) {
       throw new Error(
         'context="fork" currently requires the same target agent as the requester; use context="isolated" for cross-agent spawns.',
       );
     }
 
-    const forkedResult = await getSubagentSpawnDeps().forkSessionEntryFromParent({
-      storePath: childTarget.storePath,
+    params.assertActive?.();
+    const requester = captureGatewayForkRequester(
+      parentTarget.canonicalKey,
+      params.requesterAgentId,
+    );
+    const forkedResult = await forkSessionEntryFromParent({
+      commitGuard: params.assertActive,
+      storePath: childTarget.readSource?.path ?? childTarget.storePath,
       parentSessionKey: parentTarget.canonicalKey,
       parentStoreKeys: parentTarget.storeKeys,
       sessionKey: childTarget.canonicalKey,
       sessionStoreKeys: childTarget.storeKeys,
-      fallbackEntry: { sessionId: "", updatedAt: Date.now() },
       agentId: params.requesterAgentId,
+      entryPatch: {
+        preserveVisibility: true,
+        forked: {
+          forkRequesterUserEntryId: requester?.userEntryId,
+        },
+      },
     });
     if (forkedResult.status === "missing-parent") {
       throw new Error(
@@ -88,6 +109,7 @@ export async function prepareSubagentSessionContext(params: {
         forkFallbackNote,
       };
     }
+    rememberCliForkRequester(childTarget, forkedResult.sessionEntry, requester);
     return {
       status: "ok",
       mode: "fork",
@@ -100,19 +122,36 @@ export async function prepareSubagentSessionContext(params: {
   }
 }
 
+export type PreparedContextEngineSubagentSpawn = SubagentSpawnPreparation & {
+  dispose(): Promise<void>;
+};
+
 export async function prepareContextEngineSubagentSpawn(params: {
+  assertActive?: () => void;
   cfg: OpenClawConfig;
   context: PreparedSpawnContext & { status: "ok" };
   requesterInternalKey: string;
   childSessionKey: string;
   runTimeoutSeconds: number;
-}): Promise<
-  { status: "ok"; preparation?: SubagentSpawnPreparation } | { status: "error"; error: string }
-> {
+}): Promise<PreparedContextEngineSubagentSpawn> {
+  let engine: ContextEngine | undefined;
+  let disposal: Promise<void> | undefined;
+  const dispose = () =>
+    (disposal ??= (async () => {
+      try {
+        await engine?.dispose?.();
+      } catch (error) {
+        console.warn(
+          `[context-engine] Failed subagent preparation cleanup: ${sanitizeForLog(String(error))}`,
+        );
+        throw error;
+      }
+    })());
   try {
-    const deps = getSubagentSpawnDeps();
-    deps.ensureContextEnginesInitialized();
-    const engine = await deps.resolveContextEngine(params.cfg);
+    engine = await resolveContextEngine(params.cfg, {
+      initialize: ensureContextEnginesInitialized,
+    });
+    params.assertActive?.();
     const preparation = await engine.prepareSubagentSpawn?.({
       parentSessionKey: params.requesterInternalKey,
       childSessionKey: params.childSessionKey,
@@ -126,12 +165,26 @@ export async function prepareContextEngineSubagentSpawn(params: {
         floorSeconds: true,
       }),
     });
-    return { status: "ok", preparation };
-  } catch (err) {
+    let rollback: Promise<void> | undefined;
     return {
-      status: "error",
-      error: `Context engine subagent preparation failed: ${summarizeSpawnError(err)}`,
+      rollback: () =>
+        (rollback ??= (async () => {
+          try {
+            await preparation?.rollback();
+          } finally {
+            await dispose();
+          }
+        })()),
+      async dispose() {
+        await rollback?.catch(() => {});
+        await dispose();
+      },
     };
+  } catch (err) {
+    await dispose().catch(() => {});
+    throw new Error(`Context engine subagent preparation failed: ${summarizeSpawnError(err)}`, {
+      cause: err,
+    });
   }
 }
 
@@ -142,7 +195,6 @@ export async function rollbackPreparedContextEngine(
     await preparation?.rollback();
     return true;
   } catch {
-    // Best-effort cleanup only.
     return false;
   }
 }

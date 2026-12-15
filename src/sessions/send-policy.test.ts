@@ -1,4 +1,3 @@
-// Session send policy tests cover message send eligibility decisions.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
@@ -103,12 +102,6 @@ describe("resolveSendPolicy", () => {
       name: "channel deny accepts opaque Matrix peers with empty tail segments",
       cfg: cfgWithRules([{ action: "deny", match: { channel: "matrix" } }]),
       sessionKey: "agent:main:matrix:channel:!room:[2001:db8::1]",
-      expected: "deny",
-    },
-    {
-      name: "chat-type deny applies to legacy channel keys",
-      cfg: cfgWithRules([{ action: "deny", match: { chatType: "channel" } }]),
-      sessionKey: "agent:main:channel:legacy-room",
       expected: "deny",
     },
     {

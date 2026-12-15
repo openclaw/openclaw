@@ -1,4 +1,3 @@
-// Slack plugin module implements captionless audio mention preflight behavior.
 import fs from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
@@ -7,6 +6,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
+import type { SlackChatType } from "../channel-type.js";
 import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "../media-types.js";
 
 function isSlackAudioFile(file: SlackFile): boolean {
@@ -25,8 +25,11 @@ const slackPreflightAudio = createChannelPreflightAudio({
   isAudio: isSlackAudioFile,
 });
 
-export function findCaptionlessSlackAudioFile(message: SlackMessageEvent): SlackFile | undefined {
-  if (message.text?.trim()) {
+export function findSlackPreflightAudioFile(
+  message: SlackMessageEvent,
+  options: { allowCaptioned?: boolean } = {},
+): SlackFile | undefined {
+  if (!options.allowCaptioned && message.text?.trim()) {
     return undefined;
   }
   return message.files?.slice(0, MAX_SLACK_MEDIA_FILES).find(isSlackAudioFile);
@@ -43,6 +46,7 @@ export function formatSlackAudioTranscriptForAgent(params: {
 export async function resolveSlackPreflightAudioTranscript(params: {
   media: readonly SlackMediaResult[];
   cfg: OpenClawConfig;
+  chatType: SlackChatType;
   accountId: string;
   originatingTo: string;
   sessionKey: string;
@@ -64,7 +68,7 @@ export async function resolveSlackPreflightAudioTranscript(params: {
         OriginatingTo: params.originatingTo,
         AccountId: params.accountId,
         MessageThreadId: params.messageThreadId,
-        ChatType: "channel",
+        ChatType: params.chatType,
         SessionKey: params.sessionKey,
       },
       cfg: params.cfg,
@@ -73,15 +77,8 @@ export async function resolveSlackPreflightAudioTranscript(params: {
   return transcript ? { transcript, mediaIndex } : null;
 }
 
-export async function sendSlackPreflightAudioTranscriptEcho(params: {
-  transcript: string;
-  cfg: OpenClawConfig;
-  accountId: string;
-  originatingTo: string;
-  messageThreadId?: string;
-}): Promise<void> {
-  await slackPreflightAudio.send(params);
-}
+export const sendSlackPreflightAudioTranscriptEcho =
+  slackPreflightAudio.send.bind(slackPreflightAudio);
 
 export async function discardSlackPreflightMedia(
   media: readonly SlackMediaResult[] | null | undefined,

@@ -1,2 +1,2 @@
-/** Current persisted session transcript/header schema version. */
-export const CURRENT_SESSION_VERSION = 3;
+export const CURRENT_SESSION_VERSION = 4;
+export const MIN_READABLE_SESSION_VERSION = 3;

@@ -19,9 +19,13 @@ export function isHostRestrictedConversationReadTool(params: {
 export function registrationIncludesHostRestrictedConversationReadTool(
   entry: PluginToolRegistration,
 ): boolean {
-  return [...entry.names, ...(entry.declaredNames ?? [])].some((toolName) =>
-    isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName }),
-  );
+  const producibleNames = entry.names.length > 0 ? entry.names : (entry.declaredNames ?? []);
+  for (const toolName of producibleNames) {
+    if (isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName })) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isBundledConversationReadToolRegistration(params: {

@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
-# Both direct packaging and restart publish only a completely verified bundle.
+
 replace_mac_app_bundle() {
   local staged="$1" target="$2" previous
   previous="$(mktemp -d "${target}.previous.XXXXXX")" || return 1

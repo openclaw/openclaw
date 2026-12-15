@@ -1,4 +1,3 @@
-// Shared get-reply test fixtures for sessions, directives, and mocked runtimes.
 import { expect, vi, type Mock } from "vitest";
 import type { FinalizedRuntimeMsgContext, MsgContext } from "../templating.js";
 import type { ReasoningLevel, ThinkLevel } from "../thinking.js";
@@ -79,6 +78,25 @@ export function createGetReplySessionState(overrides: Record<string, unknown> = 
     triggerBodyNormalized: "",
     bodyStripped: "",
     ...overrides,
+    runtimePolicySessionKey:
+      overrides.runtimePolicySessionKey ?? overrides.sessionKey ?? "agent:main:telegram:123",
+  };
+}
+
+export function createLockedReplyPreprocessingState(params: {
+  sessionKey: string;
+  sessionId: string;
+  agentHarnessId: string;
+}) {
+  return {
+    sessionKey: params.sessionKey,
+    storePath: "/tmp/sessions.json",
+    sessionEntry: {
+      sessionId: params.sessionId,
+      updatedAt: 1,
+      agentHarnessId: params.agentHarnessId,
+      modelSelectionLocked: true,
+    },
   };
 }
 
@@ -135,9 +153,11 @@ export function createGetReplyContinueDirectivesResult(params: {
       elevatedAllowed: false,
       elevatedFailures: [],
       defaultActivation: "always",
-      resolvedThinkLevel: params.resolvedThinkLevel,
+      resolveModelLevels: async () => ({
+        resolvedThinkLevel: params.resolvedThinkLevel ?? "off",
+        resolvedReasoningLevel: params.resolvedReasoningLevel ?? "off",
+      }),
       resolvedVerboseLevel: "off",
-      resolvedReasoningLevel: params.resolvedReasoningLevel ?? "off",
       resolvedElevatedLevel: "off",
       execOverrides: undefined,
       blockStreamingEnabled: false,
@@ -146,7 +166,16 @@ export function createGetReplyContinueDirectivesResult(params: {
       provider: params.provider ?? "openai",
       model: params.model ?? "gpt-4o-mini",
       modelState: {
-        resolveDefaultThinkingLevel: async () => undefined,
+        allowedModelCatalog: [],
+        resolveDefaultThinkingLevel: async () => "off",
+        resolvePreparedThinkingDefault: async (
+          _selection: unknown,
+          preparedModelProfile: unknown,
+        ) => ({
+          level: "off",
+          preparedModelProfile,
+        }),
+        resolveDefaultReasoningLevel: async () => "off",
         resolveThinkingCatalog: async () => [],
       },
       contextTokens: 0,

@@ -1,5 +1,6 @@
 {
   "id": "gmi",
+  "categories": ["models"],
   "name": "GMI Cloud",
   "description": "OpenClaw GMI Cloud provider plugin.",
   "activation": {
@@ -7,6 +8,11 @@
   },
   "enabledByDefault": true,
   "providers": ["gmi", "gmi-cloud", "gmicloud"],
+  "providerNames": {
+    "gmi": "GMI Cloud",
+    "gmi-cloud": "GMI Cloud",
+    "gmicloud": "GMI Cloud"
+  },
   "providerAuthAliases": {
     "gmi-cloud": "gmi",
     "gmicloud": "gmi"
@@ -61,6 +67,9 @@
     "properties": {}
   },
   "modelCatalog": {
+    "modelsDev": {
+      "gmi": "gmicloud"
+    },
     "aliases": {
       "gmi-cloud": {
         "provider": "gmi"
@@ -150,6 +159,9 @@
               "output": 2.5,
               "cacheRead": 0.03,
               "cacheWrite": 0
+            },
+            "compat": {
+              "codeMode": "capable"
             }
           },
           {

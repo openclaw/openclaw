@@ -1,14 +1,10 @@
-/**
- * Channel config adapter and DM-access helpers for plugin setup.
- *
- * Not part of the config-schema facade trio despite the similar name: those
- * export Zod schema builders, while this subpath owns config CRUD adapters,
- * config-write authorization, and DM access/policy resolution for accounts.
- */
 import { normalizeStringEntries } from "../../packages/normalization-core/src/string-normalization.js";
 import {
+  clearTopLevelChannelConfigFields,
   deleteAccountFromConfigSection as deleteAccountFromConfigSectionInSection,
   setAccountEnabledInConfigSection as setAccountEnabledInConfigSectionInSection,
+  setTopLevelChannelEnabledInConfigSection,
+  writeChannelSection,
 } from "../channels/plugins/config-helpers.js";
 import {
   resolveChannelConfigWritesShared,
@@ -20,9 +16,14 @@ import { buildAccountScopedDmSecurityPolicy } from "../channels/plugins/helpers.
 import type { ChannelConfigAdapter } from "../channels/plugins/types.adapters.js";
 import type { ChannelSecurityDmPolicy } from "../channels/plugins/types.core.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
 
 export { clearAccountFieldsFromConfigSection } from "../channels/plugins/config-helpers.js";
+export {
+  collectAccountCommandOwnerWarnings,
+  resolveCommandOwnerEntries,
+} from "../config/command-owner-selectors.js";
 
 export {
   ensureOpenDmPolicyAllowFromWildcard,
@@ -38,11 +39,8 @@ export {
   type DmAccessRecord,
 } from "../channels/plugins/dm-access.js";
 
-/** Origin scope used when authorizing channel config writes. */
 export type ConfigWriteScope = ConfigWriteScopeLike;
-/** Target account/channel for a config write authorization check. */
 export type ConfigWriteTarget = ConfigWriteTargetLike;
-/** Decision returned by channel config write policy helpers. */
 export type ConfigWriteAuthorizationResult = ConfigWriteAuthorizationResultLike;
 
 type ChannelCrudConfigAdapter<ResolvedAccount> = Pick<
@@ -55,20 +53,13 @@ type ChannelCrudConfigAdapter<ResolvedAccount> = Pick<
   | "deleteAccount"
 >;
 
-type ChannelConfigAdapterWithAccessors<ResolvedAccount> = Pick<
-  ChannelConfigAdapter<ResolvedAccount>,
-  | "listAccountIds"
-  | "resolveAccount"
-  | "inspectAccount"
-  | "defaultAccountId"
-  | "setAccountEnabled"
-  | "deleteAccount"
-  | "resolveAllowFrom"
-  | "formatAllowFrom"
-  | "resolveDefaultTo"
->;
+type ChannelConfigAdapterWithAccessors<ResolvedAccount> =
+  ChannelCrudConfigAdapter<ResolvedAccount> &
+    Pick<
+      ChannelConfigAdapter<ResolvedAccount>,
+      "resolveAllowFrom" | "formatAllowFrom" | "resolveDefaultTo"
+    >;
 
-/** Returns whether config writes are enabled for a channel/account target. */
 export function resolveChannelConfigWrites(params: {
   cfg: OpenClawConfig;
   channelId?: string | null;
@@ -88,28 +79,45 @@ type ChannelConfigAccessorParams<Config extends OpenClawConfig = OpenClawConfig>
   accountId?: string | null;
 };
 
-type MultiAccountChannelConfigAdapterParams<
-  ResolvedAccount,
-  AccessorAccount = ResolvedAccount,
-  Config extends OpenClawConfig = OpenClawConfig,
-> = {
-  sectionKey: string;
-  listAccountIds: (cfg: Config) => string[];
-  resolveAccount: (cfg: Config, accountId?: string | null) => ResolvedAccount;
-  resolveAccessorAccount?: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount;
-  defaultAccountId: (cfg: Config) => string;
-  inspectAccount?: (cfg: Config, accountId?: string | null) => unknown;
-  clearBaseFields: string[];
+type ChannelAccountAccessors<AccessorAccount> = {
   resolveAllowFrom: (account: AccessorAccount) => Array<string | number> | null | undefined;
   formatAllowFrom: (allowFrom: Array<string | number>) => string[];
   resolveDefaultTo?: (account: AccessorAccount) => string | number | null | undefined;
 };
+
+type ResolvedAccountAccessors<ResolvedAccount> = ChannelAccountAccessors<ResolvedAccount> & {
+  resolveAccessorAccount?: undefined;
+};
+
+type ProjectedAccountAccessors<
+  AccessorAccount,
+  Config extends OpenClawConfig,
+> = ChannelAccountAccessors<AccessorAccount> & {
+  resolveAccessorAccount: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount;
+};
+
+type ChannelAccountAccessorOptions<
+  ResolvedAccount,
+  AccessorAccount,
+  Config extends OpenClawConfig,
+> = ChannelAccountAccessors<AccessorAccount> &
+  ([ResolvedAccount] extends [AccessorAccount]
+    ? { resolveAccessorAccount?: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount }
+    : { resolveAccessorAccount: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount });
+
+type MultiAccountChannelConfigAdapterParams<
+  ResolvedAccount,
+  AccessorAccount,
+  Config extends OpenClawConfig,
+> = NamedAccountChannelConfigBaseParams<ResolvedAccount, Config> &
+  (ResolvedAccountAccessors<ResolvedAccount> | ProjectedAccountAccessors<AccessorAccount, Config>);
 
 type NamedAccountChannelConfigBaseParams<
   ResolvedAccount,
   Config extends OpenClawConfig = OpenClawConfig,
 > = {
   sectionKey: string;
+  accountKeyPolicy?: ChannelAccountKeyPolicy;
   listAccountIds: (cfg: Config) => string[];
   resolveAccount: (cfg: Config, accountId?: string | null) => ResolvedAccount;
   defaultAccountId: (cfg: Config) => string;
@@ -117,19 +125,16 @@ type NamedAccountChannelConfigBaseParams<
   clearBaseFields: string[];
 };
 
-/** Coerce mixed allowlist config values into plain strings without trimming or deduping. */
 export function mapAllowFromEntries(
   allowFrom: Array<string | number> | null | undefined,
 ): string[] {
   return (allowFrom ?? []).map((entry) => String(entry));
 }
 
-/** Normalize user-facing allowlist entries the same way config and doctor flows expect. */
 export function formatTrimmedAllowFromEntries(allowFrom: Array<string | number>): string[] {
   return normalizeStringEntries(allowFrom);
 }
 
-/** Collapse nullable config scalars into a trimmed optional string. */
 export function resolveOptionalConfigString(
   value: string | number | null | undefined,
 ): string | undefined {
@@ -140,26 +145,20 @@ export function resolveOptionalConfigString(
   return normalized || undefined;
 }
 
-/** Adapt `{ cfg, accountId }` accessors to callback sites that pass positional args. */
 export function adaptScopedAccountAccessor<Result, Config extends OpenClawConfig = OpenClawConfig>(
   accessor: (params: { cfg: Config; accountId?: string | null }) => Result,
 ): (cfg: Config, accountId?: string | null) => Result {
   return (cfg, accountId) => accessor({ cfg, accountId });
 }
 
-/** Build the shared allowlist/default target adapter surface for account-scoped channel configs. */
 export function createScopedAccountConfigAccessors<
   ResolvedAccount,
   // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Config preserves caller-specific config subtype for account resolvers.
   Config extends OpenClawConfig = OpenClawConfig,
 >(params: {
-  /** Resolves the account used by read-only config accessors from `{ cfg, accountId }`. */
   resolveAccount: (params: { cfg: Config; accountId?: string | null }) => ResolvedAccount;
-  /** Reads raw allowlist entries from the resolved account. */
   resolveAllowFrom: (account: ResolvedAccount) => Array<string | number> | null | undefined;
-  /** Formats allowlist entries for display or config inspection. */
   formatAllowFrom: (allowFrom: Array<string | number>) => string[];
-  /** Optional default destination selector; omitted when the channel has no default target. */
   resolveDefaultTo?: (account: ResolvedAccount) => string | number | null | undefined;
 }): Pick<
   ChannelConfigAdapter<ResolvedAccount>,
@@ -190,75 +189,39 @@ export function createScopedAccountConfigAccessors<
   };
 }
 
-function createNamedAccountConfigBase<
-  ResolvedAccount,
-  Config extends OpenClawConfig = OpenClawConfig,
->(params: {
-  listAccountIds: (cfg: Config) => string[];
-  resolveAccount: (cfg: Config, accountId?: string | null) => ResolvedAccount;
-  inspectAccount?: (cfg: Config, accountId?: string | null) => unknown;
-  defaultAccountId: (cfg: Config) => string;
-  setAccountEnabled: (params: {
-    cfg: OpenClawConfig;
-    accountId: string;
-    enabled: boolean;
-  }) => OpenClawConfig;
-  deleteAccount: (params: { cfg: OpenClawConfig; accountId: string }) => OpenClawConfig;
-}): ChannelCrudConfigAdapter<ResolvedAccount> {
-  return {
-    listAccountIds(cfg) {
-      return params.listAccountIds(cfg as Config);
-    },
-    resolveAccount(cfg, accountId) {
-      return params.resolveAccount(cfg as Config, accountId);
-    },
-    inspectAccount: params.inspectAccount
-      ? (cfg, accountId) => params.inspectAccount?.(cfg as Config, accountId)
-      : undefined,
-    defaultAccountId(cfg) {
-      return params.defaultAccountId(cfg as Config);
-    },
-    setAccountEnabled({ cfg, accountId, enabled }) {
-      return params.setAccountEnabled({
-        cfg,
-        accountId: normalizeAccountId(accountId),
-        enabled,
-      }) as Config;
-    },
-    deleteAccount({ cfg, accountId }) {
-      return params.deleteAccount({
-        cfg,
-        accountId: normalizeAccountId(accountId),
-      }) as Config;
-    },
-  };
-}
-
 function createChannelConfigAdapterFromBase<
   ResolvedAccount,
   AccessorAccount,
   Config extends OpenClawConfig = OpenClawConfig,
->(params: {
-  base: ChannelCrudConfigAdapter<ResolvedAccount>;
-  resolveAccessorAccount?: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount;
-  resolveAccountForAccessors: (params: ChannelConfigAccessorParams<Config>) => AccessorAccount;
-  resolveAllowFrom: (account: AccessorAccount) => Array<string | number> | null | undefined;
-  formatAllowFrom: (allowFrom: Array<string | number>) => string[];
-  resolveDefaultTo?: (account: AccessorAccount) => string | number | null | undefined;
-}): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
+>(
+  params: {
+    base: ChannelCrudConfigAdapter<ResolvedAccount>;
+    resolveAccountForAccessors: (params: ChannelConfigAccessorParams<Config>) => ResolvedAccount;
+  } & (
+    | ResolvedAccountAccessors<ResolvedAccount>
+    | ProjectedAccountAccessors<AccessorAccount, Config>
+  ),
+): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
+  const accessors =
+    params.resolveAccessorAccount != null
+      ? createScopedAccountConfigAccessors<AccessorAccount, Config>({
+          resolveAccount: params.resolveAccessorAccount,
+          resolveAllowFrom: params.resolveAllowFrom,
+          formatAllowFrom: params.formatAllowFrom,
+          resolveDefaultTo: params.resolveDefaultTo,
+        })
+      : createScopedAccountConfigAccessors<ResolvedAccount, Config>({
+          resolveAccount: params.resolveAccountForAccessors,
+          resolveAllowFrom: params.resolveAllowFrom,
+          formatAllowFrom: params.formatAllowFrom,
+          resolveDefaultTo: params.resolveDefaultTo,
+        });
   return {
     ...params.base,
-    ...createScopedAccountConfigAccessors<AccessorAccount, Config>({
-      // Read-only accessors prefer a lighter projection over runtime account setup.
-      resolveAccount: params.resolveAccessorAccount ?? params.resolveAccountForAccessors,
-      resolveAllowFrom: params.resolveAllowFrom,
-      formatAllowFrom: params.formatAllowFrom,
-      resolveDefaultTo: params.resolveDefaultTo,
-    }),
+    ...accessors,
   };
 }
 
-/** Build the common CRUD/config helpers for channels that store multiple named accounts. */
 export function createScopedChannelConfigBase<
   ResolvedAccount,
   Config extends OpenClawConfig = OpenClawConfig,
@@ -267,16 +230,20 @@ export function createScopedChannelConfigBase<
     allowTopLevel?: boolean;
   },
 ): ChannelCrudConfigAdapter<ResolvedAccount> {
-  return createNamedAccountConfigBase<ResolvedAccount, Config>({
-    listAccountIds: params.listAccountIds,
-    resolveAccount: params.resolveAccount,
-    inspectAccount: params.inspectAccount,
-    defaultAccountId: params.defaultAccountId,
+  const { listAccountIds, resolveAccount, inspectAccount, defaultAccountId } = params;
+  return {
+    listAccountIds: (cfg) => listAccountIds(cfg as Config),
+    resolveAccount: (cfg, accountId) => resolveAccount(cfg as Config, accountId),
+    inspectAccount: inspectAccount
+      ? (cfg, accountId) => inspectAccount(cfg as Config, accountId)
+      : undefined,
+    defaultAccountId: (cfg) => defaultAccountId(cfg as Config),
     setAccountEnabled({ cfg, accountId, enabled }) {
       return setAccountEnabledInConfigSectionInSection({
         cfg,
         sectionKey: params.sectionKey,
-        accountId,
+        accountKeyPolicy: params.accountKeyPolicy,
+        accountId: normalizeAccountId(accountId),
         enabled,
         allowTopLevel: params.allowTopLevel ?? true,
       });
@@ -285,14 +252,40 @@ export function createScopedChannelConfigBase<
       return deleteAccountFromConfigSectionInSection({
         cfg,
         sectionKey: params.sectionKey,
-        accountId,
+        accountKeyPolicy: params.accountKeyPolicy,
+        accountId: normalizeAccountId(accountId),
         clearBaseFields: params.clearBaseFields,
       });
     },
-  });
+  };
 }
 
-/** Build the full shared config adapter for account-scoped channels with allowlist/default target accessors. */
+export function createScopedChannelConfigAdapter<ResolvedAccount>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount> &
+    ResolvedAccountAccessors<ResolvedAccount> & {
+      allowTopLevel?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createScopedChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount, Config> &
+    ProjectedAccountAccessors<AccessorAccount, Config> & {
+      allowTopLevel?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createScopedChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount, Config> &
+    ChannelAccountAccessorOptions<ResolvedAccount, AccessorAccount, Config> & {
+      allowTopLevel?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
 export function createScopedChannelConfigAdapter<
   ResolvedAccount,
   AccessorAccount = ResolvedAccount,
@@ -303,81 +296,14 @@ export function createScopedChannelConfigAdapter<
   },
 ): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
   return createChannelConfigAdapterFromBase<ResolvedAccount, AccessorAccount, Config>({
-    base: createScopedChannelConfigBase<ResolvedAccount, Config>({
-      sectionKey: params.sectionKey,
-      listAccountIds: params.listAccountIds,
-      resolveAccount: params.resolveAccount,
-      inspectAccount: params.inspectAccount,
-      defaultAccountId: params.defaultAccountId,
-      clearBaseFields: params.clearBaseFields,
-      allowTopLevel: params.allowTopLevel,
-    }),
-    resolveAccessorAccount: params.resolveAccessorAccount,
+    ...params,
+    base: createScopedChannelConfigBase<ResolvedAccount, Config>({ ...params }),
     resolveAccountForAccessors({ cfg, accountId }) {
-      return params.resolveAccount(cfg, accountId) as unknown as AccessorAccount;
+      return params.resolveAccount(cfg, accountId);
     },
-    resolveAllowFrom: params.resolveAllowFrom,
-    formatAllowFrom: params.formatAllowFrom,
-    resolveDefaultTo: params.resolveDefaultTo,
   });
 }
 
-function setTopLevelChannelEnabledInConfigSection<Config extends OpenClawConfig>(params: {
-  cfg: Config;
-  sectionKey: string;
-  enabled: boolean;
-}): Config {
-  const section = params.cfg.channels?.[params.sectionKey] as Record<string, unknown> | undefined;
-  return {
-    ...params.cfg,
-    channels: {
-      ...params.cfg.channels,
-      [params.sectionKey]: {
-        ...section,
-        enabled: params.enabled,
-      },
-    },
-  } as Config;
-}
-
-function removeTopLevelChannelConfigSection<Config extends OpenClawConfig>(params: {
-  cfg: Config;
-  sectionKey: string;
-}): Config {
-  const nextChannels = { ...params.cfg.channels } as Record<string, unknown>;
-  delete nextChannels[params.sectionKey];
-  const nextCfg = { ...params.cfg };
-  if (Object.keys(nextChannels).length > 0) {
-    nextCfg.channels = nextChannels as Config["channels"];
-  } else {
-    delete nextCfg.channels;
-  }
-  return nextCfg;
-}
-
-function clearTopLevelChannelConfigFields<Config extends OpenClawConfig>(params: {
-  cfg: Config;
-  sectionKey: string;
-  clearBaseFields: string[];
-}): Config {
-  const section = params.cfg.channels?.[params.sectionKey] as Record<string, unknown> | undefined;
-  if (!section) {
-    return params.cfg;
-  }
-  const nextSection = { ...section };
-  for (const field of params.clearBaseFields) {
-    delete nextSection[field];
-  }
-  return {
-    ...params.cfg,
-    channels: {
-      ...params.cfg.channels,
-      [params.sectionKey]: nextSection,
-    },
-  } as Config;
-}
-
-/** Build CRUD/config helpers for top-level single-account channels. */
 export function createTopLevelChannelConfigBase<
   ResolvedAccount,
   Config extends OpenClawConfig = OpenClawConfig,
@@ -389,15 +315,7 @@ export function createTopLevelChannelConfigBase<
   inspectAccount?: (cfg: Config) => unknown;
   deleteMode?: "remove-section" | "clear-fields";
   clearBaseFields?: string[];
-}): Pick<
-  ChannelConfigAdapter<ResolvedAccount>,
-  | "listAccountIds"
-  | "resolveAccount"
-  | "inspectAccount"
-  | "defaultAccountId"
-  | "setAccountEnabled"
-  | "deleteAccount"
-> {
+}): ChannelCrudConfigAdapter<ResolvedAccount> {
   return {
     listAccountIds(cfg) {
       return params.listAccountIds?.(cfg as Config) ?? [DEFAULT_ACCOUNT_ID];
@@ -425,53 +343,51 @@ export function createTopLevelChannelConfigBase<
             sectionKey: params.sectionKey,
             clearBaseFields: params.clearBaseFields ?? [],
           })
-        : removeTopLevelChannelConfigSection({
-            cfg: cfg as Config,
-            sectionKey: params.sectionKey,
-          });
+        : writeChannelSection(cfg, params.sectionKey, undefined);
     },
   };
 }
 
-/** Build the full shared config adapter for top-level single-account channels with allowlist/default target accessors. */
+export function createTopLevelChannelConfigAdapter<ResolvedAccount>(
+  params: Parameters<typeof createTopLevelChannelConfigBase<ResolvedAccount>>[0] &
+    ResolvedAccountAccessors<ResolvedAccount>,
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
 export function createTopLevelChannelConfigAdapter<
   ResolvedAccount,
   AccessorAccount = ResolvedAccount,
   Config extends OpenClawConfig = OpenClawConfig,
->(params: {
-  sectionKey: string;
-  resolveAccount: (cfg: Config) => ResolvedAccount;
-  resolveAccessorAccount?: (params: { cfg: Config; accountId?: string | null }) => AccessorAccount;
-  listAccountIds?: (cfg: Config) => string[];
-  defaultAccountId?: (cfg: Config) => string;
-  inspectAccount?: (cfg: Config) => unknown;
-  deleteMode?: "remove-section" | "clear-fields";
-  clearBaseFields?: string[];
-  resolveAllowFrom: (account: AccessorAccount) => Array<string | number> | null | undefined;
-  formatAllowFrom: (allowFrom: Array<string | number>) => string[];
-  resolveDefaultTo?: (account: AccessorAccount) => string | number | null | undefined;
-}): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
+>(
+  params: Parameters<typeof createTopLevelChannelConfigBase<ResolvedAccount, Config>>[0] &
+    ProjectedAccountAccessors<AccessorAccount, Config>,
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createTopLevelChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: Parameters<typeof createTopLevelChannelConfigBase<ResolvedAccount, Config>>[0] &
+    ChannelAccountAccessorOptions<ResolvedAccount, AccessorAccount, Config>,
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createTopLevelChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: Parameters<typeof createTopLevelChannelConfigBase<ResolvedAccount, Config>>[0] &
+    (
+      | ResolvedAccountAccessors<ResolvedAccount>
+      | ProjectedAccountAccessors<AccessorAccount, Config>
+    ),
+): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
   return createChannelConfigAdapterFromBase<ResolvedAccount, AccessorAccount, Config>({
-    base: createTopLevelChannelConfigBase<ResolvedAccount, Config>({
-      sectionKey: params.sectionKey,
-      resolveAccount: params.resolveAccount,
-      listAccountIds: params.listAccountIds,
-      defaultAccountId: params.defaultAccountId,
-      inspectAccount: params.inspectAccount,
-      deleteMode: params.deleteMode,
-      clearBaseFields: params.clearBaseFields,
-    }),
-    resolveAccessorAccount: params.resolveAccessorAccount,
+    ...params,
+    base: createTopLevelChannelConfigBase<ResolvedAccount, Config>({ ...params }),
     resolveAccountForAccessors({ cfg }) {
-      return params.resolveAccount(cfg) as unknown as AccessorAccount;
+      return params.resolveAccount(cfg);
     },
-    resolveAllowFrom: params.resolveAllowFrom,
-    formatAllowFrom: params.formatAllowFrom,
-    resolveDefaultTo: params.resolveDefaultTo,
   });
 }
 
-/** Build CRUD/config helpers for channels where the default account lives at channel root and named accounts live under `accounts`. */
 export function createHybridChannelConfigBase<
   ResolvedAccount,
   Config extends OpenClawConfig = OpenClawConfig,
@@ -480,50 +396,57 @@ export function createHybridChannelConfigBase<
     preserveSectionOnDefaultDelete?: boolean;
   },
 ): ChannelCrudConfigAdapter<ResolvedAccount> {
-  return createNamedAccountConfigBase<ResolvedAccount, Config>({
-    listAccountIds: params.listAccountIds,
-    resolveAccount: params.resolveAccount,
-    inspectAccount: params.inspectAccount,
-    defaultAccountId: params.defaultAccountId,
-    setAccountEnabled({ cfg, accountId, enabled }) {
-      if (normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID) {
-        return setTopLevelChannelEnabledInConfigSection({
-          cfg,
-          sectionKey: params.sectionKey,
-          enabled,
-        });
-      }
-      return setAccountEnabledInConfigSectionInSection({
-        cfg,
-        sectionKey: params.sectionKey,
-        accountId,
-        enabled,
-      });
+  const base = createScopedChannelConfigBase({ ...params, allowTopLevel: false });
+  return {
+    ...base,
+    setAccountEnabled(input) {
+      return normalizeAccountId(input.accountId) === DEFAULT_ACCOUNT_ID
+        ? setTopLevelChannelEnabledInConfigSection({
+            cfg: input.cfg,
+            sectionKey: params.sectionKey,
+            enabled: input.enabled,
+          })
+        : base.setAccountEnabled!(input);
     },
-    deleteAccount({ cfg, accountId }) {
-      if (
-        normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+    deleteAccount(input) {
+      return normalizeAccountId(input.accountId) === DEFAULT_ACCOUNT_ID &&
         params.preserveSectionOnDefaultDelete
-      ) {
-        // Some hybrid channels keep non-account config at the root, so deleting
-        // default account credentials must clear only account-owned fields.
-        return clearTopLevelChannelConfigFields({
-          cfg,
-          sectionKey: params.sectionKey,
-          clearBaseFields: params.clearBaseFields,
-        });
-      }
-      return deleteAccountFromConfigSectionInSection({
-        cfg,
-        sectionKey: params.sectionKey,
-        accountId,
-        clearBaseFields: params.clearBaseFields,
-      });
+        ? clearTopLevelChannelConfigFields({
+            cfg: input.cfg,
+            sectionKey: params.sectionKey,
+            clearBaseFields: params.clearBaseFields,
+          })
+        : base.deleteAccount!(input);
     },
-  });
+  };
 }
 
-/** Build the full shared config adapter for hybrid channels with allowlist/default target accessors. */
+export function createHybridChannelConfigAdapter<ResolvedAccount>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount> &
+    ResolvedAccountAccessors<ResolvedAccount> & {
+      preserveSectionOnDefaultDelete?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createHybridChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount, Config> &
+    ProjectedAccountAccessors<AccessorAccount, Config> & {
+      preserveSectionOnDefaultDelete?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
+export function createHybridChannelConfigAdapter<
+  ResolvedAccount,
+  AccessorAccount = ResolvedAccount,
+  Config extends OpenClawConfig = OpenClawConfig,
+>(
+  params: NamedAccountChannelConfigBaseParams<ResolvedAccount, Config> &
+    ChannelAccountAccessorOptions<ResolvedAccount, AccessorAccount, Config> & {
+      preserveSectionOnDefaultDelete?: boolean;
+    },
+): ChannelConfigAdapterWithAccessors<ResolvedAccount>;
 export function createHybridChannelConfigAdapter<
   ResolvedAccount,
   AccessorAccount = ResolvedAccount,
@@ -534,26 +457,14 @@ export function createHybridChannelConfigAdapter<
   },
 ): ChannelConfigAdapterWithAccessors<ResolvedAccount> {
   return createChannelConfigAdapterFromBase<ResolvedAccount, AccessorAccount, Config>({
-    base: createHybridChannelConfigBase<ResolvedAccount, Config>({
-      sectionKey: params.sectionKey,
-      listAccountIds: params.listAccountIds,
-      resolveAccount: params.resolveAccount,
-      inspectAccount: params.inspectAccount,
-      defaultAccountId: params.defaultAccountId,
-      clearBaseFields: params.clearBaseFields,
-      preserveSectionOnDefaultDelete: params.preserveSectionOnDefaultDelete,
-    }),
-    resolveAccessorAccount: params.resolveAccessorAccount,
+    ...params,
+    base: createHybridChannelConfigBase<ResolvedAccount, Config>({ ...params }),
     resolveAccountForAccessors({ cfg, accountId }) {
-      return params.resolveAccount(cfg, accountId) as unknown as AccessorAccount;
+      return params.resolveAccount(cfg, accountId);
     },
-    resolveAllowFrom: params.resolveAllowFrom,
-    formatAllowFrom: params.formatAllowFrom,
-    resolveDefaultTo: params.resolveDefaultTo,
   });
 }
 
-/** Convert account-specific DM security fields into the shared runtime policy resolver shape. */
 export function createScopedDmSecurityResolver<
   ResolvedAccount extends { accountId?: string | null },
 >(params: {

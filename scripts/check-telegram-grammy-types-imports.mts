@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Prevents Telegram runtime imports from grammy type-only modules.
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -32,7 +31,7 @@ function collectTypeScriptFiles(root: string): string[] {
       files.push(...collectTypeScriptFiles(entryPath));
       continue;
     }
-    if (entry.isFile() && entry.name.endsWith(".ts")) {
+    if (entry.isFile() && /\.tsx?$/u.test(entry.name)) {
       files.push(entryPath);
     }
   }

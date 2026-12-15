@@ -9,7 +9,6 @@ export type RunInspectorSelector = { kind: "run" | "execution"; id: string };
 
 export type ActivityRouteData =
   | { mode: "sessions"; filters: SessionActivityFilters; selector: null }
-  | { mode: "live"; selector: null }
   | {
       mode: "run";
       selector: RunInspectorSelector | null;
@@ -39,33 +38,29 @@ export function activityRunInspectorSelectorHref(
   return `${pathForRoute("activity", basePath)}${activityRunInspectorSearch(selector, receipt)}`;
 }
 
-export function activityRunInspectorHref(runId: string, basePath: string): string {
-  return activityRunInspectorSelectorHref({ kind: "run", id: runId }, basePath);
-}
-
-export function resolveActivityRouteData(search: string): ActivityRouteData {
+export function resolveActivityRouteData(
+  search: string,
+  pathPersonId?: string | null,
+): ActivityRouteData {
   const params = new URLSearchParams(search);
-  if (params.get("view") === "live") {
-    return { mode: "live", selector: null };
-  }
   if (params.get("view") !== "run") {
-    return { mode: "sessions", filters: parseSessionActivityFilters(search), selector: null };
-  }
-  const executionId = params.get("execution");
-  const selectorId = params.get("receipt")?.trim() || null;
-  const decisionCursor = selectorId ? params.get("decision")?.trim() || null : null;
-  if (executionId?.trim()) {
     return {
-      mode: "run",
-      selector: { kind: "execution", id: executionId },
-      selectorId,
-      decisionCursor,
+      mode: "sessions",
+      filters: parseSessionActivityFilters(search, pathPersonId),
+      selector: null,
     };
   }
+  const executionId = params.get("execution");
   const runId = params.get("run");
+  const selectorId = params.get("receipt")?.trim() || null;
+  const decisionCursor = selectorId ? params.get("decision")?.trim() || null : null;
   return {
     mode: "run",
-    selector: runId?.trim() ? { kind: "run", id: runId } : null,
+    selector: executionId?.trim()
+      ? { kind: "execution", id: executionId }
+      : runId?.trim()
+        ? { kind: "run", id: runId }
+        : null,
     selectorId,
     decisionCursor,
   };
@@ -77,7 +72,7 @@ export type RunInspectorResult = AuditRunInspectResult;
 
 export type RunInspectorState =
   | { status: "empty" }
-  | { status: "loading"; waitingForGateway: boolean }
+  | { status: "loading" }
   | { status: "disconnected" }
   | { status: "unauthorized" }
   | { status: "unsupported" }
@@ -87,6 +82,7 @@ export type RunInspectorState =
       result: RunInspectorResult;
       executionPageStatus?: "loading" | "error";
       decisionPageStatus?: "loading" | "error";
+      refreshError?: "restart" | "retry";
       receiptPageCursors: ReceiptPageCursorMap;
     };
 
@@ -121,22 +117,10 @@ export function mergeDecisionPage(
   };
 }
 
-type RunInspectorDiagnosticKind =
-  | "present"
-  | "not-found"
-  | "expired"
-  | "corrupt"
-  | "ambiguous"
-  | "unknown"
-  | "unsupported";
-
-export function classifyRunInspection(result: RunInspectorResult): RunInspectorDiagnosticKind {
+export function classifyRunInspection(result: RunInspectorResult) {
   const identity = result.identity;
-  if (identity.state === "present") {
-    return "present";
-  }
-  if (identity.state === "ambiguous") {
-    return "ambiguous";
+  if (identity.state === "present" || identity.state === "ambiguous") {
+    return identity.state;
   }
   if (identity.reasonCode === "run_not_found" || identity.reasonCode === "execution_not_found") {
     return "not-found";

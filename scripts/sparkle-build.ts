@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --import tsx
-// Sparkle Build script supports OpenClaw repository automation.
 
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 export type SparkleBuildFloors = {
   releaseKey: number;
@@ -84,8 +84,6 @@ export function sparkleBuildFloorsFromShortVersion(
   }
 
   if (usesMonthlyPatchSparkleBuild({ year, month, patch })) {
-    // Keep old appcast entries byte-stable, then switch to YYMMPPPPLL so
-    // monthly patches beyond 31 stay monotonic without pretending to be dates.
     const releaseKey = monthlyPatchReleaseKey(year, month, patch);
     const laneFloor = releaseKey + lane;
     if (!isSafeSparkleFloor(releaseKey) || !isSafeSparkleFloor(laneFloor)) {
@@ -135,6 +133,6 @@ function runCli(args: string[]): number {
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (process.argv[1] && isDirectRunUrl(realpathSync(process.argv[1]), import.meta.url)) {
   process.exit(runCli(process.argv.slice(2)));
 }

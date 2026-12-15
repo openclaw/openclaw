@@ -1,61 +1,167 @@
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import type {
+  ApprovalDecision,
+  ApprovalTerminalReason,
+} from "../../../packages/gateway-protocol/src/schema/approvals.js";
+import type { ImageContent } from "../../../packages/llm-core/src/types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
-type AgentHarnessHostApprovalDecision = "allow-once" | "allow-always" | "deny";
+export type AgentHarnessContextMedia = {
+  text?: string;
+  images: ImageContent[];
+  hasImageAttachments?: boolean;
+  imageOnly?: boolean;
+};
+export type AgentHarnessContextMediaRequest = { message: AgentMessage; maxChars: number };
 
-type AgentHarnessHostApprovalTerminalReason =
-  | "user"
-  | "timeout"
-  | "malformed-verdict"
-  | "no-route"
-  | "run-aborted"
-  | "gateway-restart"
-  | "storage-corrupt";
-
-type AgentHarnessHostApprovalResult = Readonly<{
-  decision: AgentHarnessHostApprovalDecision | null | undefined;
-  terminalReason: AgentHarnessHostApprovalTerminalReason | null | undefined;
+export type AgentHarnessHostApprovalResult = Readonly<{
+  decision: ApprovalDecision | null | undefined;
+  terminalReason: ApprovalTerminalReason | null | undefined;
 }>;
 
 type AgentHarnessPreparedEnvironment = Readonly<{
   credentialScrubEnv: Readonly<Record<string, string>>;
   localIdentityEnv: Readonly<Record<string, string>>;
-  /** Local child destination facts; must not be projected into a remote or sandbox process. */
+  localGitConfigParameters?: string;
   localProcessEnv?: Readonly<Record<string, string>>;
-  /** Non-secret fact used to select the local GitHub identity overlay. */
+  localToolEnv?: Readonly<Record<string, string>>;
+  localToolPathPrepend?: readonly string[];
   managedLocalIdentity: boolean;
+  hostExecutionRequired?: true;
 }>;
 
 type AgentHarnessToolSurfaceOptions = Omit<
-  NonNullable<Parameters<(typeof import("../agent-tools.js"))["createOpenClawCodingTools"]>[0]>,
+  NonNullable<
+    Parameters<(typeof import("../agent-tools.js"))["createOpenClawCodingToolsAsync"]>[0]
+  >,
   "operationalRunInstance"
 >;
+
+type AgentHarnessModelExecutionBinder = (
+  model:
+    | (import("@openclaw/model-catalog-core/model-catalog-refs").ProviderModelRef & {
+        cyberAccessProgram?: import("../../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram;
+      })
+    | undefined,
+) => Readonly<{ signal: AbortSignal; assertCurrent: () => void; release: () => void }> | undefined;
+
+type AgentHarnessToolSurfaceBindingOptions = Readonly<{
+  cwd?: string;
+  nativeLocalExecution?: true;
+}>;
 
 export type AgentHarnessHostCapabilities = Readonly<{
   kind: "agent-harness-host-capability";
   version: 1;
-  /** Fails closed unless this exact admitted run capability remains active. */
+  readOnly?: boolean;
   assertActive: () => void;
-  /** Reports one completed model call's output tokens to this admitted run's live total. */
+  prepareBoundedSeed?: (
+    request: Readonly<{
+      assertCurrent: () => void;
+      signal?: AbortSignal;
+      tokenBudget?: number;
+    }>,
+  ) => Promise<readonly AgentMessage[]>;
+  prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;
+  captureRequestCustody?: () =>
+    | import("../../infra/exec-request-context.js").ExecRequestCustody
+    | undefined;
+  workspaceReadiness?: Readonly<{
+    toolNames: readonly string[];
+    waitUntilReady: () => Promise<void>;
+  }>;
+  assertNativeSubagentSpawnAllowed?: () => void;
+  bindModelExecution?: AgentHarnessModelExecutionBinder;
+  cyberAccessPrograms?: readonly import("../../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram[];
+  retainSourceAuthority?: () =>
+    | Readonly<{
+        assertCurrent: () => void;
+        signal?: AbortSignal;
+        modelPolicyRequired?: boolean;
+        sourceIdentity?: object;
+        bindModelExecution?: AgentHarnessModelExecutionBinder;
+        release: () => void;
+      }>
+    | undefined;
   reportOutputTokens?: (outputTokens: number) => void;
-  /** Adds native provenance only to this host's exact current admitted prompt. */
   annotateCurrentUserTurn?: (
     annotation: import("../../sessions/user-turn-transcript.types.js").UserTurnTranscriptAnnotation,
   ) => Promise<void>;
-  /** Closure-bound event sink backed by the host-owned trajectory recorder. */
+  resolveInputAttachmentMedia?: () => Promise<
+    readonly Readonly<import("../../media/media-facts.js").MediaFact>[]
+  >;
+  prepareInputAttachments?: (request: {
+    placement: "local-host";
+    maxChars: number;
+    turn?: Pick<
+      import("../embedded-agent-runner/run/types.js").EmbeddedRunAttemptParams,
+      "media" | "userTurnTranscriptRecorder"
+    >;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+  }) => Promise<string | undefined>;
+  fitCurrentInput?: (request: {
+    prompt: string;
+    maxChars: number;
+    stageAttachment?: import("./current-input-budget.js").StageCurrentInputAttachment;
+  }) => Promise<string>;
+  prepareContextMedia?: (
+    request: AgentHarnessContextMediaRequest,
+  ) => Promise<AgentHarnessContextMedia>;
+  prepareReplyMedia?: (
+    request: {
+      assertCurrent?: () => void;
+      signal?: AbortSignal;
+    } & (
+      | ({
+          workspaceRoot?: string;
+          readWorkspaceFile: (
+            relativePath: string,
+            options: { maxBytes: number; signal: AbortSignal },
+          ) => Promise<Buffer>;
+        } & (
+          | {
+              kind: "attempt";
+              attempt: import("../embedded-agent-runner/run/attempt-result.js").EmbeddedRunAttemptWithReceiptEvidence;
+            }
+          | { kind: "payload"; payload: import("../../auto-reply/reply-payload.js").ReplyPayload }
+        ))
+      | {
+          kind: "artifact";
+          buffer: Buffer;
+          fileName: string;
+          assertCurrent: () => void;
+        }
+    ),
+  ) => Promise<
+    | {
+        kind: "attempt";
+        preparedMedia: import("../../auto-reply/reply/reply-media-paths.js").PreparedReplyMedia;
+      }
+    | { kind: "payload"; payload: import("../../auto-reply/reply-payload.js").ReplyPayload }
+  >;
   trajectory?: Readonly<{
     recordEvent: (type: string, data?: Record<string, unknown>) => void;
     flush: () => Promise<void>;
   }>;
-  /** Closure-bound non-secret maps prepared before harness placement. */
   preparedEnvironment?: () => AgentHarnessPreparedEnvironment;
-  /** Applies the exact host caller binding to a plugin-built tool surface. */
+  prepareLocalExecScratch?: (
+    workspace: Readonly<{ cwd: string }>,
+  ) => Promise<Readonly<Record<"TMPDIR" | "TMP" | "TEMP", string>>>;
+  activeComputerContext?: () => string;
   bindToolSurface: (tools: AnyAgentTool[], options?: Readonly<{ cwd?: string }>) => AnyAgentTool[];
-  /** Creates and binds core tools without exposing admitted-run correlation to the plugin. */
+  /** @deprecated Await createToolSurfaceAsync for worker-backed exec policy. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   createToolSurface?: (
     options: AgentHarnessToolSurfaceOptions,
-    bindingOptions?: Readonly<{ cwd?: string }>,
+    bindingOptions?: AgentHarnessToolSurfaceBindingOptions,
   ) => AnyAgentTool[];
-  /** Core-owned byte binding for a native command approval, scoped to this admitted run. */
+  createToolSurfaceAsync?: (
+    options: AgentHarnessToolSurfaceOptions,
+    bindingOptions?: AgentHarnessToolSurfaceBindingOptions,
+  ) => Promise<AnyAgentTool[]>;
+  openToolLoopback?: (
+    options?: import("./host-tool-loopback.js").HarnessToolLoopbackOptions,
+  ) => Promise<import("./host-tool-loopback.js").HarnessToolLoopback | undefined>;
   prepareMutableFileApproval?: (request: { command: string; cwd?: string }) => Promise<
     | {
         ok: true;
@@ -64,15 +170,12 @@ export type AgentHarnessHostCapabilities = Readonly<{
       }
     | { ok: false; message: string }
   >;
-  /** Runs policy with host-fixed HookContext; callers provide only the native action tuple. */
   runBeforeToolCall: (
     request: Omit<
       Parameters<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>[0],
       "approvalMode" | "ctx"
     > & {
-      /** Native relays may defer approval for a correlated app-server callback. */
       approvalMode?: "request" | "defer";
-      /** Action-local facts from the native runtime; host authority remains closure-bound. */
       nativeOperation?: Readonly<{ cwd?: string }>;
     },
   ) => ReturnType<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>;
@@ -80,16 +183,17 @@ export type AgentHarnessHostCapabilities = Readonly<{
     signal?: AbortSignal;
     title: string;
     description: string;
+    detail?: string;
+    reviewEvidence?: string;
     severity: "info" | "warning";
     toolName: string;
     toolCallId?: string;
     mcpTool?: { server: string; tool: string };
-    /** Persistence-only proof; loss of correlation does not cancel a one-shot approval. */
     isMcpToolApprovalActive?: () => boolean;
-    allowedDecisions?: AgentHarnessHostApprovalDecision[];
+    allowedDecisions?: ApprovalDecision[];
     timeoutMs: number;
     transportTimeoutMs?: number;
-  }) => Promise<{ id?: string; decision?: AgentHarnessHostApprovalDecision | null } | undefined>;
+  }) => Promise<{ id?: string; decision?: ApprovalDecision | null } | undefined>;
   waitForApproval: (request: {
     approvalId: string;
     timeoutMs: number;
@@ -97,3 +201,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
     signal?: AbortSignal;
   }) => Promise<AgentHarnessHostApprovalResult | undefined>;
 }>;
+
+export type HostToolSurfaceOptions = Parameters<
+  NonNullable<AgentHarnessHostCapabilities["createToolSurfaceAsync"]>
+>[0];

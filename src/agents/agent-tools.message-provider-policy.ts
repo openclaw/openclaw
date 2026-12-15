@@ -1,8 +1,3 @@
-/**
- * Message-provider tool filtering.
- * Channels can restrict tool names after runtime assembly when the active
- * transport cannot safely render or execute a class of tools.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 
 const TOOL_DENY_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>> = {
@@ -14,7 +9,27 @@ const TOOL_ALLOW_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>
   node: ["canvas", "pdf", "tts", "view_image", "web_fetch", "web_search"],
 };
 
-/** Applies message-provider filtering while preserving duplicate tool entries. */
+export function isToolPolicyMessageProvider(messageProvider: string | undefined): boolean {
+  const normalizedProvider = normalizeOptionalLowercaseString(messageProvider);
+  return (
+    normalizedProvider !== undefined &&
+    (Object.hasOwn(TOOL_DENY_BY_MESSAGE_PROVIDER, normalizedProvider) ||
+      Object.hasOwn(TOOL_ALLOW_BY_MESSAGE_PROVIDER, normalizedProvider))
+  );
+}
+
+export function messageProviderExcludesTool(
+  messageProvider: string | undefined,
+  toolName: string,
+): boolean {
+  const normalizedProvider = normalizeOptionalLowercaseString(messageProvider);
+  if (!normalizedProvider) {
+    return false;
+  }
+  const allowedTools = TOOL_ALLOW_BY_MESSAGE_PROVIDER[normalizedProvider];
+  return allowedTools !== undefined && allowedTools.length > 0 && !allowedTools.includes(toolName);
+}
+
 export function filterToolsByMessageProvider<TTool extends { name: string }>(
   tools: readonly TTool[],
   messageProvider?: string,

@@ -1,0 +1,4 @@
+{"source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"nl"}
+["channels.whatsapp.logoutNamedTitle","Log out of {name} on WhatsApp?","Uitloggen bij {name} op WhatsApp?","2026-11-30T03:20:02.848Z"]
+["channels.whatsapp.waitingForScan","Waiting for a scan. The code refreshes on its own.","Wachten tot de code wordt gescand. De code wordt automatisch vernieuwd.","2026-12-06T01:13:47.042Z"]
+["common.details","Details","Details","2026-11-03T21:10:37.306Z"]

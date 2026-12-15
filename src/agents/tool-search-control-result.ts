@@ -1,16 +1,26 @@
+import { wrapExternalContent } from "../security/external-content.js";
 import {
-  truncateSanitizedExternalContent,
-  wrapExternalContent,
-} from "../security/external-content.js";
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  toolResultFitsBudget,
+  type ToolResultBudget,
+} from "./tool-result-limits.js";
 
-/** Shared by the source projector and final formatter; no terminal receipts are consumed here. */
-export function renderToolSearchControlText(text: string, networkContent: boolean) {
+export function serializeToolSearchControlResult(payload: unknown): string {
+  return JSON.stringify(payload);
+}
+
+export function renderToolSearchControlText(
+  text: string,
+  networkContent: boolean,
+  options: { budget?: ToolResultBudget } = {},
+) {
   if (!networkContent) {
-    return { text, truncated: false };
+    return { text, overBudget: false };
   }
-  const bounded = truncateSanitizedExternalContent(text, 20_000);
-  const modelText = bounded.truncated
-    ? `${truncateSanitizedExternalContent(text, 19_988).text}\n[truncated]`
-    : bounded.text;
-  return { text: wrapExternalContent(modelText, { source: "api" }), truncated: bounded.truncated };
+  const wrapped = wrapExternalContent(text, { source: "api" });
+  const budget = options.budget ?? {
+    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    maxContextChars: Infinity,
+  };
+  return { text: wrapped, overBudget: !toolResultFitsBudget(wrapped, budget) };
 }

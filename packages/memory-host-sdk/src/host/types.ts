@@ -1,4 +1,3 @@
-// Public memory host contracts shared by runtime, builtin search, and package consumers.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 export type MemorySource = "memory" | "sessions";
 
@@ -6,8 +5,13 @@ export type MemoryOriginClass = "owner" | "agent" | "untrusted" | "system";
 
 export type MemorySessionKind = "interactive" | "cron" | "heartbeat" | "subagent" | "unknown";
 
-/** Additional memory root, optionally narrowed by a root-relative glob. */
-export type MemoryExtraPath = string | { path: string; pattern?: string };
+export type MemoryExtraPath =
+  | string
+  | {
+      path: string;
+      pattern?: string;
+      evergreen?: boolean;
+    };
 
 export type MemoryEntryProvenance = {
   originClass: MemoryOriginClass;
@@ -16,7 +20,6 @@ export type MemoryEntryProvenance = {
   supersedesKey?: string;
 };
 
-/** One ranked memory search hit with optional vector/text scoring details. */
 export type MemorySearchResult = {
   path: string;
   startLine: number;
@@ -28,7 +31,6 @@ export type MemorySearchResult = {
   source: MemorySource;
   importance?: number;
   triggers?: string;
-  /** Semicolon-separated stable repository identities lifted from inline annotations. */
   projectKey?: string;
   /** @deprecated Use provenance.originClass. This field is not authoritative for automatic injection. */
   originClass?: string;
@@ -36,7 +38,24 @@ export type MemorySearchResult = {
   provenance?: MemoryEntryProvenance;
 };
 
-/** Automatic prompt injection is reserved for content with authoritative trusted provenance. */
+export type MemoryCliSearchResult = {
+  results: MemorySearchResult[];
+  stale?: true;
+  warning?: string;
+  action?: string;
+};
+
+export type MemorySearchResponse = MemoryCliSearchResult & {
+  agentId: string;
+  provider: string;
+  searchMode: "hybrid" | "fts-only";
+};
+
+export type MemoryCliSearchOutcome =
+  | MemoryCliSearchResult
+  | { agentId: string; status: "disabled" }
+  | { agentId: string; status: "failed"; error: string };
+
 export function isMemoryOriginEligibleForAutomaticInjection(
   originClass: unknown,
 ): originClass is "owner" | "agent" {
@@ -49,7 +68,6 @@ export function isAutomaticMemoryEntryEligible(
   return isMemoryOriginEligibleForAutomaticInjection(entry.provenance?.originClass);
 }
 
-/** Cached/probed embedding availability status. */
 export type MemoryEmbeddingProbeResult = {
   ok: boolean;
   error?: string;
@@ -59,7 +77,6 @@ export type MemoryEmbeddingProbeResult = {
   cacheExpiresAtMs?: number;
 };
 
-/** Progress event emitted during memory sync. */
 export type MemorySyncProgressUpdate = {
   completed: number;
   total: number;
@@ -67,20 +84,15 @@ export type MemorySyncProgressUpdate = {
 };
 
 export type MemorySessionSyncTarget = {
-  /** Owning OpenClaw agent. Omit only when the active manager scope already supplies it. */
   agentId?: string;
-  /** Storage-neutral transcript/session identity. */
   sessionId: string;
-  /** Optional visible session-store key for callers that already carry it. */
   sessionKey?: string;
 };
 
 export type MemorySyncParams = {
   reason?: string;
   force?: boolean;
-  /** Storage-neutral session transcript targets to refresh. */
   sessions?: MemorySessionSyncTarget[];
-  /** Archive/support transcript files to refresh without treating paths as active session identity. */
   archiveFiles?: string[];
   progress?: (update: MemorySyncProgressUpdate) => void;
 };
@@ -98,7 +110,6 @@ export type MemorySearchRuntimeDebug = {
   };
 };
 
-/** Successful memory-file excerpt, optionally paginated/truncated. */
 type MemoryReadSuccessResult = {
   status: "ok";
   text: string;
@@ -109,7 +120,6 @@ type MemoryReadSuccessResult = {
   nextFrom?: number;
 };
 
-/** An allowed memory path that does not exist. */
 type MemoryReadNotFoundResult = {
   status: "not_found";
   text: "";
@@ -122,18 +132,10 @@ type MemoryReadNotFoundResult = {
 
 export type MemoryReadResult = MemoryReadSuccessResult | MemoryReadNotFoundResult;
 
-/** Pre-status result accepted only from registered memory managers during migration. */
-export type LegacyMemoryReadResult = {
+export type LegacyMemoryReadResult = Omit<MemoryReadSuccessResult, "status"> & {
   status?: never;
-  text: string;
-  path: string;
-  truncated?: boolean;
-  from?: number;
-  lines?: number;
-  nextFrom?: number;
 };
 
-/** Aggregated memory backend status for CLI/UI diagnostics. */
 export type MemoryVectorIndexState =
   | { state: "empty" }
   | { state: "complete" }
@@ -148,17 +150,22 @@ export type MemoryProviderStatus = {
   files?: number;
   chunks?: number;
   dirty?: boolean;
-  /** Process-local failure from the newest admitted sync without a newer successful sync. */
   lastSyncError?: string;
   workspaceDir?: string;
   dbPath?: string;
+  storage?: {
+    databaseBytes: number;
+    walBytes: number;
+    reusableBytes: number;
+    embeddingCacheBytes: number;
+    embeddingCacheEntries: number;
+  };
   extraPaths?: MemoryExtraPath[];
   sources?: MemorySource[];
   sourceCounts?: Array<{
     source: MemorySource;
     files: number;
     chunks: number;
-    /** Stored chunk text and JSON embedding bytes, excluding cache and index overhead. */
     chunkBytes?: number;
     eligible?: number | null;
     issues?: string[];
@@ -200,8 +207,14 @@ export type MemoryIndexIdentityState =
     }
   | ({ status: "mismatched"; reason: string } & (
       | {
-          code: "provenance_version" | "chunking_version";
+          code:
+            | "provenance_version"
+            | "chunking_version"
+            | "embedding_input_format"
+            | "embedding_weights";
           owner: "openclaw";
+          chunkingVersionOnly?: boolean;
+          lexicalCompatible?: boolean;
         }
       | {
           code:
@@ -250,9 +263,27 @@ export function resolveMemoryIndexIdentityDiagnostic(
   }
   if (
     identity.owner === "openclaw" &&
-    (identity.code === "provenance_version" || identity.code === "chunking_version")
+    (identity.code === "provenance_version" ||
+      identity.code === "chunking_version" ||
+      identity.code === "embedding_input_format" ||
+      identity.code === "embedding_weights")
   ) {
-    return { status: "mismatched", reason, code: identity.code, owner: "openclaw" };
+    return {
+      status: "mismatched",
+      reason,
+      code: identity.code,
+      owner: "openclaw",
+      ...(identity.code === "chunking_version" &&
+      identity.chunkingVersionOnly === true &&
+      identity.versionOrder !== "newer"
+        ? { chunkingVersionOnly: true }
+        : {}),
+      ...(identity.code === "embedding_input_format" &&
+      identity.lexicalCompatible === true &&
+      identity.versionOrder !== "newer"
+        ? { lexicalCompatible: true }
+        : {}),
+    };
   }
   if (
     identity.owner === "configuration" &&
@@ -283,17 +314,73 @@ export function formatMemoryIndexRebuildGuidance(
   return `${command}. ${disclosure}`;
 }
 
+export function resolveMemoryIndexSearchDiagnostic(
+  diagnostic: MemoryIndexIdentityDiagnostic,
+  status: Partial<
+    Pick<MemoryProviderStatus, "provider" | "requestedProvider" | "lastSyncError" | "custom">
+  >,
+  agentId?: string,
+) {
+  const repairFailure = diagnostic.owner === "openclaw" && status.lastSyncError?.trim();
+  const newerIndex =
+    diagnostic.owner === "openclaw" &&
+    diagnostic.status === "mismatched" &&
+    asNullableRecord(status.custom?.indexIdentity)?.versionOrder === "newer";
+  if (repairFailure && !newerIndex) {
+    const guidance = {
+      warning: `Memory index repair failed: ${repairFailure}. The existing index was left unchanged.`,
+      action: `Run: openclaw memory status --deep${agentId?.trim() ? ` --agent ${agentId.trim()}` : ""}. Resolve the reported sync failure before retrying the search.`,
+    };
+    return {
+      error: repairFailure,
+      ...guidance,
+      staleness: { stale: true as const, ...guidance },
+    };
+  }
+  const cause =
+    diagnostic.owner === "configuration"
+      ? `the current memory configuration no longer matches the index (${diagnostic.reason})`
+      : diagnostic.code === "metadata_missing"
+        ? `the memory index metadata is missing (${diagnostic.reason}); no configuration change is needed`
+        : newerIndex
+          ? diagnostic.reason
+          : `this OpenClaw version changed the memory index format (${diagnostic.reason}); no configuration change is needed`;
+  const guidance = formatMemoryIndexRebuildGuidance(status, agentId);
+  const priorFailure = repairFailure ? ` Previous memory sync failed: ${repairFailure}.` : "";
+  return {
+    error: diagnostic.reason,
+    warning: `Tell the user: memory search is paused because ${cause}.${priorFailure}`,
+    action: newerIndex
+      ? `Tell the user to upgrade OpenClaw or reindex explicitly: ${guidance}`
+      : `Tell the user to run: ${guidance}`,
+    staleness: {
+      stale: true as const,
+      warning: `Memory index is stale: ${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code}). Search results may be incomplete.${priorFailure}`,
+      action: newerIndex
+        ? `Upgrade OpenClaw or reindex explicitly: ${guidance}`
+        : `Run: ${guidance}`,
+    },
+  };
+}
+
 export function resolveMemorySearchStaleness(
   status: Pick<MemoryProviderStatus, "custom" | "lastSyncError"> &
-    Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider">>,
+    Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider" | "dirty">>,
   agentId?: string,
 ): { stale: true; warning: string; action: string } | null {
   const diagnostic = resolveMemoryIndexIdentityDiagnostic(status);
-  const reason = diagnostic
-    ? `${diagnostic.reason} (owner: ${diagnostic.owner}, code: ${diagnostic.code})`
-    : status.lastSyncError?.trim();
+  if (diagnostic) {
+    return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
+  }
+  const reason = status.lastSyncError?.trim();
   if (!reason) {
-    return null;
+    return status.dirty
+      ? {
+          stale: true,
+          warning: "Memory index has pending updates. Results use the last published index.",
+          action: `Retry after background indexing, or run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
+        }
+      : null;
   }
   return {
     stale: true,
@@ -302,42 +389,12 @@ export function resolveMemorySearchStaleness(
   };
 }
 
-/** Search/read/sync/status contract implemented by memory managers. */
-export interface MemorySearchManager {
-  search(
-    query: string,
-    opts?: {
-      maxResults?: number;
-      minScore?: number;
-      sessionKey?: string;
-      /**
-       * Keyword/FTS scoring only: skip query embedding and vector search.
-       * For reply-path recall (trigger injection) that must not add a
-       * network round-trip per inbound message.
-       */
-      lexicalOnly?: boolean;
-      /** Active repository identities used only for project-aware ranking. */
-      activeProjectKeys?: string[];
-      onDebug?: (debug: MemorySearchRuntimeDebug) => void;
-      sources?: MemorySource[];
-      /** Optional caller cancellation; managers consume it where their runtime supports cancellation. */
-      signal?: AbortSignal;
-    },
-  ): Promise<MemorySearchResult[]>;
-  listTriggerCandidates?(opts?: {
-    limit?: number;
-    activeProjectKeys?: string[];
-  }): Promise<MemorySearchResult[]>;
-  listCuratedProjectCandidates?(opts: {
-    activeProjectKeys: string[];
-    limit?: number;
-  }): Promise<MemorySearchResult[]>;
-  readFile(params: { relPath: string; from?: number; lines?: number }): Promise<MemoryReadResult>;
-  status(): MemoryProviderStatus;
-  sync?(params?: MemorySyncParams): Promise<void>;
-  getCachedEmbeddingAvailability?(): MemoryEmbeddingProbeResult | null;
-  probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult>;
-  probeVectorStoreAvailability?(): Promise<boolean>;
-  probeVectorAvailability(): Promise<boolean>;
-  close?(): Promise<void>;
+export async function readMemorySearchManagerStatus<Status>(
+  manager: {
+    status(): Status;
+    statusAsync?(options?: { includeCounts?: boolean }): Promise<Status>;
+  },
+  options?: { includeCounts?: boolean },
+): Promise<Status> {
+  return manager.statusAsync ? manager.statusAsync(options) : manager.status();
 }

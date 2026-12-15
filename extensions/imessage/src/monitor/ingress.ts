@@ -1,4 +1,3 @@
-// iMessage plugin module owns raw-row durable admission and replay.
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -12,6 +11,7 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIMessageRuntime } from "../runtime.js";
+import type { createIMessageGroupHistory } from "./group-history.js";
 import { parseIMessageNotification } from "./parse-notification.js";
 import type { IMessagePayload } from "./types.js";
 
@@ -22,7 +22,6 @@ type IMessageIngressPayload = {
   version: number;
   receivedAt: number;
   raw: unknown;
-  /** Operator-requested legacy catchup rows skip the live Push-flush age fence. */
   catchup?: boolean;
 };
 
@@ -39,12 +38,7 @@ export type IMessageIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "adm
 
 type IMessageIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
-type IMessageIngressFacts = {
-  eventId: string;
-  laneKey: string;
-  rowid: number;
-  createdAt?: string;
-};
+type IMessageIngressFacts = ReturnType<typeof inspectIMessageIngress>;
 
 type IMessageIngressDispatch = (
   message: IMessagePayload,
@@ -66,8 +60,7 @@ function rawRowid(raw: unknown): number | null {
   return asSafeIntegerInRange(rawMessageRecord(raw)?.id, { min: 0 }) ?? null;
 }
 
-/** Read only stable transport metadata; payload normalization waits for dispatch. */
-function inspectIMessageIngress(raw: unknown): IMessageIngressFacts {
+function inspectIMessageIngress(raw: unknown) {
   const message = rawMessageRecord(raw);
   const guid = typeof message?.guid === "string" ? message.guid.trim() : "";
   if (!guid) {
@@ -110,9 +103,11 @@ function decodeIMessageIngressPayload(
 function deserializeIMessageIngress(
   body: IMessageIngressBody,
   eventId: string,
+  discard?: (guid: string) => void,
 ): IMessageIngressRaw {
   const message = parseIMessageNotification(body.raw);
   if (!message) {
+    discard?.(eventId);
     throw new IMessageIngressPayloadError(`iMessage ingress payload ${eventId} is invalid.`);
   }
   return {
@@ -147,29 +142,21 @@ function resolveIMessageIngressNonRetryableFailure(error: unknown) {
   return null;
 }
 
-type IMessageDurableIngress = {
-  receive: (raw: unknown, opts?: { catchup?: boolean }) => Promise<void>;
-  start: () => void;
-  stop: () => Promise<void>;
-  waitForIdle: () => Promise<void>;
-};
-
 export function createIMessageDurableIngress(options: {
   accountId: string;
   queue?: ChannelIngressQueue<IMessageIngressPayload>;
   dispatch: IMessageIngressDispatch;
+  groupHistory?: ReturnType<typeof createIMessageGroupHistory>;
   dispatchPriority?: IMessageIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
   onDurableEnqueue?: (facts: IMessageIngressFacts) => void | Promise<void>;
   onDurableEnqueueFailure?: (rowid: number | null, error: unknown) => void | Promise<void>;
-  now?: () => number;
-}): IMessageDurableIngress {
+}) {
   const queue =
     options.queue ??
     getIMessageRuntime().state.openChannelIngressQueue<IMessageIngressPayload>({
       accountId: options.accountId,
     });
-  const now = options.now ?? Date.now;
   const dispatchAdmissionQueue = new KeyedAsyncQueue();
   const priorityDispatchQueue = new KeyedAsyncQueue();
   const monitor = createChannelIngressMonitor<
@@ -198,7 +185,8 @@ export function createIMessageDurableIngress(options: {
         raw: event.raw,
         ...(event.catchup ? { catchup: true } : {}),
       }),
-      deserialize: (body, { claim }) => deserializeIMessageIngress(body, claim.id),
+      deserialize: (body, { claim }) =>
+        deserializeIMessageIngress(body, claim.id, options.groupHistory?.discard),
       encode: ({ body }) => ({ version: IMESSAGE_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload, { claim }) => decodeIMessageIngressPayload(payload, claim.id),
       createClaimError: (_kind, claim) =>
@@ -210,35 +198,29 @@ export function createIMessageDurableIngress(options: {
       }
       const message = event.message;
       const receivedAt = event.receivedAt;
-      if (lifecycle.abortSignal.aborted) {
-        throw lifecycle.abortSignal.reason;
-      }
-      // Only a priority handler that proves ownership may bypass the chat lane.
-      // Unrelated polls and reactions fall through and retain ordinary ordering.
-      const priorityResult = await priorityDispatchQueue.enqueue(
-        record.laneKey ?? record.id,
-        async () =>
-          await options.dispatchPriority?.(
-            message,
-            lifecycle,
-            receivedAt,
-            event.catchup ? { catchup: true } : {},
-          ),
-      );
-      if (priorityResult) {
-        return priorityResult;
-      }
-      return await dispatchAdmissionQueue.enqueue(record.laneKey ?? record.id, async () => {
-        return await options.dispatch(
-          message,
-          lifecycle,
-          receivedAt,
-          event.catchup ? { catchup: true } : {},
+      const lane = record.laneKey ?? record.id;
+      const provenance = event.catchup ? { catchup: true } : {};
+      let deferred = false;
+      try {
+        lifecycle.abortSignal.throwIfAborted();
+        options.groupHistory?.buffer(message);
+        const priority = await priorityDispatchQueue.enqueue(lane, async () =>
+          options.dispatchPriority?.(message, lifecycle, receivedAt, provenance),
         );
-      });
+        const result =
+          priority ??
+          (await dispatchAdmissionQueue.enqueue(lane, async () =>
+            options.dispatch(message, lifecycle, receivedAt, provenance),
+          ));
+        deferred = result?.kind === "deferred";
+        return result;
+      } finally {
+        if (!deferred) {
+          options.groupHistory?.discard(record.id);
+        }
+      }
     },
     pollIntervalMs: IMESSAGE_INGRESS_DRAIN_INTERVAL_MS,
-    // Match or exceed the retired GUID guard's 4h / 10k persistent window.
     retention: {
       completedTtlMs: 4 * 60 * 60 * 1_000,
       completedMaxEntries: 10_000,
@@ -252,29 +234,42 @@ export function createIMessageDurableIngress(options: {
       await options.onDurableEnqueueFailure?.(rawRowid(event.raw), error);
     },
     drain: {
-      // Rows retain their per-chat lane in durable state. Claims use a unique
-      // core lane so a deferred debounce entry cannot block the later rows it
-      // must merge with; this short queue preserves chat order until debounce
-      // takes ownership of each claim.
       deriveLaneKey: (record) => `${record.laneKey ?? "event"}:${record.id}`,
       resolveNonRetryableFailure: resolveIMessageIngressNonRetryableFailure,
       onLog: (message) => options.runtime.log?.(`imessage ${message}`),
     },
-    now,
     onError: (error) =>
       options.runtime.error?.(`imessage: ingress drain failed: ${formatErrorMessage(error)}`),
   });
   let stopTask: Promise<void> | undefined;
 
   return {
-    receive: async (raw, receiveOpts) => {
-      await monitor.admit({ raw, ...(receiveOpts?.catchup ? { catchup: true } : {}) });
+    receive: async (raw: unknown, receiveOpts?: { catchup?: boolean }) => {
+      const row = rawMessageRecord(raw);
+      if (row?.type === "edited") {
+        const message = parseIMessageNotification(raw);
+        if (message && !receiveOpts?.catchup) {
+          options.groupHistory?.edit(message);
+        }
+        return;
+      }
+      const discard = row ? options.groupHistory?.buffer(row) : undefined;
+      try {
+        const result = await monitor.admit({
+          raw,
+          ...(receiveOpts?.catchup ? { catchup: true } : {}),
+        });
+        if (result.queueResult?.kind !== "accepted") {
+          discard?.();
+        }
+      } catch (error) {
+        discard?.();
+        throw error;
+      }
     },
     start: monitor.start,
     stop: () => {
       stopTask ??= (async () => {
-        // iMessage debounce must own every accepted claim before disposal so a
-        // restart replays only rows that were never handed to a flush.
         await monitor.waitForIdle();
         await monitor.stop();
       })();

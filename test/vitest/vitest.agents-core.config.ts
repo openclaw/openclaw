@@ -1,4 +1,3 @@
-// Vitest agents core config wires the agents core test shard.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
@@ -8,7 +7,6 @@ export function createAgentsCoreVitestConfig(env?: Record<string, string | undef
     dir: owner.dir,
     env,
     exclude: owner.exclude,
-    fileParallelism: false,
     name: owner.name,
   });
 }

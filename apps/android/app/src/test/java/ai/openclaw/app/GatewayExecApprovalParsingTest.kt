@@ -12,6 +12,14 @@ class GatewayExecApprovalParsingTest {
   private val json = Json { ignoreUnknownKeys = true }
 
   @Test
+  fun canonicalTerminalAttributionDoesNotHideTheRecordedWinner() {
+    val payload =
+      terminalPayload(status = "expired", reason = "timeout")
+        .replace("\"resolvedAtMs\":", "\"source\":{\"sessionKey\":\"agent:main:background\"},\"resolver\":{\"kind\":\"system\"},\"resolvedAtMs\":")
+    assertTrue(parseGatewayExecApprovalGetPayload(payload, json, "approval-1") is GatewayExecApprovalSnapshot.Terminal)
+  }
+
+  @Test
   fun legacyListIsOpaqueDiscoveryOnly() {
     val rows =
       parseGatewayExecApprovalListPayload(
@@ -66,6 +74,69 @@ class GatewayExecApprovalParsingTest {
     assertEquals("agent-main", pending.summary.agentId)
     assertEquals(100L, pending.summary.createdAtMs)
     assertEquals(200L, pending.summary.expiresAtMs)
+  }
+
+  @Test
+  fun scopedExecAndPluginApprovalsExposeTheControlUiSummaryBeforeDeciding() {
+    val prefix = "echo " + "x".repeat(251)
+    val fullCommand = "$prefix final-argument"
+    val scopes =
+      listOf(
+        Triple(null, null, null),
+        Triple(
+          """{"kind":"standing-grant","automation":"Daily digest","command":"$prefix"}""",
+          """Always allow runs this exact command for "Daily digest" without asking, until revoked (revocable)""",
+          prefix,
+        ),
+        Triple(
+          """{"kind":"standing-grant","automation":"Daily digest","command":"echo digest","expiresInDays":7}""",
+          """Always allow runs this exact command for "Daily digest" without asking, for 7 days (revocable)""",
+          "echo digest",
+        ),
+        Triple(
+          """{"kind":"message-send","target":"email","recipientCount":2,"recipients":["a@example.test","b@example.test"],"audience":"external"}""",
+          "Sends to 2 recipient(s) via email",
+          null,
+        ),
+        Triple(
+          """{"kind":"payment","amount":"12.50","currency":"USD","target":"Example Shop"}""",
+          "Pays 12.50 USD to Example Shop",
+          null,
+        ),
+        Triple(
+          """{"kind":"external-post","target":"Example Forum","visibility":"public"}""",
+          "Posts externally to Example Forum",
+          null,
+        ),
+      )
+    for (kind in listOf("exec", "plugin")) {
+      for ((scope, summary, command) in scopes) {
+        val execCommand = if (command == prefix) fullCommand else "echo digest"
+        val fields =
+          if (kind == "exec") {
+            """"commandText":"$execCommand""""
+          } else {
+            """"title":"Review action","description":"Review this action.","severity":"warning""""
+          }
+        val scopeField = scope?.let { ""","scope":$it""" }.orEmpty()
+        val payload =
+          """
+          {"approval":{
+            "id":"approval-1","urlPath":"/approve/approval-1","status":"pending","createdAtMs":100,"expiresAtMs":200,
+            "presentation":{"kind":"$kind",$fields,"allowedDecisions":["allow-once","allow-always","deny"]$scopeField}
+          }}
+          """.trimIndent()
+        val pending = parseGatewayExecApprovalGetPayload(payload, json, "approval-1") as GatewayExecApprovalSnapshot.Pending
+        assertEquals(
+          summary,
+          pending.summary.scope
+            ?.summary
+            ?.resolveNativeText(),
+        )
+        assertEquals(if (kind == "exec" && command != null) execCommand else command, pending.summary.scope?.command)
+        assertEquals(listOf("allow-once", "allow-always", "deny"), pending.summary.allowedDecisions)
+      }
+    }
   }
 
   @Test
@@ -322,6 +393,7 @@ class GatewayExecApprovalParsingTest {
 
     requireNotNull(pending)
     assertEquals(listOf("allow-once", "deny"), pending.summary.allowedDecisions)
+    assertNull(pending.summary.scope)
     assertNull(
       parseLegacyGatewayExecApprovalGetPayload(
         """{"id":"other","commandText":"echo","allowedDecisions":["deny"]}""",

@@ -1,283 +1,449 @@
-/** Session MCP runtime manager: get-or-create and requester-scoped install orchestration. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.js";
-import { createLazyImportLoader } from "../shared/lazy-promise.js";
+import { readSessionMcpStoreOwner } from "../config/sessions/session-mcp-store-admission.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import {
-  createCombinedSessionMcpRuntime,
-  isCombinedSessionMcpRuntime,
-} from "./agent-bundle-mcp-combined.js";
+  hasAgentRunContextExecutionOwner,
+  listAgentRunsForSession,
+} from "../infra/agent-run-registry.js";
+import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+import { createLazyImportLoader } from "../shared/lazy-promise.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
+import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { createSessionMcpRuntimeManagerInstall } from "./agent-bundle-mcp-manager-install.js";
 import {
   createSessionMcpRuntimeManagerLifecycle,
-  createSessionMcpRuntimeManagerStore,
   type SessionMcpRuntimeManagerOpts,
+  type SessionMcpConfigPublication,
 } from "./agent-bundle-mcp-manager-lifecycle.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
+import { runWithSessionMcpToolCallAuthority } from "./agent-bundle-mcp-request-context.js";
+import { createMcpRunView } from "./agent-bundle-mcp-run-view.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
-import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
-import type { SessionMcpRuntime, SessionMcpRuntimeManager } from "./agent-bundle-mcp-types.js";
+import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
+import {
+  SessionMcpRuntimeCapacityError,
+  resolveSessionMcpRuntimeIdleTtlMs,
+  type CreateSessionMcpRuntime,
+} from "./agent-bundle-mcp-runtime-shared.js";
+import type {
+  SessionMcpRuntime,
+  SessionMcpRuntimeLease,
+  SessionMcpRuntimeManager,
+} from "./agent-bundle-mcp-types.js";
 import { revokeMcpAppModelContext } from "./mcp-app-model-context.js";
 import {
   buildMcpRequesterRuntimeCacheKey,
   partitionMcpServersByConnectionScope,
 } from "./mcp-connection-resolver.js";
+import { resetMcpStartupBackoff } from "./mcp-startup-backoff.js";
+
+type RuntimeAcquisitionParams = Parameters<SessionMcpRuntimeManager["acquire"]>[0];
+type PreparedAcquisitionParams = RuntimeAcquisitionParams & {
+  requester?: { runtimeKey: string; senderId: string };
+  recordOwnedResource: () => void;
+};
 
 const sessionMcpRuntimeLoader = createLazyImportLoader(
   () => import("./agent-bundle-mcp-runtime.js"),
 );
 
-// Peeking and retiring sessions need the manager, not its transport implementation.
 const createSessionMcpRuntimeLazy: CreateSessionMcpRuntime = async (params) => {
   const runtime = await sessionMcpRuntimeLoader.load();
   return runtime.createSessionMcpRuntime(params);
 };
 
-export function createSessionMcpRuntimeManager(
-  opts: SessionMcpRuntimeManagerOpts = {},
-): SessionMcpRuntimeManager {
-  const store = createSessionMcpRuntimeManagerStore(opts, createSessionMcpRuntimeLazy);
-  const lifecycle = createSessionMcpRuntimeManagerLifecycle(store);
+export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpts) {
+  const lifecycle = createSessionMcpRuntimeManagerLifecycle(opts, createSessionMcpRuntimeLazy);
+  const { store, catalogs } = lifecycle;
   const install = createSessionMcpRuntimeManagerInstall(lifecycle);
+  const leaseRuntime = (
+    runtime: SessionMcpRuntime,
+    runtimeKey: string,
+  ): SessionMcpRuntimeLease => ({
+    runtime,
+    releaseLease: runtime.acquireLease?.() ?? (() => {}),
+    async retireUnusedServers(retainedServerNames) {
+      const owner = sessionMcpRuntimeOwners.get(runtime);
+      if (store.runtimesBySessionId.get(runtimeKey) !== runtime || !owner?.isCurrent()) {
+        return;
+      }
+      await owner.retireUnusedServers(retainedServerNames);
+      if (!owner.hasServers()) {
+        await lifecycle.releaseEmptyRuntimeSlot(runtimeKey, runtime);
+      }
+    },
+  });
+  const acquireCurrent = <T extends SessionMcpRuntimeLease | undefined>(
+    scope: "full" | "requester",
+    acquire: (params: PreparedAcquisitionParams) => Promise<T>,
+  ) =>
+    async function current({ storeAdmission, ...params }: RuntimeAcquisitionParams): Promise<T> {
+      const senderId = normalizeOptionalString(params.requesterSenderId);
+      const requester = senderId
+        ? {
+            senderId,
+            runtimeKey: buildMcpRequesterRuntimeCacheKey({
+              ...params,
+              requesterSenderId: senderId,
+            }),
+          }
+        : undefined;
+      const runtimeKeys = requester ? [requester.runtimeKey] : [];
+      if (scope === "full" || !requester) {
+        runtimeKeys.push(params.sessionId);
+      }
+      const priorDisposal = store.disposalInFlight;
+      const priorSessionWork = store.runtimeWorkChains.get(params.sessionId);
+      const publication = store.configReload;
+      const settleClaim = store.storeClaims.begin(
+        params.sessionId,
+        readSessionMcpStoreOwner(storeAdmission, params),
+      );
+      let acquired: T | undefined;
+      let ownsResource = false;
+      try {
+        return await lifecycle.runExclusiveOnRuntimeKeys(runtimeKeys, async () => {
+          await Promise.all([priorDisposal, priorSessionWork].filter((work) => work !== undefined));
+          store.scheduler.signal.throwIfAborted();
+          const reload = store.configReload;
+          acquired = await acquire({
+            ...params,
+            requester,
+            recordOwnedResource() {
+              ownsResource = true;
+            },
+            ...(reload && reload !== publication
+              ? { cfg: reload.cfg, manifestRegistry: reload.manifestRegistry }
+              : {}),
+          });
+          store.scheduler.signal.throwIfAborted();
+          return acquired;
+        });
+      } catch (error) {
+        acquired?.releaseLease();
+        acquired = undefined;
+        throw error;
+      } finally {
+        settleClaim(ownsResource);
+        if (!acquired) {
+          await manager.completeDeferredRetirement(params.sessionId);
+        }
+      }
+    };
+  const captureClosingRuntimes = (runtimeKeys: readonly string[]) => {
+    const receipts = runtimeKeys.flatMap((key) => store.pendingDisposals.get(key) ?? []);
+    if (!receipts.length) {
+      return undefined;
+    }
+    const pending = Promise.allSettled(
+      new Set(receipts.flatMap((receipt) => [...receipt.pending])),
+    );
+    const failure = receipts.find((receipt) => receipt.failure)?.failure;
+    return async () => {
+      const outcomes = await pending;
+      const rejected = failure ?? outcomes.find((outcome) => outcome.status === "rejected");
+      if (rejected) {
+        throw rejected.reason;
+      }
+    };
+  };
+  const createUnavailableRuntime = (
+    params: RuntimeAcquisitionParams,
+    error: SessionMcpRuntimeCapacityError,
+    runtimeKey = params.sessionId,
+  ): SessionMcpRuntime => {
+    const rememberedCatalog = store.catalogByRuntimeKey.get(runtimeKey)?.catalog;
+    if (error.notify && params.sessionKey) {
+      for (const run of listAgentRunsForSession({
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+      })) {
+        if (!hasAgentRunContextExecutionOwner(run.runId)) {
+          continue;
+        }
+        emitAgentEvent({
+          ...run,
+          sessionKey: params.sessionKey,
+          stream: "notice",
+          data: { phase: "warning", message: error.message },
+        });
+      }
+    }
+    const runtime = createCombinedSessionMcpRuntime({ ...params, parts: [] });
+    const catalog: McpToolCatalog = {
+      version: 1,
+      generatedAt: 0,
+      servers: {},
+      tools: [],
+      ...rememberedCatalog,
+      diagnostics: [
+        ...(rememberedCatalog?.diagnostics ?? []),
+        {
+          serverName: "Gateway",
+          safeServerName: "gateway",
+          launchSummary: "MCP runtime capacity",
+          message: error.message,
+        },
+      ],
+    };
+    runtime.getCatalog = async () => catalog;
+    runtime.peekCatalog = () => catalog;
+    runtime.callTool = async () => ({
+      isError: true,
+      content: [{ type: "text", text: error.message }],
+    });
+    const unavailable = async () => {
+      throw new Error(error.message);
+    };
+    runtime.listTools = unavailable;
+    runtime.listResources = unavailable;
+    runtime.readResource = unavailable;
+    runtime.listResourceTemplates = unavailable;
+    runtime.listPrompts = unavailable;
+    runtime.getPrompt = unavailable;
+    return runtime;
+  };
+  const withoutMcp = (params: RuntimeAcquisitionParams, error: SessionMcpRuntimeCapacityError) =>
+    leaseRuntime(createUnavailableRuntime(params, error), params.sessionId);
+  const prepareAcquisition = (
+    params: PreparedAcquisitionParams,
+    configReloadAtAdmission: SessionMcpConfigPublication | undefined,
+    scope: "full" | "requester",
+  ) => {
+    const fullConfig = loadSessionMcpConfig({ ...params, logDiagnostics: false });
+    const partition = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
+    const { safeServerNamesByServer } = fullConfig;
+    const requester = params.requester;
+    const advertisedCatalogConfigFingerprint = JSON.stringify([
+      params.sessionKey,
+      params.agentId ?? parseAgentSessionKey(params.sessionKey ?? "")?.agentId,
+      params.workspaceDir,
+      params.agentDir,
+      partition.requesterScopedServerNames.length === 0
+        ? fullConfig.fingerprint
+        : loadSessionMcpConfig({
+            ...params,
+            loaded: fullConfig.loaded,
+            logDiagnostics: false,
+            redactConnectionServerNames: new Set(partition.requesterScopedServerNames),
+            safeServerNamesByServer,
+          }).fingerprint,
+    ]);
+    if (scope === "requester" || (requester && partition.requesterScopedServerNames.length > 0)) {
+      const preparesCatalog =
+        requester !== undefined && partition.requesterScopedServerNames.length > 0;
+      catalogs.reconcileAdvertisedScopedCatalogConfig(
+        {
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey ?? "")?.agentId,
+          workspaceDir: params.workspaceDir,
+          agentDir: params.agentDir,
+          configFingerprint: advertisedCatalogConfigFingerprint,
+        },
+        preparesCatalog,
+      );
+      if (preparesCatalog) {
+        params.recordOwnedResource();
+      }
+    }
+    return {
+      advertisedCatalogConfigFingerprint,
+      fullConfig,
+      ...partition,
+      safeServerNamesByServer,
+      requester,
+      acquireRequester: async () => {
+        if (!requester) {
+          return undefined;
+        }
+        const assertCurrent = params.assertRequesterCurrent;
+        try {
+          assertCurrent?.();
+        } catch {
+          return undefined;
+        }
+        const lease = await withGuardedFetchRequestAuthority(assertCurrent, () =>
+          runWithSessionMcpToolCallAuthority(assertCurrent, () =>
+            materializeRequesterScopedRuntime({
+              ...params,
+              configReloadAtAdmission,
+              mcpServers: fullConfig.loaded.mcpServers,
+              oauthRequesterServerNames: partition.oauthRequesterServerNames,
+              resolverRequesterServerNames: partition.resolverRequesterServerNames,
+              scopedNameSet: new Set(partition.requesterScopedServerNames),
+              safeServerNamesByServer,
+              requesterSenderId: requester.senderId,
+              runtimeKey: requester.runtimeKey,
+            }),
+          ),
+        );
+        try {
+          assertCurrent?.();
+          return lease;
+        } catch (error) {
+          lease?.releaseLease();
+          throw error;
+        }
+      },
+    };
+  };
   const materializeRequesterScopedRuntime = async (
-    params: Parameters<SessionMcpRuntimeManager["getOrCreate"]>[0] & {
+    params: PreparedAcquisitionParams & {
+      configReloadAtAdmission?: SessionMcpConfigPublication;
       mcpServers: Record<string, BundleMcpServerConfig>;
       oauthRequesterServerNames: readonly string[];
       resolverRequesterServerNames: readonly string[];
       scopedNameSet: ReadonlySet<string>;
       safeServerNamesByServer: ReadonlyMap<string, string>;
       requesterSenderId: string;
+      runtimeKey: string;
     },
   ) => {
     const oauthRequesterNameSet = new Set(params.oauthRequesterServerNames);
     const resolverRequesterNameSet = new Set(params.resolverRequesterServerNames);
     const agentAccountId = normalizeOptionalString(params.agentAccountId);
     const messageChannel = normalizeOptionalString(params.messageChannel);
-    const runtimeKey = buildMcpRequesterRuntimeCacheKey({
-      sessionId: params.sessionId,
-      messageChannel,
-      agentAccountId,
-      requesterSenderId: params.requesterSenderId,
-    });
     const fullScopedFingerprint = loadSessionMcpConfig({
-      workspaceDir: params.workspaceDir,
-      cfg: params.cfg,
+      ...params,
       logDiagnostics: false,
-      manifestRegistry: params.manifestRegistry,
       includeServerNames: params.scopedNameSet,
       redactConnectionServerNames: resolverRequesterNameSet,
-      safeServerNamesByServer: params.safeServerNamesByServer,
-      toolOverrides: params.toolOverrides,
     }).fingerprint;
-    const runtime = await lifecycle.runExclusiveOnRuntimeKey(runtimeKey, () =>
-      install.resolveAndInstallRequesterRuntime({
-        ...params,
-        runtimeKey,
-        fullScopedFingerprint,
-        oauthRequesterNameSet,
-        agentAccountId,
-        messageChannel,
-        requesterScope: {
-          requesterSenderId: params.requesterSenderId,
-          ...(agentAccountId ? { agentAccountId } : {}),
-          ...(messageChannel ? { messageChannel } : {}),
-        },
-      }),
-    );
-    return { runtimeKey, runtime };
+    const requesterScope = {
+      requesterSenderId: params.requesterSenderId,
+      ...(agentAccountId ? { agentAccountId } : {}),
+      ...(messageChannel ? { messageChannel } : {}),
+    };
+    const runtime = await install.resolveAndInstallRequesterRuntime({
+      ...params,
+      fullScopedFingerprint,
+      oauthRequesterNameSet,
+      agentAccountId,
+      messageChannel,
+      requesterScope,
+      onCapacityRefusal(error, requesterConnect) {
+        return Object.assign(createUnavailableRuntime(params, error, params.runtimeKey), {
+          requesterScope,
+          requesterConnect: requesterConnect && {
+            ...requesterConnect,
+            createExecute: () => undefined,
+          },
+        });
+      },
+    });
+    return runtime ? leaseRuntime(runtime, params.runtimeKey) : undefined;
   };
 
   const manager: SessionMcpRuntimeManager = {
-    async getOrCreate(params) {
-      await lifecycle.sweepIdleRuntimes();
-      lifecycle.ensureIdleSweepTimer();
+    acquire: acquireCurrent("full", async (params) => {
+      const configReloadAtAdmission = store.configReload;
       if (params.sessionKey) {
         store.sessionIdBySessionKey.set(params.sessionKey, params.sessionId);
       }
 
-      const configParams = {
-        workspaceDir: params.workspaceDir,
-        cfg: params.cfg,
-        logDiagnostics: false,
-        manifestRegistry: params.manifestRegistry,
-        toolOverrides: params.toolOverrides,
-      };
-      const fullConfig = loadSessionMcpConfig(configParams);
-      // Safe names from the FULL declared set so partial resolution never changes tool names.
-      const safeServerNamesByServer = assignSafeServerNames(
-        Object.keys(fullConfig.loaded.mcpServers),
-      );
       const {
+        fullConfig,
         staticServers,
         requesterScopedServerNames,
-        oauthRequesterServerNames,
-        resolverRequesterServerNames,
-      } = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
-      const hasRequesterScoped = requesterScopedServerNames.length > 0;
-      const requesterSenderId = normalizeOptionalString(params.requesterSenderId);
-      lifecycle.reconcileAdvertisedScopedCatalogConfig(
-        params.sessionId,
-        loadSessionMcpConfig({
-          ...configParams,
-          loaded: fullConfig.loaded,
-          redactConnectionServerNames: new Set(requesterScopedServerNames),
-          safeServerNamesByServer,
-        }).fingerprint,
-        hasRequesterScoped && requesterSenderId !== undefined,
-      );
-
-      if (!hasRequesterScoped) {
-        return await install.getOrCreateRuntimeEntry({
-          runtimeKey: params.sessionId,
-          sessionId: params.sessionId,
-          sessionKey: params.sessionKey,
-          workspaceDir: params.workspaceDir,
-          agentDir: params.agentDir,
-          cfg: params.cfg,
-          manifestRegistry: params.manifestRegistry,
-          safeServerNamesByServer,
-          toolOverrides: params.toolOverrides,
-        });
-      }
-
-      const parts: SessionMcpRuntime[] = [];
-      const scopedNameSet = new Set(requesterScopedServerNames);
-      let emptyStaticRuntime: SessionMcpRuntime | undefined;
-      if (Object.keys(staticServers).length > 0) {
-        parts.push(
-          await install.getOrCreateRuntimeEntry({
-            runtimeKey: params.sessionId,
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            workspaceDir: params.workspaceDir,
-            agentDir: params.agentDir,
-            cfg: params.cfg,
-            manifestRegistry: params.manifestRegistry,
-            excludeServerNames: scopedNameSet,
-            safeServerNamesByServer,
-            toolOverrides: params.toolOverrides,
-          }),
-        );
-      } else {
-        // Reconcile bare key when every server is requester-scoped.
-        emptyStaticRuntime = await install.getOrCreateRuntimeEntry({
-          runtimeKey: params.sessionId,
-          sessionId: params.sessionId,
-          sessionKey: params.sessionKey,
-          workspaceDir: params.workspaceDir,
-          agentDir: params.agentDir,
-          cfg: params.cfg,
-          manifestRegistry: params.manifestRegistry,
-          includeServerNames: new Set(),
-          safeServerNamesByServer,
-          toolOverrides: params.toolOverrides,
-        });
-      }
-
-      if (requesterSenderId) {
-        const { runtimeKey, runtime: scopedRuntime } = await materializeRequesterScopedRuntime({
-          ...params,
-          mcpServers: fullConfig.loaded.mcpServers,
-          oauthRequesterServerNames,
-          resolverRequesterServerNames,
-          scopedNameSet,
-          safeServerNamesByServer,
-          requesterSenderId,
-        });
-        if (scopedRuntime) {
-          parts.push(scopedRuntime);
-        }
-        await lifecycle.enforceRequesterRuntimeCap(params.sessionId, runtimeKey);
-      }
-
-      if (parts.length === 0) {
-        return (
-          emptyStaticRuntime ??
-          (await install.getOrCreateRuntimeEntry({
-            runtimeKey: params.sessionId,
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
-            workspaceDir: params.workspaceDir,
-            agentDir: params.agentDir,
-            cfg: params.cfg,
-            manifestRegistry: params.manifestRegistry,
-            includeServerNames: new Set(),
-            safeServerNamesByServer,
-            toolOverrides: params.toolOverrides,
-          }))
-        );
-      }
-
-      return createCombinedSessionMcpRuntime({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        workspaceDir: params.workspaceDir,
-        agentDir: params.agentDir,
-        parts,
-      });
-    },
-    async getOrCreateRequesterScoped(params) {
-      // Anonymous turns own no requester runtime; reconcile first so a cached
-      // catalog cannot survive a senderless harness turn.
-      const requesterSenderId = normalizeOptionalString(params.requesterSenderId);
-      const configParams = {
-        workspaceDir: params.workspaceDir,
-        cfg: params.cfg,
-        logDiagnostics: false,
-        manifestRegistry: params.manifestRegistry,
-        toolOverrides: params.toolOverrides,
-      };
-      const fullConfig = loadSessionMcpConfig(configParams);
-      const {
-        requesterScopedServerNames,
-        oauthRequesterServerNames,
-        resolverRequesterServerNames,
-      } = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
-      const safeServerNamesByServer = assignSafeServerNames(
-        Object.keys(fullConfig.loaded.mcpServers),
-      );
-      const advertisedCatalogConfigFingerprint = loadSessionMcpConfig({
-        ...configParams,
-        loaded: fullConfig.loaded,
-        redactConnectionServerNames: new Set(requesterScopedServerNames),
         safeServerNamesByServer,
-      }).fingerprint;
-      lifecycle.reconcileAdvertisedScopedCatalogConfig(
-        params.sessionId,
+        requester,
+        acquireRequester,
+      } = prepareAcquisition(params, configReloadAtAdmission, "full");
+
+      const leases: SessionMcpRuntimeLease[] = [];
+      try {
+        let staticLease: SessionMcpRuntimeLease;
+        try {
+          const runtimeParams = {
+            ...params,
+            runtimeKey: params.sessionId,
+            configReloadAtAdmission,
+            excludeServerNames: new Set(requesterScopedServerNames),
+            safeServerNamesByServer,
+          };
+          staticLease = leaseRuntime(
+            await install.getOrCreateRuntimeEntry(
+              runtimeParams,
+              requesterScopedServerNames.length === 0
+                ? fullConfig
+                : loadSessionMcpConfig({
+                    ...runtimeParams,
+                    loaded: fullConfig.loaded,
+                    logDiagnostics: false,
+                  }),
+            ),
+            params.sessionId,
+          );
+        } catch (error) {
+          if (!(error instanceof SessionMcpRuntimeCapacityError)) {
+            throw error;
+          }
+          staticLease = withoutMcp(params, error);
+        }
+        leases.push(staticLease);
+        if (requesterScopedServerNames.length === 0) {
+          return staticLease;
+        }
+        const parts = Object.keys(staticServers).length > 0 ? [staticLease.runtime] : [];
+        const requesterLease = requester ? await acquireRequester() : undefined;
+        if (requesterLease) {
+          leases.push(requesterLease);
+          parts.push(createMcpRunView(requesterLease.runtime, params.assertRequesterCurrent));
+        }
+        return {
+          runtime:
+            parts.length === 0
+              ? staticLease.runtime
+              : createCombinedSessionMcpRuntime({
+                  sessionId: params.sessionId,
+                  sessionKey: params.sessionKey,
+                  workspaceDir: params.workspaceDir,
+                  agentDir: params.agentDir,
+                  parts,
+                }),
+          releaseLease: () => leases.forEach((lease) => lease.releaseLease()),
+          async retireUnusedServers(retainedServerNames) {
+            const outcomes = await Promise.allSettled(
+              leases.map(async (lease) => await lease.retireUnusedServers?.(retainedServerNames)),
+            );
+            const failed = outcomes.find((outcome) => outcome.status === "rejected");
+            if (failed) {
+              throw failed.reason;
+            }
+          },
+        };
+      } catch (error) {
+        leases.forEach((lease) => lease.releaseLease());
+        throw error;
+      }
+    }),
+    acquireRequesterScoped: acquireCurrent("requester", async (params) => {
+      const configReloadAtAdmission = store.configReload;
+      const {
         advertisedCatalogConfigFingerprint,
-        requesterSenderId !== undefined && requesterScopedServerNames.length > 0,
-      );
-      if (!requesterSenderId) {
+        requesterScopedServerNames,
+        requester,
+        acquireRequester,
+      } = prepareAcquisition(params, configReloadAtAdmission, "requester");
+      if (!requester) {
         return undefined;
       }
-      await lifecycle.sweepIdleRuntimes();
-      lifecycle.ensureIdleSweepTimer();
       if (params.sessionKey) {
         store.sessionIdBySessionKey.set(params.sessionKey, params.sessionId);
       }
       if (requesterScopedServerNames.length === 0) {
         return undefined;
       }
-      const scopedNameSet = new Set(requesterScopedServerNames);
-      const { runtimeKey, runtime } = await materializeRequesterScopedRuntime({
-        ...params,
-        mcpServers: fullConfig.loaded.mcpServers,
-        oauthRequesterServerNames,
-        resolverRequesterServerNames,
-        scopedNameSet,
-        safeServerNamesByServer,
-        requesterSenderId,
-      });
-      if (!runtime) {
+      const lease = await acquireRequester();
+      if (!lease) {
         return undefined;
       }
-      await lifecycle.enforceRequesterRuntimeCap(params.sessionId, runtimeKey);
-      return { runtime, advertisedCatalogConfigFingerprint };
-    },
-    rememberAdvertisedScopedCatalog: lifecycle.rememberAdvertisedScopedCatalog,
-    getAdvertisedScopedCatalog: lifecycle.getAdvertisedScopedCatalog,
-    bindSessionKey(sessionKey, sessionId) {
-      store.sessionIdBySessionKey.set(sessionKey, sessionId);
-    },
+      return { ...lease, advertisedCatalogConfigFingerprint };
+    }),
+    rememberAdvertisedScopedCatalog: catalogs.rememberAdvertisedScopedCatalog,
+    getAdvertisedScopedCatalog: catalogs.getAdvertisedScopedCatalog,
     resolveSessionId(sessionKey) {
       return store.sessionIdBySessionKey.get(sessionKey);
     },
@@ -287,9 +453,67 @@ export function createSessionMcpRuntimeManager(
         (params.sessionKey ? store.sessionIdBySessionKey.get(params.sessionKey) : undefined);
       return sessionId ? store.runtimesBySessionId.get(sessionId) : undefined;
     },
-    async disposeSession(sessionId) {
-      await lifecycle.disposeManagedSession(sessionId);
+    captureSessionRetirement(params) {
+      const sessionId =
+        params.sessionId ??
+        (params.sessionKey ? store.sessionIdBySessionKey.get(params.sessionKey) : undefined);
+      if (!sessionId) {
+        return undefined;
+      }
+      const expectedRuntimes = new Map<string, SessionMcpRuntime>();
+      const catalogsAreCurrent = catalogs.captureSession(sessionId);
+      const runtimeKeys = lifecycle.runtimeKeysForSessionId(sessionId);
+      for (const key of runtimeKeys) {
+        const runtime = store.runtimesBySessionId.get(key);
+        if (runtime) {
+          expectedRuntimes.set(key, runtime);
+        }
+      }
+      if (expectedRuntimes.size === 0 && !catalogsAreCurrent) {
+        const closing = captureClosingRuntimes(runtimeKeys);
+        return (
+          closing && {
+            sessionId,
+            async retire(assertCurrent: () => void) {
+              assertCurrent();
+              try {
+                await closing();
+              } finally {
+                assertCurrent();
+              }
+            },
+          }
+        );
+      }
+      return {
+        sessionId,
+        retire: (assertCurrent: () => void) =>
+          lifecycle.disposeManagedRuntimes(sessionId, {
+            expectedRuntimes,
+            captureIsCurrent: catalogsAreCurrent,
+            assertCurrent,
+            preserveActiveLeases: true,
+            preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
+          }),
+      };
     },
+    captureStoreRetirement(sessionId) {
+      const release = store.storeClaims.capture(sessionId);
+      if (!release) {
+        return undefined;
+      }
+      const closing = captureClosingRuntimes(lifecycle.runtimeKeysForSessionId(sessionId));
+      return async (source) => {
+        if (release(source)) {
+          try {
+            await closing?.();
+          } finally {
+            await manager.completeDeferredRetirement(sessionId);
+          }
+        }
+      };
+    },
+    disposeSession: lifecycle.disposeManagedRuntimes,
     deferRetirement(sessionId, retirementOpts) {
       if (retirementOpts?.retainAcrossReuse === true) {
         for (const runtimeKey of lifecycle.runtimeKeysForSessionId(sessionId)) {
@@ -298,15 +522,12 @@ export function createSessionMcpRuntimeManager(
             revokeMcpAppModelContext(runtime);
           }
         }
-      }
-      if (retirementOpts?.retainAcrossReuse === true) {
         store.requiredRetirementSessionIds.add(sessionId);
-      } else {
-        store.requiredRetirementSessionIds.delete(sessionId);
       }
       if (
         lifecycle.runtimeKeysForSessionId(sessionId).length === 0 &&
-        retirementOpts?.retainAcrossReuse !== true
+        !catalogs.hasSession(sessionId) &&
+        !store.requiredRetirementSessionIds.has(sessionId)
       ) {
         return false;
       }
@@ -314,10 +535,19 @@ export function createSessionMcpRuntimeManager(
       return true;
     },
     async completeDeferredRetirement(sessionId, runtime) {
-      if (
-        !store.deferredRetirementSessionIds.has(sessionId) ||
-        (runtime !== undefined && runtime.sessionId !== sessionId)
-      ) {
+      if (runtime !== undefined && runtime.sessionId !== sessionId) {
+        return false;
+      }
+      const deferred = store.deferredRetirementSessionIds.has(sessionId);
+      const unmaintained = !deferred && store.scheduler.signal.aborted;
+      const released = !deferred && !unmaintained ? store.storeClaims.ready(sessionId) : undefined;
+      if (!deferred && !unmaintained && !released) {
+        for (const runtimeKey of lifecycle.runtimeKeysForSessionId(sessionId)) {
+          const current = store.runtimesBySessionId.get(runtimeKey);
+          if (current && sessionMcpRuntimeOwners.get(current)?.hasServers() === false) {
+            await lifecycle.releaseEmptyRuntimeSlot(runtimeKey, current);
+          }
+        }
         return false;
       }
       if (
@@ -326,40 +556,55 @@ export function createSessionMcpRuntimeManager(
       ) {
         return false;
       }
-      const managed = lifecycle
-        .runtimeKeysForSessionId(sessionId)
-        .map((runtimeKey) => store.runtimesBySessionId.get(runtimeKey))
-        .filter((entry): entry is SessionMcpRuntime => Boolean(entry));
-      if (managed.length === 0) {
+      const runtimeKeys = lifecycle.runtimeKeysForSessionId(sessionId);
+      if (runtimeKeys.length === 0 && !catalogs.hasSession(sessionId)) {
         return false;
       }
-      const managedSet = new Set(managed);
-      if (runtime !== undefined) {
-        if (isCombinedSessionMcpRuntime(runtime)) {
-          if (!runtime.managedParts.every((part) => managedSet.has(part))) {
-            return false;
-          }
-        } else if (!managedSet.has(runtime)) {
-          return false;
+      const pendingWork = runtimeKeys
+        .map((runtimeKey) => store.runtimeWorkChains.get(runtimeKey))
+        .filter((work) => work !== undefined);
+      if (pendingWork.length > 0) {
+        await Promise.allSettled(pendingWork);
+        return await manager.completeDeferredRetirement(sessionId, runtime);
+      }
+      await lifecycle.disposeManagedRuntimes(sessionId, {
+        preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
+        requireStoppedScheduler: unmaintained,
+        captureIsCurrent:
+          released &&
+          (() => released() && lifecycle.totalActiveLeasesForSessionId(sessionId) === 0),
+      });
+      return !unmaintained || lifecycle.runtimeKeysForSessionId(sessionId).length === 0;
+    },
+    async reloadConfig(reload) {
+      resetMcpStartupBackoff();
+      store.configReload = {
+        ...reload,
+        pluginGeneration:
+          (store.configReload?.pluginGeneration ?? 0) + (reload.reloadPlugins ? 1 : 0),
+      };
+      catalogs.clear("sessions");
+      lifecycle.pruneSessionBookkeeping();
+      for (const runtime of store.runtimesBySessionId.values()) {
+        const slot = store.runtimeSlots.get(runtime);
+        if (slot) {
+          slot.idleTtlMs = resolveSessionMcpRuntimeIdleTtlMs(reload.cfg);
         }
       }
-      await lifecycle.disposeManagedSession(sessionId, {
-        preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
-      });
-      return true;
+      lifecycle.ensureIdleSweepTimer();
+      await Promise.all(
+        [...store.runtimesBySessionId].map(async ([runtimeKey, runtime]) => {
+          const owner = sessionMcpRuntimeOwners.get(runtime);
+          await owner?.reload(reload);
+          if (owner?.hasServers() === false) {
+            await lifecycle.releaseEmptyRuntimeSlot(runtimeKey, runtime);
+          }
+        }),
+      );
     },
-    async disposeAll() {
-      lifecycle.clearIdleSweepTimer();
-      const runtimeKeys = new Set([
-        ...store.runtimesBySessionId.keys(),
-        ...store.createInFlight.keys(),
-        ...store.requesterWorkChains.keys(),
-      ]);
-      store.sessionIdBySessionKey.clear();
-      store.deferredRetirementSessionIds.clear();
-      store.requiredRetirementSessionIds.clear();
-      store.advertisedScopedCatalogBySessionId.clear();
-      await lifecycle.disposeRuntimeKeys(runtimeKeys);
+    disposeAll: () => {
+      resetMcpStartupBackoff();
+      return lifecycle.disposeManagedRuntimes();
     },
     sweepIdleRuntimes: lifecycle.sweepIdleRuntimes,
     listSessionIds() {
@@ -370,21 +615,44 @@ export function createSessionMcpRuntimeManager(
     listRuntimeKeys() {
       return Array.from(store.runtimesBySessionId.keys()).toSorted((a, b) => a.localeCompare(b));
     },
-    totalActiveLeasesForSession(sessionId) {
-      return lifecycle.totalActiveLeasesForSessionId(sessionId);
-    },
+    totalActiveLeasesForSession: lifecycle.totalActiveLeasesForSessionId,
   };
-  // Test-only bookkeeping snapshot for drain assertions.
-  Object.assign(manager, {
-    bookkeepingSizesForTest: () => ({
-      runtimes: store.runtimesBySessionId.size,
-      connectionMeta: store.connectionMetaByRuntimeKey.size,
-      createInFlight: store.createInFlight.size,
-      requesterWorkChains: store.requesterWorkChains.size,
-      sessionKeys: store.sessionIdBySessionKey.size,
-      deferredRetirement: store.deferredRetirementSessionIds.size,
-      advertisedScopedCatalogs: store.advertisedScopedCatalogBySessionId.size,
-    }),
+  return Object.assign(manager, {
+    setScheduler: lifecycle.setScheduler,
+    listSessionIdsForAgent(agentId: string) {
+      return [
+        ...new Set([
+          ...[...store.sessionIdBySessionKey].flatMap(([key, sessionId]) =>
+            parseAgentSessionKey(key)?.agentId === agentId &&
+            !lifecycle.runtimeKeysForSessionId(sessionId).some((runtimeKey) => {
+              const runtime = store.runtimesBySessionId.get(runtimeKey);
+              const currentAgent = runtime && sessionMcpRuntimeOwners.get(runtime)?.agentId;
+              return currentAgent !== undefined && currentAgent !== agentId;
+            })
+              ? [sessionId]
+              : [],
+          ),
+          ...[...store.runtimesBySessionId.values()].flatMap((runtime) =>
+            sessionMcpRuntimeOwners.get(runtime)?.agentId === agentId ? [runtime.sessionId] : [],
+          ),
+          ...[...store.pendingDisposals.values()].flatMap((receipt) =>
+            receipt.agentId === agentId ? [receipt.sessionId] : [],
+          ),
+          ...[
+            ...store.catalogByRuntimeKey.values(),
+            ...store.advertisedScopedCatalogBySessionId.values(),
+          ].flatMap((entry) => (entry.agentId === agentId ? [entry.sessionId] : [])),
+        ]),
+      ];
+    },
+    retireSessionForAgentDeletion(sessionId: string, agentId: string, assertCurrent: () => void) {
+      return lifecycle.disposeManagedRuntimes(sessionId, {
+        agentDeletion: {
+          agentId,
+          assertCurrent,
+          deferRetirement: () => manager.deferRetirement(sessionId, { retainAcrossReuse: true }),
+        },
+      });
+    },
   });
-  return manager;
 }

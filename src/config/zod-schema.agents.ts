@@ -1,10 +1,36 @@
-// Defines agent-related Zod schema fragments for config parsing.
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
+
+export { BroadcastSchema } from "./zod-schema.messages.js";
+
+export const AgentIdKeySchema = z
+  .string()
+  .regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id");
+
+export function addDuplicateAgentIdKeyIssues(
+  keys: readonly string[],
+  ctx: z.RefinementCtx,
+  params: { label: string; path: readonly string[] },
+): void {
+  const firstKeyByAgentId = new Map<string, string>();
+  for (const key of keys) {
+    const agentId = normalizeAgentId(key);
+    const firstKey = firstKeyByAgentId.get(agentId);
+    if (!firstKey) {
+      firstKeyByAgentId.set(agentId, key);
+      continue;
+    }
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [...params.path, key],
+      message: `${params.label} keys "${firstKey}" and "${key}" resolve to the same agent id "${agentId}"; rename one key so each agent has a unique id`,
+    });
+  }
+}
 
 const AgentEntryConfigSchema = z.preprocess(
   (value, ctx) => {
@@ -27,17 +53,11 @@ const AgentEntryConfigSchema = z.preprocess(
 );
 
 export const AgentsSchema = z
-  .object({
+  .strictObject({
     ownership: z.literal("explicit").optional(),
     defaults: z.lazy(() => AgentDefaultsSchema).optional(),
-    entries: z
-      .record(
-        z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id"),
-        AgentEntryConfigSchema,
-      )
-      .optional(),
+    entries: z.record(AgentIdKeySchema, AgentEntryConfigSchema).optional(),
   })
-  .strict()
   .superRefine((value, ctx) => {
     const entries = Object.entries(value.entries ?? {});
     if (entries.length === 0) {
@@ -47,20 +67,11 @@ export const AgentsSchema = z
         message: "agents.entries must contain at least one configured agent",
       });
     }
-    const firstKeyByAgentId = new Map<string, string>();
-    for (const [key] of entries) {
-      const agentId = normalizeAgentId(key);
-      const firstKey = firstKeyByAgentId.get(agentId);
-      if (!firstKey) {
-        firstKeyByAgentId.set(agentId, key);
-        continue;
-      }
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["entries", key],
-        message: `agents.entries keys "${firstKey}" and "${key}" resolve to the same agent id "${agentId}"; rename one key so each agent has a unique id`,
-      });
-    }
+    addDuplicateAgentIdKeyIssues(
+      entries.map(([key]) => key),
+      ctx,
+      { label: "agents.entries", path: ["entries"] },
+    );
     const marked = entries.filter(([, entry]) => entry.default === true);
     if (marked.length > 1) {
       ctx.addIssue({
@@ -87,59 +98,48 @@ export const AgentsSchema = z
   })
   .optional();
 
-const BindingMatchSchema = z
-  .object({
-    channel: z.string(),
-    accountId: z.string().optional(),
-    peer: z
-      .object({
-        kind: z.union([z.literal("direct"), z.literal("group"), z.literal("channel")]),
-        id: z.string(),
-      })
-      .strict()
-      .optional(),
-    guildId: z.string().optional(),
-    teamId: z.string().optional(),
-    roles: z.array(z.string()).optional(),
-  })
-  .strict();
+const BindingMatchSchema = z.strictObject({
+  channel: z.string(),
+  accountId: z.string().optional(),
+  peer: z
+    .strictObject({
+      kind: z.union([z.literal("direct"), z.literal("group"), z.literal("channel")]),
+      id: z.string(),
+    })
+    .optional(),
+  guildId: z.string().optional(),
+  teamId: z.string().optional(),
+  roles: z.array(z.string()).optional(),
+});
 
-const BindingSessionSchema = z
-  .object({
-    dmScope: z
-      .enum(["main", "per-peer", "per-channel-peer", "per-account-channel-peer"])
-      .optional(),
-    groupScope: z.enum(["main", "per-group"]).optional(),
-  })
-  .strict();
+const BindingSessionSchema = z.strictObject({
+  dmScope: z.enum(["main", "per-peer", "per-channel-peer", "per-account-channel-peer"]).optional(),
+  groupScope: z.enum(["main", "per-group"]).optional(),
+});
 
-const RouteBindingSchema = z
-  .object({
-    type: z.literal("route").optional(),
-    agentId: z.string(),
-    comment: z.string().optional(),
-    match: BindingMatchSchema,
-    session: BindingSessionSchema.optional(),
-  })
-  .strict();
+const RouteBindingSchema = z.strictObject({
+  type: z.literal("route").optional(),
+  agentId: z.string(),
+  comment: z.string().optional(),
+  match: BindingMatchSchema,
+  session: BindingSessionSchema.optional(),
+});
 
 const AcpBindingSchema = z
-  .object({
+  .strictObject({
     type: z.literal("acp"),
     agentId: z.string(),
     comment: z.string().optional(),
     match: BindingMatchSchema,
     acp: z
-      .object({
+      .strictObject({
         mode: z.enum(["persistent", "oneshot"]).optional(),
         label: z.string().optional(),
         cwd: z.string().optional(),
         backend: z.string().optional(),
       })
-      .strict()
       .optional(),
   })
-  .strict()
   .superRefine((value, ctx) => {
     const peerId = normalizeOptionalString(value.match.peer?.id) ?? "";
     if (!peerId) {
@@ -152,12 +152,3 @@ const AcpBindingSchema = z
   });
 
 export const BindingsSchema = z.array(z.union([RouteBindingSchema, AcpBindingSchema])).optional();
-
-const BroadcastStrategySchema = z.enum(["parallel", "sequential"]);
-
-export const BroadcastSchema = z
-  .object({
-    strategy: BroadcastStrategySchema.optional(),
-  })
-  .catchall(z.array(z.string()))
-  .optional();

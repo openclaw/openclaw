@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: qwen-4-max
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/af42b39f7aa22bd10c0b305d8bc039d4014a2821/extensions/qwen/index.ts
+      revision: af42b39f7aa22bd10c0b305d8bc039d4014a2821
+extends: openclaw/base
+appliesTo:
+  providers: [qwen]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

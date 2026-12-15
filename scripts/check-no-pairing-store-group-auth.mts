@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-// Prevents direct pairing-store group auth reads outside resolver helpers.
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { createPairingGuardContext } from "./lib/pairing-guard-context.mts";
 import {
   collectFileViolations,
@@ -15,7 +14,6 @@ const { repoRoot, sourceRoots, resolveFromRepo } = createPairingGuardContext(imp
 const allowedFiles = new Set([
   resolveFromRepo("src/channels/message-access/legacy-policy.ts"),
   resolveFromRepo("src/channels/allow-from.ts"),
-  // Config migration/audit logic may intentionally reference store + group fields.
   resolveFromRepo("src/security/fix.ts"),
   resolveFromRepo("src/security/audit-channel.ts"),
 ]);
@@ -62,7 +60,7 @@ function containsPairingStoreSource(node: ts.Node) {
         return;
       }
     }
-    ts.forEachChild(current, visit);
+    current.forEachChild(visit);
   };
   visit(node);
   return found;
@@ -112,8 +110,7 @@ function isSuspiciousNormalizeWithStoreCall(node: ts.Node) {
   return hasStoreProp && hasGroupAllowProp;
 }
 
-function findViolations(content: string, filePath: string) {
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+function findViolations(_content: string, _filePath: string, sourceFile: ts.SourceFile) {
   const violations: Array<{ line: number; reason: string }> = [];
 
   const visit = (node: ts.Node) => {
@@ -122,7 +119,7 @@ function findViolations(content: string, filePath: string) {
       if (name && groupNameRe.test(name) && containsPairingStoreSource(node.initializer)) {
         const callName = getCallName(node.initializer);
         if (callName && allowedResolverCallNames.has(callName)) {
-          ts.forEachChild(node, visit);
+          node.forEachChild(visit);
           return;
         }
         violations.push({
@@ -149,7 +146,7 @@ function findViolations(content: string, filePath: string) {
       });
     }
 
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
 
   visit(sourceFile);

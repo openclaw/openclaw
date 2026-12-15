@@ -6,6 +6,7 @@ import type { Reporter, TestModule, TestProject, TestSpecification, Vitest } fro
 function projectIdentity(project: TestProject) {
   return {
     name: project.name,
+    namePrefix: project.namePrefix,
     root: project.config.root,
     config: project.vite.config.configFile,
     pool: project.config.pool,
@@ -21,8 +22,6 @@ function moduleIdentity(spec: TestSpecification) {
   };
 }
 
-// Native Istanbul reporter destinations (istanbul-reports/lib/*/index.js).
-// Tuple options/custom reporters can select their own paths and need a separate contract.
 const coverageFiles: Record<string, string[]> = {
   text: [],
   "text-summary": [],
@@ -56,7 +55,6 @@ export type VitestReportCapture = {
 
 const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).toSorted();
 
-/** Observe native loading and replay; never replace reporters or reconstruct native tasks. */
 export default class VitestReportCaptureReporter implements Reporter {
   private output = "";
   private capture!: VitestReportCapture;
@@ -79,11 +77,18 @@ export default class VitestReportCaptureReporter implements Reporter {
         );
       }
     }
-    const projects = ctx.projects.map(projectIdentity);
+    const loadedProjects =
+      this.expected.length && this.expected.every((capture) => capture.projects.length === 0)
+        ? []
+        : ctx.projects;
+    const projects = loadedProjects.map(projectIdentity);
     assert(
       projects.every(
         (project, index) =>
-          project.name && project.config && !ctx.projects[index]!.isBrowserEnabled(),
+          project.name &&
+          typeof project.namePrefix === "string" &&
+          project.config &&
+          !loadedProjects[index]!.isBrowserEnabled(),
       ),
       "Multi-invocation JSON requires named file-based Node projects; run inline/browser configurations separately.",
     );
@@ -132,12 +137,14 @@ export default class VitestReportCaptureReporter implements Reporter {
   }
 
   onTestRunEnd(modules: readonly TestModule[], errors: readonly unknown[], reason: string) {
+    this.capture.projects = [...new Set(modules.map((module) => module.project))].map(
+      projectIdentity,
+    );
     this.capture.modules = modules.map((module) => moduleIdentity(module.toTestSpecification()));
     this.capture.ended = {
       reason,
       unhandledErrors: errors.length,
       failedModules: modules.filter((module) => !module.ok()).length,
-      // Native JSON keeps only the first file error and omits nested suite errors.
       suiteErrors: modules
         .flatMap((module) => [module, ...module.children.allSuites()])
         .reduce((count, suite) => count + suite.errors().length, 0),

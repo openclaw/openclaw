@@ -1,66 +1,51 @@
-/**
- * Shared invalid-config formatting, logging, and error helpers for config reads and mutations.
- * All terminal-facing text is sanitized here so callers can reuse the same failure surface.
- */
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { DedupeCache } from "../infra/dedupe.js";
-import { extractErrorCode } from "../infra/errors.js";
 import { formatConfigIssueLines } from "./issue-format.js";
+import type { ConfigFileSnapshot, ConfigValidationIssue } from "./types.js";
 
-/** Minimal validation issue shape accepted from schema and mutation validation paths. */
-type ConfigValidationIssueLike = {
-  path: string;
-  message: string;
-};
+export function isConfigReadFailure(
+  snapshot: Pick<ConfigFileSnapshot, "issues" | "readError">,
+): boolean {
+  return Boolean(
+    snapshot.readError || snapshot.issues.some((issue) => issue.errorCode === "CONFIG_READ_FAILED"),
+  );
+}
 
-/** Formats validation issues as terminal-safe bullet lines for config load failures. */
-export function formatInvalidConfigDetails(issues: ConfigValidationIssueLike[]): string {
+export function configFailureHeading(
+  snapshot: Pick<ConfigFileSnapshot, "issues" | "readError">,
+): string {
+  return isConfigReadFailure(snapshot)
+    ? "OpenClaw config could not be read"
+    : "OpenClaw config is invalid";
+}
+
+export function formatInvalidConfigDetails(issues: ConfigValidationIssue[]): string {
   return formatConfigIssueLines(issues, "-", { normalizeRoot: true }).join("\n");
 }
 
-/** Builds the one-line invalid-config prefix plus preformatted validation details. */
-function formatInvalidConfigLogMessage(configPath: string, details: string): string {
-  return `Invalid config at ${configPath}:\n${details}`;
-}
+type InvalidConfigError = Error & {
+  code: "INVALID_CONFIG";
+  details?: string;
+  recovery?: "doctor" | "manual";
+  diagnosticEmitted?: boolean;
+};
 
-/** Logs an invalid config message once per path during a load sequence. */
-function logInvalidConfigOnce(params: {
-  configPath: string;
-  details: string;
-  logger: Pick<typeof console, "error">;
-  loggedConfigPaths: DedupeCache;
-}): void {
-  if (params.loggedConfigPaths.check(params.configPath)) {
-    // Avoid repeating the same invalid config block when multiple callers observe the same path.
-    return;
-  }
-  params.logger.error(formatInvalidConfigLogMessage(params.configPath, params.details));
-}
-
-/** Creates the tagged error shape used by callers that need details after catch. */
 export function createInvalidConfigError(
   configPath: string,
   details: string,
   options: { recovery?: "doctor" | "manual" } = {},
-): Error {
-  const error = new Error(`Invalid config at ${configPath}:\n${details}`);
-  // Keep metadata non-class-based so cross-module callers can inspect plain Error instances.
-  error.name = "InvalidConfigError";
-  const tagged = error as {
-    code?: "INVALID_CONFIG";
-    details?: string;
-    recovery?: "doctor" | "manual";
-  };
-  tagged.code = "INVALID_CONFIG";
-  tagged.details = details;
-  tagged.recovery = options.recovery ?? "doctor";
-  return error;
+): InvalidConfigError {
+  return Object.assign(new Error(`Invalid config at ${configPath}:\n${details}`), {
+    name: "InvalidConfigError",
+    code: "INVALID_CONFIG" as const,
+    details,
+    recovery: options.recovery ?? "doctor",
+    diagnosticEmitted: false,
+  });
 }
 
-export function isInvalidConfigError(err: unknown): err is Error & {
-  code: "INVALID_CONFIG";
-  details?: string;
-  recovery?: "doctor" | "manual";
-} {
+export function isInvalidConfigError(err: unknown): err is InvalidConfigError {
   return extractErrorCode(err) === "INVALID_CONFIG";
 }
 
@@ -68,19 +53,31 @@ export function isDoctorRecoverableInvalidConfigError(err: unknown): boolean {
   return isInvalidConfigError(err) && err.recovery !== "manual";
 }
 
-/** Logs and throws the standard invalid-config error for a validation result. */
+export function createConfigReadError(
+  snapshot: Pick<ConfigFileSnapshot, "path" | "issues">,
+  details = formatInvalidConfigDetails(snapshot.issues),
+): Error {
+  const issue: (ConfigValidationIssue & ErrorOptions) | undefined = snapshot.issues.find(
+    (candidate) => candidate.errorCode === "CONFIG_READ_FAILED",
+  );
+  return Object.assign(
+    new Error(`Config could not be read at ${snapshot.path}:\n${details}`, { cause: issue?.cause }),
+    { code: "CONFIG_READ_FAILED" },
+  );
+}
+
 export function throwInvalidConfig(params: {
   configPath: string;
-  issues: ConfigValidationIssueLike[];
+  issues: ConfigValidationIssue[];
   logger: Pick<typeof console, "error">;
   loggedConfigPaths: DedupeCache;
 }): never {
   const details = formatInvalidConfigDetails(params.issues);
-  logInvalidConfigOnce({
-    configPath: params.configPath,
-    details,
-    logger: params.logger,
-    loggedConfigPaths: params.loggedConfigPaths,
-  });
-  throw createInvalidConfigError(params.configPath, details);
+  const error = createInvalidConfigError(params.configPath, details);
+  if (!params.loggedConfigPaths.peek(error.message)) {
+    params.logger.error(terminalText`Invalid config at ${params.configPath}:\n` + details);
+  }
+  params.loggedConfigPaths.check(error.message);
+  error.diagnosticEmitted = true;
+  throw error;
 }

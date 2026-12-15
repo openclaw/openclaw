@@ -1,28 +1,33 @@
-// Coordinates parsed reply directives before get-reply executes commands or agents.
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
+  normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { listAgentEntries } from "../../agents/agent-scope.js";
+import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
+import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { type ModelAliasIndex, resolveModelRefFromString } from "../../agents/model-selection.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import type { ModelAliasIndex } from "../../agents/model-selection.js";
+import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
-import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
 } from "../../skills/discovery/chat-command-invocation.js";
-import type { SkillCommandSpec } from "../../skills/types.js";
-import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
+import { resolveCommandAuthorizationAsync } from "../command-auth.js";
+import {
+  projectChannelCommandText,
+  readChannelCommandSource,
+  sliceChannelCommandSource,
+} from "../command-source.js";
+import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
+import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
+import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
@@ -32,34 +37,42 @@ import type {
 import {
   normalizeThinkLevel,
   type ElevatedLevel,
-  type FastMode,
   type ReasoningLevel,
   type ThinkLevel,
   type VerboseLevel,
 } from "../thinking.js";
-import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { resolveBlockStreamingChunking } from "./block-streaming.js";
 import { buildCommandContext } from "./commands-context.js";
+import { matchSlashCommandToken } from "./commands-slash-parse.js";
+import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import {
-  type InlineDirectives,
-  resolveNativeReplyDirectiveCommand,
+  parseInlineSessionDirectives,
+  resolveReplyDirectiveCommand,
 } from "./directive-handling.parse.js";
-import {
-  reserveSkillCommandNames,
-  resolveConfiguredDirectiveAliases,
-} from "./get-reply-directive-aliases.js";
+import { createCommandSourceCleanup, type DirectiveRemoval } from "./directive-parsing.js";
 import { applyInlineDirectiveOverrides } from "./get-reply-directives-apply.js";
-import { resolveReplyDirectiveRouting } from "./get-reply-directives-routing.js";
-import { type ReplyExecOverrides, resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
-import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
-import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import {
-  createFastTestModelSelectionState,
-  createModelSelectionState,
-  resolveContextTokens,
-} from "./model-selection.js";
+  clearExecInlineDirectives,
+  clearInlineDirectives,
+  resolveModelSelectionErrorReply,
+} from "./get-reply-directives-utils.js";
+import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
+import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
+import { listCommandModelAliases } from "./get-reply-model-aliases.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
+import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
+import { stripMentions } from "./mentions.js";
+import { prepareInlineModelDirectiveMatcher } from "./model-selection-directive.js";
+import { createModelSelectionState } from "./model-selection.js";
+import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import { formatElevatedUnavailableMessage, resolveElevatedPermissions } from "./reply-elevated.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
+import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
+import { createReplyModelLevelResolver } from "./reply-model-levels.js";
+import {
+  recordReplyPreRunRejection,
+  resolveReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 import type { TypingController } from "./typing.js";
 
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
@@ -70,82 +83,6 @@ const commandsRegistryLoader = createLazyImportLoader(
 const skillCommandsLoader = createLazyImportLoader(
   () => import("../../skills/discovery/chat-commands.runtime.js"),
 );
-
-function loadCommandsRegistry() {
-  return commandsRegistryLoader.load();
-}
-
-function loadSkillCommands() {
-  return skillCommandsLoader.load();
-}
-
-function canUseFastExplicitModelDirective(params: {
-  directives: InlineDirectives;
-  defaultProvider: string;
-  aliasIndex: ModelAliasIndex;
-}): boolean {
-  const raw = normalizeOptionalString(params.directives.rawModelDirective);
-  if (!raw || /^[0-9]+$/.test(raw)) {
-    return false;
-  }
-  return Boolean(
-    resolveModelRefFromString({
-      raw,
-      defaultProvider: params.defaultProvider,
-      aliasIndex: params.aliasIndex,
-    }),
-  );
-}
-
-type ReplyDirectiveContinuation = {
-  commandSource: string;
-  command: ReturnType<typeof buildCommandContext>;
-  allowTextCommands: boolean;
-  skillCommands?: SkillCommandSpec[];
-  directives: InlineDirectives;
-  cleanedBody: string;
-  messageProviderKey: string;
-  elevatedEnabled: boolean;
-  elevatedAllowed: boolean;
-  elevatedFailures: Array<{ gate: string; key: string }>;
-  defaultActivation: ReturnType<typeof defaultGroupActivation>;
-  resolvedThinkLevel: ThinkLevel | undefined;
-  resolvedFastMode: FastMode;
-  resolvedFastModeAutoOnSeconds: number;
-  resolvedFastModeOverride: boolean;
-  resolvedFastModeAutoOnSecondsOverride: boolean;
-  resolvedVerboseLevel: VerboseLevel | undefined;
-  resolvedReasoningLevel: ReasoningLevel;
-  resolvedElevatedLevel: ElevatedLevel;
-  execOverrides?: ReplyExecOverrides;
-  blockStreamingEnabled: boolean;
-  blockReplyChunking?: {
-    minChars: number;
-    maxChars: number;
-    breakPreference: "paragraph" | "newline" | "sentence";
-    flushOnParagraph?: boolean;
-  };
-  resolvedBlockStreamingBreak: "text_end" | "message_end";
-  provider: string;
-  model: string;
-  requestedRouteResolution: Awaited<
-    ReturnType<typeof createModelSelectionState>
-  >["requestedRouteResolution"];
-  modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
-  contextTokens: number;
-  inlineStatusRequested: boolean;
-  directiveAck?: ReplyPayload;
-  perMessageQueueMode?: InlineDirectives["queueMode"];
-  perMessageQueueOptions?: {
-    debounceMs?: number;
-    cap?: number;
-    dropPolicy?: InlineDirectives["dropPolicy"];
-  };
-};
-
-type ReplyDirectiveResult =
-  | { kind: "reply"; reply: ReplyPayload | ReplyPayload[] | undefined }
-  | { kind: "continue"; result: ReplyDirectiveContinuation };
 
 export async function resolveReplyDirectives(params: {
   ctx: FinalizedRuntimeMsgContext;
@@ -158,42 +95,40 @@ export async function resolveReplyDirectives(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   sessionScope: Parameters<typeof applyInlineDirectiveOverrides>[0]["sessionScope"];
-  groupResolution: Parameters<typeof resolveGroupRequireMention>[0]["groupResolution"];
+  conversation: PreparedReplyConversation;
   isGroup: boolean;
   triggerBodyNormalized: string;
   resetTriggered: boolean;
   commandAuthorized: boolean;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   primaryProvider?: string;
-  primaryModel?: string;
+  primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  model: string;
-  hasOneTurnModelOverride?: boolean;
-  skipStoredModelOverride?: boolean;
-  hasResolvedHeartbeatModelOverride: boolean;
+  model: string | undefined;
+  hasResolvedTurnModelOverride?: boolean;
   typing: TypingController;
-  opts?: GetReplyOptions;
+  opts?: InternalGetReplyOptions;
   skillFilter?: string[];
   preparedModelCatalog?: ModelCatalogSnapshot;
-}): Promise<ReplyDirectiveResult> {
+}) {
   const {
     ctx,
     cfg,
     agentId,
     agentCfg,
-    agentDir,
     workspaceDir,
     sessionCtx,
     sessionEntry,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey,
     storePath,
-    sessionScope,
-    groupResolution,
+    conversation,
     isGroup,
     triggerBodyNormalized,
     resetTriggered,
@@ -202,24 +137,20 @@ export async function resolveReplyDirectives(params: {
     defaultModel,
     primaryProvider,
     primaryModel,
-    provider: initialProvider,
-    model: initialModel,
-    hasOneTurnModelOverride,
-    skipStoredModelOverride,
-    hasResolvedHeartbeatModelOverride,
+    hasResolvedTurnModelOverride,
     typing,
     opts,
     skillFilter,
   } = params;
-  const agentEntry = listAgentEntries(cfg).find(
-    (entry) => normalizeAgentId(entry.id) === normalizeAgentId(agentId),
-  );
+  let { provider, model } = params;
+  const agentEntry = resolveAgentEntry(cfg, agentId);
   const targetSessionEntry = sessionStore[sessionKey] ?? sessionEntry;
-  let provider = initialProvider;
-  let model = initialModel;
 
   const commandText = sessionCtx.commandText;
-  const command = buildCommandContext({
+  const startsWithSlash = (isGroup ? stripMentions(commandText, ctx, cfg, agentId) : commandText)
+    .trimStart()
+    .startsWith("/");
+  const commandContext = {
     ctx,
     cfg,
     agentId,
@@ -227,39 +158,27 @@ export async function resolveReplyDirectives(params: {
     isGroup,
     triggerBodyNormalized,
     commandAuthorized,
-  });
+  };
+  const command = buildCommandContext(
+    commandContext,
+    await resolveCommandAuthorizationAsync(commandContext),
+  );
   const allowTextCommands = shouldHandleTextCommands({
     cfg,
     surface: command.surface,
     commandSource: ctx.CommandSource,
   });
   const canInterpretTextDirectives =
-    allowTextCommands && command.isAuthorizedSender && ctx.CommandInterpretationSuppressed !== true;
-  const commandTextHasSlash = commandText.includes("/");
-  const hasConfiguredModelAliases =
-    commandTextHasSlash &&
-    Object.values(cfg.agents?.defaults?.models ?? {}).some((entry) =>
-      Boolean(normalizeOptionalString(entry.alias)),
-    );
+    allowTextCommands &&
+    command.isAuthorizedSender &&
+    ctx.CommandInterpretationSuppressed !== true &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
+  const aliases = listCommandModelAliases(cfg, agentId, commandText);
+  const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
+  const isAvailableAlias = (alias: string) =>
+    !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias));
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
-  const reservedCommands = new Set<string>();
-  if (hasConfiguredModelAliases) {
-    const { listChatCommands } = await loadCommandsRegistry();
-    for (const chatCommand of listChatCommands()) {
-      for (const alias of chatCommand.textAliases) {
-        reservedCommands.add(normalizeLowercaseStringOrEmpty(alias.replace(/^\//, "")));
-      }
-    }
-  }
-
-  const rawAliases = hasConfiguredModelAliases
-    ? resolveConfiguredDirectiveAliases({
-        cfg,
-        commandTextHasSlash,
-        reservedCommands,
-      })
-    : [];
   const skillCommandContext = {
     workspaceDir,
     cfg,
@@ -268,20 +187,25 @@ export async function resolveReplyDirectives(params: {
     sessionKey,
   };
 
-  // Only load workspace skill commands when aliases or explicit skill references need them.
-  // This avoids scanning skills for ordinary text, paths, and built-in slash directives.
   const skillCommands =
-    canInterpretTextDirectives && (rawAliases.length > 0 || hasSkillReferences)
-      ? (await loadSkillCommands()).listSkillCommandsForWorkspace({
+    canInterpretTextDirectives &&
+    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.some(isAvailableAlias)))
+      ? await (
+          await skillCommandsLoader.load()
+        ).prepareSkillCommandsForWorkspace({
           ...skillCommandContext,
           skillFilter,
         })
       : [];
-  reserveSkillCommandNames({ reservedCommands, skillCommands });
+  for (const skill of skillCommands) {
+    reservedCommands.add(normalizeLowercaseStringOrEmpty(skill.name));
+  }
 
   const allSkillCommands =
     hasSkillReferences && skillFilter !== undefined
-      ? (await loadSkillCommands()).listSkillCommandsForWorkspace({
+      ? await (
+          await skillCommandsLoader.load()
+        ).prepareSkillCommandsForWorkspace({
           ...skillCommandContext,
           includeAllowlistHidden: true,
         })
@@ -296,56 +220,254 @@ export async function resolveReplyDirectives(params: {
   if (explicitSkillReferences?.error) {
     typing.cleanup();
     return {
-      kind: "reply",
+      kind: "reply" as const,
       reply: markCommandReplyForDelivery({ text: explicitSkillReferences.error }),
     };
   }
   const hasExplicitSkillInvocation = Boolean(explicitSkillReferences?.skills.length);
-  const canInterpretMessageDirectives = canInterpretTextDirectives && !hasExplicitSkillInvocation;
+  const canInterpretMessageDirectives =
+    startsWithSlash && canInterpretTextDirectives && !hasExplicitSkillInvocation;
 
-  const configuredAliases = rawAliases.filter(
-    (alias) => !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias)),
-  );
-  const commandTurn = resolveCommandTurnContext(ctx);
-  const nativeDirectiveCommand =
-    command.isAuthorizedSender && isNativeCommandTurn(commandTurn) && commandTurn.commandName
-      ? resolveNativeReplyDirectiveCommand(
-          (await loadCommandsRegistry()).findCommandByNativeName(
-            commandTurn.commandName,
-            command.channel,
-            {
-              includeBundledChannelFallback: false,
-            },
-          )?.key,
-        )
+  const configuredAliases = aliases.filter(isAvailableAlias);
+  const commandTurn = ctx.CommandTurn;
+  let commandKey: string | undefined;
+  if (commandTurn.kind === "native" && command.isAuthorizedSender && commandTurn.commandName) {
+    commandKey = (await commandsRegistryLoader.load()).findCommandByNativeName(
+      commandTurn.commandName,
+      command.channel,
+      { includeBundledChannelFallback: false },
+    )?.key;
+  } else if (canInterpretTextDirectives && isAuthorizedTextSlashCommandTurn(commandTurn)) {
+    commandKey = (await commandsRegistryLoader.load()).resolveTextCommand(
+      command.commandBodyNormalized,
+      cfg,
+    )?.command.key;
+  }
+  const explicitDirectiveCommand = resolveReplyDirectiveCommand(commandKey);
+  const normalizeDirectiveBody = (text: string) =>
+    normalizeCommandBody(text, { botUsername: ctx.BotUsername, preserveArguments: true });
+  const channelCommandSource = readChannelCommandSource(sessionCtx);
+  const projectedChannelText = channelCommandSource
+    ? normalizeDirectiveBody(projectChannelCommandText(channelCommandSource))
+    : undefined;
+  const directiveInput =
+    commandTurn.kind === "native" && !explicitDirectiveCommand && projectedChannelText !== undefined
+      ? projectedChannelText
+      : commandText;
+  const directiveCommandText =
+    explicitDirectiveCommand && commandTurn.kind === "text-slash"
+      ? normalizeDirectiveBody(directiveInput)
+      : directiveInput;
+  const agentText =
+    sessionCtx.agentText === commandText ? directiveCommandText : sessionCtx.agentText;
+  const routingCommand: NonNullable<Parameters<typeof parseInlineSessionDirectives>[1]>["command"] =
+    explicitDirectiveCommand
+      ? { kind: commandTurn.kind === "native" ? "native" : "text", name: explicitDirectiveCommand }
       : undefined;
-  const routedDirectives = resolveReplyDirectiveRouting({
-    commandText,
-    agentText: sessionCtx.agentText,
-    modelAliases: configuredAliases,
-    nativeCommand: nativeDirectiveCommand,
-    canInterpretTextDirectives: canInterpretMessageDirectives,
-    isAuthorizedSender: command.isAuthorizedSender,
-    isGroup,
-    wasMentioned: ctx.WasMentioned === true,
-    ctx,
-    cfg,
-    agentId,
-    resetTriggered,
-  });
-  let { directives } = routedDirectives;
-  const { cleanedBody, hasInlineStatus, unauthorizedReasoningDirectiveAttempt } = routedDirectives;
+  let preparedModelCatalog = params.preparedModelCatalog;
+  let isKnownInlineModel: ((raw: string) => boolean) | undefined;
+  const parseDirectives = (text: string, onRemove?: DirectiveRemoval) =>
+    startsWithSlash
+      ? parseInlineSessionDirectives(text, {
+          modelAliases: configuredAliases,
+          isKnownInlineModel,
+          allowStatusDirective: canInterpretMessageDirectives,
+          command: routingCommand,
+          onRemove,
+        })
+      : clearInlineDirectives(text);
+  const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
+    canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
+  let directives = parseDirectives(directiveCommandText);
+  const rawModel = directives.rawModelDirective?.trim();
+  if (
+    canInterpretMessageDirectives &&
+    directives.hasModelDirective &&
+    directives.modelDirectiveSource === "model" &&
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
+  ) {
+    ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
+      cfg,
+      agentId,
+      defaultProvider,
+      defaultModel,
+      aliasIndex: params.aliasIndex,
+      preparedModelCatalog,
+    }));
+    directives = parseDirectives(directiveCommandText);
+  }
+  const inlineStatusRequested =
+    directives.hasStatusDirective && directives.cleaned.trim().length > 0;
+  if (inlineStatusRequested) {
+    directives = { ...directives, hasStatusDirective: false };
+  }
+  if (isGroup && ctx.WasMentioned !== true) {
+    if (directives.hasElevatedDirective && directives.elevatedLevel !== "off") {
+      directives = {
+        ...directives,
+        hasElevatedDirective: false,
+        elevatedLevel: undefined,
+        rawElevatedLevel: undefined,
+      };
+    }
+    if (directives.hasExecDirective && directives.execSecurity !== "deny") {
+      directives = clearExecInlineDirectives(directives);
+    }
+  }
+
+  if (
+    canInterpretMessageDirectives &&
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
+  ) {
+    const modelInfo =
+      directives.modelDirectiveSource !== "alias" &&
+      ["", "list", "status"].includes(directives.rawModelDirective?.trim().toLowerCase() ?? "");
+    const hasExecPolicy =
+      directives.rawExecSecurity !== undefined || directives.rawExecAsk !== undefined;
+    directives = {
+      ...directives,
+      ...(modelInfo
+        ? {
+            hasModelDirective: false,
+            rawModelDirective: undefined,
+            rawModelProfile: undefined,
+            rawModelRuntime: undefined,
+            modelDirectiveSource: undefined,
+            modelScope: undefined,
+            modelScopeConflict: false,
+          }
+        : {}),
+      hasExecDirective: hasExecPolicy,
+      hasExecOptions: hasExecPolicy,
+      execHost: undefined,
+      execNode: undefined,
+      rawExecHost: undefined,
+      rawExecNode: undefined,
+      invalidExecHost: false,
+      invalidExecNode: false,
+    };
+  }
+
+  const unauthorizedReasoningDirectiveAttempt =
+    !command.isAuthorizedSender && directives.hasReasoningDirective;
+  const canInterpretDirectives = canInterpretMessageDirectives || directives.command !== undefined;
+  let cleanedBody = agentText;
+  let inlineCommand: string | undefined;
+  if (!canInterpretDirectives) {
+    directives = clearInlineDirectives(directiveCommandText);
+  } else {
+    const cleanedCommand = cleanStatus(directives.cleaned);
+    const requestedInlineCommand =
+      canInterpretMessageDirectives && !routingCommand && ctx.CommandSource !== "native"
+        ? extractInlineSimpleCommand(cleanedCommand)
+        : null;
+    if (
+      directiveCommandText !== "" &&
+      (cleanedCommand !== directiveCommandText || requestedInlineCommand)
+    ) {
+      const nativeBuiltin = routingCommand?.kind === "native";
+      const commandBody = directiveCommandText.trim();
+      const promptStart = agentText.trimStart();
+      const canProject =
+        !promptStart.startsWith(HISTORY_CONTEXT_MARKER) &&
+        !promptStart.startsWith(RECENT_HISTORY_CONTEXT_MARKER);
+      const leadsPrompt = (text: string) =>
+        text !== "" && (agentText === text || agentText.startsWith(`${text}\n`));
+      const cleanSender = (text: string, remove?: DirectiveRemoval) => {
+        const cleaned = cleanStatus(parseDirectives(text, remove).cleaned, remove);
+        if (!requestedInlineCommand) {
+          return cleaned;
+        }
+        const shortcut = extractInlineSimpleCommand(cleaned);
+        if (shortcut?.command !== requestedInlineCommand.command) {
+          return cleaned;
+        }
+        inlineCommand = shortcut.command;
+        if (remove) {
+          extractInlineSimpleCommand(cleaned, remove);
+        }
+        return shortcut.cleaned;
+      };
+      const mappedSource =
+        channelCommandSource &&
+        (projectedChannelText?.trim() === commandBody ||
+          (nativeBuiltin &&
+            normalizeDirectiveBody(channelCommandSource.text).trim() === commandBody))
+          ? resetTriggered && channelCommandSource.text.endsWith(agentText)
+            ? sliceChannelCommandSource(
+                channelCommandSource,
+                channelCommandSource.text.length - agentText.length,
+              )
+            : channelCommandSource
+          : undefined;
+      if (mappedSource && canProject && leadsPrompt(mappedSource.text)) {
+        const cleanup = createCommandSourceCleanup(mappedSource, {
+          targetRange: resolveCommandTargetRange(
+            nativeBuiltin ? mappedSource.text : projectChannelCommandText(mappedSource),
+            { botUsername: ctx.BotUsername },
+          ),
+          includeLabels: nativeBuiltin,
+        });
+        cleanSender(cleanup.text, cleanup.remove);
+        cleanedBody = cleanup.finish() + agentText.slice(mappedSource.text.length);
+      } else if (!channelCommandSource || nativeBuiltin) {
+        const preparedSource = ctx.ChannelContext?.chat?.commandSourceText;
+        const fallbackRawText =
+          resetTriggered || agentText === directiveCommandText ? agentText : ctx.rawText;
+        const normalizeSource = (text: string, stripProviderMentions = isGroup) =>
+          normalizeCommandBody(
+            stripProviderMentions ? stripMentions(text, ctx, cfg, agentId) : text,
+            { botUsername: ctx.BotUsername },
+          );
+        const preparedSourceMatches =
+          typeof preparedSource === "string" &&
+          normalizeSource(preparedSource, true) === commandBody;
+        const rawText = preparedSourceMatches ? preparedSource : fallbackRawText;
+        const contentStart = rawText.length - rawText.trimStart().length;
+        const lineEnd = rawText.indexOf("\n", contentStart);
+        const firstLine = lineEnd < 0 ? rawText : rawText.slice(0, lineEnd);
+        const commandSource =
+          preparedSourceMatches || resetTriggered || rawText.trim() === commandBody
+            ? rawText
+            : normalizeSource(firstLine) === commandBody
+              ? firstLine
+              : lineEnd >= 0 && normalizeSource(rawText) === commandBody
+                ? rawText
+                : undefined;
+        if (commandSource !== undefined) {
+          const leadingSender = leadsPrompt(rawText);
+          const source =
+            commandSource +
+            (rawText[commandSource.length] === "\n" ||
+            (leadingSender && agentText[commandSource.length] === "\n")
+              ? "\n"
+              : "");
+          const cleanedSender = cleanSender(source);
+          if (leadingSender && canProject) {
+            cleanedBody = cleanedSender + agentText.slice(source.length);
+          }
+        }
+        if (!agentText && !resetTriggered) {
+          cleanedBody =
+            inlineCommand && requestedInlineCommand
+              ? requestedInlineCommand.cleaned
+              : cleanedCommand;
+        }
+      }
+    }
+  }
 
   sessionCtx.agentText = cleanedBody;
   sessionCtx.BodyForAgent = cleanedBody;
   sessionCtx.Body = cleanedBody;
   sessionCtx.BodyStripped = cleanedBody;
 
-  const messageProviderKey = normalizeOptionalString(sessionCtx.Provider)
-    ? normalizeLowercaseStringOrEmpty(sessionCtx.Provider)
-    : normalizeOptionalString(ctx.Provider)
-      ? normalizeLowercaseStringOrEmpty(ctx.Provider)
-      : "";
+  const messageProviderKey =
+    normalizeOptionalLowercaseString(sessionCtx.Provider) ??
+    normalizeLowercaseStringOrEmpty(ctx.Provider);
   const elevated = resolveElevatedPermissions({
     cfg,
     agentId,
@@ -357,19 +479,20 @@ export async function resolveReplyDirectives(params: {
   const elevatedFailures = elevated.failures;
   if (directives.hasElevatedDirective && (!elevatedEnabled || !elevatedAllowed)) {
     typing.cleanup();
-    const runtimeSandboxed = resolveSandboxRuntimeStatus({
-      cfg,
-      agentId,
-      sessionKey,
-      classificationSessionKey: resolveRuntimePolicySessionKey({
-        agentId,
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), "session-directive-rejected");
+    const runtimeSandboxed = (
+      await resolveSandboxRuntimeStatusAsync({
         cfg,
-        ctx,
+        agentId,
         sessionKey,
-      }),
-    }).sandboxed;
+        classificationSessionKey: runtimePolicySessionKey,
+        ...(runtimePolicySessionKey === sessionKey
+          ? { preparedSessionEntry: targetSessionEntry }
+          : {}),
+      })
+    ).sandboxed;
     return {
-      kind: "reply",
+      kind: "reply" as const,
       reply: {
         text: formatElevatedUnavailableMessage({
           runtimeSandboxed,
@@ -382,13 +505,12 @@ export async function resolveReplyDirectives(params: {
 
   const requireMention = await resolveGroupRequireMention({
     cfg,
-    ctx: sessionCtx,
-    groupResolution,
+    group: conversation.group,
   });
   const defaultActivation = defaultGroupActivation(requireMention);
   const sessionThinkLevel = directives.clearThinkLevel
     ? undefined
-    : (targetSessionEntry?.thinkingLevel as ThinkLevel | undefined);
+    : (targetSessionEntry.thinkingLevel as ThinkLevel | undefined);
   const thinkingLevelOverride = normalizeThinkLevel(opts?.thinkingLevelOverride);
   const configuredThinkingDefault =
     normalizeThinkLevel(agentEntry?.thinkingDefault) ??
@@ -397,43 +519,27 @@ export async function resolveReplyDirectives(params: {
 
   const resolvedVerboseLevel =
     directives.verboseLevel ??
-    (targetSessionEntry?.verboseLevel as VerboseLevel | undefined) ??
-    (agentCfg?.verboseDefault as VerboseLevel | undefined);
-  const configuredReasoningDefault =
-    (agentEntry?.reasoningDefault as ReasoningLevel | undefined) ??
-    (agentCfg?.reasoningDefault as ReasoningLevel | undefined);
+    (targetSessionEntry.verboseLevel as VerboseLevel | undefined) ??
+    agentEntry?.verboseDefault ??
+    agentCfg?.verboseDefault;
+  const configuredReasoningDefault = agentEntry?.reasoningDefault ?? agentCfg?.reasoningDefault;
   const canUseReasoningState =
     command.isAuthorizedSender ||
     command.senderIsOwner ||
     (Array.isArray(ctx.GatewayClientScopes) && ctx.GatewayClientScopes.includes("operator.admin"));
-  const rawSessionReasoningLevel = targetSessionEntry?.reasoningLevel as
-    | ReasoningLevel
-    | null
-    | undefined;
-  const sessionReasoningLevel = canUseReasoningState ? rawSessionReasoningLevel : undefined;
-  const blockedSessionReasoningLevel =
-    rawSessionReasoningLevel !== undefined &&
-    rawSessionReasoningLevel !== null &&
-    !canUseReasoningState;
-  const reasoningUsesConfiguredDefault =
-    directives.reasoningLevel === undefined &&
-    sessionReasoningLevel == null &&
-    configuredReasoningDefault != null;
-  let resolvedReasoningLevel: ReasoningLevel =
-    directives.reasoningLevel ?? sessionReasoningLevel ?? configuredReasoningDefault ?? "off";
-  if (reasoningUsesConfiguredDefault && !canUseReasoningState) {
-    resolvedReasoningLevel = "off";
-  }
+  const sessionReasoningLevel = targetSessionEntry.reasoningLevel as ReasoningLevel | undefined;
+  const resolvedReasoningLevel: ReasoningLevel =
+    directives.reasoningLevel ??
+    (canUseReasoningState ? (sessionReasoningLevel ?? configuredReasoningDefault ?? "off") : "off");
   const resolvedElevatedLevel = elevatedAllowed
     ? (directives.elevatedLevel ??
-      (targetSessionEntry?.elevatedLevel as ElevatedLevel | undefined) ??
-      (agentCfg?.elevatedDefault as ElevatedLevel | undefined) ??
+      (targetSessionEntry.elevatedLevel as ElevatedLevel | undefined) ??
+      agentCfg?.elevatedDefault ??
       "on")
     : "off";
   const blockStreamingEnabled =
     opts?.disableBlockStreaming === false ||
     (opts?.disableBlockStreaming !== true && agentCfg?.blockStreamingDefault === "on");
-  // Off-mode text blocks are suppressed by delivery; keep captions until media is parsed.
   const resolvedBlockStreamingBreak: "text_end" | "message_end" =
     !blockStreamingEnabled || agentCfg?.blockStreamingBreak === "message_end"
       ? "message_end"
@@ -446,75 +552,48 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
-  const useFastModelSelection =
-    useFastReplyRuntime &&
-    !hasResolvedHeartbeatModelOverride &&
-    !(agentCfg?.models && Object.keys(agentCfg.models).length > 0) &&
-    !normalizeOptionalString(targetSessionEntry?.modelOverride) &&
-    !normalizeOptionalString(targetSessionEntry?.providerOverride) &&
-    (!directives.hasModelDirective ||
-      canUseFastExplicitModelDirective({
-        directives,
-        defaultProvider,
-        aliasIndex: params.aliasIndex,
-      }));
-
   let modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   try {
-    modelState = useFastModelSelection
-      ? createFastTestModelSelectionState({
-          agentCfg,
-          provider,
-          model,
-        })
-      : await createModelSelectionState({
-          cfg,
-          agentId,
-          agentCfg,
-          sessionEntry: targetSessionEntry,
-          sessionStore,
-          sessionKey,
-          parentSessionKey:
-            targetSessionEntry?.parentSessionKey ??
-            ctx.ModelParentSessionKey ??
-            ctx.ParentSessionKey,
-          storePath,
-          defaultProvider,
-          defaultModel,
-          primaryProvider,
-          primaryModel,
-          provider,
-          model,
-          hasModelDirective: directives.hasModelDirective,
-          hasOneTurnModelOverride,
-          skipStoredModelOverride,
-          hasResolvedHeartbeatModelOverride,
-          isHeartbeat: opts?.isHeartbeat === true,
-          preparedModelCatalog: params.preparedModelCatalog,
-        });
+    modelState = await createModelSelectionState({
+      cfg,
+      agentId,
+      agentCfg,
+      sessionEntry: targetSessionEntry,
+      sessionStore,
+      sessionKey,
+      parentSessionKey:
+        targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
+      storePath,
+      defaultProvider,
+      defaultModel,
+      primaryProvider,
+      primaryModel,
+      provider,
+      model,
+      hasModelDirective: directives.hasModelDirective,
+      hasResolvedTurnModelOverride,
+      preparedModelCatalog,
+      operatorAuthority: opts?.operatorAuthority,
+    });
   } catch (error) {
-    if (error instanceof ModelSelectionLockedError) {
-      typing.cleanup();
-      return { kind: "reply", reply: { text: error.message, isError: true } };
-    }
-    if (!isSessionWorkStartInvalidatedError(error)) {
-      throw error;
-    }
+    const { reply, preRunRejection } = resolveModelSelectionErrorReply(error);
     typing.cleanup();
-    return { kind: "reply", reply: { text: error.message, isError: true } };
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
+    return { kind: "reply" as const, reply };
   }
-  provider = modelState.provider;
-  model = modelState.model;
+  ({ provider, model } = modelState);
 
-  let contextTokens = useFastReplyRuntime
-    ? DEFAULT_CONTEXT_TOKENS
-    : resolveContextTokens({
+  const contextTokenProjection = useFastReplyRuntime
+    ? undefined
+    : resolveModelContextTokenProjection({
         cfg,
+        allowAsyncLoad: false,
         provider,
         model,
         modelContextWindow: modelState.modelContextWindow,
         modelContextTokens: modelState.modelContextTokens,
       });
+  let contextTokens = contextTokenProjection?.contextTokens ?? DEFAULT_CONTEXT_TOKENS;
 
   const initialModelLabel = `${provider}/${model}`;
   const formatModelSwitchEvent = (label: string, alias?: string) =>
@@ -522,37 +601,20 @@ export async function resolveReplyDirectives(params: {
   const isModelInfoDirective =
     directives.hasModelDirective &&
     directives.modelDirectiveSource !== "alias" &&
-    ["status", "list"].includes(
-      normalizeLowercaseStringOrEmpty(normalizeOptionalString(directives.rawModelDirective)),
-    );
+    ["status", "list"].includes(normalizeLowercaseStringOrEmpty(directives.rawModelDirective));
   const effectiveModelDirective = isModelInfoDirective ? undefined : directives.rawModelDirective;
 
-  const inlineStatusRequested = hasInlineStatus && canInterpretMessageDirectives;
-
   const applyResult = await applyInlineDirectiveOverrides({
-    ctx,
-    cfg,
-    agentId,
-    agentDir,
-    workspaceDir,
-    agentCfg,
+    ...params,
+    abortSignal: opts?.abortSignal,
     agentEntry,
     sessionEntry: targetSessionEntry,
-    sessionStore,
-    sessionKey,
-    storePath,
-    sessionScope,
-    isGroup,
     allowTextCommands,
     command,
     directives,
-    messageProviderKey,
     elevatedEnabled,
     elevatedAllowed,
     elevatedFailures,
-    defaultProvider,
-    defaultModel,
-    aliasIndex: params.aliasIndex,
     provider,
     model,
     modelState,
@@ -561,61 +623,34 @@ export async function resolveReplyDirectives(params: {
     resolvedElevatedLevel,
     defaultActivation: () => defaultActivation,
     contextTokens,
+    contextTokenProjection,
     effectiveModelDirective,
-    typing,
   });
   if (applyResult.kind === "reply") {
-    return { kind: "reply", reply: markCommandReplyForDelivery(applyResult.reply) };
+    recordReplyPreRunRejection(resolveReplyOperationRunState(opts), applyResult.preRunRejection);
+    return { kind: "reply" as const, reply: markCommandReplyForDelivery(applyResult.reply) };
   }
-  directives = applyResult.directives;
-  provider = applyResult.provider;
-  model = applyResult.model;
-  contextTokens = applyResult.contextTokens;
-  const thinkingRuntime = resolveEffectiveAgentRuntime({
-    cfg,
-    provider,
-    modelId: model,
-    agentId,
-    sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }),
-    sessionEntry: targetSessionEntry,
-  });
-  const resolvedThinkLevelWithDefault =
-    resolvedThinkLevel ??
-    (await modelState.resolveDefaultThinkingLevel({
-      provider,
-      model,
-      agentRuntime: thinkingRuntime,
-    })) ??
-    configuredThinkingDefault;
-
+  ({ directives, provider, model, contextTokens } = applyResult);
+  const thinkingRuntime = model
+    ? resolveEffectiveAgentRuntime({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        sessionKey: runtimePolicySessionKey,
+        sessionEntry: targetSessionEntry,
+      })
+    : undefined;
   const thinkingExplicitlySet =
-    thinkingLevelOverride !== undefined ||
-    directives.thinkLevel !== undefined ||
-    sessionThinkLevel !== undefined ||
+    resolvedThinkLevel !== undefined ||
     configuredThinkingDefault !== undefined ||
     modelState.hasConfiguredThinkingDefault === true;
 
-  // When neither directive nor session nor agent set reasoning, default to model capability
-  // (e.g. OpenRouter with reasoning: true). Skip model default when thinking is active
-  // or when thinking was explicitly disabled.
-  const hasAgentReasoningDefault =
-    (agentEntry?.reasoningDefault !== undefined && agentEntry?.reasoningDefault !== null) ||
-    (agentCfg?.reasoningDefault !== undefined && agentCfg?.reasoningDefault !== null);
   const reasoningExplicitlySet =
     directives.reasoningLevel !== undefined ||
     unauthorizedReasoningDirectiveAttempt ||
-    blockedSessionReasoningLevel ||
-    (sessionReasoningLevel !== undefined && sessionReasoningLevel !== null) ||
-    hasAgentReasoningDefault;
-  const thinkingActive = resolvedThinkLevelWithDefault !== "off";
-  if (
-    !reasoningExplicitlySet &&
-    resolvedReasoningLevel === "off" &&
-    !thinkingActive &&
-    !thinkingExplicitlySet
-  ) {
-    resolvedReasoningLevel = await modelState.resolveDefaultReasoningLevel({ provider, model });
-  }
+    sessionReasoningLevel != null ||
+    configuredReasoningDefault != null;
   const { directiveAck, perMessageQueueMode, perMessageQueueOptions } = applyResult;
   const resolvedFastModeState = resolveFastModeState({
     cfg,
@@ -623,13 +658,11 @@ export async function resolveReplyDirectives(params: {
     model,
     agentId,
     sessionEntry: directives.clearFastMode ? undefined : targetSessionEntry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, targetSessionEntry, agentId),
   });
-  const resolvedFastMode =
-    opts?.fastModeOverride ?? directives.fastMode ?? resolvedFastModeState.mode;
+  const fastModeOverride = opts?.fastModeOverride ?? directives.fastMode;
   const resolvedFastModeAutoOnSeconds =
     opts?.fastModeAutoOnSecondsOverride ?? resolvedFastModeState.fastAutoOnSeconds;
-  const resolvedFastModeOverride =
-    opts?.fastModeOverride !== undefined || directives.fastMode !== undefined;
   const resolvedFastModeAutoOnSecondsOverride = opts?.fastModeAutoOnSecondsOverride !== undefined;
   const execOverrides = resolveReplyExecOverrides({
     directives,
@@ -638,7 +671,7 @@ export async function resolveReplyDirectives(params: {
   });
 
   return {
-    kind: "continue",
+    kind: "continue" as const,
     result: {
       commandSource: commandText,
       command,
@@ -646,18 +679,30 @@ export async function resolveReplyDirectives(params: {
       skillCommands,
       directives,
       cleanedBody,
+      inlineCommand,
       messageProviderKey,
       elevatedEnabled,
       elevatedAllowed,
       elevatedFailures,
       defaultActivation,
-      resolvedThinkLevel: resolvedThinkLevelWithDefault,
-      resolvedFastMode,
+      resolveModelLevels: createReplyModelLevelResolver({
+        modelState,
+        abortSignal: opts?.abortSignal,
+        selection: {
+          provider,
+          model,
+          agentRuntime: thinkingRuntime,
+          thinkLevel: resolvedThinkLevel,
+          thinkingExplicit: thinkingExplicitlySet,
+          reasoningLevel: resolvedReasoningLevel,
+          reasoningExplicit: reasoningExplicitlySet,
+        },
+      }),
+      resolvedFastMode: fastModeOverride ?? resolvedFastModeState.mode,
       resolvedFastModeAutoOnSeconds,
-      resolvedFastModeOverride,
+      resolvedFastModeOverride: fastModeOverride !== undefined,
       resolvedFastModeAutoOnSecondsOverride,
       resolvedVerboseLevel,
-      resolvedReasoningLevel,
       resolvedElevatedLevel,
       execOverrides,
       blockStreamingEnabled,
@@ -666,10 +711,11 @@ export async function resolveReplyDirectives(params: {
       provider,
       model,
       requestedRouteResolution: effectiveModelDirective
-        ? "resolved"
+        ? ("resolved" as const)
         : modelState.requestedRouteResolution,
       modelState,
       contextTokens,
+      contextTokenProjection: applyResult.contextTokenProjection,
       inlineStatusRequested,
       directiveAck,
       perMessageQueueMode,

@@ -5,11 +5,23 @@ import { onTestFinished } from "vitest";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.entry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import {
+  closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../state/openclaw-state-db.js";
+import type { BoardStore, BoardSessionTarget } from "./board-store.js";
 import { SqliteBoardStore } from "./sqlite-board-store.js";
+
+export async function closeBoardDatabases() {
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  await closeOpenClawStateDatabaseAsync();
+  closeOpenClawStateDatabaseForTest();
+}
 
 export function createTestBoardStore(options: { stateDir?: string } = {}): SqliteBoardStore {
   const ownsStateDir = options.stateDir === undefined;
@@ -18,9 +30,8 @@ export function createTestBoardStore(options: { stateDir?: string } = {}): Sqlit
   const seededSessions = new Set<string>();
 
   if (ownsStateDir) {
-    onTestFinished(() => {
-      closeOpenClawAgentDatabasesForTest();
-      closeOpenClawStateDatabaseForTest();
+    onTestFinished(async () => {
+      await closeBoardDatabases();
       rmSync(stateDir, { recursive: true, force: true });
     });
   }
@@ -29,7 +40,6 @@ export function createTestBoardStore(options: { stateDir?: string } = {}): Sqlit
     resolveSession: ({ sessionKey, agentId: requestedAgentId }) => {
       const parsed = parseAgentSessionKey(sessionKey);
       const agentId = requestedAgentId ?? parsed?.agentId ?? "main";
-      // Mirror the Gateway resolver so shorthand keys exercise canonical persisted rows.
       const canonicalSessionKey =
         parsed || sessionKey === "global" || sessionKey === "unknown"
           ? sessionKey
@@ -47,4 +57,10 @@ export function createTestBoardStore(options: { stateDir?: string } = {}): Sqlit
     },
     env,
   });
+}
+
+export async function readBoardHtml(store: BoardStore, target: BoardSessionTarget, name: string) {
+  return await store.useWidgetDocument(target, name, (document) =>
+    document && "html" in document ? document : undefined,
+  );
 }

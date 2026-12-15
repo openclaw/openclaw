@@ -1,11 +1,6 @@
-/**
- * Anthropic Vertex region, project, and ADC auth detection helpers. They keep
- * credential probing local to the provider plugin.
- */
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import type { GoogleAuthOptions } from "google-auth-library";
-import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-http";
 import { tryReadSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -22,7 +17,6 @@ type AnthropicVertexAdcCredentials = NonNullable<GoogleAuthOptions["credentials"
   quota_project_id?: unknown;
 };
 
-/** Resolve the configured Vertex region, defaulting to global. */
 export function resolveAnthropicVertexRegion(env: NodeJS.ProcessEnv = process.env): string {
   const region =
     normalizeOptionalSecretInput(env.GOOGLE_CLOUD_LOCATION) ||
@@ -33,7 +27,6 @@ export function resolveAnthropicVertexRegion(env: NodeJS.ProcessEnv = process.en
     : ANTHROPIC_VERTEX_DEFAULT_REGION;
 }
 
-/** Resolve the Vertex project id from explicit env or ADC files. */
 export function resolveAnthropicVertexProjectId(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
@@ -42,23 +35,6 @@ export function resolveAnthropicVertexProjectId(
     normalizeOptionalSecretInput(env.GOOGLE_CLOUD_PROJECT) ||
     normalizeOptionalSecretInput(env.GOOGLE_CLOUD_PROJECT_ID) ||
     resolveAnthropicVertexProjectIdFromAdc(env)
-  );
-}
-
-/** Extract a Vertex region from a provider base URL when possible. */
-export function resolveAnthropicVertexRegionFromBaseUrl(baseUrl?: string): string | undefined {
-  const endpoint = resolveProviderEndpoint(baseUrl);
-  return endpoint.endpointClass === "google-vertex" ? endpoint.googleVertexRegion : undefined;
-}
-
-/** Resolve the client region from model base URL first, then env fallback. */
-export function resolveAnthropicVertexClientRegion(params?: {
-  baseUrl?: string;
-  env?: NodeJS.ProcessEnv;
-}): string {
-  return (
-    resolveAnthropicVertexRegionFromBaseUrl(params?.baseUrl) ||
-    resolveAnthropicVertexRegion(params?.env)
   );
 }
 
@@ -94,20 +70,12 @@ function resolveAnthropicVertexDefaultAdcPath(env: NodeJS.ProcessEnv = process.e
       );
 }
 
-function resolveAnthropicVertexAdcCredentialsPathCandidate(
-  env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-  const explicit = normalizeOptionalSecretInput(env.GOOGLE_APPLICATION_CREDENTIALS);
-  if (explicit) {
-    return explicit;
-  }
-  return resolveAnthropicVertexDefaultAdcPath(env);
-}
-
 export function resolveAnthropicVertexAdcCredentials(
   env: NodeJS.ProcessEnv = process.env,
 ): AnthropicVertexAdcCredentials | undefined {
-  const credentialsPath = resolveAnthropicVertexAdcCredentialsPathCandidate(env);
+  const credentialsPath =
+    normalizeOptionalSecretInput(env.GOOGLE_APPLICATION_CREDENTIALS) ??
+    resolveAnthropicVertexDefaultAdcPath(env);
   const text = tryReadSecretFileSync(credentialsPath, "Anthropic Vertex ADC credentials", {
     maxBytes: ANTHROPIC_VERTEX_ADC_FILE_MAX_BYTES,
     rejectHardlinks: false,
@@ -147,17 +115,14 @@ function resolveAnthropicVertexProjectIdFromAdc(
   }
 }
 
-/** Return whether ADC credentials or metadata-server auth are available. */
 export function hasAnthropicVertexCredentials(env: NodeJS.ProcessEnv = process.env): boolean {
   return hasAnthropicVertexMetadataServerAdc(env) || canReadAnthropicVertexAdc(env);
 }
 
-/** Return whether Anthropic Vertex has usable auth for implicit registration. */
 export function hasAnthropicVertexAvailableAuth(env: NodeJS.ProcessEnv = process.env): boolean {
   return hasAnthropicVertexCredentials(env);
 }
 
-/** Resolve the synthetic config API key marker for Anthropic Vertex auth. */
 export function resolveAnthropicVertexConfigApiKey(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {

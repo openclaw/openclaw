@@ -1,29 +1,45 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
-import { SessionTranscriptWriterClaimReboundError } from "../../../config/sessions/transcript-write-context.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import * as modelsConfig from "../../models-config-state.js";
+import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createUncheckedFileChanges } from "../../unchecked-file-changes.js";
+import type { NormalizedUsage } from "../../usage.js";
 import {
-  prepareSystemAgentRunAdmission,
-  type AdmittedRunContext,
-} from "../../admitted-run-context.js";
-import {
-  buildEmbeddedRunnerAssistant,
-  makeEmbeddedRunnerAttempt,
-} from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
-import { createUsageAccumulator } from "../usage-accumulator.js";
+  mergeAttemptToolSummaryIntoAccumulator,
+  mergeUsageIntoAccumulator,
+} from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
-import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
-import { createEmbeddedRunLaneController } from "./lane-controller.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
-import { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
-import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
-import { resolveSettledTurnFinalizationRequest } from "./terminal-resolution.js";
+import { buildTraceToolSummary } from "./run-attempt-result.js";
+import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
+import {
+  prepareTerminalWithSettledTurnFinalization as finalize,
+  requestSettledTurnFinalizationContext,
+} from "./settled-turn-finalization.js";
+import {
+  createSettledFinalizationTestInput as makeInput,
+  createSettledProviderFailureAttempt as providerFailure,
+  projectSettledProviderFailureAttempt as projectFailure,
+} from "./settled-turn-finalization.test-support.js";
+import {
+  finalizationReply,
+  settledBatch,
+  textAssistant,
+  toolAssistant as callAssistant,
+} from "./settled-turn-fixtures.test-support.js";
+import { isEmbeddedRunTerminalTimeout } from "./terminal-outcome.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
+import { makeTerminalInput } from "./terminal-resolution.test-support.js";
+import { createPendingToolMediaCarry } from "./tool-media-payloads.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const backendMocks = vi.hoisted(() => ({
-  runSettledFinalization: vi.fn(),
+  finalize: vi.fn(),
   resolveRuntimeModelAttempt: vi.fn(
     (runtimePlan?: {
       resolvedRef?: { provider?: string; modelId?: string };
@@ -41,435 +57,457 @@ const backendMocks = vi.hoisted(() => ({
   ),
 }));
 const transcriptMocks = vi.hoisted(() => ({
-  appendAssistantMirrorMessageByIdentity: vi.fn(),
+  append: vi.fn(),
 }));
-
-const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "The previous assistant turn completed its tool calls but did not produce a user-visible answer. Continue from the current transcript and produce the final user-visible answer now. Do not repeat completed tool calls or restart from scratch.";
-
-const SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT =
-  "The tool run finished, but no final summary was produced. I did not repeat any completed actions.";
 
 vi.mock("./backend.js", () => ({
   resolveRuntimeModelAttempt: backendMocks.resolveRuntimeModelAttempt,
-  runEmbeddedSettledTurnFinalizationWithBackend: backendMocks.runSettledFinalization,
 }));
+// mock-isolation: finalization fixtures must not load or invoke the live agent harness.
+vi.mock("../../harness/selection.js", () => ({
+  runAgentHarnessSettledTurnFinalization: backendMocks.finalize,
+}));
+// mock-isolation: record synthetic mirror writes without loading transcript persistence.
 vi.mock("../../../plugin-sdk/session-transcript-runtime.js", () => ({
-  appendAssistantMirrorMessageByIdentity: transcriptMocks.appendAssistantMirrorMessageByIdentity,
+  appendAssistantMirrorMessageByIdentity: transcriptMocks.append,
 }));
 
-function settledFailedAttempt(): EmbeddedRunAttemptWithReceiptEvidence {
-  const assistant = buildEmbeddedRunnerAssistant({
-    stopReason: "toolUse",
-    content: [
-      { type: "toolCall", id: "tool-read", name: "read", arguments: {} },
-      { type: "toolCall", id: "tool-exec", name: "exec", arguments: {} },
-    ],
-  });
-  const messagesSnapshot = [
-    assistant,
-    { role: "toolResult", toolCallId: "tool-read", toolName: "read", isError: false },
-    { role: "toolResult", toolCallId: "tool-exec", toolName: "exec", isError: true },
-  ] as never;
-  const attempt = makeEmbeddedRunnerAttempt({
-    terminal: {
-      kind: "failed",
-      source: "compaction",
-      error: new Error("native context compaction failed"),
-    },
+function makeAttempt(
+  overrides: Partial<EmbeddedRunAttemptWithReceiptEvidence>,
+): EmbeddedRunAttemptWithReceiptEvidence {
+  return makeEmbeddedRunnerAttempt(overrides);
+}
+
+function expectPayload(
+  result: Awaited<ReturnType<typeof finalize>>,
+  payload: Record<string, unknown>,
+) {
+  expect(result.prepared.payloadsWithToolMedia).toEqual([expect.objectContaining(payload)]);
+}
+
+function settledAttempt(failed = true): EmbeddedRunAttemptWithReceiptEvidence {
+  const batch = settledBatch(["tool-read", "read"], ["tool-exec", "exec", failed]);
+  return makeAttempt({
+    ...batch,
+    terminal: failed
+      ? {
+          kind: "failed",
+          source: "compaction",
+          error: new Error("native context compaction failed"),
+        }
+      : { kind: "ok" },
     sessionIdUsed: "session-settled",
     sessionFileUsed: "/tmp/session-settled.jsonl",
-    assistantTexts: [],
     toolMetas: [
       { toolName: "read", isError: false, replaySafe: true },
-      { toolName: "exec", isError: true, replaySafe: false },
+      { toolName: "exec", isError: failed, replaySafe: false },
     ],
-    successfulCronAdds: 1,
-    latestMcpAppChannelView: { viewId: "view-after-tools" },
-    itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
-    messagesSnapshot,
-    lastAssistant: assistant,
-    currentAttemptAssistant: assistant,
     currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-    settledTurnFinalizationContext: { source: "openclaw-transcript", messages: messagesSnapshot },
-    lastToolError: {
-      toolName: "exec",
-      error: "post-processing error",
-      errorCode: "SYSTEM_RUN_DENIED",
+    settledTurnFinalizationContext: {
+      source: "openclaw-transcript",
+      messages: batch.messagesSnapshot,
     },
-    codeModeEngaged: true,
+    lastToolError: failed
+      ? { toolName: "exec", error: "post-processing error", errorCode: "SYSTEM_RUN_DENIED" }
+      : undefined,
     assistantTurns: 1,
-    bridgeCalls: { search: 1, describe: 2, call: 3 },
   });
-  return { ...attempt, successfulNestedToolNames: ["memory_search"] };
 }
 
-let admittedRunContext: AdmittedRunContext;
+const getContext = useFinalizationAdmission([backendMocks.finalize, transcriptMocks.append]);
+const CONNECTION_ERROR = "Couldn't connect to the AI service.";
 
-function finalizationInput(attempt: ReturnType<typeof settledFailedAttempt>) {
-  let lifecycleGeneration = getAgentEventLifecycleGeneration();
-  const laneController = createEmbeddedRunLaneController({
-    getLifecycleGeneration: () => lifecycleGeneration,
-    getParams: () => ({
-      admittedRunContext,
-      sessionFile: "/tmp/session-settled.jsonl",
-      sessionId: "session-settled",
-      runId: "run-settled",
-      workspaceDir: "/tmp/openclaw-test",
-      prompt: "finish the task",
-      timeoutMs: 60_000,
-    }),
-    globalLane: "settled-finalization-global",
-    sessionLane: "settled-finalization-session",
-    initialQueuedLifecycleGeneration: lifecycleGeneration,
-    setLifecycleGeneration: (value) => {
-      lifecycleGeneration = value;
-    },
-    setParams: () => {},
-  });
-  const usageAccumulator = createUsageAccumulator();
-  usageAccumulator.assistantTurns = 1;
-  usageAccumulator.bridgeCalls = { search: 1, describe: 2, call: 3 };
-  return {
-    initial: {
-      attempt,
-      attemptAssistant: attempt.currentAttemptAssistant,
-      currentAttemptCompletedAssistant: undefined,
-      sessionIdUsed: attempt.sessionIdUsed,
-      sessionFileUsed: attempt.sessionFileUsed,
-      terminalState: resolveEmbeddedRunAttemptTerminalState({
-        attempt,
-        assistant: attempt.currentAttemptAssistant,
-      }),
-      attemptCompactionCount: 0,
-    },
-    terminalBase: {
-      runParams: {
-        admittedRunContext,
-        sessionId: "session-settled",
-        runId: "run-settled",
-        workspaceDir: "/tmp/openclaw-test",
-        prompt: "finish the task",
-        trigger: "cron",
-        terminalReplyExpectation: "required",
-        timeoutMs: 60_000,
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-      provider: "openai",
-      model: "gpt-5.6-luna",
-      activeErrorContext: { provider: "openai", model: "gpt-5.6-luna" },
-      authProfileStore: { version: 1, profiles: {} },
-      outerContextTokenMeta: {},
-      usageAccumulator,
-      contextRecoveryState: createEmbeddedRunContextRecoveryState(),
-      resolvedToolResultFormat: "markdown",
-    },
-    lastRunPromptUsage: undefined,
-    finalization: {
-      preparedAttempt: {
-        admittedRunContext,
-        runId: "run-settled",
-        sessionId: "session-settled",
-        workspaceDir: "/tmp/openclaw-test",
-        prompt: "finish the task",
-        timeoutMs: 60_000,
-      },
-      harness: {
-        id: "test-harness",
-        label: "Test harness",
-        supports: () => ({ supported: true }),
-        runAttempt: vi.fn(),
-        finalizeSettledTurn: vi.fn(),
-      },
-      modelApi: "openai-responses",
-      executionContract: undefined,
-      hasTerminalToolPresentation: false,
-      createAttemptControls: vi.fn(laneController.createAttemptControls),
-      abortSignal: laneController.abortSignal,
-    },
-  } as unknown as Parameters<typeof prepareTerminalWithSettledTurnFinalization>[0];
+function finalizationInput(
+  attempt = settledAttempt(),
+  policy: Partial<Parameters<typeof finalize>[0]["terminalBase"]["runParams"]> = {},
+) {
+  const input = makeInput(attempt, getContext());
+  Object.assign(input.terminalBase.runParams, { onAttemptTerminalReplaced: vi.fn(), ...policy });
+  return input;
 }
-
-describe("resolveSettledTurnFinalizationRequest", () => {
-  it("requests isolated finalization only for a required settled-tool turn", () => {
-    const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text: "" }] });
-    const attempt = makeEmbeddedRunnerAttempt({
-      assistantTexts: [],
-      lastAssistant: assistant,
-      currentAttemptAssistant: assistant,
-      toolMetas: [{ toolName: "write", meta: "path=note.txt", replaySafe: false }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-    });
-    const terminalState = resolveEmbeddedRunAttemptTerminalState({ attempt, assistant });
-    const request = (terminalReplyExpectation: "required" | "optional") =>
-      resolveSettledTurnFinalizationRequest({
-        runParams: {
-          sessionId: "session:settled",
-          runId: "run:settled",
-          terminalReplyExpectation,
-        } as never,
-        attempt,
-        activeErrorContext: { provider: "openai", model: "gpt-5.6-luna" },
-        modelApi: "openai-responses",
-        executionContract: undefined,
-        payloadsWithToolMedia: [],
-        hasTerminalToolPresentation: false,
-        terminalState,
-        settledTurnFinalizationAvailable: true,
-      });
-
-    expect(request("required")).toBe(SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION);
-    expect(request("optional")).toBeNull();
-    expect(
-      resolveSettledTurnFinalizationRequest({
-        runParams: {
-          sessionId: "session:settled-heartbeat",
-          runId: "run:settled-heartbeat",
-          trigger: "heartbeat",
-        } as never,
-        attempt,
-        activeErrorContext: { provider: "openai", model: "gpt-5.6-luna" },
-        modelApi: "openai-responses",
-        executionContract: undefined,
-        payloadsWithToolMedia: [],
-        hasTerminalToolPresentation: false,
-        terminalState,
-        settledTurnFinalizationAvailable: true,
-      }),
-    ).toBeNull();
-  });
-
-  it("keeps explicit silence terminal across required and optional settled turns", () => {
-    const toolUseAssistant = buildEmbeddedRunnerAssistant({
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "tool-1", name: "write", arguments: {} }],
-    });
-    const silentAssistant = buildEmbeddedRunnerAssistant({
-      stopReason: "stop",
-      content: [{ type: "text", text: SILENT_REPLY_TOKEN }],
-    });
-    const attempt = makeEmbeddedRunnerAttempt({
-      assistantTexts: [SILENT_REPLY_TOKEN],
-      toolMetas: [{ toolName: "write", toolCallId: "tool-1", replaySafe: false }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      messagesSnapshot: [
-        { role: "user", content: [{ type: "text", text: "[OpenClaw heartbeat poll]" }] },
-        toolUseAssistant,
-        { role: "toolResult", toolCallId: "tool-1", toolName: "write", isError: false },
-        silentAssistant,
-      ] as never,
-      lastAssistant: silentAssistant,
-      currentAttemptAssistant: silentAssistant,
-      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-      currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-    });
-
-    const request = (runParams: {
-      trigger: "heartbeat" | "user";
-      terminalReplyExpectation?: "required";
-    }) =>
-      resolveSettledTurnFinalizationRequest({
-        runParams: {
-          sessionId: "session:settled-silent",
-          runId: "run:settled-silent",
-          allowEmptyAssistantReplyAsSilent: true,
-          ...runParams,
-        } as never,
-        attempt,
-        activeErrorContext: { provider: "openai", model: "gpt-5.6-luna" },
-        modelApi: "openai-responses",
-        executionContract: undefined,
-        payloadsWithToolMedia: [],
-        hasTerminalToolPresentation: false,
-        terminalState: resolveEmbeddedRunAttemptTerminalState({
-          attempt,
-          assistant: silentAssistant,
-        }),
-        settledTurnFinalizationAvailable: true,
-      });
-
-    expect(request({ trigger: "heartbeat" })).toBeNull();
-    expect(request({ trigger: "user", terminalReplyExpectation: "required" })).toBeNull();
-  });
-
-  it("requires an available finalizer and no visible structured error", () => {
-    const assistant = buildEmbeddedRunnerAssistant({
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "tool-1", name: "exec", arguments: {} }],
-    });
-    const attempt = makeEmbeddedRunnerAttempt({
-      assistantTexts: [],
-      toolMetas: [{ toolName: "exec", isError: true, replaySafe: false }],
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      messagesSnapshot: [
-        assistant,
-        { role: "toolResult", toolCallId: "tool-1", toolName: "exec", isError: true } as never,
-      ],
-      lastAssistant: assistant,
-      currentAttemptAssistant: assistant,
-      lastToolError: { toolName: "exec", error: "post-processing error" },
-    });
-    const terminalState = resolveEmbeddedRunAttemptTerminalState({ attempt, assistant });
-    const request = (overrides: {
-      payloadsWithToolMedia?: Parameters<
-        typeof resolveSettledTurnFinalizationRequest
-      >[0]["payloadsWithToolMedia"];
-      settledTurnFinalizationAvailable?: boolean;
-    }) =>
-      resolveSettledTurnFinalizationRequest({
-        runParams: {
-          sessionId: "session:settled-policy",
-          runId: "run:settled-policy",
-          trigger: "user",
-          terminalReplyExpectation: "required",
-        } as never,
-        attempt,
-        activeErrorContext: { provider: "openai", model: "gpt-5.6-luna" },
-        modelApi: "openai-responses",
-        executionContract: undefined,
-        payloadsWithToolMedia: overrides.payloadsWithToolMedia ?? [],
-        hasTerminalToolPresentation: false,
-        terminalState,
-        settledTurnFinalizationAvailable: overrides.settledTurnFinalizationAvailable ?? true,
-      });
-
-    expect(
-      request({
-        payloadsWithToolMedia: [
-          {
-            text: "Review the failed operation.",
-            isError: true,
-            channelData: { structuredError: true },
-          },
-        ],
-      }),
-    ).toBeNull();
-    expect(request({ settledTurnFinalizationAvailable: false })).toBeNull();
-    expect(
-      request({ payloadsWithToolMedia: [{ text: "⚠️ 🛠️ Exec failed", isError: true }] }),
-    ).toContain(SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION);
-  });
-});
 
 describe("prepareTerminalWithSettledTurnFinalization", () => {
-  let admission: ReturnType<typeof prepareSystemAgentRunAdmission>;
-  beforeEach(async () => {
-    backendMocks.runSettledFinalization.mockReset();
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockReset();
-    admission = prepareSystemAgentRunAdmission({}, "run-settled", "main", "finalization-test");
-    admittedRunContext = await admission.admit("embedded");
-  });
-  afterEach(() => {
-    admission.close();
-    vi.useRealTimers();
-  });
+  afterEach(() => vi.useRealTimers());
 
-  it.each([false, true])(
-    "finalizes an empty post-tool turn only when media was not delivered (delivered: %s)",
-    async (hasToolMediaBlockReply) => {
-      const assistant = buildEmbeddedRunnerAssistant({ content: [] });
-      const attempt = makeEmbeddedRunnerAttempt({
-        assistantTexts: [],
+  it.each([
+    [undefined, SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", SILENT_REPLY_TOKEN, false],
+    ["plugins.install", SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", "", true],
+  ] as const)(
+    "settles an inline view in webchat (source=%s, final=%j, generates a reply=%s)",
+    async (sourceTool, finalText, shouldFinalize) => {
+      const inputProvenance = sourceTool
+        ? { kind: "internal_system" as const, sourceTool }
+        : undefined;
+      const callId = "show-card";
+      const toolName = "show_connection";
+      const view = {
+        pluginId: "fixture",
+        viewId: "connection",
+        version: 1,
+        payload: {},
+        summary: "Connection controls.",
+      };
+      const assistant = textAssistant(finalText);
+      const messages = [
+        callAssistant([callId, toolName]),
+        {
+          ...makeTextToolResult(callId, toolName, view.summary, false, 1),
+          details: {
+            pluginInlineView: view,
+            pluginInlineViewInvocation: { pluginId: view.pluginId, toolCallId: callId, toolName },
+          },
+        },
+        assistant,
+      ];
+      const attempt = makeAttempt({
+        messagesSnapshot: messages,
+        settledTurnFinalizationContext: { source: "openclaw-transcript", messages },
+        assistantTexts: finalText ? [finalText] : [],
         lastAssistant: assistant,
         currentAttemptAssistant: assistant,
-        toolMetas: [{ toolName: "tts", isError: false, replaySafe: false }],
+        currentAttemptCompletedAssistant: assistant,
+        toolMetas: [{ toolCallId: callId, toolName, replaySafe: false }],
         itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-        hasToolMediaBlockReply,
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
       });
-      backendMocks.runSettledFinalization.mockResolvedValueOnce({
-        outcome: "answered",
-        result: {
-          assistant: buildEmbeddedRunnerAssistant({
-            content: [{ type: "text", text: "The tool run finished." }],
-          }),
-        },
+      const input = finalizationInput(attempt, {
+        trigger: "user",
+        messageChannel: "webchat",
+        inputProvenance,
+        terminalReplyExpectation: resolveSourceReplyExpectation({
+          ctx: { Provider: "webchat", InputProvenance: inputProvenance },
+          cfg: {},
+        }),
+        sourceReplyDeliveryMode: "automatic",
       });
-
-      const result = await prepareTerminalWithSettledTurnFinalization(finalizationInput(attempt));
-
-      if (hasToolMediaBlockReply) {
-        expect(backendMocks.runSettledFinalization).not.toHaveBeenCalled();
-        expect(result.finalizationOutcome).toBe("not-attempted");
-        expect(result.attempt).toBe(attempt);
-        expect(result.prepared.payloadsWithToolMedia).toEqual([]);
+      backendMocks.finalize.mockResolvedValue(finalizationReply("answered", "Recovered reply."));
+      const settled = await finalize(input);
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(shouldFinalize ? 1 : 0);
+      expect(settled.finalizationOutcome).toBe(shouldFinalize ? "answered" : "not-attempted");
+      const resolved = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          runParams: input.terminalBase.runParams,
+          attempt: settled.attempt,
+          prepared: settled.prepared,
+          terminalState: settled.terminalState,
+          settledTurnFinalizationOutcome: settled.finalizationOutcome,
+        }),
+      );
+      assert(resolved.action === "complete");
+      expect(resolved.result.meta.error).toBeUndefined();
+      if (shouldFinalize) {
+        expect(resolved.result.payloads?.map((p) => p.text)).toEqual(["Recovered reply."]);
       } else {
-        expect(backendMocks.runSettledFinalization).toHaveBeenCalledOnce();
-        expect(result.finalizationOutcome).toBe("answered");
-        expect(result.prepared.payloadsWithToolMedia).toEqual([
-          expect.objectContaining({ text: "The tool run finished." }),
-        ]);
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+        expect(resolved.result.payloads).toBeUndefined();
       }
     },
   );
 
-  it("replaces a settled failed-tool warning with failure-honest final output", async () => {
-    const attempt = settledFailedAttempt();
-    const finalAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "The exec tool failed: post-processing error." }],
+  it.each<{ name: string; usage: NormalizedUsage; expected?: number }>([
+    {
+      name: "recorded zero",
+      usage: { input: 100, cost: { total: 0, totalOrigin: "provider-billed" } },
+      expected: 0,
+    },
+    {
+      name: "recorded paid",
+      usage: { input: 100, cost: { total: 0.007, totalOrigin: "provider-billed" } },
+      expected: 0.007,
+    },
+    { name: "final unknown", usage: { input: 100, costStatus: "unavailable" } },
+  ])("settles $name before optional pricing", async ({ usage, expected }) => {
+    using source = vi.spyOn(modelsConfig, "captureModelsJsonCostSource");
+    const input = finalizationInput(settledAttempt(false), {
+      resolveReplyDelivery: async () => "delivered",
     });
-    backendMocks.runSettledFinalization.mockResolvedValueOnce({
-      outcome: "answered",
-      result: {
-        assistant: finalAssistant,
-        usage: finalAssistant.usage,
-        diagnosticTrace: { traceId: "trace-final", spanId: "span-final" },
-      },
-    });
-
-    const result = await prepareTerminalWithSettledTurnFinalization(finalizationInput(attempt));
-
-    expect(backendMocks.runSettledFinalization).toHaveBeenCalledOnce();
-    const [preparedAttempt, settledAttempt] =
-      backendMocks.runSettledFinalization.mock.calls[0] ?? [];
-    expect(preparedAttempt).toMatchObject({
-      operation: "settled-tool-finalization",
-      disableTools: true,
-      skipPreparedUserTurnMessage: true,
-      suppressNextUserMessagePersistence: true,
-      initialReplayState: { replayInvalid: false, hadPotentialSideEffects: false },
-    });
-    expect(settledAttempt).toBe(attempt);
-    expect(result.finalizationOutcome).toBe("answered");
-    expect(result.prepared.payloadsWithToolMedia).toEqual([
-      expect.objectContaining({ text: "The exec tool failed: post-processing error." }),
-    ]);
-    expect(getReplyPayloadMetadata(result.prepared.payloadsWithToolMedia?.[0] ?? {})).toMatchObject(
-      {
-        deliverDespiteSourceReplySuppression: true,
-      },
-    );
-    expect(result.attempt).toMatchObject({
-      latestMcpAppChannelView: { viewId: "view-after-tools" },
-      successfulCronAdds: 1,
-      successfulNestedToolNames: ["memory_search"],
-      codeModeEngaged: true,
-      itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-    });
-    expect(result.prepared.agentMeta).toMatchObject({
-      codeModeEngaged: true,
-      assistantTurns: 2,
-      bridgeCalls: { search: 1, describe: 2, call: 3 },
-    });
-    expect(result.prepared.failureSignal).toEqual({
-      kind: "execution_denied",
-      source: "tool",
-      toolName: "exec",
-      code: "SYSTEM_RUN_DENIED",
-      message: "post-processing error",
-      fatalForCron: true,
-    });
+    mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, usage);
+    const result = await finalize(input);
+    expect(result.prepared.agentMeta.costUsd).toBe(expected);
+    expect(result.prepared.agentMeta.usage?.cost).toEqual(usage.cost);
+    expect(source).not.toHaveBeenCalled();
+    expect(backendMocks.finalize).not.toHaveBeenCalled();
   });
 
-  it("preserves the settled runtime context window through isolated finalization", async () => {
-    const attempt = {
-      ...settledFailedAttempt(),
+  it.each(["delivered", "pending", "missing"] as const)(
+    "requests settled context only when source delivery is missing (%s)",
+    async (delivery) => {
+      const attempt = settledAttempt(false);
+      const context = attempt.settledTurnFinalizationContext;
+      attempt.settledTurnFinalizationContext = { source: "unavailable" };
+      const input = finalizationInput(attempt);
+      input.terminalBase.runParams.resolveReplyDelivery = async () => delivery;
+      const capture = vi.fn(async () => context);
+      backendMocks.finalize.mockResolvedValue(
+        finalizationReply("answered", "The tools completed successfully.", {
+          assistantTranscriptOwned: true,
+        }),
+      );
+      await requestSettledTurnFinalizationContext(
+        { ...input.terminalBase, ...input.initial, lastRunPromptUsage: input.lastRunPromptUsage },
+        input.finalization,
+        capture,
+      );
+      const result = await finalize(input);
+      const missing = delivery === "missing";
+      expect(capture).toHaveBeenCalledTimes(missing ? 1 : 0);
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(missing ? 1 : 0);
+      expect(result.finalizationOutcome).toBe(missing ? "answered" : "not-attempted");
+      if (missing) {
+        expect(attempt.settledTurnFinalizationContext).toBe(context);
+        expect(result.attempt.assistantTexts).toEqual(["The tools completed successfully."]);
+      }
+    },
+  );
+
+  function cutOffAttempt(stopReason: "length" | "stop") {
+    const attempt = settledAttempt(false);
+    const cutOff = textAssistant(undefined, {
+      stopReason,
+      content: [{ type: "thinking", thinking: "Next", thinkingSignature: "opaque" }],
+    });
+    return Object.assign(attempt, {
+      lastAssistant: cutOff,
+      currentAttemptAssistant: cutOff,
+      currentAttemptCompletedAssistant: cutOff,
+      messagesSnapshot: [...attempt.messagesSnapshot, cutOff],
+    });
+  }
+
+  it.each(["length", "stop"] as const)(
+    "labels a recovered summary only when the settled turn was cut off (%s)",
+    async (stopReason) => {
+      backendMocks.finalize.mockResolvedValueOnce(
+        finalizationReply("answered", "All steps are complete."),
+      );
+
+      const result = await finalize(finalizationInput(cutOffAttempt(stopReason)));
+
+      expect(result.finalizationOutcome).toBe("answered");
+      expect(result.prepared.payloadsWithToolMedia?.map((payload) => payload.text)).toEqual(
+        stopReason === "length"
+          ? ["All steps are complete.", CUT_OFF_SUMMARY_NOTICE_TEXT]
+          : ["All steps are complete."],
+      );
+    },
+  );
+
+  it("asks the tools-off finalizer to name edits made after the last check", async () => {
+    const finalizeReasoningOnlyStop = async (edited: boolean) => {
+      const uncheckedFileChanges = createUncheckedFileChanges();
+      uncheckedFileChanges.observe({ toolName: "exec", command: { exited: true } });
+      if (edited) {
+        uncheckedFileChanges.observe({ toolName: "apply_patch", changedPaths: ["src/parse.py"] });
+      }
+      const input = finalizationInput(cutOffAttempt("stop"));
+      Object.assign(input.finalization.preparedAttempt, {
+        oneShotCliRun: true,
+        completionCheck: { unfinishedPlan: false, uncheckedFileChanges },
+      });
+      const answer = edited
+        ? "Fixed the parser. The src/parse.py edit after the last test run is untested."
+        : "Fixed the parser and the tests pass.";
+      backendMocks.finalize.mockClear();
+      backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", answer));
+      const result = await finalize(input);
+      return {
+        requests: backendMocks.finalize.mock.calls.length,
+        prompt: String(backendMocks.finalize.mock.calls[0]?.[0]?.prompt),
+        tools: backendMocks.finalize.mock.calls[0]?.[0]?.disableTools,
+        payloads: result.prepared.payloadsWithToolMedia?.map((payload) => payload.text),
+        laterNotice: uncheckedFileChanges.takeNotice(),
+      };
+    };
+
+    const checked = await finalizeReasoningOnlyStop(false);
+    const edited = await finalizeReasoningOnlyStop(true);
+
+    expect(checked.prompt).not.toContain("Runtime notice");
+    expect(edited.prompt).toBe(
+      `${checked.prompt}\n\nRuntime notice: 1 file changed after your last command ran (src/parse.py). Say which of these changes are untested in your final answer.`,
+    );
+    expect(edited.requests).toBe(checked.requests);
+    expect(edited.requests).toBe(1);
+    expect(edited.tools).toBe(true);
+    expect(edited.payloads).toEqual([
+      "Fixed the parser. The src/parse.py edit after the last test run is untested.",
+    ]);
+    expect(edited.laterNotice).toBeUndefined();
+  });
+
+  it("holds the cut-off notice back with a summary whose source reply was already delivered", async () => {
+    const input = finalizationInput(cutOffAttempt("length"));
+    input.terminalBase.runParams.resolveReplyDelivery = vi
+      .fn()
+      .mockResolvedValueOnce("missing")
+      .mockResolvedValue("delivered");
+    backendMocks.finalize.mockResolvedValueOnce(
+      finalizationReply("answered", "All steps are complete."),
+    );
+
+    const result = await finalize(input);
+
+    expect(result.finalizationOutcome).toBe("answered");
+    expect(result.prepared.payloadsWithToolMedia ?? []).toEqual([]);
+  });
+
+  it.each(["answered", "empty"] as const)(
+    "carries only a real finalizer answer across message-tool-only suppression (%s)",
+    async (outcome) => {
+      const attempt = settledAttempt(false);
+      attempt.messagingToolSentTargets = [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ];
+      attempt.messagingToolSentTexts = ["Started the run, I will report back."];
+      attempt.sourceReplyDeliveryState = "missing";
+      attempt.settledTurnFinalizationContext = { source: "harness", data: [] } as never;
+      const input = finalizationInput(attempt, { sourceReplyDeliveryMode: "message_tool_only" });
+      backendMocks.finalize.mockResolvedValueOnce(
+        outcome === "answered"
+          ? finalizationReply("answered", "Update: shipped.")
+          : finalizationReply("empty"),
+      );
+
+      const result = await finalize(input);
+
+      if (outcome === "answered") {
+        expect(result.finalizationOutcome).toBe("answered");
+        expectPayload(result, { text: "Update: shipped." });
+        expect(
+          getReplyPayloadMetadata(result.prepared.payloadsWithToolMedia![0]!)
+            ?.deliverDespiteSourceReplySuppression,
+        ).toBe(true);
+      } else {
+        expect(result.finalizationOutcome).toBe("failed");
+        expect(result.prepared.finalAssistantVisibleText).toBe("");
+        expect(
+          (result.prepared.payloadsWithToolMedia ?? []).filter(
+            (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression,
+          ),
+        ).toEqual([]);
+      }
+    },
+  );
+
+  it("does not finalize an empty post-tool turn when media was delivered", async () => {
+    const assistant = textAssistant();
+    const attempt = makeAttempt({
+      assistantTexts: [],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      toolMetas: [{ toolName: "tts", isError: false, replaySafe: false }],
+      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      hasToolMediaBlockReply: true,
+    });
+    const result = await finalize(finalizationInput(attempt));
+
+    expect(backendMocks.finalize).not.toHaveBeenCalled();
+    expect(result.finalizationOutcome).toBe("not-attempted");
+    expect(result.prepared.payloadsWithToolMedia).toEqual([]);
+  });
+
+  it.each([
+    { delivery: "delivered", observation: "absent", expected: "delivered" },
+    { delivery: "delivered", observation: "missing", expected: "delivered" },
+    { delivery: "pending", observation: "absent", expected: "pending" },
+    { delivery: "pending", observation: "missing", expected: "pending" },
+    { delivery: "pending", observation: "delivered", expected: "delivered" },
+    { delivery: "missing", observation: "absent", expected: "missing" },
+    { delivery: "missing", observation: "delivered", expected: "delivered" },
+    { delivery: "progress", observation: "absent", expected: "missing" },
+    { delivery: "progress", observation: "delivered", expected: "delivered" },
+  ] as const)(
+    "uses reconciled $delivery custody with an $observation observer for finalization",
+    async ({ delivery, observation, expected }) => {
+      const attempt = settledAttempt(false);
+      attempt.sourceReplyDeliveryState = delivery === "progress" ? undefined : delivery;
+      attempt.messagingToolSentTargets = [
+        {
+          tool: "message",
+          provider: "fixture",
+          to: "source",
+          sourceReplyFinal: delivery !== "progress",
+        },
+      ];
+      attempt.didSendViaMessagingTool = true;
+      const input = finalizationInput(attempt);
+      if (observation !== "absent") {
+        input.terminalBase.runParams.resolveReplyDelivery = vi.fn(async () => observation);
+      }
+      const reply = finalizationReply("answered", "The final answer.");
+      backendMocks.finalize.mockResolvedValueOnce({
+        ...reply,
+        result: { ...reply.result, usage: reply.result.assistant.usage },
+      });
+
+      const result = await finalize(input);
+
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(expected === "missing" ? 1 : 0);
+      expect(result.finalizationOutcome).toBe(
+        expected === "missing" ? "answered" : "not-attempted",
+      );
+      expect(result.prepared.replyDeliveryState).toBe(expected);
+      if (expected !== "missing") {
+        expect(result.attempt).toBe(attempt);
+      }
+    },
+  );
+
+  it("preserves classified stream failure after commentary when finalization stays empty", async () => {
+    const commentary = "I am saving the note.";
+    const base = providerFailure({ assistantTexts: [commentary] });
+    const toolAssistant = base.messagesSnapshot[1];
+    if (toolAssistant?.role !== "assistant" || !base.currentAttemptCompletedAssistant) {
+      throw new Error("Missing assistant fixture");
+    }
+    toolAssistant.content.unshift({ type: "text", text: commentary });
+    base.currentAttemptCompletedAssistant.errorMessage = "Stream ended without finish_reason";
+    base.terminal = {
+      kind: "failed",
+      source: "prompt",
+      error: new Error("Stream ended without finish_reason"),
+    };
+    const attempt = projectFailure(base);
+    expect(attempt.settledTurnFinalizationContext).toBeDefined();
+    backendMocks.finalize.mockResolvedValue(finalizationReply("empty"));
+    const input = finalizationInput(attempt);
+    input.terminalBase.runParams.trigger = "user";
+    input.finalization.modelApi = "openai-completions";
+
+    const result = await finalize(input);
+
+    expect(result.finalizationOutcome).toBe("failed");
+    expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(2);
+    expectPayload(result, { text: "LLM request timed out.", isError: true });
+  });
+
+  it("preserves the command failure when summary recovery stays empty", async () => {
+    const attempt = settledAttempt();
+    attempt.terminal = { kind: "ok" };
+    attempt.lastToolError = { toolName: "exec", error: "Command exited with code 127" };
+    backendMocks.finalize.mockResolvedValue(finalizationReply("empty"));
+
+    const result = await finalize(finalizationInput(attempt));
+
+    expect(result.finalizationOutcome).toBe("failed");
+    expect(result.attempt).toBe(attempt);
+    expectPayload(result, { text: expect.stringContaining("failed"), isError: true });
+    expect(transcriptMocks.append).not.toHaveBeenCalled();
+  });
+
+  it("preserves runtime context and model selection through isolated finalization", async () => {
+    const runtimeModelSelection = { provider: "openai", model: "native-selected-model" };
+    const runtimeContext = {
       agentHarnessId: "codex",
+      runtimeModelSelection,
       contextTokens: 1_000_000,
       contextTokensSource: "runtime" as const,
     };
+    const attempt = { ...settledAttempt(), ...runtimeContext };
     const input = finalizationInput(attempt);
     input.terminalBase.outerContextTokenMeta = { contextTokens: 272_000 };
     input.finalization.preparedAttempt.agentHarnessId = "codex";
@@ -477,55 +515,49 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       resolvedRef: { provider: "openai", modelId: "gpt-5.6-luna" },
       auth: { credentialSource: { kind: "profile" } },
     } as never;
-    const finalAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "The exec tool failed: post-processing error." }],
+    const finalAssistant = textAssistant("The exec tool failed: post-processing error.", {
+      provider: "host-finalizer",
+      model: "summary-model",
     });
-    backendMocks.runSettledFinalization.mockResolvedValueOnce({
-      outcome: "answered",
-      result: {
+    backendMocks.finalize.mockResolvedValueOnce(
+      finalizationReply("answered", "The exec tool failed: post-processing error.", {
         assistant: finalAssistant,
         usage: finalAssistant.usage,
         diagnosticTrace: { traceId: "trace-final", spanId: "span-final" },
-      },
-    });
+      }),
+    );
 
-    const result = await prepareTerminalWithSettledTurnFinalization(input);
+    const result = await finalize(input);
 
     expect(result.attempt).toMatchObject({
-      agentHarnessId: "codex",
+      ...runtimeContext,
       modelAttempt: {
         provider: "openai",
         model: "gpt-5.6-luna",
         credentialSource: { kind: "profile" },
       },
-      contextTokens: 1_000_000,
-      contextTokensSource: "runtime",
     });
     expect(result.prepared.agentMeta).toMatchObject({
-      agentHarnessId: "codex",
+      ...runtimeContext,
+      provider: "host-finalizer",
+      model: "summary-model",
       credentialSource: { kind: "profile" },
-      contextTokens: 1_000_000,
-      contextTokensSource: "runtime",
     });
   });
 
   it("retries empty finalization with fresh controls and retires prior timeout and Stop callbacks", async () => {
     vi.useFakeTimers();
-    const attempt = settledFailedAttempt();
+    const attempt = settledAttempt();
     const input = finalizationInput(attempt);
     const factory = vi.mocked(input.finalization.createAttemptControls);
-    const { close, ...retiredControls } = factory({ admittedRunContext });
+    const { close, ...retiredControls } = factory({ admittedRunContext: getContext() });
     close();
     factory.mockClear();
     Object.assign(input.finalization.preparedAttempt, retiredControls, {
       abortSignal: AbortSignal.abort(new Error("original attempt timed out")),
     });
-    const emptyAssistant = buildEmbeddedRunnerAssistant({ content: [] });
-    const finalAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "The command completed successfully." }],
-    });
     let firstAttempt: EmbeddedRunAttemptParams;
-    backendMocks.runSettledFinalization
+    backendMocks.finalize
       .mockImplementationOnce(async (params: EmbeddedRunAttemptParams) => {
         firstAttempt = params;
         expect(params.abortSignal?.aborted).toBe(false);
@@ -533,7 +565,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
         expect(params.onAttemptTimeout).not.toBe(retiredControls.onAttemptTimeout);
         expect(params.onAttemptDeadlineChanged).not.toBe(retiredControls.onAttemptDeadlineChanged);
         params.onAttemptTimeout?.(new Error("first finalizer timed out while settling"));
-        return { outcome: "empty", result: { assistant: emptyAssistant } };
+        return finalizationReply("empty");
       })
       .mockImplementationOnce(async (params: EmbeddedRunAttemptParams) => {
         expect(params.onAttemptAbort).not.toBe(firstAttempt.onAttemptAbort);
@@ -544,20 +576,14 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
         firstAttempt.onAttemptDeadlineChanged?.({ kind: "bounded", deadlineAtMs: Date.now() });
         await vi.advanceTimersByTimeAsync(EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS + 1);
         expect(params.abortSignal?.aborted).toBe(false);
-        return { outcome: "answered", result: { assistant: finalAssistant } };
+        return finalizationReply("answered", "The command completed successfully.");
       });
 
-    const result = await prepareTerminalWithSettledTurnFinalization(input);
+    const result = await finalize(input);
 
     expect(factory).toHaveBeenCalledTimes(2);
-    expect(backendMocks.runSettledFinalization.mock.calls).toEqual([
-      [expect.objectContaining({ disableTools: true }), attempt, expect.anything()],
-      [expect.objectContaining({ disableTools: true }), attempt, expect.anything()],
-    ]);
     expect(result.finalizationOutcome).toBe("answered");
-    expect(result.prepared.payloadsWithToolMedia).toEqual([
-      expect.objectContaining({ text: "The command completed successfully." }),
-    ]);
+    expectPayload(result, { text: "The command completed successfully." });
     expect(result.prepared.agentMeta).toMatchObject({ assistantTurns: 3 });
     for (const controls of factory.mock.results) {
       if (controls.type === "return") {
@@ -570,149 +596,175 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   });
 
   it.each([
-    { timeoutMs: 60_000, initialTimeoutMs: 60_000 },
-    { timeoutMs: 0, initialTimeoutMs: MAX_TIMER_TIMEOUT_MS },
-  ])(
-    "seeds the normalized $timeoutMs budget when the finalizer publishes no deadline",
-    async ({ timeoutMs, initialTimeoutMs }) => {
-      const input = finalizationInput(settledFailedAttempt());
-      input.finalization.preparedAttempt.timeoutMs = timeoutMs;
-      backendMocks.runSettledFinalization.mockResolvedValueOnce({
-        outcome: "answered",
-        result: {
-          assistant: buildEmbeddedRunnerAssistant({ content: [{ type: "text", text: "Done." }] }),
-        },
-      });
+    { name: "successful tools", failed: false },
+    { name: "failed tool", failed: true },
+  ])("preserves tool totals through tool-free finalization ($name)", async ({ failed }) => {
+    const attempt = settledAttempt(failed);
+    const input = finalizationInput(attempt);
+    const { usageAccumulator } = input.terminalBase;
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, { calls: 1, tools: ["glob"] });
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, buildTraceToolSummary(attempt));
+    const expected = {
+      calls: 3,
+      tools: ["glob", "read", "exec"],
+      failures: Number(failed),
+      ...(failed ? { unresolvedError: { toolName: "exec" } } : {}),
+    };
+    backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", "Done."));
 
-      const result = await prepareTerminalWithSettledTurnFinalization(input);
+    const result = await finalize(input);
 
-      expect(input.finalization.createAttemptControls).toHaveBeenCalledExactlyOnceWith({
-        admittedRunContext: input.terminalBase.runParams.admittedRunContext,
-        abortSignal: input.finalization.abortSignal,
-        initialTimeoutMs,
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+    expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+    expect(result.finalizationOutcome).toBe("answered");
+    expect(result.prepared.runToolSummary).toStrictEqual(expected);
+    expect(usageAccumulator.toolSummary?.calls).toBe(expected.calls);
+  });
+
+  it("normalizes an unlimited budget when the finalizer publishes no deadline", async () => {
+    const input = finalizationInput();
+    input.finalization.preparedAttempt.timeoutMs = 0;
+    backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", "Done."));
+
+    const result = await finalize(input);
+
+    expect(input.finalization.createAttemptControls).toHaveBeenCalledExactlyOnceWith({
+      admittedRunContext: input.terminalBase.runParams.admittedRunContext,
+      abortSignal: input.finalization.abortSignal,
+      initialTimeoutMs: MAX_TIMER_TIMEOUT_MS,
+    });
+    expect(result.finalizationOutcome).toBe("answered");
+  });
+
+  it.each([
+    ["success", () => settledAttempt(false), undefined, SILENT_REPLY_TOKEN],
+    ["provider error", providerFailure, CONNECTION_ERROR, SILENT_REPLY_TOKEN],
+    ["blank output", providerFailure, CONNECTION_ERROR, ""],
+    ["failed tool", settledAttempt, "Exec failed", SILENT_REPLY_TOKEN],
+  ] as const)(
+    "honors the finalization silence contract: %s",
+    async (_name, createAttempt, errorText, text) => {
+      const silent = text === SILENT_REPLY_TOKEN;
+      const attempt = createAttempt();
+      const input = finalizationInput(attempt, {
+        trigger: "user",
+        sourceReplyDeliveryMode: "automatic",
       });
-      expect(result.finalizationOutcome).toBe("answered");
+      backendMocks.finalize.mockResolvedValue(finalizationReply("empty", text));
+      const result = await finalize(input);
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(silent ? 1 : 2);
+      expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
+      if (!errorText) {
+        expect(result.finalizationOutcome).toBe("answered");
+        expect(result.attempt.assistantTexts).toEqual([]);
+        expect(result.prepared.payloadsWithToolMedia ?? []).toEqual([]);
+      } else {
+        expect(result.finalizationOutcome).toBe("failed");
+        expect(result.attempt).toBe(attempt);
+        expect(result.terminalState).toBe(input.initial.terminalState);
+        expectPayload(result, {
+          isError: true,
+          text: expect.stringContaining(errorText),
+        });
+        if (attempt.lastToolError) {
+          expect(result.prepared.attemptToolSummary).toMatchObject({
+            failures: 1,
+            unresolvedError: { toolName: "exec" },
+          });
+        }
+      }
+      expect(transcriptMocks.append).not.toHaveBeenCalled();
     },
   );
 
-  it("persists fallback with the queue signal after the original attempt aborts", async () => {
-    const attempt = settledFailedAttempt();
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
+  it("does not accept authored silence after an original timeout", async () => {
+    const attempt = providerFailure();
+    attempt.terminal = { kind: "timeout", phase: "prompt", source: "idle" };
+    const input = finalizationInput(attempt, {
+      trigger: "user",
+      sourceReplyDeliveryMode: "automatic",
     });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
-    });
+    backendMocks.finalize.mockResolvedValue(finalizationReply("empty", SILENT_REPLY_TOKEN));
 
-    const input = finalizationInput(attempt);
-    input.finalization.preparedAttempt.abortSignal = AbortSignal.abort(
-      new Error("original attempt timed out"),
-    );
-    input.finalization.preparedAttempt.sessionKey = "agent:main:settled";
-    input.finalization.preparedAttempt.agentId = "main";
-    input.finalization.preparedAttempt.sessionTarget = {
-      agentId: "main",
-      expectedLifecycleRevision: "revision-a",
-      expectedWriterRunId: "run-settled",
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-    } as never;
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockResolvedValueOnce({
-      ok: true,
-      messageId: "fallback-message",
-    });
+    const result = await finalize(input);
 
-    const result = await prepareTerminalWithSettledTurnFinalization(input);
-
-    expect(backendMocks.runSettledFinalization).toHaveBeenCalledTimes(2);
-    expect(result.finalizationOutcome).toBe("completed-empty");
-    expect(result.prepared.payloadsWithToolMedia).toEqual([
-      expect.objectContaining({ text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }),
-    ]);
-    expect(result.prepared.payloadsWithToolMedia?.[0]?.isError).not.toBe(true);
-    expect(getReplyPayloadMetadata(result.prepared.payloadsWithToolMedia?.[0] ?? {})).toMatchObject(
-      {
-        assistantTranscriptIdempotencyKey: "run-settled:settled-finalization-fallback",
-        assistantTranscriptOwned: true,
-        deliverDespiteSourceReplySuppression: true,
-        sessionWriterDeliveryAuthority: {
-          agentId: "main",
-          expectedLifecycleRevision: "revision-a",
-          expectedSessionId: "session-settled",
-          expectedWriterRunId: "run-settled",
-          sessionKey: "agent:main:settled",
-          storePath: "/tmp/sessions.json",
-        },
-      },
-    );
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).toHaveBeenCalledWith({
-      agentId: "main",
-      config: undefined,
-      expectedLifecycleRevision: "revision-a",
-      expectedWriterRunId: "run-settled",
-      idempotencyKey: "run-settled:settled-finalization-fallback",
-      signal: input.finalization.abortSignal,
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-      text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT,
-    });
-    expect(result.attempt).toMatchObject({
-      assistantTexts: [SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT],
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      toolMetas: attempt.toolMetas,
-    });
-    expect(result.prepared.agentMeta).toMatchObject({ assistantTurns: 3 });
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(2);
+    expect(result.finalizationOutcome).toBe("failed");
+    expect(result.attempt).toBe(attempt);
+    expect(isEmbeddedRunTerminalTimeout(result.terminalState.outcome)).toBe(true);
+    expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
+    expect(result.prepared.timedOutDuringPrompt).toBe(true);
+    expect(transcriptMocks.append).not.toHaveBeenCalled();
   });
 
-  it("preserves exhausted silent helper failure without synthesizing a fallback", async () => {
-    const attempt = settledFailedAttempt();
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
-    });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
-    });
-    const input = finalizationInput(attempt);
-    input.finalization.preparedAttempt.silentExpected = true;
+  it.each([
+    { trigger: "user", expectation: "required" },
+    { trigger: "cron", expectation: "optional" },
+    { trigger: "user", expectation: "result-required" },
+  ] as const)(
+    "settles empty $trigger/$expectation turns without persisting a synthetic answer",
+    async ({ trigger, expectation }) => {
+      const attempt = settledAttempt(false);
+      const emptyAssistant = textAssistant("");
+      backendMocks.finalize.mockResolvedValue(
+        finalizationReply("empty", undefined, {
+          assistant: emptyAssistant,
+          usage: emptyAssistant.usage,
+        }),
+      );
+      const input = finalizationInput(attempt, {
+        trigger,
+        sourceReplyDeliveryMode: "automatic",
+        terminalReplyExpectation: expectation,
+      });
 
-    const result = await prepareTerminalWithSettledTurnFinalization(input);
+      const result = await finalize(input);
 
-    expect(backendMocks.runSettledFinalization).toHaveBeenCalledTimes(2);
-    expect(result.finalizationOutcome).toBe("completed-empty");
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
-    expect(result.attempt.assistantTexts).toEqual([""]);
-    expect(result.attempt.toolMetas).toBe(attempt.toolMetas);
-    expect(result.prepared.payloadsWithToolMedia).not.toEqual([
-      expect.objectContaining({ text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }),
-    ]);
-  });
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(expectation === "optional" ? 0 : 2);
+      expect(result.finalizationOutcome).toBe(
+        expectation === "optional" ? "not-attempted" : "failed",
+      );
+      expect(result.prepared.payloadsWithToolMedia ?? []).toEqual([]);
+      expect(transcriptMocks.append).not.toHaveBeenCalled();
+      expect(result.attempt.assistantTexts).toEqual([]);
+      if (expectation === "required") {
+        const terminal = await resolveEmbeddedRunTerminal(
+          makeTerminalInput({
+            ...result.prepared,
+            attempt: result.attempt,
+            attemptAssistant: result.attemptAssistant,
+            terminalState: result.terminalState,
+            runParams: input.terminalBase.runParams,
+            settledTurnFinalizationOutcome: result.finalizationOutcome,
+            replayState: { hadPotentialSideEffects: true, replayInvalid: false },
+          }),
+        );
+        assert(terminal.action === "complete", "Expected completed failure");
+        expect(getReplyPayloadMetadata(terminal.result.payloads?.[0] ?? {})).toMatchObject({
+          assistantTranscriptOwned: true,
+        });
+      }
+    },
+  );
 
-  it("closes failed finalizer controls before delivering a host fallback", async () => {
+  it("closes failed finalizer controls while retaining the original failure", async () => {
     vi.useFakeTimers();
-    const attempt = settledFailedAttempt();
+    const attempt = settledAttempt();
     const input = finalizationInput(attempt);
-    backendMocks.runSettledFinalization.mockImplementationOnce(
-      async (params: EmbeddedRunAttemptParams) => {
-        params.onAttemptTimeout?.(new Error("finalizer timeout"));
-        throw new Error("finalizer failed");
-      },
-    );
+    backendMocks.finalize.mockImplementationOnce(async (params: EmbeddedRunAttemptParams) => {
+      params.onAttemptTimeout?.(new Error("finalizer timeout"));
+      throw new Error("finalizer failed");
+    });
 
-    const result = await prepareTerminalWithSettledTurnFinalization(input);
+    const result = await finalize(input);
     await vi.advanceTimersByTimeAsync(EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS + 1);
 
     expect(input.finalization.abortSignal.aborted).toBe(false);
-    expect(backendMocks.runSettledFinalization).toHaveBeenCalledOnce();
+    expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
+    expect(backendMocks.finalize).toHaveBeenCalledOnce();
     expect(result.finalizationOutcome).toBe("failed");
-    expect(result.attempt).not.toBe(attempt);
-    expect(result.prepared.payloadsWithToolMedia).toEqual([
-      expect.objectContaining({ text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }),
-    ]);
-    expect(result.prepared.payloadsWithToolMedia?.[0]?.isError).not.toBe(true);
+    expect(result.attempt).toBe(attempt);
+    expectPayload(result, { text: expect.stringContaining("failed"), isError: true });
     expect(result.prepared.failureSignal).toEqual({
       kind: "execution_denied",
       source: "tool",
@@ -721,265 +773,367 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       message: "post-processing error",
       fatalForCron: true,
     });
-    expect(result.attempt).toMatchObject({
-      assistantTexts: [SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT],
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      toolMetas: attempt.toolMetas,
-    });
+    expect(result.attempt.assistantTexts).toEqual([]);
   });
 
-  it.each([false, true])(
-    "uses the settled tool-batch identity for command-only fallback (context unavailable: %s)",
-    async (unavailable) => {
-      const assistant = buildEmbeddedRunnerAssistant({
-        model: "gpt-5.6-luna",
-        stopReason: "toolUse",
-        content: [{ type: "toolCall", id: "command-1", name: "exec", arguments: {} }],
-      });
-      const messagesSnapshot: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"] = [
-        { role: "user", content: "Run the command.", timestamp: 1 },
-        assistant,
-        {
-          role: "toolResult",
-          toolCallId: "command-1",
-          toolName: "exec",
-          content: [{ type: "text", text: "done" }],
-          isError: false,
-          timestamp: 3,
-        },
-      ];
-      const attempt = {
-        ...makeEmbeddedRunnerAttempt({
-          terminal: {
-            kind: "failed",
-            source: "prompt",
-            error: new Error("The provider is overloaded"),
-          },
-          sessionIdUsed: "session-settled",
-          sessionFileUsed: "/tmp/session-settled.jsonl",
-          messagesSnapshot,
-          toolMetas: [
-            { toolName: "exec", toolCallId: "command-1", isError: false, replaySafe: false },
-          ],
-          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-          currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
-          currentAttemptAssistant: undefined,
-          lastAssistant: undefined,
-          settledTurnFinalizationContext: unavailable
-            ? { source: "unavailable" }
-            : { source: "openclaw-transcript", messages: messagesSnapshot },
-        }),
-        successfulNestedToolNames: [],
-      };
-      const input = finalizationInput(attempt);
-      input.terminalBase.runParams.trigger = "user";
-      backendMocks.runSettledFinalization.mockRejectedValueOnce(new Error("finalizer failed"));
-
-      const result = await prepareTerminalWithSettledTurnFinalization(input);
-
-      expect(backendMocks.runSettledFinalization).toHaveBeenCalledOnce();
-      expect(result.finalizationOutcome).toBe("failed");
-      expect(result.prepared.payloadsWithToolMedia).toEqual([
-        expect.objectContaining({ text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }),
+  it.each(["failed", "stop", "length"] as const)(
+    "does not replace %s terminal ownership when cancellation arrives during delivery observation",
+    async (source) => {
+      const input = finalizationInput(source === "failed" ? undefined : cutOffAttempt(source));
+      const controller = new AbortController();
+      input.finalization.abortSignal = AbortSignal.any([
+        input.finalization.abortSignal,
+        controller.signal,
       ]);
-      expect(result.prepared.payloadsWithToolMedia?.[0]?.isError).not.toBe(true);
-      expect(result.prepared.failureSignal).toBeUndefined();
-      expect(result.attempt.currentAttemptAssistant).toMatchObject({
-        provider: assistant.provider,
-        model: assistant.model,
-      });
+      let observations = 0;
+      input.terminalBase.runParams.resolveReplyDelivery = async () => {
+        if (++observations === 2) {
+          controller.abort(new Error("cancelled before acceptance"));
+        }
+        return "missing";
+      };
+      const text = "The completed tools produced a result.";
+      backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", text));
+      await expect(finalize(input)).rejects.toThrow();
+      expect(observations).toBe(2);
+      expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
     },
   );
 
   it.each(["outer", "Stop"])(
     "preserves %s cancellation during finalization without a fallback",
     async (source) => {
-      const attempt = settledFailedAttempt();
+      const attempt = settledAttempt();
       const input = finalizationInput(attempt);
       const controller = new AbortController();
       input.finalization.abortSignal = AbortSignal.any([
         input.finalization.abortSignal,
         controller.signal,
       ]);
-      backendMocks.runSettledFinalization.mockImplementationOnce(
-        async (params: EmbeddedRunAttemptParams) => {
-          if (source === "outer") {
-            controller.abort(new Error("cancelled by user"));
-          } else {
-            params.onAttemptAbort?.();
-          }
-          params.abortSignal?.throwIfAborted();
-          throw new Error("finalizer cancellation did not propagate");
-        },
-      );
+      backendMocks.finalize.mockImplementationOnce(async (params: EmbeddedRunAttemptParams) => {
+        if (source === "outer") {
+          controller.abort(new Error("cancelled by user"));
+        } else {
+          params.onAttemptAbort?.();
+        }
+        params.abortSignal?.throwIfAborted();
+        throw new Error("finalizer cancellation did not propagate");
+      });
 
-      const result = await prepareTerminalWithSettledTurnFinalization(input);
+      const result = await finalize(input);
 
-      expect(backendMocks.runSettledFinalization).toHaveBeenCalledOnce();
+      expect(backendMocks.finalize).toHaveBeenCalledOnce();
       expect(input.finalization.abortSignal.aborted).toBe(true);
+      expect(input.terminalBase.runParams.onAttemptTerminalReplaced).not.toHaveBeenCalled();
       expect(result.finalizationOutcome).toBe("failed");
       expect(result.attempt).toBe(attempt);
       expect(result.prepared.payloadsWithToolMedia?.[0]).toMatchObject({ isError: true });
-      expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
+      expect(transcriptMocks.append).not.toHaveBeenCalled();
     },
   );
+});
 
-  it("preserves cancellation while fallback transcript persistence is pending", async () => {
-    const attempt = settledFailedAttempt();
-    const input = finalizationInput(attempt);
-    const controller = new AbortController();
-    input.finalization.abortSignal = controller.signal;
-    input.finalization.preparedAttempt.sessionKey = "agent:main:settled";
-    input.finalization.preparedAttempt.agentId = "main";
-    input.finalization.preparedAttempt.sessionTarget = {
-      agentId: "main",
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-    } as never;
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
+it.each(["pending", "missing"] as const)(
+  "carries %s custody through media preparation and terminal resolution",
+  async (observation) => {
+    const assistant = textAssistant();
+    const attempt = makeAttempt({
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      currentAttemptCompletedAssistant: assistant,
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: ["/tmp/current.pdf"],
+      messagingToolSourceReplyPayloads: [
+        { text: "Earlier committed reply.", sourceReplyFinal: true },
+      ],
+      answerSegments: [
+        {
+          textEnd: 0,
+          messageEnd: 1,
+          finalMessageStart: 1,
+          lastAssistant: textAssistant(),
+          sourceReplyDeliveryState: "delivered",
+        },
+      ],
     });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
+    const input = finalizationInput(attempt, {
+      trigger: "user",
+      sourceReplyDeliveryMode: "automatic",
+      resolveReplyDelivery: async () => observation,
     });
-
-    let markAppendStarted!: () => void;
-    const appendStarted = new Promise<void>((resolve) => {
-      markAppendStarted = resolve;
-    });
-    let releaseAppend!: () => void;
-    const appendRelease = new Promise<void>((resolve) => {
-      releaseAppend = resolve;
-    });
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockImplementationOnce(
-      async (params: { signal?: AbortSignal }) => {
-        markAppendStarted();
-        await appendRelease;
-        return params.signal?.aborted
-          ? { ok: false, reason: "cancelled", code: "blocked" }
-          : { ok: true, messageId: "fallback-message" };
-      },
-    );
-
-    const resultPromise = prepareTerminalWithSettledTurnFinalization(input);
-    await appendStarted;
-    controller.abort(new Error("cancelled by user"));
-    releaseAppend();
-    const result = await resultPromise;
-
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).toHaveBeenCalledWith(
-      expect.objectContaining({ signal: controller.signal }),
-    );
-    expect(result.finalizationOutcome).toBe("failed");
-    expect(result.attempt).toBe(attempt);
-    expect(result.prepared.payloadsWithToolMedia).not.toEqual([
-      expect.objectContaining({ text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }),
-    ]);
-  });
-
-  it("does not construct a fallback after its transcript writer is superseded", async () => {
-    const attempt = settledFailedAttempt();
-    const input = finalizationInput(attempt);
-    input.finalization.preparedAttempt.sessionKey = "agent:main:settled";
-    input.finalization.preparedAttempt.agentId = "main";
-    input.finalization.preparedAttempt.sessionTarget = {
-      agentId: "main",
-      expectedLifecycleRevision: "revision-a",
-      expectedWriterRunId: "run-settled",
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-    } as never;
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
-    });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
-    });
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockRejectedValueOnce(
-      new SessionTranscriptWriterClaimReboundError(),
-    );
-
-    await expect(prepareTerminalWithSettledTurnFinalization(input)).rejects.toBeInstanceOf(
-      SessionTranscriptWriterClaimReboundError,
-    );
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).toHaveBeenCalledOnce();
-  });
-
-  it("uses a fresh session's committed writer fence for fallback persistence", async () => {
-    const attempt = settledFailedAttempt();
-    const input = finalizationInput(attempt);
-    input.finalization.preparedAttempt.sessionKey = "agent:main:settled";
-    input.finalization.preparedAttempt.agentId = "main";
-    input.finalization.preparedAttempt.sessionTarget = {
-      agentId: "main",
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-    } as never;
-    Object.assign(input.finalization, {
-      sessionWriterFence: {
-        expectedLifecycleRevision: "revision-committed",
-        expectedWriterRunId: "run-settled",
-      },
-    });
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
-    });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
-    });
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockResolvedValueOnce({
-      ok: false,
-      code: "blocked",
-      reason: "writer replaced after the initial transcript commit",
-    });
-
-    await expect(prepareTerminalWithSettledTurnFinalization(input)).rejects.toBeInstanceOf(
-      SessionTranscriptWriterClaimReboundError,
-    );
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedLifecycleRevision: "revision-committed",
-        expectedWriterRunId: "run-settled",
+    const carry = createPendingToolMediaCarry();
+    carry.capture({ toolMediaUrls: ["/tmp/carried-current.pdf"] });
+    input.terminalBase.mergeToolMedia = carry.merge;
+    const finalizer = vi.spyOn(input.finalization.harness, "finalizeSettledTurn");
+    const settled = await finalize(input);
+    expect(finalizer).not.toHaveBeenCalled();
+    expect(settled.finalizationOutcome).toBe("not-attempted");
+    const resolved = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({
+        runParams: input.terminalBase.runParams,
+        attempt,
+        prepared: settled.prepared,
+        terminalState: settled.terminalState,
+        settledTurnFinalizationOutcome: settled.finalizationOutcome,
       }),
     );
+    if (resolved.action !== "complete") {
+      throw new Error("Expected terminal completion");
+    }
+    const payloads = resolved.result.payloads ?? [];
+    expect(payloads[0]?.text).toBe("Earlier committed reply.");
+    expect(getReplyPayloadMetadata(payloads[0]!)).toHaveProperty("sourceReplyTranscriptMirror");
+    if (observation === "pending") {
+      expect(payloads).toEqual([expect.objectContaining({ text: "Earlier committed reply." })]);
+      expect(payloads[0]?.mediaUrls).toBeUndefined();
+      expect(resolved.result.sourceReplyDeliveryState).toBe("pending");
+      input.terminalBase.runParams.resolveReplyDelivery = async () => "missing";
+      const released = await finalize(input);
+      expect(released.prepared.payloadsWithToolMedia?.flatMap((p) => p.mediaUrls ?? [])).toEqual(
+        expect.arrayContaining(["/tmp/current.pdf", "/tmp/carried-current.pdf"]),
+      );
+    } else {
+      expect(payloads.flatMap((p) => p.mediaUrls ?? [])).toEqual(
+        expect.arrayContaining(["/tmp/current.pdf", "/tmp/carried-current.pdf"]),
+      );
+    }
+  },
+);
+it("preserves a tool-authored source projection and its owned media while custody is pending", async () => {
+  const assistant = textAssistant(undefined, {
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "reply-tool", name: "report", arguments: {} }],
   });
-
-  it("does not construct a fallback after its fenced session entry is removed", async () => {
-    const attempt = settledFailedAttempt();
-    const input = finalizationInput(attempt);
-    input.finalization.preparedAttempt.sessionKey = "agent:main:settled";
-    input.finalization.preparedAttempt.agentId = "main";
-    input.finalization.preparedAttempt.sessionTarget = {
-      agentId: "main",
-      expectedLifecycleRevision: "revision-a",
-      expectedWriterRunId: "run-settled",
-      sessionId: "session-settled",
-      sessionKey: "agent:main:settled",
-      storePath: "/tmp/sessions.json",
-    } as never;
-    const emptyAssistant = buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "" }],
-    });
-    backendMocks.runSettledFinalization.mockResolvedValue({
-      outcome: "empty",
-      result: { assistant: emptyAssistant, usage: emptyAssistant.usage },
-    });
-    transcriptMocks.appendAssistantMirrorMessageByIdentity.mockResolvedValueOnce({
-      ok: false,
-      code: "blocked",
-      reason: "missing active session",
-    });
-
-    await expect(prepareTerminalWithSettledTurnFinalization(input)).rejects.toBeInstanceOf(
-      SessionTranscriptWriterClaimReboundError,
-    );
-    expect(transcriptMocks.appendAssistantMirrorMessageByIdentity).toHaveBeenCalledOnce();
+  const attempt = makeAttempt({
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+    sourceReplyDeliveryState: "missing",
+    toolMediaUrls: ["/tmp/unselected.pdf"],
+    messagingToolSourceReplyPayloads: [
+      {
+        text: "Committed tool reply.",
+        mediaUrls: ["/tmp/committed.pdf"],
+        sourceReplyFinal: true,
+        toolAuthored: true,
+        toolAuthoredForToolCallId: "reply-tool",
+      },
+    ],
+  });
+  const settled = await finalize(
+    finalizationInput(attempt, { resolveReplyDelivery: async () => "pending" }),
+  );
+  expect(settled.prepared.payloadsWithToolMedia).toEqual([
+    expect.objectContaining({ text: "Committed tool reply.", mediaUrls: ["/tmp/committed.pdf"] }),
+  ]);
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+    deliverDespiteSourceReplySuppression: true,
+    sourceReplyTranscriptMirror: { text: "Committed tool reply." },
   });
 });
+it("preserves a preceding input's answer while current delivery remains pending", async () => {
+  const current = textAssistant("Current answer.");
+  const attempt = makeAttempt({
+    lastAssistant: current,
+    currentAttemptAssistant: current,
+    currentAttemptCompletedAssistant: current,
+    sourceReplyDeliveryState: "missing",
+    assistantTexts: ["Earlier answer.", "Current answer."],
+    answerSegments: [
+      {
+        textEnd: 1,
+        messageEnd: 1,
+        finalMessageStart: 1,
+        lastAssistant: textAssistant("Earlier answer."),
+        sourceReplyDeliveryState: "missing",
+      },
+    ],
+  });
+  const settled = await finalize(
+    finalizationInput(attempt, {
+      sourceReplyDeliveryMode: "automatic",
+      resolveReplyDelivery: async () => "pending",
+    }),
+  );
+  expect(settled.prepared.payloadsWithToolMedia).toEqual([
+    expect.objectContaining({ text: "Earlier answer." }),
+  ]);
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+    precedingInputAnswer: true,
+  });
+});
+function steeredAttempt(currentText?: string) {
+  const earlier = textAssistant("Earlier answer.");
+  const toolCall = callAssistant(["tool-exec", "exec"]);
+  const toolResult = makeTextToolResult("tool-exec", "exec", "done", false, 3);
+  const current = currentText
+    ? textAssistant(currentText)
+    : textAssistant(undefined, {
+        content: [
+          { type: "thinking", thinking: "Internal reasoning.", thinkingSignature: "sig-1" },
+        ],
+      });
+  return makeAttempt({
+    lastAssistant: current,
+    currentAttemptAssistant: current,
+    currentAttemptCompletedAssistant: current,
+    assistantTexts: currentText ? ["Earlier answer.", currentText] : ["Earlier answer."],
+    answerSegments: [
+      {
+        textEnd: 1,
+        messageEnd: 1,
+        finalMessageStart: 1,
+        lastAssistant: earlier,
+        sourceReplyDeliveryState: "missing",
+      },
+    ],
+    messagesSnapshot: [
+      { role: "user", content: "First question", timestamp: 1 },
+      earlier,
+      { role: "user", content: "Steered follow-up", timestamp: 2 },
+      toolCall,
+      toolResult,
+      current,
+    ],
+    toolMetas: [{ toolName: "exec", isError: false, replaySafe: false }],
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    sourceReplyDeliveryState: "missing",
+  });
+}
+
+it("finalizes an unanswered steered follow-up after settled tools while preserving the earlier answer", async () => {
+  backendMocks.finalize.mockResolvedValueOnce(
+    finalizationReply("answered", "Steered follow-up answer."),
+  );
+  const attempt = steeredAttempt();
+  const settled = await finalize(finalizationInput(attempt));
+  expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+  expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+  expect(settled.finalizationOutcome).toBe("answered");
+  expect(settled.prepared.payloadsWithToolMedia).toEqual([
+    expect.objectContaining({ text: "Earlier answer." }),
+    expect.objectContaining({ text: "Steered follow-up answer." }),
+  ]);
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+    precedingInputAnswer: true,
+  });
+  expect(
+    getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)
+      ?.deliverDespiteSourceReplySuppression,
+  ).toBeUndefined();
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![1]!)).toMatchObject({
+    deliverDespiteSourceReplySuppression: true,
+  });
+});
+it.each([
+  ["current-input answer", "Current answer.", ["Earlier answer.", "Current answer."]],
+  ["intentional NO_REPLY", SILENT_REPLY_TOKEN, ["Earlier answer."]],
+] as const)(
+  "skips finalization when a steered follow-up already has %s",
+  async (_label, currentText, expectedTexts) => {
+    const settled = await finalize(finalizationInput(steeredAttempt(currentText)));
+    expect(backendMocks.finalize).not.toHaveBeenCalled();
+    expect(settled.finalizationOutcome).toBe("not-attempted");
+    const payloads = settled.prepared.payloadsWithToolMedia;
+    expect(payloads?.map((payload) => payload.text)).toEqual(expectedTexts);
+    expect(getReplyPayloadMetadata(payloads![0]!)).toMatchObject({ precedingInputAnswer: true });
+    for (const payload of payloads ?? []) {
+      expect(
+        getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression,
+      ).toBeUndefined();
+    }
+  },
+);
+it.each([
+  ["required", "missing", "phased"],
+  ["result-required", "missing", "empty"],
+  ["result-required", "pending-during-recovery", "plain"],
+] as const)(
+  "settles %s/%s/%s followed by NO_REPLY without replaying tools",
+  async (expectation, delivery, variant) => {
+    const batch = settledBatch(["send", "message"]);
+    const signedText = (text: string, id: string, phase: string) => ({
+      type: "text" as const,
+      text,
+      textSignature: JSON.stringify({ v: 1, id, phase }),
+    });
+    const earlierText = "## Result\n\n- **Saved** the note.";
+    const earlier = textAssistant(undefined, {
+      stopReason: "toolUse",
+      content: [signedText(earlierText, "earlier-answer", "final_answer")],
+    });
+    const assistant = textAssistant(undefined, {
+      content:
+        variant === "empty"
+          ? []
+          : variant === "phased"
+            ? [
+                signedText("Nothing else to add.", "progress", "commentary"),
+                signedText(SILENT_REPLY_TOKEN, "silent-answer", "final_answer"),
+              ]
+            : [{ type: "text", text: SILENT_REPLY_TOKEN }],
+    });
+    const messages = [
+      {
+        role: "user" as const,
+        content: "Save the note and confirm when it is saved.",
+        timestamp: 0,
+      },
+      ...batch.messagesSnapshot,
+      ...(variant === "empty" ? [] : [earlier]),
+      assistant,
+    ];
+    const attempt = makeAttempt({
+      ...batch,
+      sessionIdUsed: "session-settled",
+      sourceReplyDeliveryState: "missing",
+      messagesSnapshot: messages,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      toolMetas: [{ toolName: "message", meta: "send", replaySafe: false }],
+      assistantTexts: variant === "empty" ? [] : [earlierText, SILENT_REPLY_TOKEN],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      currentAttemptCompletedAssistant: assistant,
+      settledTurnFinalizationContext: {
+        source: "openclaw-transcript",
+        messages: Object.freeze([...messages]),
+      },
+    });
+    let observations = 0;
+    const input = finalizationInput(attempt, {
+      trigger: "user",
+      terminalReplyExpectation: expectation,
+      allowEmptyAssistantReplyAsSilent: true,
+      resolveReplyDelivery: async () =>
+        delivery === "pending-during-recovery" && ++observations > 1 ? "pending" : "missing",
+    });
+    const runAttempt = vi.spyOn(input.finalization.harness, "runAttempt");
+    backendMocks.finalize.mockResolvedValueOnce(
+      finalizationReply("answered", "The note is saved."),
+    );
+    const { finalizationOutcome, prepared } = await finalize(input);
+    const shouldFinalize = expectation === "result-required";
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(shouldFinalize ? 1 : 0);
+    expect(finalizationOutcome).toBe(shouldFinalize ? "answered" : "not-attempted");
+    expect(runAttempt).not.toHaveBeenCalled();
+    expect(transcriptMocks.append).not.toHaveBeenCalled();
+    if (shouldFinalize) {
+      expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({
+        operation: "settled-tool-finalization",
+        disableTools: true,
+        skipPreparedUserTurnMessage: true,
+        suppressNextUserMessagePersistence: true,
+      });
+      const pending = delivery === "pending-during-recovery";
+      expect(prepared.payloadsWithToolMedia).toEqual(
+        pending ? [] : [expect.objectContaining({ text: "The note is saved." })],
+      );
+      expect(prepared.replyDeliveryState).toBe(pending ? "pending" : "missing");
+    } else {
+      expect(prepared.payloadsWithToolMedia).toEqual([]);
+    }
+  },
+);

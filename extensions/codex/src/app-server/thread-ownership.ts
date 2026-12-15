@@ -1,4 +1,5 @@
-import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { runWithAsyncWorkResources } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -9,8 +10,8 @@ import {
   isCodexAppServerLiveThreadClaimed,
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
-  type CodexAppServerLiveThreadOwnership,
 } from "./client-runtime.js";
+import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
 import type { CodexAppServerClient } from "./client.js";
 import type {
   CodexAppServerBindingIdentity,
@@ -18,18 +19,49 @@ import type {
   CodexAppServerThreadBinding,
 } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
+import { withCodexAppServerThreadMutation } from "./thread-ownership-queue.js";
 
-const nativeThreadOwners = new KeyedAsyncQueue();
-
-/** Serialize connection-scoped unsubscribe with attach/resume of the same native thread. */
-export async function withCodexAppServerThreadMutation<T>(
+export async function withCodexAppServerThreadMutationHold<T>(
   threadId: string,
-  run: () => Promise<T>,
+  run: (hold: (until: Promise<unknown>) => void, start: () => void) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return await nativeThreadOwners.enqueue(`thread:${threadId}`, run);
+  return await runWithAsyncWorkResources(async (onAcquired) => {
+    signal?.throwIfAborted();
+    const { promise, resolve, reject } = createDeferred<T>();
+    const abort = () =>
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("compaction aborted"));
+    signal?.addEventListener("abort", abort, { once: true });
+    const start = () => signal?.removeEventListener("abort", abort);
+    const queued = withCodexAppServerThreadMutation(threadId, async () => {
+      let heldUntil: Promise<unknown> | undefined;
+      try {
+        signal?.throwIfAborted();
+        resolve(
+          await run((until) => {
+            heldUntil ??= until;
+          }, start),
+        );
+      } catch (error) {
+        reject(error);
+      }
+      await heldUntil;
+    });
+    onAcquired({
+      release: async () => {
+        await Promise.allSettled([queued]);
+      },
+    });
+    void queued.finally(start).catch(reject);
+    return promise;
+  });
 }
 
-/** Codex subscriptions belong to a physical connection, not the native thread ID alone. */
+export {
+  withCodexAppServerThreadMutation,
+  withCodexConversationThreadActivity,
+} from "./thread-ownership-queue.js";
+
 export function isSameCodexAppServerThreadOwner(
   current: Pick<CodexAppServerThreadBinding, "threadId" | "clientId"> | undefined,
   expected: Pick<CodexAppServerThreadBinding, "threadId" | "clientId"> | undefined,
@@ -42,7 +74,6 @@ export function isSameCodexAppServerThreadOwner(
   );
 }
 
-/** Fences native subscription and commit together; Codex subscriptions are not reference-counted. */
 export async function withExclusiveCodexAppServerThread<T>(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: CodexAppServerBindingIdentity;
@@ -59,15 +90,6 @@ export async function withExclusiveCodexAppServerThread<T>(params: {
   });
 }
 
-/** Serializes bound turns and retirement so detach cannot unsubscribe an active turn. */
-export async function withCodexConversationThreadActivity<T>(
-  bindingId: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  return await nativeThreadOwners.enqueue(`conversation:${bindingId}`, run);
-}
-
-/** Publishes one owned subscription with its persistent or ephemeral retention lifetime. */
 export async function retainCodexAppServerBindingSubscription(
   client: CodexAppServerClient,
   threadId: string,
@@ -77,11 +99,12 @@ export async function retainCodexAppServerBindingSubscription(
     client,
     threadId,
     ownership?.release ??
-      (async (releasedThreadId, assertCurrent) => {
+      (async (releasedThreadId, assertCurrent, withCurrent) => {
         const unsubscribed = await unsubscribeCodexThreadBestEffort(client, {
           threadId: releasedThreadId,
           timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
           assertCurrent,
+          withCurrent,
         });
         if (!unsubscribed) {
           assertCurrent?.();
@@ -97,7 +120,6 @@ export async function retainCodexAppServerBindingSubscription(
   );
 }
 
-/** Rolls back the exact subscription Codex created before its binding was committed. */
 export async function rollbackCodexAppServerBindingSubscription(
   client: CodexAppServerClient,
   threadId: string,
@@ -106,13 +128,9 @@ export async function rollbackCodexAppServerBindingSubscription(
   if (retained && (await releaseCodexAppServerLiveThread(client, threadId))) {
     return;
   }
-  // Failed retention can mean another generation already owns this exact
-  // subscription; resume did not create a second connection-scoped listener.
   if (isCodexAppServerLiveThreadClaimed(client, threadId)) {
     return;
   }
-  // Start/resume subscribes before its response; failed retention has no
-  // registry owner, so the responding physical client must unsubscribe it.
   if (
     !(await unsubscribeCodexThreadBestEffort(client, {
       threadId,
@@ -123,13 +141,17 @@ export async function rollbackCodexAppServerBindingSubscription(
   }
 }
 
-/** Releases only the physical client and native thread recorded by the displaced binding owner. */
 export async function releaseCodexAppServerBindingSubscription(
-  binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">,
-  options: { allowUntracked?: boolean; assertCurrent?: () => void } = {},
+  binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId" | "conversationIncognito">,
+  options: {
+    allowUntracked?: boolean;
+    assertCurrent?: () => void;
+    withCurrent?: (write: () => void) => Promise<void>;
+    retainedClientId?: string;
+  } = {},
 ): Promise<void> {
   options.assertCurrent?.();
-  const clientLease = retainSharedCodexAppServerClientByInstanceId(binding.clientId);
+  const clientLease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId);
   if (!clientLease) {
     return;
   }
@@ -139,25 +161,25 @@ export async function releaseCodexAppServerBindingSubscription(
         clientLease.client,
         binding.threadId,
         options.assertCurrent,
+        options.withCurrent,
       )
     ) {
       return;
     }
     options.assertCurrent?.();
-    // Evicted idle owners also disappear from the registry. Only an explicit
-    // claimed generation proves an active turn still owns its subscription.
     if (isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId)) {
       throw new Error(
         `Codex thread ${binding.threadId} has an active run; stop it before changing its owner.`,
       );
     }
-    if (!options.allowUntracked) {
+    if (!options.allowUntracked && binding.conversationIncognito !== true) {
       return;
     }
     const unsubscribed = await unsubscribeCodexThreadBestEffort(clientLease.client, {
       threadId: binding.threadId,
       timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
       assertCurrent: options.assertCurrent,
+      withCurrent: options.withCurrent,
     });
     if (!unsubscribed) {
       await closeCodexStartupClientBestEffort(clientLease.client);
@@ -166,69 +188,75 @@ export async function releaseCodexAppServerBindingSubscription(
       );
     }
   } finally {
-    clientLease.release();
+    await clientLease.release(
+      binding.clientId !== options.retainedClientId &&
+        !isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId),
+    );
   }
 }
 
-/** Clears and releases one exact conversation generation without touching its replacement. */
 export async function retireCodexConversationThreadBinding(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: Extract<CodexAppServerBindingIdentity, { kind: "conversation" }>;
   expectedThreadId?: string;
   expectedStartId?: string;
   allowUntracked?: boolean;
+  assertCurrent?: () => void;
   afterClear?: () => Promise<void>;
 }): Promise<boolean> {
-  const expected = await params.bindingStore.read(params.identity);
+  const assertCurrent = params.assertCurrent;
+  const expected = await params.bindingStore.readAsync(params.identity);
   if (!expected || (params.expectedThreadId && expected.threadId !== params.expectedThreadId)) {
     return false;
   }
-  return await params.bindingStore.withLease(params.identity, async () => {
-    const current = await params.bindingStore.read(params.identity);
-    if (
-      current?.threadId !== expected.threadId ||
-      (params.expectedStartId && current.conversationStartId !== params.expectedStartId)
-    ) {
-      return false;
-    }
-    // Keep the old row authoritative through unsubscribe; Codex has one
-    // subscription per physical client, so clearing first races a new owner.
-    await releaseCodexAppServerBindingSubscription(current, {
-      allowUntracked: params.allowUntracked,
-    });
-    const cleared = await params.bindingStore.mutate(params.identity, {
-      kind: "clear",
-      threadId: current.threadId,
-    });
-    if (!cleared || !params.afterClear) {
-      return cleared;
-    }
-    try {
-      await params.afterClear();
-      return true;
-    } catch (error) {
-      try {
-        // Public binding storage commits separately. Restore its exact native
-        // owner on failure without ever overwriting a replacement generation.
-        const restored = await params.bindingStore.mutate(params.identity, {
-          kind: "set",
-          binding: current,
-          if: { kind: "absent" },
-        });
-        if (!restored) {
-          throw new Error("the previous Codex binding generation could not be restored", {
-            cause: error,
-          });
-        }
-      } catch (restorationError) {
-        const recoveryError = new AggregateError(
-          [error, restorationError],
-          `Codex conversation detachment failed and native thread ${current.threadId} could not be restored; run /codex resume ${current.threadId} to recover it`,
-          { cause: restorationError },
-        );
-        throw recoveryError;
+  return await withCodexAppServerThreadMutation(expected.threadId, () =>
+    params.bindingStore.withLease(params.identity, async () => {
+      const current = await params.bindingStore.readAsync(params.identity);
+      if (
+        !current ||
+        !isSameCodexAppServerThreadOwner(current, expected) ||
+        (params.expectedStartId && current?.conversationStartId !== params.expectedStartId)
+      ) {
+        return false;
       }
-      throw error;
-    }
-  });
+      assertCurrent?.();
+      await releaseCodexAppServerBindingSubscription(current, {
+        allowUntracked: params.allowUntracked,
+        assertCurrent,
+      });
+      const cleared = await params.bindingStore.mutate(
+        params.identity,
+        { kind: "clear", threadId: current.threadId },
+        assertCurrent,
+      );
+      if (!cleared || !params.afterClear) {
+        return cleared;
+      }
+      try {
+        assertCurrent?.();
+        await params.afterClear();
+        return true;
+      } catch (error) {
+        try {
+          const restored = await params.bindingStore.mutate(
+            params.identity,
+            { kind: "set", binding: current, if: { kind: "absent" } },
+            assertCurrent,
+          );
+          if (!restored) {
+            throw new Error("the previous Codex binding generation could not be restored", {
+              cause: error,
+            });
+          }
+        } catch (restorationError) {
+          throw new AggregateError(
+            [error, restorationError],
+            `Codex conversation detachment failed and native thread ${current.threadId} could not be restored; run /codex resume ${current.threadId} to recover it`,
+            { cause: restorationError },
+          );
+        }
+        throw error;
+      }
+    }),
+  );
 }

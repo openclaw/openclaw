@@ -1,14 +1,24 @@
-// Slack plugin module implements thread ts behavior.
+import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const SLACK_THREAD_TS_PATTERN = /^\d+\.\d+$/;
 
+export function resolveSlackReplyThreadTs(params: {
+  replyToId?: string;
+  threadId?: string;
+  replyToMode?: ReplyToMode;
+  replyToIsExplicit?: boolean;
+  replyToCurrent?: boolean;
+}): string | undefined {
+  const replyToId = params.replyToMode === "off" ? undefined : params.replyToId;
+  return params.replyToCurrent || params.replyToIsExplicit === false
+    ? (params.threadId ?? replyToId)
+    : (replyToId ?? params.threadId);
+}
+
 export function normalizeSlackThreadTsCandidate(
   value?: string | number | null,
 ): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
   const normalized = normalizeOptionalString(value);
   return normalized && SLACK_THREAD_TS_PATTERN.test(normalized) ? normalized : undefined;
 }

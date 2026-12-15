@@ -1,9 +1,10 @@
-// Feishu plugin module implements tool factory test harness behavior.
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 
-type ToolContextLike = {
-  agentAccountId?: string;
-};
+type ToolContextLike = Pick<
+  OpenClawPluginToolContext,
+  "agentAccountId" | "config" | "runtimeConfig"
+>;
 
 export type ToolLike = {
   name: string;

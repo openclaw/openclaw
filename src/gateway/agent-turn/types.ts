@@ -1,3 +1,9 @@
+import type { AgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-terminal-delivery.js";
+import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import type { AgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
+import type { ModelOutputDeltaKind } from "../../agents/model-run-output-observers.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -10,39 +16,67 @@ export type AgentTurnFrame = readonly [
   error: Parameters<RespondFn>[2],
 ];
 
-type AgentTurnAcceptance = AgentTurnFrame;
-type AgentTurnFinal = AgentTurnFrame;
-
 export type AgentTurnIo = {
-  emitAcceptance: (acceptance: AgentTurnAcceptance, meta?: Parameters<RespondFn>[3]) => void;
-  /** Internal lifecycle observer; public transports do not expose this callback. */
+  emitAcceptance: (acceptance: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
+  emitStartOwner?: (runId: string, entry: RpcSourceRef) => void;
   emitExecutionStarted?: () => void;
-  emitFinal: (final: AgentTurnFinal, meta?: Parameters<RespondFn>[3]) => void;
+  emitModelOutput?: (kind: ModelOutputDeltaKind) => void;
+  emitFinal: (final: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
 };
 
 export type AgentTurnPrincipal = Pick<
   GatewayClient,
   | "authenticatedUserId"
   | "authenticatedUserProfile"
+  | "authPolicy"
   | "connId"
   | "connect"
   | "internal"
   | "isDeviceTokenAuth"
+  | "usesSharedGatewayAuth"
+  | "sharedGatewaySessionGeneration"
 >;
 
 export type AgentTurnContext = Pick<
   GatewayRequestContext,
   | "addChatRun"
+  | "agentRunSeq"
+  | "broadcast"
   | "broadcastToConnIds"
-  | "chatAbortControllers"
-  | "chatQueuedTurns"
+  | "cancelRunBoundApprovals"
+  | "chatRunState"
   | "dedupe"
   | "deps"
   | "getRuntimeConfig"
   | "getSessionEventSubscriberConnIds"
   | "loadGatewayModelCatalog"
   | "loadGatewayModelCatalogSnapshot"
+  | "loadReplyDispatchRuntime"
   | "logGateway"
+  | "nodeSendToSession"
+  | "removeChatRun"
+  | "requestEntryLifetime"
   | "resolveGatewayContext"
+  | "trackExecution"
   | "validateAgentRuntimeApprovalAuthority"
 >;
+
+export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> & {
+  yielded?: boolean;
+  pendingError?: boolean;
+  terminalDelivery?: AgentRunTerminalDeliverySnapshot;
+  terminalReceipt?: AgentRunTerminalReceipt;
+  payloads?: unknown[];
+  terminalReply?: AgentRunTerminalReplySnapshot;
+};
+
+export type AgentJobSession = {
+  sessionKey: string;
+  sessionId: string;
+  agentId?: string;
+  lifecycleGeneration: string;
+};
+
+export type AgentJobObservation = AgentJobTerminalSnapshot & {
+  readonly session?: Readonly<AgentJobSession>;
+};

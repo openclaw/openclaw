@@ -1,21 +1,30 @@
-import { isChatStopCommandText } from "../gateway/chat-abort.js";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 
 export type TuiPendingSubmit =
   | { phase: "sending"; runId: string; draftText: string }
   | { phase: "accepted"; runId: string; draftText: string | null };
 
-export type TuiChatSubmitAdmission =
+export type TuiSessionActionAdmission =
   | { status: "allowed" }
   | { status: "blocked"; reason: "disconnected" }
+  | { status: "blocked"; reason: "session-loading" };
+
+export type TuiChatSubmitAdmission =
+  | TuiSessionActionAdmission
   | { status: "blocked"; reason: "pending" }
   | { status: "blocked"; reason: "session-transition"; command: "new" | "reset" };
 
 export type TuiChatSubmitBlock = Exclude<TuiChatSubmitAdmission, { status: "allowed" }>;
 
-/** Session-transition state captured when Enter reached the submit coalescer. */
 export type TuiChatSubmitSnapshot = {
+  historyLoaded: boolean;
   sessionTransition: "new" | "reset" | null;
   sessionTransitionEpoch: number;
+};
+
+export type TuiEditorSubmit = {
+  snapshot?: TuiChatSubmitSnapshot;
+  restoreDraft: () => void;
 };
 
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };
@@ -83,35 +92,77 @@ export function reconcilePendingSubmitHistory(
   reconciledRunIds: readonly string[],
 ): boolean {
   const runId = state.pendingSubmit?.runId;
-  if (!runId || !new Set(reconciledRunIds).has(runId)) {
+  if (!runId || !reconciledRunIds.includes(runId)) {
     return false;
   }
-  // History proves the Gateway accepted this submit even if reconnect hid
-  // its registration event. Release the admission gate or the idle TUI stays blocked.
   state.pendingSubmit = null;
   return true;
 }
 
-export function resolveTuiChatSubmitAdmission(params: {
+export function resolveTuiSessionActionAdmission(params: {
   isConnected: boolean;
-  activeChatRunId: string | null;
-  pendingSubmit: TuiPendingSubmit | null;
-  message: string;
-}): TuiChatSubmitAdmission {
+  historyLoaded: boolean;
+}): TuiSessionActionAdmission {
   if (!params.isConnected) {
     return { status: "blocked", reason: "disconnected" };
   }
+  return params.historyLoaded
+    ? { status: "allowed" }
+    : { status: "blocked", reason: "session-loading" };
+}
+
+export function tuiSessionActionBlockedMessage(
+  admission: Exclude<TuiSessionActionAdmission, { status: "allowed" }>,
+  local: boolean,
+): string {
+  return admission.reason === "session-loading"
+    ? "session history not ready — wait or retry /session"
+    : local
+      ? "local runtime not ready — message not sent"
+      : "not connected to gateway — message not sent";
+}
+
+export function resolveTuiChatSubmitAdmission(params: {
+  isConnected: boolean;
+  historyLoaded: boolean;
+  activeChatRunId: string | null;
+  pendingSubmit: TuiPendingSubmit | null;
+  message: string;
+  transition: {
+    active: "new" | "reset" | null;
+    boundary: "new" | "reset" | null;
+    epoch: number;
+  };
+  snapshot?: TuiChatSubmitSnapshot;
+  allowDuringPending: boolean;
+}): TuiChatSubmitAdmission {
+  const { snapshot, transition } = params;
+  const sessionAdmission = resolveTuiSessionActionAdmission({
+    isConnected: params.isConnected,
+    historyLoaded: params.historyLoaded && snapshot?.historyLoaded !== false,
+  });
+  if (sessionAdmission.status === "blocked" && sessionAdmission.reason === "disconnected") {
+    return sessionAdmission;
+  }
+  const transitionCommand = snapshot
+    ? (snapshot.sessionTransition ??
+      (snapshot.sessionTransitionEpoch !== transition.epoch
+        ? (transition.active ?? transition.boundary)
+        : null))
+    : transition.active;
+  if (transitionCommand) {
+    return { status: "blocked", reason: "session-transition", command: transitionCommand };
+  }
+  if (sessionAdmission.status === "blocked") {
+    return sessionAdmission;
+  }
   if (
-    isChatStopCommandText(params.message) &&
+    isAbortRequestText(params.message) &&
     (params.activeChatRunId || params.pendingSubmit?.phase === "accepted")
   ) {
     return { status: "allowed" };
   }
-  return params.pendingSubmit ? { status: "blocked", reason: "pending" } : { status: "allowed" };
-}
-
-export function disconnectedTuiChatSubmitMessage(local: boolean): string {
-  return local
-    ? "local runtime not ready — message not sent"
-    : "not connected to gateway — message not sent";
+  return params.pendingSubmit && !params.allowDuringPending
+    ? { status: "blocked", reason: "pending" }
+    : { status: "allowed" };
 }

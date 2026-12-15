@@ -1,26 +1,25 @@
-// Normalizes raw agent output into sendable reply text and metadata.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { stripLeadingEmptyLines } from "../../shared/text/strip-leading-empty-lines.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
-import {
-  HEARTBEAT_TOKEN,
-  isInternalFormattingArtifact,
-  isSilentReplyPayloadText,
-  isSilentReplyText,
-  SILENT_REPLY_TOKEN,
-  startsWithSilentToken,
-  stripLeadingSilentToken,
-  stripSilentToken,
-} from "../tokens.js";
+import { HEARTBEAT_TOKEN, isInternalFormattingArtifact } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
-import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
+import type {
+  NormalizeReplyOutcome as PayloadNormalizationOutcome,
+  NormalizeReplySkipReason,
+} from "./normalize-reply-skip-reason.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import {
   resolveResponsePrefixTemplate,
   type ResponsePrefixContext,
@@ -28,9 +27,7 @@ import {
 
 export type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
-export type NormalizeReplyOutcome<T = ReplyPayload> =
-  | { kind: "deliver"; payload: T }
-  | { kind: "suppress"; reason: NormalizeReplySkipReason };
+export type NormalizeReplyOutcome<T = ReplyPayload> = PayloadNormalizationOutcome<T>;
 
 const channelReplyTransformOwners = new WeakMap<
   (payload: ReplyPayload) => ReplyPayload | null,
@@ -51,70 +48,63 @@ function resolveNormalizeReplyTransformOwner(
 }
 
 type NormalizeReplyOptions = {
+  providerNotice?: ProviderNoticeOptions;
   responsePrefix?: string;
   applyChannelTransforms?: boolean;
-  /** Context for template variable interpolation in responsePrefix */
+  preserveLeadingSourceBoundary?: boolean;
+  prepared?: boolean;
   responsePrefixContext?: ResponsePrefixContext;
   onHeartbeatStrip?: () => void;
-  silentToken?: string;
   transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
   conversationContext?: string;
   onSkip?: (reason: NormalizeReplySkipReason) => void;
 };
 
 export function normalizeReplyPayloadOutcome(
-  payload: ReplyPayload,
+  input: ReplyPayload,
   opts: NormalizeReplyOptions = {},
 ): NormalizeReplyOutcome {
+  const payload = prepareProviderFailurePayload(input, opts.providerNotice);
+  if (opts.prepared) {
+    return {
+      kind: "deliver",
+      payload:
+        !opts.preserveLeadingSourceBoundary && payload.text?.startsWith("\n")
+          ? copyReplyPayloadMetadata(payload, {
+              ...payload,
+              text: stripLeadingEmptyLines(payload.text),
+            })
+          : payload,
+    };
+  }
   const suppress = (reason: NormalizeReplySkipReason): NormalizeReplyOutcome => {
     opts.onSkip?.(reason);
     return { kind: "suppress", reason };
   };
   const applyChannelTransforms = opts.applyChannelTransforms ?? true;
   const hasContent = (text: string | undefined) =>
-    hasReplyPayloadContent(
-      {
-        ...payload,
-        text,
-      },
-      {
-        trimText: true,
-      },
-    );
-  const trimmed = normalizeOptionalString(payload.text) ?? "";
-  if (!hasContent(trimmed)) {
+    hasReplyPayloadContent({
+      ...payload,
+      text,
+    });
+  let text = payload.text;
+  const trimmed = normalizeOptionalString(text) ?? "";
+  const hasSpeechContent = hasReplyPayloadSpeechContent(payload);
+  if (!hasContent(trimmed) && !hasSpeechContent) {
     return suppress("empty");
   }
 
-  const silentToken = opts.silentToken ?? SILENT_REPLY_TOKEN;
-  let text = payload.text ?? undefined;
-  if (text && isSilentReplyPayloadText(text, silentToken)) {
-    if (!hasContent("")) {
+  if (getReplyPayloadMetadata(payload)?.silentReply === true) {
+    if (!hasContent("") && !hasSpeechContent) {
       return suppress("silent");
     }
     text = "";
   }
-  // Strip NO_REPLY from mixed-content messages (e.g. "😄 NO_REPLY") so the
-  // token never leaks to end users.  If stripping leaves nothing, treat it as
-  // silent just like the exact-match path above.  (#30916, #30955)
-  if (text && !isSilentReplyText(text, silentToken)) {
-    const hasLeadingSilentToken = startsWithSilentToken(text, silentToken);
-    if (hasLeadingSilentToken) {
-      text = stripLeadingSilentToken(text, silentToken);
-    }
-    if (hasLeadingSilentToken || text.toLowerCase().includes(silentToken.toLowerCase())) {
-      text = stripSilentToken(text, silentToken);
-      if (!hasContent(text)) {
-        return suppress("silent");
-      }
-    }
-  }
   if (text && !trimmed) {
-    // Keep empty text when media exists so media-only replies still send.
     text = "";
   }
 
-  if (text?.includes(HEARTBEAT_TOKEN)) {
+  if (!payload.failure && text?.includes(HEARTBEAT_TOKEN)) {
     const stripped = stripHeartbeatToken(text, { mode: "message" });
     if (stripped.didStrip) {
       opts.onHeartbeatStrip?.();
@@ -129,15 +119,18 @@ export function normalizeReplyPayloadOutcome(
     return suppress("silent");
   }
 
-  if (text) {
+  if (text && !payload.failure) {
     text = payload.isError
       ? renderUserFacingText(text, {
           errorContext: true,
           conversationContext: opts.conversationContext,
         })
-      : sanitizeUserFacingText(text, { conversationContext: opts.conversationContext });
+      : sanitizeUserFacingText(text, {
+          conversationContext: opts.conversationContext,
+          preserveLeadingSourceBoundary: opts.preserveLeadingSourceBoundary,
+        });
   }
-  if (!hasContent(text)) {
+  if (!hasContent(text) && !hasSpeechContent) {
     return suppress("empty");
   }
 
@@ -161,18 +154,20 @@ export function normalizeReplyPayloadOutcome(
     text = enrichedPayload.text;
   }
 
-  // Resolve template variables in responsePrefix if context is provided
   const effectivePrefix = opts.responsePrefixContext
     ? resolveResponsePrefixTemplate(opts.responsePrefix, opts.responsePrefixContext)
     : opts.responsePrefix;
 
   if (
     effectivePrefix &&
+    !payload.failure &&
     text &&
     text.trim() !== HEARTBEAT_TOKEN &&
     !text.startsWith(effectivePrefix)
   ) {
-    text = `${effectivePrefix} ${text}`;
+    const prefix = `${effectivePrefix} `;
+    text = `${prefix}${text}`;
+    setReplyPayloadMetadata(enrichedPayload, { responsePrefix: prefix });
   }
 
   enrichedPayload = copyReplyPayloadMetadata(enrichedPayload, { ...enrichedPayload, text });

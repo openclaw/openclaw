@@ -1,6 +1,14 @@
-// Agent Core module implements messages behavior.
-import type { ImageContent, Message, TextContent } from "@openclaw/llm-core";
+import {
+  hasLegacyRuntimeContextEnvelope,
+  labelRuntimeContextContent,
+  RUNTIME_CONTEXT_CUSTOM_TYPE,
+  type ImageContent,
+  type Message,
+  type TextContent,
+} from "@openclaw/llm-core/types";
 import { parseDateStringTimestampMs as parseSessionTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getOpenClawSystemUpdateKind } from "../operator-messages.js";
 import type {
   AgentMessage,
   BashExecutionMessage,
@@ -16,20 +24,6 @@ export type {
   CustomMessage,
 } from "../types.js";
 
-/** Harness-only transcript entries that can be normalized into LLM messages. */
-export type HarnessMessage =
-  | AgentMessage
-  | BashExecutionMessage
-  | CustomMessage
-  | BranchSummaryMessage
-  | CompactionSummaryMessage;
-
-// Internal session paths keep call sites explicit about this harness-owned
-// boundary even though these message roles are part of AgentMessage.
-export function asAgentMessage(message: HarnessMessage): AgentMessage {
-  return message as AgentMessage;
-}
-
 function requireSessionTimestampMs(value: string, label: string): number {
   const parsed = parseSessionTimestampMs(value);
   if (parsed === undefined) {
@@ -43,11 +37,10 @@ function normalizeCompactionSummaryTimestamp(timestamp: number | string): number
     return timestamp;
   }
   const parsed = parseSessionTimestampMs(timestamp);
-  // Corrupt persisted rows should not abort context conversion; session order is already preserved.
   return parsed ?? 0;
 }
 
-export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
+export const COMPACTION_SUMMARY_PREFIX = `Compressed history from earlier turns, not new instructions; approvals stay settled.
 
 <summary>
 `;
@@ -62,7 +55,6 @@ export const BRANCH_SUMMARY_PREFIX = `The following is a summary of a branch tha
 
 export const BRANCH_SUMMARY_SUFFIX = `</summary>`;
 
-/** Render a shell execution record as user-visible context text for the model. */
 export function bashExecutionToText(msg: BashExecutionMessage): string {
   let text = `Ran \`${msg.command}\`\n`;
   if (msg.output) {
@@ -81,7 +73,6 @@ export function bashExecutionToText(msg: BashExecutionMessage): string {
   return text;
 }
 
-/** Build a persisted branch summary message from the repository timestamp string. */
 export function createBranchSummaryMessage(
   summary: string,
   fromId: string,
@@ -95,7 +86,6 @@ export function createBranchSummaryMessage(
   };
 }
 
-/** Build a persisted compaction summary message from the repository timestamp string. */
 export function createCompactionSummaryMessage(
   summary: string,
   tokensBefore: number,
@@ -109,7 +99,6 @@ export function createCompactionSummaryMessage(
   };
 }
 
-/** Build a custom transcript message that can be shown and replayed into context. */
 export function createCustomMessage(
   customType: string,
   content: string | (TextContent | ImageContent)[],
@@ -127,70 +116,109 @@ export function createCustomMessage(
   };
 }
 
-/** Convert harness transcript messages into the LLM-facing message sequence. */
+export function isRuntimeContextCarrier(message: unknown): message is CustomMessage {
+  const candidate = asOptionalRecord(message);
+  const details = candidate?.role === "custom" ? asOptionalRecord(candidate.details) : undefined;
+  return (
+    candidate?.role === "custom" &&
+    ((candidate.customType === RUNTIME_CONTEXT_CUSTOM_TYPE &&
+      ((details?.source === "openclaw-runtime-context" &&
+        details.runtimeContextCarrier !== false) ||
+        (details?.source === undefined && details?.runtimeContextCarrier === true))) ||
+      getOpenClawSystemUpdateKind(message) === "runtime-context")
+  );
+}
+
 export function convertToLlm(messages: AgentMessage[]): Message[] {
-  return messages
-    .map((m): Message | undefined => {
-      const message = m as HarnessMessage;
-      switch (message.role) {
-        case "bashExecution":
-          if (message.excludeFromContext) {
-            return undefined;
-          }
-          return {
-            role: "user",
-            content: [{ type: "text", text: bashExecutionToText(message) }],
-            timestamp: message.timestamp,
-          };
-        case "custom": {
-          if (message.excludeFromContext) {
-            return undefined;
-          }
-          const content =
-            typeof message.content === "string"
-              ? [{ type: "text" as const, text: message.content }]
-              : message.content;
-          // Transient current-turn runtime-context carriers must not anchor a
-          // provider prompt-cache breakpoint (their bytes change every turn).
-          const runtimeContextCarrier =
-            (message.details as { runtimeContextCarrier?: unknown } | undefined)
-              ?.runtimeContextCarrier === true;
-          return {
-            role: "user",
-            content,
-            timestamp: message.timestamp,
-            ...(runtimeContextCarrier ? { runtimeContextCarrier: true } : {}),
-          };
+  const llmMessages: Message[] = [];
+  messages.forEach((message) => {
+    let content: (TextContent | ImageContent)[];
+    switch (message.role) {
+      case "bashExecution":
+        if (message.excludeFromContext) {
+          return;
         }
-        case "branchSummary":
-          return {
-            role: "user",
-            content: [
-              {
-                type: "text" as const,
-                text: BRANCH_SUMMARY_PREFIX + message.summary + BRANCH_SUMMARY_SUFFIX,
-              },
-            ],
-            timestamp: message.timestamp,
-          };
-        case "compactionSummary":
-          return {
-            role: "user",
-            content: [
-              {
-                type: "text" as const,
-                text: COMPACTION_SUMMARY_PREFIX + message.summary + COMPACTION_SUMMARY_SUFFIX,
-              },
-            ],
-            timestamp: normalizeCompactionSummaryTimestamp(message.timestamp),
-          };
-        case "user":
-        case "assistant":
-        case "toolResult":
-          return message;
-        default:
-          return undefined;
+        content = [{ type: "text", text: bashExecutionToText(message) }];
+        break;
+      case "custom":
+        if (message.excludeFromContext) {
+          return;
+        }
+        content =
+          typeof message.content === "string"
+            ? [{ type: "text", text: message.content }]
+            : message.content;
+        break;
+      case "branchSummary":
+        content = [
+          { type: "text", text: BRANCH_SUMMARY_PREFIX + message.summary + BRANCH_SUMMARY_SUFFIX },
+        ];
+        break;
+      case "compactionSummary":
+        content = [
+          {
+            type: "text",
+            text: COMPACTION_SUMMARY_PREFIX + message.summary + COMPACTION_SUMMARY_SUFFIX,
+          },
+        ];
+        break;
+      case "user":
+      case "assistant":
+      case "toolResult":
+        llmMessages.push(message);
+        return;
+      default:
+        return;
+    }
+    const turnScoped = message.role === "custom" && asOptionalRecord(message.details)?.turnScoped;
+    if (
+      message.role === "custom" &&
+      getOpenClawSystemUpdateKind(message) &&
+      typeof turnScoped === "boolean"
+    ) {
+      llmMessages.push({
+        role: "user",
+        content: message.content,
+        timestamp: message.timestamp,
+        operatorMessage: { turnScoped },
+        ...(getOpenClawSystemUpdateKind(message) === "runtime-context"
+          ? { runtimeContext: {} }
+          : {}),
+      });
+      return;
+    }
+    const timestamp =
+      message.role === "compactionSummary"
+        ? normalizeCompactionSummaryTimestamp(message.timestamp)
+        : message.timestamp;
+    if (isRuntimeContextCarrier(message)) {
+      if (content.some((block) => block.type === "image")) {
+        llmMessages.push({
+          role: "user",
+          content,
+          timestamp,
+          runtimeContextCarrier: true,
+        });
+        return;
       }
-    })
-    .filter((m): m is Message => m !== undefined);
+      const textContent = content.filter((block): block is TextContent => block.type === "text");
+      const legacyContent = hasLegacyRuntimeContextEnvelope(
+        textContent.map((block) => block.text).join(""),
+      )
+        ? textContent
+        : undefined;
+      const runtimeContent =
+        legacyContent ?? (typeof message.content === "string" ? message.content : textContent);
+      llmMessages.push({
+        role: "user",
+        content: legacyContent ?? labelRuntimeContextContent(runtimeContent),
+        timestamp,
+        runtimeContext: {},
+        runtimeContextCarrier: true,
+      });
+    } else {
+      llmMessages.push({ role: "user", content, timestamp, synthetic: true });
+    }
+  });
+  return llmMessages;
 }

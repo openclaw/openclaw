@@ -1,73 +1,46 @@
-import type {
-  AgentMessage,
-  ToolResultContentSource,
-} from "../../../packages/agent-core/src/types.js";
-/**
- * Shared types for preparing and executing CLI-backed agent runs.
- */
-import type {
-  BlockReplyContext,
-  PartialReplyPayload,
-  SourceReplyDeliveryMode,
-  TaskSuggestionDeliveryMode,
-} from "../../auto-reply/get-reply-options.types.js";
-import type { ReplyOperation } from "../../auto-reply/reply/reply-run-registry.js";
-import type { ThinkLevel } from "../../auto-reply/thinking.js";
-import type { FastMode } from "../../auto-reply/thinking.shared.js";
-import type { ChatType } from "../../channels/chat-type.js";
-import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
-import type {
-  CliSessionBinding,
-  SessionEntry,
-  SessionToolOverrides,
-} from "../../config/sessions.js";
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
+import type { SessionEventSourcePolicy } from "../../auto-reply/reply/session-event-contract.js";
+import type { CliSessionBinding, SessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
-import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
-import type { ExecMode } from "../../infra/exec-approvals.js";
 import type { ImageContent } from "../../llm/types.js";
-import type { MediaFact } from "../../media/media-facts.js";
-import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
+import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
-  CliBackendConfig,
   CliBackendExecute,
   CliBackendExecutionMode,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
-import type { PluginHookChannelContext } from "../../plugins/hook-types.js";
+import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
+import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
 import type { SpawnSecretInput } from "../../process/supervisor/types.js";
-import type { InputProvenance } from "../../sessions/input-provenance.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import type { SkillSnapshot } from "../../skills/types.js";
-import type { SkillWorkshopProposalRevisionConstraint } from "../../skills/workshop/types.js";
-import type { AdmittedRunContext, PreparedAgentRunAdmission } from "../admitted-run-context.js";
+import type { AdmittedRunContext } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
-import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
-import type { BootstrapContextMode } from "../bootstrap-files.js";
-import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import type { CliSessionReuseResult } from "../cli-session.js";
+import type { CliForkImageSource } from "../cli-fork-requester.js";
+import type { resolveCliSessionReuse } from "../cli-session.js";
+import type { AgentRunExecutionContext } from "../command/execution-context.types.js";
 import type { ContextWindowInfo } from "../context-window-guard.js";
-import type { FailoverReason } from "../embedded-agent-helpers.js";
-import type { BlockReplyPayload } from "../embedded-agent-payloads.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
-import type {
-  CurrentInboundPromptContext,
-  EmbeddedRunTrigger,
-  ResolvedToolPromptFinalizer,
-} from "../embedded-agent-runner/run/params.js";
+import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
+import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
-import type { FastModeAutoProgressState } from "../fast-mode.js";
-import type { ContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
-import type { ContextEngineTurnAttemptFacts } from "../harness/context-engine-turn-attempt.js";
+import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
+import type { FailoverReason } from "../failover/signal.js";
+import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
-import type { ModelFallbackAttemptProvenance } from "../model-fallback.types.js";
-import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
-import type { SessionManager } from "../sessions/index.js";
-import type { SilentReplyPromptMode } from "../system-prompt.types.js";
+import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
+import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
+import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
+import type { CliSessionBindingFacts } from "./session-binding.types.js";
+
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
@@ -82,204 +55,81 @@ type CliSessionRetryParams = {
   sessionId: string;
 };
 
-/** Input contract for one CLI-backed agent run. */
-export type RunCliAgentParams = {
-  admittedRunContext?: AdmittedRunContext;
-  preparedRunAdmission?: PreparedAgentRunAdmission;
-  /** Caller-owned in-memory transcript for ephemeral helper runs. */
-  sessionManager?: SessionManager;
-  sessionId: string;
-  sessionKey?: string;
-  chatType?: ChatType;
+export type RunCliAgentParams = Pick<
+  RunEmbeddedAgentParams,
+  | "conversationToolPolicy"
+  | "trustedInternalHandoff"
+  | "trigger"
+  | "finalizePromptForResolvedTools"
+  | "currentInboundContext"
+  | "runtimeContextFragments"
+  | "silentReplyPromptMode"
+  | "allowEmptyAssistantReplyAsSilent"
+  | "terminalReplyExpectation"
+  | "streamParams"
+  | "bootstrapContextMode"
+  | "chatId"
+  | "bashElevated"
+  | "toolsAllow"
+  | "toolExecutionAllow"
+  | "skillLibraryAuthoring"
+  | "disableTrajectory"
+  | "toolBindings"
+> & {
+  preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
+  diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   sessionTarget?: SessionTranscriptRuntimeTarget;
-  /** Session identity used only for sandbox and tool-policy resolution. */
+  publishContext?: (tokens: number) => Promise<void>;
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
-  agentId?: string;
-  trigger?: EmbeddedRunTrigger;
+  cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
-  workspaceDir: string;
-  /** Trusted model/auth owner directory. Defaults to the session agent directory. */
-  agentDir?: string;
-  /** Task working directory for CLI execution. Defaults to workspaceDir. */
-  cwd?: string;
-  /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
-  config?: OpenClawConfig;
-  toolOverrides?: SessionToolOverrides;
-  prompt: string;
-  transcriptPrompt?: string;
-  /** Finalizes caller-owned guidance after backend tool projection is known. */
-  finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
-  /** Undecorated current-turn prompt used to merge inline and offloaded images. */
+  runtimeFactsInTurn?: true;
   imagePrompt?: string;
-  /**
-   * Execution mode for the generic CLI runner. Side questions are one-shot
-   * background answers and must not reuse or mutate normal agent sessions.
-   */
+  mediaImageLayout?: MediaImageLayout;
   executionMode?: CliBackendExecutionMode;
-  /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
+  promptOrigin?: "host";
   isolatedCompletion?: true;
+  isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
-  /** Internal backend control command: reuse the native session without recording a conversation turn. */
-  controlOperation?: "compact";
-  /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
+  controlOperation?: "compact" | "fork";
+  onToolResultTaint?: () => void;
   persistAssistantTranscript?: boolean;
-  prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
-  /** Session store path used when assistant transcript persistence is enabled. */
   storePath?: string;
-  /** Admission-time lifecycle half of the durable transcript writer fence. */
   expectedLifecycleRevision?: string;
-  /** Exact admitted run allowed to append to the durable transcript. */
   expectedWriterRunId?: string;
-  /** Canonical user-turn recorder shared with gateway/queue dispatch. */
-  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
-  /** Context engine resolved once by the outer logical-turn owner. */
-  contextEngineLogicalTurnLease?: ContextEngineLogicalTurnLease;
-  /** Attempt-local facts accepted or discarded by the outer logical-turn owner. */
-  onContextEngineTurnCandidate?: (facts: ContextEngineTurnAttemptFacts) => void;
-  /** Skip current-turn user persistence when a retry/fallback already wrote it. */
-  suppressNextUserMessagePersistence?: boolean;
-  /** Notification fired after the current user turn has been accepted into the transcript. */
-  onUserMessagePersisted?: (message: Extract<AgentMessage, { role: "user" }>) => void;
-  currentInboundEventKind?: InboundEventKind;
-  currentInboundContext?: CurrentInboundPromptContext;
-  inputProvenance?: InputProvenance;
-  /** Selected model provider used for tool policy; distinct from a CLI runtime id. */
   modelProvider?: string;
-  /** Vision capability resolved by the run owner from its prepared model catalog. */
-  modelHasVision?: boolean;
-  /** Native context window resolved by the run owner from its prepared model catalog. */
+  requesterModel?: ProviderModelRef;
   modelContextWindow?: number;
-  /** Effective context cap resolved by the run owner from its prepared model catalog. */
+  nativeModelId?: string;
   modelContextTokens?: number;
-  /** Session-selected context-window option id carried by the run owner. */
-  contextWindow?: string;
   provider: string;
-  model?: string;
-  /** Outer model-fallback owner facts for this admitted attempt. */
-  modelRoutingProvenance?: ModelFallbackAttemptProvenance;
-  thinkLevel?: ThinkLevel;
-  fastMode?: FastMode;
-  /** Stable outer-run start time for auto fast-mode cutoff across retries/fallbacks. */
-  fastModeStartedAtMs?: number;
-  /** Effective auto fast-mode cutoff for this run, in seconds. */
-  fastModeAutoOnSeconds?: number;
-  /** Shared notification state for nested harnesses that can observe the same tool boundary. */
-  fastModeAutoProgressState?: FastModeAutoProgressState;
-  /** True when the outer model fallback loop has reached its final candidate. */
-  isFinalFallbackAttempt?: boolean;
-  timeoutMs: number;
-  /**
-   * Explicit run timeout, in milliseconds, when the caller can distinguish a
-   * deliberate timeout override from the inherited agent default.
-   */
-  runTimeoutOverrideMs?: number;
-  runId: string;
-  /** Exact attempt authority attached to the active steering backend. */
-  toolAuthorityFingerprint?: string;
-  /** Immutable lifecycle ownership captured when this execution was admitted. */
-  lifecycleGeneration?: string;
-  lane?: string;
-  jobId?: string;
-  extraSystemPrompt?: string;
-  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
-  requireExplicitMessageTarget?: boolean;
-  silentReplyPromptMode?: SilentReplyPromptMode;
-  allowEmptyAssistantReplyAsSilent?: boolean;
-  /** Static portion of extraSystemPrompt (excluding per-message inbound metadata) for session reuse hashing. */
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
-  streamParams?: import("../command/shared-types.js").AgentStreamParams;
-  ownerNumbers?: string[];
+  cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
-  /** Consume the backend fork argument on this resume invocation only. */
   forkCliSessionOnResume?: boolean;
-  /** Bound a resumed fork at this previously observed assistant checkpoint. */
   cliSessionResumeAt?: string;
-  /** Atomically claim the persisted one-shot marker after the CLI queue admits this turn. */
   claimCliSessionFork?: () => Promise<boolean>;
-  /** Re-arm a claimed marker when the CLI turn fails before producing a successor session. */
-  restoreCliSessionFork?: () => Promise<void>;
-  /** Persist the successor ID as soon as the CLI reports the forked session. */
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
-  /** Atomically arm a cache-preserving fork before retrying a stalled resumed session. */
+  persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
-  authProfileId?: string;
-  /** Private seam: report the credential/runtime owner only after a successful real turn. */
-  onSuccessfulAuthBinding?: (binding: {
-    authProfileId?: string;
-    authFingerprint?: string;
-    runtimeOwnerFingerprint?: string;
-    runtimeOwnerKind?: "cli-runtime" | "plugin-harness" | "aws-sdk";
-    runtimeOwnerId?: string;
-    runtimeArtifactFingerprint?: string;
-    runtimeArtifactId?: string;
-    skipLocalCredential?: true;
-  }) => void;
+  onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
-  bootstrapPromptWarningSignaturesSeen?: string[];
-  bootstrapPromptWarningSignature?: string;
-  bootstrapContextMode?: BootstrapContextMode;
-  bootstrapContextRunKind?: BootstrapContextRunKind;
-  images?: ImageContent[];
-  imageOrder?: PromptImageOrderEntry[];
-  /** Ordered facts represented by attachment text in the current prompt. */
-  media?: MediaFact[];
-  skillsSnapshot?: SkillSnapshot;
-  messageChannel?: string;
-  messageProvider?: string;
-  /** Capabilities declared by the gateway client that originated this run. */
-  clientCaps?: string[];
-  currentChannelId?: string;
-  chatId?: string;
-  channelContext?: PluginHookChannelContext;
-  currentThreadTs?: string;
-  currentMessageId?: string | number;
-  replyToMode?: "off" | "first" | "all" | "batched";
-  currentInboundAudio?: boolean;
-  agentAccountId?: string;
-  /** Sender identity for channel-originated runs when available. */
-  senderId?: string | null;
-  /** Trusted sender identity bit for channel action auth. */
-  senderIsOwner?: boolean;
-  /** Additional trusted sender identities used by toolsBySender policy. */
-  senderName?: string | null;
-  senderUsername?: string | null;
-  senderE164?: string | null;
-  /** Group policy context captured from the originating run. */
-  groupId?: string | null;
-  groupChannel?: string | null;
-  groupSpace?: string | null;
-  /** Parent session provenance used to validate inherited group policy. */
-  spawnedBy?: string | null;
-  /** Effective turn-local exec policy resolved before entering the CLI runtime. */
-  execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
-  /** Effective elevated-exec defaults resolved before entering the CLI runtime. */
-  bashElevated?: ExecElevatedDefaults;
-  /** Device-scoped operator session allowed to review approvals initiated by this run. */
-  approvalReviewerDeviceId?: string;
-  /** Runtime tool allow-list. CLI harnesses need a backend-owned exact translation. */
-  toolsAllow?: string[];
-  /** Exact Skill Workshop proposal revision bound by the Gateway for this turn. */
-  skillWorkshopProposalRevision?: SkillWorkshopProposalRevisionConstraint;
-  skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
-  /** Trusted server-stamped authority for an explicitly capped scheduled run. */
-  scheduledToolPolicy?: ScheduledToolPolicyContext;
-  /** Server-authored origin for fresh automation mutations from this CLI run. */
+  execOverrides?: ExecPolicyOverrides;
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
-  /** Exact native plus canonical OpenClaw surface for a selectable CLI backend. */
   cliToolAvailability?: {
     native: string[];
+    discovery?: readonly string[];
     openClaw: string[];
   };
-  disableTools?: boolean;
-  abortSignal?: AbortSignal;
-  onPartialReply?: (payload: PartialReplyPayload) => boolean | void | Promise<boolean | void>;
-  onBlockReply?: (payload: BlockReplyPayload, context?: BlockReplyContext) => void | Promise<void>;
-  onExecutionStarted?: () => void;
+  assertCurrent?: SessionSourceAssertion;
+  mapOperatorAuthorizationError?: (error: unknown) => Error;
+  onExecutionStarted?: () => unknown;
+  beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;
     provider?: string;
@@ -288,106 +138,111 @@ export type RunCliAgentParams = {
     source?: string;
     firstModelCallStarted?: boolean;
   }) => void;
-  replyOperation?: ReplyOperation;
   emitCommentaryText?: boolean;
-  /**
-   * Close any long-lived CLI live session created for this run after the run
-   * finishes. Intended for temporary helper calls that should not keep process
-   * handles alive after returning.
-   */
   cleanupCliLiveSessionOnRunEnd?: boolean;
-  /**
-   * Close process-wide bundle MCP resources after this run. Intended for
-   * one-shot local CLI calls where the loopback server should not keep Node
-   * alive after the JSON response is emitted.
-   */
-  cleanupBundleMcpOnRunEnd?: boolean;
-  /** Mark explicit one-shot local CLI runs so plugin tools can release resources promptly. */
-  oneShotCliRun?: boolean;
-};
+} & AgentRunExecutionContext;
 
-/** Backend config after MCP, skill, env, and cleanup preparation. */
 export type CliSecretInput = SpawnSecretInput & {
-  /** Process-local non-secret generation used only to invalidate a warm child. */
   fingerprint: string;
 };
 
-type CliPreparedBackend = {
-  backend: CliBackendConfig;
-  beforeExecution?: () => Promise<void>;
-  cleanup?: () => Promise<void>;
-  /** Transfer process-owned native skill artifacts without claiming turn-scoped MCP/auth state. */
+type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
+  resetEnv?: readonly string[];
+  backendPreparedEnv?: Record<string, string>;
+  closeLiveSession?: (
+    reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,
+  ) => Promise<void>;
   claimLiveSessionResources?: () => (() => Promise<void>) | undefined;
-  /** Private child-only credential transport; never serialized into env or public plugin state. */
   secretInput?: CliSecretInput;
-  /** Gateway-owned capture fence for this prepared bundle-MCP client. */
+  prepareCredentialUse?: () => Promise<void>;
   mcpClientGrantCapture?: {
-    /** Fresh bearer minted for this prepared turn. */
     transportToken: string;
-    /** Move this turn's authority onto the bearer held by an existing child. */
     adoptProcessToken: (processToken: string) => void;
-    /** Revoke the bearer when the child process that holds it exits. */
     revokeProcessToken: () => void;
-    activate: (captureKey: string) => void;
+    activate: (
+      captureKey: string,
+      assertCurrent: () => void,
+      getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"],
+    ) => void;
     deactivate: (captureKey: string) => void;
+    captureNativeTools?: (tools: unknown) => void;
   };
-  mcpConfigHash?: string;
-  mcpResumeHash?: string;
-  env?: Record<string, string>;
 };
 
-/** Reusable CLI session id, soft content drift, or hard invalidation. */
 export type CliReusableSession =
-  | CliSessionReuseResult
+  | ReturnType<typeof resolveCliSessionReuse>
   | {
       mode: "invalidate";
       invalidatedReason: "system-prompt" | "missing-transcript" | "orphaned-tool-use";
     };
 
-export type CliSessionBindingFacts = {
-  extraSystemPromptStatic?: string;
-  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  requireExplicitMessageTarget?: boolean;
-};
+export function captureCliRunStartTime() {
+  return { started: Date.now(), startedMonotonicMs: performance.now() };
+}
 
-/** Fully prepared execution context consumed by the CLI runner executor. */
 export type PreparedCliRunContext = {
+  memoryScribe?: MemoryScribeWork;
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
+  sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   effectiveAuthProfileId?: string;
-  /** Selected profile snapshot used only for terminal health settlement. */
   authProfileStore?: AuthProfileStore;
   agentDir?: string;
   started: number;
+  startedMonotonicMs: number;
   workspaceDir: string;
   cwd?: string;
   backendResolved: ResolvedCliBackend;
+  hostOwnedTools?: readonly string[];
+  mcpSkillReadContext?: Pick<
+    import("../agent-tools.before-tool-call.types.js").HookContext,
+    "skillsSnapshot" | "skillUsagePaths"
+  >;
+  memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;
+  prepareRecoveryProcess?: () => Promise<
+    Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">
+  >;
+  managedMcpToolTimeoutMs?: number;
   executionTarget: CliExecutionTarget;
+  pluginExecutionConsumer?: PluginInstanceConsumer;
   reusableCliSession: CliReusableSession;
-  /** Resume is safe only while the exact managed Claude stdio child still exists. */
   requiredClaudeLiveSessionGeneration?: string;
   hadSessionFile: boolean;
   contextEngineConfig: OpenClawConfig;
   contextEngine?: ContextEngine;
+  deferContextEngineDisposalUntil?: (promise: Promise<void>) => void;
   contextEngineTurnPrompt?: string;
+  contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
-  /** Logical model input retained for policy/observation hooks when transport context is separate. */
+  beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   promptForHooks?: string;
+  /** The switch view this run's reseed was served; its reply records it. */
+  contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
   modelId: string;
   normalizedModel: string;
+  providerThinkingLevel?: import("../../plugins/cli-backend.types.js").CliBackendThinkingLevel;
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
-  claudeSkillsPluginArgs: string[];
-  /** Host-held, policy-selected personal Workshop tool for the paired-node adapter. */
+  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
+  claudeSkillsPlugin: Pick<
+    import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,
+    "args" | "skillCommands"
+  >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
+  historyImages?: ImageContent[];
+  resumeContext?: string;
+  freshForkImageContext?: string;
+  forkImages?: RunCliAgentParams["images"];
+  forkImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
+  forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
+  transcriptCursor?: CliSessionBinding["transcriptCursor"];
+  cliHistoryAdmission?: import("./history-boundary.js").CliHistoryAdmission;
   authEpoch?: string;
-  /** Strict owner fingerprint captured for live inference verification only. */
   authBindingFingerprint?: string;
-  /** Stable CLI backend/profile owner shape, usable only with a successful native session. */
   runtimeOwnerFingerprint?: string;
-  /** Exact executable/package implementation used by this CLI process. */
   runtimeArtifactFingerprint?: string;
   authBindingSkipsLocalCredential?: true;
   authEpochVersion: number;
@@ -397,4 +252,7 @@ export type PreparedCliRunContext = {
   resultContentSourceByToolName?: ReadonlyMap<string, ToolResultContentSource>;
   cwdHash?: string;
   mcpDeliveryCapture?: true;
+  trajectoryRecorder?: {
+    recordEvent: (type: string, data?: Record<string, unknown>) => void;
+  } | null;
 };

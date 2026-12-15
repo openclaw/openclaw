@@ -1,35 +1,56 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
-import { isPrimarySessionTranscriptFileName } from "../config/sessions/artifacts.js";
-import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { resolveAgentDir } from "../agents/agent-scope-config.js";
+import {
+  isPrimarySessionTranscriptFileName,
+  isSessionArchiveArtifactName,
+  parseSessionArchiveTimestamp,
+} from "../config/sessions/artifacts.js";
+import {
+  formatSqliteSessionFileMarker,
+  parseSqliteSessionFileMarker,
+} from "../config/sessions/legacy-sqlite-marker.js";
+import {
+  resolveSessionFilePathCore,
+  resolveSessionTranscriptsDirForAgent,
+} from "../config/sessions/paths.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { prepareSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
+import { selectVisibleTranscriptEvents } from "../config/sessions/transcript-visible-events.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { stripEnvelope, stripMessageIdHints } from "../shared/chat-envelope.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { canAccess } from "./path-existence.js";
 import {
-  isUsageCostRollupFresh,
-  readUsageCostRollups,
-  refreshCostUsageCacheForAgent,
-  resolveUsageCostAgentDir,
-  resolveUsageCostCacheDatabasePath,
-  resolveUsageCostPricingFingerprint,
-} from "./session-cost-usage-aggregation.js";
+  loadCapturedSessionCostSummariesFromCache,
+  runUsageReportAfterRefresh,
+} from "./session-cost-usage-cache-runtime.js";
 import {
-  listUsageCountedTranscriptStats,
-  readTranscriptRecords,
-  readTranscriptRecordsBestEffort,
-  resolveExistingUsageSessionFile,
-  resolveUsageCostTranscriptFile,
-} from "./session-cost-usage-collection.js";
+  renderSessionLogPreview,
+  usageTimestampMatcher,
+  foldSessionUsageTimeSeries,
+  type UsageTimeFilter,
+} from "./session-cost-usage-details.js";
+import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import {
-  computeUsageTokenTotals,
   createUsageCostResolver,
-  parseUsageCostTranscriptEntry,
-} from "./session-cost-usage-pricing.js";
-import { createUsageDayKeyFormatter } from "./session-cost-usage-projection.js";
-import { buildSessionCostSummaryFromRollup } from "./session-cost-usage-rollup.js";
+  parseUsageCostTranscriptEntryAsync,
+} from "./session-cost-usage-pricing-context.js";
+import { computeUsageTokenTotals } from "./session-cost-usage-pricing.js";
+import {
+  prepareUsageCostWorker,
+  resolveUsageCostSignal,
+  runUsageCostWorker,
+} from "./session-cost-usage-worker-runtime.js";
+import type { UsageDetailOperation } from "./session-cost-usage-worker.types.js";
 import type {
   DiscoveredSession,
   SessionCostSummary,
@@ -39,69 +60,62 @@ import type {
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
 
-const USAGE_COST_DIRECT_REFRESH_RETRY_MS = 25;
+type SessionUsageDiagnosticParams = {
+  sessionId?: string;
+  sessionFile?: string;
+  config?: OpenClawConfig;
+  agentId: string;
+};
 
-/**
- * Scan all transcript files to discover sessions not in the session store.
- * Returns basic metadata for each discovered session.
- */
+type MemoryUsageSource = NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
+
+async function withSessionUsageDiagnosticSource<
+  Params extends SessionUsageDiagnosticParams,
+  Result,
+>(
+  params: Params,
+  read: (scoped: Params, sessionFile: string, memory?: MemoryUsageSource) => Promise<Result>,
+): Promise<Result | null> {
+  const source = await resolveUsageSessionSource(params);
+  const marker = source && parseSqliteSessionFileMarker(source.sessionFile);
+  if (!source || (!marker && !(await canAccess(source.sessionFile)))) {
+    return null;
+  }
+  const signal = getAsyncWorkSignal();
+  const memory =
+    marker &&
+    captureSessionActorStorageOwner(marker, {
+      assertCurrent: () => signal?.throwIfAborted(),
+      authorize() {},
+    });
+  const result = await read(params, source.sessionFile, memory || undefined);
+  memory?.owner?.assertCurrent();
+  memory?.authority.assertCurrent();
+  return result;
+}
+
 export async function discoverAllSessions(params: {
   agentId: string;
   startMs?: number;
   endMs?: number;
-  includeFirstUserMessage?: boolean;
 }): Promise<DiscoveredSession[]> {
-  const files = await listUsageCountedTranscriptStats(params.agentId, {
+  const result = await runUsageCostWorker(prepareUsageCostWorker(params), {
+    kind: "inventory",
     minMtimeMs: params.startMs,
   });
+  if (result.kind !== "inventory") {
+    throw new Error("Usage worker returned an invalid session inventory");
+  }
 
   const discovered = new Map<string, DiscoveredSession>();
 
-  for (const file of files) {
-    // Do not exclude by endMs: a session can have activity in range even if it continued later.
-    const { filePath, sourcePath: sessionFile, sessionId } = file;
+  for (const file of result.files) {
+    const { sourcePath: sessionFile, sessionId } = file;
     if (!sessionId) {
       continue;
     }
     const isPrimaryTranscript =
       file.kind === "sqlite" || isPrimarySessionTranscriptFileName(path.basename(sessionFile));
-
-    // Try to read first user message for label extraction
-    let firstUserMessage: string | undefined;
-    if (params.includeFirstUserMessage !== false) {
-      try {
-        for await (const parsed of readTranscriptRecords(filePath)) {
-          try {
-            const message = parsed.message as Record<string, unknown> | undefined;
-            if (message?.role === "user") {
-              const content = message.content;
-              if (typeof content === "string") {
-                firstUserMessage = truncateUtf16Safe(content, 100);
-              } else if (Array.isArray(content)) {
-                for (const block of content) {
-                  if (
-                    typeof block === "object" &&
-                    block &&
-                    (block as Record<string, unknown>).type === "text"
-                  ) {
-                    const text = (block as Record<string, unknown>).text;
-                    if (typeof text === "string") {
-                      firstUserMessage = truncateUtf16Safe(text, 100);
-                    }
-                    break;
-                  }
-                }
-              }
-              break; // Found first user message
-            }
-          } catch {
-            // Skip malformed lines
-          }
-        }
-      } catch {
-        // Ignore read errors
-      }
-    }
 
     const existing = discovered.get(sessionId);
     const existingIsPrimary = existing
@@ -117,24 +131,17 @@ export async function discoverAllSessions(params: {
         sessionId,
         sessionFile,
         mtime: file.mtimeMs,
-        firstUserMessage: firstUserMessage ?? existing?.firstUserMessage,
       });
-      continue;
-    }
-
-    if (!existing.firstUserMessage && firstUserMessage) {
-      existing.firstUserMessage = firstUserMessage;
-      discovered.set(sessionId, existing);
     }
   }
 
-  // Sort by mtime descending (most recent first)
   return Array.from(discovered.values()).toSorted((a, b) => b.mtime - a.mtime);
 }
 
 export async function loadSessionCostSummary(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   sessionId?: string;
-  sessionEntry?: SessionEntry;
   sessionFile?: string;
   config?: OpenClawConfig;
   agentId: string;
@@ -148,312 +155,351 @@ export async function loadSessionCostSummary(params: {
   endMs?: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  onSourceCaptured?: () => void;
 }): Promise<SessionCostSummary | null> {
-  const sessionFile = resolveExistingUsageSessionFile(params);
-  if (!sessionFile) {
+  const source = await resolveUsageSessionSource(params);
+  params.reportSignal?.throwIfAborted();
+  const prepared =
+    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  params.onSourceCaptured?.();
+  if (!source || !prepared) {
     return null;
   }
-  const file = await resolveUsageCostTranscriptFile(sessionFile);
-  if (!file) {
-    return null;
-  }
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const databasePath = resolveUsageCostCacheDatabasePath(params.agentId);
-  while (
-    (await refreshCostUsageCacheForAgent({
-      config: params.config,
-      agentId: params.agentId,
-      agentDir,
-      databasePath,
-      sessionFiles: [sessionFile],
-    })) === "busy"
-  ) {
-    // Direct detail callers require the requested session, unlike background
-    // summary refreshes. Wait for the agent-wide writer to release, then retry.
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, USAGE_COST_DIRECT_REFRESH_RETRY_MS);
+  const { sessionFile } = source;
+  const result = await runUsageReportAfterRefresh(prepared, params, () =>
+    loadCapturedSessionCostSummariesFromCache(
+      {
+        ...params,
+        sessions: [{ sessionId: params.sessionId, sessionFile }],
+        requestRefresh: false,
+        maxPublicationWaitMs: 0,
+      },
+      prepared,
+    ),
+  );
+  return result.summaries[0] ?? null;
+}
+
+async function readUsageDetail(
+  scoped: SessionUsageDiagnosticParams,
+  operation: UsageDetailOperation,
+) {
+  const marker = parseSqliteSessionFileMarker(operation.sessionFile);
+  if (!marker) {
+    const prepared = prepareUsageCostWorker({
+      ...scoped,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: scoped.agentId }),
     });
+    return runUsageCostWorker(prepared, operation);
   }
-  const currentFile = await resolveUsageCostTranscriptFile(sessionFile);
-  if (!currentFile) {
-    return null;
-  }
-  const pricingFingerprint = resolveUsageCostPricingFingerprint(params.config, agentDir);
-  const stored = readUsageCostRollups(params.agentId, pricingFingerprint, databasePath, {
-    filePaths: [currentFile.filePath],
-  }).get(currentFile.filePath);
-  if (!stored || !isUsageCostRollupFresh({ stored, file: currentFile })) {
-    return null;
-  }
-  const hasExplicitRange = params.startMs !== undefined || params.endMs !== undefined;
-  return buildSessionCostSummaryFromRollup({
-    rollup: stored.entry.rollup,
-    sessionId: params.sessionId,
-    sessionFile,
-    startMs: params.startMs ?? Number.NEGATIVE_INFINITY,
-    endMs: params.endMs ?? Number.POSITIVE_INFINITY,
-    includeUntimestamped: params.includeUntimestamped === true || !hasExplicitRange,
-    formatDay: createUsageDayKeyFormatter(params.dayBucket),
+  return withSessionTranscriptReadSource(
+    marker,
+    async (source) => {
+      if (!source.expectedIdentity) {
+        return operation.kind === "logs"
+          ? { kind: "logs" as const, logs: [] }
+          : {
+              kind: "timeseries" as const,
+              timeseries: { sessionId: operation.sessionId, points: [] },
+            };
+      }
+      const { agentId, storePath, env } = source.scope;
+      const sessionFile = formatSqliteSessionFileMarker({ ...marker, agentId, storePath });
+      const prepared = prepareUsageCostWorker({ ...scoped, agentId, storePath, env });
+      const result = await runUsageCostWorker(prepared, {
+        ...operation,
+        sessionFile,
+        expectedIdentity: source.expectedIdentity,
+        admission: resolveSessionTranscriptReadFence(source.resolved),
+      });
+      source.assertCurrent();
+      return result;
+    },
+    getAsyncWorkSignal(),
+  );
+}
+
+export async function loadSessionUsageTimeSeries(
+  params: SessionUsageDiagnosticParams & {
+    maxPoints?: number;
+    filter?: UsageTimeFilter;
+  },
+): Promise<SessionUsageTimeSeries | null> {
+  return withSessionUsageDiagnosticSource(params, async (scoped, sessionFile, memory) => {
+    if (scoped.maxPoints !== undefined && scoped.maxPoints !== null) {
+      if (!Number.isFinite(scoped.maxPoints) || scoped.maxPoints <= 0) {
+        return { sessionId: scoped.sessionId, points: [] };
+      }
+    }
+
+    if (!memory) {
+      const result = await readUsageDetail(scoped, {
+        kind: "timeseries",
+        sessionFile,
+        sessionId: scoped.sessionId,
+        maxPoints: scoped.maxPoints ?? 100,
+        filter: scoped.filter,
+      });
+      if (result.kind !== "timeseries") {
+        throw new Error("Usage worker returned an invalid time series");
+      }
+      return result.timeseries;
+    }
+    const matchesTimestamp = usageTimestampMatcher(scoped.filter);
+    const agentDir = resolveAgentDir(scoped.config ?? {}, scoped.agentId);
+    let pricing: ReturnType<typeof createUsageCostResolver> | undefined;
+    const prepareCost = () =>
+      (pricing ??= createUsageCostResolver({ config: scoped.config, agentDir }));
+    const points: Array<Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">> = [];
+    for (const record of selectBilledTranscriptEvents(
+      await readMemoryUsageEvents(sessionFile, memory),
+    )) {
+      const entry = await parseUsageCostTranscriptEntryAsync(record, prepareCost);
+      const timestamp = entry?.timestamp?.getTime();
+      if (entry?.usage && timestamp && matchesTimestamp(timestamp)) {
+        points.push({
+          timestamp,
+          ...computeUsageTokenTotals(entry.usage),
+          cost: entry.costTotal ?? 0,
+        });
+      }
+    }
+    points.sort((a, b) => a.timestamp - b.timestamp);
+    return foldSessionUsageTimeSeries(
+      scoped.sessionId,
+      points,
+      points.length,
+      scoped.maxPoints ?? 100,
+    );
   });
 }
 
-export async function loadSessionUsageTimeSeries(params: {
-  sessionId?: string;
-  sessionEntry?: SessionEntry;
-  sessionFile?: string;
-  config?: OpenClawConfig;
-  agentId: string;
-  maxPoints?: number;
-}): Promise<SessionUsageTimeSeries | null> {
-  const sessionFile = resolveExistingUsageSessionFile(params);
-  if (!sessionFile) {
-    return null;
-  }
-  if (!parseSqliteSessionFileMarker(sessionFile) && !fs.existsSync(sessionFile)) {
-    return null;
-  }
-
-  if (params.maxPoints !== undefined && params.maxPoints !== null) {
-    if (!Number.isFinite(params.maxPoints) || params.maxPoints <= 0) {
-      return { sessionId: params.sessionId, points: [] };
-    }
-  }
-
-  const points: Array<Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">> = [];
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const resolveCost = createUsageCostResolver({ config: params.config, agentDir });
-
-  for await (const record of readTranscriptRecords(sessionFile)) {
-    const entry = parseUsageCostTranscriptEntry(record, resolveCost);
-    const timestamp = entry?.timestamp?.getTime();
-    if (!entry?.usage || !timestamp) {
-      continue;
-    }
-    const { input, output, cacheRead, cacheWrite, totalTokens } = computeUsageTokenTotals(
-      entry.usage,
-    );
-    points.push({
-      timestamp,
-      input,
-      output,
-      cacheRead,
-      cacheWrite,
-      totalTokens,
-      cost: entry.costTotal ?? 0,
-    });
-  }
-
-  // Sort by timestamp
-  let cumulativeTokens = 0;
-  let cumulativeCost = 0;
-  const sortedPoints: SessionUsageTimePoint[] = points
-    .toSorted((a, b) => a.timestamp - b.timestamp)
-    .map((point) => {
-      cumulativeTokens += point.totalTokens;
-      cumulativeCost += point.cost;
-      return Object.assign(point, { cumulativeTokens, cumulativeCost });
-    });
-
-  // Optionally downsample if too many points
-  const maxPoints = params.maxPoints ?? 100;
-  if (sortedPoints.length > maxPoints) {
-    const step = Math.ceil(sortedPoints.length / maxPoints);
-    const downsampled: SessionUsageTimePoint[] = [];
-    let downsampledCumulativeTokens = 0;
-    let downsampledCumulativeCost = 0;
-    for (let i = 0; i < sortedPoints.length; i += step) {
-      const bucket = sortedPoints.slice(i, i + step);
-      const bucketLast = bucket[bucket.length - 1];
-      if (!bucketLast) {
-        continue;
+export async function loadSessionLogs(
+  params: SessionUsageDiagnosticParams & { limit?: number },
+): Promise<SessionLogEntry[] | null> {
+  return withSessionUsageDiagnosticSource(params, async (scoped, sessionFile, memory) => {
+    const logs: SessionLogEntry[] = [];
+    if (scoped.limit !== undefined && scoped.limit !== null) {
+      if (!Number.isInteger(scoped.limit) || scoped.limit <= 0) {
+        return [];
       }
-
-      let bucketInput = 0;
-      let bucketOutput = 0;
-      let bucketCacheRead = 0;
-      let bucketCacheWrite = 0;
-      let bucketTotalTokens = 0;
-      let bucketCost = 0;
-      for (const point of bucket) {
-        bucketInput += point.input;
-        bucketOutput += point.output;
-        bucketCacheRead += point.cacheRead;
-        bucketCacheWrite += point.cacheWrite;
-        bucketTotalTokens += point.totalTokens;
-        bucketCost += point.cost;
-      }
-
-      downsampledCumulativeTokens += bucketTotalTokens;
-      downsampledCumulativeCost += bucketCost;
-
-      downsampled.push({
-        timestamp: bucketLast.timestamp,
-        input: bucketInput,
-        output: bucketOutput,
-        cacheRead: bucketCacheRead,
-        cacheWrite: bucketCacheWrite,
-        totalTokens: bucketTotalTokens,
-        cost: bucketCost,
-        cumulativeTokens: downsampledCumulativeTokens,
-        cumulativeCost: downsampledCumulativeCost,
+    }
+    const limit = scoped.limit ?? 50;
+    if (!memory) {
+      const result = await readUsageDetail(scoped, {
+        kind: "logs",
+        sessionFile,
+        sessionId: scoped.sessionId,
+        limit,
       });
+      if (result.kind !== "logs") {
+        throw new Error("Usage worker returned invalid session logs");
+      }
+      return result.logs;
     }
-    return { sessionId: params.sessionId, points: downsampled };
-  }
+    const retentionLimit = limit * 2;
+    const agentDir = resolveAgentDir(scoped.config ?? {}, scoped.agentId);
+    let pricing: ReturnType<typeof createUsageCostResolver> | undefined;
+    const prepareCost = () =>
+      (pricing ??= createUsageCostResolver({ config: scoped.config, agentDir }));
 
-  return { sessionId: params.sessionId, points: sortedPoints };
-}
-
-export async function loadSessionLogs(params: {
-  sessionId?: string;
-  sessionEntry?: SessionEntry;
-  sessionFile?: string;
-  config?: OpenClawConfig;
-  agentId: string;
-  limit?: number;
-}): Promise<SessionLogEntry[] | null> {
-  const sessionFile = resolveExistingUsageSessionFile(params);
-  if (!sessionFile) {
-    return null;
-  }
-  if (!parseSqliteSessionFileMarker(sessionFile) && !fs.existsSync(sessionFile)) {
-    return null;
-  }
-
-  const logs: SessionLogEntry[] = [];
-  if (params.limit !== undefined && params.limit !== null) {
-    if (!Number.isFinite(params.limit) || params.limit <= 0) {
-      return [];
-    }
-  }
-  const limit = params.limit ?? 50;
-  const boundedLimit = Number.isInteger(limit);
-  const retentionLimit = limit * 2;
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const resolveCost = createUsageCostResolver({ config: params.config, agentDir });
-
-  for await (const parsed of readTranscriptRecordsBestEffort(sessionFile)) {
-    try {
-      const message = parsed.message as Record<string, unknown> | undefined;
-      if (!message) {
+    for (const parsed of selectVisibleTranscriptEvents(
+      await readMemoryUsageEvents(sessionFile, memory),
+    )) {
+      const preview = renderSessionLogPreview(parsed);
+      if (!preview) {
         continue;
       }
-
-      const role = message.role as string | undefined;
-      if (role !== "user" && role !== "assistant" && role !== "tool" && role !== "toolResult") {
-        continue;
-      }
-
-      const contentParts: string[] = [];
-      const rawToolName = message.toolName ?? message.tool_name ?? message.name ?? message.tool;
-      const toolName = normalizeOptionalString(rawToolName);
-      if (role === "tool" || role === "toolResult") {
-        contentParts.push(`[Tool: ${toolName ?? "tool"}]`);
-        contentParts.push("[Tool Result]");
-      }
-
-      // Extract content
-      const rawContent = message.content;
-      if (typeof rawContent === "string") {
-        contentParts.push(rawContent);
-      } else if (Array.isArray(rawContent)) {
-        // Handle content blocks (text, tool_use, etc.)
-        const contentText = rawContent
-          .map((block: unknown) => {
-            if (typeof block === "string") {
-              return block;
-            }
-            const b = block as Record<string, unknown>;
-            if (b.type === "text" && typeof b.text === "string") {
-              return b.text;
-            }
-            if (b.type === "tool_use") {
-              const name = typeof b.name === "string" ? b.name : "unknown";
-              return `[Tool: ${name}]`;
-            }
-            if (b.type === "tool_result") {
-              return "[Tool Result]";
-            }
-            return "";
-          })
-          .filter(Boolean)
-          .join("\n");
-        if (contentText) {
-          contentParts.push(contentText);
-        }
-      }
-
-      // OpenAI-style tool calls stored outside the content array.
-      const rawToolCalls =
-        message.tool_calls ?? message.toolCalls ?? message.function_call ?? message.functionCall;
-      const toolCalls = Array.isArray(rawToolCalls)
-        ? rawToolCalls
-        : rawToolCalls
-          ? [rawToolCalls]
-          : [];
-      if (toolCalls.length > 0) {
-        for (const call of toolCalls) {
-          const callObj = call as Record<string, unknown>;
-          const directName = typeof callObj.name === "string" ? callObj.name : undefined;
-          const fn = callObj.function as Record<string, unknown> | undefined;
-          const fnName = typeof fn?.name === "string" ? fn.name : undefined;
-          const name = directName ?? fnName ?? "unknown";
-          contentParts.push(`[Tool: ${name}]`);
-        }
-      }
-
-      let content = contentParts.join("\n").trim();
-      if (!content) {
-        continue;
-      }
-      content = stripInboundMetadata(content);
-      if (role === "user") {
-        content = stripMessageIdHints(stripEnvelope(content)).trim();
-      }
-      if (!content) {
-        continue;
-      }
-
-      // Truncate very long content.
-      const maxLen = 2000;
-      if (content.length > maxLen) {
-        content = truncateUtf16Safe(content, maxLen) + "…";
-      }
-
-      // Logs share pricing and timestamp interpretation with summaries and charts.
-      // Recomputing here can turn unknown prices into zero or ignore tiered rates.
-      const entry = parseUsageCostTranscriptEntry(parsed, resolveCost);
-      const usage = role === "assistant" ? entry?.usage : undefined;
+      const entry = await parseUsageCostTranscriptEntryAsync(parsed, prepareCost);
+      const usage = preview.role === "assistant" ? entry?.usage : undefined;
 
       logs.push({
         timestamp: entry?.timestamp?.getTime() ?? 0,
-        role,
-        content,
+        ...preview,
         tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
         cost: usage ? entry?.costTotal : undefined,
       });
-      // Timestamps can arrive out of order, so keep a bounded sorted window instead
-      // of relying on transcript append order or retaining the whole file.
-      if (boundedLimit && logs.length > retentionLimit) {
+      if (logs.length > retentionLimit) {
         logs.sort((a, b) => a.timestamp - b.timestamp);
         logs.splice(0, logs.length - limit);
       }
-    } catch {
-      // Ignore malformed lines
     }
-  }
 
-  // Sort by timestamp and limit
-  if (boundedLimit) {
     logs.sort((a, b) => a.timestamp - b.timestamp);
     return logs.length > limit ? logs.slice(-limit) : logs;
+  });
+}
+
+async function readMemoryUsageEvents(filePath: string, memory: MemoryUsageSource) {
+  const marker = parseSqliteSessionFileMarker(filePath);
+  if (!marker) {
+    throw new Error("Session actor storage is unavailable");
+  }
+  const assertCurrent = () => memory.authority.assertCurrent();
+  return (
+    (await withSessionActorStorage(
+      marker,
+      { authority: memory.authority, lifetime: { assertCurrent, assertReadable: assertCurrent } },
+      async (binding) => {
+        const rows = await binding.actor.storage.read(
+          {
+            type: "session.usage.snapshot",
+            input: { sessionIds: [marker.sessionId], includeEvents: true },
+          },
+          binding.authority,
+        );
+        return (rows[0]?.events ?? [])
+          .map(({ eventJson }): unknown => JSON.parse(eventJson))
+          .filter(isRecord);
+      },
+    )) ?? []
+  );
+}
+
+export async function resolveUsageSessionSource(input: {
+  reportSignal?: AbortSignal;
+  sessionId?: string;
+  sessionFile?: string;
+  agentId: string;
+  sessionTarget?: {
+    agentId: string;
+    sessionId: string;
+    sessionKey: string;
+    storePath: string;
+  };
+}): Promise<{ sessionFile: string; entry?: SessionEntry } | undefined> {
+  const params = input;
+  const signal = resolveUsageCostSignal(params.reportSignal);
+  const assertCurrent = () => signal?.throwIfAborted();
+  assertCurrent();
+  const sessionId = normalizeOptionalString(params.sessionId);
+  const target = params.sessionTarget;
+  if (target) {
+    const agentId = normalizeOptionalString(target.agentId);
+    const targetSessionId = normalizeOptionalString(target.sessionId);
+    const sessionKey = normalizeOptionalString(target.sessionKey);
+    const storePath = normalizeOptionalString(target.storePath);
+    if (!agentId || !targetSessionId || !sessionKey || !storePath) {
+      return undefined;
+    }
+    const targetKeyAgentId = parseAgentSessionKey(sessionKey)?.agentId;
+    if (
+      (sessionId !== undefined && targetSessionId !== sessionId) ||
+      agentId !== params.agentId ||
+      (targetKeyAgentId && targetKeyAgentId !== agentId)
+    ) {
+      return undefined;
+    }
+    const authority = { assertCurrent, authorize() {} };
+    const memory = captureSessionActorStorageOwner({ agentId, sessionKey, storePath }, authority);
+    if (memory) {
+      return withSessionActorStorage(
+        { agentId, sessionKey, storePath },
+        {
+          authority: memory.authority,
+          lifetime: { assertCurrent, assertReadable: assertCurrent },
+        },
+        async (binding) => {
+          const entry = await binding.actor.storage.read(
+            { type: "session.entry.read", input: {} },
+            binding.authority,
+          );
+          if (entry && entry.sessionId !== targetSessionId) {
+            return undefined;
+          }
+          return {
+            entry,
+            sessionFile: formatSqliteSessionFileMarker({
+              agentId,
+              sessionId: targetSessionId,
+              storePath: binding.path,
+            }),
+          };
+        },
+      );
+    }
+    return withSessionEntryReadOnlyInWorker(
+      { agentId, sessionKey, storePath, projection: "list", signal },
+      assertCurrent,
+      async (read, owner) => {
+        if (!read.ok) {
+          throw read.error;
+        }
+        if (read.value && read.value.sessionId !== targetSessionId) {
+          return undefined;
+        }
+        const physicalPath =
+          owner.scope?.storePath ??
+          (await prepareSqliteTargetFromSessionStorePath(storePath, { agentId }, signal)).path;
+        owner.assertCurrent();
+        return {
+          entry: read.value,
+          sessionFile: formatSqliteSessionFileMarker({
+            agentId,
+            sessionId: targetSessionId,
+            storePath: physicalPath,
+          }),
+        };
+      },
+    );
+  }
+  const sqliteMarker = parseSqliteSessionFileMarker(params.sessionFile);
+  if (sqliteMarker) {
+    if (
+      sqliteMarker.agentId !== params.agentId ||
+      (sessionId && sqliteMarker.sessionId !== sessionId)
+    ) {
+      return undefined;
+    }
+    return { sessionFile: formatSqliteSessionFileMarker(sqliteMarker) };
   }
 
-  // Return most recent logs
-  const sortedLogs = logs.toSorted((a, b) => a.timestamp - b.timestamp);
-  if (sortedLogs.length > limit) {
-    return sortedLogs.slice(-limit);
+  const candidate =
+    params.sessionFile ??
+    (sessionId
+      ? resolveSessionFilePathCore(sessionId, undefined, {
+          agentId: params.agentId,
+        })
+      : undefined);
+
+  if (candidate && (await canAccess(candidate))) {
+    return { sessionFile: candidate };
+  }
+  if (!sessionId) {
+    return candidate ? { sessionFile: candidate } : undefined;
   }
 
-  return sortedLogs;
+  try {
+    const sessionsDir = candidate
+      ? path.dirname(candidate)
+      : resolveSessionTranscriptsDirForAgent(params.agentId);
+    const baseFileName = `${sessionId}.jsonl`;
+    const entries = (await fs.readdir(sessionsDir, { withFileTypes: true })).filter((entry) => {
+      return (
+        entry.isFile() &&
+        (entry.name === baseFileName ||
+          entry.name.startsWith(`${baseFileName}.reset.`) ||
+          entry.name.startsWith(`${baseFileName}.deleted.`))
+      );
+    });
+
+    const primary = entries.find((entry) => entry.name === baseFileName);
+    if (primary) {
+      return { sessionFile: path.join(sessionsDir, primary.name) };
+    }
+
+    const archiveTimestamp = (name: string) =>
+      parseSessionArchiveTimestamp(name, "deleted") ??
+      parseSessionArchiveTimestamp(name, "reset") ??
+      0;
+    const latestArchive = entries
+      .filter((entry) => isSessionArchiveArtifactName(entry.name))
+      .map((entry) => entry.name)
+      .toSorted((a, b) => archiveTimestamp(b) - archiveTimestamp(a) || b.localeCompare(a))[0];
+
+    const sessionFile = latestArchive ? path.join(sessionsDir, latestArchive) : candidate;
+    return sessionFile ? { sessionFile } : undefined;
+  } catch {
+    return candidate ? { sessionFile: candidate } : undefined;
+  }
 }

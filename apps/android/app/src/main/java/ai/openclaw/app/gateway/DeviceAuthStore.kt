@@ -35,21 +35,35 @@ interface DeviceAuthTokenStore {
     role: String,
   ): String? = loadEntry(gatewayId, deviceId, role)?.token
 
-  /** Persists a role token and deterministic scope metadata under normalized keys. */
+  /**
+   * Returns true only after the token and its scope metadata are durably committed.
+   * When [replacesStoredToken] is non-null, admits the write only while the slot still holds
+   * that token: a fresher grant that already replaced it wins and this write is refused.
+   */
   fun saveToken(
     gatewayId: String,
     deviceId: String,
     role: String,
     token: String,
     scopes: List<String> = emptyList(),
-  )
+    replacesStoredToken: String? = null,
+  ): Boolean
 
-  /** Removes both token and metadata for the normalized device/role pair. */
+  /** Removes token and metadata; when [onlyIfToken] is non-null, only while the slot holds that token. */
   fun clearToken(
     gatewayId: String,
     deviceId: String,
     role: String,
+    onlyIfToken: String? = null,
   )
+}
+
+private const val DEVICE_TOKEN_KEY_PREFIX = "gateway.deviceToken."
+
+/** Whether any role token for [gatewayId] is stored, under any device identity. */
+internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean {
+  val prefix = "$DEVICE_TOKEN_KEY_PREFIX${gatewayId.trim()}."
+  return secureKeys().any { it.startsWith(prefix) && it.removePrefix(prefix).split('.').size == 2 }
 }
 
 /** SecurePrefs-backed implementation of Android gateway device-token storage. */
@@ -58,13 +72,15 @@ class DeviceAuthStore(
 ) : DeviceAuthTokenStore {
   private val json = Json { ignoreUnknownKeys = true }
 
+  // Keep the stored-token comparison and mutation indivisible across competing role grants.
+  private val lock = Any()
+
   override fun loadEntry(
     gatewayId: String,
     deviceId: String,
     role: String,
   ): DeviceAuthEntry? {
-    val key = tokenKey(gatewayId, deviceId, role)
-    val token = prefs.getString(key)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val token = prefs.getString(tokenKey(gatewayId, deviceId, role))?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val normalizedRole = normalizeRole(role)
     val metadata =
       prefs
@@ -86,26 +102,42 @@ class DeviceAuthStore(
     role: String,
     token: String,
     scopes: List<String>,
-  ) {
-    val normalizedScopes = normalizeScopes(scopes)
-    val key = tokenKey(gatewayId, deviceId, role)
-    prefs.putString(key, token.trim())
-    prefs.putString(
-      metadataKey(gatewayId, deviceId, role),
-      json.encodeToString(
-        PersistedDeviceAuthMetadata(
-          scopes = normalizedScopes,
-          updatedAtMs = System.currentTimeMillis(),
+    replacesStoredToken: String?,
+  ): Boolean =
+    synchronized(lock) {
+      if (replacesStoredToken != null && loadEntry(gatewayId, deviceId, role)?.token != replacesStoredToken.trim()) {
+        return@synchronized false
+      }
+      val normalizedScopes =
+        scopes
+          .map(String::trim)
+          .filter(String::isNotEmpty)
+          .distinct()
+          .sorted()
+      val key = tokenKey(gatewayId, deviceId, role)
+      prefs.commitSecureStrings(
+        mapOf(
+          key to token.trim(),
+          metadataKey(gatewayId, deviceId, role) to
+            json.encodeToString(
+              PersistedDeviceAuthMetadata(
+                scopes = normalizedScopes,
+                updatedAtMs = System.currentTimeMillis(),
+              ),
+            ),
         ),
-      ),
-    )
-  }
+      )
+    }
 
   override fun clearToken(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ) {
+    onlyIfToken: String?,
+  ) = synchronized(lock) {
+    if (onlyIfToken != null && loadEntry(gatewayId, deviceId, role)?.token != onlyIfToken.trim()) {
+      return@synchronized
+    }
     val key = tokenKey(gatewayId, deviceId, role)
     prefs.remove(key)
     prefs.remove(metadataKey(gatewayId, deviceId, role))
@@ -115,41 +147,23 @@ class DeviceAuthStore(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ): String {
-    val normalizedGateway = normalizeGatewayId(gatewayId)
-    val normalizedDevice = normalizeDeviceId(deviceId)
-    val normalizedRole = normalizeRole(role)
-    // Keep key normalization shared with metadata keys so token and metadata
-    // are added/removed as one logical auth entry.
-    return "gateway.deviceToken.$normalizedGateway.$normalizedDevice.$normalizedRole"
-  }
+  ): String = "$DEVICE_TOKEN_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
 
   private fun metadataKey(
     gatewayId: String,
     deviceId: String,
     role: String,
+  ): String = "gateway.deviceTokenMeta.${keySuffix(gatewayId, deviceId, role)}"
+
+  private fun keySuffix(
+    gatewayId: String,
+    deviceId: String,
+    role: String,
   ): String {
-    val normalizedGateway = normalizeGatewayId(gatewayId)
-    val normalizedDevice = normalizeDeviceId(deviceId)
-    val normalizedRole = normalizeRole(role)
-    return "gateway.deviceTokenMeta.$normalizedGateway.$normalizedDevice.$normalizedRole"
+    val gateway = gatewayId.trim().also { require(it.isNotEmpty()) }
+    return "$gateway.${deviceId.trim().lowercase()}.${normalizeRole(role)}"
   }
-
-  private fun normalizeGatewayId(gatewayId: String): String = gatewayId.trim().also { require(it.isNotEmpty()) }
-
-  /** Normalizes device ids before they become encrypted preference key segments. */
-  private fun normalizeDeviceId(deviceId: String): String = deviceId.trim().lowercase()
 
   /** Normalizes role names so node/operator token slots are stable across callers. */
   private fun normalizeRole(role: String): String = role.trim().lowercase()
-
-  /** Stores scopes in deterministic order for display and restart comparisons. */
-  private fun normalizeScopes(scopes: List<String>): List<String> =
-    scopes
-      .map { it.trim() }
-      .filter { it.isNotEmpty() }
-      // Persist deterministic scope lists because they are displayed and may be
-      // compared across process restarts.
-      .distinct()
-      .sorted()
 }

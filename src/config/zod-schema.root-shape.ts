@@ -1,10 +1,19 @@
 import path from "node:path";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
+import { isValidCronExpression } from "../cron/expression.js";
+import { REPOSITORY_BRANCH_PREFIX_PATTERN } from "./repository-branch-prefix.js";
 import { SilentReplyPolicyConfigSchema } from "./zod-schema.agent-defaults.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
-import { AgentsSchema, BindingsSchema, BroadcastSchema } from "./zod-schema.agents.js";
+import {
+  addDuplicateAgentIdKeyIssues,
+  AgentIdKeySchema,
+  AgentsSchema,
+  BindingsSchema,
+  BroadcastSchema,
+} from "./zod-schema.agents.js";
 import { ApprovalsSchema } from "./zod-schema.approvals.js";
 import { ChannelsSchema } from "./zod-schema.channels-config.js";
 import { CloudWorkersConfigSchema } from "./zod-schema.cloud-workers.js";
@@ -16,14 +25,15 @@ import {
   SsrFPolicyConfigSchema,
   TtsConfigSchema,
 } from "./zod-schema.core.js";
+import { DatabaseConfigSchema } from "./zod-schema.database.js";
 import { DesktopConfigSchema } from "./zod-schema.desktop.js";
 import { GatewayConfigSchema } from "./zod-schema.gateway.js";
 import { HookMappingSchema, HooksGmailSchema, InternalHooksSchema } from "./zod-schema.hooks.js";
+import { DiagnosticsConfigSchema, LoggingConfigSchema } from "./zod-schema.logging.js";
 import { BrowserSnapshotDefaultsSchema } from "./zod-schema.node-host.js";
 import { ProxyConfigSchema } from "./zod-schema.proxy.js";
 import {
   AccessGroupsSchema,
-  LoggingLevelSchema,
   McpConfigSchema,
   MemorySchema,
   NodeHostSchema,
@@ -34,14 +44,117 @@ import {
 } from "./zod-schema.root-support.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 import { CommandsSchema, MessagesSchema, SessionSchema } from "./zod-schema.session.js";
+import { StorageConfigSchema } from "./zod-schema.storage.js";
 import { TelemetryConfigSchema } from "./zod-schema.telemetry.js";
 
-// OpenTelemetry instrument names start with an ASCII letter and allow only these characters.
-// The 128-character prefix cap leaves ample room within the dependency's 255-character name cap.
-const MetricNamePrefixSchema = z
-  .string()
-  .max(128)
-  .regex(/^(?:[A-Za-z][A-Za-z0-9_./-]*)?$/);
+const browserProfilesSchema = z.util.cached(() =>
+  z
+    .record(
+      z.string().regex(/^[a-z0-9-]+$/, "Profile names must be alphanumeric with hyphens only"),
+      z
+        .strictObject({
+          engine: z.enum(["chromium", "lightpanda", "kitesurf"]).optional(),
+          cdpPort: z.number().int().min(1).max(65535).optional(),
+          cdpUrl: z.string().optional(),
+          userDataDir: z.string().optional(),
+          mcpCommand: z.string().optional(),
+          mcpArgs: z.array(z.string()).optional(),
+          driver: z
+            .union([
+              z.literal("openclaw"),
+              z.literal("clawd"),
+              z.literal("existing-session"),
+              z.literal("extension"),
+            ])
+            .optional(),
+          headless: z.boolean().optional(),
+          executablePath: z.string().optional(),
+          attachOnly: z.boolean().optional(),
+        })
+        .refine(
+          (value) =>
+            value.driver === "existing-session" ||
+            value.driver === "extension" ||
+            value.cdpPort ||
+            value.cdpUrl,
+          {
+            message: "Profile must set cdpPort or cdpUrl",
+          },
+        )
+        .refine((value) => value.driver === "existing-session" || !value.userDataDir, {
+          message: 'Profile userDataDir is only supported with driver="existing-session"',
+        })
+        .refine((value) => value.driver !== "extension" || !value.cdpUrl, {
+          message:
+            'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
+        })
+        .superRefine((value, ctx) => {
+          if (value.engine !== "lightpanda" && value.engine !== "kitesurf") {
+            return;
+          }
+          const label = value.engine === "kitesurf" ? "Kitesurf" : "Lightpanda";
+          const endpoint = value.cdpUrl ? URL.parse(value.cdpUrl) : null;
+          if (!endpoint || !["ws:", "wss:"].includes(endpoint.protocol)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["cdpUrl"],
+              message: `${label} requires an explicit ws:// or wss:// CDP endpoint`,
+            });
+          }
+          if (value.attachOnly !== true) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["attachOnly"],
+              message: `${label} requires attachOnly: true; OpenClaw does not launch it`,
+            });
+          }
+          if (value.driver !== undefined && value.driver !== "openclaw") {
+            ctx.addIssue({
+              code: "custom",
+              path: ["driver"],
+              message: `${label} requires the default "openclaw" CDP driver`,
+            });
+          }
+          for (const key of [
+            "cdpPort",
+            "userDataDir",
+            "mcpCommand",
+            "mcpArgs",
+            "headless",
+            "executablePath",
+          ] as const) {
+            if (value[key] !== undefined) {
+              ctx.addIssue({
+                code: "custom",
+                path: [key],
+                message: `${label} does not support the profile ${key} setting`,
+              });
+            }
+          }
+        }),
+    )
+    .optional(),
+);
+
+const CronDefaultDeliveryDestinationSchema = z.strictObject({
+  channel: z.string().optional(),
+  to: z.string().trim().min(1),
+  threadId: z.union([z.string().trim().min(1), z.number().int()]).optional(),
+  accountId: z.string().optional(),
+});
+
+const CronFailureAlertRouteSchema = z.strictObject({
+  threadId: z.union([z.string().trim().min(1), z.number().int()]).optional(),
+  mode: z.enum(["announce", "webhook"]).optional(),
+  accountId: z.string().optional(),
+  channel: z.string().optional(),
+  to: z.string().optional(),
+});
+
+const CronScopedDefaultsSchema = z.strictObject({
+  delivery: CronDefaultDeliveryDestinationSchema.optional(),
+  failureAlert: CronFailureAlertRouteSchema.optional(),
+});
 
 export const OpenClawSchemaShape = {
   $schema: z.string().optional(),
@@ -51,21 +164,26 @@ export const OpenClawSchemaShape = {
       migrations: z
         .strictObject({
           modelPolicyAllowlist: z.literal(true).optional(),
+          utilityModelSeparation: z.literal(true).optional(),
+          skillWorkshopPlugin: z.literal(true).optional(),
+          skillLibraryToolSplit: z.literal(true).optional(),
+          webhookListeners: z
+            .union([z.literal(true), z.record(z.string(), z.array(z.array(z.string())))])
+            .optional(),
         })
         .optional(),
     })
     .optional(),
   env: z
-    .object({
+    .strictObject({
       shellEnv: z
         .strictObject({
           enabled: z.boolean().optional(),
           timeoutMs: z.number().int().nonnegative().optional(),
         })
         .optional(),
-      vars: z.record(z.string(), z.string()).optional(),
+      vars: z.record(z.string(), z.string().register(sensitive)).optional(),
     })
-    .strict()
     .optional(),
   wizard: z
     .strictObject({
@@ -76,56 +194,11 @@ export const OpenClawSchemaShape = {
       lastRunCommit: z.string().optional(),
       lastRunCommand: z.string().optional(),
       lastRunMode: z.union([z.literal("local"), z.literal("remote")]).optional(),
-      localModelLeanAutoModel: z.string().optional(),
       securityAcknowledgedAt: z.string().optional(),
     })
     .optional(),
-  diagnostics: z
-    .strictObject({
-      enabled: z.boolean().optional(),
-      flags: z.array(z.string()).optional(),
-      otel: z
-        .strictObject({
-          enabled: z.boolean().optional(),
-          endpoint: z.string().optional(),
-          tracesEndpoint: z.string().optional(),
-          metricsEndpoint: z.string().optional(),
-          logsEndpoint: z.string().optional(),
-          protocol: z.literal("http/protobuf").optional(),
-          headers: z.record(z.string(), z.string()).optional(),
-          serviceName: z.string().optional(),
-          metricNamePrefix: MetricNamePrefixSchema.optional(),
-          traces: z.boolean().optional(),
-          metrics: z.boolean().optional(),
-          logs: z.boolean().optional(),
-          logsExporter: z
-            .union([z.literal("otlp"), z.literal("stdout"), z.literal("both")])
-            .optional(),
-          sampleRate: z.number().min(0).max(1).optional(),
-          flushIntervalMs: z.number().int().nonnegative().optional(),
-          captureContent: z.boolean().optional(),
-        })
-        .optional(),
-      cacheTrace: z.strictObject({ enabled: z.boolean().optional() }).optional(),
-    })
-    .optional(),
-  logging: z
-    .strictObject({
-      level: LoggingLevelSchema.optional(),
-      file: z.string().optional(),
-      maxFileBytes: z.number().int().positive().optional(),
-      consoleLevel: LoggingLevelSchema.optional(),
-      consoleStyle: z.union([z.literal("pretty"), z.literal("json")]).optional(),
-      redactPatterns: z.array(z.string()).optional(),
-      audit: z
-        .strictObject({
-          enabled: z.boolean().optional(),
-          executionIdentity: z.boolean().optional(),
-          messages: z.union([z.literal("off"), z.literal("direct"), z.literal("all")]).optional(),
-        })
-        .optional(),
-    })
-    .optional(),
+  diagnostics: DiagnosticsConfigSchema,
+  logging: LoggingConfigSchema,
   update: z
     .strictObject({
       channel: z
@@ -140,6 +213,11 @@ export const OpenClawSchemaShape = {
       auto: z
         .strictObject({
           enabled: z.boolean().optional(),
+          schedule: z
+            .string()
+            .trim()
+            .refine((value) => isValidCronExpression(value), "Invalid cron expression")
+            .optional(),
         })
         .optional(),
     })
@@ -158,47 +236,9 @@ export const OpenClawSchemaShape = {
       defaultProfile: z.string().optional(),
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
       ssrfPolicy: SsrFPolicyConfigSchema.optional(),
-      profiles: z
-        .record(
-          z.string().regex(/^[a-z0-9-]+$/, "Profile names must be alphanumeric with hyphens only"),
-          z
-            .strictObject({
-              cdpPort: z.number().int().min(1).max(65535).optional(),
-              cdpUrl: z.string().optional(),
-              userDataDir: z.string().optional(),
-              mcpCommand: z.string().optional(),
-              mcpArgs: z.array(z.string()).optional(),
-              driver: z
-                .union([
-                  z.literal("openclaw"),
-                  z.literal("clawd"),
-                  z.literal("existing-session"),
-                  z.literal("extension"),
-                ])
-                .optional(),
-              headless: z.boolean().optional(),
-              executablePath: z.string().optional(),
-              attachOnly: z.boolean().optional(),
-            })
-            .refine(
-              (value) =>
-                value.driver === "existing-session" ||
-                value.driver === "extension" ||
-                value.cdpPort ||
-                value.cdpUrl,
-              {
-                message: "Profile must set cdpPort or cdpUrl",
-              },
-            )
-            .refine((value) => value.driver === "existing-session" || !value.userDataDir, {
-              message: 'Profile userDataDir is only supported with driver="existing-session"',
-            })
-            .refine((value) => value.driver !== "extension" || !value.cdpUrl, {
-              message:
-                'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
-            }),
-        )
-        .optional(),
+      get profiles() {
+        return browserProfilesSchema.value;
+      },
       extraArgs: z.array(z.string()).optional(),
       tabCleanup: z
         .strictObject({
@@ -211,13 +251,35 @@ export const OpenClawSchemaShape = {
         })
         .optional(),
     })
+    .superRefine((value, ctx) => {
+      const endpoints = new Map<string, { name: string; engine?: string }>();
+      for (const [name, profile] of Object.entries(value.profiles ?? {})) {
+        const endpoint = profile.cdpUrl ? URL.parse(profile.cdpUrl) : null;
+        if (!endpoint) {
+          continue;
+        }
+        const key = endpoint.toString().replace(/\/$/, "");
+        const previous = endpoints.get(key);
+        if (
+          previous &&
+          (previous.engine === "lightpanda" ||
+            profile.engine === "lightpanda" ||
+            previous.engine === "kitesurf" ||
+            profile.engine === "kitesurf")
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["profiles", name, "cdpUrl"],
+            message: `External browser engines require a dedicated CDP endpoint; also used by profile "${previous.name}"`,
+          });
+        }
+        endpoints.set(key, { name, engine: profile.engine });
+      }
+    })
     .optional(),
   ui: z
     .strictObject({
       seamColor: HexColorSchema.optional(),
-      // Operator display prefs. Canonical here (agent-writable via approval,
-      // synced across devices); the Control UI mirrors them into local
-      // storage for instant boot and offline fallback.
       prefs: z
         .strictObject({
           theme: z
@@ -235,16 +297,30 @@ export const OpenClawSchemaShape = {
               z.literal("miami"),
               z.literal("custom"),
             ])
-            .optional(),
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.theme }),
           themeMode: z
             .union([z.literal("light"), z.literal("dark"), z.literal("system")])
-            .optional(),
-          accent: HexColorSchema.startsWith("#").optional(),
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.themeMode }),
+          accent: z.union([z.literal("theme"), HexColorSchema.startsWith("#")]).optional(),
           locale: z.string().max(20).optional(),
-          chatShowThinking: z.boolean().optional(),
-          chatShowToolCalls: z.boolean().optional(),
-          chatPersistCommentary: z.boolean().optional(),
-          chatSendShortcut: z.union([z.literal("enter"), z.literal("modifier-enter")]).optional(),
+          chatShowThinking: z
+            .boolean()
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.chatShowThinking }),
+          chatShowToolCalls: z
+            .boolean()
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.chatShowToolCalls }),
+          chatPersistCommentary: z
+            .boolean()
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.chatPersistCommentary }),
+          chatSendShortcut: z
+            .union([z.literal("enter"), z.literal("modifier-enter")])
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.chatSendShortcut }),
           chatFollowUpMode: z.union([z.literal("steer"), z.literal("queue")]).optional(),
           sidebarEntries: z.array(z.string()).optional(),
         })
@@ -316,6 +392,9 @@ export const OpenClawSchemaShape = {
       "worktreeRoot must be an absolute path or a path starting with ~",
     )
     .optional(),
+  repositoryBranchPrefix: z.string().regex(REPOSITORY_BRANCH_PREFIX_PATTERN).optional(),
+  worktreeAcceleration: z.boolean().optional(),
+  worktreeMaxCount: z.number().int().positive().optional(),
   tools: ToolsSchema,
   security: SecuritySchema,
   bindings: BindingsSchema,
@@ -338,6 +417,7 @@ export const OpenClawSchemaShape = {
   cron: z
     .strictObject({
       enabled: z.boolean().optional(),
+      defaultTools: z.array(z.string().trim().min(1)).optional(),
       skipMissedJobs: z.boolean().optional(),
       triggers: z
         .strictObject({
@@ -347,20 +427,21 @@ export const OpenClawSchemaShape = {
       webhookToken: SecretInputSchema.optional().register(sensitive),
       webhookSsrfPolicy: SsrFPolicyConfigSchema.optional(),
       sessionRetention: z.union([z.string(), z.literal(false)]).optional(),
-      failureAlert: z
-        .strictObject({
-          enabled: z.boolean().optional(),
-          after: z.number().int().min(1).optional(),
-          cooldownMs: z.number().int().min(0).optional(),
-          includeSkipped: z.boolean().optional(),
-          mode: z.enum(["announce", "webhook"]).optional(),
-          accountId: z.string().optional(),
-          channel: z.string().optional(),
-          to: z.string().optional(),
-        })
-        .optional(),
+      delivery: CronDefaultDeliveryDestinationSchema.optional(),
+      failureAlert: CronFailureAlertRouteSchema.extend({
+        enabled: z.boolean().optional(),
+        after: z.number().int().min(1).optional(),
+        cooldownMs: z.number().int().min(0).optional(),
+        includeSkipped: z.boolean().optional(),
+      }).optional(),
+      agents: z.record(AgentIdKeySchema, CronScopedDefaultsSchema).optional(),
+      creators: z.record(z.string().trim().min(1), CronScopedDefaultsSchema).optional(),
     })
     .superRefine((val, ctx) => {
+      addDuplicateAgentIdKeyIssues(Object.keys(val.agents ?? {}), ctx, {
+        label: "cron.agents",
+        path: ["agents"],
+      });
       if (val.sessionRetention !== undefined && val.sessionRetention !== false) {
         try {
           parseDurationMs(normalizeStringifiedOptionalString(val.sessionRetention) ?? "", {
@@ -383,6 +464,7 @@ export const OpenClawSchemaShape = {
         .array(
           z.strictObject({
             providerId: z.string().min(1),
+            whenOccupied: z.boolean().optional(),
             sessionId: z.string().min(1).optional(),
             title: z.string().min(1).optional(),
             accountId: z.string().min(1).optional(),
@@ -450,6 +532,8 @@ export const OpenClawSchemaShape = {
   talk: TalkSchema.optional(),
   gateway: GatewayConfigSchema,
   cloudWorkers: CloudWorkersConfigSchema,
+  database: DatabaseConfigSchema,
+  storage: StorageConfigSchema,
   desktop: DesktopConfigSchema,
   memory: MemorySchema,
   mcp: McpConfigSchema,
@@ -479,19 +563,6 @@ export const OpenClawSchemaShape = {
           maxSkillsInPrompt: z.number().int().min(0).optional(),
           maxSkillsPromptChars: z.number().int().min(0).optional(),
           maxSkillFileBytes: z.number().int().min(0).optional(),
-        })
-        .optional(),
-      workshop: z
-        .strictObject({
-          autonomous: z
-            .strictObject({
-              mode: z.union([z.literal("off"), z.literal("propose"), z.literal("auto")]).optional(),
-            })
-            .optional(),
-          approvalPolicy: z.union([z.literal("pending"), z.literal("auto")]).optional(),
-          allowSymlinkTargetWrites: z.boolean().optional(),
-          maxPending: z.number().int().min(1).optional(),
-          maxSkillBytes: z.number().int().min(1).optional(),
         })
         .optional(),
       entries: z.record(z.string(), SkillEntrySchema).optional(),

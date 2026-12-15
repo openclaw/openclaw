@@ -1,23 +1,28 @@
-/**
- * Shared usage fixtures for agent tests.
- *
- * Message fixtures reuse this zero-usage object when a test only cares about
- * message shape and not token accounting.
- */
 import type { Usage } from "openclaw/plugin-sdk/llm";
 
-/** Usage fixture with every token and cost counter set to zero. */
-export const ZERO_USAGE_FIXTURE: Usage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: {
+export function createZeroUsageFixture(): Usage {
+  return {
     input: 0,
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
-    total: 0,
-  },
-};
+    totalTokens: 0,
+    cost: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 0,
+    },
+  };
+}
+
+export function createUsageFixture(input: number, output: number, totalTokens: number): Usage {
+  return { ...createZeroUsageFixture(), input, output, totalTokens };
+}
+
+export const ZERO_USAGE_FIXTURE: Usage = createZeroUsageFixture();
+
+export function createRuntimeLlmUsageFixture() {
+  return { input: 11, output: 7, cacheRead: 5, cacheWrite: 2, total: 25, cost: { total: 0.0042 } };
+}

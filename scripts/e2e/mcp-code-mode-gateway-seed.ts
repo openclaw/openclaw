@@ -1,4 +1,3 @@
-// Mcp Code Mode Gateway Seed script supports OpenClaw repository automation.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,18 +29,7 @@ async function main() {
           },
         },
       },
-      agents: {
-        defaults: {
-          heartbeat: {
-            every: "0m",
-          },
-        },
-      },
-      memory: {
-        search: {
-          enabled: false,
-        },
-      },
+      memory: { search: { enabled: false } },
       plugins: {
         slots: {
           memory: "none",

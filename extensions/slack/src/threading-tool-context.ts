@@ -1,4 +1,3 @@
-// Slack plugin module implements threading tool context behavior.
 import type {
   ChannelThreadingContext,
   ChannelThreadingToolContext,
@@ -19,7 +18,6 @@ export function buildSlackThreadingToolContext(params: {
     cfg: params.cfg,
     accountId: params.accountId,
   });
-  // Preserve the inbound resolver's exact channel match, including names resolved at startup.
   const configuredReplyToMode =
     params.context.ReplyToMode ?? resolveSlackReplyToMode(account, params.context.ChatType);
   const messageThreadTs = normalizeSlackThreadTsCandidate(params.context.MessageThreadId);
@@ -29,7 +27,8 @@ export function buildSlackThreadingToolContext(params: {
   const currentThreadTs =
     messageThreadTs ?? transportThreadTs ?? replyToThreadTs ?? currentMessageTs;
   const hasExplicitThreadTarget =
-    messageThreadTs != null ||
+    (messageThreadTs != null &&
+      (configuredReplyToMode !== "first" || messageThreadTs !== currentMessageTs)) ||
     transportThreadTs != null ||
     (replyToThreadTs != null && currentMessageTs != null && replyToThreadTs !== currentMessageTs);
   const effectiveReplyToMode = hasExplicitThreadTarget ? "all" : configuredReplyToMode;

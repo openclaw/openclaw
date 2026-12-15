@@ -3,13 +3,8 @@ import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
 
 export class SessionGoalTransitionError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SessionGoalTransitionError";
-  }
+  override name = "SessionGoalTransitionError";
 }
-
-const TERMINAL_GOAL_STATUSES = new Set<SessionGoalStatus>(["complete"]);
 
 function normalizeTokenCount(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -23,12 +18,6 @@ function resolveEntryFreshTotalTokens(
   return normalizeTokenCount(resolveFreshSessionTotalTokens(entry));
 }
 
-function resolveEntryGoalStartTokens(
-  entry: Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
-): number {
-  return resolveEntryFreshTotalTokens(entry) ?? 0;
-}
-
 function normalizeTokenBudget(value: number | undefined): number | undefined {
   const normalized = normalizeTokenCount(value);
   return normalized && normalized > 0 ? normalized : undefined;
@@ -39,16 +28,12 @@ export function accountSessionGoalUsage(
   now: number,
   options?: { adoptFreshBaseline?: boolean },
 ): SessionGoal | undefined {
-  // `goal` is introduced here as a core-owned slot; no shipped plugin-owned
-  // goal state exists to migrate, and plugin slot registration now reserves it.
   const goal = entry.goal;
   if (!goal) {
     return undefined;
   }
   const totalTokens = resolveEntryFreshTotalTokens(entry);
   const hasFreshStart = goal.tokenStartFresh !== false;
-  // Old entries may have a stale token baseline; display-only reads can hold it, while persisted
-  // reads adopt the fresh total so future budget checks use current accounting.
   const shouldHoldStaleStart = !hasFreshStart && options?.adoptFreshBaseline === false;
   const shouldAdoptFreshStart =
     !shouldHoldStaleStart && totalTokens !== undefined && !hasFreshStart;
@@ -86,11 +71,11 @@ export function buildCreatedSessionGoal(
   if (!objective.trim()) {
     throw new SessionGoalTransitionError("objective required");
   }
-  if (entry.goal) {
+  if (entry.goal && entry.goal.status !== "complete") {
     throw new SessionGoalTransitionError("goal already exists");
   }
   const tokenBudget = normalizeTokenBudget(options.tokenBudget);
-  const tokenStartFresh = resolveEntryFreshTotalTokens(entry) !== undefined;
+  const tokenStart = resolveEntryFreshTotalTokens(entry);
   return {
     schemaVersion: 1,
     id: crypto.randomUUID(),
@@ -98,8 +83,8 @@ export function buildCreatedSessionGoal(
     status: "active",
     createdAt: now,
     updatedAt: now,
-    tokenStart: resolveEntryGoalStartTokens(entry),
-    tokenStartFresh,
+    tokenStart: tokenStart ?? 0,
+    tokenStartFresh: tokenStart !== undefined,
     tokensUsed: 0,
     ...(tokenBudget ? { tokenBudget } : {}),
     continuationTurns: 0,
@@ -118,7 +103,11 @@ export function buildUpdatedSessionGoalStatus(
   if (!accounted) {
     throw new SessionGoalTransitionError("goal not found");
   }
-  if (TERMINAL_GOAL_STATUSES.has(accounted.status) && accounted.status !== options.status) {
+  if (
+    accounted.status === "complete" &&
+    options.status !== "complete" &&
+    options.status !== "active"
+  ) {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
   const resetsBudgetWindow =
@@ -126,7 +115,6 @@ export function buildUpdatedSessionGoalStatus(
     (accounted.status === "budget_limited" ||
       accounted.status === "usage_limited" ||
       (accounted.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget));
-  // Resuming from a limited state starts a new budget window at the current fresh token count.
   const freshTokenStart = resetsBudgetWindow ? resolveEntryFreshTotalTokens(entry) : undefined;
   const next: SessionGoal = {
     ...accounted,
@@ -135,8 +123,11 @@ export function buildUpdatedSessionGoalStatus(
     ...(options.note ? { lastStatusNote: options.note } : {}),
     ...(options.status === "paused" ? { pausedAt: now } : {}),
     ...(options.status === "blocked" ? { blockedAt: now } : {}),
-    ...(options.status === "complete" ? { completedAt: now } : {}),
+    ...(options.status === "complete" ? { completedAt: accounted.completedAt ?? now } : {}),
   };
+  if (accounted.status === "complete" && options.status === "active") {
+    delete next.completedAt;
+  }
   if (resetsBudgetWindow) {
     next.tokenStart = freshTokenStart ?? 0;
     next.tokenStartFresh = freshTokenStart !== undefined;
@@ -167,9 +158,8 @@ export function buildUpdatedSessionGoalObjective(
   if (!accounted) {
     throw new SessionGoalTransitionError("goal not found");
   }
-  if (TERMINAL_GOAL_STATUSES.has(accounted.status)) {
+  if (accounted.status === "complete") {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
-  // Rewording keeps status and token accounting; only the target moves.
   return { ...accounted, objective, updatedAt: now };
 }

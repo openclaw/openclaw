@@ -1,4 +1,3 @@
-// File Transfer tests cover errors plugin behavior.
 import { describe, expect, it } from "vitest";
 import { throwFromNodePayload } from "./errors.js";
 
@@ -16,7 +15,7 @@ describe("throwFromNodePayload", () => {
         message: "blocked",
         canonicalPath: "/tmp/x",
       }),
-    ).toThrow(/canonical=\/tmp\/x/);
+    ).toThrow(/resolved=\/tmp\/x/);
   });
 
   it("falls back to ERROR / generic message when fields are missing", () => {

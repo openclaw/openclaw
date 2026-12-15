@@ -85,29 +85,6 @@ public enum CameraCapturePipelineSupport {
         }
     }
 
-    public static func prepareWarmMovieSession(
-        options: CameraMovieSessionOptions,
-        pickCamera: (_ preferFrontCamera: Bool, _ deviceId: String?) throws -> AVCaptureDevice,
-        mapSetupError: (CameraSessionConfigurationError) -> Error) async throws
-        -> (session: AVCaptureSession, output: AVCaptureMovieFileOutput)
-    {
-        try Task.checkCancellation()
-        let prepared = try self.prepareMovieSession(
-            options: options,
-            pickCamera: pickCamera,
-            mapSetupError: mapSetupError)
-        try Task.checkCancellation()
-        prepared.session.startRunning()
-        do {
-            try await self.warmUpCaptureSession()
-            try Task.checkCancellation()
-        } catch {
-            prepared.session.stopRunning()
-            throw error
-        }
-        return prepared
-    }
-
     public static func withWarmMovieSession<T>(
         options: CameraMovieSessionOptions,
         pickCamera: (_ preferFrontCamera: Bool, _ deviceId: String?) throws -> AVCaptureDevice,
@@ -165,8 +142,7 @@ public enum CameraCapturePipelineSupport {
     }
 
     public static func warmUpCaptureSession() async throws {
-        // A short delay after `startRunning()` significantly reduces "blank first frame" captures on some devices.
-        try await Task.sleep(nanoseconds: 150_000_000) // 150ms
+        try await Task.sleep(nanoseconds: 150_000_000)
     }
 
     public static func positionLabel(_ position: AVCaptureDevice.Position) -> String {

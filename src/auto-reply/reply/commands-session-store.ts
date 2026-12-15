@@ -1,7 +1,15 @@
-// Shared session-store helpers for command handlers that mutate sessions.
 import { resolveSessionStoreEntryCore, type SessionEntry } from "../../config/sessions.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  matchesSessionAbortTargetOwner,
+  patchSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { sessionSnapshotChangesApplied } from "../../config/sessions/session-snapshot-merge.js";
+import {
+  captureExternalSessionCommitGuard,
+  sessionEntryCommitGuardOptions,
+  type SessionSourceCheck,
+  type AsyncSessionSourceCheck,
+} from "../../config/sessions/session-source-authority.js";
 import { applyAbortCutoffToSessionEntry, type AbortCutoff } from "./abort-cutoff.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
@@ -17,7 +25,6 @@ type PersistSessionEntryParams = Pick<
   | "storePath"
 > & { touchedFields?: ReadonlyArray<keyof SessionEntry> };
 
-/** Resolves a command target entry through canonical and legacy session keys. */
 export function resolveCommandSessionEntryForKey(
   store: Record<string, SessionEntry> | undefined,
   sessionKey: string | undefined,
@@ -42,12 +49,9 @@ export async function persistCommandSession(params: PersistSessionEntryParams): 
   const sessionEntry = params.sessionEntry;
   const creatingSession = params.allowCreateSessionEntry === true;
   const initialEntry = params.initialSessionEntry ?? { ...sessionEntry };
-  sessionEntry.updatedAt = Date.now();
+  sessionEntry.updatedAt = !creatingSession && initialEntry.updatedAt === 0 ? 0 : Date.now();
   params.sessionStore[params.sessionKey] = sessionEntry;
   if (params.storePath) {
-    // Slash commands mutate one known session entry; skipping global session
-    // maintenance avoids scanning the whole sessions directory for simple
-    // command-only writes.
     const persistence = await persistReplySessionEntry({
       storePath: params.storePath,
       sessionKey: params.sessionKey,
@@ -82,6 +86,7 @@ export function sessionEntryPersistenceConflictReply(): CommandHandlerResult {
 }
 
 export async function persistAbortTargetEntry(params: {
+  isCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
   entry?: SessionEntry;
   key?: string;
   sessionStore?: Record<string, SessionEntry>;
@@ -89,30 +94,53 @@ export async function persistAbortTargetEntry(params: {
   abortCutoff?: AbortCutoff;
 }): Promise<boolean> {
   const { entry, key, sessionStore, storePath, abortCutoff } = params;
-  if (!entry || !key || !sessionStore) {
+  if (
+    !entry ||
+    !key ||
+    !sessionStore ||
+    (!params.isCurrent?.sessionSource && params.isCurrent?.() === false)
+  ) {
     return false;
   }
 
   entry.abortedLastRun = true;
   applyAbortCutoffToSessionEntry(entry, abortCutoff);
-  entry.updatedAt = Date.now();
+  entry.updatedAt = entry.updatedAt === 0 ? 0 : Date.now();
   sessionStore[key] = entry;
 
   if (storePath) {
+    let applied = false;
     await patchSessionEntryCore(
       { storePath, sessionKey: key },
       (nextEntry) => {
+        if (
+          (!params.isCurrent?.sessionSource && params.isCurrent?.() === false) ||
+          !matchesSessionAbortTargetOwner(nextEntry, entry)
+        ) {
+          return null;
+        }
+        applied = true;
         nextEntry.abortedLastRun = true;
         applyAbortCutoffToSessionEntry(nextEntry, abortCutoff);
-        nextEntry.updatedAt = Date.now();
+        nextEntry.updatedAt = nextEntry.updatedAt === 0 ? 0 : Date.now();
         return nextEntry;
       },
       {
         fallbackEntry: entry,
         replaceEntry: true,
         skipMaintenance: true,
+        ...sessionEntryCommitGuardOptions(
+          params.isCurrent?.sessionSource ??
+            (params.isCurrent &&
+              captureExternalSessionCommitGuard(() => {
+                if (applied && params.isCurrent?.() === false) {
+                  throw new Error("The selected session changed before it could be stopped.");
+                }
+              })),
+        ),
       },
     );
+    return applied;
   }
 
   return true;

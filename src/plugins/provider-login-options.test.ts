@@ -1,0 +1,212 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
+import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
+import {
+  listProviderLoginOptions,
+  resolveProviderChannelLoginChoice,
+  sortProvidersForLogin,
+} from "./provider-login-options.js";
+
+const declarations = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock("./provider-auth-choices.js", () => ({
+  resolveManifestDeclaredProviderAuthChoices: declarations.read,
+}));
+
+function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAuthChoiceMetadata {
+  return {
+    pluginId: "demo",
+    providerId: "demo",
+    methodId: "device-code",
+    choiceId: "demo-device",
+    choiceLabel: "Demo Device",
+    groupId: "demo",
+    groupLabel: "Demo",
+    appGuidedAuth: "device-code",
+    credentialOnly: true,
+    channelLogin: {},
+    ...overrides,
+  };
+}
+
+describe("provider login choices", () => {
+  beforeEach(() => declarations.read.mockReturnValue([]));
+
+  it("offers guided auth without stored credentials and filters hidden, discovery, or media choices", () => {
+    const choices = [
+      choice(),
+      choice({
+        pluginId: "meta",
+        providerId: "meta",
+        groupId: "meta",
+        groupLabel: "Meta",
+        choiceId: "muse-code",
+        credentialOnly: undefined,
+      }),
+      choice({ choiceId: "discovery", appGuidedDiscovery: true }),
+      choice({
+        choiceId: "secret-setup",
+        credentialOnly: undefined,
+        appGuidedAuth: undefined,
+        appGuidedSecret: true,
+      }),
+      choice({ choiceId: "hidden", assistantVisibility: "manual-only" }),
+      choice({ choiceId: "undetected", assistantVisibility: "detected-only" }),
+      choice({ choiceId: "media", onboardingScopes: ["image-generation"] }),
+    ];
+    const options = listProviderLoginOptions(choices);
+    expect(options).toMatchObject([
+      { id: "demo/demo-device", pluginId: "demo", label: "Demo Device", groupLabel: "Demo" },
+      { id: "meta/muse-code", brandId: "meta", kind: "device-code", requiresSetup: true },
+    ]);
+    expect(options[0]).not.toHaveProperty("requiresSetup");
+  });
+
+  it("orders login methods without mutating declarations", () => {
+    const choices = Object.freeze([
+      choice({
+        choiceId: "codex-device",
+        choiceLabel: "Codex device code",
+        onboardingFeatured: true,
+        assistantPriority: -40,
+      }),
+      choice({ choiceId: "chatgpt", choiceLabel: "Sign in with ChatGPT", assistantPriority: -50 }),
+    ]);
+    expect(listProviderLoginOptions(choices).map((option) => option.id)).toEqual([
+      "demo/chatgpt",
+      "demo/codex-device",
+    ]);
+    expect(choices.map((entry) => entry.choiceId)).toEqual(["codex-device", "chatgpt"]);
+  });
+
+  it("ranks offline providers by their declared group and preserves the runtime selection", () => {
+    const copilot = { id: "github-copilot", label: "GitHub Copilot" };
+    const alpha = { id: "alpha", label: "Alpha" };
+    const openai = { id: "openai", label: "OpenAI" };
+    declarations.read.mockReturnValue([
+      choice({ providerId: copilot.id, groupId: "copilot", groupLabel: "Copilot" }),
+    ]);
+    const ordered = sortProvidersForLogin([alpha, copilot, openai], {});
+    expect(ordered).toEqual([openai, copilot, alpha]);
+    expect(ordered[1]).toBe(copilot);
+  });
+
+  it("keeps methods without group labels together and uses their declared priority", () => {
+    const method = (
+      providerId: string,
+      choiceLabel: string,
+      assistantPriority: number,
+      groupId?: string,
+    ) =>
+      choice({
+        pluginId: providerId,
+        providerId,
+        groupId,
+        groupLabel: undefined,
+        methodId: choiceLabel,
+        choiceId: choiceLabel,
+        choiceLabel,
+        assistantPriority,
+      });
+    const options = listProviderLoginOptions([
+      method("cafe", "Apple", 5),
+      method("beta", "Middle", 0, "café"),
+      method("cafe", "Zulu", -5),
+    ]);
+    expect(options.map((option) => option.id)).toEqual(["cafe/Zulu", "cafe/Apple", "beta/Middle"]);
+  });
+
+  it("lists provider families once even when login requires setup", () => {
+    declarations.read.mockReturnValue([
+      choice(),
+      choice({ choiceId: "browser", methodId: "oauth" }),
+      choice({ choiceId: "api-key", appGuidedAuth: undefined, appGuidedSecret: true }),
+      choice({
+        pluginId: "setup",
+        providerId: "setup",
+        groupId: "setup",
+        groupLabel: "Setup",
+        credentialOnly: undefined,
+      }),
+    ]);
+    expect(resolveProviderChannelLoginChoice(undefined)).toEqual({
+      status: "providers",
+      providers: [
+        { pluginId: "demo", providerId: "demo", label: "Demo" },
+        { pluginId: "setup", providerId: "setup", label: "Setup" },
+      ],
+    });
+    expect(resolveProviderChannelLoginChoice("oauth/demo/demo")).toMatchObject({
+      status: "ambiguous",
+      choices: [{ choiceId: "demo-device" }, { choiceId: "browser" }],
+    });
+  });
+
+  it("shows cloud and server choices when a family name is also a choice id", () => {
+    declarations.read.mockReturnValue([
+      choice({
+        choiceId: "demo",
+        appGuidedAuth: undefined,
+        appGuidedDiscovery: true,
+        credentialOnly: undefined,
+      }),
+      choice({
+        choiceId: "demo-cloud",
+        providerId: "demo-cloud",
+        appGuidedAuth: undefined,
+        appGuidedSecret: true,
+      }),
+    ]);
+    expect(resolveProviderChannelLoginChoice("demo")).toMatchObject({
+      status: "ambiguous",
+      choices: [
+        { choiceId: "demo", mode: "setup" },
+        { choiceId: "demo-cloud", mode: "secret" },
+      ],
+    });
+    expect(resolveProviderChannelLoginChoice("oauth/demo/demo").status).toBe("unsupported");
+  });
+
+  it("binds a qualified method to its owner and never falls back from a stale reference", () => {
+    declarations.read.mockReturnValue([
+      choice(),
+      choice({ pluginId: "other", channelLogin: { aliases: ["gone/demo-device"] } }),
+    ]);
+    expect(resolveProviderChannelLoginChoice("demo/demo-device")).toMatchObject({
+      status: "resolved",
+      choice: { pluginId: "demo", methodId: "device-code", command: "demo/demo-device" },
+    });
+    expect(resolveProviderChannelLoginChoice("gone/demo-device").status).toBe("unsupported");
+    expect(resolveProviderChannelLoginChoice("DEMO/demo-device").status).toBe("unsupported");
+    expect(resolveProviderChannelLoginChoice("demo-device").status).toBe("ambiguous");
+  });
+
+  it("offers aliases only for a declared fixed-input method and keeps unsupported chat on handoff", () => {
+    declarations.read.mockReturnValue([choice({ channelLogin: { aliases: ["pair"] } })]);
+    expect(resolveProviderChannelLoginChoice("pair")).toMatchObject({
+      status: "resolved",
+      choice: { mode: "chat" },
+    });
+    declarations.read.mockReturnValue([choice({ credentialOnly: undefined })]);
+    expect(resolveProviderChannelLoginChoice("demo/demo-device")).toMatchObject({
+      status: "resolved",
+      choice: { mode: "setup" },
+    });
+  });
+
+  it("normalizes valid chat declarations without enabling malformed ones", () => {
+    const base = { provider: "demo", method: "device-code", choiceId: "demo-device" };
+    expect(
+      normalizeProviderAuthChoices([
+        { ...base, credentialOnly: true, channelLogin: { aliases: [" pair ", "pair"] } },
+      ])?.[0],
+    ).toMatchObject({
+      credentialOnly: true,
+      channelLogin: { aliases: ["pair"] },
+    });
+    for (const channelLogin of [{ aliases: [4] }, { aliases: [""] }, { unexpected: true }]) {
+      expect(
+        normalizeProviderAuthChoices([{ ...base, credentialOnly: "true", channelLogin }])?.[0],
+      ).not.toHaveProperty("channelLogin");
+    }
+  });
+});

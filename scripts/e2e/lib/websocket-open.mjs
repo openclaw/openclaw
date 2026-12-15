@@ -1,5 +1,4 @@
-// WebSocket open/close wait helper for E2E clients.
-function formatCloseValue(value) {
+export function formatCloseValue(value) {
   if (value === undefined || value === null) {
     return "";
   }

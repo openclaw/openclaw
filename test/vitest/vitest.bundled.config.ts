@@ -1,4 +1,3 @@
-// Vitest bundled config wires the bundled test shard.
 import path from "node:path";
 import {
   bundledPluginDependentUnitTestFiles,
@@ -31,11 +30,18 @@ const bundledUnitExcludePatterns = unitTestAdditionalExcludePatterns.filter(
 );
 
 export function createBundledVitestConfig(env: Record<string, string | undefined> = process.env) {
-  return createUnitVitestConfigWithOptions(env, {
+  const config = createUnitVitestConfigWithOptions(env, {
     includePatterns: bundledPluginDependentUnitTestFiles,
     extraExcludePatterns: bundledUnitExcludePatterns,
     name: "bundled",
   });
+  return {
+    ...config,
+    test: {
+      ...config.test,
+      pool: "forks" as const,
+    },
+  };
 }
 
 export default createBundledVitestConfig();

@@ -46,3 +46,18 @@ export function createMockClient(name: string, callOrder: string[] = []) {
     crypto: undefined,
   };
 }
+
+export async function prepareMockMatrixClientStorage(auth: MatrixAuth) {
+  return {
+    homeserver: auth.homeserver,
+    matrixClientUserId: auth.userId,
+    storagePaths: {
+      idbSnapshotPath: JSON.stringify([
+        auth.homeserver,
+        auth.userId,
+        auth.accessToken,
+        auth.accountId,
+      ]),
+    },
+  };
+}

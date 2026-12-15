@@ -1,4 +1,6 @@
 import { t } from "../../i18n/index.ts";
+import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import {
   buildBrowserAnnotationContent,
   type BrowserAnnotationDispatchResult,
@@ -14,6 +16,8 @@ import type {
   BrowserPanelTab,
 } from "./browser-client.ts";
 import type { BrowserTabTarget } from "./browser-target.ts";
+
+registerBrowserEnglish();
 
 const FORWARDED_KEYS = new Set([
   "Enter",
@@ -31,8 +35,8 @@ const FORWARDED_KEYS = new Set([
   "PageDown",
 ]);
 
-/** One rendered page snapshot plus the geometry needed to map pointer coords. */
 export type BrowserPanelView = {
+  kind?: "native" | "remote";
   targetId: string;
   browserTab?: BrowserTabTarget;
   dataUrl: string;
@@ -44,10 +48,16 @@ export type BrowserPanelView = {
 export function loadBrowserPanelImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.addEventListener("load", () => resolve(image));
-    image.addEventListener("error", () =>
-      reject(new Error(t("browser.errors.screenshotDecodeFailed"))),
-    );
+    const stopLoad = listen(image, "load", () => {
+      stopLoad();
+      stopError();
+      resolve(image);
+    });
+    const stopError = listen(image, "error", () => {
+      stopLoad();
+      stopError();
+      reject(new Error(t("browser.errors.screenshotDecodeFailed")));
+    });
     image.src = dataUrl;
   });
 }
@@ -56,7 +66,6 @@ export function browserPanelShouldForwardKey(key: string): boolean {
   return FORWARDED_KEYS.has(key) || key.length === 1;
 }
 
-/** Normalized [0..1] stage coordinates for a pointer event. */
 export function browserPanelNormalizedPoint(
   stage: HTMLElement | null,
   event: MouseEvent,
@@ -74,7 +83,6 @@ export function browserPanelNormalizedPoint(
   };
 }
 
-/** Remote CSS-pixel coordinates for a pointer event. */
 export function browserPanelRemotePoint(
   stage: HTMLElement | null,
   event: MouseEvent,
@@ -146,7 +154,7 @@ export function dispatchCompositedBrowserAnnotation(
     title,
     strokes,
     element,
-    browserTab: view.browserTab,
+    browserTab: view.kind === "native" ? undefined : view.browserTab,
   });
   const dataUrl = composeAnnotatedImage({
     image: view.image,

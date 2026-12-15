@@ -1,4 +1,13 @@
-// Mistral API module exposes the plugin public contract.
+import { clampThinkingLevel, type Model, type ModelThinkingLevel } from "openclaw/plugin-sdk/llm";
+import { MISTRAL_MODEL_TRANSPORT_PATCH } from "openclaw/plugin-sdk/provider-model-shared";
+import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MISTRAL_BASE_URL } from "./model-definitions.js";
+import {
+  ENABLED_THINKING_LEVELS,
+  resolveMistralReasoningCompat,
+  type MistralReasoningModel,
+} from "./provider-policy-api.js";
+
 export { buildMistralProvider } from "./provider-catalog.js";
 export {
   buildMistralModelDefinition,
@@ -7,84 +16,107 @@ export {
   MISTRAL_DEFAULT_MODEL_REF,
 } from "./model-definitions.js";
 export { applyMistralConfig, applyMistralProviderConfig } from "./onboard.js";
+export {
+  MISTRAL_SMALL_LATEST_ID,
+  MISTRAL_SMALL_4_ID,
+  MISTRAL_MEDIUM_3_5_ID,
+} from "./provider-policy-api.js";
 
-const MISTRAL_MAX_TOKENS_FIELD = "max_tokens";
+export { MISTRAL_MODEL_TRANSPORT_PATCH };
 
-export const MISTRAL_MODEL_TRANSPORT_PATCH = {
-  supportsStore: false,
-  supportsPromptCacheKey: true,
-  supportsLongCacheRetention: false,
-  maxTokensField: MISTRAL_MAX_TOKENS_FIELD,
-} as const satisfies {
-  supportsStore: boolean;
-  supportsPromptCacheKey: boolean;
-  supportsLongCacheRetention: boolean;
-  maxTokensField: "max_tokens";
-};
+type ThinkingLevelEfforts = Partial<Record<ModelThinkingLevel, string | null>>;
 
-const MISTRAL_SMALL_LATEST_REASONING_EFFORT_MAP: Record<string, string> = {
-  off: "none",
-  minimal: "none",
-  low: "high",
-  medium: "high",
-  high: "high",
-  xhigh: "high",
-  adaptive: "high",
-  max: "high",
-};
-
-export const MISTRAL_SMALL_LATEST_ID = "mistral-small-latest";
-export const MISTRAL_SMALL_4_ID = "mistral-small-2603";
-export const MISTRAL_MEDIUM_3_5_ID = "mistral-medium-3-5";
-
-export function resolveMistralCompatPatch(model: { id?: string }): {
-  supportsStore: boolean;
-  supportsPromptCacheKey: boolean;
-  supportsLongCacheRetention: boolean;
-  supportsReasoningEffort: boolean;
-  maxTokensField: "max_tokens";
-  reasoningEffortMap?: Record<string, string>;
-} {
-  const reasoningEnabled =
-    model.id === MISTRAL_SMALL_LATEST_ID ||
-    model.id === MISTRAL_SMALL_4_ID ||
-    model.id === MISTRAL_MEDIUM_3_5_ID;
-  return {
-    ...MISTRAL_MODEL_TRANSPORT_PATCH,
-    supportsReasoningEffort: reasoningEnabled,
-    reasoningEffortMap: reasoningEnabled ? MISTRAL_SMALL_LATEST_REASONING_EFFORT_MAP : undefined,
+function completeEffortMap(efforts: Record<string, string>) {
+  const thinkingLevelMap: ThinkingLevelEfforts = { off: null };
+  for (const level of ENABLED_THINKING_LEVELS) {
+    thinkingLevelMap[level] = efforts[level] ?? null;
+  }
+  const listed: Model = {
+    id: "mistral-effort-map",
+    name: "mistral-effort-map",
+    provider: "mistral",
+    api: "openai-completions",
+    baseUrl: MISTRAL_BASE_URL,
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 0,
+    maxTokens: 0,
+    thinkingLevelMap,
   };
+  const completed = { ...efforts };
+  const unlisted: ModelThinkingLevel[] = [];
+  for (const level of ENABLED_THINKING_LEVELS) {
+    if (efforts[level] !== undefined) {
+      continue;
+    }
+    const nearest = clampThinkingLevel(listed, level);
+    const effort = nearest === "off" ? undefined : thinkingLevelMap[nearest];
+    if (typeof effort === "string") {
+      completed[level] = effort;
+    } else {
+      unlisted.push(level);
+    }
+  }
+  return { completed, unlisted };
 }
 
-function compatMatchesResolved(
-  compat: Record<string, unknown> | undefined,
-  modelId: string | undefined,
-): boolean {
-  const expected = resolveMistralCompatPatch({ id: modelId });
+function sameValue(left: unknown, right: unknown): boolean {
+  const leftRecord = asOptionalObjectRecord(left);
+  const rightRecord = asOptionalObjectRecord(right);
+  if (!leftRecord || !rightRecord) {
+    return left === right;
+  }
+  const keys = Object.keys(leftRecord);
   return (
-    compat?.supportsStore === expected.supportsStore &&
-    compat?.supportsPromptCacheKey === expected.supportsPromptCacheKey &&
-    compat?.supportsLongCacheRetention === expected.supportsLongCacheRetention &&
-    compat?.supportsReasoningEffort === expected.supportsReasoningEffort &&
-    compat?.maxTokensField === expected.maxTokensField &&
-    compat?.reasoningEffortMap === expected.reasoningEffortMap
+    keys.length === Object.keys(rightRecord).length &&
+    keys.every((key) => leftRecord[key] === rightRecord[key])
   );
 }
 
-export function applyMistralModelCompat<T extends { compat?: unknown; id?: string }>(model: T): T {
-  const compat =
-    model.compat && typeof model.compat === "object"
-      ? (model.compat as Record<string, unknown>)
+function resolveMistralModelPatch(model: MistralReasoningModel) {
+  const { reasoningEffortMap, ...reasoning } = resolveMistralReasoningCompat(model);
+  const accepted = asOptionalObjectRecord(model.compat)?.supportedReasoningEfforts;
+  const effortMap =
+    reasoningEffortMap && !Array.isArray(accepted)
+      ? completeEffortMap(reasoningEffortMap)
       : undefined;
-  if (compatMatchesResolved(compat, model.id)) {
+  return {
+    compat: {
+      ...MISTRAL_MODEL_TRANSPORT_PATCH,
+      ...reasoning,
+      ...(reasoningEffortMap
+        ? { reasoningEffortMap: effortMap?.completed ?? reasoningEffortMap }
+        : {}),
+    },
+    unlisted: effortMap?.unlisted ?? [],
+  };
+}
+
+export function resolveMistralCompatPatch(model: MistralReasoningModel) {
+  return resolveMistralModelPatch(model).compat;
+}
+
+export function applyMistralModelCompat<T extends MistralReasoningModel>(model: T): T {
+  const compat = asOptionalObjectRecord(model.compat);
+  const thinkingLevelMap = asOptionalObjectRecord(model.thinkingLevelMap);
+  const patch = resolveMistralModelPatch(model);
+  if (
+    Object.entries(patch.compat).every(([key, value]) => sameValue(compat?.[key], value)) &&
+    patch.unlisted.every((level) => thinkingLevelMap?.[level] === null)
+  ) {
     return model;
   }
-  const patch = resolveMistralCompatPatch(model);
   return {
     ...model,
-    compat: {
-      ...compat,
-      ...patch,
-    } as T extends { compat?: infer TCompat } ? TCompat : never,
-  } as T;
+    compat: { ...compat, ...patch.compat },
+    ...(patch.unlisted.length > 0
+      ? {
+          thinkingLevelMap: {
+            ...thinkingLevelMap,
+            ...Object.fromEntries(patch.unlisted.map((level) => [level, null])),
+          },
+        }
+      : {}),
+  };
 }

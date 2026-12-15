@@ -1,31 +1,22 @@
-// Normalizes Chrome MCP profile options and subprocess arguments.
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { fileURLToPath } from "node:url";
+import { resolveRuntimeDependencyEntrypointUrl } from "openclaw/plugin-sdk/process-runtime";
+import {
+  hasNonEmptyString,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import parseArgs from "yargs-parser";
 import type {
   ChromeMcpOptionsInput,
-  ChromeMcpProfileOptions,
   NormalizedChromeMcpProfileOptions,
 } from "./chrome-mcp-contracts.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
 
-const DEFAULT_CHROME_MCP_COMMAND = "npx";
-// Endpoint policy below must match the launched CLI's argument grammar.
-const DEFAULT_CHROME_MCP_PACKAGE_ARGS = ["-y", "chrome-devtools-mcp@1.8.0"];
 const DEFAULT_CHROME_MCP_FEATURE_ARGS = [
   "--no-usage-statistics",
-  // Direct chrome-devtools-mcp launches do not enable structuredContent by default.
   "--experimentalStructuredContent",
-  "--experimental-page-id-routing",
 ];
 const CHROME_MCP_USAGE_STATISTICS_FLAG_RE = /^--(?:no-)?usage-?statistics(?:=.*)?$/i;
-
-function normalizeChromeMcpStringList(values?: string[]): string[] {
-  return Array.isArray(values)
-    ? values.filter(
-        (value): value is string => typeof value === "string" && value.trim().length > 0,
-      )
-    : [];
-}
 
 export function normalizeChromeMcpOptions(
   input?: ChromeMcpOptionsInput,
@@ -33,11 +24,10 @@ export function normalizeChromeMcpOptions(
   if (typeof input === "object" && input && "command" in input && "args" in input) {
     return input;
   }
-  const options = typeof input === "string" ? { userDataDir: input } : (input ?? {});
-  const command = normalizeOptionalString(options.mcpCommand) ?? DEFAULT_CHROME_MCP_COMMAND;
-  const extraArgs = normalizeChromeMcpStringList(options.mcpArgs);
-  // Match Chrome MCP's Yargs grammar, including short groups and camel-case
-  // aliases. Policy and direct CDP operations must use the endpoint it launches.
+  const options = input ?? {};
+  const configuredCommand = normalizeOptionalString(options.mcpCommand);
+  const customCommand = configuredCommand === "npx" ? undefined : configuredCommand;
+  const extraArgs = Array.isArray(options.mcpArgs) ? options.mcpArgs.filter(hasNonEmptyString) : [];
   const { argv, error } = parseArgs.detailed(extraArgs, {
     alias: { browserUrl: "u", wsEndpoint: "w" },
     string: ["browserUrl", "wsEndpoint", "userDataDir"],
@@ -78,18 +68,34 @@ export function normalizeChromeMcpOptions(
   const defaultFeatureArgs = extraArgs.some((arg) => CHROME_MCP_USAGE_STATISTICS_FLAG_RE.test(arg))
     ? DEFAULT_CHROME_MCP_FEATURE_ARGS.filter((arg) => arg !== "--no-usage-statistics")
     : DEFAULT_CHROME_MCP_FEATURE_ARGS;
+  const commonArgs = [...connectionArgs, ...defaultFeatureArgs];
+  const trailingArgs = [
+    ...(!overridesConnection && !browserUrl && userDataDir && argv.userDataDir === undefined
+      ? ["--userDataDir", userDataDir]
+      : []),
+    ...extraArgs,
+  ];
+  const tmpDir = browserUrl ? resolvePreferredOpenClawTmpDir() : undefined;
+  const tempEnv = tmpDir ? { TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir } : undefined;
+  if (customCommand !== undefined) {
+    return {
+      command: customCommand,
+      env: tempEnv,
+      userDataDir,
+      browserUrl,
+      args: [...commonArgs, "--experimental-page-id-routing", ...trailingArgs],
+    };
+  }
   return {
-    command,
+    command: process.execPath,
+    env: { ...tempEnv, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
     userDataDir,
     browserUrl,
     args: [
-      ...(command === DEFAULT_CHROME_MCP_COMMAND ? DEFAULT_CHROME_MCP_PACKAGE_ARGS : []),
-      ...connectionArgs,
-      ...defaultFeatureArgs,
-      ...(!overridesConnection && !browserUrl && userDataDir && argv.userDataDir === undefined
-        ? ["--userDataDir", userDataDir]
-        : []),
-      ...extraArgs,
+      fileURLToPath(resolveRuntimeDependencyEntrypointUrl("chromeDevtoolsMcp", import.meta.url)),
+      "--experimentalVision",
+      ...commonArgs,
+      ...trailingArgs,
     ],
   };
 }
@@ -104,21 +110,6 @@ export function buildChromeMcpSessionCacheKey(
     options.browserUrl ?? "",
     options.command,
     options.args,
+    options.env ?? {},
   ]);
-}
-
-export function chromeMcpProfileOptionsFromParams(params: {
-  profile?: ChromeMcpProfileOptions;
-  userDataDir?: string;
-}): string | ChromeMcpProfileOptions | undefined {
-  return params.profile ?? params.userDataDir;
-}
-
-export function cacheKeyMatchesProfileName(cacheKey: string, profileName: string): boolean {
-  try {
-    const parsed = JSON.parse(cacheKey);
-    return Array.isArray(parsed) && parsed[0] === profileName;
-  } catch {
-    return false;
-  }
 }

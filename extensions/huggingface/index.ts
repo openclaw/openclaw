@@ -1,21 +1,15 @@
-// Huggingface plugin entrypoint registers its OpenClaw integration.
+import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import { applyHuggingfaceConfig, HUGGINGFACE_DEFAULT_MODEL_REF } from "./onboard.js";
+import { applyHuggingfaceConnectionConfig, HUGGINGFACE_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildHuggingfaceProvider } from "./provider-catalog.js";
 
 const PROVIDER_ID = "huggingface";
 
-type HuggingFacePluginConfig = {
-  discovery?: {
-    enabled?: boolean;
-  };
-};
-
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
-  name: "Hugging Face Provider",
-  description: "Bundled Hugging Face provider plugin",
+  name: "Hugging Face",
+  description: "Hugging Face Inference Providers and optional Hub tools",
   manifest,
   provider: {
     label: "Hugging Face",
@@ -23,31 +17,35 @@ export default defineSingleProviderPluginEntry({
     envVars: ["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"],
     manifestAuth: {
       defaultModel: HUGGINGFACE_DEFAULT_MODEL_REF,
-      applyConfig: applyHuggingfaceConfig,
+      applyConfig: applyHuggingfaceConnectionConfig,
     },
     catalog: {
-      order: "simple",
       run: async (ctx) => {
-        const pluginEntry = ctx.config?.plugins?.entries?.[PROVIDER_ID];
-        const pluginConfig =
-          pluginEntry && typeof pluginEntry === "object" && pluginEntry.config
-            ? (pluginEntry.config as HuggingFacePluginConfig)
-            : undefined;
-        const discoveryEnabled = pluginConfig?.discovery?.enabled;
-        if (discoveryEnabled === false) {
+        const pluginConfig = ctx.config?.plugins?.entries?.[PROVIDER_ID]?.config as
+          | {
+              discovery?: {
+                enabled?: boolean;
+              };
+            }
+          | undefined;
+        if (pluginConfig?.discovery?.enabled === false) {
           return null;
         }
-        const { apiKey, discoveryApiKey } = ctx.resolveProviderApiKey(PROVIDER_ID);
+        const { apiKey, discoveryApiKey, profileId } = ctx.resolveProviderApiKey(PROVIDER_ID);
         if (!apiKey) {
           return null;
         }
-        return {
+        const run = async () => ({
           provider: {
-            ...(await buildHuggingfaceProvider(discoveryApiKey)),
+            ...(await buildHuggingfaceProvider(discoveryApiKey, { discoveryMode: "strict" })),
             apiKey,
           },
-        };
+        });
+        return discoveryApiKey
+          ? await runLiveProviderCatalog({ providerId: PROVIDER_ID, profileId, run })
+          : await run();
       },
+      staticRun: async () => ({ provider: await buildHuggingfaceProvider() }),
     },
   },
 });

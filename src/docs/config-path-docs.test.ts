@@ -1,4 +1,3 @@
-// Config path docs tests validate documented config path references.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -7,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const DOCS_WITH_CONFIG_PATH_EXAMPLES = [
   "docs/cli/config.md",
   "docs/tools/exec.md",
-  "docs/nodes/index.md",
+  "docs/nodes/node-exec.md",
 ];
 
 function findUnquotedBracketPathExamples(markdown: string, docPath: string): string[] {

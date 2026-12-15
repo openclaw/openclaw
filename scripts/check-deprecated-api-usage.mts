@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Scans source files for usage of deprecated API markers.
 import fs from "node:fs";
 import path from "node:path";
 import { collectDeprecatedInternalConfigApiViolations } from "./lib/config-boundary-guard.mts";
@@ -112,14 +111,10 @@ function createModuleSpecifierRuleCollector(rule: DeprecatedRule) {
 const internalFacadeImportPatterns = [
   /\bimport\s+(?:type\s+)?(?:[^"']+?\s+from\s+)?["']([^"']+)["']/gu,
   /\bexport\s+(?:type\s+)?(?:\*\s+(?:as\s+\w+\s+)?from\s+|[^"']+?\s+from\s+)["']([^"']+)["']/gu,
-  // Trailing [,)] keeps `import("spec", { with: ... })` attribute forms covered.
   /\bimport\s*\(\s*["']([^"']+)["']\s*[,)]/gu,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/gu,
 ];
 
-// Maps any import form (package specifier or relative path) to an extension-less
-// repo module path so banned facades cannot be reached through any spelling.
-// tsconfig aliases both openclaw/plugin-sdk/* and @openclaw/plugin-sdk/* to src/plugin-sdk/*.
 function resolveInternalFacadeModulePath(repoPath: string, specifier: string) {
   const stripped = specifier.replace(/\.[cm]?[jt]sx?$/u, "");
   const packageSubpath = stripped.replace(/^@?openclaw\/plugin-sdk\//u, "");
@@ -174,8 +169,6 @@ const rules: Array<DeprecatedRule & { id: string }> = [
     message: "extensions must use focused non-deprecated plugin SDK subpaths",
   },
   {
-    // Deprecated facades stay exported for third-party plugins, but internal code
-    // must not reach them via package specifier or relative import.
     id: "facade-internal-imports",
     roots: ["src", "extensions"],
     collectFile: collectBannedInternalFacadeImportViolations,
@@ -187,7 +180,6 @@ const rules: Array<DeprecatedRule & { id: string }> = [
     allowedFiles: [
       "src/infra/outbound/deliver-runtime.ts",
       "src/infra/outbound/deliver.ts",
-      "src/plugin-sdk/channel-message.ts",
       "src/plugin-sdk/inbound-reply-dispatch.ts",
     ],
     message: "use sendDurableMessageBatch or deliverInboundReplyWithMessageSendContext",
@@ -237,7 +229,6 @@ for (const root of new Set(scans.flatMap((scan) => [...scan.byRoot.keys()]))) {
   }
 }
 
-// Keep rule and root diagnostic order while each source is read only once.
 const violations = scans.flatMap(({ rule, violations: collected, byRoot }) =>
   (collected ?? [...byRoot.values()].flat()).map((violation) => `${rule.id}: ${violation}`),
 );

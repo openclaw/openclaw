@@ -35,7 +35,7 @@ export function createPluginSubagentRequesterContext(params: {
   }
   return Object.freeze({
     sessionKey,
-    origin: Object.freeze({ ...origin }),
+    origin: Object.freeze(origin),
   });
 }
 
@@ -48,15 +48,9 @@ export async function withPluginSubagentRequesterContext<T>(
     try {
       return await run();
     } finally {
-      // Detached hook work must not retain requester authority after the invocation ends.
       scope.active = false;
     }
   });
-}
-
-function getPluginSubagentRequesterContext(): PluginSubagentRequesterContext | undefined {
-  const scope = pluginSubagentRequesterScope.getStore();
-  return scope?.active === true ? scope.requester : undefined;
 }
 
 export function resolvePluginSubagentCompletionRequester(
@@ -68,7 +62,8 @@ export function resolvePluginSubagentCompletionRequester(
   if (completionDelivery === undefined) {
     return undefined;
   }
-  const requester = getPluginSubagentRequesterContext();
+  const scope = pluginSubagentRequesterScope.getStore();
+  const requester = scope?.active === true ? scope.requester : undefined;
   if (!requester) {
     throw new Error(
       'completionDelivery "current-requester" requires an active requester-bound plugin hook invocation.',

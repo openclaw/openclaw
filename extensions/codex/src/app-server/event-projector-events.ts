@@ -1,26 +1,33 @@
 import {
   embeddedAgentLog,
   emitAgentEvent as emitGlobalAgentEvent,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+  formatSubagentProgressReference,
+  projectAgentActivityItem,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asFiniteNumber,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
+import { readCodexAppServerWarningMessage } from "./client-notifications.js";
 import {
   isNonSuccessItemStatus,
+  isProjectedNativeToolItem,
   itemKind,
   itemName,
   itemStatus,
   itemTitle,
-  shouldSynthesizeToolProgressForItem,
+  matchesCodexSnapshotTurn,
+  unknownItemStatus,
 } from "./event-projector-items.js";
 import {
   itemMeta,
   isCommandBearingToolItem,
   itemToolArgs,
   itemToolResult,
+  itemTranscriptResultText,
+  projectCodexToolActivity,
   shouldSuppressChannelProgressForItem,
 } from "./event-projector-tool-items.js";
 import {
@@ -31,10 +38,9 @@ import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript
 import { readHookOutputEntries, readNullableString } from "./event-projector-values.js";
 import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
-/** Downstream event consumers must never corrupt the canonical Codex turn projection. */
-export function emitCodexAgentEvent(params: EmbeddedRunAttemptParams, event: AgentEvent): void {
+export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {
   try {
     emitGlobalAgentEvent({
       runId: params.runId,
@@ -93,20 +99,14 @@ function normalizeApprovalReviewStatus(status: string | undefined): string | und
 const GUARDIAN_TIMEOUT_WARNING =
   "Automatic approval review timed out while evaluating the requested approval.";
 
-// These routine Codex diagnostics lack structured codes. Match complete templates so only
-// host-managed notices stay log-only and other actionable warnings still reach chat.
-const LOG_ONLY_CODEX_WARNING_PATTERNS = [
-  /^Configured service tier `[^`\r\n]+` is not advertised as supported for model `[^`\r\n]+` and will be omitted from requests\.$/,
-  /^Code Mode is enabled in configuration, but model `[^`\r\n]+` does not advertise Code Mode support\. This may degrade model performance\. Disable `features\.code_mode` and `features\.code_mode_only`, or select a model whose metadata enables Code Mode\.$/,
-];
-
 export function projectNormalizedToolItem(params: {
   phase: "start" | "result";
   item: CodexThreadItem | undefined;
   detailMode?: ToolProgressDetailMode;
+  outputTextByItem?: ReadonlyMap<string, string>;
 }): NormalizedToolItemProjection | undefined {
   const { item } = params;
-  if (!item || !shouldSynthesizeToolProgressForItem(item)) {
+  if (!item || !isProjectedNativeToolItem(item)) {
     return undefined;
   }
   const name = itemName(item);
@@ -117,7 +117,17 @@ export function projectNormalizedToolItem(params: {
   const args = itemToolArgs(item);
   const commandBearing = isCommandBearingToolItem(item, args);
   const meta = itemMeta(item, params.detailMode);
-  const event = shouldEmitTranscriptToolProgress(name, args)
+  const emit = shouldEmitTranscriptToolProgress(name);
+  const metadata = emit && params.phase === "result" ? itemToolResult(item) : undefined;
+  const result =
+    emit && params.phase === "result" && item.type === "commandExecution"
+      ? {
+          text: itemTranscriptResultText(item, params.outputTextByItem),
+          exitCode: item.exitCode,
+          details: metadata,
+        }
+      : metadata;
+  const event = emit
     ? {
         stream: "tool",
         data: {
@@ -132,7 +142,7 @@ export function projectNormalizedToolItem(params: {
             ? {
                 status,
                 isError: isNonSuccessItemStatus(status),
-                ...itemToolResult(item),
+                ...(result ? { result } : {}),
               }
             : {}),
         },
@@ -143,6 +153,9 @@ export function projectNormalizedToolItem(params: {
 
 export class CodexEventProjection {
   private reviewCount = 0;
+  private cyberNoticeState: "buffering" | "blocked" | "fallback" | undefined;
+  private safetyBufferingEnded = false;
+  private responseModel: string | undefined;
   private pendingGuardianWarning: string | undefined;
   private activeGuardianReview:
     | {
@@ -155,6 +168,7 @@ export class CodexEventProjection {
     | undefined;
 
   constructor(
+    private readonly provider: string,
     private readonly threadId: string,
     private readonly turnId: string,
     private readonly emitAgentEvent: (event: AgentEvent) => void,
@@ -193,8 +207,6 @@ export class CodexEventProjection {
     const riskLevel = review ? readString(review, "riskLevel") : undefined;
     const userAuthorization = review ? readString(review, "userAuthorization") : undefined;
     const rationale = review ? readNullableString(review, "rationale") : undefined;
-    // Codex emits the routine warning immediately before its structured terminal fact.
-    // Exact byte equality consumes only that duplicate; every other warning is flushed.
     const expectedWarning =
       status === "timed_out"
         ? GUARDIAN_TIMEOUT_WARNING
@@ -279,12 +291,8 @@ export class CodexEventProjection {
   }
 
   handleWarning(params: JsonObject): void {
-    const summary = readString(params, "summary") ?? readString(params, "message");
-    const details = readString(params, "details");
-    const message = [summary, details].filter(Boolean).join("\n");
-    if (LOG_ONLY_CODEX_WARNING_PATTERNS.some((pattern) => pattern.test(message))) {
-      embeddedAgentLog.warn(message);
-    } else if (message) {
+    const message = readCodexAppServerWarningMessage(params);
+    if (message) {
       this.emitAgentEvent({ stream: "notice", data: { phase: "warning", message } });
     }
   }
@@ -293,12 +301,97 @@ export class CodexEventProjection {
     const fromModel = readString(params, "fromModel");
     const toModel = readString(params, "toModel");
     const reason = readString(params, "reason");
+    this.responseModel = toModel ?? this.responseModel;
     if (fromModel && toModel && fromModel !== toModel) {
+      this.emitAgentEvent({
+        stream: "lifecycle",
+        data: { phase: "model", provider: this.provider, model: toModel },
+      });
       this.emitAgentEvent({
         stream: "fallback",
         data: { fromModel, toModel, ...(reason ? { reason } : {}) },
       });
+      if (reason === "highRiskCyberActivity") {
+        this.emitCyberNotice("fallback", { model: fromModel, fallbackModel: toModel });
+      }
     }
+  }
+
+  handleSafetyBuffering(params: JsonObject): void {
+    if (params.showBufferingUi === false) {
+      this.clearSafetyBuffering();
+      return;
+    }
+    if (
+      this.safetyBufferingEnded ||
+      this.cyberNoticeState === "blocked" ||
+      this.cyberNoticeState === "fallback" ||
+      params.showBufferingUi !== true ||
+      !Array.isArray(params.useCases) ||
+      !params.useCases.includes("cyber")
+    ) {
+      return;
+    }
+    const model = readString(params, "model");
+    const fallbackModel = readString(params, "fasterModel");
+    this.emitCyberNotice("buffering", {
+      ...(model ? { model } : {}),
+      ...(fallbackModel ? { fallbackModel } : {}),
+    });
+  }
+
+  handleCyberPolicyError(codexErrorInfo: unknown, model: string): void {
+    if (codexErrorInfo !== "cyberPolicy" || this.cyberNoticeState === "blocked") {
+      return;
+    }
+    this.emitCyberNotice("blocked", { model: this.responseModel ?? model });
+  }
+
+  endSafetyBuffering(): void {
+    this.safetyBufferingEnded = true;
+    this.clearSafetyBuffering();
+  }
+
+  markSafetyBufferingAssistantStarted(): void {
+    if (this.cyberNoticeState === "buffering") {
+      this.endSafetyBuffering();
+    }
+  }
+
+  private clearSafetyBuffering(): void {
+    if (this.cyberNoticeState !== "buffering") {
+      return;
+    }
+    this.emitCyberNotice("cleared");
+  }
+
+  private emitCyberNotice(
+    state: "buffering" | "blocked" | "fallback" | "cleared",
+    models: { model?: string; fallbackModel?: string } = {},
+  ): void {
+    this.cyberNoticeState = state === "cleared" ? undefined : state;
+    if (this.provider !== "openai") {
+      return;
+    }
+    this.emitAgentEvent({
+      stream: "notice",
+      data: { phase: "provider_policy", category: "cyber", state, provider: "openai", ...models },
+    });
+  }
+
+  handleRetry(params: JsonObject): void {
+    const rateLimited =
+      isJsonObject(params.error) && params.error.codexErrorInfo === "rateLimitExceeded";
+    this.emitAgentEvent({
+      stream: "run_status",
+      data: {
+        phase: "retrying",
+        reason: "codex_retry",
+        message: rateLimited
+          ? "Rate limited. The provider is retrying."
+          : "Connection interrupted. The provider is retrying.",
+      },
+    });
   }
 
   flushPendingGuardianWarning(): void {
@@ -367,29 +460,107 @@ export class CodexEventProjection {
     if (!item) {
       return;
     }
-    const kind = itemKind(item);
+    const activity = item.type === "subAgentActivity";
+    if (activity && params.phase === "start") {
+      return;
+    }
+    const subagent = activity || item.type === "collabAgentToolCall";
+    const references = activity
+      ? [readString(item, "agentThreadId")]
+      : Array.isArray(item.receiverThreadIds)
+        ? item.receiverThreadIds.filter((id): id is string => typeof id === "string")
+        : [];
+    const reference = references.map(formatSubagentProgressReference).filter(Boolean).join(", ");
+    const kind = subagent ? "tool" : itemKind(item);
     if (!kind) {
       return;
     }
-    const name = itemName(item);
+    const name = subagent ? "subagents" : itemName(item);
     const args = itemToolArgs(item);
     const commandBearing = isCommandBearingToolItem(item, args);
-    const meta = itemMeta(item, this.toolProgress.toolProgressDetailMode());
+    const subagentStatus = readString(item, activity ? "kind" : "status");
+    const interaction = activity && subagentStatus === "interacted";
+    const status =
+      subagent && subagentStatus === "interrupted"
+        ? "failed"
+        : activity
+          ? subagentStatus === "completed" || interaction
+            ? "completed"
+            : "running"
+          : params.phase === "start"
+            ? "running"
+            : kind === "analysis"
+              ? "completed"
+              : unknownItemStatus(item)
+                ? undefined
+                : itemStatus(item);
+    const meta = subagent
+      ? [
+          reference,
+          interaction ? "message sent" : activity ? subagentStatus : status,
+          readString(item, activity ? "agentPath" : "tool"),
+        ]
+          .filter(Boolean)
+          .join(": ")
+      : itemMeta(item, this.toolProgress.toolProgressDetailMode());
     const suppressChannelProgress = shouldSuppressChannelProgressForItem(item);
     this.emitAgentEvent({
       stream: "item",
-      data: {
-        itemId: item.id,
-        phase: params.phase,
-        kind,
-        title: itemTitle(item),
-        status: params.phase === "start" ? "running" : itemStatus(item),
-        ...(name ? { name } : {}),
-        ...(meta ? { meta } : {}),
-        ...(commandBearing ? { commandBearing: true } : {}),
-        ...(suppressChannelProgress ? { suppressChannelProgress: true } : {}),
-      },
+      data: projectAgentActivityItem(
+        {
+          itemId:
+            activity && !interaction
+              ? `subagent:${readString(item, "agentThreadId") ?? item.id}`
+              : item.id,
+          phase: params.phase,
+          kind,
+          title: subagent ? "Subagent" : itemTitle(item),
+          ...(status ? { status } : {}),
+          ...(status === undefined
+            ? { summary: "Outcome unknown", title: `${itemTitle(item)} — outcome unknown` }
+            : {}),
+          toolCallId: item.id,
+          ...(name ? { name } : {}),
+          ...(meta ? { meta } : {}),
+          ...(commandBearing ? { commandBearing: true } : {}),
+          ...(suppressChannelProgress ? { suppressChannelProgress: true } : {}),
+        },
+        {
+          args,
+          ...(item.type === "collabAgentToolCall" && item.tool === "wait"
+            ? { nativeOperation: "wait" as const }
+            : {}),
+        },
+      ),
     });
+  }
+
+  async emitSnapshotOnlyNativeToolProgress(params: {
+    item: CodexThreadItem;
+    activeItemIds: Set<string>;
+    completedItemIds: Set<string>;
+    isActive: () => boolean;
+  }): Promise<void> {
+    const { item, activeItemIds, completedItemIds, isActive } = params;
+    if (
+      !isProjectedNativeToolItem(item) ||
+      !matchesCodexSnapshotTurn(item, this.turnId) ||
+      completedItemIds.has(item.id) ||
+      itemStatus(item) === "running"
+    ) {
+      return;
+    }
+    if (!activeItemIds.has(item.id)) {
+      this.emitStandardItemEvent({ phase: "start", item });
+      await this.emitNormalizedToolItemEvent({ phase: "start", item });
+    }
+    if (!isActive()) {
+      return;
+    }
+    activeItemIds.delete(item.id);
+    this.emitStandardItemEvent({ phase: "end", item });
+    await this.emitNormalizedToolItemEvent({ phase: "result", item });
+    completedItemIds.add(item.id);
   }
 
   async emitNormalizedToolItemEvent(params: {
@@ -399,6 +570,7 @@ export class CodexEventProjection {
     const projection = projectNormalizedToolItem({
       ...params,
       detailMode: this.toolProgress.toolProgressDetailMode(),
+      outputTextByItem: this.toolProgress.outputTextByItem,
     });
     if (!projection || !params.item) {
       return;
@@ -416,14 +588,16 @@ export class CodexEventProjection {
     if (params.phase === "result") {
       this.toolProgress.recordNativeToolError({ item, name, meta, status });
     }
-    if (!event) {
-      if (params.phase === "result") {
-        this.toolTranscript.emitAfterToolCallObservation(item);
-        await this.onNativeToolResultRecorded?.();
+    if (event) {
+      const activity = projectCodexToolActivity(item, params.phase, meta);
+      if (activity && params.phase === "start") {
+        this.emitAgentEvent({ stream: "item", data: activity });
       }
-      return;
+      this.emitAgentEvent(event);
+      if (activity && params.phase !== "start") {
+        this.emitAgentEvent({ stream: "item", data: activity });
+      }
     }
-    this.emitAgentEvent(event);
     if (params.phase === "result") {
       this.toolTranscript.emitAfterToolCallObservation(item);
       await this.onNativeToolResultRecorded?.();

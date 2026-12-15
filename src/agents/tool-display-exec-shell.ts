@@ -1,8 +1,3 @@
-/**
- * Lightweight shell parsing helpers for exec display summaries.
- *
- * Handles common quoting, wrapper, and preamble shapes for UI labels without validating shell syntax.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 type PreambleResult = {
@@ -10,7 +5,6 @@ type PreambleResult = {
   chdirPath?: string;
 };
 
-/** Removes matching outer single or double quotes from a display token. */
 export function stripOuterQuotes(value: string | undefined): string | undefined {
   if (!value) {
     return value;
@@ -32,7 +26,6 @@ export type ShellWords = {
   unsupported: boolean;
 };
 
-/** Separates command arguments from unquoted shell redirects before quote removal. */
 export function parseShellWords(input: string | undefined, maxWords = 48): ShellWords {
   const source = input ?? "";
   const result: ShellWords = { words: [], unsupported: false };
@@ -108,7 +101,6 @@ export function parseShellWords(input: string | undefined, maxWords = 48): Shell
       if (next === "(") {
         result.unsupported = true;
       }
-      // Only unquoted adjacent digits or {name} belong to the redirect's fd prefix.
       if (!protectedWord && /^(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})$/u.test(current)) {
         current = "";
         started = false;
@@ -152,7 +144,6 @@ export function parseShellWords(input: string | undefined, maxWords = 48): Shell
   return result;
 }
 
-/** Returns a normalized basename for a command token. */
 export function binaryName(token: string | undefined): string | undefined {
   if (!token) {
     return undefined;
@@ -162,7 +153,6 @@ export function binaryName(token: string | undefined): string | undefined {
   return normalizeLowercaseStringOrEmpty(segment);
 }
 
-/** Parses option boundaries once; callers supply the command's value-taking options. */
 export function parseShellOptions(words: string[], from = 1, optionsWithValue: string[] = []) {
   const positional: string[] = [];
   const options = new Map<string, string | undefined>();
@@ -205,7 +195,6 @@ export function parseShellOptions(words: string[], from = 1, optionsWithValue: s
   return { positional, options };
 }
 
-/** Reads the first occurrence of any matching short or long option. */
 export function optionValue(words: string[], names: string[]): string | undefined {
   const { options } = parseShellOptions(words, 1, names);
   for (const [name, value] of options) {
@@ -216,58 +205,23 @@ export function optionValue(words: string[], names: string[]): string | undefine
   return undefined;
 }
 
-/** Returns positional args after consuming options and their values. */
-export function positionalArgs(
-  words: string[],
-  from = 1,
-  optionsWithValue: string[] = [],
-): string[] {
-  return parseShellOptions(words, from, optionsWithValue).positional;
-}
-
-/** Returns the first positional arg after skipping options and configured option values. */
-export function firstPositional(
-  words: string[],
-  from = 1,
-  optionsWithValue: string[] = [],
-): string | undefined {
-  return positionalArgs(words, from, optionsWithValue)[0];
-}
-
-/** Removes leading `env` wrappers and VAR=value assignments from parsed words. */
 export function trimLeadingEnv(words: string[]): string[] {
   if (words.length === 0) {
     return words;
   }
 
-  let index = 0;
-  if (binaryName(words[0]) === "env") {
-    index = 1;
-    while (index < words.length) {
-      const token = words[index];
-      if (!token) {
-        break;
-      }
-      if (token.startsWith("-")) {
-        index += 1;
-        continue;
-      }
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
-        index += 1;
-        continue;
-      }
+  const isEnv = binaryName(words[0]) === "env";
+  let index = isEnv ? 1 : 0;
+  while (index < words.length) {
+    const token = words[index];
+    if (!token || (!(isEnv && token.startsWith("-")) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token))) {
       break;
     }
-    return words.slice(index);
-  }
-
-  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words.at(index) ?? "")) {
     index += 1;
   }
   return words.slice(index);
 }
 
-/** Unwraps common `sh -c`/`bash -lc` command wrappers for display parsing. */
 export function unwrapShellWrapper(command: string): string {
   const { words } = parseShellWords(command, 10);
   if (words.length < 3) {
@@ -299,7 +253,11 @@ type HeredocMarker = {
   operatorIndex: number;
 };
 
-function parseHeredocMarker(command: string, operatorIndex: number): HeredocMarker | undefined {
+export function parseHeredocMarker(
+  command: string,
+  operatorIndex: number,
+  whitespace = /[ \t]/u,
+): HeredocMarker | undefined {
   if (
     command[operatorIndex] !== "<" ||
     command[operatorIndex - 1] === "<" ||
@@ -311,39 +269,30 @@ function parseHeredocMarker(command: string, operatorIndex: number): HeredocMark
 
   const stripLeadingTabs = command[operatorIndex + 2] === "-";
   let index = operatorIndex + (stripLeadingTabs ? 3 : 2);
-  while (/[ \t]/u.test(command[index] ?? "")) {
+  while (whitespace.test(command[index] ?? "")) {
     index += 1;
   }
 
   let value = "";
   let quote: '"' | "'" | undefined;
   for (; index < command.length; index += 1) {
-    const char = command[index] ?? "";
-    if (quote) {
-      if (char === quote) {
-        quote = undefined;
-        continue;
-      }
-      if (quote === '"' && char === "\\" && index + 1 < command.length) {
-        index += 1;
-        value += command[index] ?? "";
-        continue;
-      }
-      value += char;
+    let char = command[index] ?? "";
+    if (quote && char === quote) {
+      quote = undefined;
       continue;
     }
-
-    if (/[\r\n;&|<>]/u.test(char) || /[ \t]/u.test(char)) {
-      break;
+    if (!quote) {
+      if (/[\r\n;&|<>]/u.test(char) || whitespace.test(char)) {
+        break;
+      }
+      if (char === "'" || char === '"') {
+        quote = char;
+        continue;
+      }
     }
-    if (char === "'" || char === '"') {
-      quote = char;
-      continue;
-    }
-    if (char === "\\" && index + 1 < command.length) {
+    if (quote !== "'" && char === "\\" && index + 1 < command.length) {
       index += 1;
-      value += command[index] ?? "";
-      continue;
+      char = command[index] ?? "";
     }
     value += char;
   }
@@ -376,7 +325,6 @@ function findHeredocBodyEnd(
 
 function findArithmeticSecondParen(command: string, firstParenIndex: number): number | undefined {
   let index = firstParenIndex + 1;
-  // Bash removes unquoted backslash-newline pairs before recognizing the `((` token.
   while (command[index] === "\\" && command[index + 1] === "\n") {
     index += 2;
   }
@@ -404,7 +352,6 @@ export function scanTopLevelChars(
     if (escaped) {
       escaped = false;
       if (char === "\n") {
-        // A line continuation disappears before tokenization; keep both code units absent.
         previousUnquotedDollar = previousWasUnquotedDollar;
         if (visit("", i - 1) === false || visit("", i) === false) {
           return;
@@ -422,7 +369,6 @@ export function scanTopLevelChars(
       continue;
     }
     if (char === "\\") {
-      // Defer adjacency until the escaped character reveals whether this is a continuation.
       previousUnquotedDollar = previousWasUnquotedDollar;
       escaped = true;
       continue;
@@ -488,7 +434,6 @@ export function scanTopLevelChars(
     }
 
     if (arithmeticSecondParenIndex !== undefined) {
-      // Expose only the `((` opener; separators inside the arithmetic body stay protected.
       if (
         visit(char, i) === false ||
         visit(command.charAt(arithmeticSecondParenIndex), arithmeticSecondParenIndex) === false
@@ -517,7 +462,6 @@ export function scanTopLevelChars(
       const previous = command[i - 1];
       const isWordExpansion = previous === "$" || previous === "<" || previous === ">";
       if (isWordExpansion) {
-        // The expansion is part of the surrounding word, but its body starts a fresh command.
         atWordStart = true;
       } else if (atWordStart) {
         plainSubshellDepth += 1;
@@ -528,7 +472,6 @@ export function scanTopLevelChars(
         plainSubshellDepth -= 1;
         atWordStart = true;
       } else {
-        // Command and process substitutions remain part of the word that opened them.
         atWordStart = false;
       }
     } else if (/[;&|<>]/u.test(char)) {
@@ -574,8 +517,6 @@ function splitTopLevel(
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
-// `&` and `|` start commands unless they belong to redirects such as `>&`, `&>`, or `>|`.
-// Bash pipeline prefixes remain part of the command start that follows them.
 const SHELL_COMMAND_START_PATTERN = String.raw`(?:^|;|\n|(?<!>)\||(?<![<>])&(?![>&]))\s*(?:(?:time(?:\s+-p)?(?:\s+--)?|!)(?:\s+|(?=\()))*`;
 const SHELL_TOKEN_END_PATTERN = String.raw`(?=$|[\s;&|()<>])`;
 const SHELL_NAMED_COMPOUND_START_PATTERN =
@@ -583,56 +524,30 @@ const SHELL_NAMED_COMPOUND_START_PATTERN =
   `(?:\\[\\[|\\{)${SHELL_TOKEN_END_PATTERN})`;
 const SHELL_COMPOUND_START_PATTERN = `(?:${SHELL_NAMED_COMPOUND_START_PATTERN}|\\((?!\\())`;
 const SHELL_FUNCTION_BODY_START_PATTERN = `(?:${SHELL_NAMED_COMPOUND_START_PATTERN}|\\()`;
-const SHELL_COMPOUND_AT_COMMAND_START_RE = new RegExp(
-  `${SHELL_COMMAND_START_PATTERN}${SHELL_COMPOUND_START_PATTERN}`,
-  "u",
-);
 const SHELL_FUNCTION_NAME_PATTERN = `[^\\s;&|()<>]+`;
-const SHELL_FUNCTION_AT_COMMAND_START_RE = new RegExp(
-  `${SHELL_COMMAND_START_PATTERN}function\\s+${SHELL_FUNCTION_NAME_PATTERN}(?:\\s+${SHELL_FUNCTION_BODY_START_PATTERN}|\\((?!\\s*\\)))`,
-  "u",
-);
-const SHELL_PAREN_FUNCTION_AT_COMMAND_START_RE = new RegExp(
-  `${SHELL_COMMAND_START_PATTERN}(?:function\\s+)?${SHELL_FUNCTION_NAME_PATTERN}\\s*\\(\\s*\\)\\s*${SHELL_FUNCTION_BODY_START_PATTERN}`,
-  "u",
-);
 const SHELL_SUBSTITUTION_COMMAND_START_PATTERN = String.raw`(?:\$\((?!\()|[<>]\()\s*(?:(?:time(?:\s+-p)?(?:\s+--)?|!)(?:\s+|(?=\()))*`;
-const SHELL_COMPOUND_AT_SUBSTITUTION_START_RE = new RegExp(
-  `${SHELL_SUBSTITUTION_COMMAND_START_PATTERN}${SHELL_COMPOUND_START_PATTERN}`,
-  "u",
-);
-const SHELL_FUNCTION_AT_SUBSTITUTION_START_RE = new RegExp(
-  `${SHELL_SUBSTITUTION_COMMAND_START_PATTERN}function\\s+${SHELL_FUNCTION_NAME_PATTERN}(?:\\s+${SHELL_FUNCTION_BODY_START_PATTERN}|\\((?!\\s*\\)))`,
-  "u",
-);
-const SHELL_PAREN_FUNCTION_AT_SUBSTITUTION_START_RE = new RegExp(
-  `${SHELL_SUBSTITUTION_COMMAND_START_PATTERN}(?:function\\s+)?${SHELL_FUNCTION_NAME_PATTERN}\\s*\\(\\s*\\)\\s*${SHELL_FUNCTION_BODY_START_PATTERN}`,
-  "u",
+const SHELL_COMPOUND_PATTERNS = [
+  SHELL_COMMAND_START_PATTERN,
+  SHELL_SUBSTITUTION_COMMAND_START_PATTERN,
+].flatMap((start) =>
+  [
+    SHELL_COMPOUND_START_PATTERN,
+    `function\\s+${SHELL_FUNCTION_NAME_PATTERN}(?:\\s+${SHELL_FUNCTION_BODY_START_PATTERN}|\\((?!\\s*\\)))`,
+    `(?:function\\s+)?${SHELL_FUNCTION_NAME_PATTERN}\\s*\\(\\s*\\)\\s*${SHELL_FUNCTION_BODY_START_PATTERN}`,
+  ].map((body) => new RegExp(`${start}${body}`, "u")),
 );
 
-/** Returns whether unquoted shell syntax contains a compound-command introducer. */
 export function hasShellCompoundCommand(command: string): boolean {
-  // Keep quoted and escaped fragments token-occupying so `"x"select` cannot become `select`.
   const syntaxChars = Array.from({ length: command.length }, () => "\0");
   scanTopLevelChars(command, (char, index) => {
     syntaxChars[index] = char;
     return true;
   });
   const syntax = syntaxChars.join("");
-  return (
-    SHELL_COMPOUND_AT_COMMAND_START_RE.test(syntax) ||
-    SHELL_FUNCTION_AT_COMMAND_START_RE.test(syntax) ||
-    SHELL_PAREN_FUNCTION_AT_COMMAND_START_RE.test(syntax) ||
-    SHELL_COMPOUND_AT_SUBSTITUTION_START_RE.test(syntax) ||
-    SHELL_FUNCTION_AT_SUBSTITUTION_START_RE.test(syntax) ||
-    SHELL_PAREN_FUNCTION_AT_SUBSTITUTION_START_RE.test(syntax)
-  );
+  return SHELL_COMPOUND_PATTERNS.some((pattern) => pattern.test(syntax));
 }
 
-/** Splits a command on top-level stage separators such as `;`, `&&`, and `||`. */
 export function splitTopLevelStages(command: string): string[] {
-  // Shell keywords delimit compound commands, not standalone executables. This lightweight
-  // display parser cannot safely distinguish their internal separators from outer stages.
   if (hasShellCompoundCommand(command)) {
     return command.trim() ? [command.trim()] : [];
   }
@@ -647,7 +562,6 @@ export function splitTopLevelStages(command: string): string[] {
   });
 }
 
-/** Splits a command on top-level single pipes without splitting `||`. */
 export function splitTopLevelPipes(command: string): string[] {
   return splitTopLevel(command, (char, index) => {
     if (
@@ -662,40 +576,15 @@ export function splitTopLevelPipes(command: string): string[] {
   });
 }
 
-function parseChdirTarget(head: string): string | undefined {
-  const { words } = parseShellWords(head, 3);
-  const bin = binaryName(words[0]);
-  if (bin === "cd" || bin === "pushd") {
-    return words[1] || undefined;
-  }
-  return undefined;
-}
-
-function isChdirCommand(head: string): boolean {
-  const bin = binaryName(parseShellWords(head, 2).words[0]);
-  return bin === "cd" || bin === "pushd" || bin === "popd";
-}
-
-function isPopdCommand(head: string): boolean {
-  return binaryName(parseShellWords(head, 2).words[0]) === "popd";
-}
-
-/** Removes leading setup commands such as exports and cwd changes from display summaries. */
 export function stripShellPreamble(command: string): PreambleResult {
   let rest = command.trim();
   let chdirPath: string | undefined;
 
   for (let i = 0; i < 4; i += 1) {
     let first: { index: number; length: number; isOr?: boolean } | undefined;
-    // Only scan top-level separators so quoted strings and nested shell fragments stay intact in
-    // the command fragment that display code will summarize.
     scanTopLevelChars(rest, (char, idx) => {
-      if (char === "&" && rest[idx + 1] === "&") {
-        first = { index: idx, length: 2 };
-        return false;
-      }
-      if (char === "|" && rest[idx + 1] === "|") {
-        first = { index: idx, length: 2, isOr: true };
+      if ((char === "&" || char === "|") && rest[idx + 1] === char) {
+        first = { index: idx, length: 2, isOr: char === "|" };
         return false;
       }
       if (char === ";" || char === "\n") {
@@ -705,7 +594,10 @@ export function stripShellPreamble(command: string): PreambleResult {
       return undefined;
     });
     const head = (first ? rest.slice(0, first.index) : rest).trim();
-    const isChdir = (first ? !first.isOr : i > 0) && isChdirCommand(head);
+    const { words } = parseShellWords(head, 3);
+    const bin = binaryName(words[0]);
+    const isChdir =
+      (first ? !first.isOr : i > 0) && (bin === "cd" || bin === "pushd" || bin === "popd");
     const isPreamble =
       head.startsWith("set ") || head.startsWith("export ") || head.startsWith("unset ") || isChdir;
 
@@ -714,11 +606,7 @@ export function stripShellPreamble(command: string): PreambleResult {
     }
 
     if (isChdir) {
-      if (isPopdCommand(head)) {
-        chdirPath = undefined;
-      } else {
-        chdirPath = parseChdirTarget(head) ?? chdirPath;
-      }
+      chdirPath = bin === "popd" ? undefined : words[1] || chdirPath;
     }
 
     rest = first ? rest.slice(first.index + first.length).trimStart() : "";

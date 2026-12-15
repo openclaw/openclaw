@@ -1,5 +1,5 @@
-// Line helper module supports config schema behavior.
 import {
+  ChannelDeliveryStreamingConfigSchema,
   DmPolicySchema,
   GroupPolicySchema,
   buildChannelConfigSchema,
@@ -20,6 +20,8 @@ const ThreadBindingsSchema = z
   })
   .strict();
 
+const LineReplyToModeSchema = z.enum(["off", "first", "all"]);
+
 const LineCommonConfigSchemaBase = z.object({
   enabled: z.boolean().optional(),
   configWrites: z.boolean().optional(),
@@ -35,6 +37,8 @@ const LineCommonConfigSchemaBase = z.object({
   dmPolicy: DmPolicySchema.optional().default("pairing"),
   groupPolicy: GroupPolicySchema.optional().default("allowlist"),
   responsePrefix: z.string().optional(),
+  replyToMode: LineReplyToModeSchema.optional(),
+  streaming: ChannelDeliveryStreamingConfigSchema.optional(),
   mediaMaxMb: z.number().optional(),
   webhookPath: z.string().optional(),
   threadBindings: ThreadBindingsSchema.optional(),
@@ -45,7 +49,7 @@ const LineGroupConfigSchema = buildGroupEntrySchema().omit({
   toolsBySender: true,
 });
 
-const LineAccountConfigSchema = LineCommonConfigSchemaBase.extend({
+export const LineAccountConfigSchema = LineCommonConfigSchemaBase.extend({
   groups: z.record(z.string(), LineGroupConfigSchema.optional()).optional(),
 }).strict();
 
@@ -70,5 +74,3 @@ export const LineChannelConfigSchema = buildChannelConfigSchema(LineConfigSchema
     },
   },
 });
-
-export type LineConfigSchemaType = z.infer<typeof LineConfigSchema>;

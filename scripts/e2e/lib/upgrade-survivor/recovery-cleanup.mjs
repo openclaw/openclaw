@@ -1,18 +1,22 @@
 #!/usr/bin/env node
-// Installed-package proof only. No migration, cleanup, or session implementation imports.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createBuildSmokeEnv } from "../../../lib/build-smoke-env.mts";
+import { resolveNpmJsonEntries } from "../../../lib/npm-json-output.mts";
+import {
+  readJson as readRecoveryJson,
+  writeJson as writeRecoveryJson,
+} from "../fixtures/common.mjs";
 import {
   assertRecoveryApplied,
   assertRecoveryHistory,
   assertRecoveryInventory,
   assertRecoveryOriginals,
   assertRecoverySnapshot,
-  readRecoveryJson,
   readRecoveryMoves,
   recoveryEvent,
   recoveryFileIdentity,
@@ -21,7 +25,6 @@ import {
   recoveryVolumeSpec,
   recoveryWalIndexPaths,
   seedRecoveryFixture,
-  writeRecoveryJson,
   writeRecoveryTranscript,
 } from "./recovery-cleanup-fixture.mjs";
 
@@ -79,7 +82,6 @@ async function command(
     stdout = result.stdout;
     stderr = result.stderr;
   } catch (error) {
-    // Do not retain execFile's error message/cause: it embeds token-bearing argv.
     code = typeof error.code === "number" ? error.code : 1;
     stdout = error.stdout || "";
     stderr = error.stderr || "";
@@ -105,7 +107,6 @@ async function command(
 }
 
 function roots() {
-  // Output/metrics live in ARTIFACT_ROOT, outside this pure-preview snapshot.
   return [
     process.env.HOME,
     stateDir,
@@ -153,6 +154,10 @@ async function gateway(name, method, params) {
   ]);
 }
 
+function readChatHistory(name, { agentId, sessionKey }) {
+  return gateway(name, "chat.history", { agentId, sessionKey, limit: 20 });
+}
+
 async function readHistory(name, fixture) {
   const listing = await gateway(`${name}-list`, "sessions.list", {
     agentId: fixture.agentId,
@@ -162,11 +167,7 @@ async function readHistory(name, fixture) {
   assert.equal(listing.sessions.length, 1, "conversation not uniquely listed");
   assert.equal(listing.sessions[0].key, fixture.sessionKey);
   assert.equal(listing.sessions[0].sessionId, fixture.sessionId);
-  return await gateway(name, "chat.history", {
-    agentId: fixture.agentId,
-    sessionKey: fixture.sessionKey,
-    limit: 20,
-  });
+  return await readChatHistory(name, fixture);
 }
 
 async function inspect(name) {
@@ -248,11 +249,7 @@ async function proveHistory(stage, append) {
       message: newMessage,
     });
     assert(newInjected.ok && newInjected.messageId, "new conversation append failed");
-    const history = await gateway("new-history", "chat.history", {
-      agentId: fresh.agentId,
-      sessionKey: fresh.sessionKey,
-      limit: 20,
-    });
+    const history = await readChatHistory("new-history", fresh);
     const messages = [
       {
         id: newInjected.messageId,
@@ -264,11 +261,7 @@ async function proveHistory(stage, append) {
     saveEvidence({ histories: saved, newHistory: { ...fresh, messages } });
   } else {
     const fresh = evidence.newHistory;
-    const history = await gateway(`${stage}-new-history`, "chat.history", {
-      agentId: fresh.agentId,
-      sessionKey: fresh.sessionKey,
-      limit: 20,
-    });
+    const history = await readChatHistory(`${stage}-new-history`, fresh);
     assertRecoveryHistory(history, fresh.sessionId, fresh.messages);
     const hashes = [...saved, fresh].map((entry) => ({
       sessionKey: entry.sessionKey,
@@ -377,16 +370,8 @@ async function customRestore() {
   const customState = path.join(home, ".openclaw");
   const store = path.join(customState, "custom-sessions", "sessions.json");
   const transcript = path.join(path.dirname(store), "restore-original.jsonl");
-  const customConfig = path.join(customState, "openclaw.json");
   const agentDir = path.join(customState, "custom-agents", "main");
-  const env = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    OPENCLAW_HOME: home,
-    OPENCLAW_STATE_DIR: customState,
-    OPENCLAW_CONFIG_PATH: customConfig,
-  };
+  const env = createBuildSmokeEnv(home, process.env);
   fs.mkdirSync(home, { recursive: true });
   await command(
     "restore-config",
@@ -395,8 +380,7 @@ async function customRestore() {
       "set",
       "agents",
       JSON.stringify({
-        defaults: { heartbeat: { every: "0m" } },
-        list: [{ id: "main", default: true, agentDir, workspace: path.join(home, "workspace") }],
+        entries: { main: { agentDir, workspace: path.join(home, "workspace") } },
       }),
       "--strict-json",
     ],
@@ -418,17 +402,20 @@ async function customRestore() {
     source,
     identity: recoveryFileIdentity(source),
   }));
-  // Public Doctor owns both migrations. Restore never touches the primary Gateway histories.
-  await command(
-    "restore-import",
-    ["doctor", "--session-sqlite", "import", "--session-sqlite-all-agents", "--json"],
-    { env, measured: true },
-  );
-  const restored = await command(
-    "restore-before",
-    ["doctor", "--session-sqlite", "restore", "--session-sqlite-store", store, "--json"],
-    { env },
-  );
+  const importLegacy = (name) =>
+    command(
+      name,
+      ["doctor", "--session-sqlite", "import", "--session-sqlite-all-agents", "--json"],
+      { env, measured: true },
+    );
+  const restoreLegacy = (name, failure = false) =>
+    command(
+      name,
+      ["doctor", "--session-sqlite", "restore", "--session-sqlite-store", store, "--json"],
+      { env, failure },
+    );
+  await importLegacy("restore-import");
+  const restored = await restoreLegacy("restore-before");
   const restoredFiles = restored.targets.flatMap((target) => target.restore?.restoredFiles ?? []);
   for (const original of originals) {
     assert(restoredFiles.includes(original.source), `restore omitted ${original.source}`);
@@ -445,11 +432,7 @@ async function customRestore() {
     ),
     "restored originals lost their consumed receipt",
   );
-  await command(
-    "restore-reimport",
-    ["doctor", "--session-sqlite", "import", "--session-sqlite-all-agents", "--json"],
-    { env, measured: true },
-  );
+  await importLegacy("restore-reimport");
   const customPreview = await command(
     "restore-preview",
     ["update", "cleanup", "--dry-run", "--json"],
@@ -483,11 +466,7 @@ async function customRestore() {
     true,
   );
   const beforeDisposedRestore = recoveryTreeSnapshot([customState]);
-  const disposed = await command(
-    "restore-disposed",
-    ["doctor", "--session-sqlite", "restore", "--session-sqlite-store", store, "--json"],
-    { env, failure: true },
-  );
+  const disposed = await restoreLegacy("restore-disposed", true);
   const conflicts = disposed.targets.flatMap((target) => target.restore?.conflicts ?? []);
   for (const original of originals) {
     assert(
@@ -514,18 +493,39 @@ async function customRestore() {
 async function packageEvidence() {
   const [baseline, candidate] = process.argv.slice(3);
   assert(baseline && candidate, "package evidence requires baseline and candidate");
-  const metadata = await command(
-    "baseline-package",
-    ["view", baseline, "version", "dist", "--json"],
-    { binary: "npm" },
+  const version = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION;
+  assert(version, "package evidence requires the installed baseline version");
+  const exactBaseline = `openclaw@${version}`;
+  const entries = resolveNpmJsonEntries(
+    await command("baseline-package", ["view", exactBaseline, "version", "dist", "--json"], {
+      binary: "npm",
+    }),
   );
-  assert.equal(metadata.version, "2026.7.1-2");
-  assert.equal(
-    metadata.dist.integrity,
-    "sha512-ycF3yPcbjN6bUPeaUx6Mh6vze1hQWoD3CT/wWcmD7a8xaHHHRUaAlaq+lFxMHf1ssEgODVAwjlzYqp2twkYZ7g==",
+  assert.equal(entries.length, 1);
+  const metadata = entries[0];
+  assert(metadata && typeof metadata === "object");
+  assert.equal(metadata.version, version);
+  assert(typeof metadata.dist.integrity === "string" && metadata.dist.integrity.length > 0);
+  const packed = resolveNpmJsonEntries(
+    await command(
+      "baseline-package-pack",
+      ["pack", exactBaseline, "--ignore-scripts", "--dry-run", "--json"],
+      { binary: "npm" },
+    ),
   );
+  assert.equal(packed.length, 1);
+  const artifact = packed[0];
+  assert(artifact && typeof artifact === "object");
+  assert.equal(artifact.name, "openclaw");
+  assert.equal(artifact.version, version);
+  assert.equal(artifact.integrity, metadata.dist.integrity);
   saveEvidence({
     baseline: metadata,
+    baselineArtifact: {
+      name: artifact.name,
+      version: artifact.version,
+      integrity: artifact.integrity,
+    },
     candidate: recoveryFileIdentity(candidate),
     storage: [stateDir, process.env.TMPDIR].map((directory) => {
       const stat = fs.statfsSync(directory);
@@ -541,7 +541,6 @@ async function packageEvidence() {
 try {
   switch (process.argv[2]) {
     case "seed": {
-      // Artifact directories can be reused by a rerun; never compare with a previous run's history.
       fs.rmSync(evidencePath, { force: true });
       fs.rmSync(metricsPath, { force: true });
       fs.rmSync(path.join(runtimeRoot, "recovery-restore-home"), { recursive: true, force: true });
@@ -557,21 +556,25 @@ try {
       break;
     case "migrated": {
       const fixture = readRecoveryJson(fixturePath);
-      // Historical updater exit 1 can mean recoverable consent, but cannot excuse a sampler failure.
       assert(
         !fs
           .readFileSync(path.join(artifactRoot, "recovery-update-metrics.log"), "utf8")
           .includes("plugin lifecycle resource ceiling exceeded:"),
         "updater exceeded the existing resource ceiling",
       );
-      const originals = assertRecoveryOriginals(fixture, readRecoveryMoves(stateDir));
+      const moves = readRecoveryMoves(stateDir);
+      const originals = assertRecoveryOriginals(fixture, moves);
       const files = Object.keys(recoveryTreeSnapshot([stateDir]));
       const known = new Set(fixture.preDoctorPaths);
       assert(
         !files.some((file) => file.includes(".pre-doctor-") && !known.has(file)),
         "public migration created an extra raw pre-Doctor copy",
       );
-      const destinations = [...new Set(readRecoveryMoves(stateDir).map((move) => move.sqlitePath))];
+      const destinations = [
+        ...new Set(
+          moves.filter((move) => move.kind === "transcript").map((move) => move.sqlitePath),
+        ),
+      ];
       saveEvidence({
         originals,
         spec: fixture.spec,

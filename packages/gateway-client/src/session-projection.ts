@@ -1,23 +1,55 @@
-/** Browser-safe identity and replay rules shared by Gateway conversation clients. */
-
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeNullableString as readNonemptyString } from "@openclaw/normalization-core/string-coerce";
 import {
+  canRecoverSessionProjectionFinal,
+  hasSessionProjectionAcceptedFinal,
+  findUniqueSnapshotTerminalMatch,
+  isUnsequencedLiveTerminal,
+  isSessionProjectionToolContinuation,
+  isToolUsePersistedFinalRow,
+  readFinalContentIdentity,
+  readSessionProjectionFinalMessageIdentity,
+} from "./session-projection-final-identity.js";
+import {
+  hasDisplayableSessionMessage,
+  isSessionProjectionErrorMessage,
+} from "./session-projection-message-content.js";
+import {
+  createSessionProjectionEntry as createEntry,
+  isLocallyOptimisticSessionMessage,
+  sameTranscriptIdentity,
   normalizeSessionProjectionRunId,
   readAssistantStreamSegmentIdentity,
-  readSessionMessageIdentity,
-  readSessionProjectionString as readNonemptyString,
+  sameAssistantPersistenceReceipt,
   type SessionMessageEnvelope,
   type SessionMessageIdentity,
+  type SessionProjectionEntry,
 } from "./session-projection-message-identity.js";
-import { reduceSessionProjectionRunEventImpl } from "./session-projection-run-event.js";
+import { insertSessionProjectionEntry as insertEntry } from "./session-projection-order.js";
+import { retainSessionProjectionRuns } from "./session-projection-run-retention.js";
+export {
+  hasSessionProjectionAcceptedFinal,
+  readSessionProjectionFinalMessageIdentity,
+} from "./session-projection-final-identity.js";
+export {
+  reduceSessionProjectionRunEvent,
+  type SessionProjectionGatewayRunEvent,
+  type SessionProjectionRunTransition,
+} from "./session-projection-run-event.js";
 
 export {
+  isLocallyOptimisticSessionMessage,
   normalizeSessionProjectionRunId,
   readAssistantStreamSegmentIdentity,
   readSessionMessageIdentity,
   readSessionMessageSequence,
 } from "./session-projection-message-identity.js";
+export {
+  isSessionProjectionErrorMessage,
+  projectSessionTerminalReplyMessage,
+} from "./session-projection-message-content.js";
 export type {
+  SessionProjectionEntry,
   SessionMessageEnvelope,
   SessionMessageIdentity,
 } from "./session-projection-message-identity.js";
@@ -44,32 +76,19 @@ export type SessionProjectionRunStatus =
 
 export type SessionProjectionRun = {
   runId: string;
+  seq?: number;
+  eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
   acceptedFinalMessageIdentities?: readonly string[];
+  inferredSnapshotTerminal?: {
+    entry: SessionProjectionEntry;
+    matchedIdentity: SessionMessageIdentity;
+  };
   stopReason?: string;
   errorKind?: string;
   errorMessage?: string;
-};
-
-export type SessionProjectionGatewayRunEvent = {
-  state?: unknown;
-  yielded?: unknown;
-} & Partial<Record<"runId" | "message" | "stopReason" | "errorKind" | "errorMessage", unknown>>;
-
-export type SessionProjectionRunTransition = {
-  projection: SessionProjectionState;
-  previousRun: SessionProjectionRun | undefined;
-  currentRun: SessionProjectionRun | undefined;
-};
-
-export type SessionProjectionEntry = {
-  message: unknown;
-  identity: SessionMessageIdentity | null;
-  afterSequence?: number | null;
-  live: boolean;
-  pending: boolean;
-  pendingRunId: string | null;
+  suppressErrorNotice?: boolean;
 };
 
 export type SessionProjectionState = {
@@ -80,8 +99,6 @@ export type SessionProjectionState = {
   hasTransportGap: boolean;
 };
 
-const MAX_TRACKED_SESSION_RUNS = 200;
-const RETAINED_SESSION_RUNS = 150;
 const MAX_ACCEPTED_FINAL_MESSAGES_PER_RUN = 32;
 const SESSION_PROJECTION_SCOPE_KEYS = [
   "sessionKey",
@@ -113,7 +130,7 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
         previousRunId?: string;
       }
     | { type: "sendFailed"; runId: string }
-    | { type: "runDelta"; runId: string; message?: unknown }
+    | { type: "runDelta"; runId: string; seq?: number; eventSeq?: number; message?: unknown }
     | (Omit<SessionProjectionRun, "acceptedFinalMessageIdentities"> & {
         type: "runTerminal";
         status: Exclude<SessionProjectionRunStatus, "streaming">;
@@ -122,36 +139,6 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
     | { type: "transportGap" }
     | { type: "reconnected" }
   );
-
-/** Local turns have no durable transcript metadata beyond their own optional send key. */
-export function isLocallyOptimisticSessionMessage(message: unknown): boolean {
-  const identity = readSessionMessageIdentity(message);
-  if (!identity || (identity.role !== "user" && identity.role !== "assistant")) {
-    return false;
-  }
-  const metadata = readRecord(readRecord(message)?.["__openclaw"]);
-  return !metadata || Object.keys(metadata).every((key) => key === "idempotencyKey");
-}
-
-function createEntry(
-  message: unknown,
-  options?: { envelope?: SessionMessageEnvelope; live?: boolean; pendingRunId?: string | null },
-): SessionProjectionEntry {
-  const identity = readSessionMessageIdentity(message, options?.envelope);
-  const inferredPendingRunId =
-    options?.live !== true && isLocallyOptimisticSessionMessage(message) ? identity?.runId : null;
-  const pendingRunId = normalizeSessionProjectionRunId(
-    options?.pendingRunId ?? inferredPendingRunId,
-  );
-  return {
-    message,
-    identity,
-    afterSequence: options?.envelope?.afterSequence,
-    live: options?.live === true,
-    pending: pendingRunId !== null,
-    pendingRunId,
-  };
-}
 
 function createProjectionEntries(messages: readonly unknown[]): SessionProjectionEntry[] {
   let pendingUserRunId: string | null = null;
@@ -206,38 +193,43 @@ function readEventScope(event: ScopedSessionProjectionEvent): SessionProjectionS
   return scope;
 }
 
-function sameTranscriptIdentity(
-  left: SessionMessageIdentity | null,
-  right: SessionMessageIdentity | null,
-): boolean {
-  if (!left || !right || left.role !== right.role) {
-    return false;
-  }
-  if (left.isImported || right.isImported) {
-    if (!left.isImported || !right.isImported) {
-      return false;
-    }
-    if (left.externalSource || right.externalSource) {
-      return Boolean(left.externalSource && left.externalSource === right.externalSource);
-    }
-    // Partial provider IDs are unsafe, but a same-scope persisted sequence is authoritative.
-    return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
-  }
-  if (left.id || right.id) {
-    // A missing durable ID cannot adopt another canonical row by sequence alone.
-    return Boolean(left.id && right.id && left.id === right.id);
-  }
-  // A run can publish several durable messages; its ID identifies ownership, not a row.
-  return left.sequence !== null && right.sequence !== null && left.sequence === right.sequence;
-}
-
 function entryMatches(
   left: SessionProjectionEntry,
   right: SessionProjectionEntry,
   allowSnapshotPromotion = false,
 ): boolean {
+  const leftSegment = readAssistantStreamSegmentIdentity(left.message);
+  const rightSegment = readAssistantStreamSegmentIdentity(right.message);
+  if (leftSegment?.itemId !== rightSegment?.itemId) {
+    return false;
+  }
   if (sameTranscriptIdentity(left.identity, right.identity)) {
     return true;
+  }
+  if (sameAssistantPersistenceReceipt(left.identity, right.identity)) {
+    return true;
+  }
+  if (
+    left.identity?.role === "user" &&
+    right.identity?.role === "user" &&
+    !left.identity.isImported &&
+    !right.identity.isImported &&
+    left.identity.idempotencyKey &&
+    right.identity.idempotencyKey &&
+    left.identity.sendId === right.identity.sendId &&
+    ((!left.identity.id && left.identity.sequence === null) ||
+      (!right.identity.id && right.identity.sequence === null))
+  ) {
+    return true;
+  }
+  if (
+    left.identity?.role === "assistant" &&
+    right.identity?.role === "assistant" &&
+    left.identity.idempotencyKey &&
+    right.identity.idempotencyKey &&
+    left.identity.idempotencyKey !== right.identity.idempotencyKey
+  ) {
+    return false;
   }
   const durableEntry = left.identity?.id ? left : right.identity?.id ? right : null;
   const provisionalEntry = durableEntry === left ? right : durableEntry === right ? left : null;
@@ -249,10 +241,8 @@ function entryMatches(
     !provisionalEntry.identity.isImported &&
     !provisionalEntry.identity.id
   ) {
-    const durableSegment = readAssistantStreamSegmentIdentity(durableEntry.message);
-    const provisionalSegment = readAssistantStreamSegmentIdentity(provisionalEntry.message);
-    // Terminal cleanup can materialize commentary before cursor history catches up.
-    // Adopt its exact item/run without joining distinct durable rows or equal prose.
+    const durableSegment = durableEntry === left ? leftSegment : rightSegment;
+    const provisionalSegment = durableEntry === left ? rightSegment : leftSegment;
     if (
       provisionalEntry.identity.sequence === null &&
       durableSegment?.runId &&
@@ -261,10 +251,13 @@ function entryMatches(
     ) {
       return true;
     }
-    // History changes retention, not identity: a hydrated row still owns its
-    // unsequenced run projection. Item-keyed commentary remains separate.
     if (
       provisionalEntry.live &&
+      !durableSegment &&
+      !isSessionProjectionToolContinuation(durableEntry.message) &&
+      (!isToolUsePersistedFinalRow(durableEntry.message) ||
+        readFinalContentIdentity(durableEntry.message) ===
+          readFinalContentIdentity(provisionalEntry.message)) &&
       provisionalEntry.identity.sequence === null &&
       (provisionalEntry.afterSequence === undefined ||
         (provisionalEntry.afterSequence !== null &&
@@ -293,7 +286,6 @@ function entryMatches(
     persisted.sequence !== null &&
     persisted.sequence === observed.sequence
   ) {
-    // Only current-scope history can promote an observed native sequence.
     return true;
   }
   if (left.pending && right.pending) {
@@ -328,54 +320,13 @@ function withEntries(
   return { ...state, entries, messages: entries.map((entry) => entry.message) };
 }
 
-function insertEntry(
-  entries: readonly SessionProjectionEntry[],
-  incoming: SessionProjectionEntry,
-  runs?: Readonly<Record<string, SessionProjectionRun>>,
-): SessionProjectionEntry[] {
-  const sequence = incoming.identity?.sequence;
-  let nextIndex =
-    sequence === undefined || sequence === null
-      ? -1
-      : entries.findIndex((entry) => {
-          const candidate = entry.identity?.sequence;
-          return candidate !== undefined && candidate !== null && candidate > sequence;
-        });
-  if (sequence !== undefined && sequence !== null && nextIndex < 0) {
-    nextIndex = entries.length;
-  }
-  if (incoming.identity?.role === "user" && incoming.identity.runId) {
-    const runId = incoming.identity.runId;
-    const terminalMessage = runs?.[runId]?.message;
-    const belongsToRun = (entry: SessionProjectionEntry) =>
-      entry.identity?.role === "assistant" &&
-      (entry.identity.runId === runId || entry.message === terminalMessage);
-    if (sequence !== undefined && sequence !== null) {
-      // A run can deliver several replies before its prompt. Move every early
-      // unsequenced reply together; durable sequence always wins over run ownership.
-      const before: SessionProjectionEntry[] = [];
-      const replies: SessionProjectionEntry[] = [];
-      for (const entry of entries.slice(0, nextIndex)) {
-        (entry.identity?.sequence === null && belongsToRun(entry) ? replies : before).push(entry);
-      }
-      return [...before, incoming, ...replies, ...entries.slice(nextIndex)];
-    }
-    const terminalIndex = entries.findIndex(belongsToRun);
-    if (terminalIndex >= 0 && (nextIndex < 0 || terminalIndex < nextIndex)) {
-      nextIndex = terminalIndex;
-    }
-  }
-  return nextIndex < 0
-    ? [...entries, incoming]
-    : [...entries.slice(0, nextIndex), incoming, ...entries.slice(nextIndex)];
-}
-
 export function projectLiveSessionMessage(
-  state: SessionProjectionState,
+  initialState: SessionProjectionState,
   message: unknown,
   envelope?: SessionMessageEnvelope,
   scope: SessionProjectionScope = {},
 ): SessionProjectionState {
+  let state = initialState;
   if (!scopesMatch(state.scope, scope)) {
     return state;
   }
@@ -387,6 +338,31 @@ export function projectLiveSessionMessage(
   const existing =
     matches.find((entry) => sameTranscriptIdentity(entry.identity, incoming.identity)) ??
     (matches.length === 1 ? matches[0] : undefined);
+  if (
+    existing &&
+    !sameTranscriptIdentity(existing.identity, incoming.identity) &&
+    !sameAssistantPersistenceReceipt(existing.identity, incoming.identity)
+  ) {
+    const durable = existing.identity?.id ? existing : incoming.identity.id ? incoming : null;
+    const provisional = durable === existing ? incoming : existing;
+    if (durable && isToolUsePersistedFinalRow(durable.message)) {
+      const history = state.entries.filter((entry) => entry !== provisional);
+      const snapshot = durable === incoming ? insertEntry(history, durable) : history;
+      const runId = provisional.identity?.runId;
+      const run = runId ? state.runs[runId] : undefined;
+      const terminalMatch = findUniqueSnapshotTerminalMatch(provisional, [durable], run, snapshot);
+      if (!terminalMatch) {
+        return withEntries(state, insertEntry(state.entries, incoming, state.runs));
+      }
+      if (terminalMatch.inferred && durable.identity && runId && run) {
+        const inferredSnapshotTerminal = { entry: provisional, matchedIdentity: durable.identity };
+        state = {
+          ...state,
+          runs: { ...state.runs, [runId]: { ...run, inferredSnapshotTerminal } },
+        };
+      }
+    }
+  }
   if (!existing) {
     return withEntries(state, insertEntry(state.entries, incoming, state.runs));
   }
@@ -395,8 +371,6 @@ export function projectLiveSessionMessage(
     return state;
   }
   if (!existing.pending && existing.identity?.id && !incoming.identity.id) {
-    // A terminal projection carries no transcript identity; adopting it over the
-    // durable row would lose the ID every later snapshot reconciles against.
     return state;
   }
   if (
@@ -420,14 +394,9 @@ export function projectLiveSessionMessage(
         : state.entries.toSpliced(existingIndex, 1, incoming),
     );
   }
-  return withEntries(state, [
-    ...state.entries.slice(0, existingIndex),
-    incoming,
-    ...state.entries.slice(existingIndex + 1),
-  ]);
+  return withEntries(state, state.entries.toSpliced(existingIndex, 1, incoming));
 }
 
-/** Only observed live events and this client's pending turns may survive an older snapshot. */
 export function reconcileSessionProjectionSnapshot(
   state: SessionProjectionState,
   messages: readonly unknown[],
@@ -441,138 +410,122 @@ export function reconcileSessionProjectionSnapshot(
     return createSessionProjection(scope, visibleMessages);
   }
   let entries = createProjectionEntries(visibleMessages);
+  const runs: Record<string, SessionProjectionRun> = { ...state.runs };
   for (const current of state.entries) {
     if (
       (!current.live && !current.pending) ||
-      options.shouldIncludeMessage?.(current.message) === false ||
-      entries.filter((entry) => entryMatches(entry, current, true)).length === 1
+      options.shouldIncludeMessage?.(current.message) === false
     ) {
       continue;
     }
-    entries = insertEntry(entries, current, state.runs);
+    const matches = entries.filter((entry) => entryMatches(entry, current, true));
+    const uniqueMatch = matches.length === 1 ? matches[0] : undefined;
+    const run = current.identity?.runId ? runs[current.identity.runId] : undefined;
+    const terminalMatch = findUniqueSnapshotTerminalMatch(current, matches, run, entries);
+    if (
+      (uniqueMatch &&
+        (sameAssistantPersistenceReceipt(uniqueMatch.identity, current.identity) ||
+          !isUnsequencedLiveTerminal(current, run))) ||
+      terminalMatch
+    ) {
+      if (
+        terminalMatch?.inferred &&
+        terminalMatch.entry.identity &&
+        current.identity?.runId &&
+        run
+      ) {
+        runs[current.identity.runId] = {
+          ...run,
+          inferredSnapshotTerminal: {
+            entry: current,
+            matchedIdentity: terminalMatch.entry.identity,
+          },
+        };
+      }
+      continue;
+    }
+    entries = insertEntry(entries, current, runs);
+  }
+  for (const [runId, run] of Object.entries(runs)) {
+    const inferred = run.inferredSnapshotTerminal;
+    if (!inferred) {
+      continue;
+    }
+    const candidateRemains = entries.some((entry) =>
+      sameTranscriptIdentity(entry.identity, inferred.matchedIdentity),
+    );
+    const visible = options.shouldIncludeMessage?.(inferred.entry.message) !== false;
+    const matches = entries.filter((entry) => entryMatches(entry, inferred.entry, true));
+    const terminalMatch = findUniqueSnapshotTerminalMatch(inferred.entry, matches, run, entries);
+    if (candidateRemains && visible && terminalMatch?.inferred) {
+      continue;
+    }
+    if (candidateRemains && visible && !terminalMatch) {
+      entries = insertEntry(entries, inferred.entry, runs);
+    }
+    const { inferredSnapshotTerminal: _inferred, ...settledRun } = run;
+    runs[runId] = settledRun;
   }
   return {
     ...withEntries(state, entries),
+    runs,
     scope: { ...state.scope, ...scope },
     hasTransportGap: false,
   };
-}
-
-function hasDisplayableSessionMessage(message: unknown): boolean {
-  if (typeof message === "string") {
-    return message.trim().length > 0;
-  }
-  const record = readRecord(message);
-  if (!record) {
-    return false;
-  }
-  const displayableBlocks =
-    Array.isArray(record.content) &&
-    record.content.some((block) => {
-      const entry = readRecord(block);
-      return entry
-        ? entry.type !== "text" || readNonemptyString(entry.text) !== null
-        : typeof block === "string" && block.trim().length > 0;
-    });
-  const media = readRecord(record["__openclaw"])?.media;
-  return Boolean(
-    (typeof record.content === "string" && record.content.trim()) ||
-    displayableBlocks ||
-    (Array.isArray(media) && media.length > 0),
-  );
-}
-
-function readSessionProjectionFinalMessageIdentity(message: unknown): string | null {
-  if (!hasDisplayableSessionMessage(message)) {
-    return null;
-  }
-  const identity = readSessionMessageIdentity(message);
-  if (identity?.externalSource) {
-    return `import:${identity.role}:${identity.externalSource}`;
-  }
-  if (identity?.id && !identity.isImported) {
-    return `id:${identity.role}:${identity.id}`;
-  }
-  if (identity?.sequence !== null && identity?.sequence !== undefined) {
-    return `seq:${identity.role}:${identity.sequence}`;
-  }
-  const record = readRecord(message);
-  const metadata = readRecord(record?.["__openclaw"]);
-  try {
-    return `content:${JSON.stringify([
-      identity?.role ?? "assistant",
-      typeof message === "string" ? message : (record?.content ?? null),
-      metadata?.media ?? null,
-      identity?.isImported
-        ? [
-            metadata?.importedFrom ?? null,
-            metadata?.cliSessionId ?? null,
-            metadata?.externalId ?? null,
-          ]
-        : null,
-    ])}`;
-  } catch {
-    return null;
-  }
-}
-
-/** Replayed finals are recognized against this run's bounded canonical terminal history. */
-export function hasSessionProjectionAcceptedFinal(
-  run: SessionProjectionRun | undefined,
-  message: unknown,
-): boolean {
-  const identity = readSessionProjectionFinalMessageIdentity(message);
-  return Boolean(
-    identity &&
-    run &&
-    (run.acceptedFinalMessageIdentities?.includes(identity) ||
-      readSessionProjectionFinalMessageIdentity(run.message) === identity),
-  );
-}
-
-function retainSessionProjectionRuns(
-  runs: Readonly<Record<string, SessionProjectionRun>>,
-): Readonly<Record<string, SessionProjectionRun>> {
-  const entries = Object.entries(runs);
-  if (entries.length <= MAX_TRACKED_SESSION_RUNS) {
-    return runs;
-  }
-  const active = entries.filter(([, run]) => run.status === "streaming");
-  const terminal = entries.filter(([, run]) => run.status !== "streaming");
-  const terminalLimit = Math.max(0, RETAINED_SESSION_RUNS - active.length);
-  const retainedTerminal = terminalLimit > 0 ? terminal.slice(-terminalLimit) : [];
-  // Live streams are never expendable; completed runs are retained by completion order.
-  return Object.fromEntries([...active, ...retainedTerminal]);
 }
 
 function updateRun(
   state: SessionProjectionState,
   incoming: SessionProjectionRun,
 ): SessionProjectionState {
-  const incomingErrorMessage = readNonemptyString(incoming.errorMessage);
-  const normalizedIncoming = { ...incoming };
+  const incomingErrorMessage = incoming.suppressErrorNotice
+    ? null
+    : readNonemptyString(incoming.errorMessage);
+  const incomingSeq =
+    typeof incoming.seq === "number" && Number.isSafeInteger(incoming.seq) && incoming.seq >= 0
+      ? incoming.seq
+      : undefined;
+  const normalizedIncoming = { ...incoming, seq: incomingSeq };
   if (incomingErrorMessage) {
     normalizedIncoming.errorMessage = incomingErrorMessage;
+  } else if (incoming.suppressErrorNotice) {
+    normalizedIncoming.errorMessage = undefined;
   } else {
     delete normalizedIncoming.errorMessage;
   }
   const current = state.runs[incoming.runId];
-  if (current && current.status !== "streaming") {
+  const resumesErrorProjection =
+    current?.status === "error" &&
+    incoming.status === "streaming" &&
+    current.seq !== undefined &&
+    incomingSeq !== undefined &&
+    incomingSeq > current.seq &&
+    isSessionProjectionErrorMessage(current.message, current.errorMessage);
+  if (current && current.status !== "streaming" && !resumesErrorProjection) {
     const incomingFinalIdentity = readSessionProjectionFinalMessageIdentity(incoming.message);
     const incomingIsFinal = incoming.status === "completed" || incoming.status === "yielded";
-    const canRecoverFinal =
-      !hasDisplayableSessionMessage(current.message) ||
-      (current.acceptedFinalMessageIdentities?.length ?? 0) > 0;
+    const currentHasDisplayableMessage = hasDisplayableSessionMessage(current.message);
+    const canAcceptFinal = currentHasDisplayableMessage
+      ? current.status === incoming.status ||
+        (current.acceptedFinalMessageIdentities?.length ?? 0) > 0
+      : canRecoverSessionProjectionFinal(current.message, incoming.message);
     const acceptFinal =
       incomingIsFinal &&
-      (current.status === incoming.status || canRecoverFinal) &&
+      canAcceptFinal &&
       incomingFinalIdentity !== null &&
       !hasSessionProjectionAcceptedFinal(current, incoming.message);
-    // Distinct valid finals are remembered; the first delivered reply remains immutable.
-    const recoverMessage = acceptFinal && !hasDisplayableSessionMessage(current.message);
+    const recoverMessage = acceptFinal && !currentHasDisplayableMessage;
     const recoverError =
-      readNonemptyString(current.errorMessage) === null && incomingErrorMessage !== null;
-    if (!acceptFinal && !recoverError) {
+      !current.suppressErrorNotice &&
+      readNonemptyString(current.errorMessage) === null &&
+      incomingErrorMessage !== null;
+    const updateTerminalSequence =
+      incoming.status !== "streaming" &&
+      (incomingSeq === undefined
+        ? current.seq !== undefined
+        : current.seq === undefined || incomingSeq > current.seq);
+    const suppressError = incoming.suppressErrorNotice === true && !current.suppressErrorNotice;
+    if (!acceptFinal && !recoverError && !updateTerminalSequence && !suppressError) {
       return state;
     }
     const firstFinalIdentity = readSessionProjectionFinalMessageIdentity(current.message);
@@ -584,6 +537,8 @@ function updateRun(
         ...state.runs,
         [incoming.runId]: {
           ...current,
+          ...(suppressError ? { suppressErrorNotice: true, errorMessage: undefined } : {}),
+          ...(updateTerminalSequence ? { seq: incomingSeq } : {}),
           ...(recoverMessage ? { message: incoming.message } : {}),
           ...(acceptFinal && incomingFinalIdentity
             ? {
@@ -603,7 +558,20 @@ function updateRun(
       },
     };
   }
-  // Completing a previously active run moves it behind older completed diagnostics.
+  const resumedState = resumesErrorProjection
+    ? withEntries(
+        state,
+        state.entries.filter(
+          (entry) =>
+            !(
+              (entry.identity?.runId === incoming.runId || entry.message === current.message) &&
+              (readRecord(entry.message)?.stopReason === "error" ||
+                entry.message === current.message) &&
+              isSessionProjectionErrorMessage(entry.message, current.errorMessage)
+            ),
+        ),
+      )
+    : state;
   const previousRuns =
     current && current.status === "streaming" && incoming.status !== "streaming"
       ? Object.fromEntries(Object.entries(state.runs).filter(([runId]) => runId !== incoming.runId))
@@ -612,32 +580,31 @@ function updateRun(
     incoming.status === "completed" || incoming.status === "yielded"
       ? readSessionProjectionFinalMessageIdentity(incoming.message)
       : null;
+  const runs = {
+    ...previousRuns,
+    [incoming.runId]: {
+      ...(resumesErrorProjection ? {} : current),
+      ...normalizedIncoming,
+      ...(acceptedFinalIdentity ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] } : {}),
+      ...(!resumesErrorProjection &&
+      incoming.message === undefined &&
+      current?.message !== undefined
+        ? { message: current.message }
+        : {}),
+    },
+  };
   return {
-    ...state,
-    runs: retainSessionProjectionRuns({
-      ...previousRuns,
-      [incoming.runId]: {
-        ...current,
-        ...normalizedIncoming,
-        ...(acceptedFinalIdentity
-          ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] }
-          : {}),
-        ...(incoming.message === undefined && current?.message !== undefined
-          ? { message: current.message }
-          : {}),
-      },
-    }),
+    ...resumedState,
+    runs: current?.status === incoming.status ? runs : retainSessionProjectionRuns(runs),
   };
 }
 
-/** Reduces durable events, snapshots, and transport lifecycle without client-specific policy. */
 export function reduceSessionProjection(
   state: SessionProjectionState,
   event: SessionProjectionEvent,
 ): SessionProjectionState {
   const scope = readEventScope(event);
   if (event.type === "snapshotLoaded") {
-    // A delayed response cannot switch this reducer back into a reset or abandoned epoch.
     return scopesMatch(state.scope, scope)
       ? reconcileSessionProjectionSnapshot(state, event.messages, scope, event.options)
       : state;
@@ -661,8 +628,6 @@ export function reduceSessionProjection(
         return state;
       }
       const seed = state.entries.find((entry) => entry.message === event.message);
-      // Explicit send ownership may promote its same native seed. Durable and
-      // imported rows stay authoritative so send failure cannot remove them.
       if (
         seed &&
         !seed.pending &&
@@ -685,7 +650,6 @@ export function reduceSessionProjection(
       const runId = normalizeSessionProjectionRunId(event.idempotencyKey ?? event.runId);
       const previousRunId = normalizeSessionProjectionRunId(event.previousRunId);
       if (!runId || !previousRunId || previousRunId === runId) {
-        // An acknowledgement is not transcript evidence; retain pending until persistence.
         return state;
       }
       let changed = false;
@@ -713,33 +677,30 @@ export function reduceSessionProjection(
     case "runDelta":
       return updateRun(state, {
         runId: event.runId,
+        seq: event.seq,
         status: "streaming",
-        ...(event.message === undefined ? {} : { message: event.message }),
+        ...(event.message === undefined
+          ? {}
+          : { message: event.message, eventSeq: event.eventSeq }),
       });
     case "runTerminal":
       return updateRun(state, {
         runId: event.runId,
+        seq: event.seq,
         status: event.status,
         ...(event.message === undefined ? {} : { message: event.message }),
         ...(event.stopReason === undefined ? {} : { stopReason: event.stopReason }),
         ...(event.errorKind === undefined ? {} : { errorKind: event.errorKind }),
+        ...(event.suppressErrorNotice === undefined
+          ? {}
+          : { suppressErrorNotice: event.suppressErrorNotice }),
         ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
       });
     case "transportGap":
       return state.hasTransportGap ? state : { ...state, hasTransportGap: true };
     case "reconnected":
-      // A successful reconnect cannot clear a known gap before authoritative history arrives.
       return state;
     default:
       return state;
   }
-}
-
-/** Normalizes Gateway run envelopes once for every browser and terminal adapter. */
-export function reduceSessionProjectionRunEvent(
-  projection: SessionProjectionState,
-  event: SessionProjectionGatewayRunEvent,
-  scope: SessionProjectionScope = {},
-): SessionProjectionRunTransition | null {
-  return reduceSessionProjectionRunEventImpl(projection, event, scope);
 }

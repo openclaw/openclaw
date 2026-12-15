@@ -3,7 +3,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import type {
   SessionDiskBudgetSweepResult,
   SessionUnreferencedArtifactSweepResult,
-} from "./disk-budget.js";
+} from "./disk-budget.types.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
 import type { SessionStoreTarget } from "./targets.js";
@@ -19,6 +19,7 @@ export type SessionCleanupSummary = {
   dmScopeRetired: number;
   modelRunPruned: number;
   archived?: number;
+  capArchived?: number;
   pruned: number;
   capped: number;
   unreferencedArtifacts: SessionUnreferencedArtifactSweepResult;
@@ -56,7 +57,7 @@ export class SessionsCleanupFailureError extends Error {
   }
 }
 
-export type SessionsCleanupPartialErrorDetail = {
+type SessionsCleanupPartialErrorDetail = {
   failingAgentId: string;
   failingStorePath: string;
   message: string;
@@ -70,7 +71,7 @@ type SessionsCleanupAggregateResult = {
   stores: SessionCleanupSummary[];
 };
 
-export type SessionsCleanupPartialResult = SessionsCleanupAggregateResult & {
+type SessionsCleanupPartialResult = SessionsCleanupAggregateResult & {
   partialError: SessionsCleanupPartialErrorDetail;
 };
 
@@ -92,8 +93,6 @@ export function serializeSessionCleanupResult(params: {
     }).path,
   }));
   const [summary] = summaries;
-  // A partial failure exists only after another store completed, so it always
-  // uses the aggregate shape and never fabricates a scalar store summary.
   if (summary && summaries.length === 1 && !params.failure) {
     return summary;
   }
@@ -133,6 +132,7 @@ function isSessionCleanupSummary(value: unknown): value is SessionCleanupSummary
     typeof value.dmScopeRetired === "number" &&
     typeof value.modelRunPruned === "number" &&
     (value.archived === undefined || typeof value.archived === "number") &&
+    (value.capArchived === undefined || typeof value.capArchived === "number") &&
     typeof value.pruned === "number" &&
     typeof value.capped === "number" &&
     typeof value.unreferencedArtifacts.removedFiles === "number" &&

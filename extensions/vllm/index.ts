@@ -5,10 +5,12 @@ import {
   VLLM_MODEL_PLACEHOLDER,
   VLLM_PROVIDER_LABEL,
 } from "./api.js";
-import { wrapVllmProviderStream } from "./stream.js";
+import { wrapVllmPriorityStream } from "./priority.js";
+import { vllmOmniRealtimeVoiceProvider } from "./realtime-voice-provider.js";
+import { normalizeVllmResolvedModel, wrapVllmProviderStream } from "./stream.js";
 import { resolveThinkingProfile } from "./thinking-policy.js";
 
-export default defineSelfHostedOpenAICompatibleProvider({
+const provider = defineSelfHostedOpenAICompatibleProvider({
   id: "vllm",
   label: VLLM_PROVIDER_LABEL,
   hint: "Local/self-hosted OpenAI-compatible server",
@@ -17,11 +19,22 @@ export default defineSelfHostedOpenAICompatibleProvider({
   apiKeyEnvVar: VLLM_DEFAULT_API_KEY_ENV_VAR,
   modelPlaceholder: VLLM_MODEL_PLACEHOLDER,
   overrides: {
-    buildUnknownModelHint: () =>
-      "vLLM requires authentication to be registered as a provider. " +
-      'Set VLLM_API_KEY (any value works) or run "openclaw configure". ' +
-      "See: https://docs.openclaw.ai/providers/vllm",
+    buildUnknownModelHint: ({ env }) =>
+      env[VLLM_DEFAULT_API_KEY_ENV_VAR]?.trim()
+        ? undefined
+        : "Check the declared model ID or run `openclaw models list --refresh --provider vllm` for discovery. " +
+          "If no key is configured for discovery, set VLLM_API_KEY.",
     resolveThinkingProfile,
+    normalizeResolvedModel: normalizeVllmResolvedModel,
     wrapStreamFn: wrapVllmProviderStream,
+    wrapSimpleCompletionStreamFn: wrapVllmPriorityStream,
   },
 });
+
+export default {
+  ...provider,
+  register(api: Parameters<typeof provider.register>[0]) {
+    provider.register(api);
+    api.registerRealtimeVoiceProvider(vllmOmniRealtimeVoiceProvider);
+  },
+};

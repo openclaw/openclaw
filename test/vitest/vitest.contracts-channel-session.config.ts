@@ -1,4 +1,3 @@
-// Vitest contracts channel session config wires the contracts channel session test shard.
 import {
   channelSessionContractPatterns,
   createContractsVitestConfig,
@@ -10,6 +9,7 @@ export function createContractsChannelSessionVitestConfig(
 ) {
   return createContractsVitestConfig(channelSessionContractPatterns, env, argv, {
     name: "contracts-channel-session",
+    pool: "forks",
   });
 }
 

@@ -1,64 +1,35 @@
-/**
- * Public type contract for prepared agent runtime plans. These types describe
- * provider auth, prompt, tool, transcript, delivery, outcome, transport, and
- * observability decisions shared across embedded-agent hot paths.
- */
+import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
 import type { TSchema } from "typebox";
-import type { MessagePresentationAction } from "../../interactive/payload.js";
+import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type {
   ModelApi,
   ProviderModelRouteRuntimePolicy,
   ProviderRouteOverridePresence,
 } from "../../plugin-sdk/provider-model-types.js";
+import type { ReplyPayload as AgentRuntimeReplyPayload } from "../../shared/reply-payload.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
-import type { ProviderModelAuthSourceClassification } from "../provider-model-auth-source-plan.js";
+import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import type {
+  PreparedCandidateModelProfile,
+  PreparedModelProfile,
+} from "../model-profile.types.js";
+import type { EmbeddedRunTrigger } from "../run-trigger.js";
 import type { AgentTool } from "../runtime/index.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
+import type { TranscriptPolicy } from "../transcript-policy.types.js";
+import type { AgentRuntimeCredentialSource } from "./credential-source.types.js";
 
-/** Runtime transport selected for one model attempt. */
 export type AgentRuntimeTransport = "sse" | "websocket" | "websocket-cached" | "auto";
 
-/** Thinking levels accepted by runtime-plan extra-param preparation. */
-type AgentRuntimeThinkLevel =
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "adaptive"
-  | "max";
+type AgentRuntimeThinkLevel = ModelThinkingLevel | "adaptive";
 
-/** System prompt rendering mode selected for one attempt. */
-type AgentRuntimePromptMode = "full" | "minimal" | "none";
-/** Trigger source that can alter provider system prompt contributions. */
-type AgentRuntimePromptTrigger = "cron" | "heartbeat" | "manual" | "memory" | "overflow" | "user";
-
-/** Normalized failure reason used by model fallback classification. */
-type AgentRuntimeFailoverReason =
-  | "auth"
-  | "auth_permanent"
-  | "format"
-  | "rate_limit"
-  | "overloaded"
-  | "billing"
-  | "server_error"
-  | "timeout"
-  | "tls_certificate"
-  | "context_overflow"
-  | "model_not_found"
-  | "session_expired"
-  | "empty_response"
-  | "no_error_details"
-  | "unclassified"
-  | "unknown";
-
-/** Provider model descriptor consumed by runtime-plan hooks. */
 type AgentRuntimeModel = {
   id?: string;
   name?: string;
   api?: string;
   provider?: string;
   baseUrl?: string;
+  params?: Readonly<Record<string, unknown>>;
   reasoning?: boolean;
   input?: readonly string[];
   cost?: {
@@ -73,300 +44,36 @@ type AgentRuntimeModel = {
   compat?: unknown;
 };
 
-/** Text replacement rule used by provider input/output transforms. */
 type AgentRuntimeTextReplacement = {
   from: string | RegExp;
   to: string;
 };
 
-/** Provider text transforms applied around model calls. */
-type AgentRuntimeTextTransforms = {
-  input?: AgentRuntimeTextReplacement[];
-  output?: AgentRuntimeTextReplacement[];
-};
-
-/** Resolved provider runtime handle forwarded to plugin-owned hooks. */
-type AgentRuntimeProviderHandle = {
+type PreparedAgentRuntimeProviderHandle = {
   provider: string;
   modelId?: string | null;
   config?: unknown;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   applyAutoEnable?: boolean;
-};
-
-type PreparedAgentRuntimeProviderHandle = AgentRuntimeProviderHandle & {
+} & {
   modelId: string | null;
   prepared: true;
 };
 
-type AgentRuntimeInteractiveButtonStyle = "primary" | "secondary" | "success" | "danger";
-
-/** Portable action control exposed to agent runtime reply payloads. */
-type AgentRuntimeMessagePresentationButton = {
-  /** User-visible button label. */
-  label: string;
-  /** Typed action sent when pressed. */
-  action?: MessagePresentationAction;
-  /** @deprecated Use action. */
-  value?: string;
-  /** @deprecated Use an action with type "url". */
-  url?: string;
-  /** @deprecated Use an action with type "web-app". */
-  webApp?: { url: string };
-  /** @deprecated Use an action with type "web-app". */
-  web_app?: { url: string };
-  /** Higher values are kept first when channel action limits require dropping controls. */
-  priority?: number;
-  /** Disabled action hint; channels without disabled-state support render fallback text. */
-  disabled?: boolean;
-  /** Optional visual style hint for renderers that support styled actions. */
-  style?: AgentRuntimeInteractiveButtonStyle;
-};
-
-/** Portable select/menu option exposed to agent runtime reply payloads. */
-type AgentRuntimeMessagePresentationOption = {
-  /** User-visible option label. */
-  label: string;
-  /** Typed action sent when selected. */
-  action?: Extract<MessagePresentationAction, { type: "command" | "callback" | "model-picker" }>;
-  /** @deprecated Use action. */
-  value?: string;
-};
-
-type AgentRuntimeLegacyInteractiveReply = {
-  blocks: Array<
-    | { type: "text"; text: string }
-    | { type: "buttons"; buttons: AgentRuntimeMessagePresentationButton[] }
-    | {
-        type: "select";
-        placeholder?: string;
-        options: AgentRuntimeMessagePresentationOption[];
-      }
-  >;
-};
-
-/** Portable reply presentation severity/style hint. */
-type AgentRuntimeMessagePresentationTone = "info" | "success" | "warning" | "danger" | "neutral";
-
-type AgentRuntimeMessagePresentationChartBlock =
-  | {
-      type: "chart";
-      chartType: "pie";
-      title: string;
-      segments: Array<{ label: string; value: number }>;
-    }
-  | {
-      type: "chart";
-      chartType: "bar" | "area" | "line";
-      title: string;
-      categories: string[];
-      series: Array<{ name: string; values: number[] }>;
-      xLabel?: string;
-      yLabel?: string;
-    };
-
-type AgentRuntimeMessagePresentationTableCell = string | number;
-
-type AgentRuntimeMessagePresentationTableBlock = {
-  type: "table";
-  caption: string;
-  headers: string[];
-  rows: AgentRuntimeMessagePresentationTableCell[][];
-  rowHeaderColumnIndex?: number;
-};
-
-/** Portable structured reply block rendered or downgraded by channels. */
-type AgentRuntimeMessagePresentationBlock =
-  | {
-      type: "text";
-      text: string;
-    }
-  | {
-      type: "context";
-      text: string;
-    }
-  | {
-      type: "divider";
-    }
-  | {
-      type: "buttons";
-      buttons: AgentRuntimeMessagePresentationButton[];
-    }
-  | {
-      type: "select";
-      placeholder?: string;
-      options: AgentRuntimeMessagePresentationOption[];
-    }
-  | AgentRuntimeMessagePresentationChartBlock
-  | AgentRuntimeMessagePresentationTableBlock;
-
-/** Portable structured reply presentation for channel adapters. */
-type AgentRuntimeMessagePresentation = {
-  /** Optional short heading rendered before blocks when supported. */
-  title?: string;
-  /** Optional severity/status tone for renderers that support toned presentations. */
-  tone?: AgentRuntimeMessagePresentationTone;
-  /** Ordered portable blocks rendered or downgraded by channel adapters. */
-  blocks: AgentRuntimeMessagePresentationBlock[];
-};
-
-/** Delivery pin options attached to runtime reply payloads. */
-type AgentRuntimeReplyPayloadDeliveryPin = {
-  enabled: boolean;
-  notify?: boolean;
-  required?: boolean;
-};
-
-/** Delivery instructions attached to runtime reply payloads. */
-type AgentRuntimeReplyPayloadDelivery = {
-  pin?: boolean | AgentRuntimeReplyPayloadDeliveryPin;
-};
-
-type AgentRuntimeReplyPayloadLocation = {
-  latitude: number;
-  longitude: number;
-  accuracy?: number;
-  name?: string;
-  address?: string;
-};
-
-/** Portable reply payload emitted by agent runtimes before channel rendering. */
-type AgentRuntimeReplyPayload = {
-  text?: string;
-  fallbackText?: {
-    text: string;
-    replacesPayloadIndex?: number;
-  };
-  mediaUrl?: string;
-  mediaUrls?: string[];
-  attachments?: Array<{
-    type?: "image" | "audio" | "video" | "file";
-    path?: string;
-    url?: string;
-    mediaUrl?: string;
-    filePath?: string;
-    mimeType?: string;
-    name?: string;
-    sizeBytes?: number;
-    durationMs?: number;
-    width?: number;
-    height?: number;
-    trustedLocalMedia?: boolean;
-  }>;
-  trustedLocalMedia?: boolean;
-  sensitiveMedia?: boolean;
-  presentation?: AgentRuntimeMessagePresentation;
-  presentationTextMode?: "fallback";
-  delivery?: AgentRuntimeReplyPayloadDelivery;
-  /**
-   * @deprecated Use presentation.
-   */
-  interactive?: AgentRuntimeLegacyInteractiveReply;
-  btw?: {
-    question: string;
-  };
-  replyToId?: string;
-  replyToTag?: boolean;
-  replyToCurrent?: boolean;
-  audioAsVoice?: boolean;
-  videoAsNote?: boolean;
-  location?: AgentRuntimeReplyPayloadLocation;
-  spokenText?: string;
-  ttsSupplement?: {
-    spokenText: string;
-    visibleTextAlreadyDelivered?: boolean;
-  };
-  isError?: boolean;
-  isReasoning?: boolean;
-  /** Marks pre-tool commentary (💬) — a display lane, suppressed unless the channel opts in. */
-  isCommentary?: boolean;
-  isReasoningSnapshot?: boolean;
-  isCompactionNotice?: boolean;
-  isFallbackNotice?: boolean;
-  isStatusNotice?: boolean;
-  channelData?: Record<string, unknown>;
-};
-
-/** Stable section IDs for provider system prompt overrides. */
-type AgentRuntimeSystemPromptSectionId = "interaction_style" | "tool_call_style" | "execution_bias";
-
-/** Provider-owned system prompt contribution and section overrides. */
-type AgentRuntimeSystemPromptContribution = {
-  stablePrefix?: string;
-  dynamicSuffix?: string;
-  sectionOverrides?: Partial<Record<AgentRuntimeSystemPromptSectionId, string>>;
-};
-
-/** Context passed when resolving provider system prompt contributions. */
 type AgentRuntimeSystemPromptContributionContext = {
   config?: unknown;
   agentDir?: string;
   workspaceDir?: string;
   provider: string;
   modelId: string;
-  promptMode: AgentRuntimePromptMode;
+  promptMode: "full" | "minimal" | "none";
   runtimeChannel?: string;
   runtimeCapabilities?: string[];
   agentId?: string;
-  trigger?: AgentRuntimePromptTrigger;
+  trigger?: EmbeddedRunTrigger;
 };
 
-/** Provider fallback route decision for follow-up delivery. */
-type AgentRuntimeFollowupFallbackRouteResult = {
-  route?: "origin" | "dispatcher" | "drop";
-  reason?: string;
-};
-
-/** Tool-call id sanitizer mode for provider transcript policy. */
-type AgentRuntimeToolCallIdMode = "strict" | "strict9";
-
-/** Provider transcript sanitation, repair, and validation policy. */
-type AgentRuntimeTranscriptPolicy = {
-  sanitizeMode: "full" | "images-only";
-  sanitizeToolCallIds: boolean;
-  toolCallIdMode?: AgentRuntimeToolCallIdMode;
-  duplicateToolCallIdStyle?: "openai";
-  preserveNativeAnthropicToolUseIds: boolean;
-  repairToolUseResultPairing: boolean;
-  preserveSignatures: boolean;
-  sanitizeThoughtSignatures?: {
-    allowBase64Only?: boolean;
-    includeCamelCase?: boolean;
-  };
-  dropThinkingBlocks: boolean;
-  dropReasoningFromHistory?: boolean;
-  applyGoogleTurnOrdering: boolean;
-  validateGeminiTurns: boolean;
-  validateAnthropicTurns: boolean;
-  allowSyntheticToolResults: boolean;
-};
-
-/** Classified model-call failure or success observation for fallback. */
-type AgentRuntimeOutcomeClassification =
-  | {
-      message: string;
-      reason?: AgentRuntimeFailoverReason;
-      status?: number;
-      code?: string;
-      rawError?: string;
-    }
-  | {
-      error: unknown;
-    }
-  | null
-  | undefined;
-
-/** Runtime hook that classifies run results for model fallback. */
-type AgentRuntimeOutcomeClassifier = (params: {
-  provider: string;
-  model: string;
-  result: unknown;
-  hasDirectlySentBlockReply?: boolean;
-  hasBlockReplyPipelineOutput?: boolean;
-}) => AgentRuntimeOutcomeClassification;
-
-/** Resolved provider/model/harness/transport reference for an attempt. */
 type AgentRuntimeResolvedRef = {
   provider: string;
   modelId: string;
@@ -375,29 +82,16 @@ type AgentRuntimeResolvedRef = {
   transport?: AgentRuntimeTransport;
 };
 
-/** Concrete provider-owned route selected for one runtime attempt. */
-export type AgentRuntimeAuthModelRoute = {
+type AgentRuntimeAuthModelRoute = {
   provider: string;
   modelId: string;
   api: ModelApi;
   baseUrl: string;
   authRequirement: "api-key" | "subscription";
-  /** Secret-free request behavior that the selected runtime must reproduce. */
   requestTransportOverrides: ProviderRouteOverridePresence;
-  /** Provider-owned native-runtime compatibility for this concrete route. */
   runtimePolicy?: ProviderModelRouteRuntimePolicy;
 };
 
-/** Common native-runtime support proven across every route left to the harness. */
-type AgentRuntimeAuthDeferredRouteSupport = {
-  requestTransportOverrides: ProviderRouteOverridePresence;
-  runtimePolicy: ProviderModelRouteRuntimePolicy;
-};
-
-/** Auth forwarding decision for one runtime attempt. */
-export type AgentRuntimeCredentialSource = ProviderModelAuthSourceClassification | { kind: "none" };
-
-/** Actual provider/model/source tuple owned by one physical model attempt. */
 export type AgentRuntimeModelAttempt = {
   provider: string;
   model: string;
@@ -406,134 +100,136 @@ export type AgentRuntimeModelAttempt = {
 
 export type AgentRuntimeAuthPlan = {
   providerForAuth: string;
-  /** Model whose order, cooldown, and route facts produced this plan. */
   modelId?: string;
   authProfileProviderForAuth: string;
   harnessAuthProvider?: string;
-  /** Preferred or user-locked profile; automatic selection may not have resolved its secret yet. */
   forwardedAuthProfileId?: string;
   forwardedAuthProfileSource?: "auto" | "user";
-  /** Ordered exhaustive candidates for the selected route; a singleton is terminal. */
   forwardedAuthProfileCandidateIds?: string[];
-  /** Exact selected credential/config mode; secret-free route materialization input. */
   selectedAuthMode?: string;
-  /** Concrete provider-owned route selected before runtime dispatch. */
+  selectedAuthFlow?: string;
   modelRoute?: AgentRuntimeAuthModelRoute;
-  /** Secret-free support shared by every route deferred to harness-owned auth. */
-  deferredRouteSupport?: AgentRuntimeAuthDeferredRouteSupport;
-  /** Redacted source selected for this concrete physical attempt. */
+  deferredRouteSupport?: {
+    requestTransportOverrides: ProviderRouteOverridePresence;
+    runtimePolicy: ProviderModelRouteRuntimePolicy;
+  };
   credentialSource?: AgentRuntimeCredentialSource;
 };
 
-/** Prompt transforms and provider contribution hooks for one runtime attempt. */
-type AgentRuntimePromptPlan = {
-  provider: string;
-  modelId: string;
-  textTransforms?: AgentRuntimeTextTransforms;
-  resolveSystemPromptContribution(
-    context: AgentRuntimeSystemPromptContributionContext,
-  ): AgentRuntimeSystemPromptContribution | undefined;
-  transformSystemPrompt(
-    context: AgentRuntimeSystemPromptContributionContext & {
-      systemPrompt: string;
-    },
-  ): string;
+export type PreparedAgentRuntimeAuthAttempt =
+  | {
+      kind: "profile";
+      plan: AgentRuntimeAuthPlan;
+      profileId: string;
+      allowAuthProfileFallback?: never;
+      requiresPriorProfileAttempt?: never;
+    }
+  | {
+      kind: "direct";
+      plan: AgentRuntimeAuthPlan;
+      profileId?: never;
+      allowAuthProfileFallback: false;
+      requiresPriorProfileAttempt: boolean;
+    }
+  | {
+      kind: "implicit";
+      plan: AgentRuntimeAuthPlan;
+      profileId?: never;
+      allowAuthProfileFallback?: never;
+      requiresPriorProfileAttempt?: never;
+    };
+
+export type PreparedAgentRuntimeAuth = {
+  plan: AgentRuntimeAuthPlan;
+  attempts: readonly PreparedAgentRuntimeAuthAttempt[];
 };
 
-/** Prepared plugin metadata snapshot kept opaque to runtime-plan consumers. */
 type AgentRuntimePreparedMetadataSnapshot = object;
 
-/** Prepared metadata loader used by tool planning without eager manifest reads. */
-type PreparedOpenClawToolPlanning = {
-  metadataSnapshot?: AgentRuntimePreparedMetadataSnapshot;
+type AgentRuntimeModelOverrides = {
+  workspaceDir?: string;
+  modelApi?: string;
+  model?: AgentRuntimeModel;
 };
 
-/** Tool normalization and diagnostics hooks for one runtime attempt. */
-type AgentRuntimeToolPlan = {
-  preparedPlanning?: PreparedOpenClawToolPlanning;
-  normalize<TSchemaType extends TSchema = TSchema, TResult = unknown>(
-    tools: AgentTool<TSchemaType, TResult>[],
-    params?: {
-      workspaceDir?: string;
-      modelApi?: string;
-      model?: AgentRuntimeModel;
-    },
-  ): AgentTool<TSchemaType, TResult>[];
-  logDiagnostics(
-    tools: AgentTool[],
-    params?: {
-      workspaceDir?: string;
-      modelApi?: string;
-      model?: AgentRuntimeModel;
-    },
-  ): void;
-};
-
-/** Delivery behavior hooks for one runtime attempt. */
 export type AgentRuntimeDeliveryPlan = {
-  isSilentPayload(
-    payload: Pick<
-      AgentRuntimeReplyPayload,
-      "text" | "mediaUrl" | "mediaUrls" | "presentation" | "interactive" | "channelData"
-    >,
-  ): boolean;
   resolveFollowupRoute(params: {
     payload: AgentRuntimeReplyPayload;
     originatingChannel?: string;
     originatingTo?: string;
     originRoutable: boolean;
     dispatcherAvailable: boolean;
-  }): AgentRuntimeFollowupFallbackRouteResult | undefined;
+  }):
+    | {
+        route?: "origin" | "dispatcher" | "drop";
+        reason?: string;
+      }
+    | undefined;
 };
 
-/** Outcome classification hooks for one runtime attempt. */
-export type AgentRuntimeOutcomePlan = {
-  classifyRunResult: AgentRuntimeOutcomeClassifier;
-};
-
-/** Extra transport parameter plan for one runtime attempt. */
-type AgentRuntimeTransportPlan = {
-  extraParams: Record<string, unknown>;
-  resolveExtraParams(params?: {
-    extraParamsOverride?: Record<string, unknown>;
-    thinkingLevel?: AgentRuntimeThinkLevel;
-    agentId?: string;
-    workspaceDir?: string;
-    model?: AgentRuntimeModel;
-    resolvedTransport?: AgentRuntimeTransport;
-  }): Record<string, unknown>;
-};
-
-/** Complete prepared runtime plan consumed by embedded-agent attempts. */
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
+  readonly modelProfile?: PreparedModelProfile;
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
   auth: AgentRuntimeAuthPlan;
-  prompt: AgentRuntimePromptPlan;
-  tools: AgentRuntimeToolPlan;
-  transcript: {
-    policy: AgentRuntimeTranscriptPolicy;
-    resolvePolicy(params?: {
-      workspaceDir?: string;
-      modelApi?: string;
-      model?: AgentRuntimeModel;
-    }): AgentRuntimeTranscriptPolicy;
-  };
-  delivery: AgentRuntimeDeliveryPlan;
-  outcome: AgentRuntimeOutcomePlan;
-  transport: AgentRuntimeTransportPlan;
-  observability: {
-    resolvedRef: string;
+  prompt: {
     provider: string;
     modelId: string;
-    modelApi?: string;
-    harnessId?: string;
+    textTransforms?: {
+      input?: AgentRuntimeTextReplacement[];
+      output?: AgentRuntimeTextReplacement[];
+    };
+    resolveSystemPromptContribution(
+      context: AgentRuntimeSystemPromptContributionContext,
+      prepared?: { modelProfile: PreparedModelProfile | undefined },
+    ): ProviderSystemPromptContribution | undefined;
+    transformSystemPrompt(
+      context: AgentRuntimeSystemPromptContributionContext & {
+        systemPrompt: string;
+      },
+    ): string;
+  };
+  tools: {
+    preparedPlanning?: {
+      metadataSnapshot?: AgentRuntimePreparedMetadataSnapshot;
+    };
+    normalize<TSchemaType extends TSchema = TSchema, TResult = unknown>(
+      tools: AgentTool<TSchemaType, TResult>[],
+      params?: AgentRuntimeModelOverrides,
+    ): AgentTool<TSchemaType, TResult>[];
+    logDiagnostics(tools: AgentTool[], params?: AgentRuntimeModelOverrides): void;
+  };
+  transcript: {
+    policy: TranscriptPolicy;
+    resolvePolicy(params?: AgentRuntimeModelOverrides): TranscriptPolicy;
+  };
+  delivery: AgentRuntimeDeliveryPlan;
+  outcome: {
+    classifyRunResult: (params: {
+      provider: string;
+      model: string;
+      result: unknown;
+      hasDirectlySentBlockReply?: boolean;
+      hasBlockReplyPipelineOutput?: boolean;
+    }) => ModelFallbackResultClassification;
+  };
+  transport: {
+    extraParams: Record<string, unknown>;
+    resolveExtraParams(params?: {
+      extraParamsOverride?: Record<string, unknown>;
+      thinkingLevel?: AgentRuntimeThinkLevel;
+      agentId?: string;
+      workspaceDir?: string;
+      model?: AgentRuntimeModel;
+      resolvedTransport?: AgentRuntimeTransport;
+    }): Record<string, unknown>;
+  };
+  observability: AgentRuntimeResolvedRef & {
+    resolvedRef: string;
     authProfileId?: string;
-    transport?: AgentRuntimeTransport;
   };
 };
 
-/** Inputs needed to build delivery-only runtime decisions. */
 export type BuildAgentRuntimeDeliveryPlanParams = {
   config?: unknown;
   workspaceDir?: string;
@@ -543,33 +239,29 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
 };
 
-/** Inputs needed to build the full prepared runtime plan. */
-export type BuildAgentRuntimePlanParams = {
-  config?: unknown;
-  workspaceDir?: string;
-  agentDir?: string;
-  provider: string;
-  modelId: string;
+export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  modelProfile?: PreparedModelProfile;
+  transportConfig?: unknown;
   model?: AgentRuntimeModel;
   modelApi?: string | null;
   harnessId?: string;
   harnessRuntime?: string;
   allowHarnessAuthProfileForwarding?: boolean;
-  /** Canonical route/auth decision prepared before attempt orchestration. */
   preparedAuthPlan?: AgentRuntimeAuthPlan;
   authProfileProvider?: string;
   authProfileMode?: string;
   sessionAuthProfileId?: string;
-  sessionAuthProfileSource?: "auto" | "user";
+  sessionAuthProfileSource?: "auto" | "user" | "user-link";
   sessionAuthProfileCandidateIds?: string[];
   authProfileStore?: AuthProfileStore;
   modelRoute?: AgentRuntimeAuthModelRoute;
   agentId?: string;
   thinkingLevel?: AgentRuntimeThinkLevel;
   extraParamsOverride?: Record<string, unknown>;
+  cyberAccessPrograms?: readonly CyberAccessProgram[];
+  permittedCyberAccessPrograms?: readonly CyberAccessProgram[];
   resolvedTransport?: AgentRuntimeTransport;
-  /** Omit only when a standalone caller intentionally resolves provider hooks lazily. */
   providerRuntimeHandle?: PreparedAgentRuntimeProviderHandle;
-  /** Lifecycle-owned plugin metadata prepared before the attempt starts. */
   metadataSnapshot?: AgentRuntimePreparedMetadataSnapshot;
 };

@@ -1,0 +1,43 @@
+export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
+  "codeModeExecutors",
+  "agentToolResultMiddleware",
+  "trustedToolPolicies",
+  "externalAuthProviders",
+  "decisionProviders",
+  "embeddingProviders",
+  "speechProviders",
+  "realtimeTranscriptionProviders",
+  "selectDictationOnInstall",
+  "downloadDictationModelOnInstall",
+  "realtimeVoiceProviders",
+  "mediaUnderstandingProviders",
+  "transcriptSourceProviders",
+  "documentExtractors",
+  "imageGenerationProviders",
+  "videoGenerationProviders",
+  "musicGenerationProviders",
+  "webContentExtractors",
+  "webFetchProviders",
+  "webSearchProviders",
+  "workerProviders",
+  "workerProfileSuggestions",
+  "storageProviders",
+  "usageProviders",
+  "migrationProviders",
+  "gatewayMethodDispatch",
+  "commandRuntimeCapabilities",
+  "sessionScheduledTurns",
+  "subagentProfiles",
+  "repositoryIntegrations",
+  "conversationAccess",
+  "tools",
+] as const;
+
+export const CONVERSATION_ACCESS_SURFACE_ENTRY = "conversationAccess: read";
+
+export const TRANSCRIPT_SOURCE_LOCATOR_FIELDS = [
+  "accountId",
+  "guildId",
+  "channelId",
+  "meetingUrl",
+] as const;

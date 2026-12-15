@@ -1,27 +1,22 @@
-/** Runs the ordered model fallback execution state machine. */
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  assertOperatorModelAllowed,
+} from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
-import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-list.js";
-import { hasAnyAuthProfileStoreSource } from "./auth-profiles/source-check.js";
+import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
-  buildProviderReauthCommand,
   coerceToFailoverError,
   describeFailoverError,
-  hasProviderRequestSizeCeiling,
   isFailoverError,
   isNonProviderRuntimeCoordinationError,
 } from "./failover-error.js";
-import {
-  shouldAllowCooldownProbeForReason,
-  shouldPreserveTransientCooldownProbeSlot,
-  shouldUseTransientCooldownProbeSlot,
-} from "./failover-policy.js";
+import { shouldPreserveTransientCooldownProbeSlot } from "./failover-policy.js";
+import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
 import type { FailoverReason } from "./failover/signal.js";
 import {
@@ -29,54 +24,58 @@ import {
   isFallbackCandidateSkipped,
   markFallbackCandidateSkipped,
 } from "./fallback-skip-cache.js";
-import {
-  isAgentHarnessPreflightError,
-  isMissingAgentHarnessError,
-  resolveAgentHarnessPreflightOwner,
-} from "./harness/errors.js";
+import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
+  resolveProviderEntryApiKeyProfileReference,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "./model-auth-provider-config.js";
+import {
   appendFailedCandidateAttempt,
+  hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
   type ModelFallbackAuthRuntime,
   type ModelFallbackClassifiedResult,
-  type ModelFallbackErrorHandler,
   type ModelFallbackExhaustionResult,
-  type ModelFallbackResultClassifier,
-  type ModelFallbackRunFn,
-  type ModelFallbackRunOptions,
   type ModelFallbackRunResult,
   type ModelFallbackStepHandler,
   recordFailedCandidateAttempt,
   resolveFallbackAuthScope,
-  resolveFallbackSoonestCooldownExpiry,
+  resolveFallbackCooldownSummary,
+  resolveHarnessPreflightFallbackIndex,
   resolveLiveSessionModelSwitchRedirectIndex,
-  resolveModelFallbackCandidateAgentRuntime,
   resolveModelFallbackCandidateHarnessAuthPrecheck,
   resolveNextFallbackCandidateIndex,
   runFallbackAttempt,
-  sameModelCandidate,
   shouldDiscardDeferredSessionSuspension,
   throwFallbackFailureSummary,
 } from "./model-fallback-attempt.js";
-import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import {
-  markProbeAttempt,
-  resolveCooldownDecision,
-  resolveProbeThrottleKey,
+  preferContextFitFallbackCandidates,
+  resolveModelCandidateChain,
+} from "./model-fallback-candidates.js";
+import {
+  isKnownPreDispatchProbeFailure,
+  prepareCooldownProbeAttempt,
+  releaseProbeAttempt,
 } from "./model-fallback-cooldown.js";
 import {
   isModelFallbackDecisionLogEnabled,
+  logModelFallbackChainStopped,
   logModelFallbackDecision,
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
-import type {
-  FallbackAttempt,
-  ModelFallbackCandidate,
-  ModelFallbackRouteResolution,
+import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
+import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
+import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
+import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+  type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
   suspendSession,
@@ -87,48 +86,6 @@ const log = createSubsystemLogger("model-fallback");
 const modelFallbackAuthRuntimeLoader = createLazyImportLoader<ModelFallbackAuthRuntime>(
   () => import("./auth-profiles.runtime.js"),
 );
-
-async function loadModelFallbackAuthRuntime() {
-  return await modelFallbackAuthRuntimeLoader.load();
-}
-
-type RunWithModelFallbackParams<T> = {
-  cfg: OpenClawConfig | undefined;
-  provider: string;
-  model: string;
-  runId?: string;
-  sessionId?: string;
-  agentId?: string;
-  sessionKey?: string;
-  userLockedAuthProfileId?: string;
-  resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
-  prepareAgentHarnessRuntime?: (params: {
-    provider: string;
-    model: string;
-    agentHarnessRuntimeOverride?: string;
-  }) => Promise<void> | void;
-  prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
-  lane?: string;
-  agentDir?: string;
-  /** Optional explicit fallbacks list; when provided (even empty), replaces agents.defaults.model.fallbacks. */
-  fallbacksOverride?: string[];
-  requestedRouteResolution?: ModelFallbackRouteResolution;
-  run: ModelFallbackRunFn<T>;
-  onError?: ModelFallbackErrorHandler;
-  onFallbackStep?: ModelFallbackStepHandler;
-  classifyResult?: ModelFallbackResultClassifier<T>;
-  /** Return false when a thrown attempt committed work that must not be replayed. */
-  canFallbackAfterError?: (params: {
-    provider: string;
-    model: string;
-    error: unknown;
-    attempt: number;
-    total: number;
-  }) => boolean | Promise<boolean>;
-  mergeExhaustedResult?: (params: { latestResult: T; preferredResult: T }) => T;
-  skipAuthProfileRuntime?: boolean;
-  abortSignal?: AbortSignal;
-} & ModelManifestNormalizationContext;
 
 type DeferredSessionSuspensionState = {
   pending?: SessionSuspensionParams;
@@ -165,7 +122,11 @@ async function runWithModelFallbackInternal<T>(
   params: RunWithModelFallbackParams<T>,
   deferredSuspension: DeferredSessionSuspensionState,
 ): Promise<ModelFallbackRunResult<T>> {
-  const candidates = resolveModelCandidateChain({
+  const operatorAuthority = params.operatorAuthority;
+  if (operatorAuthority) {
+    assertAdmittedRunOperatorAuthority(operatorAuthority);
+  }
+  const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
     agentId: params.agentId,
     provider: params.provider,
@@ -174,14 +135,26 @@ async function runWithModelFallbackInternal<T>(
     requestedRouteResolution: params.requestedRouteResolution,
     manifestPlugins: params.manifestPlugins,
   });
+  const operatorModelPolicy = operatorAuthority?.modelPolicy;
+  let candidates = operatorModelPolicy
+    ? plannedCandidates.filter(operatorModelPolicy.allows)
+    : plannedCandidates;
+  if (operatorModelPolicy && candidates.length === 0) {
+    assertOperatorModelAllowed(operatorAuthority, undefined);
+  }
+  const stickyFallback = takeStickyRateLimitFallback(params, candidates);
+  candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
-    !params.skipAuthProfileRuntime && params.cfg && hasAnyAuthProfileStoreSource(params.agentDir)
-      ? await loadModelFallbackAuthRuntime()
+    !params.skipAuthProfileRuntime &&
+    params.cfg &&
+    (userLockedAuthProfileId || (await hasAnyAuthProfileStoreSourceAsync(params.agentDir)))
+      ? await modelFallbackAuthRuntimeLoader.load()
       : null;
   const authStore = authRuntime
-    ? authRuntime.ensureAuthProfileStore(params.agentDir, {
+    ? await authRuntime.ensureAuthProfileStoreAsync(params.agentDir, {
+        profileId: userLockedAuthProfileId,
         externalCli: externalCliDiscoveryScoped({
           config: params.cfg,
           allowKeychainPrompt: false,
@@ -190,19 +163,34 @@ async function runWithModelFallbackInternal<T>(
         }),
       })
     : null;
-  const attempts: FallbackAttempt[] = [];
+  const rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
+  candidates = rateLimit.candidates;
+  const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
+  const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
+  let transcriptRejection:
+    | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
+    | undefined;
+  let selectionChanged = false;
   let latestClassifiedResult: ModelFallbackClassifiedResult<T> | undefined;
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
   const cooldownProbeUsedProviders = new Set<string>();
   const tlsFailedProviders = new Set<string>();
+  const notifyFallbackStep: ModelFallbackStepHandler = async (step) => {
+    try {
+      await params.onFallbackStep?.(step);
+    } catch {
+      log.warn("Model fallback observer failed; preserving execution outcome.");
+    }
+  };
   const observeDecision = async (decision: ModelFallbackDecisionParams) => {
     if (!params.onFallbackStep && !isModelFallbackDecisionLogEnabled()) {
       return;
     }
     const fallbackStep = logModelFallbackDecision(decision);
     if (fallbackStep) {
-      await params.onFallbackStep?.(fallbackStep);
+      await notifyFallbackStep(fallbackStep);
     }
   };
   const observeFailedCandidate = async (
@@ -213,11 +201,9 @@ async function runWithModelFallbackInternal<T>(
     } else {
       const fallbackStep = recordFailedCandidateAttempt(failedAttempt);
       if (fallbackStep) {
-        await params.onFallbackStep?.(fallbackStep);
+        await notifyFallbackStep(fallbackStep);
       }
     }
-    // Emit only real candidate-to-candidate transitions. Terminal candidates
-    // have no destination; cooldown suspension has its own diagnostic path.
     if (params.sessionId && failedAttempt.nextCandidate) {
       const described = describeFailoverError(failedAttempt.error);
       emitFailoverEvent({
@@ -237,9 +223,8 @@ async function runWithModelFallbackInternal<T>(
 
   const hasFallbackCandidates = candidates.length > 1;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
-  const runAttribution = { sessionId: params.sessionId, lane: params.lane };
+  const runAttribution = { runId: params.runId, sessionId: params.sessionId, lane: params.lane };
   const runObs = {
-    runId: params.runId,
     ...runAttribution,
     requestedProvider: params.provider,
     requestedModel: params.model,
@@ -255,6 +240,9 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
+    if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
+      continue;
+    }
     const nextCandidateIndex = resolveNextFallbackCandidateIndex({
       candidates,
       currentIndex: i,
@@ -268,12 +256,14 @@ async function runWithModelFallbackInternal<T>(
       sessionKey: params.sessionKey,
       resolveAgentHarnessRuntimeOverride: params.resolveAgentHarnessRuntimeOverride,
       prepareAgentHarnessRuntime: params.prepareAgentHarnessRuntime,
+      skipAuthProfileRuntime: params.skipAuthProfileRuntime,
       ...candidate,
     });
     const isPrimary = candidate.routeOrigin === "requested";
-    const requestedModel = requestedCandidate
-      ? sameModelCandidate(candidate, requestedCandidate)
-      : false;
+    const requestedModel =
+      requestedCandidate !== undefined &&
+      candidate.provider === requestedCandidate.provider &&
+      candidate.model === requestedCandidate.model;
     const attemptContext = { attempt: i + 1, total: candidates.length };
     const candObs = {
       ...runObs,
@@ -287,62 +277,63 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
-    const pushAttempt = (
-      error: string,
+    const pushSkippedAttempt = (
       reason: FailoverReason,
-      auth?: Pick<FallbackAttempt, "authMode">,
-    ) =>
-      attempts.push({
-        ...candidateRef,
-        error,
-        reason,
-        ...auth,
-      });
+      details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
+    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
+    const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
+      await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
+      await params.onError?.({ ...candidateRef, error, ...attemptContext });
+    };
 
     let candidateAuthProfileIds: string[] | undefined;
-    let userLockedAuthProfileEligible = false;
+    let quotaRequiresAuthPreparation = false;
+    let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      userLockedAuthProfileEligible =
-        userLockedAuthProfileId !== undefined &&
-        authRuntime.resolveAuthProfileEligibility({
-          cfg: params.cfg,
-          store: authStore,
-          provider: candidate.provider,
-          profileId: userLockedAuthProfileId,
-        }).eligible;
+      const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
+        (profileId) =>
+          profileId &&
+          authRuntime.resolveAuthProfileEligibility({
+            ...authSelection,
+            profileId,
+            includePendingOAuthRefresh: true,
+          }).eligible,
+      );
+      const usesExplicitApiKey =
+        !eligiblePin &&
+        shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !candidate.configuredFallbackProfileId &&
+        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
+        resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
+      let profileIds = usesExplicitApiKey
+        ? []
+        : authRuntime.resolveAuthProfileOrder({
+            ...authSelection,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          });
+      if (eligiblePin) {
+        profileIds = [...new Set([eligiblePin, ...profileIds])];
+      }
+      const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
+        store: authStore,
+        profileIds,
+        agentDir: params.agentDir,
+        cfg: params.cfg,
+        forModel: candidate.model,
+      });
+      quotaRequiresAuthPreparation = quota?.requiresAuthPreparation === true;
       if (!candidateHarnessAuth.skipsProviderAuthCooldown) {
-        const orderedProfileIds = authRuntime.resolveAuthProfileOrder({
-          cfg: params.cfg,
-          store: authStore,
-          provider: candidate.provider,
-          forModel: candidate.model,
-        });
-        candidateAuthProfileIds =
-          userLockedAuthProfileEligible && userLockedAuthProfileId
-            ? [
-                userLockedAuthProfileId,
-                ...orderedProfileIds.filter((profileId) => profileId !== userLockedAuthProfileId),
-              ]
-            : orderedProfileIds;
-        authRuntime.maybeReprobeWhamBlockedProfiles({
-          store: authStore,
-          profileIds: candidateAuthProfileIds,
-          agentDir: params.agentDir,
-          forModel: candidate.model,
-        });
+        candidateAuthProfileIds = profileIds;
+        profileIdsByCandidate.set(candidate, candidateAuthProfileIds);
       }
     }
     const candidateAuthScope = resolveFallbackAuthScope({
-      userLockedAuthProfileId: userLockedAuthProfileEligible ? userLockedAuthProfileId : undefined,
+      userLockedAuthProfileId: eligiblePin,
       profileIds: candidateAuthProfileIds,
     });
 
-    // Skip-known-bad cache: when a previous turn in this session failed this
-    // candidate with `auth` / `auth_permanent` (e.g. missing or expired
-    // credentials), suppress repeat attempts for the cache TTL so we do not
-    // burn latency on the same broken candidate every turn. Primary is never
-    // skipped — if the user explicitly requested it we should still surface
-    // the auth error rather than silently jumping past it.
     if (!isPrimary && params.sessionId) {
       const skipped = isFallbackCandidateSkipped({
         sessionId: params.sessionId,
@@ -361,7 +352,7 @@ async function runWithModelFallbackInternal<T>(
           ? `run \`${reauthCommand}\` to re-authenticate`
           : "re-authenticate that provider";
         const error = `Skipping ${candidate.provider}/${candidate.model}: recent ${skipReason} failure in this session (${reauthHint})`;
-        pushAttempt(error, skipReason as FailoverReason);
+        pushSkippedAttempt(skipReason as FailoverReason, { error });
         await observeCandidateDecision("skip_candidate", {
           reason: skipReason as FailoverReason,
           error,
@@ -370,214 +361,136 @@ async function runWithModelFallbackInternal<T>(
       }
     }
 
-    let runOptions: Pick<ModelFallbackRunOptions, "allowTransientCooldownProbe"> | undefined;
-    let attemptedDuringCooldown = false;
-    let transientProbeProviderForAttempt: string | null = null;
-    if (
+    const cooldownProbe =
       authRuntime &&
       authStore &&
       candidateAuthProfileIds &&
+      !quotaRequiresAuthPreparation &&
       !candidateHarnessAuth.skipsProviderAuthCooldown
-    ) {
-      const profileIds = candidateAuthProfileIds;
-      const isAnyProfileAvailable = profileIds.some(
-        (id) => !authRuntime.isProfileInCooldown(authStore, id, undefined, candidate.model),
-      );
-
-      if (profileIds.length > 0 && !isAnyProfileAvailable) {
-        // All profiles for this provider are in cooldown.
-        const now = Date.now();
-        const probeThrottleKey = resolveProbeThrottleKey(candidate.provider, params.agentDir);
-        const decision = resolveCooldownDecision({
-          candidate,
-          isPrimary,
-          requestedModel,
-          hasFallbackCandidates,
-          now,
-          probeThrottleKey,
-          authRuntime,
-          authStore,
-          profileIds,
-        });
-        const authMode =
-          decision.reason === "billing" ||
-          decision.reason === "auth" ||
-          decision.reason === "auth_permanent" ||
-          decision.reason === "session_expired"
-            ? resolveSubscriptionAuthModeForProfiles({ store: authStore, profileIds })
-            : undefined;
-
-        if (decision.type === "suspend_session") {
-          const error = `Provider ${candidate.provider} is in cooldown`;
-          pushAttempt(error, decision.reason, { authMode });
-
-          // Only record terminal session suspension when no remaining candidate
-          // can serve the turn. Provider cooldown state prevents repeat probes.
-          const hasRemainingCandidates = hasRemainingCandidate;
-          if (params.sessionId) {
-            emitFailoverEvent({
-              sessionId: params.sessionId,
-              lane: params.lane,
-              fromProvider: candidate.provider,
-              fromModel: candidate.model,
-              reason: decision.reason,
-              suspended: !hasRemainingCandidates,
-            });
-            if (!hasRemainingCandidates) {
+        ? await prepareCooldownProbeAttempt({
+            candidate,
+            isPrimary,
+            requestedModel,
+            hasFallbackCandidates,
+            hasRemainingCandidate,
+            isAgentHarnessPreflightFailure: isAgentHarnessPreflightError(lastError),
+            authRuntime,
+            authStore,
+            candidateAuthProfileIds,
+            transientProbeAlreadyUsed: cooldownProbeUsedProviders.has(candidate.provider),
+            agentDir: params.agentDir,
+            sessionId: params.sessionId,
+            lane: params.lane,
+            pushSkippedAttempt: (error, reason, authMode) => {
+              const rateLimitReset =
+                !hasFallbackCandidates && reason === "rate_limit" && authStore
+                  ? rateLimit.cooldownReset(candidate, authStore)
+                  : undefined;
+              pushSkippedAttempt(reason, { error, authMode, ...rateLimitReset });
+            },
+            observeCandidateDecision,
+            onTerminalSessionSuspension: (reason) => {
+              if (!params.sessionId) {
+                return;
+              }
               deferredSuspension.pending = undefined;
               void suspendSession({
                 cfg: params.cfg,
                 agentId: params.agentId,
                 agentDir: params.agentDir,
                 sessionId: params.sessionId,
-                reason: resolveSessionSuspensionReason(decision.reason),
+                reason: resolveSessionSuspensionReason(reason),
                 failedProvider: candidate.provider,
                 failedModel: candidate.model,
               });
-            }
-          }
-
-          await observeCandidateDecision("skip_candidate", {
-            reason: decision.reason,
-            error,
-            profileCount: profileIds.length,
-          });
-          continue;
-        }
-
-        if (decision.type === "skip") {
-          pushAttempt(decision.error, decision.reason, { authMode });
-          await observeCandidateDecision("skip_candidate", {
-            reason: decision.reason,
-            error: decision.error,
-            profileCount: profileIds.length,
-          });
-          continue;
-        }
-
-        if (decision.markProbe) {
-          markProbeAttempt(now, probeThrottleKey);
-        }
-        if (shouldAllowCooldownProbeForReason(decision.reason)) {
-          // Probe at most once per provider per fallback run when all profiles
-          // are cooldowned. Re-probing every same-provider candidate can stall
-          // cross-provider fallback on providers with long internal retries.
-          const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
-          if (isTransientCooldownReason && cooldownProbeUsedProviders.has(candidate.provider)) {
-            const error = `Provider ${candidate.provider} is in cooldown (probe already attempted this run)`;
-            pushAttempt(error, decision.reason, { authMode });
-            await observeCandidateDecision("skip_candidate", {
-              reason: decision.reason,
-              error,
-              profileCount: profileIds.length,
-            });
-            continue;
-          }
-          runOptions = { allowTransientCooldownProbe: true };
-          if (isTransientCooldownReason) {
-            transientProbeProviderForAttempt = candidate.provider;
-          }
-        }
-        attemptedDuringCooldown = true;
-        await observeCandidateDecision("probe_cooldown_candidate", {
-          reason: decision.reason,
-          allowTransientCooldownProbe: runOptions?.allowTransientCooldownProbe,
-          profileCount: profileIds.length,
-        });
-      }
+            },
+          })
+        : undefined;
+    if (cooldownProbe?.skipCandidate) {
+      continue;
     }
+    const runOptions = cooldownProbe?.runOptions;
+    const attemptedDuringCooldown = cooldownProbe?.attemptedDuringCooldown ?? false;
+    const transientProbeProviderForAttempt =
+      cooldownProbe?.transientProbeProviderForAttempt ?? null;
+    const probeReservation = cooldownProbe?.probeReservation;
 
-    const attemptRun = await runFallbackAttempt({
-      run: params.run,
-      ...candidate,
-      attempts,
-      captureHarnessPreflight: true,
-      options: {
-        ...runOptions,
-        isFinalFallbackAttempt: !hasRemainingCandidate,
-        modelRoutingProvenance: {
-          requestedProvider: params.provider,
-          requestedModel: params.model,
-          stage: isPrimary ? "initial" : "fallback",
-          fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+    let modelAllowed: boolean;
+    try {
+      modelAllowed = operatorAuthority?.modelPolicy?.allows(candidateRef) !== false;
+    } catch (error) {
+      if (probeReservation) {
+        releaseProbeAttempt(probeReservation);
+      }
+      throw error;
+    }
+    if (!modelAllowed) {
+      if (probeReservation) {
+        releaseProbeAttempt(probeReservation);
+      }
+      continue;
+    }
+    let attemptRun:
+      | { success: ModelFallbackRunResult<T>; stopped?: true }
+      | {
+          error: unknown;
+          classifiedResult?: ModelFallbackClassifiedResult<T>;
+          exhaustionResult?: ModelFallbackExhaustionResult<T>;
+        };
+    try {
+      attemptRun = await runFallbackAttempt({
+        run: params.run,
+        ...candidate,
+        attempts,
+        captureHarnessPreflight: true,
+        options: {
+          ...runOptions,
+          ...(candidate.configuredFallbackProfileId
+            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+            : {}),
+          isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
+          modelRoutingProvenance: {
+            requestedProvider: params.provider,
+            requestedModel: params.model,
+            stage: isPrimary ? "initial" : "fallback",
+            selectionChanged,
+            fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+          },
         },
-      },
-      // Only the outer fallback loop knows another candidate remains. Carry
-      // that fact through this attempt so the embedded runner does not freeze
-      // the shared lane before the next candidate can run.
-      deferSessionSuspension: hasRemainingCandidate,
-      onDeferredSessionSuspension: (suspension) => {
-        deferredSuspension.pending = suspension;
-      },
-      classifyResult: params.classifyResult,
-      ...attemptContext,
-      attribution: runAttribution,
-      abortSignal: params.abortSignal,
-    });
+        deferSessionSuspension: hasRemainingCandidate,
+        onDeferredSessionSuspension: (suspension) => {
+          deferredSuspension.pending = suspension;
+        },
+        classifyResult: params.classifyResult,
+        ...attemptContext,
+        attribution: runAttribution,
+        abortSignal: params.abortSignal,
+      });
+    } catch (error) {
+      if (probeReservation && isKnownPreDispatchProbeFailure(error)) {
+        releaseProbeAttempt(probeReservation);
+      }
+      throw error;
+    }
+    if (
+      probeReservation &&
+      !("success" in attemptRun) &&
+      isKnownPreDispatchProbeFailure(attemptRun.error)
+    ) {
+      releaseProbeAttempt(probeReservation);
+    }
     if ("success" in attemptRun) {
-      if (i > 0 || attempts.length > 0 || attemptedDuringCooldown) {
+      if (!attemptRun.stopped && !selectionChanged) {
+        stickyFallback?.record(candidate, attempts);
+      }
+      if (!attemptRun.stopped && (i > 0 || attempts.length > 0 || attemptedDuringCooldown)) {
         await observeCandidateDecision("candidate_succeeded", {
           previousAttempts: attempts,
         });
       }
-      const notFoundAttempt =
-        i > 0 ? attempts.find((a) => a.reason === "model_not_found") : undefined;
-      if (notFoundAttempt) {
-        log.warn(
-          `Model "${sanitizeForLog(notFoundAttempt.provider)}/${sanitizeForLog(notFoundAttempt.model)}" not found. Fell back to "${sanitizeForLog(candidate.provider)}/${sanitizeForLog(candidate.model)}".`,
-        );
-      }
       return attemptRun.success;
     }
     const err = attemptRun.error;
-    if (isAgentHarnessPreflightError(err)) {
-      const failedHarnessId = resolveAgentHarnessPreflightOwner(err);
-      if (!failedHarnessId) {
-        // Pre-scope callers established that their preflight is global to the
-        // fallback chain. Keep that public contract until they declare an owner.
-        throw err;
-      }
-      let nextEligibleIndex = candidates.length;
-      for (let index = i + 1; index < candidates.length; index += 1) {
-        const next = candidates[index];
-        if (!next || tlsFailedProviders.has(next.provider)) {
-          continue;
-        }
-        const nextRuntime = resolveModelFallbackCandidateAgentRuntime({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          resolveAgentHarnessRuntimeOverride: params.resolveAgentHarnessRuntimeOverride,
-          ...next,
-        }).runtime;
-        // An unresolved runtime remains eligible: only suppress candidates
-        // proven to repeat the exact harness-local failure.
-        if (nextRuntime !== failedHarnessId) {
-          nextEligibleIndex = index;
-          break;
-        }
-      }
-      const nextEligibleCandidate = candidates[nextEligibleIndex];
-      if (!nextEligibleCandidate) {
-        throw err;
-      }
-      lastError = err;
-      await observeFailedCandidate({
-        attempts,
-        ...candObs,
-        error: err,
-        nextCandidate: nextEligibleCandidate,
-      });
-      await params.onError?.({
-        ...candidateRef,
-        error: err,
-        ...attemptContext,
-      });
-      // Scoping changes candidate selection only. The next candidate still enters
-      // its canonical runtime path, which owns its normal execution authority.
-      i = nextEligibleIndex - 1;
-      continue;
-    }
     if (
       !attemptRun.classifiedResult &&
       params.canFallbackAfterError &&
@@ -589,6 +502,29 @@ async function runWithModelFallbackInternal<T>(
     ) {
       throw err;
     }
+    if (isAgentHarnessPreflightError(err)) {
+      const nextEligibleIndex = resolveHarnessPreflightFallbackIndex({
+        error: err,
+        candidates,
+        currentIndex: i,
+        excludedProviders: tlsFailedProviders,
+        runtime: {
+          cfg: params.cfg,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          resolveAgentHarnessRuntimeOverride: params.resolveAgentHarnessRuntimeOverride,
+        },
+      });
+      const nextEligibleCandidate =
+        nextEligibleIndex === undefined ? undefined : candidates[nextEligibleIndex];
+      if (nextEligibleIndex === undefined || !nextEligibleCandidate) {
+        throw err;
+      }
+      lastError = err;
+      await recordFailure(err, nextEligibleCandidate);
+      i = nextEligibleIndex - 1;
+      continue;
+    }
     if (attemptRun.classifiedResult) {
       latestClassifiedResult = attemptRun.classifiedResult;
     }
@@ -598,15 +534,24 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    // Local runtime coordination errors (session write-lock timeout, embedded
-    // attempt session takeover) are not provider/model failures. Aborting
-    // here prevents the fallback chain from consuming candidates retrying
-    // the same local condition and surfacing a misleading "All models
-    // failed" summary. See #83510.
-    if (isNonProviderRuntimeCoordinationError(err)) {
-      throw err;
+    const failoverContext = { ...candidateRef, ...runAttribution };
+    if (err instanceof TranscriptContinuationUnsupportedError) {
+      transcriptRejection ??= { ...candidateRef, error: err };
+      pushSkippedAttempt("route_unavailable", { error: err.message });
+      await observeCandidateDecision("skip_candidate", {
+        reason: "route_unavailable",
+        code: err.code,
+        error: err.message,
+      });
+      continue;
     }
-    if (isTranscriptNotContinuableError(err)) {
+    const transcriptStop = isTranscriptNotContinuableError(err);
+    if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
+      logModelFallbackChainStopped({
+        reason: transcriptStop ? "transcript_not_continuable" : "local_runtime_coordination",
+        ...failoverContext,
+        error: err,
+      });
       throw err;
     }
     if (transientProbeProviderForAttempt) {
@@ -615,39 +560,29 @@ async function runWithModelFallbackInternal<T>(
         cooldownProbeUsedProviders.add(transientProbeProviderForAttempt);
       }
     }
-    // Context overflow errors should be handled by the inner runner's
-    // compaction/retry logic, not by model fallback.  If one escapes as a
-    // throw, rethrow it immediately rather than trying a different model
-    // that may have a smaller context window and fail worse.
-    // A provider request-size ceiling is the exception: it belongs to the
-    // refusing provider's quota rather than to any model's context window, so a
-    // differently provisioned candidate is exactly what may still admit it.
-    const errMessage = formatErrorMessage(err);
-    if (isLikelyContextOverflowError(errMessage) && !hasProviderRequestSizeCeiling(err)) {
-      throw err;
-    }
     if (isMissingAgentHarnessError(err)) {
       throw err;
     }
     const normalized =
-      coerceToFailoverError(err, {
-        ...candidateRef,
-        ...runAttribution,
-      }) ?? err;
+      coerceToFailoverError(err, failoverContext) ??
+      (isLikelyContextOverflowError(formatErrorMessage(err))
+        ? new FailoverError(formatErrorMessage(err), {
+            reason: "context_overflow",
+            ...failoverContext,
+            cause: err,
+          })
+        : err);
 
-    // LiveSessionModelSwitchError during fallback may point at a later
-    // candidate that is already the active live-session selection.  Jump
-    // there directly.  Stale same/earlier targets remain a known failover
-    // so the outer runner cannot loop on the conflicting model, but they
-    // are not provider overloads.
     if (err instanceof LiveSessionModelSwitchError) {
-      // Runtime selection is part of the live switch transaction. The outer
-      // owner must apply it before any retry; redirecting here would pair the
-      // new model with the stale harness runtime captured by the caller.
+      selectionChanged = true;
       if (
         hasDifferentLiveSessionRuntimeSelection({
           error: err,
           currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,
+        }) ||
+        hasDifferentLiveSessionAuthProfileSelection({
+          error: err,
+          currentUserLockedAuthProfileId: userLockedAuthProfileId,
         })
       ) {
         throw err;
@@ -665,8 +600,7 @@ async function runWithModelFallbackInternal<T>(
       const switchMsg = err.message;
       const switchNormalized = new FailoverError(switchMsg, {
         reason: "unknown",
-        ...candidateRef,
-        ...runAttribution,
+        ...failoverContext,
       });
       lastError = switchNormalized;
       await observeFailedCandidate({
@@ -677,17 +611,11 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
 
-    // Even unrecognized errors should not abort the fallback loop when
-    // there are remaining candidates.  Only abort/context-overflow errors
-    // (handled above) are truly non-retryable.
     const isKnownFailover = isFailoverError(normalized);
     if (!isKnownFailover && !hasRemainingCandidate) {
       throw err;
     }
 
-    // Record auth-class failures in the session-scoped skip cache so the
-    // next turn does not re-attempt the same broken candidate. Only mark
-    // for non-primary candidates — see the skip-check above for rationale.
     if (
       isKnownFailover &&
       !isPrimary &&
@@ -697,8 +625,6 @@ async function runWithModelFallbackInternal<T>(
       markFallbackCandidateSkipped({
         sessionId: params.sessionId,
         ...candidateRef,
-        // The inner runner records the profile that actually failed. Prefer
-        // that fact because automatic routing can advance before the next turn.
         authScope: normalized.profileId?.trim() || candidateAuthScope,
         reason: normalized.reason,
       });
@@ -707,69 +633,88 @@ async function runWithModelFallbackInternal<T>(
     if (isKnownFailover && normalized.reason === "tls_certificate") {
       tlsFailedProviders.add(candidate.provider);
     }
+    candidates = preferContextFitFallbackCandidates({
+      candidates,
+      failedIndex: i,
+      error: normalized,
+      cfg: params.cfg,
+    });
     const failedNextCandidateIndex = resolveNextFallbackCandidateIndex({
       candidates,
       currentIndex: i,
       excludedProviders: tlsFailedProviders,
     });
-    lastError = isKnownFailover ? normalized : err;
-    await observeFailedCandidate({
-      attempts,
-      ...candObs,
-      error: normalized,
-      nextCandidate: candidates[failedNextCandidateIndex],
-    });
-    await params.onError?.({
-      ...candidateRef,
-      error: isKnownFailover ? normalized : err,
-      ...attemptContext,
-    });
+    if (
+      isPrimary &&
+      normalized instanceof FailoverError &&
+      normalized.reason === "route_unavailable" &&
+      normalized.provider === candidate.provider &&
+      normalized.model === candidate.model &&
+      !normalized.providerAuthoredUserMessage &&
+      normalized.userMessage === MODEL_MEMORY_FAILURE_NOTICE
+    ) {
+      requestedModelMemoryNotice = MODEL_MEMORY_FAILURE_NOTICE;
+    }
+    lastError = normalized;
+    await recordFailure(normalized, candidates[failedNextCandidateIndex]);
     if (failedNextCandidateIndex > i + 1) {
       i = failedNextCandidateIndex - 1;
     }
   }
 
+  if (transcriptRejection) {
+    logModelFallbackChainStopped({
+      reason: "transcript_not_continuable",
+      ...runAttribution,
+      ...transcriptRejection,
+    });
+    throw transcriptRejection.error;
+  }
+
   if (exhaustionResult) {
-    if (latestClassifiedResult && params.mergeExhaustedResult) {
-      return {
-        outcome: "exhausted",
-        result: params.mergeExhaustedResult({
-          latestResult: latestClassifiedResult.result,
-          preferredResult: exhaustionResult.result,
-        }),
-        provider: latestClassifiedResult.provider,
-        model: latestClassifiedResult.model,
-        attempts,
-      };
-    }
+    const selected =
+      latestClassifiedResult && params.mergeExhaustedResult
+        ? {
+            ...latestClassifiedResult,
+            result: params.mergeExhaustedResult({
+              latestResult: latestClassifiedResult.result,
+              preferredResult: exhaustionResult.result,
+            }),
+          }
+        : exhaustionResult;
     return {
       outcome: "exhausted",
-      result: exhaustionResult.result,
-      provider: exhaustionResult.provider,
-      model: exhaustionResult.model,
+      result: selected.result,
+      provider: selected.provider,
+      model: selected.model,
       attempts,
     };
   }
 
+  if (isAgentHarnessPreflightError(lastError)) {
+    throw lastError;
+  }
+  if (operatorAuthority?.modelPolicy && attempts.length === 0) {
+    assertOperatorModelAllowed(operatorAuthority, undefined);
+  }
+  const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({
+    ...scope,
     attempts,
     candidates,
     lastError,
+    requestedModelMemoryNotice,
     label: "models",
-    formatAttempt: (attempt) =>
-      `${attempt.provider}/${attempt.model}: ${attempt.error}${
-        attempt.reason ? ` (${attempt.reason})` : ""
-      }`,
-    soonestCooldownExpiry: resolveFallbackSoonestCooldownExpiry({
+    formatAttempt: ({ provider, model, error, reason }) =>
+      `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,
+    ...(await resolveFallbackCooldownSummary({
+      singleModelError: candidates.length === 1 ? lastError : undefined,
+      accountReset: rateLimit.cooldownReset,
       authRuntime,
-      authStore,
-      agentDir: params.agentDir,
-      cfg: params.cfg,
-      candidates,
-    }),
-    attribution: { sessionId: params.sessionId, lane: params.lane },
-    cfg: params.cfg,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
+      userLockedAuthProfileId,
+      ...scope,
+      profileIdsByCandidate,
+    })),
+    attribution: runAttribution,
   });
 }

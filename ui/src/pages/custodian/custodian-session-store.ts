@@ -1,27 +1,32 @@
 import type { SystemAgentChatParams, SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
 import { t } from "../../i18n/index.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
-import { performCustodianAgentHandoff } from "./custodian-navigation.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
+import { initialWizardValue } from "../model-setup/state.ts";
+import { CustodianAutoSetup } from "./custodian-auto-setup.ts";
+import { CustodianInputDrafts } from "./custodian-input-drafts.ts";
+import {
+  navigateFromCustodianSetup,
+  performCustodianAgentHandoff,
+} from "./custodian-navigation.ts";
 import {
   createCustodianSessionId,
-  CustodianSessionOwner,
   loadCustodianSessionId,
   persistCustodianSessionId,
 } from "./custodian-session-identity.ts";
-import {
-  resolveCustodianConfiguredInferenceState,
-  type CustodianConfiguredInferenceState,
-} from "./custodian-session-variant.ts";
+import { CustodianSessionOwner } from "./custodian-session-owner.ts";
+import type { CustodianConfiguredInferenceState } from "./custodian-session-variant.ts";
 import {
   custodianWizardSubmission,
-  initialCustodianWizardValue,
   isCustodianWizardCancelAvailable,
 } from "./custodian-wizard-step.ts";
 import * as eventNudgeState from "./event-nudge.ts";
+import type { CustodianSendOutcome } from "./event-nudge.ts";
 import {
+  canCallCustodianChat,
   custodianChatParams,
   custodianFailure,
   hasCustodianUserInput,
@@ -31,6 +36,7 @@ import {
   createCustodianMessage,
   createCustodianReplyMessage,
   custodianErrorMessage,
+  dismissCustodianQuestion,
   CustodianTranscriptLoader,
   hasUnresolvedCustodianQuestion,
   retireCustodianQuestions,
@@ -39,9 +45,6 @@ import {
 
 const SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 
-type StoreListener = () => void;
-
-/** One process-local conversation owner shared by the full page and dock surface. */
 export class CustodianSessionStore {
   messages: CustodianMessage[] = [];
   sending = false;
@@ -51,28 +54,35 @@ export class CustodianSessionStore {
   wizardSecretVisible = false;
   questionReplyUncertain = false;
   error: string | null = null;
-  transcript = new CustodianTranscriptLoader(() => this.emit());
+  transcript = new CustodianTranscriptLoader(
+    () => this.emit(),
+    () => this.context?.gateway.snapshot,
+  );
   dismissedQuestions = new Set<string>();
   answeredQuestions = new Set<string>();
   activeClient: GatewayBrowserClient | null = null;
   chatAvailable = false;
   eventNudge: eventNudgeState.CustodianEventNudge | null = null;
   eventNudgePending: eventNudgeState.CustodianEventNudge | null = null;
+  eventNudgeClosed = false;
+  healthNudgeSource: eventNudgeState.CustodianHealthNudgeSource | null = null;
   channelOnboardingNudgeClosed = false;
   earlierBoundaryAfterId: number | null = null;
   abandonedTurnOutcomeUnknown = false;
 
+  readonly autoSetup = new CustodianAutoSetup(() => {
+    this.synchronizeClient();
+    this.emit();
+  });
+
   private inferenceState: "unverified" | "ready" = "unverified";
-  private inputDrafts = { ordinary: { value: "" }, sensitive: { value: "" } };
+  private inputDrafts = new CustodianInputDrafts();
   private context: ApplicationContext | null = null;
   private variant: CustodianSessionVariant = "caretaker";
   private sessionVariant: CustodianSessionVariant | null = null;
-  private restoredIdentity = loadCustodianSessionId();
-  private sessionId = this.restoredIdentity.sessionId;
-  // True while the id may address a live session whose per-session queue can
-  // hold an in-flight turn from a previous page; cleared after one barrier
-  // refresh and on any fresh mint.
-  private rejoinBarrierPending = this.restoredIdentity.restored;
+  private sessionId = loadCustodianSessionId();
+  private catchUpPending = false;
+  private rejoinBarrierPending = false;
   private requestEpoch = 0;
   private requestAbort: AbortController | null = null;
   private nextMessageId = 1;
@@ -82,51 +92,66 @@ export class CustodianSessionStore {
   private readonly sessionOwner = new CustodianSessionOwner();
   private sessionStarted = false;
   private configuredInferenceState: CustodianConfiguredInferenceState = "unresolved";
-  private eventNudgeClosed = false;
   private gatewayCleanup: (() => void) | null = null;
   private agentCleanup: (() => void) | null = null;
   private eventCleanup: (() => void) | null = null;
-  private readonly listeners = new Set<StoreListener>();
+  private readonly listeners = new Set<() => void>();
 
-  subscribe(listener: StoreListener): () => void {
+  subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
   connect(context: ApplicationContext, variant: CustodianSessionVariant): void {
     const contextChanged = this.context !== context;
-    const variantChanged = this.variant !== variant;
-    if (!contextChanged && !variantChanged) {
+    if (!contextChanged && this.variant === variant) {
       return;
     }
+    this.variant = variant;
     if (contextChanged) {
       this.gatewayCleanup?.();
       this.agentCleanup?.();
       this.eventCleanup?.();
       this.context = context;
+      this.inputDrafts.connect(context, () => this.emit());
+      const recover = this.transcript.watchAvailability(() => void this.refreshTranscriptIfIdle());
       this.gatewayCleanup = context.gateway.subscribe(() => {
+        recover();
         this.synchronizeClient();
+        this.synchronizeHealthNudge();
         this.emit();
       });
       this.agentCleanup = context.agents.subscribe(() => {
         this.synchronizeClient();
+        this.synchronizeHealthNudge();
         this.emit();
       });
       this.eventCleanup = context.gateway.subscribeEvents((event) => {
         if (this.variant !== "caretaker" || this.eventNudgeClosed) {
           return;
         }
-        [this.eventNudge, this.eventNudgePending] = eventNudgeState.reconcileCustodianEventNudge(
-          this.eventNudge,
-          this.eventNudgePending,
-          event,
-        );
-        this.emit();
+        if (event.event === "health") {
+          if (this.healthNudgeSource) {
+            this.healthNudgeSource.pending = false;
+          }
+          this.eventNudge = eventNudgeState.classifyCustodianHealthNudge(event.payload);
+          this.emit();
+        } else if (event.event === "tick") {
+          this.synchronizeHealthNudge();
+        }
       });
     }
-    this.variant = variant;
     this.synchronizeClient();
+    this.synchronizeHealthNudge();
     this.emit();
+  }
+
+  private synchronizeHealthNudge(): void {
+    eventNudgeState.synchronizeCustodianHealthNudge(
+      this,
+      () => this.sessionOwner.key(this.context?.gateway ?? null),
+      () => this.emit(),
+    );
   }
 
   get input(): string {
@@ -140,14 +165,6 @@ export class CustodianSessionStore {
   setInput(value: string): void {
     this.input = value;
     this.emit();
-  }
-
-  private resetPromptInput(sensitive: boolean): void {
-    // Retire prompt input at admission or replacement, even if the reply fails.
-    // Ordinary composer drafts survive explicit actions and prompt replacement.
-    this.inputDrafts.sensitive = { value: "" };
-    [this.wizardValue, this.wizardSecretVisible] = [undefined, false];
-    this.sensitive = sensitive;
   }
 
   setWizardValue(value: unknown): void {
@@ -168,6 +185,15 @@ export class CustodianSessionStore {
     return this.variant;
   }
 
+  get operationEpoch(): number {
+    return this.requestEpoch;
+  }
+
+  reportError(error: unknown): void {
+    this.error = custodianErrorMessage(error);
+    this.emit();
+  }
+
   hasUnresolvedQuestion(): boolean {
     return hasUnresolvedCustodianQuestion(
       this.messages,
@@ -178,9 +204,19 @@ export class CustodianSessionStore {
     );
   }
 
+  private get transcriptBlocked(): boolean {
+    return this.sending || this.hasUnresolvedQuestion() || this.transcript.refreshing;
+  }
+
   async refreshTranscriptIfIdle(): Promise<void> {
     const client = this.activeClient;
-    if (!client || !this.canRefreshTranscript()) {
+    if (!client || !this.sessionStarted || !this.chatAvailable) {
+      return;
+    }
+    if (this.transcriptBlocked) {
+      if (this.transcript.status.awaitingGateway || this.transcript.status.error !== null) {
+        this.transcript.deferRecovery();
+      }
       return;
     }
     const refreshed = await this.refreshTranscriptHistory(client, this.requestEpoch);
@@ -188,12 +224,6 @@ export class CustodianSessionStore {
       this.abandonedTurnOutcomeUnknown = false;
       this.emit();
     }
-  }
-
-  canRefreshTranscript(): boolean {
-    // hasUnresolvedQuestion() also covers a pending wizard step.
-    const blocked = this.sending || this.hasUnresolvedQuestion() || this.transcript.refreshing;
-    return this.activeClient !== null && this.sessionStarted && this.chatAvailable && !blocked;
   }
 
   canRetry(): boolean {
@@ -209,7 +239,7 @@ export class CustodianSessionStore {
       this.activeClient !== null &&
       this.chatAvailable &&
       !this.sending &&
-      this.configuredInferenceState === "ready" &&
+      (this.configuredInferenceState === "ready" || this.configuredInferenceState === "utility") &&
       this.inferenceState === "ready"
     );
   }
@@ -218,12 +248,13 @@ export class CustodianSessionStore {
     return isCustodianWizardCancelAvailable(this.context);
   }
 
-  retry(): void {
+  retry(): Promise<void> {
     const client = this.activeClient;
     const params = this.retryParams;
     if (client && params && !hasCustodianUserInput(params) && this.chatAvailable && !this.sending) {
-      void this.initializeSession(client, params, false);
+      return this.initializeSession(client, params, false);
     }
+    return Promise.resolve();
   }
 
   async send(
@@ -231,8 +262,7 @@ export class CustodianSessionStore {
     display?: string,
     questionReply = this.hasUnresolvedQuestion(),
     admission?: CustodianTurnAdmission,
-  ): Promise<eventNudgeState.CustodianSendOutcome> {
-    // Trim decides emptiness only; sensitive values may carry meaningful whitespace.
+  ): Promise<CustodianSendOutcome> {
     const input = text ?? this.input;
     const message = this.sensitive ? input : input.trim();
     const client = this.activeClient;
@@ -241,12 +271,14 @@ export class CustodianSessionStore {
       return "rejected";
     }
     const displayText = this.sensitive ? t("custodian.sensitiveReply") : (display ?? message);
-    const params = { sessionId: this.sessionId, ...custodianChatParams(this.variant, message) };
+    const params = {
+      sessionId: this.sessionId,
+      ...custodianChatParams(this.variant, message, this.inputDrafts.pluginReference),
+    };
     return await this.sendUserTurn(client, params, displayText, questionReply, () => {
       if (admission && (!admission.isCurrent() || !admission.admit())) {
         return false;
       }
-      // Explicit actions do not submit the operator's unsent composer draft.
       if (text === undefined) {
         this.input = "";
       }
@@ -260,16 +292,16 @@ export class CustodianSessionStore {
     displayText: string,
     questionReply: boolean,
     admit?: () => boolean,
-  ): Promise<eventNudgeState.CustodianSendOutcome> {
+  ): Promise<CustodianSendOutcome> {
     const questionState = [this.answeredQuestions, this.questionReplyUncertain] as const;
     let replyEpoch: number | undefined;
-    const reply = this.requestReply(client, params, () => {
+    const outcome = await this.requestReply(client, params, () => {
       const ordinaryDraft = this.inputDrafts.ordinary;
       if (admit && !admit()) {
         return false;
       }
       const consumedDraft = this.inputDrafts.ordinary;
-      this.resetPromptInput(this.sensitive);
+      this.inputDrafts.resetPrompt(this, this.sensitive);
       replyEpoch = this.requestEpoch;
       if (questionReply) {
         this.questionReplyUncertain = true;
@@ -286,7 +318,6 @@ export class CustodianSessionStore {
         }
       };
     });
-    const outcome = await reply;
     if (questionReply && this.requestEpoch === replyEpoch) {
       this.questionReplyUncertain = eventNudgeState.questionUncertainty(questionState[1], outcome);
       if (outcome === "rejected") {
@@ -297,20 +328,8 @@ export class CustodianSessionStore {
     return outcome;
   }
 
-  async sendEventNudge(): Promise<void> {
-    const nudge = this.eventNudge;
-    if (!nudge || this.sensitive || this.hasUnresolvedQuestion()) {
-      return;
-    }
-    this.eventNudgePending = nudge;
-    this.emit();
-    const outcome = await this.send(nudge.message);
-    if (this.eventNudgePending === nudge) {
-      this.eventNudgePending = null;
-      const consumed = eventNudgeState.shouldConsumeNudge(this.eventNudge, nudge, outcome);
-      [this.eventNudgeClosed, this.eventNudge] = [consumed, consumed ? null : this.eventNudge];
-      this.emit();
-    }
+  sendEventNudge(): Promise<void> {
+    return eventNudgeState.sendCustodianEventNudge(this, () => this.emit());
   }
 
   dismissEventNudge(): void {
@@ -331,49 +350,31 @@ export class CustodianSessionStore {
     this.context?.navigate("channels");
   }
 
-  async dismissQuestion(message: CustodianMessage): Promise<void> {
-    const question = message.question;
-    if (!question) {
-      return;
-    }
-    if (question.skipAction === "exit") {
-      this.exitSetup();
-      return;
-    }
-    const outcome = await this.send(
-      question.isOther ? t("optionCard.skip") : "cancel",
-      t("optionCard.skip"),
-      true,
-    );
-    if (outcome !== "rejected" && this.messages.includes(message)) {
-      this.dismissedQuestions = new Set(this.dismissedQuestions).add(
-        `${message.id}:${question.id}`,
-      );
-      this.emit();
-    }
+  dismissQuestion(message: CustodianMessage): Promise<void> {
+    return dismissCustodianQuestion(this, message, () => this.emit());
   }
 
-  answerQuestion(message: CustodianMessage, label: string): void {
+  answerQuestion(message: CustodianMessage, label: string): Promise<CustodianSendOutcome> {
     const question = message.question;
     if (!question) {
-      return;
+      return Promise.resolve("rejected");
     }
     const option = question.options.find((candidate) => candidate.label === label);
-    void this.send(option?.reply ?? label, label, true);
+    return this.send(option?.reply ?? label, label, true);
   }
 
-  answerWizardStep(message: CustodianMessage, value: unknown): void {
+  answerWizardStep(message: CustodianMessage, value: unknown): Promise<CustodianSendOutcome> {
     if (!message.step || !this.wizardInputPending) {
-      return;
+      return Promise.resolve("rejected");
     }
     const submission = custodianWizardSubmission(message.step, value);
     const client = this.activeClient;
     if (!submission || !client || !this.canSend) {
       this.emit();
-      return;
+      return Promise.resolve("rejected");
     }
     const displayText = message.step.sensitive ? t("custodian.sensitiveReply") : submission.display;
-    void this.sendUserTurn(
+    return this.sendUserTurn(
       client,
       { sessionId: this.sessionId, wizardAnswer: submission.answer },
       displayText,
@@ -381,20 +382,14 @@ export class CustodianSessionStore {
     );
   }
 
-  cancelWizardStep(message: CustodianMessage): void {
+  cancelWizardStep(message: CustodianMessage): Promise<CustodianSendOutcome> {
     const step = message.step;
-    const client = this.activeClient;
-    if (
-      !step ||
-      !this.wizardInputPending ||
-      !client ||
-      !this.canSend ||
-      !this.wizardCancelAvailable
-    ) {
+    const client = this.canSend ? this.activeClient : null;
+    if (!step || !this.wizardInputPending || !client || !this.wizardCancelAvailable) {
       this.emit();
-      return;
+      return Promise.resolve("rejected");
     }
-    void this.sendUserTurn(
+    return this.sendUserTurn(
       client,
       { sessionId: this.sessionId, wizardCancel: { stepId: step.id } },
       t("custodian.cancel"),
@@ -402,16 +397,34 @@ export class CustodianSessionStore {
     );
   }
 
-  exitSetup(): void {
-    // Leaving setup revokes navigation authority from every in-flight reply.
-    // The destination surface separately decides whether to retain or rotate context.
+  async exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): Promise<void> {
     this.revokeNavigationAuthority();
-    this.context?.navigate("chat");
+    const context = this.context;
+    if (
+      context &&
+      destination === "chat" &&
+      this.variant === "onboarding" &&
+      this.configuredInferenceState === "ready"
+    ) {
+      const epoch = this.requestEpoch;
+      const location = context.router.getState().location;
+      const welcome = await firstRunChatTarget(context);
+      if (
+        epoch !== this.requestEpoch ||
+        !sameRouteLocation(context.router.getState().location, location)
+      ) {
+        return;
+      }
+      context.navigate("chat", welcome?.options);
+    } else {
+      navigateFromCustodianSetup(context, destination, this.configuredInferenceState);
+    }
   }
 
   private revokeNavigationAuthority(): void {
     this.requestAbort?.abort();
     this.requestAbort = null;
+    this.transcript.clearRecovery();
     this.advanceRequestEpoch();
     this.sending = false;
     this.questionReplyUncertain = false;
@@ -424,12 +437,12 @@ export class CustodianSessionStore {
     return ++this.requestEpoch;
   }
 
-  openModelSetup(): void {
-    this.revokeNavigationAuthority();
-    this.context?.navigate("model-setup");
-  }
-
   private emit(): void {
+    this.inputDrafts.reconcile(this);
+    this.transcript.settleRecovery(
+      this.transcriptBlocked,
+      () => void this.refreshTranscriptIfIdle(),
+    );
     for (const listener of this.listeners) {
       listener();
     }
@@ -440,21 +453,17 @@ export class CustodianSessionStore {
     this.sessionClient = client;
     this.sessionOwnershipKey = this.sessionOwner.key(this.context?.gateway ?? null);
     this.sessionStarted = true;
-    void this.initializeSession(
-      client,
-      { sessionId: this.sessionId, ...custodianChatParams(this.variant) },
-      loadTranscript,
-    );
+    this.catchUpPending = false;
+    void this.initializeSession(client, this.initialChatParams(), loadTranscript);
+  }
+
+  private initialChatParams(): SystemAgentChatParams {
+    return { sessionId: this.sessionId, ...custodianChatParams(this.variant) };
   }
 
   private replaceSessionId(sessionId?: string): void {
-    if (sessionId === undefined) {
-      // A freshly minted id cannot address a live session; no barrier needed.
-      this.rejoinBarrierPending = false;
-    }
-    const next = sessionId ?? createCustodianSessionId();
-    this.sessionId = next;
-    persistCustodianSessionId(next);
+    this.sessionId = sessionId ?? createCustodianSessionId();
+    persistCustodianSessionId(this.sessionId);
   }
 
   private abandonPendingUserTurn(pendingParams: SystemAgentChatParams | null): void {
@@ -462,14 +471,24 @@ export class CustodianSessionStore {
       return;
     }
     this.retryParams = null;
-    // The gateway may already have acted, so keep the warning without retaining replayable text.
     this.abandonedTurnOutcomeUnknown = true;
+  }
+
+  private catchUp(client: GatewayBrowserClient): void {
+    this.catchUpPending = false;
+    const abandoned = this.abandonedTurnOutcomeUnknown;
+    if (!this.rejoinBarrierPending && !this.questionReplyUncertain && !abandoned) {
+      void this.refreshTranscriptIfIdle();
+      return;
+    }
+    this.rejoinBarrierPending = true;
+    void this.initializeSession(client, this.initialChatParams(), !abandoned);
   }
 
   private restartVolatileSession(client: GatewayBrowserClient): void {
     this.replaceSessionId();
     this.answeredQuestions = retireCustodianQuestions(this.messages, this.answeredQuestions);
-    this.resetPromptInput(false);
+    this.inputDrafts.resetPrompt(this, false);
     this.wizardInputPending = this.questionReplyUncertain = false;
     this.earlierBoundaryAfterId = this.messages.at(-1)?.id ?? null;
     this.startSession(client, false);
@@ -481,21 +500,21 @@ export class CustodianSessionStore {
       return;
     }
     const snapshot = context.gateway.snapshot;
+    const isMember = snapshot.hello?.auth.roleAllowsAdmin === false;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    const chatSupported =
-      client !== null && canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin");
-    const chatUnsupported = isGatewayMethodAdvertised(snapshot, "openclaw.chat") === false;
-    const configuredInferenceState = resolveCustodianConfiguredInferenceState(this.context);
+    const chatSupported = canCallCustodianChat(snapshot);
+    const accessError =
+      !chatSupported && this.variant === "new-agent"
+        ? t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired")
+        : null;
+    const ownershipKey = this.sessionOwner.key(context.gateway);
+    this.autoSetup.synchronize(context, this.variant === "onboarding", ownershipKey);
+    const configuredInferenceState = this.autoSetup.configuredInferenceState;
     const inferenceStateChanged = configuredInferenceState !== this.configuredInferenceState;
     this.configuredInferenceState = configuredInferenceState;
     const variantChanged = this.sessionStarted && this.sessionVariant !== this.variant;
-    const ownershipKey = this.sessionOwner.key(context.gateway);
     const reconnected = this.sessionStarted && client !== null && this.activeClient === null;
-    const clientReplaced =
-      this.sessionStarted &&
-      client !== null &&
-      this.sessionClient !== null &&
-      client !== this.sessionClient;
+    const clientReplaced = this.sessionStarted && client !== null && client !== this.sessionClient;
     const ownershipChanged =
       this.sessionOwnershipKey !== null && ownershipKey !== this.sessionOwnershipKey;
     if (
@@ -504,21 +523,28 @@ export class CustodianSessionStore {
       !clientReplaced &&
       !ownershipChanged &&
       this.chatAvailable === (chatSupported && configuredInferenceState !== "unresolved") &&
+      (!client || chatSupported || this.error === accessError) &&
       !inferenceStateChanged
     ) {
       return;
     }
     const requestWasPending = this.sending && this.retryParams !== null;
     const pendingParams = requestWasPending ? this.retryParams : null;
+    if (requestWasPending) {
+      this.rejoinBarrierPending = this.catchUpPending = true;
+      this.abandonPendingUserTurn(pendingParams);
+    }
+    if (client !== this.activeClient || ownershipChanged) {
+      this.transcript.clearRecovery();
+    }
     this.activeClient = client;
     this.advanceRequestEpoch();
     this.sending = false;
     this.chatAvailable = false;
     if (variantChanged || ownershipChanged) {
-      // A different operator gets a new server owner binding; route changes retain
-      // the stable companion id but rebuild their visible transcript projection.
       if (ownershipChanged) {
         this.replaceSessionId();
+        this.rejoinBarrierPending = false;
       }
       [this.eventNudge, this.eventNudgePending] = [null, null];
       this.eventNudgeClosed = false;
@@ -526,49 +552,20 @@ export class CustodianSessionStore {
       this.sessionStarted = false;
       this.clearConversation();
     } else if (client && (clientReplaced || reconnected)) {
-      if (!chatSupported) {
-        this.sessionStarted = false;
-        this.abandonPendingUserTurn(pendingParams);
-        this.error = chatUnsupported ? t("custodian.unsupportedGateway") : null;
-        return;
-      }
-      this.chatAvailable = true;
-      this.abandonPendingUserTurn(pendingParams);
       this.requestAbort?.abort();
       this.requestAbort = null;
       this.sessionClient = client;
       this.sessionOwnershipKey = ownershipKey;
-      if (this.questionReplyUncertain || this.abandonedTurnOutcomeUnknown) {
-        // A SUBMITTED reply with an unknown outcome blocks the idle refresh by
-        // design; only a full rejoin can settle it — the Gateway session owns
-        // whether the answer was consumed and which control is live now, and
-        // its projection re-renders the authoritative state. A merely displayed
-        // unanswered card keeps its state; the session still awaits it.
-        this.questionReplyUncertain = false;
-        this.wizardInputPending = false;
-        this.abandonedTurnOutcomeUnknown = false;
-        // The reconnect rejoin races the interrupted turn the same way a
-        // reload does; arm one barrier refresh behind it.
-        this.rejoinBarrierPending = true;
-        void this.initializeSession(client, {
-          sessionId: this.sessionId,
-          ...custodianChatParams(this.variant),
-        });
-      } else {
-        void this.refreshTranscriptIfIdle();
-      }
-      return;
-    } else if (requestWasPending) {
-      if (pendingParams?.message === undefined) {
-        this.error = t("custodian.connectionChanged");
-      }
-      this.abandonPendingUserTurn(pendingParams);
+      this.catchUpPending = true;
     }
     if (!client) {
       return;
     }
     if (!chatSupported) {
-      this.error = chatUnsupported ? t("custodian.unsupportedGateway") : null;
+      if (this.catchUpPending) {
+        this.sessionStarted = false;
+      }
+      this.error = accessError;
       return;
     }
     if (configuredInferenceState === "unresolved") {
@@ -581,12 +578,14 @@ export class CustodianSessionStore {
       return;
     }
     if (this.sessionStarted) {
-      if (!this.retryParams) {
-        this.error = requestWasPending ? this.error : null;
+      if (this.catchUpPending) {
+        this.catchUp(client);
+      } else if (!this.retryParams) {
+        this.error = null;
       }
       return;
     }
-    this.clearConversation();
+    this.clearConversation(true);
     this.startSession(client, true);
   }
 
@@ -614,13 +613,6 @@ export class CustodianSessionStore {
     client: GatewayBrowserClient,
     epoch: number,
   ): Promise<boolean> {
-    const context = this.context;
-    if (
-      !context ||
-      isGatewayMethodAdvertised(context.gateway.snapshot, "openclaw.chat.history") !== true
-    ) {
-      return false;
-    }
     const isCurrent = () => epoch === this.requestEpoch && client === this.activeClient;
     const transcript = await this.transcript.loadMessages(
       client,
@@ -637,7 +629,7 @@ export class CustodianSessionStore {
     return true;
   }
 
-  private clearConversation(): void {
+  private clearConversation(preserveDraft = false): void {
     this.messages = [];
     this.dismissedQuestions = new Set();
     this.answeredQuestions = new Set();
@@ -645,8 +637,10 @@ export class CustodianSessionStore {
     this.error = null;
     this.transcript.reset();
     this.inferenceState = "unverified";
-    this.inputDrafts.ordinary = { value: "" };
-    this.resetPromptInput(false);
+    if (!preserveDraft) {
+      this.inputDrafts.ordinary = { value: "" };
+    }
+    this.inputDrafts.resetPrompt(this, false);
     this.wizardInputPending = this.questionReplyUncertain = false;
     this.earlierBoundaryAfterId = null;
   }
@@ -655,7 +649,7 @@ export class CustodianSessionStore {
     client: GatewayBrowserClient,
     params: SystemAgentChatParams,
     admit?: () => false | (() => void),
-  ): Promise<eventNudgeState.CustodianSendOutcome> {
+  ): Promise<CustodianSendOutcome> {
     const context = this.context;
     if (!context) {
       return "rejected";
@@ -663,7 +657,7 @@ export class CustodianSessionStore {
     const canRequest = () =>
       client === this.activeClient &&
       context.gateway.snapshot.client === client &&
-      canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin");
+      canCallCustodianChat(context.gateway.snapshot);
     if (!canRequest()) {
       return "rejected";
     }
@@ -684,7 +678,6 @@ export class CustodianSessionStore {
         }
         return "rejected";
       }
-      // Admission publishes the turn; dispatch before observers can rotate its owner.
       const pending = client.request<SystemAgentChatResult>("openclaw.chat", params, {
         timeoutMs: SYSTEM_AGENT_CHAT_TIMEOUT_MS,
         onSent: () => {
@@ -699,46 +692,49 @@ export class CustodianSessionStore {
         return "sent";
       }
       this.replaceSessionId(result.sessionId);
-      this.resetPromptInput(result.sensitive === true);
+      this.inputDrafts.resetPrompt(this, result.sensitive === true);
       this.wizardInputPending = result.wizardInputPending === true;
-      this.retryParams = null;
       this.inferenceState = "ready";
       if (this.rejoinBarrierPending && !hasCustodianUserInput(params)) {
-        // Rejoin barrier: this input-free request queued behind any in-flight
-        // turn on the Gateway's per-session queue, so refreshing here shows
-        // rows a racing turn persisted after the initial history fetch. Runs
-        // before the reply/control is appended, so a projected live wizard or
-        // question renders on top of the reconciled rows. Once per restored id.
-        this.rejoinBarrierPending = false;
-        await this.refreshTranscriptHistory(client, epoch);
+        const refreshed = await this.refreshTranscriptHistory(client, epoch);
         if (epoch !== this.requestEpoch || client !== this.activeClient) {
           return "sent";
         }
+        this.questionReplyUncertain = false;
+        if (refreshed) {
+          this.rejoinBarrierPending = this.abandonedTurnOutcomeUnknown = false;
+        } else {
+          this.transcript.deferRecovery();
+        }
       }
-      this.wizardValue = result.step ? initialCustodianWizardValue(result.step) : undefined;
-      const message = createCustodianReplyMessage(this.nextMessageId, result);
-      if (message) {
-        this.nextMessageId += 1;
-        this.messages = [...this.messages, message];
+      this.retryParams = null;
+      const step = result.step;
+      this.wizardValue = step ? initialWizardValue(step) : undefined;
+      if (step?.type === "text" && !step.sensitive && params.wizardAnswer?.stepId === step.id) {
+        this.wizardValue = params.wizardAnswer.value;
       }
-      if (result.action === "open-agent") {
+      const message = createCustodianReplyMessage(this.nextMessageId++, result);
+      this.messages = [...this.messages, message];
+      if (result.handoff?.kind === "model-accounts") {
+        await this.exitSetup("profile");
+      } else if (result.action === "open-agent") {
         const handoff = await performCustodianAgentHandoff({
           context,
           ...(result.agentId ? { agentId: result.agentId } : {}),
           hatchDraft: result.agentDraft === "hatch",
+          firstRun: this.variant === "onboarding",
           isCurrent: () => epoch === this.requestEpoch && client === this.activeClient,
         });
         if (handoff === "exit-setup") {
-          this.exitSetup();
+          this.revokeNavigationAuthority();
+          navigateFromCustodianSetup(context, "chat", this.configuredInferenceState);
         }
       } else if (result.action === "exit") {
-        this.exitSetup();
+        await this.exitSetup();
       }
       return "sent";
     } catch (error) {
       if (epoch === this.requestEpoch && client === this.activeClient) {
-        // Only a known-unsent turn may restore its unchanged draft; newer edits,
-        // receipts, sensitive input and replacement conversations stay untouched.
         if (delivery === "unsent" && rollbackUnsent) {
           rollbackUnsent();
         }
@@ -746,11 +742,9 @@ export class CustodianSessionStore {
         const { inferenceUnavailable, sessionInvalidated } = custodianFailure(error);
         if (inferenceUnavailable) {
           this.inferenceState = "unverified";
-          // Recheck the runtime without replaying a user turn that may have reached the Gateway.
-          this.retryParams = { sessionId: this.sessionId, ...custodianChatParams(this.variant) };
+          this.retryParams = this.initialChatParams();
         }
         if (sessionInvalidated && hasCustodianUserInput(params)) {
-          // Retained transcript rows are display context only; the next turn needs a fresh id.
           this.restartVolatileSession(client);
           this.error = t("custodian.sessionRestarted", { error: custodianErrorMessage(error) });
         } else if (sessionInvalidated) {
@@ -760,7 +754,6 @@ export class CustodianSessionStore {
         }
       }
       if (hasCustodianUserInput(params) && this.retryParams === params) {
-        // User turns have no idempotency key and are never replayed after an ambiguous failure.
         this.retryParams = null;
       }
       return eventNudgeState.classifyCustodianSendFailure(error, delivery);

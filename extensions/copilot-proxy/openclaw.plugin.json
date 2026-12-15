@@ -1,11 +1,14 @@
 {
   "id": "copilot-proxy",
-  "icon": "https://cdn.simpleicons.org/githubcopilot",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["copilot-proxy"],
+  "providerNames": {
+    "copilot-proxy": "Copilot Proxy"
+  },
   "autoEnableWhenConfiguredProviders": ["copilot-proxy"],
   "providerAuthChoices": [
     {

@@ -1,8 +1,7 @@
-// Lazy attachment cache resolves local/remote media bytes and temporary files
-// under local-root and SSRF policy.
 import { realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readFileHandleBounded } from "@openclaw/fs-safe/advanced";
 import {
   classifyAttachmentBytes,
   type AttachmentClassification,
@@ -15,21 +14,22 @@ import { MediaUnderstandingSkipError } from "../../packages/media-understanding-
 import { resolveStateDir } from "../config/paths.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { isAbortError } from "../infra/abort-signal.js";
-import { readFileHandleBounded } from "../infra/fs-safe-advanced.js";
-import { FsSafeError, openLocalFileSafely } from "../infra/fs-safe.js";
+import { hasErrnoCode } from "../infra/errno.js";
+import { FsSafeError, openLocalFileSafely, type OpenResult } from "../infra/fs-safe.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
+import { buildRandomTempFilePath } from "../infra/temp-download.js";
+import { logWarn } from "../logger.js";
 import {
-  readRemoteMediaBuffer,
+  readRemoteMediaBufferWithHeaders,
   type MediaFetchRetryOptions,
   MediaFetchError,
 } from "../media/fetch.js";
-import { getDefaultMediaLocalRoots } from "../media/local-roots.js";
+import { getSessionSafeDefaultMediaLocalRoots } from "../media/local-roots.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
   resolveInboundMediaReference,
 } from "../media/media-reference.js";
-import { buildRandomTempFilePath } from "../plugin-sdk/temp-path.js";
 import { normalizeAttachmentPath } from "./attachments.normalize.js";
 import type { MediaAttachment } from "./types.js";
 
@@ -39,18 +39,7 @@ type MediaBufferResult = {
   mime?: string;
   fileName: string;
   size: number;
-  /** Set only when bytes came from an approved local read under the root policy. */
   localPath?: string;
-};
-
-type MediaPathResult = {
-  path: string;
-  cleanup?: () => Promise<void> | void;
-};
-
-type LocalReadResult = {
-  buffer: Buffer;
-  filePath: string;
 };
 
 const REMOTE_MEDIA_FETCH_RETRY: MediaFetchRetryOptions = {
@@ -66,21 +55,39 @@ type AttachmentCacheEntry = {
   statSize?: number;
   bufferResult?: MediaBufferResult;
   tempPath?: string;
-  tempCleanup?: () => Promise<void>;
   localResolutionAttempted?: boolean;
   storeAliasAttempted?: boolean;
   lastLocalError?: MediaUnderstandingSkipError;
 };
 
+export function maxBytesError(params: { attachmentIndex: number; maxBytes: number }) {
+  return new MediaUnderstandingSkipError(
+    "maxBytes",
+    `Attachment ${params.attachmentIndex + 1} exceeds the size limit of ${params.maxBytes} bytes.`,
+  );
+}
+
+function localFileSkipError(index: number, error: FsSafeError): MediaUnderstandingSkipError {
+  const label = `Attachment ${index + 1}`;
+  if (error.code === "not-found") {
+    return new MediaUnderstandingSkipError(
+      "empty",
+      `The file for attachment ${index + 1} does not exist.`,
+    );
+  }
+  if (error.code === "not-file") {
+    return new MediaUnderstandingSkipError("empty", `${label} path is not a regular file.`);
+  }
+  return new MediaUnderstandingSkipError("blocked", `${label} path is outside allowed roots.`);
+}
+
 let defaultLocalPathRoots: readonly string[] | undefined;
 
-// A media:// URL is a local-store identity, never a remote fetch target.
 function inboundStoreRef(url: string | undefined): string | undefined {
   const value = normalizeMediaReferenceSource(url ?? "");
   return value && classifyMediaReferenceSource(value).isMediaStoreUrl ? value : undefined;
 }
 
-/** Returns the attachment URL only when it is an HTTP(S) remote source. */
 function remoteFetchUrl(url: string | undefined): string | undefined {
   const value = normalizeMediaReferenceSource(url ?? "");
   return value && classifyMediaReferenceSource(value).isHttpUrl ? value : undefined;
@@ -88,8 +95,6 @@ function remoteFetchUrl(url: string | undefined): string | undefined {
 
 function concreteMime(mime: string | undefined): string | undefined {
   const normalized = mime?.trim();
-  // octet-stream is a non-answer, not a concrete type; a generic download
-  // header must not shadow the attachment fact's declared MIME.
   if (!normalized || normalized.endsWith("/*") || normalized === "application/octet-stream") {
     return undefined;
   }
@@ -97,9 +102,7 @@ function concreteMime(mime: string | undefined): string | undefined {
 }
 
 function getDefaultLocalPathRoots(): readonly string[] {
-  // Default local roots are process-stable inbound attachment locations; merge
-  // once and reuse for cache instances.
-  defaultLocalPathRoots ??= mergeInboundPathRoots(getDefaultMediaLocalRoots());
+  defaultLocalPathRoots ??= mergeInboundPathRoots(getSessionSafeDefaultMediaLocalRoots());
   return defaultLocalPathRoots;
 }
 
@@ -128,7 +131,6 @@ function resolveUsableLocalCandidate(
   }
 }
 
-/** Local/remote access policy used by the lazy media-understanding attachment cache. */
 export type MediaAttachmentCacheOptions = {
   localPathRoots?: readonly string[];
   includeDefaultLocalPathRoots?: boolean;
@@ -136,22 +138,15 @@ export type MediaAttachmentCacheOptions = {
   workspaceDir?: string;
 };
 
-/**
- * Lazy resolver for media-understanding attachments.
- *
- * The cache prefers allowed local paths, falls back to remote URLs when a local path is blocked
- * or missing, and owns any temporary files created for providers that require a filesystem path.
- */
 export class MediaAttachmentCache {
   private readonly entries = new Map<number, AttachmentCacheEntry>();
-  private readonly attachments: MediaAttachment[];
+  private readonly stagedPaths = new Set<string>();
   private readonly localPathRoots: readonly string[];
   private readonly ssrfPolicy: SsrFPolicy | undefined;
   private readonly fallbackWorkspaceDir?: string;
   private canonicalLocalPathRoots?: Promise<readonly string[]>;
 
   constructor(attachments: MediaAttachment[], options?: MediaAttachmentCacheOptions) {
-    this.attachments = attachments;
     this.ssrfPolicy = options?.ssrfPolicy;
     this.localPathRoots =
       options?.includeDefaultLocalPathRoots === false
@@ -163,48 +158,26 @@ export class MediaAttachmentCache {
     }
   }
 
-  /** Returns attachment bytes, MIME hint, filename, and size within the requested byte limit. */
   async getBuffer(params: {
     attachmentIndex: number;
     maxBytes: number;
     timeoutMs: number;
+    signal?: AbortSignal;
   }): Promise<MediaBufferResult> {
     const entry = await this.ensureEntry(params.attachmentIndex);
+    params.signal?.throwIfAborted();
     const url = remoteFetchUrl(entry.attachment.url);
     if (entry.bufferResult) {
       if (entry.bufferResult.size > params.maxBytes) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-        );
+        throw maxBytesError(params);
       }
       return entry.bufferResult;
     }
 
-    if (entry.resolvedPath) {
-      try {
-        const local = await this.readEntryLocalBuffer(entry, params);
-        if (local) {
-          return local;
-        }
-      } catch (err) {
-        if (!this.recordRecoverableLocalError(entry, err)) {
-          throw err;
-        }
-      }
-    }
-
-    if (await this.activateStoreAlias(entry)) {
-      try {
-        const local = await this.readEntryLocalBuffer(entry, params);
-        if (local) {
-          return local;
-        }
-      } catch (err) {
-        if (!this.recordRecoverableLocalError(entry, err)) {
-          throw err;
-        }
-      }
+    const local = await this.withLocalFile(entry, () => this.readEntryLocalBuffer(entry, params));
+    params.signal?.throwIfAborted();
+    if (local) {
+      return local;
     }
 
     if (!url) {
@@ -218,21 +191,21 @@ export class MediaAttachmentCache {
     }
 
     try {
-      const fetched = await readRemoteMediaBuffer({
+      const fetched = await readRemoteMediaBufferWithHeaders({
         url,
         timeoutMs: params.timeoutMs,
         maxBytes: params.maxBytes,
         ssrfPolicy: this.ssrfPolicy,
         retry: REMOTE_MEDIA_FETCH_RETRY,
+        ...(params.signal ? { requestInit: { signal: params.signal } } : {}),
       });
       const classification = await classifyAttachmentBytes({
         buffer: fetched.buffer,
         name: fetched.fileName ?? url,
-        // Channel-declared MIME leads; the transport Content-Type stays a
-        // secondary hint so byte detection can refine stale declarations.
         declaredMime: concreteMime(entry.attachment.mime),
-        additionalMimeHints: [fetched.contentType],
+        additionalMimeHints: [fetched.contentType, fetched.headerContentType],
       });
+      params.signal?.throwIfAborted();
       entry.bufferResult = {
         buffer: fetched.buffer,
         classification,
@@ -242,11 +215,9 @@ export class MediaAttachmentCache {
       };
       return entry.bufferResult;
     } catch (err) {
+      params.signal?.throwIfAborted();
       if (err instanceof MediaFetchError && err.code === "max_bytes") {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-        );
+        throw maxBytesError(params);
       }
       if (isAbortError(err)) {
         throw new MediaUnderstandingSkipError(
@@ -258,26 +229,43 @@ export class MediaAttachmentCache {
     }
   }
 
-  /** Reads the entry's currently resolved local file, or undefined once it is ruled out. */
   private async readEntryLocalBuffer(
     entry: AttachmentCacheEntry,
     params: { attachmentIndex: number; maxBytes: number },
   ): Promise<MediaBufferResult | undefined> {
-    const size = await this.ensureLocalStat(entry);
-    if (!entry.resolvedPath) {
-      return undefined;
+    let opened = await this.prepareLocalFile(entry);
+    let buffer: Buffer;
+    try {
+      if (!entry.resolvedPath) {
+        return undefined;
+      }
+      if (entry.statSize !== undefined && entry.statSize > params.maxBytes) {
+        throw maxBytesError(params);
+      }
+      opened ??= await openLocalFileSafely({ filePath: entry.resolvedPath });
+      if (opened.stat.size > params.maxBytes) {
+        throw maxBytesError(params);
+      }
+      const canonicalRoots = await this.getCanonicalLocalPathRoots();
+      if (!isInboundPathAllowed({ filePath: opened.realPath, roots: canonicalRoots })) {
+        throw new MediaUnderstandingSkipError(
+          "blocked",
+          `Attachment ${params.attachmentIndex + 1} path is outside allowed roots.`,
+        );
+      }
+      buffer = await readFileHandleBounded(opened.handle, params.maxBytes);
+    } catch (err) {
+      if (err instanceof FsSafeError) {
+        if (err.code === "too-large") {
+          throw maxBytesError(params);
+        }
+        throw localFileSkipError(params.attachmentIndex, err);
+      }
+      throw err;
+    } finally {
+      await opened?.handle.close().catch(() => {});
     }
-    if (size !== undefined && size > params.maxBytes) {
-      throw new MediaUnderstandingSkipError(
-        "maxBytes",
-        `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-      );
-    }
-    const { buffer, filePath } = await this.readLocalBuffer({
-      attachmentIndex: params.attachmentIndex,
-      filePath: entry.resolvedPath,
-      maxBytes: params.maxBytes,
-    });
+    const filePath = opened.realPath;
     entry.resolvedPath = filePath;
     const classification = await classifyAttachmentBytes({
       buffer,
@@ -290,22 +278,35 @@ export class MediaAttachmentCache {
       mime: classification.mime,
       fileName: path.basename(filePath) || `media-${params.attachmentIndex + 1}`,
       size: buffer.length,
-      // Root-checked resolution the agent may be pointed at; remote-fetched
-      // buffers never carry one so a blocked path cannot reach the prompt.
       localPath: filePath,
     };
     return entry.bufferResult;
   }
 
-  private recordRecoverableLocalError(entry: AttachmentCacheEntry, err: unknown): boolean {
-    if (
-      !(err instanceof MediaUnderstandingSkipError) ||
-      (err.reason !== "blocked" && err.reason !== "empty")
-    ) {
-      return false;
-    }
-    entry.lastLocalError = err;
-    return true;
+  private async withLocalFile<T>(
+    entry: AttachmentCacheEntry,
+    read: () => Promise<T | undefined>,
+  ): Promise<T | undefined> {
+    do {
+      if (!entry.resolvedPath) {
+        continue;
+      }
+      try {
+        const result = await read();
+        if (result !== undefined) {
+          return result;
+        }
+      } catch (err) {
+        if (
+          !(err instanceof MediaUnderstandingSkipError) ||
+          (err.reason !== "blocked" && err.reason !== "empty")
+        ) {
+          throw err;
+        }
+        entry.lastLocalError = err;
+      }
+    } while (await this.activateStoreAlias(entry));
+    return undefined;
   }
 
   private async activateStoreAlias(entry: AttachmentCacheEntry): Promise<boolean> {
@@ -326,59 +327,30 @@ export class MediaAttachmentCache {
     return true;
   }
 
-  /** Returns a local path for providers that cannot accept buffers, creating a temp file if needed. */
-  async getPath(params: {
-    attachmentIndex: number;
-    maxBytes: number;
-    timeoutMs: number;
-  }): Promise<MediaPathResult> {
+  async getPath(params: Parameters<MediaAttachmentCache["getBuffer"]>[0]): Promise<string> {
     const entry = await this.ensureEntry(params.attachmentIndex);
-    if (entry.resolvedPath) {
-      try {
-        const size = await this.ensureLocalStat(entry);
-        if (entry.resolvedPath && size !== undefined && size > params.maxBytes) {
-          throw new MediaUnderstandingSkipError(
-            "maxBytes",
-            `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-          );
-        }
-      } catch (err) {
-        if (!this.recordRecoverableLocalError(entry, err)) {
-          throw err;
-        }
-      }
+    params.signal?.throwIfAborted();
+    const local = await this.withLocalFile(entry, async () => {
+      await (await this.prepareLocalFile(entry))?.handle.close().catch(() => {});
+      const size = entry.statSize;
       if (entry.resolvedPath) {
-        return { path: entry.resolvedPath };
-      }
-    }
-
-    if (await this.activateStoreAlias(entry)) {
-      try {
-        const size = await this.ensureLocalStat(entry);
-        if (entry.resolvedPath) {
-          if (size !== undefined && size > params.maxBytes) {
-            throw new MediaUnderstandingSkipError(
-              "maxBytes",
-              `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-            );
-          }
-          return { path: entry.resolvedPath };
+        if (size !== undefined && size > params.maxBytes) {
+          throw maxBytesError(params);
         }
-      } catch (err) {
-        if (!this.recordRecoverableLocalError(entry, err)) {
-          throw err;
-        }
+        return entry.resolvedPath;
       }
+      return undefined;
+    });
+    params.signal?.throwIfAborted();
+    if (local) {
+      return local;
     }
 
     if (entry.tempPath) {
       if (entry.bufferResult && entry.bufferResult.size > params.maxBytes) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-        );
+        throw maxBytesError(params);
       }
-      return { path: entry.tempPath, cleanup: entry.tempCleanup };
+      return entry.tempPath;
     }
 
     const bufferResult = await this.getBuffer(params);
@@ -387,53 +359,54 @@ export class MediaAttachmentCache {
       prefix: "openclaw-media",
       extension,
     });
-    // Keep failed staging owned when model fallback retries the same attachment.
-    const previousCleanup = entry.tempCleanup;
-    entry.tempCleanup = async () => {
-      // Returned cleanup callbacks may outlive a restaged file; invalidate only their path.
-      if (entry.tempPath === tmpPath) {
-        entry.tempPath = undefined;
-      }
-      await previousCleanup?.();
-      await fs.unlink(tmpPath).catch(() => {});
-    };
-    await fs.writeFile(tmpPath, bufferResult.buffer).catch(async (error: unknown) => {
-      await entry.tempCleanup?.();
-      throw error;
-    });
+    this.stagedPaths.add(tmpPath);
+    await fs
+      .writeFile(tmpPath, bufferResult.buffer, { signal: params.signal })
+      .catch(async (error: unknown) => {
+        await this.removeStagedPath(tmpPath);
+        throw error;
+      });
     entry.tempPath = tmpPath;
-    return { path: tmpPath, cleanup: entry.tempCleanup };
+    return tmpPath;
   }
 
-  /** Removes temporary files created by `getPath`; callers should run this after provider use. */
   async cleanup(): Promise<void> {
-    const cleanups: Promise<void>[] = [];
+    const paths = [...this.stagedPaths];
     for (const entry of this.entries.values()) {
-      if (entry.tempCleanup) {
-        cleanups.push(entry.tempCleanup());
-        entry.tempCleanup = undefined;
+      entry.tempPath = undefined;
+    }
+    await Promise.all(paths.map((tmpPath) => this.removeStagedPath(tmpPath)));
+  }
+
+  private async removeStagedPath(tmpPath: string): Promise<void> {
+    try {
+      await fs.unlink(tmpPath);
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        logWarn(
+          `media-understanding: could not remove staged attachment ${tmpPath}; remove it manually if it remains: ${String(error)}`,
+        );
+        return;
       }
     }
-    await Promise.all(cleanups);
+    this.stagedPaths.delete(tmpPath);
+  }
+
+  releaseBuffer(attachmentIndex: number): void {
+    const entry = this.entries.get(attachmentIndex);
+    if (entry) {
+      entry.bufferResult = undefined;
+    }
   }
 
   private async ensureEntry(attachmentIndex: number): Promise<AttachmentCacheEntry> {
-    const existing = this.entries.get(attachmentIndex);
-    if (existing) {
-      if (!existing.localResolutionAttempted) {
-        existing.resolvedPath = await this.resolveLocalPath(existing.attachment);
-        existing.localResolutionAttempted = true;
-      }
-      return existing;
+    const entry: AttachmentCacheEntry = this.entries.get(attachmentIndex) ?? {
+      attachment: { index: attachmentIndex },
+    };
+    if (!entry.localResolutionAttempted) {
+      entry.resolvedPath = await this.resolveLocalPath(entry.attachment);
+      entry.localResolutionAttempted = true;
     }
-    const attachment = this.attachments.find((item) => item.index === attachmentIndex) ?? {
-      index: attachmentIndex,
-    };
-    const entry: AttachmentCacheEntry = {
-      attachment,
-      resolvedPath: await this.resolveLocalPath(attachment),
-      localResolutionAttempted: true,
-    };
     this.entries.set(attachmentIndex, entry);
     return entry;
   }
@@ -466,13 +439,15 @@ export class MediaAttachmentCache {
     return path.resolve(rawPath);
   }
 
-  private async ensureLocalStat(entry: AttachmentCacheEntry): Promise<number | undefined> {
+  private async prepareLocalFile(entry: AttachmentCacheEntry): Promise<OpenResult | undefined> {
     if (!entry.resolvedPath) {
       return undefined;
     }
     if (!isInboundPathAllowed({ filePath: entry.resolvedPath, roots: this.localPathRoots })) {
       const canonicalRoots = await this.getCanonicalLocalPathRoots();
-      if (!isInboundPathAllowed({ filePath: entry.resolvedPath, roots: canonicalRoots })) {
+      const candidatePath = entry.resolvedPath;
+      const canonicalPath = await fs.realpath(candidatePath).catch(() => candidatePath);
+      if (!isInboundPathAllowed({ filePath: canonicalPath, roots: canonicalRoots })) {
         entry.resolvedPath = undefined;
         if (shouldLogVerbose()) {
           logVerbose(
@@ -486,17 +461,12 @@ export class MediaAttachmentCache {
       }
     }
     if (entry.statSize !== undefined) {
-      return entry.statSize;
+      return undefined;
     }
+    let opened: OpenResult | undefined;
     try {
-      const currentPath = entry.resolvedPath;
-      const opened = await openLocalFileSafely({ filePath: currentPath });
-      let canonicalRoots: readonly string[];
-      try {
-        canonicalRoots = await this.getCanonicalLocalPathRoots();
-      } finally {
-        await opened.handle.close().catch(() => {});
-      }
+      opened = await openLocalFileSafely({ filePath: entry.resolvedPath });
+      const canonicalRoots = await this.getCanonicalLocalPathRoots();
       if (!isInboundPathAllowed({ filePath: opened.realPath, roots: canonicalRoots })) {
         entry.resolvedPath = undefined;
         if (shouldLogVerbose()) {
@@ -511,44 +481,25 @@ export class MediaAttachmentCache {
       }
       entry.resolvedPath = opened.realPath;
       entry.statSize = opened.stat.size;
-      return opened.stat.size;
+      return opened;
     } catch (err) {
+      await opened?.handle.close().catch(() => {});
       if (err instanceof MediaUnderstandingSkipError) {
         throw err;
       }
       if (err instanceof FsSafeError) {
         entry.resolvedPath = undefined;
-        if (err.code === "not-file") {
-          throw new MediaUnderstandingSkipError(
-            "empty",
-            `Attachment ${entry.attachment.index + 1} path is not a regular file.`,
-          );
-        }
-        if (err.code !== "not-found") {
-          throw new MediaUnderstandingSkipError(
-            "blocked",
-            `Attachment ${entry.attachment.index + 1} path is outside allowed roots.`,
-          );
-        }
-      } else {
-        throw new MediaUnderstandingSkipError(
-          "blocked",
-          `Attachment ${entry.attachment.index + 1} could not be canonicalized.`,
-        );
+        throw localFileSkipError(entry.attachment.index, err);
       }
-      entry.resolvedPath = undefined;
-      if (shouldLogVerbose()) {
-        logVerbose(`Failed to read attachment ${entry.attachment.index + 1}: ${String(err)}`);
-      }
-      return undefined;
+      throw new MediaUnderstandingSkipError(
+        "blocked",
+        `Attachment ${entry.attachment.index + 1} could not be canonicalized.`,
+      );
     }
   }
 
   private async getCanonicalLocalPathRoots(): Promise<readonly string[]> {
-    if (this.canonicalLocalPathRoots) {
-      return await this.canonicalLocalPathRoots;
-    }
-    this.canonicalLocalPathRoots = (async () =>
+    return await (this.canonicalLocalPathRoots ??= (async () =>
       mergeInboundPathRoots(
         this.localPathRoots,
         await Promise.all(
@@ -559,55 +510,6 @@ export class MediaAttachmentCache {
             return await fs.realpath(root).catch(() => root);
           }),
         ),
-      ))();
-    return await this.canonicalLocalPathRoots;
-  }
-
-  private async readLocalBuffer(params: {
-    attachmentIndex: number;
-    filePath: string;
-    maxBytes: number;
-  }): Promise<LocalReadResult> {
-    let opened: Awaited<ReturnType<typeof openLocalFileSafely>> | undefined;
-    try {
-      opened = await openLocalFileSafely({ filePath: params.filePath });
-      if (opened.stat.size > params.maxBytes) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-        );
-      }
-      const canonicalRoots = await this.getCanonicalLocalPathRoots();
-      if (!isInboundPathAllowed({ filePath: opened.realPath, roots: canonicalRoots })) {
-        throw new MediaUnderstandingSkipError(
-          "blocked",
-          `Attachment ${params.attachmentIndex + 1} path is outside allowed roots.`,
-        );
-      }
-      const buffer = await readFileHandleBounded(opened.handle, params.maxBytes);
-      return { buffer, filePath: opened.realPath };
-    } catch (err) {
-      if (err instanceof FsSafeError) {
-        if (err.code === "too-large") {
-          throw new MediaUnderstandingSkipError(
-            "maxBytes",
-            `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${params.maxBytes}`,
-          );
-        }
-        if (err.code === "not-file" || err.code === "not-found") {
-          throw new MediaUnderstandingSkipError(
-            "empty",
-            `Attachment ${params.attachmentIndex + 1} path is not a regular file.`,
-          );
-        }
-        throw new MediaUnderstandingSkipError(
-          "blocked",
-          `Attachment ${params.attachmentIndex + 1} path is outside allowed roots.`,
-        );
-      }
-      throw err;
-    } finally {
-      await opened?.handle.close().catch(() => {});
-    }
+      ))());
   }
 }

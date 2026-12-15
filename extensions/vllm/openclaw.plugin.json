@@ -1,10 +1,18 @@
 {
   "id": "vllm",
+  "categories": ["models"],
+  "capabilityCatalogEntry": "./capability-catalog.ts",
+  "contracts": {
+    "realtimeVoiceProviders": ["vllm-omni-duplex"]
+  },
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["vllm"],
+  "providerNames": {
+    "vllm": "vLLM"
+  },
   "modelCatalog": {
     "discovery": {
       "vllm": "refreshable"
@@ -14,6 +22,18 @@
     "providers": {
       "vllm": {
         "family": "vllm",
+        "modelParamsSchema": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "priorityScheduling": {
+              "type": "boolean",
+              "default": false,
+              "title": "Priority scheduling",
+              "description": "Prioritize interactive requests on this vLLM model ahead of background and utility work. Requires the vLLM server to run with --scheduling-policy priority. Disabled by default."
+            }
+          }
+        },
         "openAICompletions": {
           "supportsStreamingUsage": true
         }

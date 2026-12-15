@@ -1,95 +1,339 @@
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { hasModalSurface } from "../../components/overlay-registry.ts";
+import {
+  focusComposerInput,
+  readComposerEditor,
+  selectComposerInput,
+} from "../../lib/composer-input.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import {
   SESSION_NAVIGATION_INTENT_EVENT,
   type SessionNavigationIntent,
 } from "../../lib/sessions/navigation-handoff.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { clearPaneSessionHandoff, clearPaneSessionHandoffs } from "./chat-pane-shared.ts";
-import type { ChatPaneElement } from "./route-draft-focus-handoff.ts";
+import {
+  areUiSessionKeysEquivalent,
+  isUiGlobalSessionKey,
+} from "../../lib/sessions/session-key.ts";
+import { chatPanesWithin } from "./chat-pane-elements.ts";
+import type { ChatPaneElement } from "./chat-pane-elements.ts";
+import {
+  clearPaneSessionHandoff,
+  clearPaneSessionHandoffs,
+  focusChatComposerFromKeydown,
+} from "./chat-pane-shared.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
-import { findPane } from "./split-layout.ts";
+import { findPane, visiblePanesOf } from "./split-layout.ts";
+
+export const QUEUED_EDIT_RETENTION_CHANGE_EVENT = "openclaw:queued-edit-retention-change";
 
 const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
 
-type RetentionHost = HTMLElement & { requestUpdate(): unknown };
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
-  face: () => SessionNavigationIntent["face"];
+  presented: () => boolean;
+  routeHref: () => string;
   layout: () => ChatSplitLayout;
+  narrow: () => boolean;
   selectReplacement: (paneId: string, sourceSessionKey: string, sessionKey: string) => void;
+  adoptNavigation: (paneId: string, sessionKey: string, agentId?: string) => void;
 };
 
 export class ChatPageRetainedSessions {
-  private readonly sessionsByPane = new Map<string, string[]>();
+  private render?: () => void;
+  private readonly sessionsByPane = new Map<string, Map<string, number>>();
+  private readonly unbound = new Set<string>();
+  private pendingAtFocus = new WeakSet<AbortController>();
   private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
   private previewFrame: number | undefined;
   private previewTimer: number | undefined;
+  private finishTyping?: () => (() => void) | undefined;
+  private stopEvents: (() => void)[] = [];
 
   constructor(
-    private readonly host: RetentionHost,
+    private readonly host: HTMLElement,
     private readonly bindings: RetentionBindings,
   ) {}
 
+  subscribe(listener: () => void): () => void {
+    this.render = listener;
+    return () => {
+      this.render = undefined;
+    };
+  }
+
+  get unboundPaneIds(): ReadonlySet<string> {
+    return this.unbound;
+  }
+
+  restore(panes: readonly ChatSplitPane[]): void {
+    this.unbound.clear();
+    this.pendingAtFocus = new WeakSet();
+    for (const pane of panes) {
+      if (isUiGlobalSessionKey(pane.sessionKey)) {
+        this.unbound.add(pane.id);
+      }
+    }
+    if (this.unbound.has(this.bindings.layout().activePaneId)) {
+      this.capturePendingNavigation();
+    }
+  }
+
+  bindPane(paneId: string): void {
+    this.unbound.delete(paneId);
+  }
+
+  capturePendingNavigation(): void {
+    const context = this.bindings.context();
+    if (!context) {
+      return;
+    }
+    const { matches, pendingMatches } = context.router.getState();
+    this.pendingAtFocus = new WeakSet(
+      [...matches, ...pendingMatches]
+        .filter((match) => match.isFetching || match.status === "pending")
+        .map((match) => match.abortController),
+    );
+  }
+
+  wasPendingAtFocus(): boolean {
+    return (
+      this.bindings
+        .context()
+        ?.router.getState()
+        .matches.some((match) => this.pendingAtFocus.has(match.abortController)) === true
+    );
+  }
+
   connect(): void {
-    window.addEventListener("popstate", this.cancelPreview);
-    window.addEventListener(SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent);
+    this.stopEvents = [
+      listen(this.host, QUEUED_EDIT_RETENTION_CHANGE_EVENT, this.refreshRetention),
+      listen(window, "popstate", this.cancelPreview),
+      listen(window, SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent),
+    ];
   }
 
   disconnect(): void {
-    // Pane disconnects stage their scoped composer packages for a later chat
-    // remount. Only an explicit pane/session close is terminal.
     this.sessionsByPane.clear();
-    window.removeEventListener("popstate", this.cancelPreview);
-    window.removeEventListener(SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent);
+    this.unbound.clear();
+    this.pendingAtFocus = new WeakSet();
+    this.stopEvents.splice(0).forEach((stop) => stop());
     this.cancelPreview();
   }
 
-  settleRoute(sessionKey: string): void {
-    if (!this.preview) {
-      return;
-    }
-    if (areUiSessionKeysEquivalent(this.preview.sessionKey, sessionKey)) {
-      this.preview = null;
-      this.clearPreviewWork();
-    } else {
+  private publish(): void {
+    this.render?.();
+  }
+
+  private readonly refreshRetention = () => this.publish();
+
+  suspend(): void {
+    this.cancelPreview();
+  }
+
+  settleRoute(): void {
+    if (this.preview) {
+      const apply = this.finishTyping?.();
+      this.finishTyping = undefined;
       this.cancelPreview();
+      apply?.();
     }
   }
 
-  retain(panes: readonly ChatSplitPane[]): ReadonlyMap<string, readonly string[]> {
-    const paneIds = new Set(panes.map((pane) => pane.id));
+  private captureTyping(paneId: string, key: string) {
+    const pane = this.findPane(paneId, key);
+    const input = pane?.composerElement;
+    if (!pane || !input) {
+      return undefined;
+    }
+    const ownsInput = () => {
+      const context = this.bindings.context();
+      return (
+        this.bindings.presented() &&
+        this.bindings.layout().activePaneId === paneId &&
+        (!context || chatInputOwnerForContext(context).current === "page") &&
+        pane.composerElement === input &&
+        input.isConnected &&
+        !input.disabled &&
+        !input.readOnly
+      );
+    };
+    let field: HTMLTextAreaElement | undefined;
+    let edited = false;
+    const { value, selectionStart: start, selectionEnd: end } = input;
+    const stop = listen(
+      document,
+      "keydown",
+      (event) => {
+        if (event.key.length !== 1 || !ownsInput()) {
+          return;
+        }
+        if (!field) {
+          field = document.createElement("textarea");
+          field.tabIndex = -1;
+          field.ariaLabel = input.ariaLabel ?? input.placeholder;
+          field.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+          if (input.maxLength >= 0) {
+            field.maxLength = Math.max(0, input.maxLength - value.length + end - start);
+          }
+          this.host.append(field);
+          listen(
+            field,
+            "input",
+            () => {
+              edited = true;
+            },
+            { once: true },
+          );
+        }
+        focusChatComposerFromKeydown(this.host, event, field);
+      },
+      true,
+    );
+    return () => {
+      stop();
+      const draft = field;
+      if (!draft) {
+        return undefined;
+      }
+      const focused = document.activeElement === draft;
+      draft.remove();
+      return () => {
+        if (
+          !edited ||
+          this.preview ||
+          !ownsInput() ||
+          !pane.presented ||
+          (pane.routeFace ?? "chat") !== "chat" ||
+          input.value !== value ||
+          this.findPane(paneId, key) !== pane
+        ) {
+          return;
+        }
+        const editor = readComposerEditor(input);
+        if (editor) {
+          editor.replace(draft.value, start, end);
+        } else {
+          input.setRangeText(draft.value, start, end, "end");
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+        }
+        if (focused && document.activeElement === document.body && !hasModalSurface(document)) {
+          focusComposerInput(input, { preventScroll: true });
+          selectComposerInput(
+            input,
+            start + draft.selectionStart,
+            start + draft.selectionEnd,
+            draft.selectionDirection,
+          );
+        }
+      };
+    };
+  }
+
+  retain(panes: readonly ChatSplitPane[]): ReadonlyMap<string, readonly (string | undefined)[]> {
+    for (const paneId of this.unbound) {
+      if (!panes.some((pane) => pane.id === paneId && isUiGlobalSessionKey(pane.sessionKey))) {
+        this.unbound.delete(paneId);
+      }
+    }
+    const bound = panes.filter((pane) => !this.unbound.has(pane.id));
+    const paneIds = new Set(bound.map((pane) => pane.id));
     for (const paneId of this.sessionsByPane.keys()) {
       if (!paneIds.has(paneId)) {
         this.sessionsByPane.delete(paneId);
       }
     }
-    return new Map(panes.map((pane) => [pane.id, this.retainPane(pane)]));
+    return new Map(bound.map((pane) => [pane.id, this.retainPane(pane)]));
   }
 
-  private retainPane(pane: ChatSplitPane): string[] {
+  retainProvisional(
+    panes: readonly ChatSplitPane[],
+  ): ReadonlyMap<string, readonly (string | undefined)[]> {
+    return new Map(
+      panes.map((pane) => {
+        const slots: (string | undefined)[] = Array.from(
+          { length: RETAINED_SESSIONS_PER_PANE },
+          () => undefined,
+        );
+        for (const [key, slot] of this.sessionsByPane.get(pane.id) ?? []) {
+          slots[slot] = key;
+        }
+        if (!slots.some((key) => key && areUiSessionKeysEquivalent(key, pane.sessionKey))) {
+          const emptySlot = slots.indexOf(undefined);
+          slots[emptySlot < 0 ? slots.length : emptySlot] = pane.sessionKey;
+        }
+        return [pane.id, slots];
+      }),
+    );
+  }
+
+  private retainPane(pane: ChatSplitPane): (string | undefined)[] {
     let retained = this.sessionsByPane.get(pane.id);
     if (!retained) {
-      retained = [];
+      retained = new Map();
       this.sessionsByPane.set(pane.id, retained);
     }
-    const equivalentIndex = retained.findIndex(
-      (key) => key === pane.sessionKey || areUiSessionKeysEquivalent(key, pane.sessionKey),
+    const slots: (string | undefined)[] = Array.from(
+      { length: RETAINED_SESSIONS_PER_PANE },
+      () => undefined,
     );
-    const retainedKey =
-      equivalentIndex < 0 ? pane.sessionKey : retained.splice(equivalentIndex, 1)[0]!;
-    retained.push(retainedKey);
-    if (retained.length > RETAINED_SESSIONS_PER_PANE) {
-      this.findPane(pane.id, retained.shift()!)?.prepareForEviction?.();
+    for (const [key, slot] of retained) {
+      slots[slot] = key;
     }
-    return retained.toSorted((left, right) => left.localeCompare(right));
+    const retainedKey =
+      [...retained.keys()].find(
+        (key) => key === pane.sessionKey || areUiSessionKeysEquivalent(key, pane.sessionKey),
+      ) ?? pane.sessionKey;
+    let slot = retained.get(retainedKey);
+    if (slot === undefined) {
+      slot = slots.indexOf(undefined);
+      if (slot < 0) {
+        const candidate = [...retained].find(
+          ([key]) => !this.findPane(pane.id, key)?.hasQueuedMessageEdit,
+        );
+        if (candidate) {
+          const [evictedKey, evictedSlot] = candidate;
+          this.findPane(pane.id, evictedKey)?.prepareForEviction?.();
+          retained.delete(evictedKey);
+          slot = evictedSlot;
+        } else {
+          slot = slots.length;
+        }
+      }
+      slots[slot] = retainedKey;
+    }
+    retained.delete(retainedKey);
+    retained.set(retainedKey, slot);
+    for (const [key, retainedSlot] of retained) {
+      if (retained.size <= RETAINED_SESSIONS_PER_PANE) {
+        break;
+      }
+      if (key === retainedKey || this.findPane(pane.id, key)?.hasQueuedMessageEdit) {
+        continue;
+      }
+      this.findPane(pane.id, key)?.prepareForEviction?.();
+      retained.delete(key);
+      slots[retainedSlot] = undefined;
+    }
+    while (slots.length > RETAINED_SESSIONS_PER_PANE && slots.at(-1) === undefined) {
+      slots.pop();
+    }
+    return slots;
   }
 
   discardPane(paneId: string): void {
+    for (const pane of chatPanesWithin(this.host)) {
+      if (pane.paneId === paneId) {
+        pane.discardStagedAttachments?.();
+      }
+    }
     const context = this.bindings.context();
+    context?.chatAttachmentHandoff.clearPane(paneId);
+    this.unbound.delete(paneId);
     if (context) {
       clearPaneSessionHandoffs(context, paneId);
-      context.chatAttachmentHandoff.clearPane(paneId);
     }
     this.sessionsByPane.delete(paneId);
   }
@@ -100,16 +344,21 @@ export class ChatPageRetainedSessions {
     replacementSessionKey: string,
     preserveDraft = false,
   ): void => {
+    const context = this.bindings.context();
+    if (context && readDeletedSessionStartup(context, sessionKey)) {
+      this.publish();
+      return;
+    }
     const deletedPane = this.findPane(paneId, sessionKey);
     if (!preserveDraft) {
       deletedPane?.discardStagedAttachments?.();
     }
     const retained = this.sessionsByPane.get(paneId);
-    const retainedIndex = retained?.findIndex((key) => areUiSessionKeysEquivalent(key, sessionKey));
-    if (retained && retainedIndex !== undefined && retainedIndex >= 0) {
-      retained.splice(retainedIndex, 1);
+    const retainedKey =
+      retained && [...retained.keys()].find((key) => areUiSessionKeysEquivalent(key, sessionKey));
+    if (retainedKey !== undefined) {
+      retained?.delete(retainedKey);
     }
-    const context = this.bindings.context();
     if (context && !preserveDraft) {
       clearPaneSessionHandoff(context, paneId, sessionKey);
     }
@@ -123,12 +372,12 @@ export class ChatPageRetainedSessions {
     if (selectedSessionKey && areUiSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
       this.bindings.selectReplacement(paneId, sessionKey, replacementSessionKey);
     } else {
-      this.host.requestUpdate();
+      this.publish();
     }
   };
 
-  private findPane(paneId: string, sessionKey: string): ChatPaneElement | undefined {
-    return [...this.host.querySelectorAll<ChatPaneElement>("openclaw-chat-pane")].find(
+  findPane(paneId: string, sessionKey: string): ChatPaneElement | undefined {
+    return chatPanesWithin(this.host).find(
       (pane) =>
         pane.paneId === paneId && areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey),
     );
@@ -139,25 +388,41 @@ export class ChatPageRetainedSessions {
       return;
     }
     this.cancelPreview();
-    const intent = event.detail as SessionNavigationIntent;
-    if (intent.face !== this.bindings.face()) {
+    if (!this.bindings.presented()) {
       return;
     }
+    const intent = event.detail as SessionNavigationIntent;
     const layout = this.bindings.layout();
     const activePane = findPane(layout, layout.activePaneId)?.pane;
-    const retainedKey = this.sessionsByPane
-      .get(activePane?.id ?? "")
-      ?.find((key) => areUiSessionKeysEquivalent(key, intent.sessionKey));
+    if (
+      window.location.href !== this.bindings.routeHref() &&
+      (!activePane || !this.unbound.has(activePane.id))
+    ) {
+      return;
+    }
+    if (
+      activePane &&
+      this.unbound.has(activePane.id) &&
+      (!isUiGlobalSessionKey(intent.sessionKey) || intent.agentId)
+    ) {
+      event.preventDefault();
+      if (intent.commit() && this.bindings.presented() && this.bindings.layout() === layout) {
+        this.bindings.adoptNavigation(activePane.id, intent.sessionKey, intent.agentId);
+      }
+      return;
+    }
+    const retainedKey = [...(this.sessionsByPane.get(activePane?.id ?? "")?.keys() ?? [])].find(
+      (key) => areUiSessionKeysEquivalent(key, intent.sessionKey),
+    );
     if (
       !activePane ||
       !retainedKey ||
+      (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
       areUiSessionKeysEquivalent(activePane.sessionKey, retainedKey)
     ) {
       return;
     }
     this.present(activePane.id, retainedKey, true);
-    // The route remains authoritative for semantic/global ownership. Both
-    // presentations stay inert until it settles; only visual ownership moves.
     const preview = {
       ...intent,
       href: window.location.href,
@@ -165,6 +430,9 @@ export class ChatPageRetainedSessions {
       sessionKey: retainedKey,
     };
     this.preview = preview;
+    if (preview.face === "chat") {
+      this.finishTyping = this.captureTyping(activePane.id, retainedKey);
+    }
     this.previewFrame = requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
@@ -173,7 +441,7 @@ export class ChatPageRetainedSessions {
         this.previewFrame = undefined;
         if (
           this.preview === preview &&
-          (window.location.href !== preview.href || !preview.commit())
+          (!this.host.isConnected || window.location.href !== preview.href || !preview.commit())
         ) {
           this.cancelPreview();
         }
@@ -187,12 +455,16 @@ export class ChatPageRetainedSessions {
   };
 
   private present(paneId: string, sessionKey: string, preview = false): void {
-    for (const pane of this.host.querySelectorAll<ChatPaneElement>("openclaw-chat-pane")) {
+    const visible = visiblePanesOf(this.bindings.layout(), this.bindings.narrow()).some(
+      (pane) => pane.id === paneId,
+    );
+    for (const pane of chatPanesWithin(this.host)) {
       if (pane.paneId !== paneId) {
         continue;
       }
-      const presented = areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
-      pane.classList.toggle("chat-pane-cache__pane--visible", presented);
+      const selected = areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
+      const presented = this.bindings.presented() && visible && selected;
+      pane.classList.toggle("chat-pane-cache__pane--visible", selected);
       pane.visuallyPresented = presented;
       if (preview) {
         pane.toggleAttribute("inert", true);
@@ -204,7 +476,9 @@ export class ChatPageRetainedSessions {
     }
   }
 
-  private clearPreviewWork(): void {
+  private readonly cancelPreview = () => {
+    const layout = this.bindings.layout();
+    const paneId = this.preview?.paneId ?? layout.activePaneId;
     if (this.previewFrame !== undefined) {
       cancelAnimationFrame(this.previewFrame);
       this.previewFrame = undefined;
@@ -213,15 +487,12 @@ export class ChatPageRetainedSessions {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
     }
-  }
-
-  private readonly cancelPreview = () => {
-    this.clearPreviewWork();
     this.preview = null;
-    const layout = this.bindings.layout();
-    const activePane = findPane(layout, layout.activePaneId)?.pane;
-    if (activePane) {
-      this.present(activePane.id, activePane.sessionKey);
+    this.finishTyping?.();
+    this.finishTyping = undefined;
+    const pane = findPane(layout, paneId)?.pane;
+    if (pane) {
+      this.present(pane.id, pane.sessionKey);
     }
   };
 }

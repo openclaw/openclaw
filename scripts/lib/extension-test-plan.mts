@@ -1,4 +1,3 @@
-// Resolves extension Vitest configs, costs, and batch shards for plugin test runs.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +6,10 @@ import { isActiveMemoryExtensionRoot } from "../../test/vitest/vitest.extension-
 import { isBrowserExtensionRoot } from "../../test/vitest/vitest.extension-browser-paths.mjs";
 import { resolveSplitChannelExtensionShard } from "../../test/vitest/vitest.extension-channel-split-paths.mjs";
 import { isCodexExtensionRoot } from "../../test/vitest/vitest.extension-codex-paths.mjs";
+import {
+  databaseWorkerExtensionTestFiles,
+  isDatabaseWorkerExtensionRoot,
+} from "../../test/vitest/vitest.extension-database-workers-paths.mjs";
 import { isDiffsExtensionRoot } from "../../test/vitest/vitest.extension-diffs-paths.mjs";
 import { isFeishuExtensionRoot } from "../../test/vitest/vitest.extension-feishu-paths.mjs";
 import { isIrcExtensionRoot } from "../../test/vitest/vitest.extension-irc-paths.mjs";
@@ -26,17 +29,25 @@ import { isTelegramExtensionRoot } from "../../test/vitest/vitest.extension-tele
 import { isVoiceCallExtensionRoot } from "../../test/vitest/vitest.extension-voice-call-paths.mjs";
 import { isWhatsAppExtensionRoot } from "../../test/vitest/vitest.extension-whatsapp-paths.mjs";
 import { isZaloExtensionRoot } from "../../test/vitest/vitest.extension-zalo-paths.mjs";
+import { isSharedVitestExcludedPath } from "../../test/vitest/vitest.pattern-file.ts";
+import { isPluginControlUiPath } from "../../test/vitest/vitest.ui-paths.mjs";
+import { isGitWorktreeRoot } from "../check-file-utils.ts";
 import { BUNDLED_PLUGIN_PATH_PREFIX, BUNDLED_PLUGIN_ROOT_DIR } from "./bundled-plugin-paths.mjs";
-import { listAvailableExtensionIds } from "./changed-extensions.mts";
+import { hasExtensionMetadata, listAvailableExtensionIds } from "./changed-extensions.mts";
+import { isRuntimePlacementIncludePatterns } from "./ci-test-timings-schema.mts";
+import { readCompactGroupTimings } from "./ci-test-timings.mts";
+import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./list-test-files.mts";
 import { parsePositiveInt } from "./numeric-options.mjs";
+import { splitTestTargetChunks } from "./test-target-chunks.mts";
+import { resolveVitestPretestBuildMode } from "./vitest-build-prerequisites.mts";
+import { createCompactSplitTimingGeneration } from "./vitest-shard-metadata.mts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..", "..");
 const TRACKED_EXTENSION_TEST_PATHSPECS = [
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.ts`,
   `:(glob)${BUNDLED_PLUGIN_ROOT_DIR}/**/*.test.tsx`,
 ];
-/** Default number of shards for broad bundled extension test batches. */
-export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 8;
+export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 10;
 export type ExtensionTestPlanGroup = {
   config: string;
   estimatedCost: number;
@@ -58,75 +69,52 @@ export type ExtensionBatchPlan = {
 type ExtensionTestShard = ExtensionBatchPlan & { checkName: string };
 
 const EXTENSION_TEST_COST_MULTIPLIERS: Record<string, number> = {
-  // CI shard planning uses measured wall time rather than raw file count.
-  // These ratios come from Blacksmith extension batch timings; import-heavy
-  // suites vary widely, and file count alone leaves long tail shards.
-  // Codex/Matrix/Memory/providers/QA/Telegram use summed test-step walls from
-  // run 33449014227, rounded up to 0.01s per counting file; checkout/build are separate.
-  "test/vitest/vitest.extension-acpx.config.ts": 0.75,
-  "test/vitest/vitest.extension-browser.config.ts": 0.5,
-  "test/vitest/vitest.extension-codex.config.ts": 3.38,
-  "test/vitest/vitest.extension-diffs.config.ts": 0.6,
-  "test/vitest/vitest.extension-discord.config.ts": 0.62,
-  "test/vitest/vitest.extension-feishu.config.ts": 0.18,
-  "test/vitest/vitest.extension-imessage.config.ts": 1.7,
-  "test/vitest/vitest.extension-irc.config.ts": 1,
-  "test/vitest/vitest.extension-line.config.ts": 1.1,
-  "test/vitest/vitest.extension-matrix.config.ts": 0.86,
-  "test/vitest/vitest.extension-mattermost.config.ts": 0.75,
-  "test/vitest/vitest.extension-media.config.ts": 0.7,
-  "test/vitest/vitest.extension-memory.config.ts": 1.15,
-  "test/vitest/vitest.extension-messaging.config.ts": 0.4,
-  "test/vitest/vitest.extension-misc.config.ts": 0.7,
-  "test/vitest/vitest.extension-msteams.config.ts": 0.5,
-  "test/vitest/vitest.extension-provider-openai.config.ts": 1.35,
-  "test/vitest/vitest.extension-providers.config.ts": 0.99,
-  "test/vitest/vitest.extension-qa.config.ts": 0.86,
-  "test/vitest/vitest.extension-slack.config.ts": 0.45,
-  "test/vitest/vitest.extension-telegram.config.ts": 5.4,
-  "test/vitest/vitest.extension-voice-call.config.ts": 0.27,
-  "test/vitest/vitest.extension-whatsapp.config.ts": 0.8,
-  "test/vitest/vitest.extension-zalo.config.ts": 0.7,
-  // This shared config is comparatively cheap per file, so raw file count
-  // overstates its real wall-clock cost during CI shard planning.
-  "test/vitest/vitest.extensions.config.ts": 1.1,
+  // oxlint-disable-next-line oxc/approx-constant -- measured seconds per file, not Euler's constant.
+  "test/vitest/vitest.extension-acpx.config.ts": 2.718,
+  "test/vitest/vitest.extension-browser.config.ts": 0.478,
+  "test/vitest/vitest.extension-codex.config.ts": 2.49,
+  "test/vitest/vitest.extension-database-workers.config.ts": 7.599,
+  "test/vitest/vitest.extension-diffs.config.ts": 0.734,
+  "test/vitest/vitest.extension-discord.config.ts": 0.55,
+  "test/vitest/vitest.extension-feishu.config.ts": 0.411,
+  "test/vitest/vitest.extension-imessage.config.ts": 0.874,
+  "test/vitest/vitest.extension-irc.config.ts": 1.117,
+  "test/vitest/vitest.extension-line.config.ts": 0.625,
+  "test/vitest/vitest.extension-matrix.config.ts": 0.788,
+  "test/vitest/vitest.extension-mattermost.config.ts": 0.997,
+  "test/vitest/vitest.extension-media.config.ts": 0.806,
+  "test/vitest/vitest.extension-memory.config.ts": 1.232,
+  "test/vitest/vitest.extension-messaging.config.ts": 0.379,
+  "test/vitest/vitest.extension-misc.config.ts": 0.73,
+  "test/vitest/vitest.extension-msteams.config.ts": 0.373,
+  "test/vitest/vitest.extension-provider-openai.config.ts": 0.912,
+  "test/vitest/vitest.extension-providers.config.ts": 1.675,
+  "test/vitest/vitest.extension-qa.config.ts": 1.125,
+  "test/vitest/vitest.extension-signal.config.ts": 1.307,
+  "test/vitest/vitest.extension-voice-call.config.ts": 0.486,
+  "test/vitest/vitest.extension-whatsapp.config.ts": 0.511,
+  "test/vitest/vitest.extension-zalo.config.ts": 0.523,
+  "test/vitest/vitest.extensions.config.ts": 0.642,
 };
-// A 34-file changed shard starved real-time watches and the no-output watchdog.
-// Keep serial, non-isolated Codex processes small enough for prompt output (#125768, #125839).
-const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 12;
+const EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS: Record<string, number> = {
+  "test/vitest/vitest.extension-slack.config.ts": 1.375,
+  "test/vitest/vitest.extension-telegram.config.ts": 5.061,
+};
+const CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP = 1.2;
+const CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 24;
+const CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT = 12;
 const MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT = 40;
-const TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT = 1;
+const TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT = 10;
 const TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT = 10;
 const EXTENSION_TEST_PROCESS_FILE_LIMITS = new Map<string, number>([
-  [
-    "test/vitest/vitest.extension-codex.config.ts",
-    // This non-isolated fileParallelism:false lane accumulates every mocked module graph.
-    // At ~166 files, one worker exhausted its heap during teardown (#124413).
-    CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT,
-  ],
-  // The non-isolated Matrix suite intentionally shares module state within a process.
-  // Bound its lifetime so Vite's transformed module graph cannot grow across the whole suite.
+  ["test/vitest/vitest.extension-codex.config.ts", CODEX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
   ["test/vitest/vitest.extension-matrix.config.ts", MATRIX_EXTENSION_TEST_PROCESS_FILE_LIMIT],
-  [
-    "test/vitest/vitest.extension-telegram.config.ts",
-    // isolate:true re-evaluates the Telegram graph per file. A second file in
-    // the same process stayed silent past the 300s CI watchdog (observed 2026-08,
-    // changed-extensions-config-14/15 on #123528).
-    TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT,
-  ],
+  ["test/vitest/vitest.extension-telegram.config.ts", TELEGRAM_EXTENSION_TEST_PROCESS_FILE_LIMIT],
 ]);
 const EXTENSION_TEST_JOB_FILE_LIMITS = new Map<string, number>([
-  // The 468-file catch-all took 528–829s on two detected CPUs. Six jobs leave
-  // room for checkout/setup without changing its non-isolated worker lifecycle.
   ["test/vitest/vitest.extensions.config.ts", 90],
-  // Run 33449014227: QA took 203s and isolated providers 271s on two detected
-  // CPUs. Reuse the job-only bound; Vitest keeps each config's file lifecycle.
   ["test/vitest/vitest.extension-qa.config.ts", 90],
   ["test/vitest/vitest.extension-providers.config.ts", 90],
-  // Bound Telegram CI jobs so isolate recycling stays inside one job instead
-  // of minting one runner per test file. Ten files keeps the worst job near
-  // 3 minutes (observed 2026-08: ~45s runner setup + ~7-24s per file) while
-  // halving the ~42-job fanout a Telegram-touching diff produced at five.
   ["test/vitest/vitest.extension-telegram.config.ts", TELEGRAM_EXTENSION_TEST_JOB_FILE_LIMIT],
 ]);
 const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> = [
@@ -145,6 +133,7 @@ const EXTENSION_TEST_CONFIG_ROUTES: Array<[(root: string) => boolean, string]> =
   [isMiscExtensionRoot, "test/vitest/vitest.extension-misc.config.ts"],
   [isMsTeamsExtensionRoot, "test/vitest/vitest.extension-msteams.config.ts"],
   [isQaExtensionRoot, "test/vitest/vitest.extension-qa.config.ts"],
+  [isDatabaseWorkerExtensionRoot, "test/vitest/vitest.extension-database-workers.config.ts"],
   [isTelegramExtensionRoot, "test/vitest/vitest.extension-telegram.config.ts"],
   [isVoiceCallExtensionRoot, "test/vitest/vitest.extension-voice-call.config.ts"],
   [isWhatsAppExtensionRoot, "test/vitest/vitest.extension-whatsapp.config.ts"],
@@ -162,20 +151,18 @@ function isPathInsideRepo(relativePath: string) {
 }
 
 function isSkippedTrackedTestFile(relativePath: string) {
-  return relativePath
-    .split("/")
-    .some((segment) => segment === "dist" || segment === "node_modules");
+  return (
+    isPluginControlUiPath(relativePath) ||
+    relativePath.split("/").some((segment) => segment === "dist" || segment === "node_modules")
+  );
 }
 
 let trackedRepoTestFiles: string[] | null | undefined;
-// Large checkouts exceed Node's 1 MiB spawnSync default. Preserve the Git inventory path;
-// ENOBUFS would otherwise trigger expensive extension-directory walks.
-export const GIT_LS_FILES_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
-
 export function listTrackedTestPlanFiles(cwd: string, pathspecs: readonly string[]) {
-  // Query only the planner-owned tree: a full-repo inventory can overflow
-  // spawnSync's buffer and either truncate the plan or force directory walks.
-  const result = spawnSync("git", ["ls-files", "--", ...pathspecs], {
+  if (!isGitWorktreeRoot(cwd)) {
+    return null;
+  }
+  const result = spawnSync("git", ["ls-files", "-z", "--", ...pathspecs], {
     cwd,
     encoding: "utf8",
     maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
@@ -184,15 +171,10 @@ export function listTrackedTestPlanFiles(cwd: string, pathspecs: readonly string
   if (result.status !== 0 || result.error) {
     return null;
   }
-  return result.stdout
-    .split("\n")
-    .map((line) => line.trim().replaceAll("\\", "/"))
-    .filter(Boolean);
+  return result.stdout.split("\0").filter(Boolean);
 }
 
 function loadTrackedRepoTestFiles() {
-  // Tracked repository metadata is immutable during one planner invocation.
-  // Reuse one inventory so broad extension plans do not fork Git per plugin.
   if (trackedRepoTestFiles === undefined) {
     trackedRepoTestFiles =
       listTrackedTestPlanFiles(repoRoot, TRACKED_EXTENSION_TEST_PATHSPECS)?.filter(
@@ -222,7 +204,7 @@ function listTrackedTestFiles(rootPath: string) {
   return trackedFiles.filter((file) => file.startsWith(rootPrefix));
 }
 
-function listFilesystemTestFiles(rootPath: string) {
+function listFilesystemTestFiles(rootPath: string, cwd = repoRoot) {
   const files = [];
   const stack = [rootPath];
 
@@ -233,6 +215,9 @@ function listFilesystemTestFiles(rootPath: string) {
     }
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const fullPath = path.join(current, entry.name);
+      if (isPluginControlUiPath(normalizeRelative(path.relative(cwd, fullPath)))) {
+        continue;
+      }
       if (entry.isDirectory()) {
         if (entry.name === "node_modules" || entry.name === "dist") {
           continue;
@@ -241,7 +226,7 @@ function listFilesystemTestFiles(rootPath: string) {
         continue;
       }
       if (entry.isFile() && (fullPath.endsWith(".test.ts") || fullPath.endsWith(".test.tsx"))) {
-        files.push(normalizeRelative(path.relative(repoRoot, fullPath)));
+        files.push(normalizeRelative(path.relative(cwd, fullPath)));
       }
     }
   }
@@ -249,9 +234,13 @@ function listFilesystemTestFiles(rootPath: string) {
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** List working-tree test files for extension roots, including new untracked tests. */
-export function listExtensionTestFilesForRoots(roots: string[]) {
-  const files = roots.flatMap((root) => listFilesystemTestFiles(path.join(repoRoot, root)));
+export function listExtensionTestFilesForRoots(roots: string[], cwd = repoRoot) {
+  const files = roots.flatMap((root) => {
+    const rootPath = path.join(cwd, root);
+    return fs.existsSync(rootPath) && fs.statSync(rootPath).isFile()
+      ? [root]
+      : listFilesystemTestFiles(rootPath, cwd);
+  });
   return [...new Set(files)].toSorted((left, right) => left.localeCompare(right));
 }
 
@@ -261,21 +250,36 @@ function uniqueSortedTargets(targets: string[]) {
 
 function splitTargetsByFileLimit(targets: string[], maxFilesPerChunk: number) {
   const orderedTargets = uniqueSortedTargets(targets);
+  if (orderedTargets.length === 0) {
+    return [];
+  }
   if (orderedTargets.length <= maxFilesPerChunk) {
     return [orderedTargets];
   }
 
-  const chunkCount = Math.ceil(orderedTargets.length / maxFilesPerChunk);
-  const baseSize = Math.floor(orderedTargets.length / chunkCount);
-  const remainder = orderedTargets.length % chunkCount;
-  const chunks = [];
-  let offset = 0;
-  for (let index = 0; index < chunkCount; index += 1) {
-    const chunkSize = baseSize + (index < remainder ? 1 : 0);
-    chunks.push(orderedTargets.slice(offset, offset + chunkSize));
-    offset += chunkSize;
+  return splitTestTargetChunks(orderedTargets, Math.ceil(orderedTargets.length / maxFilesPerChunk));
+}
+
+export const DATABASE_WORKER_CONFIG = "test/vitest/vitest.extension-database-workers.config.ts";
+export const DATABASE_WORKER_TEST_JOB_FILE_LIMIT = 20;
+
+function splitWorkerTargetsByOriginalConfig(
+  targets: string[],
+  split: (config: string, files: string[]) => string[][],
+) {
+  const groups = new Map<string, string[]>();
+  for (const target of uniqueSortedTargets(targets)) {
+    const config = resolveExtensionTestConfig(target.split("/").slice(0, 2).join("/"));
+    const group = groups.get(config) ?? [];
+    group.push(target);
+    groups.set(config, group);
   }
-  return chunks;
+  return [...groups].flatMap(([config, files]) => {
+    if (config === "test/vitest/vitest.extension-codex.config.ts") {
+      return splitTargetsByFileLimit(files, CODEX_DATABASE_WORKER_TEST_PROCESS_FILE_LIMIT);
+    }
+    return config === DATABASE_WORKER_CONFIG ? [files] : split(config, files);
+  });
 }
 
 function resolveExtensionTestJobFileLimit(config: string) {
@@ -284,42 +288,131 @@ function resolveExtensionTestJobFileLimit(config: string) {
   );
 }
 
-/** Split an extension config's test files across bounded process lifetimes when required. */
-export function splitExtensionTestProcessTargets(config: string, targets: string[]) {
+export function splitExtensionTestProcessTargets(config: string, targets: string[]): string[][] {
+  if (config === DATABASE_WORKER_CONFIG) {
+    return splitWorkerTargetsByOriginalConfig(
+      targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
+      (originalConfig, files) =>
+        originalConfig === "test/vitest/vitest.extension-telegram.config.ts"
+          ? files.map((file) => [file])
+          : splitExtensionTestProcessTargets(originalConfig, files),
+    );
+  }
   const maxFilesPerProcess = EXTENSION_TEST_PROCESS_FILE_LIMITS.get(config);
   return maxFilesPerProcess
-    ? splitTargetsByFileLimit(targets, maxFilesPerProcess)
+    ? splitTargetsByFileLimit(
+        targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
+        maxFilesPerProcess,
+      )
     : [uniqueSortedTargets(targets)];
 }
 
-/** Split an extension config's test files across CI jobs without changing process lifetime. */
+export function canOverlapTelegramSingletonProcesses(
+  config: string,
+  files: readonly string[] | null | undefined,
+): boolean {
+  if (
+    config !== DATABASE_WORKER_CONFIG ||
+    !isRuntimePlacementIncludePatterns(files) ||
+    files.length < 2 ||
+    !files.every((file) => file.startsWith("extensions/telegram/")) ||
+    resolveVitestPretestBuildMode([{ configs: [config], includePatterns: files }]) !== undefined
+  ) {
+    return false;
+  }
+  const processes = splitExtensionTestProcessTargets(config, [...files]);
+  return processes.length === files.length && processes.every((process) => process.length === 1);
+}
+
 export function splitExtensionTestJobTargets(config: string, targets: string[]) {
+  if (config === DATABASE_WORKER_CONFIG) {
+    return splitWorkerTargetsByOriginalConfig(
+      targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
+      splitExtensionTestJobTargets,
+    ).flatMap((files) => splitTargetsByFileLimit(files, DATABASE_WORKER_TEST_JOB_FILE_LIMIT));
+  }
   const maxFilesPerJob = resolveExtensionTestJobFileLimit(config);
   return maxFilesPerJob
-    ? splitTargetsByFileLimit(targets, maxFilesPerJob)
+    ? splitTargetsByFileLimit(
+        targets.filter((file) => !isSharedVitestExcludedPath(file, BUNDLED_PLUGIN_ROOT_DIR)),
+        maxFilesPerJob,
+      )
     : [uniqueSortedTargets(targets)];
 }
 
-/** Whether a Vitest invocation can safely be split into independent one-shot processes. */
-export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: string[] = []) {
-  // Passthrough options can carry suite-wide semantics such as bail thresholds,
-  // filtering, watch state, or shared artifacts. Only plain one-shot runs are splittable.
-  return EXTENSION_TEST_PROCESS_FILE_LIMITS.has(config) && vitestArgs.length === 0;
+export function groupScheduledExtensionRuntimeTargets(
+  chunks: string[][],
+  protectedPrefix: number,
+): string[][] {
+  const movable = chunks.slice(protectedPrefix);
+  const modes = new Map(
+    movable
+      .flat()
+      .map((file) => [file, resolveVitestPretestBuildMode([{ includePatterns: [file] }])]),
+  );
+  const runtimeChunks = new Set(
+    movable.filter(
+      (files) =>
+        files.some((file) => modes.get(file) === "runtime") &&
+        files.every((file) => modes.get(file) !== "private-qa"),
+    ),
+  );
+  if (runtimeChunks.size < 2) {
+    return chunks;
+  }
+  const files = [...runtimeChunks].flat();
+  const runtimeFirst = [
+    ...files.filter((file) => modes.get(file) === "runtime"),
+    ...files.filter((file) => modes.get(file) !== "runtime"),
+  ];
+  let offset = 0;
+  return chunks.map((chunk) => {
+    if (!runtimeChunks.has(chunk)) {
+      return chunk;
+    }
+    const next = uniqueSortedTargets(runtimeFirst.slice(offset, offset + chunk.length));
+    offset += chunk.length;
+    return next;
+  });
 }
 
-/** Resolve process targets for an extension config, expanding roots only when it is bounded. */
+export function shouldSplitExtensionTestProcesses(config: string, vitestArgs: string[] = []) {
+  if (config !== DATABASE_WORKER_CONFIG && !EXTENSION_TEST_PROCESS_FILE_LIMITS.has(config)) {
+    return false;
+  }
+  for (let index = 0; index < vitestArgs.length; index++) {
+    const option = /^(--retry|--exclude)(?:=(.+))?$/u.exec(vitestArgs[index]!);
+    if (!option) {
+      return false;
+    }
+    const value = option[2] ?? vitestArgs[++index];
+    if (!value || value.startsWith("-")) {
+      return false;
+    }
+    if (option[1] === "--retry" ? !/^\d+$/u.test(value) : /[*!?[\]{}()]/u.test(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function createExtensionTestProcessTargetChunks(
   config: string,
   roots: string[],
   vitestArgs: string[] = [],
+  cwd = repoRoot,
 ) {
   if (!shouldSplitExtensionTestProcesses(config, vitestArgs)) {
     return [roots];
   }
-  // Explicit file targets replace Vitest's root discovery, so inventory the working tree.
-  // Otherwise a newly authored untracked test would silently disappear from a broad run.
-  const testFiles = listExtensionTestFilesForRoots(roots);
-  return testFiles.length > 0 ? splitExtensionTestProcessTargets(config, testFiles) : [roots];
+  const discoveredFiles = listExtensionTestFilesForRoots(roots, cwd);
+  if (discoveredFiles.length === 0) {
+    return [roots];
+  }
+  const testFiles = discoveredFiles.filter(
+    (file) => config === DATABASE_WORKER_CONFIG || !databaseWorkerExtensionTestFiles.includes(file),
+  );
+  return splitExtensionTestProcessTargets(config, testFiles);
 }
 
 function countTestFiles(rootPath: string) {
@@ -331,13 +424,99 @@ function countTestFiles(rootPath: string) {
   return listFilesystemTestFiles(rootPath).length;
 }
 
-export function estimateExtensionTestCost(config: string, testFileCount: number) {
-  const multiplier = EXTENSION_TEST_COST_MULTIPLIERS[config] ?? 1;
-  return Math.max(1, Math.ceil(testFileCount * multiplier));
+export function createExtensionTestTimingKey(
+  config: string,
+  files: readonly string[],
+  env: Readonly<Record<string, string>> = { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+  kind: "envelope" | "singleton-invocation" | "wrapper-overhead" = "envelope",
+): string | undefined {
+  if (
+    !/^test\/vitest\/vitest\.extensions?(?:-[^/]+)?\.config\.ts$/u.test(config) ||
+    (kind === "wrapper-overhead"
+      ? files.length !== 0
+      : !isRuntimePlacementIncludePatterns(files) ||
+        (kind === "singleton-invocation" && files.length !== 1)) ||
+    !/^[1-9]\d*$/u.test(env.OPENCLAW_VITEST_MAX_WORKERS ?? "")
+  ) {
+    return undefined;
+  }
+  const timingEnv: Record<string, string> = { ...env };
+  if (timingEnv.OPENCLAW_TEST_PROJECTS_PARALLEL === "1") {
+    delete timingEnv.OPENCLAW_TEST_PROJECTS_PARALLEL;
+  }
+  return createCompactSplitTimingGeneration({
+    configs: [config],
+    env: timingEnv,
+    parentShardName: `extension-test:${config}#workers-${env.OPENCLAW_VITEST_MAX_WORKERS}${kind === "envelope" ? "" : `#${kind}`}`,
+    stripes: [files],
+  }).timingKeys[0];
 }
 
-/** Resolve the dedicated Vitest config for an extension root. */
-export function resolveExtensionTestConfig(root: string) {
+export function estimateExtensionTestCost(
+  config: string,
+  testFileCount: number,
+  files: readonly string[] = [],
+  env: Readonly<Record<string, string>> = { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+) {
+  if (env.OPENCLAW_TEST_PROJECTS_PARALLEL === "2") {
+    const key =
+      files.length === testFileCount ? createExtensionTestTimingKey(config, files, env) : undefined;
+    const measured = key ? readCompactGroupTimings("blacksmith")[key] : undefined;
+    if (measured !== undefined) {
+      return Math.max(1, Math.ceil(measured));
+    }
+    const { OPENCLAW_TEST_PROJECTS_PARALLEL: _parallel, ...serialEnv } = env;
+    return estimateExtensionTestCost(config, testFileCount, files, serialEnv);
+  }
+  const serialReference = EXTENSION_TEST_SERIAL_REFERENCE_COST_MULTIPLIERS[config];
+  const multiplier =
+    serialReference !== undefined && testFileCount <= 1
+      ? serialReference
+      : (EXTENSION_TEST_COST_MULTIPLIERS[config] ??
+        (serialReference === undefined
+          ? 1
+          : serialReference / CONSERVATIVE_EXTENSION_PARALLEL_SPEEDUP));
+  const appServerFiles =
+    config === DATABASE_WORKER_CONFIG
+      ? files.filter((file) => file.startsWith("extensions/codex/src/app-server/")).length
+      : 0;
+  const key =
+    files.length === testFileCount ? createExtensionTestTimingKey(config, files, env) : undefined;
+  const timings = readCompactGroupTimings("blacksmith");
+  const measured = key ? timings[key] : undefined;
+  const processes = key ? splitExtensionTestProcessTargets(config, [...files]) : [];
+  let singletonSeconds = 0;
+  if (processes.length === files.length && processes.every((process) => process.length === 1)) {
+    let observed = false;
+    for (const file of files) {
+      const fileKey = createExtensionTestTimingKey(config, [file], env, "singleton-invocation")!;
+      const fileSeconds = timings[fileKey];
+      observed ||= fileSeconds !== undefined;
+      singletonSeconds += Math.max(
+        fileSeconds ?? 0,
+        config === DATABASE_WORKER_CONFIG && file.startsWith("extensions/codex/src/app-server/")
+          ? 17.31
+          : multiplier,
+      );
+    }
+    const overheadKey = createExtensionTestTimingKey(config, [], env, "wrapper-overhead");
+    singletonSeconds = observed
+      ? singletonSeconds + (overheadKey ? (timings[overheadKey] ?? 0) : 0)
+      : 0;
+  }
+  return Math.max(
+    1,
+    measured ?? 0,
+    Math.ceil(singletonSeconds),
+    Math.ceil(testFileCount * multiplier + appServerFiles * (17.31 - multiplier)),
+  );
+}
+
+export function resolveExtensionTestConfig(target: string) {
+  if (databaseWorkerExtensionTestFiles.includes(target)) {
+    return "test/vitest/vitest.extension-database-workers.config.ts";
+  }
+  const root = target.split("/").slice(0, 2).join("/");
   const splitChannelShard = resolveSplitChannelExtensionShard(root);
   if (splitChannelShard) {
     return splitChannelShard.config;
@@ -351,12 +530,12 @@ export function resolveExtensionTestConfig(root: string) {
 function resolveExtensionDirectory(targetArg: string | undefined, cwd = process.cwd()) {
   if (targetArg) {
     const asGiven = path.resolve(cwd, targetArg);
-    if (fs.existsSync(path.join(asGiven, "package.json"))) {
+    if (hasExtensionMetadata(asGiven)) {
       return asGiven;
     }
 
     const byName = path.join(repoRoot, BUNDLED_PLUGIN_ROOT_DIR, targetArg);
-    if (fs.existsSync(path.join(byName, "package.json"))) {
+    if (hasExtensionMetadata(byName)) {
       return byName;
     }
 
@@ -369,7 +548,7 @@ function resolveExtensionDirectory(targetArg: string | undefined, cwd = process.
   while (true) {
     if (
       normalizeRelative(path.relative(repoRoot, current)).startsWith(BUNDLED_PLUGIN_PATH_PREFIX) &&
-      fs.existsSync(path.join(current, "package.json"))
+      hasExtensionMetadata(current)
     ) {
       return current;
     }
@@ -385,7 +564,6 @@ function resolveExtensionDirectory(targetArg: string | undefined, cwd = process.
   );
 }
 
-/** Resolve the Vitest configs, files, and estimated cost for one extension target. */
 export function resolveExtensionTestPlan(params: { cwd?: string; targetArg?: string } = {}) {
   const cwd = params.cwd ?? process.cwd();
   const targetArg = params.targetArg;
@@ -400,7 +578,27 @@ export function resolveExtensionTestPlan(params: { cwd?: string; targetArg?: str
     (sum, root) => sum + countTestFiles(path.join(repoRoot, root)),
     0,
   );
-  const estimatedCost = estimateExtensionTestCost(config, testFileCount);
+  const workerFiles = databaseWorkerExtensionTestFiles.filter(
+    (file) =>
+      file.startsWith(`${relativeExtensionDir}/`) && fs.existsSync(path.join(repoRoot, file)),
+  );
+  const groups = [{ config, roots, testFileCount: testFileCount - workerFiles.length }];
+  if (workerFiles.length > 0) {
+    groups.push({
+      config: resolveExtensionTestConfig(workerFiles[0]!),
+      roots: workerFiles,
+      testFileCount: workerFiles.length,
+    });
+  }
+  const planGroups = groups
+    .filter((group) => group.testFileCount > 0)
+    .map((group) =>
+      Object.assign({}, group, {
+        extensionIds: [extensionId],
+        estimatedCost: estimateExtensionTestCost(group.config, group.testFileCount, group.roots),
+      }),
+    );
+  const estimatedCost = planGroups.reduce((sum, group) => sum + group.estimatedCost, 0);
 
   return {
     config,
@@ -408,6 +606,7 @@ export function resolveExtensionTestPlan(params: { cwd?: string; targetArg?: str
     extensionDir: relativeExtensionDir,
     extensionId,
     hasTests: testFileCount > 0,
+    planGroups,
     roots,
     testFileCount,
   };
@@ -424,7 +623,7 @@ export function mergeExtensionTestPlans(plans: ResolvedExtensionTestPlan[]): Ext
     .map((plan) => plan.extensionId)
     .toSorted((left, right) => left.localeCompare(right));
 
-  for (const plan of testPlans) {
+  for (const plan of testPlans.flatMap((entry) => entry.planGroups)) {
     const current = groupsByConfig.get(plan.config) ?? {
       config: plan.config,
       extensionIds: [],
@@ -433,7 +632,7 @@ export function mergeExtensionTestPlans(plans: ResolvedExtensionTestPlan[]): Ext
       testFileCount: 0,
     };
 
-    current.extensionIds.push(plan.extensionId);
+    current.extensionIds.push(...plan.extensionIds);
     current.roots.push(...plan.roots);
     current.estimatedCost += plan.estimatedCost;
     current.testFileCount += plan.testFileCount;
@@ -462,7 +661,6 @@ export function mergeExtensionTestPlans(plans: ResolvedExtensionTestPlan[]): Ext
   };
 }
 
-/** Resolve a combined extension test plan for explicit or all available extension ids. */
 export function resolveExtensionBatchPlan(params: { cwd?: string; extensionIds?: string[] } = {}) {
   const cwd = params.cwd ?? process.cwd();
   const hasExplicitExtensionIds = params.extensionIds !== undefined;
@@ -494,7 +692,6 @@ function pickLeastLoadedShard(shards: PendingExtensionTestShard[]) {
   });
 }
 
-/** Create balanced extension test shards from per-extension plans. */
 export function createExtensionTestShards(
   params: { cwd?: string; extensionIds?: string[]; shardCount?: number | string } = {},
 ): ExtensionTestShard[] {

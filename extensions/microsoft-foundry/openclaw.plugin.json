@@ -1,10 +1,14 @@
 {
   "id": "microsoft-foundry",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["microsoft-foundry"],
+  "providerNames": {
+    "microsoft-foundry": "Microsoft Foundry"
+  },
   "setup": {
     "providers": [
       {

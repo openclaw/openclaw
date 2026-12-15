@@ -1,49 +1,26 @@
 import { toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
-import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import WebSocket from "ws";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { sha256Hex, signDeviceRequest, utf8 } from "../protocol/index.js";
 import type { Envelope, SignedReceipt } from "../protocol/index.js";
+import { ReefRelayUnavailableError, redactReefRelayErrorMessage } from "./transport-errors.js";
 import type { InboxEntry, ReefKeys, RelayFriend } from "./types.js";
 
 type FetchLike = typeof fetch;
 
-// Relay JSON is untrusted network input. Cap success bodies at the shared
-// provider default and keep error bodies smaller so a hostile relay cannot
-// force unbounded allocation through response.json().
 const REEF_RELAY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const REEF_RELAY_ERROR_JSON_MAX_BYTES = 64 * 1024;
 const REEF_RELAY_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
-// Relay envelopes are capped at 48 KiB. Leave room for inbox metadata while
-// rejecting oversized or compressed frames before ws materializes the message.
 const REEF_RELAY_WEBSOCKET_MAX_PAYLOAD_BYTES = 64 * 1024;
-// A reconnect recovers dropped frames from REST, so keep only a bounded live
-// window while catch-up or entry dispatch is busy. At the payload cap this
-// limits retained frame data to roughly 16 MiB per connection.
 const REEF_INBOX_LIVE_BUFFER_MAX_ENTRIES = 256;
-// Stalled TCP peers that never complete the HTTP upgrade would otherwise hang
-// forever — ws defaults to no handshakeTimeout. Match sibling channel WS budgets.
+const REEF_INBOX_REST_PAGE_SIZE = 200;
 const REEF_WS_HANDSHAKE_MS = 30_000;
-// The relay answers a literal "ping" with "pong". Long-idle inbox sockets get
-// cut without a close frame on some network paths (observed as periodic 1006
-// reconnects); the keepalive both prevents the idle cut and detects a dead
-// link within two intervals instead of waiting for the next relay push.
 const REEF_INBOX_KEEPALIVE_MS = 45_000;
-// Cover headers and body consumption. A relay that accepts the request but
-// stops producing bytes must not pin inbox recovery forever.
 const REEF_RELAY_REQUEST_TIMEOUT_MS = 15_000;
-
-function redactReefRelayErrorMessage(message: string, secrets: readonly string[]): string {
-  let redacted = message;
-  for (const secret of secrets) {
-    if (secret.length > 0) {
-      redacted = redacted.replaceAll(secret, "<redacted>");
-    }
-  }
-  return redactSensitiveText(redacted, { mode: "tools" });
-}
 
 export class ReefRelayError extends Error {
   constructor(
@@ -65,13 +42,6 @@ export class ReefProtocolCompatibilityError extends ReefRelayError {
   ) {
     super(status, message, code);
     this.name = "ReefProtocolCompatibilityError";
-  }
-}
-
-class ReefRelayUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "ReefRelayUnavailableError";
   }
 }
 
@@ -108,8 +78,6 @@ async function readReefRelaySuccessJson<T>(response: Response, signal?: AbortSig
     if (signal?.aborted) {
       throw signal.reason;
     }
-    // Undici surfaces socket loss during response-body consumption as a
-    // TypeError even though fetch already resolved with response headers.
     if (error instanceof TypeError) {
       throw new ReefRelayUnavailableError(error);
     }
@@ -118,9 +86,6 @@ async function readReefRelaySuccessJson<T>(response: Response, signal?: AbortSig
 }
 
 export class ReefTransportClient {
-  // Ed25519 is deterministic: identical (method, path, ts, body) requests produce
-  // identical signatures, which collide with the relay's replay key. Keep ts
-  // strictly monotonic per client so back-to-back identical requests stay unique.
   private lastTs = 0;
 
   constructor(
@@ -194,29 +159,23 @@ export class ReefTransportClient {
     try {
       result = await this.signed("POST", "/v1/friends/respond", request, signal);
     } catch (error) {
-      if (
-        error instanceof ReefRelayError &&
-        error.status === 400 &&
-        error.code === "invalid_request"
-      ) {
-        throw new ReefProtocolCompatibilityError(
-          400,
-          error.code,
-          "reef-relay",
-          "The Reef relay is likely incompatible or outdated. Update OpenClaw and the Reef relay together, then approve the fresh pairing challenge again.",
-        );
-      }
-      if (
-        error instanceof ReefRelayError &&
-        error.status === 409 &&
-        error.code === "client_upgrade_required"
-      ) {
-        throw new ReefProtocolCompatibilityError(
-          409,
-          error.code,
-          "openclaw-client",
-          "OpenClaw is outdated for this Reef relay. Update OpenClaw, then approve the fresh pairing challenge again.",
-        );
+      if (error instanceof ReefRelayError) {
+        if (error.status === 400 && error.code === "invalid_request") {
+          throw new ReefProtocolCompatibilityError(
+            400,
+            error.code,
+            "reef-relay",
+            "The Reef relay is likely incompatible or outdated. Update OpenClaw and the Reef relay together, then approve the fresh pairing challenge again.",
+          );
+        }
+        if (error.status === 409 && error.code === "client_upgrade_required") {
+          throw new ReefProtocolCompatibilityError(
+            409,
+            error.code,
+            "openclaw-client",
+            "OpenClaw is outdated for this Reef relay. Update OpenClaw, then approve the fresh pairing challenge again.",
+          );
+        }
       }
       throw error;
     }
@@ -236,8 +195,16 @@ export class ReefTransportClient {
     peer: string,
     envelope: Envelope,
     signal?: AbortSignal,
+    assertCurrent?: () => void,
   ): Promise<{ id: string; status: string }> {
-    return this.signed("POST", `/v1/mail/${encodeURIComponent(peer)}`, envelope, signal);
+    return this.signed(
+      "POST",
+      `/v1/mail/${encodeURIComponent(peer)}`,
+      envelope,
+      signal,
+      [],
+      assertCurrent,
+    );
   }
   acknowledge(peer: string, id: string, receipt: SignedReceipt): Promise<{ result: string }> {
     return this.signed("POST", `/v1/mail/${encodeURIComponent(peer)}/ack`, { id, receipt });
@@ -263,6 +230,7 @@ export class ReefTransportClient {
     body?: unknown,
     signal?: AbortSignal,
     secrets: readonly string[] = [],
+    assertCurrent?: () => void,
   ): Promise<T> {
     const bytes = body === undefined ? new Uint8Array() : utf8(JSON.stringify(body));
     const auth = this.auth(path, bytes, method);
@@ -277,6 +245,7 @@ export class ReefTransportClient {
       },
       signal,
       [auth.signature, ...secrets],
+      assertCurrent,
     );
   }
 
@@ -313,7 +282,9 @@ export class ReefTransportClient {
     headers: Record<string, string>,
     signal?: AbortSignal,
     secrets: readonly string[] = [],
+    assertCurrent?: () => void,
   ): Promise<T> {
+    const effect = captureEffectAuthority();
     const url = new URL(path, this.relayUrl).toString();
     const timeout = buildTimeoutAbortSignal({
       timeoutMs: this.requestTimeoutMs,
@@ -323,14 +294,27 @@ export class ReefTransportClient {
     });
     try {
       let response: Response;
+      let initiated = false;
       try {
-        response = await this.fetcher(url, {
-          method,
-          headers: { ...headers, ...(bytes.length ? { "content-type": "application/json" } : {}) },
-          ...(bytes.length ? { body: bytes as BodyInit } : {}),
-          signal: timeout.signal,
-        });
+        const initiate = () => {
+          timeout.signal?.throwIfAborted();
+          assertCurrent?.();
+          initiated = true;
+          return this.fetcher(url, {
+            method,
+            headers: {
+              ...headers,
+              ...(bytes.length ? { "content-type": "application/json" } : {}),
+            },
+            ...(bytes.length ? { body: bytes as BodyInit } : {}),
+            signal: timeout.signal,
+          });
+        };
+        response = await effect.initiate(initiate);
       } catch (error) {
+        if (!initiated) {
+          throw error;
+        }
         if (timeout.signal?.aborted) {
           throw timeout.signal.reason;
         }
@@ -353,8 +337,6 @@ export class ReefTransportClient {
           if (timeout.signal?.aborted) {
             throw timeout.signal.reason;
           }
-          // Keep the status fallback when the error body is missing, malformed,
-          // or oversized; callers still get a typed ReefRelayError.
         }
         throw new ReefRelayError(response.status, message, code);
       }
@@ -381,14 +363,9 @@ export interface WebSocketLike {
   ): void;
   send(data: string): void;
   close(): void;
+  terminate(): void;
 }
 
-/**
- * An inbox entry whose processing parked instead of completing: a pending owner
- * review, or a transient guard failure. The entry stays un-acked at the relay,
- * the durable cursor holds before it, and the next poll re-attempts it. The
- * socket stays up and no error surfaces — this is a waiting state, not a fault.
- */
 export class ReefInboxEntryParkedError extends Error {
   constructor(message: string) {
     super(message);
@@ -398,7 +375,7 @@ export class ReefInboxEntryParkedError extends Error {
 
 interface ReefInboxConnectionOptions {
   initialCursor?: number;
-  persistCursor?: (cursor: number) => void;
+  persistCursor?: ((cursor: number) => void) | ((cursor: number) => Promise<void>);
   onState?: (state: "connected" | "disconnected") => void;
   onError?: (error: Error) => void;
 }
@@ -413,34 +390,12 @@ export function createReefWebSocket(
   });
 }
 
-export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve) => {
-    if (signal?.aborted) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(done, ms);
-    function done(): void {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    }
-    signal?.addEventListener("abort", done, { once: true });
-  });
-}
-
 export class ReefInboxConnection {
   private cursor: number;
-  // Entry dispatch remains serial across socket replacements. A closed socket
-  // can be replaced immediately while its in-flight pull finishes, without a
-  // second connection concurrently delivering the same durable cursor range.
   private processing = Promise.resolve();
   private stopped = false;
-  // While a parked entry freezes the durable cursor, entries completed above it
-  // (receipts stay in the relay mailbox until retention) would be re-pulled
-  // every poll. This in-memory record keeps re-attempts scoped to the parked
-  // entry; it is pruned as the cursor advances and bounded by the relay's
-  // per-handle mailbox cap.
+  private parked = false;
+  private reconciledThrough = 0;
   private readonly processedAboveCursor = new Set<number>();
   constructor(
     readonly client: ReefTransportClient,
@@ -459,22 +414,16 @@ export class ReefInboxConnection {
     let delay = 250;
     for (;;) {
       if (this.stopped || signal?.aborted) {
-        // An error callback may abort after live() already detached its listener.
-        // Do not return control until every older socket's serial work is quiescent.
         await this.processing;
         return;
       }
       try {
-        // Establish the live feed first. live() buffers frames behind the REST
-        // catch-up, so a slow backlog cannot make a healthy socket look offline.
         await this.live(signal, () => {
-          // A socket that completed catch-up is healthy. Future disconnects
-          // start from the short delay instead of inheriting old failures.
           delay = 250;
         });
       } catch (error) {
         this.options.onError?.(asError(error));
-        await abortableSleep(delay, signal);
+        await sleepWithAbort(delay, signal).catch(() => {});
         delay = Math.min(delay * 2, 30_000);
       }
     }
@@ -493,8 +442,10 @@ export class ReefInboxConnection {
         throw new Error("invalid Reef relay inbox cursor");
       }
       const previous = this.cursor;
-      await this.processEntries(page.entries, page.cursor, signal);
+      const parked = await this.processEntries(page.entries, page.cursor, signal);
+      signal?.throwIfAborted();
       if (!page.entries.length || this.cursor === previous) {
+        this.parked = parked;
         return;
       }
     }
@@ -504,7 +455,7 @@ export class ReefInboxConnection {
     entries: readonly InboxEntry[],
     cursor?: number,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let highestSequence = 0;
     for (const entry of entries) {
       if (!Number.isSafeInteger(entry.seq) || entry.seq < 1) {
@@ -512,57 +463,52 @@ export class ReefInboxConnection {
       }
       highestSequence = Math.max(highestSequence, entry.seq);
     }
-    // Validate the complete REST page before dispatch. Delivery and cursor
-    // persistence are irreversible, so a contradictory page must have no side effects.
     if (cursor !== undefined && entries.length > 0 && cursor !== highestSequence) {
       throw new Error("Reef relay inbox cursor does not match its entries");
     }
     const fresh = entries.toSorted((left, right) => left.seq - right.seq);
-    if (fresh.length === 0) {
-      if (cursor !== undefined) {
-        this.advanceCursor(cursor);
-      }
-      return;
-    }
-    // A parked entry (pending review, transient guard failure) stays un-acked
-    // at the relay and must be pulled again, so the durable cursor freezes
-    // before it. Later entries still process now — acknowledged ones leave the
-    // relay mailbox, so redelivery cycles only re-pull the parked entry.
-    let parked = false;
+    let parked = cursor === undefined && this.parked;
     for (const entry of fresh) {
-      if (entry.seq <= this.cursor || this.processedAboveCursor.has(entry.seq)) {
+      if (
+        entry.seq <= this.cursor ||
+        (cursor === undefined && entry.seq <= this.reconciledThrough)
+      ) {
         continue;
       }
       signal?.throwIfAborted();
-      try {
-        await this.onEntries([entry]);
-      } catch (error) {
-        if (error instanceof ReefInboxEntryParkedError) {
-          parked = true;
-          continue;
+      if (!this.processedAboveCursor.has(entry.seq)) {
+        try {
+          await this.onEntries([entry]);
+        } catch (error) {
+          if (error instanceof ReefInboxEntryParkedError) {
+            this.parked = parked = true;
+            continue;
+          }
+          throw error;
         }
-        throw error;
       }
-      // A completed handler has consumed the entry even if shutdown arrived
-      // while it ran. Persist it before the next abort check to avoid replay.
       if (parked) {
         this.processedAboveCursor.add(entry.seq);
       } else {
-        this.advanceCursor(entry.seq);
-        // A resolved park may leave completed entries recorded above the
-        // cursor; fold the contiguous run in so the durable cursor catches up.
-        while (this.processedAboveCursor.has(this.cursor + 1)) {
-          this.advanceCursor(this.cursor + 1);
-        }
+        await this.advanceCursor(entry.seq);
       }
     }
+    if (cursor !== undefined) {
+      const retained = new Set(fresh.map((entry) => entry.seq));
+      this.reconciledThrough = Math.max(this.reconciledThrough, cursor);
+      for (const seq of this.processedAboveCursor) {
+        if ((seq <= cursor || fresh.length < REEF_INBOX_REST_PAGE_SIZE) && !retained.has(seq)) {
+          this.processedAboveCursor.delete(seq);
+          this.reconciledThrough = Math.max(this.reconciledThrough, seq);
+        }
+      }
+      if (fresh.length === 0) {
+        await this.advanceCursor(this.reconciledThrough);
+      }
+    }
+    return parked;
   }
 
-  /**
-   * Re-attempts parked entries over REST while the live socket stays up. The
-   * reconcile loop calls this; after an owner decides a review (or a guard
-   * outage ends) the next poll completes the delivery.
-   */
   async poll(signal?: AbortSignal): Promise<void> {
     if (this.stopped || signal?.aborted) {
       return;
@@ -570,11 +516,14 @@ export class ReefInboxConnection {
     await this.serialize(() => this.drain(signal));
   }
 
-  private advanceCursor(cursor: number): void {
+  private async advanceCursor(cursor: number): Promise<void> {
     if (cursor <= this.cursor) {
       return;
     }
-    this.options.persistCursor?.(cursor);
+    await this.options.persistCursor?.(cursor);
+    if (cursor <= this.cursor) {
+      return;
+    }
     this.cursor = cursor;
     for (const seq of this.processedAboveCursor) {
       if (seq <= cursor) {
@@ -585,8 +534,6 @@ export class ReefInboxConnection {
 
   private serialize(task: () => Promise<void>): Promise<void> {
     const scheduled = this.processing.then(task);
-    // Keep the shared serial tail usable after a socket-local failure. The
-    // caller still observes scheduled's rejection and tears down that socket.
     this.processing = scheduled.catch(() => {});
     return scheduled;
   }
@@ -596,10 +543,10 @@ export class ReefInboxConnection {
       const url = this.client.websocketUrl();
       const signature = new URL(url).searchParams.get("sig") ?? "";
       const socket = this.webSocketFactory(url);
+      const closed = new Promise<void>((done) => {
+        socket.addEventListener("close", () => done());
+      });
       const workAbort = new AbortController();
-      // Emit each state transition at most once per socket and never after this
-      // invocation settles, so late events from an abandoned socket cannot
-      // overwrite the lifecycle state of its replacement (or of a stopped channel).
       let finished = false;
       let disconnected = false;
       let aborting = false;
@@ -615,9 +562,7 @@ export class ReefInboxConnection {
         }
         aborting = true;
         markDisconnected();
-        socket.close();
-        // Older socket work can still own the shared serial tail. Waiting here
-        // prevents a replacement channel from dispatching the same cursor range.
+        socket.terminate();
         void this.processing.then(
           () => finish(),
           () => finish(),
@@ -632,11 +577,7 @@ export class ReefInboxConnection {
           clearInterval(keepalive);
         }
         signal?.removeEventListener("abort", abortListener);
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
+        void closed.then(() => (error ? reject(error) : resolve()));
       };
       const markDisconnected = () => {
         if (disconnected) {
@@ -652,14 +593,12 @@ export class ReefInboxConnection {
           return;
         }
         markDisconnected();
-        // An abort waits for the class-wide serial tail. A close event emitted
-        // synchronously by socket.close() must not finish this invocation early.
         if (aborting) {
           return;
         }
         finish(error);
         if (error) {
-          socket.close();
+          socket.terminate();
         }
       };
       const pump = () => {
@@ -716,7 +655,6 @@ export class ReefInboxConnection {
           if (disconnected || finished) {
             return;
           }
-          // An unanswered ping means the link died without a close frame.
           if (awaitingPong) {
             disconnect(new Error("reef inbox keepalive timed out"));
             return;
@@ -754,8 +692,6 @@ export class ReefInboxConnection {
           disconnect(asError(error));
         }
       });
-      // Socket state is independent of a slow REST pull or entry handler. Mark
-      // it disconnected now; the shared serial tail preserves ordered recovery.
       socket.addEventListener("close", (event) => {
         if (aborting || finished) {
           return;

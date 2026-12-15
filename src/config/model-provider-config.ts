@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderRouteOverridePresence } from "../plugin-sdk/provider-model-types.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
@@ -9,119 +10,92 @@ type MergedModelProviderEntry = {
   providerConfig: ModelProviderConfig;
 };
 
-const BUILT_IN_MODEL_PROVIDER_OVERLAY_IDS = new Set([
-  "amazon-bedrock",
-  "amazon-bedrock-mantle",
-  "anthropic",
-  "anthropic-vertex",
-  "arcee",
-  "azure-openai-responses",
-  "byteplus",
-  "byteplus-plan",
-  "cerebras",
-  "chutes",
-  "claude-cli",
-  "clawrouter",
-  "cloudflare-ai-gateway",
-  "codex",
-  "comfy",
-  "copilot-proxy",
-  "dashscope",
-  "deepinfra",
-  "deepseek",
-  "fal",
-  "fireworks",
-  "github-copilot",
-  "gmi",
-  "gmi-cloud",
-  "gmicloud",
-  "google",
-  "google-antigravity",
-  "google-gemini-cli",
-  "google-vertex",
-  "groq",
-  "huggingface",
-  "kilocode",
-  "kimi",
-  "kimi-coding",
-  "litellm",
-  "lmstudio",
-  "meta",
-  "microsoft-foundry",
-  "minimax",
-  "minimax-portal",
-  "mistral",
-  "modelstudio",
-  "moonshot",
-  "moonshot-ai",
-  "moonshotai",
-  "nvidia",
-  "novita",
-  "novita-ai",
-  "novitaai",
-  "ollama",
-  "ollama-cloud",
-  "openai",
-  "opencode",
-  "opencode-go",
-  "openrouter",
-  "qianfan",
-  "qwen",
-  "qwen-token-plan",
-  "qwencloud",
-  "sglang",
-  "stepfun",
-  "stepfun-plan",
-  "synthetic",
-  "tencent-tokenhub",
-  "tencent-tokenplan",
-  "together",
-  "venice",
-  "vercel-ai-gateway",
-  "vllm",
-  "volcengine",
-  "volcengine-plan",
-  "vydra",
-  "x-ai",
-  "xai",
-  "xiaomi",
-  "xiaomi-token-plan",
-  "z.ai",
-  "z-ai",
-  "zai",
-]);
-
-/** Identifies provider overlays already known to the bundled config contract. */
-export function isBuiltInModelProviderOverlayId(providerId: string): boolean {
-  return BUILT_IN_MODEL_PROVIDER_OVERLAY_IDS.has(normalizeProviderId(providerId));
+export function findConfiguredProviderModel<T extends { id: string }>(
+  providerConfig: { models?: readonly T[] } | undefined,
+  provider: string,
+  modelId: string,
+  canonicalizeModelId?: (modelId: string) => string,
+) {
+  return createConfiguredProviderModelResolver(
+    providerConfig,
+    provider,
+    canonicalizeModelId,
+  )(modelId);
 }
 
-/** Indexes configured model rows after caller-owned model-id normalization. */
-export function resolveMergedModelProviderModels(params: {
-  models: readonly ModelDefinitionConfig[] | undefined;
+export function resolveMergedModelProviderModels<T extends { id: string }>(params: {
+  models: readonly T[] | undefined;
   normalizeModelId: (modelId: string) => string | undefined;
-}): ReadonlyMap<string, ModelDefinitionConfig> {
-  const models = new Map<string, ModelDefinitionConfig>();
+}): ReadonlyMap<string, T> {
+  const models = new Map<string, T>();
   for (const model of params.models ?? []) {
     const modelId = params.normalizeModelId(model.id);
     if (!modelId) {
       continue;
     }
     const existing = models.get(modelId);
-    // Earlier rows stay authoritative, including explicit empty objects;
-    // later duplicates only supply top-level fields the first row omitted.
     models.set(modelId, existing ? { ...model, ...existing } : model);
   }
   return models;
 }
 
-function normalizeModelId(provider: string, modelId: string): string {
-  const trimmed = modelId.trim();
-  const slashIndex = trimmed.indexOf("/");
-  return slashIndex > 0 &&
-    normalizeProviderId(trimmed.slice(0, slashIndex)) === normalizeProviderId(provider)
-    ? trimmed.slice(slashIndex + 1).trim()
-    : trimmed;
+export function createConfiguredProviderModelResolver<T extends { id: string }>(
+  providerConfig: { models?: readonly T[] } | undefined,
+  provider: string,
+  canonicalizeModelId?: (modelId: string) => string,
+): (modelId: string) => T | undefined {
+  const canonicalize = (id: string) =>
+    stripSelfProviderModelPrefix(provider, id) !== id ? id : canonicalizeModelId?.(id).trim() || id;
+  let configuredModels: Map<string, T> | undefined;
+  let hasFallback = false;
+  let legacyRows: [string, T][] | undefined;
+  return (modelId) => {
+    const id = modelId.trim();
+    if (!configuredModels) {
+      const exactRows = resolveMergedModelProviderModels({
+        models: providerConfig?.models,
+        normalizeModelId: (candidate) => candidate.trim(),
+      });
+      configuredModels = new Map();
+      for (const [candidate, row] of exactRows) {
+        const canonical = canonicalize(candidate);
+        if (!configuredModels.has(canonical)) {
+          configuredModels.set(canonical, row);
+        }
+      }
+      for (const [candidate, row] of exactRows) {
+        configuredModels.set(candidate, row);
+      }
+    }
+    const rows = configuredModels;
+    const canonicalId = canonicalize(id);
+    const exact = rows.get(id) ?? rows.get(canonicalId);
+    if (exact) {
+      return exact;
+    }
+    if (!legacyRows) {
+      if (hasFallback) {
+        legacyRows = [];
+        for (const [candidate, row] of rows) {
+          const legacy = stripSelfProviderModelPrefix(provider, candidate);
+          if (legacy !== candidate) {
+            legacyRows.push([legacy, row]);
+          }
+        }
+      }
+      hasFallback = true;
+    }
+    for (const [candidate, row] of legacyRows ?? rows) {
+      const legacy = legacyRows ? candidate : stripSelfProviderModelPrefix(provider, candidate);
+      if (
+        (legacyRows !== undefined || legacy !== candidate) &&
+        (legacy === id || canonicalize(legacy.trim()) === canonicalId)
+      ) {
+        return row;
+      }
+    }
+    return undefined;
+  };
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {
@@ -131,36 +105,38 @@ function hasNonEmptyRecord(value: unknown): boolean {
 
 function hasRequestCompatOverrides(compat: ModelDefinitionConfig["compat"]): boolean {
   return Object.entries(compat ?? {}).some(([key, value]) => {
-    // Native runtimes consume affirmative reasoning capabilities as turn controls.
-    // Disabling reasoning, custom labels, and payload shaping still require the authored adapter.
     if (key === "supportsReasoningEffort") {
       return value !== true;
     }
     if (key === "supportedReasoningEfforts") {
       return !(
         Array.isArray(value) &&
-        value.length > 0 &&
+        value.some((effort) => effort !== "none") &&
         value.every(
           (effort) =>
             typeof effort === "string" &&
-            /^(minimal|low|medium|high|xhigh|max|ultra)$/u.test(effort),
+            /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/u.test(effort),
         )
       );
+    }
+    if (key === "supportsTemperature") {
+      return typeof value !== "boolean";
+    }
+    if (key === "codeMode") {
+      return value !== "preferred" && value !== "capable";
     }
     return true;
   });
 }
 
-/** Projects authored request behavior without exposing values or local commands. */
-export function resolveModelProviderRouteOverridePresence(params: {
+export function createModelProviderRouteOverrideResolver(params: {
   provider: string;
-  modelId?: string;
   authoredConfig?: OpenClawConfig;
   canonicalizeModelId?: (modelId: string) => string;
-}): ProviderRouteOverridePresence {
+}): (modelId?: string) => ProviderRouteOverridePresence {
   const providerConfig = resolveMergedModelProviderConfig(params.authoredConfig, params.provider);
   if (!providerConfig) {
-    return "none";
+    return () => "none";
   }
   if (
     readRecord(providerConfig.localService) !== undefined ||
@@ -170,30 +146,27 @@ export function resolveModelProviderRouteOverridePresence(params: {
     typeof providerConfig.authHeader === "boolean" ||
     typeof providerConfig.timeoutSeconds === "number"
   ) {
-    return "present";
+    return () => "present";
   }
-  if (!params.modelId) {
-    return "none";
-  }
-  const canonicalize = (modelId: string) => {
-    const normalized = normalizeModelId(params.provider, modelId);
-    const canonical = params.canonicalizeModelId?.(normalized).trim();
-    return canonical || normalized;
+  const findModel = createConfiguredProviderModelResolver(
+    providerConfig,
+    params.provider,
+    params.canonicalizeModelId,
+  );
+  return (modelId) => {
+    if (!modelId) {
+      return "none";
+    }
+    const configuredModel = findModel(modelId);
+    return configuredModel &&
+      (hasNonEmptyRecord(configuredModel.headers) ||
+        hasNonEmptyRecord(configuredModel.params) ||
+        hasRequestCompatOverrides(configuredModel.compat))
+      ? "present"
+      : "none";
   };
-  const modelId = canonicalize(params.modelId);
-  const configuredModel = resolveMergedModelProviderModels({
-    models: providerConfig.models,
-    normalizeModelId: canonicalize,
-  }).get(modelId);
-  return configuredModel &&
-    (hasNonEmptyRecord(configuredModel.headers) ||
-      hasNonEmptyRecord(configuredModel.params) ||
-      hasRequestCompatOverrides(configuredModel.compat))
-    ? "present"
-    : "none";
 }
 
-/** Resolves the provider entry produced by models-config key normalization. */
 export function resolveMergedModelProviderEntry(
   config: OpenClawConfig | undefined,
   provider: string,
@@ -204,8 +177,6 @@ export function resolveMergedModelProviderEntry(
     return undefined;
   }
   const providers = Object.entries(config?.models?.providers ?? {});
-  // normalizeProviders trims keys but does not lowercase them. Preserve its
-  // exact-key precedence, then use the existing case-insensitive fallback.
   const exactKey = providers.find(([providerId]) => providerId.trim() === requestedProvider)?.[0];
   const fallbackKey = providers.find(
     ([providerId]) => normalizeProviderId(providerId) === normalizedProvider,
@@ -219,8 +190,6 @@ export function resolveMergedModelProviderEntry(
     if (providerId.trim() !== providerKey) {
       continue;
     }
-    // Match normalizeProviders: later fields win, while omitted model rows keep
-    // the earlier catalog instead of erasing it from route/auth decisions.
     matched = matched
       ? {
           ...matched,
@@ -232,10 +201,35 @@ export function resolveMergedModelProviderEntry(
   return matched ? { providerKey, providerConfig: matched } : undefined;
 }
 
-/** Resolves only the merged provider config when its canonical key is not needed. */
 export function resolveMergedModelProviderConfig(
   config: OpenClawConfig | undefined,
   provider: string,
 ): ModelProviderConfig | undefined {
   return resolveMergedModelProviderEntry(config, provider)?.providerConfig;
+}
+
+export function projectModelProviderConfig(
+  config: OpenClawConfig | undefined,
+  providerId: string,
+  overrides: Pick<ModelProviderConfig, "baseUrl"> &
+    Partial<Pick<ModelProviderConfig, "api" | "auth">>,
+): OpenClawConfig {
+  const provider = normalizeProviderId(providerId);
+  const entry = resolveMergedModelProviderEntry(config, provider);
+  const providerKey = entry?.providerKey ?? provider;
+  const providers = Object.fromEntries(
+    Object.entries(config?.models?.providers ?? {}).filter(
+      ([candidate]) => normalizeProviderId(candidate) !== provider || candidate === providerKey,
+    ),
+  );
+  return {
+    ...config,
+    models: {
+      ...config?.models,
+      providers: {
+        ...providers,
+        [providerKey]: { ...(entry?.providerConfig ?? { models: [] }), ...overrides },
+      },
+    },
+  };
 }

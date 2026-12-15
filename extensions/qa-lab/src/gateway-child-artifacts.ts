@@ -1,4 +1,3 @@
-// Qa Lab plugin module owns sanitized gateway debug artifacts and temp cleanup.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -46,8 +45,6 @@ export async function cleanupQaGatewayTempRoots(params: {
         await fs.rm(root, { recursive: true, force: true });
       }
     } catch (error) {
-      // Attempt both roots. Read only the top-level message before redaction;
-      // cause-aware formatting can expose arbitrary nested credentials.
       const details = sliceUtf16Safe(redactQaGatewayDebugText(coerceErrorMessage(error)), 0, 2_048);
       errors.push(new Error(`${label}: ${details}`));
     }

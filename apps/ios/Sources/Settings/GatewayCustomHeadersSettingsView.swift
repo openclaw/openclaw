@@ -11,6 +11,7 @@ struct GatewayCustomHeadersSettingsView: View {
     @State private var newName = ""
     @State private var newValue = ""
     @State private var loaded = false
+    @State private var saveFailed = false
 
     private struct HeaderEntry: Identifiable, Equatable {
         let id = UUID()
@@ -20,16 +21,23 @@ struct GatewayCustomHeadersSettingsView: View {
 
     var body: some View {
         Form {
+            if self.saveFailed {
+                Section {
+                    Text("Couldn’t save custom headers. Check for a conflicting proxy login, then try again.")
+                        .font(OpenClawType.footnote)
+                        .foregroundStyle(OpenClawBrand.danger)
+                }
+            }
             if !self.entries.isEmpty {
                 Section {
                     ForEach(self.$entries) { $entry in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.name)
+                            Text(GatewayCustomHeaderNames.displayName(for: entry.name))
                                 .font(OpenClawType.subheadSemiBold)
                             self.headerValueField("Value", text: $entry.value)
                         }
                     }
-                    .onDelete(perform: self.removeEntries)
+                    .onDelete { self.entries.remove(atOffsets: $0) }
                 } header: {
                     Text("Headers")
                         .font(OpenClawType.captionSemiBold)
@@ -39,20 +47,23 @@ struct GatewayCustomHeadersSettingsView: View {
                     Text(
                         String(
                             localized:
-                            "Sent with foreground app connections to this gateway. Changes apply on the next reconnect; Share extension delivery is not yet supported."))
+                            "Sent over trusted TLS connections to this Gateway, including Share extension delivery. Reconnect OpenClaw after changes to update Share access."))
                         .font(OpenClawType.caption)
                     // swiftlint:enable line_length
                 }
             }
 
             Section {
-                TextField(text: self.$newName, prompt: Text("Header name").font(OpenClawType.subhead)) {
-                    Text("Header name")
-                        .font(OpenClawType.subhead)
+                SettingsInputRow("Header name") {
+                    TextField(
+                        text: self.$newName,
+                        prompt: Text("e.g. CF-Access-Client-Id").font(OpenClawType.body))
+                    {
+                        Text("Header name").font(OpenClawType.body)
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 }
-                .font(OpenClawType.subhead)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
                 self.headerValueField("Header value", text: self.$newValue)
                 Button {
                     self.addEntry()
@@ -98,35 +109,64 @@ struct GatewayCustomHeadersSettingsView: View {
         return self.entries.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
+    private var newNameIsCredential: Bool {
+        GatewayCustomHeaderNames.credential(named: self.trimmedNewName) != nil
+    }
+
+    /// Storage drops a non-token name on save, which made the row look added until the next visit.
+    private var newNameIsInvalidToken: Bool {
+        let name = self.trimmedNewName
+        return !name.isEmpty && !GatewayCustomHeaders.isValidName(name)
+    }
+
+    private var newNameConflictsWithProxyLogin: Bool {
+        self.trimmedNewName.caseInsensitiveCompare("Authorization") == .orderedSame &&
+            GatewaySettingsStore.loadGatewayBasicProxyLogin(gatewayStableID: self.gatewayStableID) != nil
+    }
+
     private var canAddEntry: Bool {
-        !self.trimmedNewName.isEmpty && !self.newNameIsReserved && !self.newNameIsDuplicate
+        !self.trimmedNewName.isEmpty
+            && !self.newNameIsReserved
+            && !self.newNameIsDuplicate
+            && !self.newNameIsCredential
+            && !self.newNameIsInvalidToken
+            && !self.newNameConflictsWithProxyLogin
     }
 
     private var addFooterText: String {
+        if self.newNameConflictsWithProxyLogin {
+            return String(localized: "Authorization is managed by this Gateway’s proxy login.")
+        }
         if self.newNameIsReserved {
-            return "This header is managed by the connection and cannot be overridden."
+            return String(localized: "This header is managed by the connection and can’t be changed.")
         }
         if self.newNameIsDuplicate {
-            return "A header with this name already exists."
+            return String(localized: "A header with this name already exists.")
         }
-        return "For secure gateways behind an authenticating proxy, for example Cloudflare Access "
-            + "service token headers. Values are stored securely and sent only over TLS to this gateway."
+        // Keep the extraction key contiguous for the native localization inventory.
+        // swiftlint:disable line_length
+        if GatewayCustomHeaderNames.credential(named: self.trimmedNewName) == .clientId {
+            return String(
+                localized: "This looks like a Cloudflare Access Client ID. Put it in Header value and enter CF-Access-Client-Id as Header name.")
+        }
+        if GatewayCustomHeaderNames.credential(named: self.trimmedNewName) == .secret {
+            return String(localized: "This looks like a secret. Put it in Header value, not Header name.")
+        }
+        if self.newNameIsInvalidToken {
+            return "Header names can’t include spaces or special characters."
+        }
+        return String(
+            localized: "Sent only over secure connections. For a Cloudflare Access service token, add two headers: Header name CF-Access-Client-Id with your Client ID as Header value, then Header name CF-Access-Client-Secret with your Client Secret as Header value.")
+        // swiftlint:enable line_length
     }
 
-    private func headerValueField(_ placeholder: String, text: Binding<String>) -> some View {
-        ZStack(alignment: .leading) {
-            SecureField("", text: text)
-                .font(OpenClawType.subhead)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityLabel(placeholder)
-            if text.wrappedValue.isEmpty {
-                Text(placeholder)
-                    .font(OpenClawType.subhead)
-                    .foregroundStyle(.tertiary)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+    private func headerValueField(_ title: LocalizedStringKey, text: Binding<String>) -> some View {
+        SettingsInputRow(title) {
+            SecureField(text: text, prompt: Text(verbatim: "—").font(OpenClawType.body)) {
+                Text(title).font(OpenClawType.body)
             }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
         }
     }
 
@@ -145,10 +185,6 @@ struct GatewayCustomHeadersSettingsView: View {
         self.newValue = ""
     }
 
-    private func removeEntries(at offsets: IndexSet) {
-        self.entries.remove(atOffsets: offsets)
-    }
-
     private func persist() {
         var headers: [String: String] = [:]
         for entry in self.entries {
@@ -156,6 +192,7 @@ struct GatewayCustomHeadersSettingsView: View {
             guard !name.isEmpty else { continue }
             headers[name] = entry.value
         }
-        GatewaySettingsStore.saveGatewayCustomHeaders(headers, gatewayStableID: self.gatewayStableID)
+        self.saveFailed = !GatewaySettingsStore.saveGatewayCustomHeaders(
+            headers, gatewayStableID: self.gatewayStableID)
     }
 }

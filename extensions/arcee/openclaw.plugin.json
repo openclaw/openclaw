@@ -1,10 +1,20 @@
 {
   "id": "arcee",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["arcee"],
+  "providerNames": {
+    "arcee": "Arcee AI"
+  },
+  "providerAuthAliases": {
+    "arcee": {
+      "provider": "openrouter",
+      "baseUrls": ["https://openrouter.ai/api/v1", "https://openrouter.ai/v1"]
+    }
+  },
   "modelCatalog": {
     "discovery": {
       "arcee": "runtime"

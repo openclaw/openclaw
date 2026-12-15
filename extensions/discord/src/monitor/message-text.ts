@@ -1,6 +1,12 @@
-// Discord plugin module implements message text behavior.
 import { ComponentType } from "discord-api-types/v10";
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  replaceChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import type { Message } from "../internal/discord.js";
 import {
   formatDiscordSnapshotAuthor,
@@ -8,76 +14,85 @@ import {
   resolveDiscordMessageSnapshots,
   resolveDiscordMessageStickers,
   resolveDiscordReferencedForwardMessage,
-  resolveDiscordSnapshotStickers,
   type DiscordSnapshotMessage,
 } from "./message-forwarded.js";
 import { formatDiscordMediaText } from "./message-media.js";
 
-export function resolveDiscordEmbedText(
-  embeds?: readonly { title?: string | null; description?: string | null }[] | null,
-): string {
-  return (embeds ?? [])
-    .flatMap(({ title, description }) => [
-      normalizeOptionalString(title),
-      normalizeOptionalString(description),
-    ])
-    .filter(Boolean)
-    .join("\n");
-}
-
 export function resolveDiscordMessageText(
   message: Message,
-  options?: { fallbackText?: string; includeForwarded?: boolean },
+  options?: { includeForwarded?: boolean },
 ): string {
-  const embedText = resolveDiscordEmbedText(message.embeds);
-  const componentText = extractDiscordComponentsV2Text(resolveDiscordMessageComponents(message));
-  const rawText =
-    normalizeOptionalString(message.content) ||
-    embedText ||
-    componentText ||
-    normalizeOptionalString(options?.fallbackText) ||
-    "";
-  const baseText = resolveDiscordMentions(rawText, message);
+  const baseText = resolveDiscordMessageCommandSource(message).text;
   if (!options?.includeForwarded) {
     return baseText;
   }
   const forwardedText = resolveDiscordForwardedMessagesText(message);
-  if (!forwardedText) {
-    return baseText;
-  }
-  if (!baseText) {
-    return forwardedText;
-  }
-  return `${baseText}\n${forwardedText}`;
+  return [baseText, forwardedText].filter(Boolean).join("\n");
 }
 
-/** Adds native media text only for history surfaces that cannot carry structured facts. */
-export function resolveDiscordMessageHistoryText(
-  message: Message,
-  options?: { fallbackText?: string; includeForwarded?: boolean },
+export function resolveDiscordMessageMentionDocuments(message: Message): string[] {
+  const content = typeof message.content === "string" ? message.content : "";
+  if (content.trim()) {
+    return [content];
+  }
+  const embedDocuments = (message.embeds ?? []).flatMap(({ title, description }) =>
+    [title, description].filter(
+      (value): value is string => typeof value === "string" && Boolean(value.trim()),
+    ),
+  );
+  if (embedDocuments.length > 0) {
+    return embedDocuments;
+  }
+  const componentDocuments: string[] = [];
+  collectDiscordTextDisplayDocuments(message.components, componentDocuments);
+  return componentDocuments;
+}
+
+export function resolveDiscordMessageBatchText(
+  messages: readonly Message[],
+  options: { includeForwarded: boolean },
 ): string {
-  const text = resolveDiscordMessageText(message, options);
+  return messages
+    .map((message) => resolveDiscordMessageText(message, options))
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
-    attachments: message.attachments ?? undefined,
+    attachments: message.attachments,
     stickers: resolveDiscordMessageStickers(message),
   });
   return [text, mediaText].filter(Boolean).join("\n");
 }
 
-function resolveDiscordMentions(text: string, message: Message): string {
-  if (!text.includes("<")) {
-    return text;
-  }
+function resolveDiscordMessageCommandSource(message: Message): ChannelCommandSource {
+  const text = resolveDiscordMessageMentionDocuments(message)
+    .map((part) => part.trim())
+    .join("\n");
+  const source = createChannelCommandSource(text);
   const mentions = message.mentionedUsers ?? [];
   if (!Array.isArray(mentions) || mentions.length === 0) {
-    return text;
+    return source;
   }
-  let out = text;
-  for (const user of mentions) {
-    const label = user.globalName || user.username || user.id;
-    out = out.replace(new RegExp(`<@!?${user.id}>`, "g"), () => `@${label}`);
-  }
-  return out;
+  const codeRegions = findCodeRegions(text);
+  return replaceChannelCommandSource(source, /<@!?(\d+)>/g, (match) => {
+    if (isInsideCode(match.index, codeRegions)) {
+      return match[0];
+    }
+    const user = mentions.find((entry) => entry.id === match[1]);
+    const rendered = user ? `@${user.globalName || user.username || user.id}` : match[0];
+    return createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }]);
+  });
+}
+
+export function resolveDiscordMessageBatchCommandSource(
+  messages: readonly Message[],
+): ChannelCommandSource {
+  return joinChannelCommandSources(
+    messages.map(resolveDiscordMessageCommandSource).filter((source) => source.text),
+    "\n",
+  );
 }
 
 function resolveDiscordForwardedMessagesText(message: Message): string {
@@ -89,37 +104,25 @@ function resolveDiscordForwardedMessagesText(message: Message): string {
   if (!referencedForward) {
     return "";
   }
-  const referencedText = resolveDiscordMessageHistoryText(referencedForward);
-  if (!referencedText) {
-    return "";
-  }
-  const authorLabel = formatDiscordSnapshotAuthor(referencedForward.author);
-  const heading = authorLabel ? `[Forwarded message from ${authorLabel}]` : "[Forwarded message]";
-  return `${heading}\n${referencedText}`;
-}
-
-function resolveDiscordMessageComponents(message: Message): unknown {
-  const components = (message as { components?: unknown }).components;
-  if (components !== undefined) {
-    return components;
-  }
-  try {
-    return (message as { rawData?: { components?: unknown } }).rawData?.components;
-  } catch {
-    return undefined;
-  }
+  return formatDiscordForwardedMessageBlock(
+    formatDiscordMessageHistoryText(
+      referencedForward,
+      resolveDiscordMessageText(referencedForward),
+    ),
+    referencedForward.author,
+  );
 }
 
 function extractDiscordComponentsV2Text(components: unknown): string {
   const parts: string[] = [];
-  collectDiscordTextDisplayContent(components, parts);
-  return parts.join("\n");
+  collectDiscordTextDisplayDocuments(components, parts);
+  return parts.map((part) => part.trim()).join("\n");
 }
 
-function collectDiscordTextDisplayContent(value: unknown, parts: string[]): void {
+function collectDiscordTextDisplayDocuments(value: unknown, parts: string[]): void {
   if (Array.isArray(value)) {
     for (const entry of value) {
-      collectDiscordTextDisplayContent(entry, parts);
+      collectDiscordTextDisplayDocuments(entry, parts);
     }
     return;
   }
@@ -132,49 +135,62 @@ function collectDiscordTextDisplayContent(value: unknown, parts: string[]): void
     components?: unknown;
     component?: unknown;
   };
-  if (component.type === ComponentType.TextDisplay) {
-    const content = normalizeOptionalString(component.content);
-    if (content) {
-      parts.push(content);
-    }
+  if (
+    component.type === ComponentType.TextDisplay &&
+    typeof component.content === "string" &&
+    component.content.trim()
+  ) {
+    parts.push(component.content);
   }
-  collectDiscordTextDisplayContent(component.components, parts);
-  collectDiscordTextDisplayContent(component.component, parts);
+  collectDiscordTextDisplayDocuments(component.components, parts);
+  collectDiscordTextDisplayDocuments(component.component, parts);
 }
 
-export function resolveDiscordForwardedMessagesTextFromSnapshots(snapshots: unknown): string {
-  const forwardedBlocks = normalizeDiscordMessageSnapshots(snapshots)
-    .map((snapshot) => buildDiscordForwardedMessageBlock(snapshot.message))
-    .filter((entry): entry is string => Boolean(entry));
-  if (forwardedBlocks.length === 0) {
+function resolveDiscordForwardedMessagesTextFromSnapshots(
+  snapshots: ReturnType<typeof normalizeDiscordMessageSnapshots>,
+): string {
+  return snapshots
+    .map(({ message }) =>
+      message
+        ? formatDiscordForwardedMessageBlock(resolveDiscordRawMessageText(message), message.author)
+        : "",
+    )
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function formatDiscordForwardedMessageBlock(
+  text: string,
+  author: DiscordSnapshotMessage["author"],
+): string {
+  if (!text) {
     return "";
   }
-  return forwardedBlocks.join("\n\n");
-}
-
-function buildDiscordForwardedMessageBlock(
-  snapshotMessage: DiscordSnapshotMessage | null | undefined,
-): string | null {
-  if (!snapshotMessage) {
-    return null;
-  }
-  const text = resolveDiscordSnapshotMessageText(snapshotMessage);
-  if (!text) {
-    return null;
-  }
-  const authorLabel = formatDiscordSnapshotAuthor(snapshotMessage.author);
+  const authorLabel = formatDiscordSnapshotAuthor(author);
   const heading = authorLabel ? `[Forwarded message from ${authorLabel}]` : "[Forwarded message]";
   return `${heading}\n${text}`;
 }
 
-function resolveDiscordSnapshotMessageText(snapshot: DiscordSnapshotMessage): string {
-  const content = normalizeOptionalString(snapshot.content) ?? "";
-  const attachmentText = formatDiscordMediaText({
-    attachments: snapshot.attachments ?? undefined,
-    stickers: resolveDiscordSnapshotStickers(snapshot),
+export function resolveDiscordRawMessageText(
+  message: DiscordSnapshotMessage & { message_snapshots?: unknown },
+): string {
+  const content = normalizeOptionalString(message.content) ?? "";
+  const mediaText = formatDiscordMediaText({
+    attachments: message.attachments ?? undefined,
+    stickers: resolveDiscordMessageStickers(message),
   });
-  const embedText = resolveDiscordEmbedText(snapshot.embeds);
-  const componentText = extractDiscordComponentsV2Text(snapshot.components);
-  const text = content || embedText || componentText;
-  return [text, attachmentText].filter(Boolean).join("\n");
+  const text =
+    content ||
+    (message.embeds ?? [])
+      .flatMap(({ title, description }) => [
+        normalizeOptionalString(title),
+        normalizeOptionalString(description),
+      ])
+      .filter(Boolean)
+      .join("\n") ||
+    extractDiscordComponentsV2Text(message.components) ||
+    resolveDiscordForwardedMessagesTextFromSnapshots(
+      normalizeDiscordMessageSnapshots(message.message_snapshots),
+    );
+  return [text, mediaText].filter(Boolean).join("\n");
 }

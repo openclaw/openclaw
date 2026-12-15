@@ -1,7 +1,3 @@
-/**
- * Shared Codex app-server test helpers for model fixtures and in-memory client
- * transports.
- */
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -10,7 +6,12 @@ import { expect, vi } from "vitest";
 import { resolveCodexAppServerHomeDir } from "./auth-start-options.js";
 import { CodexAppServerClient } from "./client.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config.js";
-import { isJsonObject } from "./protocol.js";
+import type { CodexSkillsListResponse } from "./protocol-control-plane.js";
+import {
+  isJsonObject,
+  type CodexConfigReadResponse,
+  type CodexGetAccountResponse,
+} from "./protocol.js";
 import {
   getLeasedSharedCodexAppServerClient,
   releaseLeasedSharedCodexAppServerClient,
@@ -18,7 +19,16 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 
-/** Minimal deterministic host terminal observer for Codex harness tests. */
+export function stubCodexInferenceTransportEnv(): void {
+  for (const key of ["CODEX_CA_CERTIFICATE", "SSL_CERT_FILE", "REQUEST_METHOD"]) {
+    vi.stubEnv(key, undefined);
+  }
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
+    vi.stubEnv(key, undefined);
+    vi.stubEnv(key.toLowerCase(), undefined);
+  }
+}
+
 export function createCodexTestToolTerminalObserver(): NonNullable<
   EmbeddedRunAttemptParams["observeToolTerminal"]
 > {
@@ -70,7 +80,6 @@ export function createCodexTestToolTerminalObserver(): NonNullable<
 
 export { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 
-/** Positional naked-client injection contract confined to tests. */
 export type CodexTestAppServerClientFactory = (
   startOptions?: CodexAppServerClientOptions["startOptions"],
   authProfileId?: string,
@@ -79,7 +88,6 @@ export type CodexTestAppServerClientFactory = (
   options?: CodexAppServerClientOptions,
 ) => Promise<CodexAppServerClient>;
 
-/** Adapts a positional test factory to the production options-object contract. */
 export function adaptCodexTestClientFactory(
   factory: CodexTestAppServerClientFactory,
 ): CodexAppServerClientFactory {
@@ -93,7 +101,20 @@ export function adaptCodexTestClientFactory(
     );
 }
 
-/** Builds a representative Codex-capable model fixture for app-server tests. */
+export function createCodexTestOAuthProfile(accountId: string) {
+  const payload = Buffer.from(
+    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+  ).toString("base64url");
+  return {
+    type: "oauth" as const,
+    provider: "openai",
+    access: `e30.${payload}.test-signature`,
+    refresh: "synthetic-refresh-token",
+    expires: Date.now() + 60_000,
+    accountId,
+  };
+}
+
 export function createCodexTestModel(provider = "openai", input = ["text"]): Model {
   return {
     id: "gpt-5.4-codex",
@@ -106,6 +127,50 @@ export function createCodexTestModel(provider = "openai", input = ["text"]): Mod
     contextWindow: 128_000,
     maxTokens: 8_000,
   } as Model;
+}
+
+export function createCodexRuntimePlanFixture(): NonNullable<
+  EmbeddedRunAttemptParams["runtimePlan"]
+> {
+  return {
+    auth: {},
+    observability: {
+      resolvedRef: "codex/gpt-5.4-codex",
+      provider: "codex",
+      modelId: "gpt-5.4-codex",
+      harnessId: "codex",
+    },
+    transport: {
+      resolveExtraParams: () => ({}),
+    },
+    prompt: {
+      resolveSystemPromptContribution: () => undefined,
+    },
+    tools: {
+      normalize: (tools: unknown[]) => tools,
+      logDiagnostics: () => undefined,
+    },
+  } as unknown as NonNullable<EmbeddedRunAttemptParams["runtimePlan"]>;
+}
+
+export function assistantMessage(text: string, timestamp: number) {
+  return {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text }],
+    api: "openai-chatgpt-responses",
+    provider: "openai",
+    model: "gpt-5.4-codex",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop" as const,
+    timestamp,
+  };
 }
 
 export async function waitForHarnessRequest(
@@ -140,10 +205,47 @@ export async function waitForHarnessRequest(
   return { id: request.id, params: request.params };
 }
 
-/** Creates an in-memory Codex app-server client harness with writable stdout frames. */
+export function withoutCodexSkillDiscovery(methods: string[]): string[] {
+  return methods.filter((method) => method !== "skills/list");
+}
+
+function readCodexInjectedDeveloperText(params: unknown): string | undefined {
+  if (!isJsonObject(params) || !Array.isArray(params.items)) {
+    return undefined;
+  }
+  const item = params.items[0];
+  if (!isJsonObject(item) || item.role !== "developer" || !Array.isArray(item.content)) {
+    return undefined;
+  }
+  const content = item.content[0];
+  return isJsonObject(content) && content.type === "input_text" && typeof content.text === "string"
+    ? content.text
+    : undefined;
+}
+
+export function isCodexTurnContextHandoff(params: unknown): boolean {
+  return (
+    readCodexInjectedDeveloperText(params)?.startsWith(
+      "## OpenClaw conversation instructions\n\n",
+    ) === true
+  );
+}
+
+export function withoutCodexTurnContextHandoffs(
+  requests: ReadonlyArray<{ method: string; params?: unknown }>,
+): string[] {
+  return withoutCodexSkillDiscovery(
+    requests
+      .filter((request) => !isCodexTurnContextHandoff(request.params))
+      .map(({ method }) => method),
+  );
+}
+
 export function createClientHarness(
   options: {
     autoEmitExit?: boolean;
+    maxFrameBytes?: number;
+    onWriteCallback?: (callback: (error?: Error | null) => void) => void;
     onWrite?: (line: string, send: (message: unknown) => void) => void;
   } = {},
 ) {
@@ -163,13 +265,19 @@ export function createClientHarness(
     stdin: Writable;
     stdout: PassThrough;
     stderr: PassThrough;
+    exitCode: number | null;
+    signalCode: NodeJS.Signals | null;
     killed: boolean;
     kill: (signal?: NodeJS.Signals) => unknown;
   };
   const stdin = new Writable({
     write(chunk, _encoding, callback) {
       writes.push(chunk.toString());
-      callback();
+      if (options.onWriteCallback) {
+        options.onWriteCallback(callback);
+      } else {
+        callback();
+      }
       writeEvents.emit("write");
       options.onWrite?.(chunk.toString(), (message) =>
         stdout.write(`${JSON.stringify(message)}\n`),
@@ -181,16 +289,17 @@ export function createClientHarness(
     stdinDestroyed = true;
     const result = destroyStdin(error);
     if (!exitEmitted && options.autoEmitExit !== false) {
-      // Let stdin surface pipe errors before the harness emits the fake child exit.
-      // Otherwise close-reason tests can race EPIPE against a synthetic clean exit.
       setImmediate(emitExit);
     }
     return result;
   }) as typeof stdin.destroy;
   const process: HarnessProcess = Object.assign(new EventEmitter(), {
+    maxFrameBytes: options.maxFrameBytes,
     stdin,
     stdout,
     stderr: new PassThrough(),
+    exitCode: null,
+    signalCode: null,
     killed: false,
     kill: vi.fn((_signal?: NodeJS.Signals) => {
       process.killed = true;
@@ -199,7 +308,19 @@ export function createClientHarness(
   emitProcessExit = () => {
     process.emit("exit", 0, null);
   };
-  const client = CodexAppServerClient.fromTransportForTests(process);
+  process.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    exitEmitted = true;
+    process.exitCode = code;
+    process.signalCode = signal;
+    stdin.destroy();
+    queueMicrotask(() => {
+      for (const output of [stdout, process.stderr]) {
+        output.end();
+        output.resume();
+      }
+    });
+  });
+  const client = CodexAppServerClient.fromTransport(process);
   return {
     client,
     process,
@@ -222,7 +343,7 @@ export function createClientHarness(
         const timer = setTimeout(() => {
           cleanup();
           reject(new Error(`Timed out waiting for app-server harness write ${index}`));
-        }, 1_000);
+        }, 5_000);
         writeEvents.on("write", onWrite);
       });
     },
@@ -230,20 +351,22 @@ export function createClientHarness(
       return stdinDestroyed;
     },
     emitExit,
-    send(message: unknown) {
+    send(this: void, message: unknown) {
       stdout.write(`${JSON.stringify(message)}\n`);
     },
   };
 }
 
-/** External transport replies with a real initialize handshake and shared-client lease. */
-export async function withLeasedCodexTestClient<T>(params: {
-  agentDir: string;
-  request: (method: string, params?: unknown) => Promise<unknown>;
-  run: (client: CodexAppServerClient) => Promise<T>;
-}): Promise<T> {
-  const harness = createClientHarness({
-    onWrite: (line, send) => {
+export function createRequestClientHarness(
+  onRequest: (
+    method: string,
+    id: unknown,
+    requestParams: unknown,
+    send: (message: unknown) => void,
+  ) => void,
+) {
+  return createClientHarness({
+    onWrite(line, send) {
       const message: unknown = JSON.parse(line);
       if (
         !isJsonObject(message) ||
@@ -252,25 +375,70 @@ export async function withLeasedCodexTestClient<T>(params: {
       ) {
         return;
       }
-      const result =
-        message.method === "initialize"
-          ? Promise.resolve({
-              userAgent: "codex-cli/0.151.0",
-              codexHome: resolveCodexAppServerHomeDir(params.agentDir),
-            })
-          : params.request(message.method, message.params);
-      void result.then(
-        (value) => send({ id: message.id, result: value }),
-        (error: unknown) =>
-          send({
-            id: message.id,
-            error: {
-              code: -32000,
-              message: error instanceof Error ? error.message : String(error),
-            },
-          }),
-      );
+      onRequest(message.method, message.id, message.params, send);
     },
+  });
+}
+
+export function createCodexInferenceReadResponses() {
+  return {
+    "config/read": { config: {}, origins: {}, layers: [] },
+    "account/read": { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+    "skills/list": { data: [] },
+  } satisfies {
+    "config/read": CodexConfigReadResponse;
+    "account/read": CodexGetAccountResponse;
+    "skills/list": CodexSkillsListResponse;
+  };
+}
+
+export function createInferenceReadyClientHarness(
+  options: NonNullable<Parameters<typeof createClientHarness>[0]> = {},
+) {
+  const reads = createCodexInferenceReadResponses();
+  return createClientHarness({
+    ...options,
+    onWrite: (line, send) => {
+      const request: unknown = JSON.parse(line);
+      if (
+        isJsonObject(request) &&
+        request.id !== undefined &&
+        (request.method === "config/read" ||
+          request.method === "account/read" ||
+          request.method === "skills/list")
+      ) {
+        send({ id: request.id, result: reads[request.method] });
+      } else {
+        options.onWrite?.(line, send);
+      }
+    },
+  });
+}
+
+export async function withLeasedCodexTestClient<T>(params: {
+  agentDir: string;
+  request: (method: string, params?: unknown) => Promise<unknown>;
+  run: (client: CodexAppServerClient) => Promise<T>;
+}): Promise<T> {
+  const harness = createRequestClientHarness((method, id, requestParams, send) => {
+    const result =
+      method === "initialize"
+        ? Promise.resolve({
+            userAgent: "codex-cli/0.151.0",
+            codexHome: resolveCodexAppServerHomeDir(params.agentDir),
+          })
+        : params.request(method, requestParams);
+    void result.then(
+      (value) => send({ id, result: value }),
+      (error: unknown) =>
+        send({
+          id,
+          error: {
+            code: -32000,
+            message: error instanceof Error ? error.message : String(error),
+          },
+        }),
+    );
   });
   const start = vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(harness.client);
   try {

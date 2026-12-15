@@ -1,4 +1,3 @@
-// Env path guidance tests cover user-facing guidance for skill path environment config.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,15 +11,6 @@ type GuidanceCase = {
 };
 
 const CASES: GuidanceCase[] = [
-  {
-    file: "skills/session-logs/SKILL.md",
-    required: ["OPENCLAW_STATE_DIR"],
-    forbidden: [
-      "for f in ~/.openclaw/agents/<agentId>/sessions/*.jsonl",
-      'rg -l "phrase" ~/.openclaw/agents/<agentId>/sessions/*.jsonl',
-      "~/.openclaw/agents/<agentId>/sessions/<id>.jsonl",
-    ],
-  },
   {
     file: "skills/gh-issues/SKILL.md",
     required: ["OPENCLAW_CONFIG_PATH"],

@@ -1,4 +1,3 @@
-// Verifies generated talk default config stays aligned with schema.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,7 +22,6 @@ function readRepoFile(relativePath: string): string {
     }
   }
 
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
   return execFileSync("git", ["show", `HEAD:${relativePath}`], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -38,7 +36,9 @@ describe("talk silence timeout defaults", () => {
       `\`${EXPECTED_TALK_SILENCE_TIMEOUT_MS_BY_PLATFORM.ios}\` ms iOS`;
 
     expect(FIELD_HELP["talk.silenceTimeoutMs"]).toContain(defaultsDescription);
-    expect(readRepoFile("docs/gateway/config-agents.md")).toContain(defaultsDescription);
+    expect(readRepoFile("docs/gateway/config-agents/messages-and-talk.md")).toContain(
+      defaultsDescription,
+    );
     expect(readRepoFile("docs/nodes/talk.md")).toContain(talkDocDefaults);
   });
 

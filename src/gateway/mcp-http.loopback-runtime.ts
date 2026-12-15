@@ -1,9 +1,9 @@
-// Process-local MCP loopback runtime state for owner/non-owner HTTP access.
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 type McpLoopbackRuntime = {
   port: number;
   ownerToken: string;
-  nonOwnerToken: string;
 };
 
 export type McpLoopbackToolCallTerminalOutcome =
@@ -22,12 +22,10 @@ type McpLoopbackToolCallResult = {
 
 export type McpLoopbackToolCallStart = Pick<McpLoopbackToolCallResult, "toolName" | "args">;
 
-type McpLoopbackToolCallCapture = {
-  generation: number;
+type McpLoopbackToolCallObservers = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
   onRequestStart?: () => void;
   onRequestClassified?: () => void;
-  onRequestFinish?: () => void;
   onToolCallStart?: (call: McpLoopbackToolCallStart) => string | void;
   onToolCallUpdate?: (calls: {
     previous: McpLoopbackToolCallStart;
@@ -35,8 +33,11 @@ type McpLoopbackToolCallCapture = {
   }) => void;
   onToolCallFinish?: (call: McpLoopbackToolCallStart, state: { prepared: boolean }) => void;
   onToolCallResult: (call: McpLoopbackToolCallResult) => void;
+};
+
+type McpLoopbackToolCallCapture = McpLoopbackToolCallObservers & {
+  generation: number;
   inFlight: number;
-  activityVersion: number;
   activityWaiters: Set<() => void>;
 };
 
@@ -65,6 +66,14 @@ const toolCallCaptures = resolveGlobalMap<string, McpLoopbackToolCallCapture>(
   },
 );
 
+function observeCapture<T>(observe: () => T): T | undefined {
+  try {
+    return observe();
+  } catch {
+    return undefined;
+  }
+}
+
 function deleteMcpLoopbackToolCallCapture(captureKey: string): void {
   const capture = toolCallCaptures.get(captureKey);
   if (!capture) {
@@ -78,71 +87,43 @@ function deleteMcpLoopbackToolCallCapture(captureKey: string): void {
 }
 
 function notifyMcpLoopbackToolCallCaptureActivity(capture: McpLoopbackToolCallCapture): void {
-  capture.activityVersion += 1;
   for (const resolve of capture.activityWaiters) {
     resolve();
   }
   capture.activityWaiters.clear();
 }
 
-/** Start loopback tool-call result capture for one serialized CLI invocation. */
-export function beginMcpLoopbackToolCallCapture(params: {
-  captureKey: string;
-  onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
-  onRequestStart?: () => void;
-  onRequestClassified?: () => void;
-  onRequestFinish?: () => void;
-  onToolCallStart?: (call: McpLoopbackToolCallStart) => string | void;
-  onToolCallUpdate?: (calls: {
-    previous: McpLoopbackToolCallStart;
-    current: McpLoopbackToolCallStart;
-  }) => void;
-  onToolCallFinish?: (call: McpLoopbackToolCallStart, state: { prepared: boolean }) => void;
-  onToolCallResult: (call: McpLoopbackToolCallResult) => void;
-}): void {
-  const captureKey = params.captureKey.trim();
+export function beginMcpLoopbackToolCallCapture({
+  captureKey: rawCaptureKey,
+  ...observers
+}: McpLoopbackToolCallObservers & { captureKey: string }): void {
+  const captureKey = rawCaptureKey.trim();
   if (!captureKey) {
     return;
   }
   nextToolCallCaptureGeneration += 1;
   toolCallCaptures.set(captureKey, {
+    ...observers,
     generation: nextToolCallCaptureGeneration,
-    onYield: params.onYield,
-    onRequestStart: params.onRequestStart,
-    onRequestClassified: params.onRequestClassified,
-    onRequestFinish: params.onRequestFinish,
-    onToolCallStart: params.onToolCallStart,
-    onToolCallUpdate: params.onToolCallUpdate,
-    onToolCallFinish: params.onToolCallFinish,
-    onToolCallResult: params.onToolCallResult,
     inFlight: 0,
-    activityVersion: 0,
     activityWaiters: new Set(),
   });
 }
 
-/** Resolve yield state bound to the request's admitted CLI capture generation. */
 export function resolveMcpLoopbackYieldContext(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
-):
-  | {
-      cacheKey: string;
-      onYield: (message: string, acknowledgment?: string) => Promise<void>;
-    }
-  | undefined {
+): { onYield: (message: string, acknowledgment?: string) => Promise<void> } | undefined {
   const capture = captureHandle?.capture;
   if (!capture?.onYield) {
     return undefined;
   }
   return {
-    cacheKey: String(capture.generation),
     onYield: async (message: string, acknowledgment?: string) => {
       await capture.onYield?.(message, acknowledgment);
     },
   };
 }
 
-/** Bind an authenticated HTTP request to the active capture generation before reading its body. */
 export function markMcpLoopbackRequestStarted(
   captureKey: string | undefined,
 ): McpLoopbackRequestCaptureHandle | undefined {
@@ -156,15 +137,10 @@ export function markMcpLoopbackRequestStarted(
   }
   capture.inFlight += 1;
   notifyMcpLoopbackToolCallCaptureActivity(capture);
-  try {
-    capture.onRequestStart?.();
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter request handling.
-  }
+  observeCapture(() => capture.onRequestStart?.());
   return { capture, classified: false, finished: false };
 }
 
-/** Mark a request body as parsed so it no longer represents an unknown possible send. */
 export function markMcpLoopbackRequestClassified(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
 ): void {
@@ -172,14 +148,9 @@ export function markMcpLoopbackRequestClassified(
     return;
   }
   captureHandle.classified = true;
-  try {
-    captureHandle.capture.onRequestClassified?.();
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter request handling.
-  }
+  observeCapture(() => captureHandle.capture.onRequestClassified?.());
 }
 
-/** Mark an authenticated request as settled and wake capture drains. */
 export function markMcpLoopbackRequestFinished(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
 ): void {
@@ -189,16 +160,10 @@ export function markMcpLoopbackRequestFinished(
   markMcpLoopbackRequestClassified(captureHandle);
   captureHandle.finished = true;
   const { capture } = captureHandle;
-  try {
-    capture.onRequestFinish?.();
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter request handling.
-  }
   capture.inFlight = Math.max(0, capture.inFlight - 1);
   notifyMcpLoopbackToolCallCaptureActivity(capture);
 }
 
-/** Mark a captured loopback tool call as in flight. */
 export function markMcpLoopbackToolCallStarted(params: {
   captureKey?: string;
   requestCaptureHandle?: McpLoopbackRequestCaptureHandle;
@@ -217,17 +182,12 @@ export function markMcpLoopbackToolCallStarted(params: {
   const call = { toolName, args: params.args };
   capture.inFlight += 1;
   notifyMcpLoopbackToolCallCaptureActivity(capture);
-  let correlationId: string | undefined;
-  try {
-    const observedCorrelationId = capture.onToolCallStart?.(call);
-    correlationId = typeof observedCorrelationId === "string" ? observedCorrelationId : undefined;
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter tool execution.
-  }
+  const observedCorrelationId = observeCapture(() => capture.onToolCallStart?.(call));
+  const correlationId =
+    typeof observedCorrelationId === "string" ? observedCorrelationId : undefined;
   return { capture, call, correlationId, prepared: false, finished: false };
 }
 
-/** Update an admitted call with the final arguments produced by gateway hooks. */
 export function updateMcpLoopbackToolCallCapture(
   captureHandle: McpLoopbackToolCallCaptureHandle | undefined,
   call: McpLoopbackToolCallStart,
@@ -238,14 +198,11 @@ export function updateMcpLoopbackToolCallCapture(
   const previous = captureHandle.call;
   captureHandle.call = call;
   captureHandle.prepared = true;
-  try {
+  observeCapture(() => {
     captureHandle.capture.onToolCallUpdate?.({ previous, current: call });
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter tool execution.
-  }
+  });
 }
 
-/** Report a completed call without letting observer failures alter tool execution. */
 export function recordMcpLoopbackToolCallResult(
   params: {
     captureHandle: McpLoopbackToolCallCaptureHandle;
@@ -257,7 +214,7 @@ export function recordMcpLoopbackToolCallResult(
   if (!toolName) {
     return;
   }
-  try {
+  observeCapture(() => {
     const outcome: McpLoopbackToolCallOutcome =
       params.outcome === "blocked"
         ? { outcome: "blocked", deniedReason: params.deniedReason }
@@ -270,12 +227,9 @@ export function recordMcpLoopbackToolCallResult(
         ? { correlationId: params.captureHandle.correlationId }
         : {}),
     });
-  } catch {
-    // Delivery observation is diagnostic state; it must not turn a successful tool call into error.
-  }
+  });
 }
 
-/** Mark a captured loopback tool call as settled and wake idle drains. */
 export function markMcpLoopbackToolCallFinished(
   captureHandle: McpLoopbackToolCallCaptureHandle | undefined,
 ): void {
@@ -284,11 +238,9 @@ export function markMcpLoopbackToolCallFinished(
   }
   captureHandle.finished = true;
   const { capture } = captureHandle;
-  try {
+  observeCapture(() => {
     capture.onToolCallFinish?.(captureHandle.call, { prepared: captureHandle.prepared });
-  } catch {
-    // Delivery observation is diagnostic state; it must not alter tool execution.
-  }
+  });
   capture.inFlight = Math.max(0, capture.inFlight - 1);
   notifyMcpLoopbackToolCallCaptureActivity(capture);
 }
@@ -297,30 +249,22 @@ async function waitForMcpLoopbackToolCallCaptureActivity(
   capture: McpLoopbackToolCallCapture,
   timeoutMs: number,
 ): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    let settled = false;
-    const finish = (active: boolean) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      capture.activityWaiters.delete(resolveActivity);
-      resolve(active);
-    };
-    const resolveActivity = () => finish(true);
-    const timer = setTimeout(() => finish(false), Math.max(0, timeoutMs));
-    timer.unref?.();
-    capture.activityWaiters.add(resolveActivity);
-  });
+  const activity = createDeferredCore<boolean>();
+  const resolveActivity = () => activity.resolve(true);
+  capture.activityWaiters.add(resolveActivity);
+  try {
+    return await raceWithTimeout(activity.promise, Math.max(0, timeoutMs), () => false, {
+      ref: false,
+    });
+  } finally {
+    capture.activityWaiters.delete(resolveActivity);
+  }
 }
 
-/** Wait for admitted calls to settle and for a quiet request-admission grace. */
 export async function waitForMcpLoopbackToolCallCaptureIdle(
   captureKey: string,
   options: {
     timeoutMs: number;
-    admissionGraceMs: number;
   },
 ): Promise<boolean> {
   const normalizedKey = captureKey.trim();
@@ -328,9 +272,9 @@ export async function waitForMcpLoopbackToolCallCaptureIdle(
   if (!capture) {
     return true;
   }
-  const deadline = Date.now() + Math.max(0, options.timeoutMs);
+  const deadline = performance.now() + Math.max(0, options.timeoutMs);
   while (toolCallCaptures.get(normalizedKey) === capture) {
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       return false;
     }
@@ -338,41 +282,23 @@ export async function waitForMcpLoopbackToolCallCaptureIdle(
       await waitForMcpLoopbackToolCallCaptureActivity(capture, remainingMs);
       continue;
     }
-    const admissionGraceMs = Math.max(0, options.admissionGraceMs);
-    if (admissionGraceMs === 0) {
-      return true;
-    }
-    const activityVersion = capture.activityVersion;
-    const quietWaitMs = Math.min(admissionGraceMs, remainingMs);
-    const sawActivity = await waitForMcpLoopbackToolCallCaptureActivity(capture, quietWaitMs);
-    if (
-      !sawActivity &&
-      quietWaitMs === admissionGraceMs &&
-      capture.inFlight === 0 &&
-      capture.activityVersion === activityVersion
-    ) {
-      return true;
-    }
+    return true;
   }
   return true;
 }
 
-/** Clear observers for this capture key. Grant admission is fenced separately. */
 export function clearMcpLoopbackToolCallCapture(captureKey: string): void {
   deleteMcpLoopbackToolCallCapture(captureKey.trim());
 }
 
-/** Return a copy of the active loopback runtime, if one has been installed. */
 export function getActiveMcpLoopbackRuntime(): McpLoopbackRuntime | undefined {
   return activeRuntime ? { ...activeRuntime } : undefined;
 }
 
-/** Install the active loopback runtime used by in-process MCP callers. */
 export function setActiveMcpLoopbackRuntime(runtime: McpLoopbackRuntime): void {
   activeRuntime = { ...runtime };
 }
 
-/** Clear loopback runtime only when the owning token matches the active runtime. */
 export function clearActiveMcpLoopbackRuntimeByOwnerToken(ownerToken: string): void {
   if (activeRuntime?.ownerToken === ownerToken) {
     activeRuntime = undefined;
@@ -387,22 +313,25 @@ const MCP_CAPTURE_HEADERS = {
   "x-openclaw-cli-capture-key": "${OPENCLAW_MCP_CLI_CAPTURE_KEY}",
 } as const;
 
-function createMcpServerConfig(port: number, headers: Record<string, string>) {
+function createMcpServerConfig(port: number, headers: Record<string, string>, alwaysLoad = true) {
   return {
     mcpServers: {
       openclaw: {
         type: "http",
         url: `http://127.0.0.1:${port}/mcp`,
-        alwaysLoad: true,
+        alwaysLoad,
         headers,
       },
     },
   };
 }
 
-/** Build the MCP server config injected into agents for loopback tool access. */
-export function createMcpLoopbackServerConfig(port: number) {
-  return createMcpServerConfig(port, { ...MCP_AUTH_HEADERS, ...MCP_CAPTURE_HEADERS });
+export function createMcpLoopbackServerConfig(port: number, options?: { deferTools?: boolean }) {
+  return createMcpServerConfig(
+    port,
+    { ...MCP_AUTH_HEADERS, ...MCP_CAPTURE_HEADERS },
+    !options?.deferTools,
+  );
 }
 
 export function createMcpAttachGrantServerConfig(port: number) {

@@ -1,4 +1,6 @@
+import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAuthProfileStoreFixture } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 
 let resolveApiKeyForProviderCore: typeof import("../agents/model-auth.js").resolveApiKeyForProviderCore;
 let closeOpenClawAgentDatabasesForTest: typeof import("../state/openclaw-agent-db.js").closeOpenClawAgentDatabasesForTest;
@@ -9,8 +11,6 @@ let prepareSecretsRuntimeSnapshot: typeof import("./runtime.js").prepareSecretsR
 
 describe("auth profile migration isolation", () => {
   beforeEach(async () => {
-    // This shard is non-isolated, so load the singleton-backed runtime and auth helpers
-    // from one fresh graph after neighboring tests reset the module cache.
     vi.resetModules();
     ({
       activateSecretsRuntimeSnapshot,
@@ -48,16 +48,13 @@ describe("auth profile migration isolation", () => {
           `${JSON.stringify({ openai: { type: "api_key", key: "fake-legacy-key" } })}\n`,
         );
         await state.writeAuthProfiles(
-          {
-            version: 1,
-            profiles: {
-              "openai:default": {
-                type: "api_key",
-                provider: "openai",
-                key: "fake-healthy-key",
-              },
+          createAuthProfileStoreFixture({
+            "openai:default": {
+              type: "api_key",
+              provider: "openai",
+              key: "fake-healthy-key",
             },
-          },
+          }),
           "healthy",
         );
 

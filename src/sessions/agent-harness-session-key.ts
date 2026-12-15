@@ -26,7 +26,6 @@ function resolveAgentHarnessSessionKeyOwner(sessionKey: string): string | undefi
   return normalizeOptionalAgentRuntimeId(ownerSegment);
 }
 
-/** Agent harnesses own this namespace; public session APIs must not create rows in it. */
 export function isAgentHarnessSessionKey(sessionKey: string): boolean {
   return resolveAgentHarnessSessionKeyRest(sessionKey).startsWith(AGENT_HARNESS_SESSION_KEY_PREFIX);
 }
@@ -40,7 +39,6 @@ export function resolveMissingAgentHarnessSessionError(
     : undefined;
 }
 
-/** Missing reserved keys fail closed; pre-feature unlocked collisions stay ordinary. */
 export function resolveAgentHarnessSessionContextError(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry | undefined,
@@ -53,7 +51,6 @@ export function resolveAgentHarnessSessionContextError(
     : AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE;
 }
 
-/** Trusted creation must bind the namespace owner to the persisted harness owner. */
 export function isAgentHarnessSessionKeyOwnedBy(
   sessionKey: string,
   agentHarnessId: unknown,
@@ -67,19 +64,30 @@ export function isAgentHarnessSessionKeyOwnedBy(
 type AgentHarnessSessionStoreEntry = {
   agentHarnessId?: unknown;
   modelSelectionLocked?: unknown;
+  pluginOwnerId?: unknown;
   sessionId?: unknown;
 };
+
+export function resolveSessionPinnedHarnessId(
+  entry?: AgentHarnessSessionStoreEntry,
+): string | undefined {
+  return entry?.modelSelectionLocked === true && !normalizeOptionalString(entry.pluginOwnerId)
+    ? normalizeOptionalAgentRuntimeId(entry.agentHarnessId)
+    : undefined;
+}
 
 function sessionLockOwnerMatches(
   previous: AgentHarnessSessionStoreEntry,
   next: AgentHarnessSessionStoreEntry,
 ): boolean {
+  const previousPluginOwner = normalizeOptionalString(previous.pluginOwnerId);
+  const nextPluginOwner = normalizeOptionalString(next.pluginOwnerId);
+  if (previousPluginOwner || nextPluginOwner) {
+    return previousPluginOwner === nextPluginOwner;
+  }
   const previousOwner = normalizeOptionalString(previous.agentHarnessId)?.toLowerCase();
   const nextOwner = normalizeOptionalString(next.agentHarnessId)?.toLowerCase();
-  return (
-    previousOwner === nextOwner &&
-    normalizeOptionalAgentRuntimeId(previousOwner) === normalizeOptionalAgentRuntimeId(nextOwner)
-  );
+  return previousOwner === nextOwner;
 }
 
 function hasEquivalentRelocatedLockedEntry(params: {
@@ -103,9 +111,7 @@ function hasEquivalentRelocatedLockedEntry(params: {
   );
 }
 
-/** Preserves durable harness ownership across whole-store compatibility projections. */
 export function resolveAgentHarnessSessionStoreTransitionError(params: {
-  allowedRemovals?: ReadonlyMap<string, AgentHarnessSessionStoreEntry>;
   before?: ReadonlyMap<string, AgentHarnessSessionStoreEntry>;
   store: Record<string, AgentHarnessSessionStoreEntry>;
 }): string | undefined {
@@ -118,14 +124,6 @@ export function resolveAgentHarnessSessionStoreTransitionError(params: {
       if (nextEntry.sessionId !== previousEntry.sessionId) {
         return AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
       }
-      continue;
-    }
-    const allowedRemoval = params.allowedRemovals?.get(sessionKey);
-    if (
-      nextEntry === undefined &&
-      allowedRemoval !== undefined &&
-      JSON.stringify(previousEntry) === JSON.stringify(allowedRemoval)
-    ) {
       continue;
     }
     if (
@@ -143,7 +141,6 @@ export function resolveAgentHarnessSessionStoreTransitionError(params: {
   return undefined;
 }
 
-/** True when a reserved-looking row carries the durable harness lock added with this feature. */
 export function isAgentHarnessSessionStoreEntryProtected(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,
@@ -151,7 +148,6 @@ export function isAgentHarnessSessionStoreEntryProtected(
   return isAgentHarnessSessionKey(sessionKey) && entry.modelSelectionLocked === true;
 }
 
-/** Validates durable harness locks and prevents transcript identity aliases. */
 export function resolveAgentHarnessSessionStoreError(
   store: Record<string, AgentHarnessSessionStoreEntry>,
 ): string | undefined {
@@ -180,16 +176,11 @@ export function resolveAgentHarnessSessionStoreError(
   return undefined;
 }
 
-/** Rejects caller-selected transcript identities that would rotate a durable harness lock. */
 export function resolveAgentHarnessSessionIdMismatchError(
   entry: AgentHarnessSessionStoreEntry | undefined,
   requestedSessionId: unknown,
 ): string | undefined {
-  if (
-    !entry ||
-    entry.modelSelectionLocked !== true ||
-    !normalizeOptionalAgentRuntimeId(entry.agentHarnessId)
-  ) {
+  if (!entry || !resolveSessionPinnedHarnessId(entry)) {
     return undefined;
   }
   const requested = normalizeOptionalString(requestedSessionId);
@@ -201,7 +192,6 @@ export function resolveAgentHarnessSessionIdMismatchError(
     : AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
 }
 
-/** Locked rows require durable identity; reserved rows must also match the key owner. */
 export function resolveAgentHarnessSessionStoreEntryError(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,
@@ -209,24 +199,25 @@ export function resolveAgentHarnessSessionStoreEntryError(
   if (entry.modelSelectionLocked !== true) {
     return undefined;
   }
+  const reservedKey = isAgentHarnessSessionKey(sessionKey);
+  if (normalizeOptionalString(entry.pluginOwnerId)) {
+    return reservedKey ? AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE : undefined;
+  }
   const rawHarnessId = normalizeOptionalString(entry.agentHarnessId)?.toLowerCase();
   const hasCanonicalHarnessOwner =
     Boolean(rawHarnessId) && rawHarnessId === normalizeOptionalAgentRuntimeId(rawHarnessId);
   if (
     !normalizeOptionalString(entry.sessionId) &&
-    (isAgentHarnessSessionKey(sessionKey) || entry.agentHarnessId !== undefined)
+    (reservedKey || entry.agentHarnessId !== undefined)
   ) {
     return AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
   }
-  if (isAgentHarnessSessionKey(sessionKey)) {
+  if (reservedKey) {
     return hasCanonicalHarnessOwner &&
       isAgentHarnessSessionKeyOwnedBy(sessionKey, entry.agentHarnessId)
       ? undefined
       : AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE;
   }
-  // modelSelectionLocked predates harness-owned sessions and still protects
-  // ordinary UI sessions. Only rows with an explicit harness owner opt into
-  // the stronger transcript identity invariant.
   if (entry.agentHarnessId === undefined) {
     return undefined;
   }
@@ -236,15 +227,13 @@ export function resolveAgentHarnessSessionStoreEntryError(
   return undefined;
 }
 
-/** True for any valid durable harness lock, including supported ordinary-key rows. */
 export function isValidAgentHarnessSessionStoreEntry(
   sessionKey: string,
   entry: AgentHarnessSessionStoreEntry,
 ): boolean {
   return (
     entry.modelSelectionLocked === true &&
-    (isAgentHarnessSessionKey(sessionKey) ||
-      normalizeOptionalAgentRuntimeId(entry.agentHarnessId) !== undefined) &&
+    (isAgentHarnessSessionKey(sessionKey) || resolveSessionPinnedHarnessId(entry) !== undefined) &&
     resolveAgentHarnessSessionStoreEntryError(sessionKey, entry) === undefined
   );
 }

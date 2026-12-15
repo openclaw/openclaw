@@ -1,46 +1,22 @@
-/**
- * Global Plugin Hook Runner
- *
- * Singleton hook runner that's initialized when plugins are loaded
- * and can be called from anywhere in the codebase.
- *
- * The runner is created once and resolves hooks live on every dispatch from the
- * current request-scoped registry or process root. This also preserves the
- * contract that hooks pushed after initialization dispatch immediately.
- */
-
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginHookGatewayContext, PluginHookGatewayStopEvent } from "./hook-gateway.types.js";
 import type { GlobalHookRunnerRegistry } from "./hook-registry.types.js";
 import {
   createLiveHookRegistryFacade,
-  getHookRunnerGlobalState,
+  hookRunnerGlobalState as state,
 } from "./hook-runner-global-state.js";
-import type {
-  PluginHookGatewayContext,
-  PluginHookGatewayStopEvent,
-  PluginHookHandlerMap,
-  PluginHookName,
-} from "./hook-types.js";
+import type { PluginHookHandlerMap, PluginHookName } from "./hook-types.js";
 import { createHookRunner, type HookRunner } from "./hooks.js";
 
-const getLog = () => createSubsystemLogger("plugins");
-
-/**
- * Initialize the global hook runner with a plugin registry.
- * Called on every plugin registry activation and by SDK consumers. The runner
- * instance stays stable so references captured mid-run keep seeing current hooks.
- */
 export function initializeGlobalHookRunner(registry: GlobalHookRunnerRegistry): void {
-  const state = getHookRunnerGlobalState();
-  const log = getLog();
   state.registry = registry;
+  ensureGlobalHookRunner();
+}
+
+export function ensureGlobalHookRunner(): HookRunner {
   if (!state.hookRunner) {
-    state.hookRunner = createHookRunner(createLiveHookRegistryFacade(state), {
-      logger: {
-        debug: (msg) => log.debug(msg),
-        warn: (msg) => log.warn(msg),
-        error: (msg) => log.error(msg),
-      },
+    state.hookRunner = createHookRunner(createLiveHookRegistryFacade(), {
+      logger: createSubsystemLogger("plugins"),
       catchErrors: true,
       failurePolicyByHook: {
         before_agent_run: "fail-closed",
@@ -49,46 +25,42 @@ export function initializeGlobalHookRunner(registry: GlobalHookRunnerRegistry): 
       },
     });
   }
-
-  const hookCount = registry.hooks.length;
-  if (hookCount > 0) {
-    log.debug(`hook runner initialized with ${hookCount} registered hooks`);
-  }
+  return state.hookRunner;
 }
 
-/**
- * Get the global hook runner.
- * Returns null if plugins haven't been loaded yet.
- */
 export function getGlobalHookRunner(): HookRunner | null {
-  return getHookRunnerGlobalState().hookRunner;
+  return state.hookRunner;
 }
 
-/**
- * Get the registry from the most recent activation or explicit initialization.
- * Returns null if plugins haven't been loaded yet.
- */
 export function getGlobalPluginRegistry(): GlobalHookRunnerRegistry | null {
-  return getHookRunnerGlobalState().registry;
+  return state.registry;
 }
 
-/**
- * Check if any hooks are registered for a given hook name.
- */
+export function hasActivePluginClaimOwner(pluginId: string): boolean {
+  return (
+    getGlobalPluginRegistry()?.typedHooks.some(
+      (hook) => hook.pluginId === pluginId && hook.hookName === "inbound_claim",
+    ) === true
+  );
+}
+
 export function hasGlobalHooks<K extends PluginHookName>(
   hookName: K,
   ctx?: Partial<Parameters<PluginHookHandlerMap[K]>[1]>,
 ): boolean {
-  return getHookRunnerGlobalState().hookRunner?.hasHooks(hookName, ctx) ?? false;
+  return state.hookRunner?.hasHooks(hookName, ctx) ?? false;
 }
 
 export async function runGlobalGatewayStopSafely(params: {
+  registry?: GlobalHookRunnerRegistry;
   event: PluginHookGatewayStopEvent;
   ctx: PluginHookGatewayContext;
   onError?: (err: unknown) => void;
 }): Promise<void> {
-  const log = getLog();
-  const hookRunner = getGlobalHookRunner();
+  const log = createSubsystemLogger("plugins");
+  const hookRunner = params.registry
+    ? createHookRunner(params.registry, { logger: log })
+    : getGlobalHookRunner();
   if (!hookRunner?.hasHooks("gateway_stop")) {
     return;
   }
@@ -103,11 +75,7 @@ export async function runGlobalGatewayStopSafely(params: {
   }
 }
 
-/**
- * Reset the global hook runner (for testing).
- */
 export function resetGlobalHookRunner(): void {
-  const state = getHookRunnerGlobalState();
   state.hookRunner = null;
   state.registry = null;
 }

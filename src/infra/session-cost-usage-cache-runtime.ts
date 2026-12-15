@@ -1,30 +1,46 @@
-import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
+import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { normalizeAgentId } from "../routing/session-key.js";
+import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
+import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { isAbortError } from "./abort-signal.js";
+import { observeAgentRunActivity } from "./agent-run-activity.js";
 import { formatErrorMessage } from "./errors.js";
+import { LruCache } from "./lru-cache.js";
 import {
-  countUsableUsageCostRollups,
-  getUsageCostStaleRollupFiles,
-  isUsageCostRollupFresh,
-  latestUsageCostRollupScan,
-  readUsageCostRollups,
+  MissingUsageTranscriptsError,
   refreshCostUsageCacheForAgent,
-  resolveUsageCostAgentDir,
-  resolveUsageCostCacheDatabasePath,
-  resolveUsageCostPricingFingerprint,
+  USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
+import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import { isSessionCostUsageRefreshRunning } from "./session-cost-usage-cache.sqlite.js";
+import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
+import { isSessionActorUsageRefreshRunning } from "./session-cost-usage-memory.js";
 import {
-  listUsageCountedTranscriptStats,
-  resolveUsageCostTranscriptFile,
-  USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
-} from "./session-cost-usage-collection.js";
+  compactUsageOverviewFamilies,
+  foldUsageOverviewFamilies,
+  type UsageOverviewLoad,
+} from "./session-cost-usage-overview-load.js";
+import type {
+  UsageOverviewSqlPageOrder,
+  UsageOverviewSqlViewer,
+} from "./session-cost-usage-overview-sql.worker.js";
+import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
-  buildCostUsageSummaryFromRollups,
-  createUsageDayKeyFormatter,
-} from "./session-cost-usage-projection.js";
-import { buildSessionCostSummaryFromRollup } from "./session-cost-usage-rollup.js";
+  prepareUsageCostWorker,
+  resolveUsageCostWorkerDayBucket,
+  runUsageCostWorker,
+  type PreparedUsageCostWorker,
+} from "./session-cost-usage-worker-runtime.js";
+import type {
+  UsageCostWorkerResult,
+  UsageCostWorkerSession,
+} from "./session-cost-usage-worker.types.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
@@ -33,106 +49,356 @@ import type {
 } from "./session-cost-usage.types.js";
 
 const USAGE_COST_REFRESH_RETRY_MIN_MS = 50;
+const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
+const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
 const USAGE_COST_REFRESH_RETRY_MAX_MS = 5_000;
+const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
+const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostRefreshState = {
   agentId: string;
   config?: OpenClawConfig;
   databasePath: string;
+  statePath: string;
+  queueKey: string;
+  env?: NodeJS.ProcessEnv;
+  sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
-  pendingSessionFiles: Set<string>;
-  running: boolean;
-  sessionsDir: string;
-  busyRetryDelayMs: number;
-  timer?: ReturnType<typeof setTimeout>;
+  completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
+  lossReaders: Set<(files: string[]) => void>;
+  pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
+  pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
+  pendingForkRecount?: string[];
+  storePath: string;
+  dirtySessionFiles: Set<string>;
+  readingSessionFiles: Map<string, Deferred>;
+  runningSessionFiles: Set<string> | "all";
+  agentBusy: boolean;
+  idleAt: number;
+  resume?: () => void;
 };
 
-const usageCostRefreshes = new Map<string, UsageCostRefreshState>();
+type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" | "storePath"> & {
+  databasePath?: string;
+  env?: NodeJS.ProcessEnv;
+  sessionActor?: SessionActorStorageBinding;
+  sessionFiles?: string[];
+  rebuildRows?: SessionCostUsageRollupRow[];
+  coalesce?: boolean;
+};
+
+const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
+const usageCostMemoryFailures = new LruCache<number>(256);
+
+function memoryFailureKey(
+  databasePath: string,
+  { agentId, storePath }: Pick<UsageCostRefreshRequest, "agentId" | "storePath">,
+  file?: string,
+): string {
+  return JSON.stringify([databasePath, normalizeAgentId(agentId), storePath, file]);
+}
+
+function isUsageCostRefreshQueued(databasePath: string): boolean {
+  return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
+}
+
+function usageCostRefreshQueueSize(databasePath: string): number {
+  const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
+  if (!state) {
+    return 0;
+  }
+  const files = new Set<string>();
+  for (const [file, pending] of state.pendingSessionFiles) {
+    if (pending === null || !state.dirtySessionFiles.has(file)) {
+      files.add(file);
+    }
+  }
+  if (state.runningSessionFiles === "all") {
+    return Math.max(files.size, 1);
+  }
+  for (const file of state.runningSessionFiles) {
+    if (!state.dirtySessionFiles.has(file)) {
+      files.add(file);
+    }
+  }
+  return files.size + (state.fullRefreshRequested && files.size === 0 ? 1 : 0);
+}
+
+function collectMissingTranscripts() {
+  const missing = new Set<string>();
+  const record = (files: string[]) => {
+    for (const file of files) {
+      missing.add(file);
+    }
+  };
+  const handleMissing = (error: unknown) => {
+    if (!(error instanceof MissingUsageTranscriptsError)) {
+      throw error;
+    }
+    record(error.sessionFiles);
+  };
+  return { missing, handleMissing, record };
+}
+
+async function flushPendingUsageCostRefresh(
+  prepared: PreparedUsageCostWorker,
+  record: (files: string[]) => void,
+  sessionFiles?: string[],
+  maxPublicationWaitMs = Infinity,
+): Promise<void> {
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
+  signal?.throwIfAborted();
+  if (maxPublicationWaitMs <= 0) {
+    return;
+  }
+  const key = prepared.location.databasePath;
+  const watching: UsageCostRefreshState[] = [];
+  const recordLoss = (files: string[]) => {
+    record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
+  };
+  const pending: Promise<void>[] = [];
+  for (const refreshes of usageCostRefreshes.values()) {
+    const state = refreshes.get(key);
+    if (!state) {
+      continue;
+    }
+    const before = pending.length;
+    for (const file of sessionFiles ?? state.dirtySessionFiles) {
+      if (
+        !state.fullRefreshRequested &&
+        state.runningSessionFiles !== "all" &&
+        !state.runningSessionFiles.has(file) &&
+        !state.pendingSessionFiles.has(file)
+      ) {
+        continue;
+      }
+      let completion = state.readingSessionFiles.get(file);
+      if (!completion) {
+        completion = createDeferredCore();
+        state.readingSessionFiles.set(file, completion);
+      }
+      if (state.pendingSessionFiles.has(file)) {
+        state.pendingSessionFiles.set(file, null);
+      }
+      pending.push(completion.promise);
+    }
+    if (pending.length > before) {
+      state.lossReaders.add(recordLoss);
+      watching.push(state);
+    }
+    state.resume?.();
+  }
+  if (pending.length > 0) {
+    try {
+      await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs, signal);
+    } finally {
+      for (const state of watching) {
+        state.lossReaders.delete(recordLoss);
+      }
+    }
+  }
+}
+
+async function waitForUsageCostPublication<T>(
+  publication: Promise<T>,
+  maxWaitMs: number,
+  signal: AbortSignal | undefined,
+) {
+  signal?.throwIfAborted();
+  const waiting = new AbortController();
+  const stopWaiting = () => waiting.abort();
+  signal?.addEventListener("abort", stopWaiting, { once: true });
+  try {
+    const result = await Promise.race([
+      publication,
+      waitForUsageCostRefresh(waiting.signal, maxWaitMs),
+    ]);
+    signal?.throwIfAborted();
+    return result;
+  } finally {
+    signal?.removeEventListener("abort", stopWaiting);
+    stopWaiting();
+  }
+}
+
+export function createUsageCostPublicationDeadline(): number {
+  return monotonicDeadlineAfter(USAGE_REPORT_REFRESH_WAIT_MS);
+}
+
+export function defaultCostUsageWindow(endMs: number) {
+  const start = new Date(endMs);
+  return { startMs: start.setDate(start.getDate() - 29), endMs };
+}
 
 export async function loadCostUsageSummary(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   startMs?: number;
   endMs?: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
 }): Promise<CostUsageSummary> {
-  const now = Date.now();
-  const defaultStart = new Date(now);
-  defaultStart.setDate(defaultStart.getDate() - 29);
-  const startMs = params.startMs ?? defaultStart.getTime();
-  const endMs = params.endMs ?? now;
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const databasePath = resolveUsageCostCacheDatabasePath(params.agentId);
-  const result = await refreshCostUsageCacheForAgent({
-    config: params.config,
-    agentId: params.agentId,
-    agentDir,
-    databasePath,
-  });
-  const pricingFingerprint = resolveUsageCostPricingFingerprint(params.config, agentDir);
-  const rollups = readUsageCostRollups(params.agentId, pricingFingerprint, databasePath);
-  const files = await listUsageCountedTranscriptStats(params.agentId);
-  return buildCostUsageSummaryFromRollups({
-    rollups,
-    files,
-    startMs,
-    endMs,
-    dayBucket: params.dayBucket,
-    refreshing:
-      result === "busy" ||
-      usageCostRefreshes.has(databasePath) ||
-      isSessionCostUsageRefreshRunning(params.agentId, databasePath),
-  });
+  const window = defaultCostUsageWindow(Date.now());
+  return loadAggregateCostUsageSummary(
+    { ...params, startMs: params.startMs ?? window.startMs, endMs: params.endMs ?? window.endMs },
+    params.publicationDeadline === undefined,
+  );
 }
 
 export async function loadCostUsageSummaryFromCache(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config?: OpenClawConfig;
   agentId: string;
   requestRefresh?: boolean;
-  refreshMode?: "background" | "sync-when-empty";
 }): Promise<CostUsageSummary> {
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const databasePath = resolveUsageCostCacheDatabasePath(params.agentId);
-  const pricingFingerprint = resolveUsageCostPricingFingerprint(params.config, agentDir);
-  let rollups = readUsageCostRollups(params.agentId, pricingFingerprint, databasePath);
-  let files = await listUsageCountedTranscriptStats(params.agentId);
-  const staleFiles = getUsageCostStaleRollupFiles({ rollups, files });
-  if (params.requestRefresh !== false && staleFiles.length > 0) {
-    const cachedFiles = countUsableUsageCostRollups({ rollups, files });
-    if (params.refreshMode === "sync-when-empty" && cachedFiles === 0) {
-      const result = await refreshCostUsageCacheForAgent({
-        config: params.config,
-        agentId: params.agentId,
-        agentDir,
-        startMs: params.startMs,
-      });
-      rollups = readUsageCostRollups(params.agentId, pricingFingerprint, databasePath);
-      files = await listUsageCountedTranscriptStats(params.agentId);
-      if (result === "refreshed" && getUsageCostStaleRollupFiles({ rollups, files }).length > 0) {
-        requestCostUsageCacheRefresh({ config: params.config, agentId: params.agentId });
-      }
-    } else {
-      requestCostUsageCacheRefresh({ config: params.config, agentId: params.agentId });
-    }
-  }
-  return buildCostUsageSummaryFromRollups({
-    rollups,
-    files,
-    startMs: params.startMs,
-    endMs: params.endMs,
-    dayBucket: params.dayBucket,
-    refreshing:
-      usageCostRefreshes.has(databasePath) ||
-      isSessionCostUsageRefreshRunning(params.agentId, databasePath),
-  });
+  return loadAggregateCostUsageSummary(params, false);
 }
 
-export async function loadSessionCostSummariesFromCache(params: {
-  sessions: Array<{ sessionId?: string; sessionFile: string }>;
+async function loadAggregateCostUsageSummary(
+  params: Parameters<typeof loadCostUsageSummaryFromCache>[0],
+  refreshFirst: boolean,
+): Promise<CostUsageSummary> {
+  const prepared = prepareUsageCostWorker(params);
+  const { databasePath, storePath } = prepared.location;
+  const pricingFingerprint = await resolveUsageCostPricingFingerprint(
+    prepared.config,
+    prepared.agentDir,
+  );
+  const run = async () => {
+    const result = await runUsageCostWorker(prepared, {
+      pricingFingerprint,
+      startMs: params.startMs,
+      endMs: params.endMs,
+      dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+      kind: "summary",
+    });
+    if (result.kind !== "summary" || !result.summary.cacheStatus) {
+      throw new Error("Usage worker returned an invalid aggregate summary");
+    }
+    return result;
+  };
+  let busy = false;
+  const losses = collectMissingTranscripts();
+  let result: Awaited<ReturnType<typeof run>>;
+  if (refreshFirst || params.requestRefresh === false) {
+    await flushPendingUsageCostRefresh(prepared, losses.record);
+    if (refreshFirst) {
+      const target = {
+        config: params.config,
+        agentId: params.agentId,
+        databasePath,
+        storePath,
+        sessionActor: prepared.sessionActor,
+      };
+      const refresh = await refreshCostUsageCacheForAgent({
+        ...target,
+        agentDir: prepared.agentDir,
+        onMissingTranscripts: losses.record,
+        onBusyContinuation: (sessionFiles) =>
+          requestCostUsageCacheRefresh({ ...target, sessionFiles }),
+      }).catch(losses.handleMissing);
+      busy = refresh === "busy";
+    }
+    result = await run();
+  } else {
+    result = await runUsageReportAfterRefresh(prepared, params, run, losses);
+  }
+  if (refreshFirst && result.invalidRows.length > 0) {
+    requestCostUsageCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath,
+      rebuildRows: result.invalidRows,
+      sessionActor: prepared.sessionActor,
+    });
+  }
+  const { summary } = result;
+  const cacheStatus = summary.cacheStatus!;
+  if (losses.missing.size > 0) {
+    cacheStatus.status = "partial";
+  } else if (
+    busy ||
+    isUsageCostRefreshQueued(databasePath) ||
+    (prepared.memory
+      ? isSessionActorUsageRefreshRunning(prepared.memory)
+      : await isSessionCostUsageRefreshRunning(params.agentId, databasePath))
+  ) {
+    cacheStatus.status = "refreshing";
+  }
+  summary.updatedAt = Date.now();
+  return summary;
+}
+
+export async function runUsageReportAfterRefresh<
+  T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
+>(
+  prepared: PreparedUsageCostWorker,
+  params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
+  run: () => Promise<T>,
+  { missing, record, handleMissing } = collectMissingTranscripts(),
+): Promise<T> {
+  const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
+  const remaining = () => Math.max(0, deadline - monotonicNow());
+  const request = (result: T) => {
+    const wholeActor =
+      result.kind === "summary" &&
+      !result.staleSessionFiles.length &&
+      (result.summary.cacheStatus?.staleFiles ?? 0) > 0;
+    if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
+      return undefined;
+    }
+    return enqueueUsageCostCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
+      rebuildRows: result.invalidRows,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionActor: prepared.sessionActor,
+    });
+  };
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
+  const read = async () => {
+    const result = await run();
+    signal?.throwIfAborted();
+    if (missing.size > 0) {
+      result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+    }
+    return result;
+  };
+  await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
+  const first = await read();
+  const refresh = request(first);
+  if (!refresh) {
+    return first;
+  }
+  if (first.staleSessionFiles.length) {
+    await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
+  } else if (params.publicationDeadline !== undefined && refresh.completion) {
+    const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+    if (failure) {
+      handleMissing(failure.error);
+    }
+  } else {
+    return first;
+  }
+  const second = await read();
+  request(second);
+  return second;
+}
+
+type SessionCostReadParams = {
+  sessions: Array<{
+    sessionId?: string;
+    sessionFile: string;
+  }>;
   config?: OpenClawConfig;
   agentId: string;
   startMs?: number;
@@ -140,203 +406,616 @@ export async function loadSessionCostSummariesFromCache(params: {
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
   requestRefresh?: boolean;
-}): Promise<{ summaries: Array<SessionCostSummary | null>; cacheStatus: UsageCacheStatus }> {
-  const agentDir = resolveUsageCostAgentDir(params.config, params.agentId);
-  const databasePath = resolveUsageCostCacheDatabasePath(params.agentId);
-  const pricingFingerprint = resolveUsageCostPricingFingerprint(params.config, agentDir);
-  const fileTasks = params.sessions.map(
-    (session) => async () => await resolveUsageCostTranscriptFile(session.sessionFile),
-  );
-  const { results: files } = await runTasksWithConcurrency({
-    tasks: fileTasks,
-    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
-  });
-  const rollups = readUsageCostRollups(params.agentId, pricingFingerprint, databasePath, {
-    filePaths: files.flatMap((file) => (file ? [file.filePath] : [])),
-  });
-  const staleFiles = new Set<string>();
-  let cachedFiles = 0;
-  const hasExplicitRange = params.startMs !== undefined || params.endMs !== undefined;
-  const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
-  const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  const dayFormatter = createUsageDayKeyFormatter(params.dayBucket);
-  const summaries = params.sessions.map((session, index) => {
-    const file = files[index];
-    const stored = file ? rollups.get(file.filePath) : undefined;
-    if (!file || !stored || !isUsageCostRollupFresh({ stored, file })) {
-      staleFiles.add(file?.sourcePath ?? session.sessionFile);
-      return null;
-    }
-    cachedFiles += 1;
-    return buildSessionCostSummaryFromRollup({
-      rollup: stored.entry.rollup,
-      sessionId: session.sessionId,
-      sessionFile: session.sessionFile,
-      startMs,
-      endMs,
-      includeUntimestamped: params.includeUntimestamped === true || !hasExplicitRange,
-      formatDay: dayFormatter,
-    });
-  });
-  const refreshRequested = params.requestRefresh !== false && staleFiles.size > 0;
-  if (refreshRequested) {
-    requestCostUsageCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      sessionFiles: [...staleFiles],
-    });
-  }
-  const refreshRunning = isSessionCostUsageRefreshRunning(params.agentId, databasePath);
+  maxPublicationWaitMs?: number;
+  reportBudgetBytes?: number;
+};
+
+export async function loadSessionCostSummariesFromCache(params: SessionCostReadParams): Promise<{
+  summaries: Array<SessionCostSummary | null>;
+  cacheStatus: UsageCacheStatus;
+  remainingReportBytes?: number;
+}> {
+  const result = await loadSessionCostResultFromCache(params);
   return {
-    summaries,
-    cacheStatus: {
-      status:
-        staleFiles.size === 0
-          ? "fresh"
-          : refreshRunning || refreshRequested
-            ? "refreshing"
-            : cachedFiles > 0
-              ? "partial"
-              : "stale",
-      cachedFiles,
-      pendingFiles: staleFiles.size,
-      staleFiles: staleFiles.size,
-      refreshedAt: latestUsageCostRollupScan(rollups),
-    },
+    summaries: result.summaries,
+    cacheStatus: result.cacheStatus,
+    remainingReportBytes: result.remainingReportBytes,
   };
 }
 
-function requestCostUsageCacheRefresh(params: {
+function loadSessionCostResultFromCache(params: SessionCostReadParams) {
+  const prepared = prepareUsageCostWorker({
+    ...params,
+    sessionFiles: params.sessions.map((session) => session.sessionFile),
+  });
+  return loadCapturedSessionCostSummariesFromCache(params, prepared);
+}
+
+export async function loadCapturedSessionCostSummariesFromCache(
+  params: SessionCostReadParams,
+  prepared: PreparedUsageCostWorker,
+): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
+  const { databasePath, storePath } = prepared.location;
+  const { missing, record } = collectMissingTranscripts();
+  await flushPendingUsageCostRefresh(
+    prepared,
+    record,
+    params.sessions.map((session) => session.sessionFile),
+    params.maxPublicationWaitMs,
+  );
+  const pricingFingerprint = await resolveUsageCostPricingFingerprint(
+    prepared.config,
+    prepared.agentDir,
+  );
+  const result = await runUsageCostWorker(prepared, {
+    kind: "sessions",
+    pricingFingerprint,
+    sessions: params.sessions,
+    startMs: params.startMs,
+    endMs: params.endMs,
+    includeUntimestamped: params.includeUntimestamped,
+    reportBudgetBytes: params.reportBudgetBytes,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+  });
+  if (result.kind !== "sessions") {
+    throw new Error("Usage worker returned an invalid session summary");
+  }
+  if (missing.size > 0) {
+    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
+  }
+  const { cacheStatus, staleSessionFiles } = result;
+  const refreshRequested =
+    params.requestRefresh !== false &&
+    staleSessionFiles.length > 0 &&
+    enqueueUsageCostCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath,
+      sessionFiles: staleSessionFiles,
+      rebuildRows: result.invalidRows,
+      databasePath,
+      env: prepared.location.env,
+      sessionActor: prepared.sessionActor,
+    });
+  if (
+    staleSessionFiles.length > 0 &&
+    (refreshRequested ||
+      (prepared.memory
+        ? isSessionActorUsageRefreshRunning(prepared.memory)
+        : await isSessionCostUsageRefreshRunning(params.agentId, databasePath)))
+  ) {
+    cacheStatus.status = "refreshing";
+    for (const summary of result.summaries) {
+      if (summary?.staleSince !== undefined) {
+        summary.refreshing = true;
+      }
+    }
+  }
+  if (missing.size > 0) {
+    cacheStatus.status = "partial";
+  }
+  return result;
+}
+
+export async function loadSessionUsageOverviewFromCache(params: {
+  families: UsageCostWorkerSession[][];
   config?: OpenClawConfig;
   agentId: string;
-  sessionFiles?: string[];
-}): void {
-  const databasePath = resolveUsageCostCacheDatabasePath(params.agentId);
-  const refreshKey = databasePath;
-  const existing = usageCostRefreshes.get(refreshKey);
+  startMs: number;
+  endMs: number;
+  includeUntimestamped?: boolean;
+  dayBucket?: UsageDailyBucket;
+}): Promise<UsageOverviewLoad> {
+  const sessions = params.families.flat();
+  const prepared = prepareUsageCostWorker({
+    ...params,
+    sessionFiles: sessions.map((session) => session.sessionFile),
+  });
+  if (prepared.memory) {
+    return foldUsageOverviewFamilies(
+      params.families,
+      await loadCapturedSessionCostSummariesFromCache(
+        { ...params, sessions, maxPublicationWaitMs: USAGE_REPORT_REFRESH_WAIT_MS },
+        prepared,
+      ),
+    );
+  }
+  const pricingFingerprint = await resolveUsageCostPricingFingerprint(
+    prepared.config,
+    prepared.agentDir,
+  );
+  const families = compactUsageOverviewFamilies(params.families);
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview",
+    pricingFingerprint,
+    ...families,
+    startMs: params.startMs,
+    endMs: params.endMs,
+    includeUntimestamped: params.includeUntimestamped,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+  });
+  if (result.kind !== "overview") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
+  const { batch, ...status } = result;
+  const refreshing =
+    (status.staleSessionFiles.length > 0 || status.invalidRows.length > 0) &&
+    enqueueUsageCostCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionFiles: status.staleSessionFiles,
+      rebuildRows: status.invalidRows,
+    });
+  if (refreshing) {
+    status.cacheStatus.status = "refreshing";
+  }
+  return { ...status, usage: { kind: "packed", batch, refreshing: Boolean(refreshing) } };
+}
+
+export type UsageOverviewSqlLoad =
+  | Extract<UsageCostWorkerResult, { kind: "overview-sql"; refusal: unknown }>
+  | (Extract<UsageCostWorkerResult, { kind: "overview-sql"; report: unknown }> & {
+      queued: number;
+    });
+
+export async function loadUsageOverviewSqlFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs: number;
+  endMs: number;
+  dayBucket?: UsageDailyBucket;
+  grouping: "instance" | "family";
+  page: UsageOverviewSqlPageOrder;
+  viewer?: UsageOverviewSqlViewer;
+  creatorKeys?: string[];
+  includeUntimestamped?: boolean;
+}): Promise<UsageOverviewSqlLoad> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return { kind: "overview-sql", refusal: "private-sessions" };
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview-sql",
+    startMs: params.startMs,
+    endMs: params.endMs,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    grouping: params.grouping,
+    page: params.page,
+    ...(params.viewer ? { viewer: params.viewer } : {}),
+    ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
+    ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
+  });
+  if (result.kind !== "overview-sql") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
+  if ("refusal" in result) {
+    return result;
+  }
+  if (result.staleSessionFiles.length > 0) {
+    requestCostUsageCacheRefresh({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionFiles: result.staleSessionFiles,
+      rebuildRows: [],
+    });
+  }
+  return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
+}
+
+export async function loadUsageLatencyFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs?: number;
+  endMs?: number;
+  population?: string[];
+  rows: string[][];
+}): Promise<Extract<UsageCostWorkerResult, { kind: "latency" }> | undefined> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return undefined;
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "latency",
+    startMs: params.startMs,
+    endMs: params.endMs,
+    population: params.population,
+    rows: params.rows,
+  });
+  if (result.kind !== "latency") {
+    throw new Error("Usage worker returned an invalid latency");
+  }
+  return result;
+}
+
+export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {
+  enqueueUsageCostCacheRefresh(params);
+}
+
+function enqueueUsageCostCacheRefresh(
+  params: UsageCostRefreshRequest,
+): UsageCostRefreshState | undefined {
+  const scopeSignal = getAsyncWorkSignal();
+  if (scopeSignal?.aborted) {
+    return undefined;
+  }
+  const databasePath =
+    params.sessionActor?.path ??
+    resolveOpenClawAgentSqlitePath({
+      agentId: normalizeAgentId(params.agentId),
+      path: params.databasePath,
+      env: params.env,
+    });
+  const now = monotonicNow();
+  const scopeKey = memoryFailureKey(databasePath, params);
+  if (
+    (usageCostMemoryFailures.peek(scopeKey) ?? 0) > now ||
+    (!params.sessionFiles && (usageCostMemoryFailures.peek(`${scopeKey}:discovery`) ?? 0) > now)
+  ) {
+    return undefined;
+  }
+  const ready = (file?: string) =>
+    (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
+  const sessionFiles = params.sessionFiles?.filter(ready);
+  const rebuildRows = params.rebuildRows?.filter(({ key }) => ready(key));
+  if (sessionFiles?.length === 0 && !rebuildRows?.length) {
+    return undefined;
+  }
+  const request = { ...params, sessionFiles, rebuildRows };
+  const queueKey = databasePath;
+  const refreshes = usageCostRefreshes.get(scopeSignal) ?? new Map<string, UsageCostRefreshState>();
+  const existing = refreshes.get(queueKey);
   if (existing) {
-    mergeUsageCostRefreshRequest(existing, params);
-    return;
+    mergeUsageCostRefreshRequest(existing, request);
+    existing.resume?.();
+    return existing;
   }
 
   const state: UsageCostRefreshState = {
     agentId: params.agentId,
     config: params.config,
     databasePath,
+    queueKey,
+    statePath: resolveOpenClawStateSqlitePath(params.env ?? process.env),
+    env: params.env,
+    sessionActor: params.sessionActor,
     fullRefreshRequested: false,
-    pendingSessionFiles: new Set(),
-    running: false,
-    sessionsDir: resolveSessionTranscriptsDirForAgent(params.agentId),
-    busyRetryDelayMs: USAGE_COST_REFRESH_RETRY_MIN_MS,
+    pendingSessionFiles: new Map(),
+    pendingRebuildRows: new Map(),
+    storePath: params.storePath,
+    dirtySessionFiles: new Set(),
+    readingSessionFiles: new Map(),
+    lossReaders: new Set(),
+    runningSessionFiles: new Set(),
+    agentBusy: false,
+    idleAt: monotonicNow(),
   };
-  mergeUsageCostRefreshRequest(state, params);
-  usageCostRefreshes.set(refreshKey, state);
-  scheduleUsageCostRefresh(refreshKey, state);
+  mergeUsageCostRefreshRequest(state, request);
+  usageCostRefreshes.set(scopeSignal, refreshes);
+  refreshes.set(queueKey, state);
+  state.completion = trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
+  return state;
 }
 
 function mergeUsageCostRefreshRequest(
   state: UsageCostRefreshState,
-  params: {
-    config?: OpenClawConfig;
-    agentId: string;
-    sessionFiles?: string[];
-  },
+  params: UsageCostRefreshRequest,
 ): void {
-  if (params.config) {
-    state.config = params.config;
-  }
+  state.config = params.config ?? state.config;
   state.agentId = params.agentId;
+  state.storePath = params.storePath;
+  for (const row of params.rebuildRows ?? []) {
+    state.pendingRebuildRows.set(row.key, row);
+    state.pendingSessionFiles.set(row.key, null);
+  }
   if (!params.sessionFiles) {
     state.fullRefreshRequested = true;
     return;
   }
+  const now = monotonicNow();
   for (const sessionFile of params.sessionFiles) {
-    state.pendingSessionFiles.add(sessionFile);
+    if (params.coalesce) {
+      state.dirtySessionFiles.add(sessionFile);
+    }
+    const pending = state.pendingSessionFiles.get(sessionFile);
+    state.pendingSessionFiles.set(
+      sessionFile,
+      params.coalesce && pending !== null
+        ? { firstAt: pending?.firstAt ?? now, lastAt: now }
+        : null,
+    );
   }
 }
 
-function scheduleUsageCostRefresh(
-  refreshKey: string,
-  state: UsageCostRefreshState,
-  delayMs = 0,
-): void {
-  if (state.running || state.timer) {
-    return;
+function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?: string): number {
+  if (
+    (file === undefined && (state.readingSessionFiles.size > 0 || state.fullRefreshRequested)) ||
+    (file !== undefined && state.readingSessionFiles.has(file))
+  ) {
+    return 0;
   }
-  const timer = setTimeout(() => {
-    state.timer = undefined;
-    void runQueuedUsageCostRefresh(refreshKey, state);
-  }, delayMs);
-  timer.unref?.();
-  state.timer = timer;
+  const delays =
+    file === undefined
+      ? state.pendingSessionFiles.entries()
+      : [[file, state.pendingSessionFiles.get(file)] as const];
+  let delay = Infinity;
+  for (const [pendingFile, pending] of delays) {
+    if (!pending) {
+      return 0;
+    }
+    const quietAt =
+      state.agentBusy && state.dirtySessionFiles.has(pendingFile)
+        ? Infinity
+        : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
+    delay = Math.min(
+      delay,
+      Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt) - now,
+    );
+  }
+  return Math.max(0, delay);
 }
 
-const usageCostRefreshRuntime = { refreshCostUsageCacheForAgent };
+function waitForUsageCostRefresh(
+  signal: AbortSignal | undefined,
+  delayMs: number,
+  state?: UsageCostRefreshState,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = Number.isFinite(delayMs) ? setTimeout(finish, delayMs) : undefined;
+    timer?.unref?.();
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      if (state) {
+        state.resume = undefined;
+      }
+      resolve();
+    }
+    if (state) {
+      state.resume = finish;
+    }
+    signal?.addEventListener("abort", finish, { once: true });
+    if (signal?.aborted) {
+      finish();
+    }
+  });
+}
 
 async function runQueuedUsageCostRefresh(
-  refreshKey: string,
   state: UsageCostRefreshState,
-): Promise<void> {
-  state.running = true;
-  let retryDelayMs = 0;
+  refreshes: Map<string, UsageCostRefreshState>,
+  signal: AbortSignal | undefined,
+): Promise<{ error: unknown } | void> {
+  let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
+  let retryAt = 0;
+  let recoveredPartialFailure = false;
+  let refreshError: unknown;
+  const hasWork = () =>
+    state.fullRefreshRequested ||
+    state.pendingSessionFiles.size > 0 ||
+    state.readingSessionFiles.size > 0;
+  const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
+    state.agentBusy = busy;
+    if (!busy) {
+      state.idleAt = monotonicNow();
+    }
+    state.resume?.();
+  });
   try {
-    while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) {
-      const fullRefreshRequested = state.fullRefreshRequested;
-      const sessionFiles = fullRefreshRequested ? [] : [...state.pendingSessionFiles];
-      if (!fullRefreshRequested) {
-        state.pendingSessionFiles.clear();
+    do {
+      await waitForUsageCostRefresh(
+        signal,
+        Math.max(retryAt - monotonicNow(), usageCostRefreshDelay(state, monotonicNow())),
+        state,
+      );
+      if (signal?.aborted) {
+        return;
       }
-      state.fullRefreshRequested = false;
-      const result = await usageCostRefreshRuntime.refreshCostUsageCacheForAgent({
-        config: state.config,
-        agentId: state.agentId,
-        databasePath: state.databasePath,
-        sessionsDir: state.sessionsDir,
-        sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
-      });
-      if (result === "busy") {
-        if (fullRefreshRequested) {
-          state.fullRefreshRequested = true;
-        } else {
-          for (const sessionFile of sessionFiles) {
-            state.pendingSessionFiles.add(sessionFile);
-          }
+      if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
+        continue;
+      }
+      let partialBatch = false;
+      const sessionFiles: string[] = [];
+      try {
+        if (
+          (await readAgentDeletionJournalStatusInWorker(
+            state.agentId,
+            { path: state.statePath, env: state.env },
+            signal,
+          )) !== "absent"
+        ) {
+          return;
         }
-        retryDelayMs = state.busyRetryDelayMs;
-        // Contention among many per-agent refreshes must degrade to polling, not a 20Hz spin.
-        state.busyRetryDelayMs = Math.min(
-          state.busyRetryDelayMs * 2,
-          USAGE_COST_REFRESH_RETRY_MAX_MS,
-        );
-        break;
+        if (hasWork()) {
+          const priorityFiles = [...state.readingSessionFiles.keys()];
+          const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
+          partialBatch = !fullRefreshRequested;
+          if (fullRefreshRequested) {
+            for (const file of state.pendingSessionFiles.keys()) {
+              if (!state.dirtySessionFiles.has(file)) {
+                state.pendingSessionFiles.delete(file);
+              }
+            }
+          } else {
+            for (const file of priorityFiles.length
+              ? priorityFiles
+              : state.pendingSessionFiles.keys()) {
+              if (usageCostRefreshDelay(state, monotonicNow(), file) > 0) {
+                continue;
+              }
+              sessionFiles.push(file);
+              state.pendingSessionFiles.delete(file);
+              if (sessionFiles.length === USAGE_COST_REFRESH_BATCH_SIZE) {
+                break;
+              }
+            }
+          }
+          const rebuildRows = [...state.pendingRebuildRows.values()];
+          if (fullRefreshRequested) {
+            state.fullRefreshRequested = false;
+          }
+          state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
+          const missing: string[] = [];
+          const result = await refreshCostUsageCacheForAgent({
+            config: state.config,
+            agentId: state.agentId,
+            databasePath: state.databasePath,
+            storePath: state.storePath,
+            sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
+            background: true,
+            maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
+            onMissingTranscripts: (files) => {
+              missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
+              state.fullRefreshRequested = true;
+            },
+            onRemaining: (files) => {
+              for (const { sessionFile, rollupId } of files) {
+                state.pendingSessionFiles.set(sessionFile, null);
+                if (state.pendingRebuildRows.has(rollupId)) {
+                  state.pendingSessionFiles.set(rollupId, null);
+                }
+              }
+            },
+            rebuildRows,
+            ...(state.pendingForkRecount ? { forkRecount: state.pendingForkRecount } : {}),
+            onForkRecount: (forks) => {
+              state.pendingForkRecount = forks;
+            },
+            env: state.env,
+            sessionActor: state.sessionActor,
+          }).catch((error: unknown) => {
+            if (!(error instanceof MissingUsageTranscriptsError)) {
+              throw error;
+            }
+            if (partialBatch) {
+              state.fullRefreshRequested = true;
+            }
+            for (const file of error.sessionFiles) {
+              if (state.pendingSessionFiles.has(file)) {
+                continue;
+              }
+              missing.push(file);
+              state.readingSessionFiles.get(file)?.resolve();
+              state.readingSessionFiles.delete(file);
+              state.dirtySessionFiles.delete(file);
+              state.pendingRebuildRows.delete(file);
+            }
+          });
+          if (signal?.aborted) {
+            return;
+          }
+          if (missing.length > 0) {
+            for (const record of state.lossReaders) {
+              record(missing);
+            }
+          }
+          if (result === "busy") {
+            if (fullRefreshRequested) {
+              state.fullRefreshRequested = true;
+            } else {
+              for (const file of sessionFiles) {
+                state.pendingSessionFiles.delete(file);
+              }
+              state.pendingSessionFiles = new Map([
+                ...sessionFiles.map((file) => [file, null] as const),
+                ...state.pendingSessionFiles,
+              ]);
+            }
+            retryAt = monotonicNow() + busyRetryDelayMs;
+            busyRetryDelayMs = Math.min(busyRetryDelayMs * 2, USAGE_COST_REFRESH_RETRY_MAX_MS);
+            continue;
+          }
+          for (const row of rebuildRows) {
+            if (
+              (fullRefreshRequested || sessionFiles.includes(row.key)) &&
+              !state.pendingSessionFiles.has(row.key) &&
+              state.pendingRebuildRows.get(row.key) === row
+            ) {
+              state.pendingRebuildRows.delete(row.key);
+            }
+          }
+          for (const file of sessionFiles) {
+            if (!state.pendingSessionFiles.has(file)) {
+              state.dirtySessionFiles.delete(file);
+              state.readingSessionFiles.get(file)?.resolve();
+              state.readingSessionFiles.delete(file);
+            }
+          }
+          state.runningSessionFiles = new Set();
+          busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
+        }
+      } catch (error) {
+        const memoryFailure = isUsageCostMemoryFailure(error);
+        if (signal?.aborted && (!memoryFailure || error instanceof AggregateError)) {
+          if (
+            !(error instanceof AggregateError) &&
+            (error === signal.reason || isAbortError(error))
+          ) {
+            return;
+          }
+          for (const completion of state.readingSessionFiles.values()) {
+            completion.reject(error);
+          }
+          state.readingSessionFiles.clear();
+        }
+        logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
+        if (memoryFailure) {
+          const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
+          const scopeKey = memoryFailureKey(state.databasePath, state);
+          state.fullRefreshRequested = false;
+          if (!partialBatch) {
+            usageCostMemoryFailures.set(scopeKey, retryAfter);
+            for (const completion of state.readingSessionFiles.values()) {
+              completion.resolve();
+            }
+            state.readingSessionFiles.clear();
+            return;
+          }
+          usageCostMemoryFailures.set(`${scopeKey}:discovery`, retryAfter);
+          for (const file of sessionFiles) {
+            usageCostMemoryFailures.set(
+              memoryFailureKey(state.databasePath, state, file),
+              retryAfter,
+            );
+            state.pendingSessionFiles.delete(file);
+            state.pendingRebuildRows.delete(file);
+            state.dirtySessionFiles.delete(file);
+            state.readingSessionFiles.get(file)?.resolve();
+            state.readingSessionFiles.delete(file);
+          }
+          state.runningSessionFiles = new Set();
+          continue;
+        }
+        if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
+          refreshError = error;
+          return { error };
+        }
+        recoveredPartialFailure = true;
+        state.fullRefreshRequested = true;
+        for (const file of state.readingSessionFiles.keys()) {
+          state.pendingSessionFiles.set(file, null);
+        }
       }
-      state.busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
-    }
-  } catch (error) {
-    logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
+    } while (hasWork());
   } finally {
-    state.running = false;
-    if (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) {
-      scheduleUsageCostRefresh(refreshKey, state, retryDelayMs);
-    } else {
-      usageCostRefreshes.delete(refreshKey);
+    offActivity();
+    for (const completion of state.readingSessionFiles.values()) {
+      if (signal?.aborted) {
+        completion.resolve();
+        continue;
+      }
+      completion.reject(
+        refreshError ?? new Error("Usage refresh ended before the requested session was refreshed"),
+      );
+    }
+    refreshes.delete(state.queueKey);
+    if (refreshes.size === 0) {
+      usageCostRefreshes.delete(signal);
     }
   }
-}
-
-function clearUsageCostRefreshesForTest(): void {
-  for (const state of usageCostRefreshes.values()) {
-    if (state.timer) {
-      clearTimeout(state.timer);
-    }
-  }
-  usageCostRefreshes.clear();
-}
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.sessionCostUsageTestApi")] = {
-    requestCostUsageCacheRefresh,
-    usageCostRefreshRuntime,
-    clearUsageCostRefreshesForTest,
-  };
 }

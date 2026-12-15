@@ -1,23 +1,64 @@
-// Exposes private secret file helpers with fs-safe defaults.
-import "./fs-safe-defaults.js";
+import path from "node:path";
 import { FsSafeError, type FsSafeErrorCode } from "@openclaw/fs-safe";
 import {
+  createSecretFileAtomic as createSecretFileAtomicImpl,
+  PRIVATE_SECRET_DIR_MODE,
   readSecretFileSync as readSecretFileSyncImpl,
   tryReadSecretFileSync as tryReadSecretFileSyncImpl,
+  writeSecretFileAtomic as writeSecretFileAtomicImpl,
   type SecretFileReadOptions as FsSafeSecretFileReadOptions,
 } from "@openclaw/fs-safe/secret";
 import { resolveUserPath } from "../utils.js";
+import { tightenPrivateDirChain } from "./private-dir-mode.js";
 
 export {
-  createSecretFileAtomic,
   DEFAULT_SECRET_FILE_MAX_BYTES,
   PRIVATE_SECRET_DIR_MODE,
   PRIVATE_SECRET_FILE_MODE,
-  readSecretFile,
   readSecretFileSync,
   type SecretFileReadOptions,
 } from "@openclaw/fs-safe/secret";
-export { writeSecretFileAtomic as writePrivateSecretFileAtomic } from "@openclaw/fs-safe/secret"; // Sanctioned domain alias.
+
+export async function readSecretFile(
+  filePath: string,
+  label: string,
+  options: FsSafeSecretFileReadOptions = {},
+): Promise<string> {
+  const { readSecretFileInWorker } = await import("./secret-file-read.js");
+  return await readSecretFileInWorker(filePath, label, options);
+}
+
+type SecretFileWriteParams = Omit<Parameters<typeof writeSecretFileAtomicImpl>[0], "dirMode"> & {
+  dirMode?: number;
+};
+
+function tightenSecretDirectoryModes(params: {
+  rootDir: string;
+  filePath: string;
+  dirMode?: number;
+}): Promise<void> {
+  return tightenPrivateDirChain(
+    params.rootDir,
+    path.dirname(params.filePath),
+    params.dirMode ?? PRIVATE_SECRET_DIR_MODE,
+  );
+}
+
+export async function writePrivateSecretFileAtomic(params: SecretFileWriteParams): Promise<void> {
+  await tightenSecretDirectoryModes(params);
+  await writeSecretFileAtomicImpl({
+    ...params,
+    allowDrvfsRenameRecovery: params.allowDrvfsRenameRecovery ?? true,
+  });
+}
+
+export async function createSecretFileAtomic(params: SecretFileWriteParams): Promise<void> {
+  await tightenSecretDirectoryModes(params);
+  await createSecretFileAtomicImpl({
+    ...params,
+    allowDrvfsRenameRecovery: params.allowDrvfsRenameRecovery ?? true,
+  });
+}
 
 export type SecretFileReadResult =
   | {
@@ -38,7 +79,6 @@ type CredentialUnavailableDiagnostic = {
   reason: FsSafeErrorCode;
 };
 
-/** Closed credential state used by channel account resolvers. */
 type CredentialResult<T> =
   | { status: "available"; value: T }
   | { status: "configured_unavailable"; diagnostic: CredentialUnavailableDiagnostic }
@@ -63,7 +103,6 @@ export function tryReadSecretFileSync(
   label: string,
   options?: FsSafeSecretFileReadOptions,
 ): string | undefined;
-/** Reads an explicitly configured credential file without exposing its filesystem path. */
 export function tryReadSecretFileSync(
   filePath: string,
   label: string,
@@ -84,22 +123,11 @@ export function tryReadSecretFileSync(
 ): string | undefined | CredentialResult<string> {
   if ("credentialDiagnostic" in options) {
     const { credentialDiagnostic, ...readOptions } = options;
-    if (!filePath?.trim()) {
-      return undefined;
+    const result = tryReadSecretFileSync(filePath, label, readOptions, credentialDiagnostic);
+    if (result.status === "configured_unavailable") {
+      credentialDiagnostic.report(result.diagnostic);
     }
-    try {
-      return readSecretFileSyncImpl(filePath, label, readOptions);
-    } catch (error) {
-      if (!(error instanceof FsSafeError)) {
-        throw error;
-      }
-      credentialDiagnostic.report({
-        code: "CREDENTIAL_FILE_UNAVAILABLE",
-        path: credentialDiagnostic.configPath,
-        reason: error.code,
-      });
-      return undefined;
-    }
+    return result.status === "available" ? result.value : undefined;
   }
   if (!diagnostic) {
     return tryReadSecretFileSyncImpl(filePath, label, options);

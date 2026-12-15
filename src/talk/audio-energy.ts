@@ -1,4 +1,5 @@
 import { mulawToPcm } from "./audio-codec.js";
+import type { RealtimeVoiceAudioFormat } from "./provider-types.js";
 
 const PCM16_MAX_AMPLITUDE = 32_768;
 const MULAW_LINEAR_SAMPLES = (() => {
@@ -9,7 +10,22 @@ const MULAW_LINEAR_SAMPLES = (() => {
 
 export type AudioEnergyStats = { peak: number; rms: number };
 
-/** Read RMS and absolute peak from complete little-endian signed PCM16 samples. */
+export function isRealtimeVoiceAudioAudible(
+  audio: Buffer,
+  format: RealtimeVoiceAudioFormat,
+): boolean {
+  const minimumPeak = 16;
+  if (format.encoding === "g711_ulaw") {
+    return audio.some((sample) => Math.abs(MULAW_LINEAR_SAMPLES[sample] ?? 0) >= minimumPeak);
+  }
+  for (let offset = 0; offset + 1 < audio.byteLength; offset += 2) {
+    if (Math.abs(audio.readInt16LE(offset)) >= minimumPeak) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readPcm16AudioStats(audio: Buffer): AudioEnergyStats {
   let sumSquares = 0;
   let peak = 0;
@@ -22,7 +38,6 @@ export function readPcm16AudioStats(audio: Buffer): AudioEnergyStats {
   return { rms: samples > 0 ? Math.sqrt(sumSquares / samples) : 0, peak };
 }
 
-/** Calculate normalized RMS from G.711 mu-law bytes. */
 export function calculateMulawRms(muLaw: Buffer): number {
   if (muLaw.length === 0) {
     return 0;
@@ -35,7 +50,6 @@ export function calculateMulawRms(muLaw: Buffer): number {
   return Math.sqrt(sumSquares / muLaw.length);
 }
 
-/** Build an OR-threshold gate with optional sustained onset, silence hold, and cooldown. */
 export function createSpeechThresholdGate(options: {
   cooldownMs?: number;
   peakThreshold?: number;

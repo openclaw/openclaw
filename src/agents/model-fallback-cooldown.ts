@@ -1,154 +1,225 @@
-/** Decides when cooldowned model candidates may be skipped, probed, or suspended. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { emitFailoverEvent } from "../infra/diagnostic-events.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { isActiveUnusableWindow } from "./auth-profiles/usage-state.js";
-import { shouldUseTransientCooldownProbeSlot } from "./failover-policy.js";
+import {
+  shouldAllowCooldownProbeForReason,
+  shouldUseTransientCooldownProbeSlot,
+} from "./failover-policy.js";
 import type { FailoverReason } from "./failover/signal.js";
-import type { ModelFallbackAuthRuntime } from "./model-fallback-attempt.js";
-import type { ModelCandidate } from "./model-fallback.types.js";
+import { isAgentHarnessPreflightError } from "./harness/errors.js";
+import type {
+  ModelFallbackAuthRuntime,
+  ModelFallbackProbeOptions,
+} from "./model-fallback-attempt.js";
+import type { ModelFallbackDecisionParams } from "./model-fallback-observation.js";
+import type { ModelFallbackCandidate, ModelCandidate } from "./model-fallback.types.js";
 
-const lastProbeAttempt = new Map<string, number>();
-const MIN_PROBE_INTERVAL_MS = 30_000; // 30 seconds between probes per key
+type ProbeAttempt = { at: number; token: symbol };
+
+export type ProbeAttemptReservation = Readonly<{
+  throttleKey: string;
+  token: symbol;
+}>;
+
+const lastProbeAttempt = new Map<string, ProbeAttempt>();
+const MIN_PROBE_INTERVAL_MS = 30_000;
 const PROBE_MARGIN_MS = 2 * 60 * 1000;
 const PROBE_SCOPE_DELIMITER = "::";
-const PROBE_STATE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PROBE_KEYS = 256;
 
-export function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
+function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
   const scope = normalizeOptionalString(agentDir) ?? "";
   return scope ? `${scope}${PROBE_SCOPE_DELIMITER}${provider}` : provider;
 }
 
-function pruneProbeState(now: number): void {
-  for (const [key, ts] of lastProbeAttempt) {
-    if (!Number.isFinite(ts) || ts <= 0 || now - ts > PROBE_STATE_TTL_MS) {
-      lastProbeAttempt.delete(key);
-    }
-  }
-}
-
-function enforceProbeStateCap(): void {
-  while (lastProbeAttempt.size > MAX_PROBE_KEYS) {
-    let oldestKey: string | null = null;
-    let oldestTs = Number.POSITIVE_INFINITY;
-    for (const [key, ts] of lastProbeAttempt) {
-      if (ts < oldestTs) {
-        oldestKey = key;
-        oldestTs = ts;
-      }
-    }
-    if (!oldestKey) {
-      break;
-    }
-    lastProbeAttempt.delete(oldestKey);
-  }
-}
-
 function isProbeThrottleOpen(now: number, throttleKey: string): boolean {
-  pruneProbeState(now);
-  const lastProbe = lastProbeAttempt.get(throttleKey) ?? 0;
+  const lastProbe = lastProbeAttempt.get(throttleKey)?.at ?? 0;
   return now - lastProbe >= MIN_PROBE_INTERVAL_MS;
 }
 
-export function markProbeAttempt(now: number, throttleKey: string): void {
-  pruneProbeState(now);
-  lastProbeAttempt.set(throttleKey, now);
-  enforceProbeStateCap();
+function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
+  const token = Symbol("probe-attempt");
+  lastProbeAttempt.delete(throttleKey);
+  lastProbeAttempt.set(throttleKey, { at: now, token });
+  pruneMapToMaxSize(lastProbeAttempt, MAX_PROBE_KEYS);
+  return { throttleKey, token };
 }
 
-function hasActiveProviderRateLimitResetWindow(params: {
-  authStore: AuthProfileStore;
-  profileIds: string[];
-  now: number;
-  model: string;
-}): boolean {
-  return params.profileIds.some((profileId) => {
-    const stats = params.authStore.usageStats?.[profileId];
-    if (!stats || !isActiveUnusableWindow(stats.blockedUntil, params.now)) {
-      return false;
-    }
-    if (stats.blockedReason !== "subscription_limit" || !stats.blockedSource) {
-      return false;
-    }
-    return !stats.blockedModel || stats.blockedModel === params.model;
-  });
+export function releaseProbeAttempt(reservation: ProbeAttemptReservation): void {
+  if (lastProbeAttempt.get(reservation.throttleKey)?.token === reservation.token) {
+    lastProbeAttempt.delete(reservation.throttleKey);
+  }
 }
 
-function shouldProbePrimaryDuringCooldown(params: {
+export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
+  if (isAgentHarnessPreflightError(error)) {
+    return true;
+  }
+  return (
+    error instanceof Error &&
+    error.name === "WorkerRunnerUnavailableError" &&
+    "providerDispatchStarted" in error &&
+    error.providerDispatchStarted === false
+  );
+}
+
+export type CooldownProbeAttempt = {
+  skipCandidate?: true;
+  runOptions?: ModelFallbackProbeOptions;
+  attemptedDuringCooldown: boolean;
+  transientProbeProviderForAttempt: string | null;
+  probeReservation?: ProbeAttemptReservation;
+};
+
+export async function prepareCooldownProbeAttempt(params: {
+  candidate: ModelFallbackCandidate;
   isPrimary: boolean;
+  requestedModel: boolean;
   hasFallbackCandidates: boolean;
-  reason: FailoverReason | null | undefined;
-  now: number;
-  throttleKey: string;
+  hasRemainingCandidate: boolean;
+  isAgentHarnessPreflightFailure: boolean;
   authRuntime: ModelFallbackAuthRuntime;
   authStore: AuthProfileStore;
-  profileIds: string[];
-  model: string;
-}): boolean {
-  if (!params.isPrimary || !isProbeThrottleOpen(params.now, params.throttleKey)) {
-    return false;
+  candidateAuthProfileIds: string[];
+  transientProbeAlreadyUsed: boolean;
+  agentDir?: string;
+  sessionId?: string;
+  lane?: string;
+  pushSkippedAttempt: (error: string, reason: FailoverReason, authMode?: string) => void;
+  observeCandidateDecision: (
+    decision: ModelFallbackDecisionParams["decision"],
+    extra?: Partial<ModelFallbackDecisionParams>,
+  ) => Promise<void>;
+  onTerminalSessionSuspension: (reason: FailoverReason) => void;
+}): Promise<CooldownProbeAttempt> {
+  const state: CooldownProbeAttempt = {
+    attemptedDuringCooldown: false,
+    transientProbeProviderForAttempt: null,
+  };
+  const profileIds = params.candidateAuthProfileIds;
+  const isAnyProfileAvailable = profileIds.some(
+    (id) =>
+      !params.authRuntime.isProfileInCooldown(
+        params.authStore,
+        id,
+        undefined,
+        params.candidate.model,
+      ),
+  );
+  if (profileIds.length === 0 || isAnyProfileAvailable) {
+    return state;
   }
 
-  // A single-provider primary has no fallback chain to prefer, so every open
-  // throttle slot is a recovery probe: "is the primary callable yet?" is a
-  // recovery question independent of fallback configuration. Without this, a
-  // fallbacks:[] setup that hits a rate/subscription cap stays suspended until
-  // the provider-reported reset (which can be days out) even though the rolling
-  // cap usually recovers earlier. See #90702.
-  if (!params.hasFallbackCandidates) {
-    return true;
-  }
-
-  const soonest = params.authRuntime.getSoonestCooldownExpiry(params.authStore, params.profileIds, {
-    now: params.now,
-    forModel: params.model,
+  const now = Date.now();
+  const probeThrottleKey = resolveProbeThrottleKey(params.candidate.provider, params.agentDir);
+  const decision = resolveCooldownDecision({
+    candidate: params.candidate,
+    isPrimary: params.isPrimary,
+    requestedModel: params.requestedModel,
+    hasFallbackCandidates: params.hasFallbackCandidates,
+    now,
+    probeThrottleKey,
+    authRuntime: params.authRuntime,
+    authStore: params.authStore,
+    profileIds,
   });
-  // Generic 429 backoff can become stale before its local cooldown expires.
-  // Provider-recorded reset windows still remain authoritative until near expiry.
-  if (
-    params.reason === "rate_limit" &&
-    !hasActiveProviderRateLimitResetWindow({
-      authStore: params.authStore,
-      profileIds: params.profileIds,
-      now: params.now,
-      model: params.model,
-    })
-  ) {
-    return true;
-  }
-  if (soonest === null || !Number.isFinite(soonest)) {
-    return true;
-  }
-  // Probe when cooldown already expired or within the configured margin.
-  return params.now >= soonest - PROBE_MARGIN_MS;
-}
+  const authMode =
+    decision.reason === "billing" ||
+    decision.reason === "auth" ||
+    decision.reason === "auth_permanent" ||
+    decision.reason === "session_expired"
+      ? resolveSubscriptionAuthModeForProfiles({ store: params.authStore, profileIds })
+      : undefined;
 
-/** @internal – exposed for unit tests only */
-export const probeThrottleInternals = {
-  lastProbeAttempt,
-  MIN_PROBE_INTERVAL_MS,
-  PROBE_MARGIN_MS,
-  PROBE_STATE_TTL_MS,
-  MAX_PROBE_KEYS,
-  resolveProbeThrottleKey,
-  isProbeThrottleOpen,
-  pruneProbeState,
-  markProbeAttempt,
-} as const;
+  if (decision.type !== "attempt") {
+    const error =
+      decision.type === "skip"
+        ? decision.error
+        : `Provider ${params.candidate.provider} is in cooldown`;
+    params.pushSkippedAttempt(error, decision.reason, authMode);
+    if (decision.type === "suspend_session" && params.sessionId) {
+      const terminalCooldown =
+        !params.hasRemainingCandidate && !params.isAgentHarnessPreflightFailure;
+      emitFailoverEvent({
+        sessionId: params.sessionId,
+        lane: params.lane,
+        fromProvider: params.candidate.provider,
+        fromModel: params.candidate.model,
+        reason: decision.reason,
+        suspended: terminalCooldown,
+      });
+      if (terminalCooldown) {
+        params.onTerminalSessionSuspension(decision.reason);
+      }
+    }
+    await params.observeCandidateDecision("skip_candidate", {
+      reason: decision.reason,
+      error,
+      profileCount: profileIds.length,
+    });
+    return { ...state, skipCandidate: true };
+  }
+
+  if (shouldAllowCooldownProbeForReason(decision.reason)) {
+    const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
+    if (isTransientCooldownReason && params.transientProbeAlreadyUsed) {
+      const error = `Provider ${params.candidate.provider} is in cooldown (check already attempted this run)`;
+      params.pushSkippedAttempt(error, decision.reason, authMode);
+      await params.observeCandidateDecision("skip_candidate", {
+        reason: decision.reason,
+        error,
+        profileCount: profileIds.length,
+      });
+      return { ...state, skipCandidate: true };
+    }
+    state.runOptions = { allowTransientCooldownProbe: true };
+    if (isTransientCooldownReason) {
+      state.transientProbeProviderForAttempt = params.candidate.provider;
+    }
+  }
+
+  if (decision.markProbe) {
+    const reservation = markProbeAttempt(now, probeThrottleKey);
+    state.probeReservation = reservation;
+    state.runOptions = {
+      ...state.runOptions,
+      releaseUnstartedProbe: () => releaseProbeAttempt(reservation),
+    };
+  }
+  state.attemptedDuringCooldown = true;
+  try {
+    await params.observeCandidateDecision("probe_cooldown_candidate", {
+      reason: decision.reason,
+      allowTransientCooldownProbe: state.runOptions?.allowTransientCooldownProbe,
+      profileCount: profileIds.length,
+    });
+  } catch (error) {
+    if (state.probeReservation) {
+      releaseProbeAttempt(state.probeReservation);
+    }
+    throw error;
+  }
+  return state;
+}
 
 type CooldownDecision =
   | { type: "skip"; reason: FailoverReason; error: string }
   | { type: "attempt"; reason: FailoverReason; markProbe: boolean }
-  | { type: "suspend_session"; reason: FailoverReason; leaderCandidate?: ModelCandidate };
+  | { type: "suspend_session"; reason: FailoverReason };
 
-export function resolveCooldownDecision(params: {
+function resolveCooldownDecision(params: {
   candidate: ModelCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
   hasFallbackCandidates: boolean;
   now: number;
   probeThrottleKey: string;
-  authRuntime: ModelFallbackAuthRuntime;
+  authRuntime: Pick<
+    ModelFallbackAuthRuntime,
+    "getSoonestCooldownExpiry" | "resolveProfilesUnavailableReason"
+  >;
   authStore: AuthProfileStore;
   profileIds: string[];
 }): CooldownDecision {
@@ -157,18 +228,17 @@ export function resolveCooldownDecision(params: {
       store: params.authStore,
       profileIds: params.profileIds,
       now: params.now,
+      forModel: params.candidate.model,
     }) ?? "unknown";
-  const shouldProbe = shouldProbePrimaryDuringCooldown({
-    isPrimary: params.isPrimary,
-    hasFallbackCandidates: params.hasFallbackCandidates,
-    reason: inferredReason,
-    now: params.now,
-    throttleKey: params.probeThrottleKey,
-    authRuntime: params.authRuntime,
-    authStore: params.authStore,
-    profileIds: params.profileIds,
-    model: params.candidate.model,
-  });
+  let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
+  if (shouldProbe && params.hasFallbackCandidates) {
+    const soonest = params.authRuntime.getSoonestCooldownExpiry(
+      params.authStore,
+      params.profileIds,
+      { now: params.now, forModel: params.candidate.model },
+    );
+    shouldProbe = soonest === null || params.now >= soonest - PROBE_MARGIN_MS;
+  }
 
   const isPersistentAuthIssue = inferredReason === "auth" || inferredReason === "auth_permanent";
   if (isPersistentAuthIssue) {
@@ -179,29 +249,15 @@ export function resolveCooldownDecision(params: {
     };
   }
 
-  // Billing is semi-persistent: the user may fix their balance, or a transient
-  // 402 might have been misclassified. shouldProbe already re-probes
-  // single-provider setups on the throttle (no fallback chain to prefer) and
-  // multi-fallback setups near cooldown expiry, so both recover without a restart.
-  if (inferredReason === "billing") {
-    if (params.isPrimary && shouldProbe) {
-      return { type: "attempt", reason: inferredReason, markProbe: true };
-    }
-    return {
-      type: "suspend_session",
-      reason: inferredReason,
-      leaderCandidate: params.candidate,
-    };
-  }
-
   const shouldAttemptDespiteCooldown =
-    (params.isPrimary && (!params.requestedModel || shouldProbe)) ||
-    (!params.isPrimary && shouldUseTransientCooldownProbeSlot(inferredReason));
+    inferredReason === "billing"
+      ? params.isPrimary && shouldProbe
+      : (params.isPrimary && (!params.requestedModel || shouldProbe)) ||
+        (!params.isPrimary && shouldUseTransientCooldownProbeSlot(inferredReason));
   if (!shouldAttemptDespiteCooldown) {
     return {
       type: "suspend_session",
       reason: inferredReason,
-      leaderCandidate: params.candidate,
     };
   }
   return {

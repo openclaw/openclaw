@@ -1,6 +1,11 @@
+import type { OpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import type {
+  SqliteSessionGenerationClaim,
+  SqliteSessionGenerationComparison,
+} from "./session-accessor.sqlite-generation.types.js";
 import type { SessionEntry } from "./types.js";
 
-export type LegacyMainSessionMigrationMode = "automatic" | "detect" | "doctor-fix";
+export type LegacyMainSessionMigrationMode = "detect" | "doctor-fix";
 
 type LegacyMainSessionMigrationOutcomeKind =
   | "not-armed"
@@ -27,7 +32,6 @@ export type LegacyMainSessionMigrationResult = {
   armed: boolean;
   changes: string[];
   complete: boolean;
-  /** The current owner, main key, and physical source layout have a completed doctor ledger. */
   ledgerComplete: boolean;
   legacyAgentId: string;
   mainKey: string;
@@ -36,19 +40,22 @@ export type LegacyMainSessionMigrationResult = {
   warnings: string[];
 };
 
-export type TranscriptDigest = { eventCount: number; rollingHash: string };
-
 export type PhysicalStore = {
   databaseAgentId: string;
   ownerStorePath: string;
   path: string;
 };
 
-export type SessionClaim = {
+export type SessionComparisonClaim = {
   canonicalKey: string;
-  digest: TranscriptDigest;
   entry: SessionEntry;
-  eventRows: Array<{ createdAt: number; eventJson: string }>;
+  generations: SqliteSessionGenerationComparison[];
   key: string;
   store: PhysicalStore;
+};
+
+export type SessionClaim = Omit<SessionComparisonClaim, "generations"> & {
+  databaseIdentity: OpenClawAgentDatabaseIdentity;
+  generations: SqliteSessionGenerationClaim[];
+  nodeArtifactFingerprint: string;
 };

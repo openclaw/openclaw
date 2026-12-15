@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  isCanonicalToolProviderPolicyKey,
   normalizeToolProviderPolicyKey,
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
@@ -9,11 +8,25 @@ import {
 describe("provider tool policy", () => {
   it("normalizes provider and model keys", () => {
     expect(normalizeToolProviderPolicyKey(" OpenAI/GPT-5 ")).toBe("openai/gpt-5");
-    expect(isCanonicalToolProviderPolicyKey("openai/gpt-5")).toBe(true);
-    expect(isCanonicalToolProviderPolicyKey("openai/")).toBe(false);
+    expect(normalizeToolProviderPolicyKey("openai/")).toBe("openai");
   });
 
-  it("prefers canonical entries over aliases", () => {
+  it("prefers canonical entries over normalized keys", () => {
+    const entry = resolveProviderToolPolicyEntry({
+      byProvider: {
+        "openai/": { profile: "alias" },
+        openai: { profile: "canonical" },
+      },
+      modelProvider: "openai",
+    });
+
+    expect(entry).toEqual({
+      key: "openai",
+      policy: { profile: "canonical" },
+    });
+  });
+
+  it("selects the bedrock policy when amazon-bedrock is also configured", () => {
     const entry = resolveProviderToolPolicyEntry({
       byProvider: {
         "amazon-bedrock": { profile: "alias" },

@@ -1,9 +1,10 @@
-// Writes local build metadata stamps into dist output after build phases.
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE } from "./local-build-metadata-paths.mts";
+import { hasDirtyRuntimePostBuildInputs, hasDirtySourceTree } from "./run-node-input-state.mts";
+import { shouldCopyStaticExtensionAssets } from "./static-extension-assets.mts";
 
 export { BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE };
 
@@ -15,12 +16,26 @@ type BuildMetadataSpawnSync = (
 
 type BuildMetadataParams = {
   cwd?: string;
-  fs?: Pick<typeof fs, "mkdirSync" | "writeFileSync">;
+  fs?: typeof fs;
+  env?: NodeJS.ProcessEnv;
   now?: () => number;
+  inputSignature?: string | null;
   spawnSync?: BuildMetadataSpawnSync;
 };
 
-/** Resolve the current git HEAD for build stamp metadata. */
+function resolveInputsClean(params: BuildMetadataParams, scope: "build" | "runtime") {
+  const cwd = params.cwd ?? process.cwd();
+  const deps = {
+    cwd,
+    distRoot: path.join(cwd, "dist"),
+    fs: params.fs ?? fs,
+    env: params.env ?? process.env,
+    spawnSync: params.spawnSync ?? spawnSync,
+  };
+  const dirty = scope === "build" ? hasDirtySourceTree(deps) : hasDirtyRuntimePostBuildInputs(deps);
+  return dirty === null ? null : !dirty;
+}
+
 export function resolveGitHead(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const spawnSyncImpl = params.spawnSync ?? spawnSync;
@@ -40,7 +55,6 @@ export function resolveGitHead(params: BuildMetadataParams = {}) {
   }
 }
 
-/** Write the local build stamp containing timestamp and git head. */
 export function writeBuildStamp(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -53,11 +67,14 @@ export function writeBuildStamp(params: BuildMetadataParams = {}) {
   });
 
   fsImpl.mkdirSync(distRoot, { recursive: true });
-  fsImpl.writeFileSync(buildStampPath, `${JSON.stringify({ builtAt: now(), head })}\n`, "utf8");
+  fsImpl.writeFileSync(
+    buildStampPath,
+    `${JSON.stringify({ builtAt: now(), head, inputsClean: resolveInputsClean(params, "build"), ...(params.inputSignature ? { inputSignature: params.inputSignature } : {}) })}\n`,
+    "utf8",
+  );
   return buildStampPath;
 }
 
-/** Write the runtime postbuild stamp containing sync timestamp and git head. */
 export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -76,6 +93,9 @@ export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
       {
         syncedAt: now(),
         ...(head ? { head } : {}),
+        inputsClean: resolveInputsClean(params, "runtime"),
+        staticAssets: shouldCopyStaticExtensionAssets({ env: params.env ?? process.env }),
+        ...(params.inputSignature ? { inputSignature: params.inputSignature } : {}),
       },
       null,
       2,
@@ -83,4 +103,20 @@ export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
     "utf8",
   );
   return stampPath;
+}
+
+export function refreshLocalBuildStampTimes(
+  params: Pick<BuildMetadataParams, "cwd" | "fs" | "now"> = {},
+) {
+  const fsImpl = params.fs ?? fs;
+  const time = new Date((params.now ?? Date.now)());
+  for (const name of [BUILD_STAMP_FILE, RUNTIME_POSTBUILD_STAMP_FILE]) {
+    try {
+      fsImpl.utimesSync(path.join(params.cwd ?? process.cwd(), "dist", name), time, time);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
 }

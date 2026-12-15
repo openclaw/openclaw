@@ -1,7 +1,6 @@
-// Persists per-shard Vitest timing samples for later scheduling.
 import fs from "node:fs";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { resolveShardTimingKey, type VitestShardTimingSpec } from "./vitest-shard-metadata.mts";
 
 const TIMINGS_FILE_ENV_KEY = "OPENCLAW_TEST_PROJECTS_TIMINGS_PATH";
@@ -15,15 +14,13 @@ function resolveShardTimingsPath(cwd = process.cwd(), env = process.env): string
   return env[TIMINGS_FILE_ENV_KEY] || path.join(cwd, ".artifacts", "vitest-shard-timings.json");
 }
 
-/**
- * Creates a timing sample for completed non-watch Vitest shard runs.
- */
 export function createShardTimingSample(spec: VitestShardTimingSpec, durationMs: number) {
   if (spec.watchMode || !Number.isFinite(durationMs) || durationMs <= 0) {
     return null;
   }
 
-  const includePatternCount = Array.isArray(spec.includePatterns) ? spec.includePatterns.length : 0;
+  const targets = spec.timingIncludePatterns ?? spec.timingTargets ?? spec.includePatterns;
+  const includePatternCount = Array.isArray(targets) ? targets.length : 0;
   return {
     baseConfig: spec.config,
     config: resolveShardTimingKey(spec),
@@ -34,9 +31,6 @@ export function createShardTimingSample(spec: VitestShardTimingSpec, durationMs:
 
 type ShardTimingSample = NonNullable<ReturnType<typeof createShardTimingSample>>;
 
-/**
- * Reads persisted shard timing averages, returning an empty map when disabled.
- */
 export function readShardTimings(
   cwd = process.cwd(),
   env: NodeJS.ProcessEnv = process.env,
@@ -65,9 +59,6 @@ export function readShardTimings(
   }
 }
 
-/**
- * Merges new shard timing samples into the persisted local timing artifact.
- */
 export function writeShardTimings(
   samples: Array<ShardTimingSample | null>,
   cwd = process.cwd(),
@@ -81,9 +72,7 @@ export function writeShardTimings(
   let current: unknown = { version: 1, configs: {} };
   try {
     current = JSON.parse(fs.readFileSync(outputPath, "utf8"));
-  } catch {
-    // First run, or a corrupt local artifact. Rewrite below.
-  }
+  } catch {}
 
   const configs: Record<string, Record<string, unknown>> = {};
   if (isRecord(current) && isRecord(current.configs)) {

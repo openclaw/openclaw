@@ -1,34 +1,50 @@
-/** Keeps automatic auth profiles stable within sessions while rotating at lifecycle boundaries. */
-import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import {
+  matchesSessionAuthProfileOverrideSnapshot,
+  resolveSessionAuthProfileOverrideSource,
+} from "../../config/sessions/auth-profile-override-provenance.js";
+import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import {
+  sessionEntryCommitGuardOptions,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderModelRouteAuthRequirement } from "../../plugin-sdk/provider-model-types.js";
 import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
+import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import {
   isConfiguredAwsSdkAuthProfileForProvider,
   isStoredCredentialCompatibleWithAuthProvider,
-  resolveAuthProfileOrder,
+  resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
-import { ensureAuthProfileStore, hasAnyAuthProfileStoreSource } from "../auth-profiles/store.js";
 import {
   isActiveUnusableWindow,
   isModelScopedCooldownReason,
+  readAuthProfileUsageStats,
 } from "../auth-profiles/usage-state.js";
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
+import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
-import { listOpenAIAuthProfileProvidersForAgentRuntime } from "../openai-routing.js";
-import { resolveProviderModelRouteAuthRequirement } from "../provider-model-route-auth.js";
+import { resolveModelRouteIntent } from "../model-runtime-policy.js";
+import { resolveDefaultModelForAgent } from "../model-selection.js";
+import { authProfilesLog } from "./constants.js";
+import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
+import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
+import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
+import {
+  ensureAuthProfileStoreAsync,
+  loadAuthProfileStoreForRuntimeAsync,
+} from "./store-runtime.js";
+import type { AuthProfileStore } from "./types.js";
 
 const sessionAccessorLoader = createLazyImportLoader(
   () => import("../../config/sessions/session-accessor.js"),
 );
-
-// Session accessor writes are lazy-loaded so read-only auth resolution paths do
-// not import persistence code unless an override must be updated.
-function loadSessionAccessor() {
-  return sessionAccessorLoader.load();
-}
 
 type SessionAuthProfileOverrideState = Pick<
   SessionEntry,
@@ -38,17 +54,26 @@ type SessionAuthProfileOverrideSnapshot = SessionAuthProfileOverrideState &
   Pick<SessionEntry, "sessionId">;
 type SessionAuthProfileOverrideResult = {
   profileId: string | undefined;
-  store: ReturnType<typeof ensureAuthProfileStore> | undefined;
+  store: AuthProfileStore | undefined;
 };
 
 function profileAuthRequirement(params: {
   cfg: OpenClawConfig;
-  store: ReturnType<typeof ensureAuthProfileStore> | undefined;
+  store: AuthProfileStore | undefined;
   profileId: string;
 }): ProviderModelRouteAuthRequirement | undefined {
-  return resolveProviderModelRouteAuthRequirement(
-    params.store?.profiles[params.profileId]?.type ??
-      params.cfg.auth?.profiles?.[params.profileId]?.mode,
+  const credential = params.store?.profiles[params.profileId];
+  const configured = params.cfg.auth?.profiles?.[params.profileId];
+  const provider = credential?.provider ?? configured?.provider;
+  if (!provider) {
+    return undefined;
+  }
+  return (
+    resolveProviderModelAuthPolicy({
+      provider,
+      mode: credential?.type ?? configured?.mode,
+      authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+    }).authRequirement ?? undefined
   );
 }
 
@@ -57,34 +82,20 @@ function applySessionAuthProfileOverrideState(
   state: SessionAuthProfileOverrideState,
   updatedAt: number,
 ): void {
-  if (state.authProfileOverride === undefined) {
-    delete entry.authProfileOverride;
-  } else {
-    entry.authProfileOverride = state.authProfileOverride;
-  }
-  if (state.authProfileOverrideSource === undefined) {
-    delete entry.authProfileOverrideSource;
-  } else {
-    entry.authProfileOverrideSource = state.authProfileOverrideSource;
-  }
-  if (state.authProfileOverrideCompactionCount === undefined) {
-    delete entry.authProfileOverrideCompactionCount;
-  } else {
-    entry.authProfileOverrideCompactionCount = state.authProfileOverrideCompactionCount;
-  }
+  const apply = <K extends keyof SessionAuthProfileOverrideState>(
+    key: K,
+    value: SessionAuthProfileOverrideState[K],
+  ) => {
+    if (value === undefined) {
+      delete entry[key];
+    } else {
+      entry[key] = value;
+    }
+  };
+  apply("authProfileOverride", state.authProfileOverride);
+  apply("authProfileOverrideSource", state.authProfileOverrideSource);
+  apply("authProfileOverrideCompactionCount", state.authProfileOverrideCompactionCount);
   entry.updatedAt = Math.max(entry.updatedAt ?? 0, updatedAt);
-}
-
-function matchesSessionAuthProfileOverrideSnapshot(
-  entry: SessionEntry,
-  snapshot: SessionAuthProfileOverrideSnapshot,
-): boolean {
-  return (
-    entry.sessionId === snapshot.sessionId &&
-    entry.authProfileOverride === snapshot.authProfileOverride &&
-    entry.authProfileOverrideSource === snapshot.authProfileOverrideSource &&
-    entry.authProfileOverrideCompactionCount === snapshot.authProfileOverrideCompactionCount
-  );
 }
 
 function synchronizeSessionEntry(entry: SessionEntry, latest: SessionEntry): void {
@@ -96,15 +107,13 @@ function synchronizeSessionEntry(entry: SessionEntry, latest: SessionEntry): voi
   Object.assign(entry, latest);
 }
 
-async function persistSessionAuthProfileOverrideState(params: {
-  sessionEntry: SessionEntry;
-  sessionStore: Record<string, SessionEntry>;
-  sessionKey: string;
-  state: SessionAuthProfileOverrideState;
-  storePath?: string;
-  expectedSnapshot?: SessionAuthProfileOverrideSnapshot;
-}): Promise<SessionEntry | undefined> {
+async function persistSessionAuthProfileOverrideState(
+  params: Parameters<typeof clearSessionAuthProfileOverride>[0] & {
+    state: SessionAuthProfileOverrideState;
+  },
+): Promise<SessionEntry | undefined> {
   const { sessionEntry, sessionStore, sessionKey, state, storePath, expectedSnapshot } = params;
+  params.assertCommitAllowed?.();
   const updatedAt = Date.now();
   if (!storePath) {
     if (expectedSnapshot && !Object.hasOwn(sessionStore, sessionKey)) {
@@ -128,12 +137,10 @@ async function persistSessionAuthProfileOverrideState(params: {
     sessionStore[sessionKey] = sessionEntry;
   }
   const persisted = await (
-    await loadSessionAccessor()
+    await sessionAccessorLoader.load()
   ).patchSessionEntryCore(
-    { storePath, sessionKey },
+    { agentId: params.agentId, storePath, sessionKey },
     (current) => {
-      // Compare inside the canonical SQLite writer so a concurrent /model pin
-      // cannot be erased by a stale automatic-selection snapshot.
       if (
         expectedSnapshot &&
         !matchesSessionAuthProfileOverrideSnapshot(current, expectedSnapshot)
@@ -145,7 +152,10 @@ async function persistSessionAuthProfileOverrideState(params: {
         updatedAt: Math.max(current.updatedAt ?? 0, updatedAt),
       };
     },
-    expectedSnapshot ? undefined : { fallbackEntry: sessionEntry },
+    {
+      ...(expectedSnapshot ? {} : { fallbackEntry: sessionEntry }),
+      ...sessionEntryCommitGuardOptions(params.assertCommitAllowed),
+    },
   );
   if (persisted) {
     if (expectedSnapshot) {
@@ -156,58 +166,108 @@ async function persistSessionAuthProfileOverrideState(params: {
   return persisted ?? (expectedSnapshot ? undefined : sessionEntry);
 }
 
-// Current session overrides are only valid when the selected provider can use
-// that profile, including configured aws-sdk profiles without stored secrets.
 function isProfileForProvider(params: {
   cfg: OpenClawConfig;
   providers: readonly string[];
   profileId: string;
-  store: ReturnType<typeof ensureAuthProfileStore>;
+  store: AuthProfileStore;
 }): boolean {
   const entry = params.store.profiles[params.profileId];
-  if (entry) {
-    if (!entry.provider) {
-      return false;
-    }
-    return params.providers.some((provider) =>
-      isStoredCredentialCompatibleWithAuthProvider({
-        cfg: params.cfg,
-        provider,
-        credential: entry,
-      }),
-    );
+  if (entry && !entry.provider) {
+    return false;
   }
   return params.providers.some((provider) =>
-    isConfiguredAwsSdkAuthProfileForProvider({
-      cfg: params.cfg,
-      provider,
-      profileId: params.profileId,
-    }),
+    entry
+      ? isStoredCredentialCompatibleWithAuthProvider({
+          cfg: params.cfg,
+          provider,
+          credential: entry,
+        })
+      : isConfiguredAwsSdkAuthProfileForProvider({
+          cfg: params.cfg,
+          provider,
+          profileId: params.profileId,
+        }),
   );
 }
 
-function uniqueProviders(provider: string, acceptedProviderIds?: readonly string[]): string[] {
-  const providers = new Set<string>();
-  const push = (value: string | undefined) => {
-    const normalized = value?.trim();
-    if (normalized) {
-      providers.add(normalized);
+function resolveSessionAuthProfileOverrideCompatibility(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  entry: SessionEntry;
+  store: AuthProfileStore;
+  provider: string;
+  providers: readonly string[];
+}): "available" | "unavailable" | "personal-unavailable" | "incompatible" {
+  const { cfg, agentDir, entry, store, provider, providers } = params;
+  const profileId = entry.authProfileOverride?.trim();
+  if (!profileId) {
+    return "incompatible";
+  }
+  if (
+    !store.profiles[profileId] &&
+    !providers.some((candidateProvider) =>
+      isConfiguredAwsSdkAuthProfileForProvider({ cfg, provider: candidateProvider, profileId }),
+    )
+  ) {
+    if (isUserModelAuthProfileId(profileId)) {
+      return "personal-unavailable";
     }
-  };
-  const candidates =
-    acceptedProviderIds && acceptedProviderIds.length > 0 ? acceptedProviderIds : [provider];
-  candidates.forEach(push);
-  return [...providers];
+    return providers.some((candidateProvider) =>
+      shouldPreserveUnavailableSessionAuthProfileOverride({
+        cfg,
+        agentDir,
+        entry,
+        store,
+        currentProvider: entry.providerOverride ?? provider,
+        provider: candidateProvider,
+      }),
+    )
+      ? "unavailable"
+      : "incompatible";
+  }
+  return isProfileForProvider({ cfg, providers, profileId, store }) ? "available" : "incompatible";
 }
 
-function isProfileGloballyInCooldown(
-  store: ReturnType<typeof ensureAuthProfileStore>,
-  profileId: string,
-): boolean {
+function uniqueProviders(provider: string, acceptedProviderIds?: readonly string[]): string[] {
+  return normalizeUniqueTrimmedStringList(
+    acceptedProviderIds?.length ? acceptedProviderIds : [provider],
+  );
+}
+
+export async function resolveUserLinkedAuthProfile(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  provider: string;
+  requesterProfileId: string;
+  acceptedProviderIds?: readonly string[];
+  store?: AuthProfileStore;
+}): Promise<{ profileId: string; store: AuthProfileStore } | undefined> {
+  const providers = uniqueProviders(params.provider, params.acceptedProviderIds);
+  const links = await listUserProfileAuthLinksAsync(params.requesterProfileId);
+  const profileId = providers
+    .map((provider) => links.find((link) => link.provider === provider)?.authProfileId)
+    .find((id) => id !== undefined);
+  if (!profileId) {
+    return undefined;
+  }
+  const store =
+    !params.store || isUserModelAuthProfileId(profileId)
+      ? await loadAuthProfileStoreForRuntimeAsync(params.agentDir, {
+          allowKeychainPrompt: false,
+          profileId,
+        })
+      : params.store;
+  return isProfileForProvider({ cfg: params.cfg, providers, profileId, store })
+    ? { profileId, store }
+    : undefined;
+}
+
+function isProfileGloballyInCooldown(store: AuthProfileStore, profileId: string): boolean {
   if (!isProfileInCooldown(store, profileId)) {
     return false;
   }
-  const usage = store.usageStats?.[profileId];
+  const usage = readAuthProfileUsageStats(store, profileId);
   if (!usage) {
     return true;
   }
@@ -221,40 +281,32 @@ function isProfileGloballyInCooldown(
   );
 }
 
-/** Clears an auth-profile override from a session and persists it when possible. */
 export async function clearSessionAuthProfileOverride(params: {
+  agentId: string;
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
   storePath?: string;
+  assertCommitAllowed?: SessionSourceAssertion;
+  expectedSnapshot?: SessionAuthProfileOverrideSnapshot;
 }) {
-  const { sessionEntry, sessionStore, sessionKey, storePath } = params;
   await persistSessionAuthProfileOverrideState({
-    sessionEntry,
-    sessionStore,
-    sessionKey,
+    ...params,
     state: {
       authProfileOverride: undefined,
       authProfileOverrideSource: undefined,
       authProfileOverrideCompactionCount: undefined,
     },
-    storePath,
   });
 }
 
-async function resolveSessionAuthProfileOverride(params: {
-  cfg: OpenClawConfig;
-  provider: string;
-  modelId: string;
-  agentDir: string;
-  sessionEntry?: SessionEntry;
-  sessionStore?: Record<string, SessionEntry>;
-  sessionKey?: string;
-  storePath?: string;
-  isNewSession: boolean;
-  acceptedProviderIds?: string[];
-}): Promise<SessionAuthProfileOverrideResult> {
+async function resolveSessionAuthProfileOverride(
+  params: Omit<Parameters<typeof resolveSessionAuthSelection>[0], "configuredProfileId"> & {
+    acceptedProviderIds?: string[];
+  },
+): Promise<SessionAuthProfileOverrideResult> {
   const {
+    agentId,
     cfg,
     provider,
     agentDir,
@@ -268,58 +320,114 @@ async function resolveSessionAuthProfileOverride(params: {
     return { profileId: sessionEntry?.authProfileOverride, store: undefined };
   }
 
+  let current = sessionEntry.authProfileOverride?.trim();
+  const source = resolveSessionAuthProfileOverrideSource(sessionEntry);
+  if (
+    current &&
+    (source === "user" || source === "user-link") &&
+    params.nativeAuthProfileIds?.includes(current)
+  ) {
+    return { profileId: current, store: undefined };
+  }
+
   const hasConfiguredAuthProfiles =
     Boolean(params.cfg.auth?.profiles && Object.keys(params.cfg.auth.profiles).length > 0) ||
     Boolean(params.cfg.auth?.order && Object.keys(params.cfg.auth.order).length > 0);
   if (
     !sessionEntry.authProfileOverride?.trim() &&
+    !params.requesterProfileId &&
     !hasConfiguredAuthProfiles &&
-    !hasAnyAuthProfileStoreSource(agentDir)
+    !(await hasAnyAuthProfileStoreSourceAsync(
+      agentDir,
+      params.reader ? { agentId, reader: params.reader } : undefined,
+    ))
   ) {
     return { profileId: undefined, store: undefined };
   }
 
-  const store = ensureAuthProfileStore(agentDir, { allowKeychainPrompt: false });
+  const store = await ensureAuthProfileStoreAsync(agentDir, {
+    allowKeychainPrompt: false,
+    profileId: sessionEntry.authProfileOverride,
+  });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
-  const order = [
-    ...new Set(
-      providers.flatMap((candidateProvider) =>
-        resolveAuthProfileOrder({ cfg, store, provider: candidateProvider }),
-      ),
-    ),
-  ];
-  let current = sessionEntry.authProfileOverride?.trim();
-  const source = resolveSessionAuthProfileOverrideSource(sessionEntry);
+  const orderResolutions = providers.map((candidateProvider) =>
+    resolveAuthProfileOrderWithMetadata({
+      cfg,
+      store,
+      provider: candidateProvider,
+      forModel: sessionEntry.model,
+    }),
+  );
+  const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
+  const overrideTarget = {
+    agentId,
+    sessionEntry,
+    sessionStore,
+    sessionKey,
+    storePath,
+    assertCommitAllowed: params.assertCommitAllowed,
+  };
 
-  const currentProfileId = current;
-  if (
-    currentProfileId &&
-    !store.profiles[currentProfileId] &&
-    !providers.some((candidateProvider) =>
-      isConfiguredAwsSdkAuthProfileForProvider({
-        cfg,
-        provider: candidateProvider,
-        profileId: currentProfileId,
-      }),
-    )
-  ) {
-    await clearSessionAuthProfileOverride({ sessionEntry, sessionStore, sessionKey, storePath });
+  const compatibility = resolveSessionAuthProfileOverrideCompatibility({
+    cfg,
+    agentDir,
+    entry: sessionEntry,
+    store,
+    provider,
+    providers,
+  });
+  if (compatibility === "personal-unavailable") {
+    throw new Error(
+      "This session's personal model account is unavailable. Select another account for this session, or reconnect your account and start a new session.",
+    );
+  }
+  if (compatibility === "unavailable") {
+    authProfilesLog.warn(
+      "selected session auth profile is unavailable; explicit pin remains strict",
+      {
+        event: "session_auth_profile_unavailable",
+        sessionKey,
+        profileId: current,
+        recovery:
+          "select a configured model@profile or reconnect the intended account with models auth login --profile-id",
+        tags: ["auth_profiles", "session_recovery"],
+      },
+    );
+    return { profileId: current, store };
+  }
+  if (current && compatibility === "incompatible") {
+    await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;
   }
 
-  if (current && !isProfileForProvider({ cfg, providers, profileId: current, store })) {
-    await clearSessionAuthProfileOverride({ sessionEntry, sessionStore, sessionKey, storePath });
-    current = undefined;
-  }
-
-  // Explicit user pins are strict until the profile disappears or changes provider.
-  if (source === "user" && current) {
+  if ((source === "user" || source === "user-link") && current) {
     return { profileId: current, store };
   }
 
-  // Automatic pins must stay inside the currently configured rotation order.
+  if (params.requesterProfileId && isNewSession) {
+    const linked = await resolveUserLinkedAuthProfile({
+      cfg,
+      agentDir,
+      provider,
+      requesterProfileId: params.requesterProfileId,
+      acceptedProviderIds: providers,
+      store,
+    });
+    if (linked) {
+      await persistSessionAuthProfileOverrideState({
+        ...overrideTarget,
+        state: {
+          authProfileOverride: linked.profileId,
+          authProfileOverrideSource: "user-link",
+          authProfileOverrideCompactionCount: undefined,
+        },
+      });
+      return linked;
+    }
+  }
+
   if (current && order.length > 0 && !order.includes(current)) {
-    await clearSessionAuthProfileOverride({ sessionEntry, sessionStore, sessionKey, storePath });
+    await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;
   }
 
@@ -328,18 +436,14 @@ async function resolveSessionAuthProfileOverride(params: {
   }
 
   if (order.every((profileId) => isProfileGloballyInCooldown(store, profileId))) {
-    // An automatic pin must not trap later turns on an unavailable provider.
     if (current) {
       const latest = await persistSessionAuthProfileOverrideState({
-        sessionEntry,
-        sessionStore,
-        sessionKey,
+        ...overrideTarget,
         state: {
           authProfileOverride: undefined,
           authProfileOverrideSource: undefined,
           authProfileOverrideCompactionCount: undefined,
         },
-        storePath,
         expectedSnapshot: {
           sessionId: sessionEntry.sessionId,
           authProfileOverride: sessionEntry.authProfileOverride,
@@ -352,7 +456,7 @@ async function resolveSessionAuthProfileOverride(params: {
       return {
         profileId:
           latestProfileId &&
-          latestSource === "user" &&
+          (latestSource === "user" || latestSource === "user-link") &&
           isProfileForProvider({ cfg, providers, profileId: latestProfileId, store })
             ? latestProfileId
             : undefined,
@@ -366,17 +470,50 @@ async function resolveSessionAuthProfileOverride(params: {
     isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
-  const storedCompaction =
-    typeof sessionEntry.authProfileOverrideCompactionCount === "number"
-      ? sessionEntry.authProfileOverrideCompactionCount
-      : compactionCount;
+  const retryableHigherPriorityProfile =
+    source === "auto" && !currentUnavailable && current
+      ? orderResolutions
+          .filter((resolution) => resolution.hasExplicitOrder)
+          .flatMap((resolution) => {
+            const currentOrderIndex = resolution.profileIds.indexOf(current);
+            return currentOrderIndex > 0 ? resolution.profileIds.slice(0, currentOrderIndex) : [];
+          })
+          .find(
+            (profileId) =>
+              store.usageStats?.[profileId]?.lastRateLimitAt !== undefined &&
+              !isProfileUnavailableForSessionModel(profileId),
+          )
+      : undefined;
   const shouldRotateCurrent =
-    Boolean(current) && !isNewSession && (currentUnavailable || compactionCount > storedCompaction);
+    Boolean(current) &&
+    !isNewSession &&
+    (currentUnavailable || retryableHigherPriorityProfile !== undefined);
 
-  // Provider artifacts own persisted route stickiness; runtime planning owns cross-route failover.
-  const routeResolution = shouldRotateCurrent
-    ? resolveProviderModelRoutes({ provider, modelId: params.modelId, config: cfg })
-    : null;
+  const routeResolution =
+    shouldRotateCurrent && !retryableHigherPriorityProfile
+      ? resolveProviderModelRoutes({
+          provider,
+          modelId: params.modelId,
+          config: cfg,
+          routeIntent: resolveModelRouteIntent({
+            config: cfg,
+            provider,
+            modelId: params.modelId,
+            agentId: params.agentId,
+            primaryModel: resolveDefaultModelForAgent({
+              cfg,
+              agentId: params.agentId,
+              allowManifestNormalization: false,
+              allowPluginNormalization: false,
+            }),
+            resolveProfileAuthMode: (profileId) => store.profiles[profileId]?.type,
+            resolveProfileAuthFlow: (profileId) => {
+              const credential = store.profiles[profileId];
+              return credential?.type === "oauth" ? credential.authFlow : undefined;
+            },
+          }),
+        })
+      : null;
   const currentAuthRequirement =
     current && routeResolution?.kind === "routes" && routeResolution.routes.length > 1
       ? profileAuthRequirement({ cfg, store, profileId: current })
@@ -398,30 +535,25 @@ async function resolveSessionAuthProfileOverride(params: {
   };
 
   let next = current;
-  if (isNewSession || shouldRotateCurrent) {
+  if (retryableHigherPriorityProfile) {
+    next = retryableHigherPriorityProfile;
+  } else if (isNewSession || shouldRotateCurrent || !current) {
     next = pickAvailable(currentUnavailable ? undefined : current);
-  } else if (!current) {
-    next = pickAvailable();
   }
 
   if (!next) {
     return { profileId: current, store };
   }
   const shouldPersist =
-    next !== sessionEntry.authProfileOverride ||
-    sessionEntry.authProfileOverrideSource !== "auto" ||
-    sessionEntry.authProfileOverrideCompactionCount !== compactionCount;
+    next !== sessionEntry.authProfileOverride || sessionEntry.authProfileOverrideSource !== "auto";
   if (shouldPersist) {
     await persistSessionAuthProfileOverrideState({
-      sessionEntry,
-      sessionStore,
-      sessionKey,
+      ...overrideTarget,
       state: {
         authProfileOverride: next,
         authProfileOverrideSource: "auto",
         authProfileOverrideCompactionCount: compactionCount,
       },
-      storePath,
     });
   }
 
@@ -434,63 +566,83 @@ type SessionAuthSelection = {
   routeRequirement: ProviderModelRouteAuthRequirement | undefined;
 };
 
-/** Resolves the session credential and its prepared route facts. */
 export async function resolveSessionAuthSelection(params: {
   cfg: OpenClawConfig;
   provider: string;
   modelId: string;
+  agentId: string;
   configuredProfileId?: string;
-  harnessRuntime?: string;
+  nativeAuthProfileIds?: readonly string[];
   agentDir: string;
+  reader?: SessionEntryCohortReader;
   sessionEntry?: SessionEntry;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
   storePath?: string;
+  assertCommitAllowed?: SessionSourceAssertion;
   isNewSession: boolean;
+  requesterProfileId?: string;
 }): Promise<SessionAuthSelection | undefined> {
-  const acceptedProviderIds = listOpenAIAuthProfileProvidersForAgentRuntime({
-    provider: params.provider,
-    harnessRuntime: params.harnessRuntime,
+  const modelId = splitTrailingAuthProfile(params.modelId).model;
+  const cfg = resolveModelProviderAuthConfig({
     config: params.cfg,
+    provider: params.provider,
+    modelId,
   });
   const { profileId: rotatedProfileId, store } = await resolveSessionAuthProfileOverride({
     ...params,
-    modelId: splitTrailingAuthProfile(params.modelId).model,
-    acceptedProviderIds,
+    cfg,
+    modelId,
   });
   const rotatedSource = rotatedProfileId
     ? params.sessionEntry?.authProfileOverride?.trim() === rotatedProfileId
       ? (resolveSessionAuthProfileOverrideSource(params.sessionEntry) ?? "auto")
       : "auto"
     : undefined;
-  const rotatedUserProfileId = rotatedSource === "user" ? rotatedProfileId : undefined;
-  const configuredProfileId = params.configuredProfileId?.trim() || undefined;
-  const authStore =
-    store ??
-    (configuredProfileId
-      ? ensureAuthProfileStore(params.agentDir, { allowKeychainPrompt: false })
-      : undefined);
-  if (
-    configuredProfileId &&
-    (!authStore ||
-      !isProfileForProvider({
-        cfg: params.cfg,
-        providers: uniqueProviders(params.provider, acceptedProviderIds),
-        profileId: configuredProfileId,
-        store: authStore,
-      }))
-  ) {
-    throw new Error(
-      `Auth profile "${configuredProfileId}" is not configured for ${params.provider}.`,
-    );
-  }
-  const profileId = rotatedUserProfileId ?? configuredProfileId ?? rotatedProfileId;
-  if (!profileId) {
+  const preference = resolveSessionAuthProfilePreference({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider: params.provider,
+    modelId,
+    configuredProfileId: params.configuredProfileId,
+    sessionProfileId: rotatedProfileId,
+    sessionProfileSource: rotatedSource,
+  });
+  if (!preference) {
     return undefined;
+  }
+  const { profileId, source } = preference;
+  if (params.nativeAuthProfileIds?.includes(profileId)) {
+    return { profileId, source, routeRequirement: undefined };
+  }
+  const authStore =
+    !store || (isUserModelAuthProfileId(profileId) && !store.profiles[profileId])
+      ? await ensureAuthProfileStoreAsync(params.agentDir, {
+          allowKeychainPrompt: false,
+          profileId,
+        })
+      : store;
+  if (
+    preference.origin === "model" &&
+    !isProfileForProvider({
+      cfg,
+      providers: uniqueProviders(params.provider),
+      profileId,
+      store: authStore,
+    })
+  ) {
+    if (!authStore.profiles[profileId] && cfg.auth?.profiles?.[profileId]?.mode !== "aws-sdk") {
+      throw createSelectedAuthProfileUnavailableError({
+        profileId,
+        provider: params.provider,
+        modelId,
+      });
+    }
+    throw new Error(`Auth profile "${profileId}" is not configured for ${params.provider}.`);
   }
   return {
     profileId,
-    source: rotatedUserProfileId || configuredProfileId ? "user" : (rotatedSource ?? "auto"),
-    routeRequirement: profileAuthRequirement({ cfg: params.cfg, store: authStore, profileId }),
+    source,
+    routeRequirement: profileAuthRequirement({ cfg, store: authStore, profileId }),
   };
 }

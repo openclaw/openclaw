@@ -1,14 +1,58 @@
-/**
- * Confirms admitted plugin and account apps against their actual Codex thread before
- * OpenClaw commits a binding or starts a turn.
- */
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { v2 } from "./protocol.js";
+import type { JsonObject, v2 } from "./protocol.js";
+import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
+import { attestCodexRestrictedToolSurfaceMcpServersDisabled } from "./thread-mcp-attestation.js";
+
+export async function attestCodexThreadToolSurface(
+  params: Parameters<typeof checkCodexThreadAppAvailability>[0] & {
+    threadConfig?: JsonObject;
+    restrictedToolSurface: boolean;
+    lifecycleTiming: CodexThreadLifecycleTimingTracker;
+    assertCurrent: () => void;
+  },
+): Promise<void> {
+  if (params.appIds.length === 0 && !params.restrictedToolSurface) {
+    params.signal?.throwIfAborted();
+    params.assertCurrent();
+    return;
+  }
+  if (params.withCurrent) {
+    await params.withCurrent(params.assertCurrent);
+  } else {
+    params.assertCurrent();
+  }
+  if (params.appIds.length > 0) {
+    await params.lifecycleTiming.measure("plugin-app-attestation", () =>
+      checkCodexThreadAppAvailability(params),
+    );
+    if (params.withCurrent) {
+      await params.withCurrent(params.assertCurrent);
+    } else {
+      params.assertCurrent();
+    }
+  }
+  if (params.restrictedToolSurface) {
+    await params.lifecycleTiming.measure("restricted-tool-surface-mcp-attestation", () =>
+      attestCodexRestrictedToolSurfaceMcpServersDisabled(
+        params.client,
+        params.threadId,
+        params.threadConfig,
+        params.signal,
+        params.appIds.length > 0 ? ["codex_apps"] : [],
+      ),
+    );
+    if (params.withCurrent) {
+      await params.withCurrent(params.assertCurrent);
+    } else {
+      params.assertCurrent();
+    }
+  }
+}
 
 class CodexPluginThreadAppAttestationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -17,12 +61,12 @@ class CodexPluginThreadAppAttestationError extends Error {
   }
 }
 
-/** Reads the existing runtime snapshot with the started thread's effective app policy. */
-export async function attestCodexPluginThreadApps(params: {
+export async function checkCodexThreadAppAvailability(params: {
   client: CodexAppServerClient;
   threadId: string;
   appIds: readonly string[];
   signal?: AbortSignal;
+  withCurrent?: (write: () => void) => Promise<void>;
 }): Promise<void> {
   const appIds = Array.from(new Set(params.appIds.filter(Boolean))).toSorted();
   if (appIds.length === 0) {
@@ -34,14 +78,16 @@ export async function attestCodexPluginThreadApps(params: {
     response = await params.client.request(
       "app/installed",
       { threadId: params.threadId, forceRefresh: false },
-      { signal: params.signal },
+      { signal: params.signal, withCurrent: params.withCurrent },
     );
   } catch (error) {
+    params.signal?.throwIfAborted();
     throw new CodexPluginThreadAppAttestationError(
       `Codex could not confirm admitted apps for thread ${params.threadId}`,
       { cause: error },
     );
   }
+  params.signal?.throwIfAborted();
 
   const installedById = new Map(response.apps.map((app) => [app.id, app] as const));
   const failures = appIds.flatMap((appId): string[] => {
@@ -55,41 +101,37 @@ export async function attestCodexPluginThreadApps(params: {
     return app.callable ? [] : [`${appId}:not-callable`];
   });
   if (failures.length > 0) {
-    throw new CodexPluginThreadAppAttestationError(
-      `Codex thread ${params.threadId} did not expose admitted apps: ${failures.join(", ")}`,
-    );
+    embeddedAgentLog.warn("codex apps unavailable; continuing with remaining tools", {
+      threadId: params.threadId,
+      failures,
+    });
   }
 }
 
-/** Deletes a persistent pre-turn thread; ephemeral threads can only be unsubscribed. */
 export async function discardUnattestedCodexPluginThread(params: {
   client: CodexAppServerClient;
   threadId: string;
   ephemeral: boolean;
 }): Promise<boolean> {
-  if (params.ephemeral) {
-    return await unsubscribeCodexThreadBestEffort(params.client, {
-      threadId: params.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-    });
+  const { ephemeral } = params;
+  if (!ephemeral) {
+    try {
+      await params.client.request(
+        "thread/delete",
+        { threadId: params.threadId },
+        { timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS },
+      );
+      return true;
+    } catch (error) {
+      embeddedAgentLog.debug("codex plugin app attestation thread deletion failed", {
+        threadId: params.threadId,
+        error,
+      });
+    }
   }
-
-  try {
-    await params.client.request(
-      "thread/delete",
-      { threadId: params.threadId },
-      { timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS },
-    );
-    return true;
-  } catch (error) {
-    embeddedAgentLog.debug("codex plugin app attestation thread deletion failed", {
-      threadId: params.threadId,
-      error,
-    });
-    await unsubscribeCodexThreadBestEffort(params.client, {
-      threadId: params.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-    });
-    return false;
-  }
+  const unsubscribed = await unsubscribeCodexThreadBestEffort(params.client, {
+    threadId: params.threadId,
+    timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  });
+  return ephemeral && unsubscribed;
 }

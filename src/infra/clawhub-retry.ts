@@ -1,18 +1,12 @@
-// Defines the bounded retry contract shared by ClawHub runtime and release reads.
+import { isTransientNetworkError } from "../../packages/ai/src/utils/retryable-network-errors.js";
 import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 import { retryAsync } from "./retry.js";
 
-const CLAWHUB_RETRY_DELAYS_MS = [1_000, 3_000, 10_000] as const;
+const CLAWHUB_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000] as const;
 const CLAWHUB_MAX_RETRY_AFTER_MS = 60_000;
 
 type ClawHubResponseHandle = {
   response: Response;
-};
-
-type ClawHubRetryOptions<T extends ClawHubResponseHandle> = {
-  disposeRetry: (result: T) => Promise<void>;
-  retryRateLimit?: boolean;
-  sleep?: (ms: number) => Promise<void>;
 };
 
 class RetryableClawHubResponse<T extends ClawHubResponseHandle> extends Error {
@@ -22,13 +16,7 @@ class RetryableClawHubResponse<T extends ClawHubResponseHandle> extends Error {
 }
 
 function isRetryableClawHubStatus(status: number, retryRateLimit: boolean): boolean {
-  return (
-    (retryRateLimit && status === 429) ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
+  return (retryRateLimit && status === 429) || [500, 502, 503, 504].includes(status);
 }
 
 function parseRetryAfterMs(headers: Headers): number | undefined {
@@ -37,16 +25,16 @@ function parseRetryAfterMs(headers: Headers): number | undefined {
     return undefined;
   }
   const delayMs = retryAfterSeconds * 1_000;
-  return delayMs <= CLAWHUB_MAX_RETRY_AFTER_MS ? delayMs : undefined;
+  return delayMs;
 }
 
-/**
- * Retries idempotent ClawHub reads on transient HTTP and transport failures.
- * Callers retain the final response so their existing body limits and errors apply.
- */
 export async function retryClawHubRead<T extends ClawHubResponseHandle>(
   request: () => Promise<T>,
-  options: ClawHubRetryOptions<T>,
+  options: {
+    disposeRetry: (result: T) => Promise<void>;
+    retryRateLimit?: boolean;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<T> {
   try {
     return await retryAsync(
@@ -66,6 +54,10 @@ export async function retryClawHubRead<T extends ClawHubResponseHandle>(
           error instanceof RetryableClawHubResponse
             ? parseRetryAfterMs(error.result.response.headers)
             : undefined,
+        shouldRetry: (error) =>
+          error instanceof RetryableClawHubResponse
+            ? (parseRetryAfterMs(error.result.response.headers) ?? 0) <= CLAWHUB_MAX_RETRY_AFTER_MS
+            : isTransientNetworkError(error instanceof Error && error.cause ? error.cause : error),
         onRetry: async ({ err }) => {
           if (err instanceof RetryableClawHubResponse) {
             await options.disposeRetry(err.result);
@@ -75,7 +67,6 @@ export async function retryClawHubRead<T extends ClawHubResponseHandle>(
       },
     );
   } catch (error) {
-    // Callers own final HTTP error handling and therefore need the response.
     if (error instanceof RetryableClawHubResponse) {
       return error.result;
     }

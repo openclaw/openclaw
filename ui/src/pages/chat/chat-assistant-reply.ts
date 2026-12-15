@@ -1,0 +1,134 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  extractAssistantTextForPhase,
+  resolveAssistantMessagePhase,
+} from "../../../../src/shared/chat-message-content.js";
+import type { MessageGroup } from "../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import {
+  isKeyedAssistantStreamFallbackMessage,
+  transcriptRunId,
+} from "./chat-thread-run-identity.ts";
+import { assistantGroupIsIndependentBoundary } from "./chat-turn-boundary.ts";
+import { extractMessageMediaText } from "./components/chat-message-media-projection.ts";
+import { isLiveTerminalForRun, readLiveTerminalDisposition } from "./terminal-message-identity.ts";
+
+export function isProviderVoiceTranscript(message: unknown): boolean {
+  const record = asRecord(message);
+  return (
+    record?.role === "assistant" &&
+    asRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
+  );
+}
+
+export function explicitlyAbortedRunId(message: unknown): string | undefined {
+  const disposition = readLiveTerminalDisposition(message);
+  if (disposition !== null) {
+    return disposition === "aborted" ? transcriptRunId(message) : undefined;
+  }
+  const abort = asRecord(asRecord(message)?.openclawAbort);
+  return abort?.aborted === true && typeof abort.runId === "string" ? abort.runId : undefined;
+}
+
+export function assistantMessageIsInterrupted(message: unknown): boolean {
+  const record = asRecord(message);
+  const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
+  return (
+    readLiveTerminalDisposition(message) !== null ||
+    asRecord(record?.openclawAbort)?.aborted === true ||
+    ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(stopReason)
+  );
+}
+
+export function resolveAssistantReplyPhase(message: unknown) {
+  if (isKeyedAssistantStreamFallbackMessage(message)) {
+    return "commentary";
+  }
+  if (extractAssistantTextForPhase(message, { phase: "final_answer" })) {
+    return "final_answer";
+  }
+  const phase = resolveAssistantMessagePhase(message);
+  if (phase) {
+    return phase;
+  }
+  const record = asRecord(message);
+  const metadata = asRecord(record?.["__openclaw"]);
+  return metadata?.mirrorOrigin === "codex-app-server" &&
+    metadata.runTerminal === true &&
+    record?.stopReason === "stop" &&
+    !assistantMessageIsInterrupted(message)
+    ? "final_answer"
+    : undefined;
+}
+
+export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly = false): boolean {
+  const record = asRecord(message);
+  const phase = resolveAssistantReplyPhase(message);
+  const stopReason = record?.stopReason;
+  const metadata = asRecord(record?.["__openclaw"]);
+  if (
+    !(extractTextCached(message)?.trim() || extractMessageMediaText(message)) ||
+    assistantMessageIsInterrupted(message) ||
+    isProviderVoiceTranscript(message) ||
+    phase === "commentary" ||
+    stopReason === "toolUse" ||
+    stopReason === "error" ||
+    (metadata?.mirrorOrigin === "codex-app-server" && metadata.runTerminal !== true)
+  ) {
+    return false;
+  }
+  return !explicitOnly || phase === "final_answer" || stopReason === "stop";
+}
+
+export function hasTerminalRunOutcome(message: unknown, runId: string): boolean {
+  const record = asRecord(message);
+  const metadata = asRecord(record?.["__openclaw"]);
+  if (
+    isLiveTerminalForRun(message, runId) ||
+    metadata?.runTerminal === true ||
+    assistantMessageIsInterrupted(message) ||
+    record?.stopReason === "error"
+  ) {
+    return true;
+  }
+  const phase = resolveAssistantReplyPhase(message);
+  return (
+    !isProviderVoiceTranscript(message) &&
+    phase !== "commentary" &&
+    metadata?.mirrorOrigin !== "codex-app-server" &&
+    (phase === "final_answer" || record?.stopReason === "stop")
+  );
+}
+
+export function assistantMessageKind(
+  message: unknown,
+  visibleContent: MessageGroup["visibleContent"],
+) {
+  if (isProviderVoiceTranscript(message)) {
+    return "voice-transcript";
+  }
+  return (
+    resolveAssistantReplyPhase(message) ??
+    (asRecord(message)?.stopReason === "toolUse"
+      ? "commentary"
+      : visibleContent === "none"
+        ? "activity"
+        : "reply")
+  );
+}
+
+export function groupEndsRunInFailure(group: MessageGroup): boolean {
+  return group.messages.some(
+    ({ message }) =>
+      assistantMessageIsInterrupted(message) || asRecord(message)?.stopReason === "error",
+  );
+}
+
+export function assistantGroupCanOwnActiveRunStatus(group: MessageGroup): boolean {
+  return (
+    group.role.toLowerCase() === "assistant" &&
+    !assistantGroupIsIndependentBoundary(group) &&
+    !group.messages.some(({ message }) => isProviderVoiceTranscript(message)) &&
+    (group.visibleContent === "text" || group.visibleContent === "non-text")
+  );
+}

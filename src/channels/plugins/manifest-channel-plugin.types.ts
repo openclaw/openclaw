@@ -3,16 +3,18 @@ import type { ChannelConfigSchema } from "./types.config.js";
 
 type ManifestChannelAccount = {
   accountId: string;
+  name?: string;
   config: Record<string, unknown>;
 };
 
-/** Metadata adapters expose account inspection without loading channel runtime contracts. */
 export type ManifestChannelPlugin = {
   id: string;
   meta: {
     id: string;
     label: string;
     selectionLabel: string;
+    detailLabel?: string;
+    systemImage?: string;
     docsPath: string;
     blurb: string;
     preferOver?: readonly string[];

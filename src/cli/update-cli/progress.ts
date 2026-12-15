@@ -1,193 +1,253 @@
-// Update command presentation helpers: spinner lifecycle, failure hints, and result summaries.
 import { spinner } from "@clack/prompts";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { clearActiveProgressLine } from "../../../packages/terminal-core/src/progress-line.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { formatDurationPrecise } from "../../infra/format-time/format-duration.ts";
+import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-owner-record.js";
+import { AUTOMATIC_RECOVERY_CLEANUP_STEP } from "../../infra/update-automatic-cleanup-result.js";
+import { formatUpdateDoctorLintFinding } from "../../infra/update-doctor-lint.js";
+import { formatUpdateFailureFact } from "../../infra/update-failure-facts-format.js";
+import { getUpdateRun } from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
+import { formatUpdateOwedStep, listUpdateOwedSteps } from "../../infra/update-run-owed-step.js";
+import { getUpdateRunForProgressAsync } from "../../infra/update-run-reader.js";
 import {
-  formatDurationCompact,
-  formatDurationPrecise,
-} from "../../infra/format-time/format-duration.ts";
-import type {
-  UpdateRunResult,
-  UpdateStepAdvisory,
-  UpdateStepInfo,
-  UpdateStepProgress,
-  UpdateStepResult,
-} from "../../infra/update-runner.js";
+  toPublicUpdateRun,
+  updateStepDiagnostics,
+  type UpdateRunPhase,
+  type UpdateRunRecord,
+} from "../../infra/update-run-record.js";
+import {
+  isFailedUpdateStep,
+  projectUpdateRunResultSteps,
+  updateRunWarningMessages,
+  updateRunStepsFromResultStep,
+} from "../../infra/update-run-step.js";
+import type { UpdateRunResult, UpdateStepProgress } from "../../infra/update-runner-types.js";
+import type { UpdateStepResult } from "../../infra/update-step-result.js";
+import { formatJsonConsoleLine, getConsoleSettings } from "../../logging/console.js";
+import { isLogLevelEnabled } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateCommandOptions } from "./shared.js";
 
-const STEP_LABELS: Record<string, string> = {
-  "clean check": "Checking for local changes",
-  "upstream check": "Checking the upstream branch",
-  "git fetch": "Fetching latest changes",
-  "git rebase": "Rebasing onto target commit",
-  "git rev-parse @{upstream}": "Resolving upstream commit",
-  "git rev-list": "Enumerating candidate commits",
-  "git clone": "Cloning git checkout",
-  "preflight worktree": "Preparing preflight worktree",
-  "preflight cleanup": "Cleaning preflight worktree",
-  "deps install": "Installing dependencies",
-  build: "Building",
-  "ui:build": "Building UI assets",
-  "ui:build (post-doctor repair)": "Restoring missing UI assets",
-  "ui assets verify": "Validating UI assets",
-  "openclaw doctor entry": "Checking doctor entrypoint",
-  "openclaw doctor": "Running doctor checks",
-  "git rev-parse HEAD (after)": "Verifying update",
-  "global update": "Updating via package manager",
-  "global update (omit optional)": "Retrying update without optional deps",
-  "global install stage": "Preparing staged package install",
-  "global install verify": "Verifying global package",
-  "global install swap": "Activating global package",
-  "global install": "Installing global package",
-  "global update pack": "Downloading the update",
-  "global update pack verify": "Verifying the downloaded package",
-  checkout: "Checking out candidate",
-  lint: "Checking code quality",
-  "config validate": "Validating configuration",
+const activeUpdateProgress = new Map<
+  string,
+  {
+    finish: (record: UpdateRunRecord | undefined) => void;
+    pause: () => void;
+    suspendForDoctor: () => Promise<() => void>;
+  }
+>();
+
+export async function suspendUpdateProgressForDoctor(runId: string): Promise<() => void> {
+  return (await activeUpdateProgress.get(runId)?.suspendForDoctor()) ?? (() => {});
+}
+const UPDATE_PROGRESS_POLL_MS = 250;
+const UPDATE_STEP_NOTICE_MS = 30_000;
+
+export function createUpdateDoctorProgress(): ((line: string) => void) | undefined {
+  const settings = getConsoleSettings();
+  if (!isLogLevelEnabled("info", settings.level)) {
+    return undefined;
+  }
+  return (message) => {
+    const line =
+      settings.style === "json" ? formatJsonConsoleLine({ level: "info", message }) : message;
+    clearActiveProgressLine();
+    process.stderr.write(`${line}\n`);
+  };
+}
+
+export type UpdateDisplayProgress = {
+  onStepStart?: (
+    step: Parameters<NonNullable<UpdateStepProgress["onStepStart"]>>[0],
+    record?: UpdateRunRecord,
+  ) => void;
+  onStepComplete?: (
+    step: Parameters<NonNullable<UpdateStepProgress["onStepComplete"]>>[0],
+    record?: UpdateRunRecord,
+  ) => void;
 };
 
-function getStepLabel(step: Pick<UpdateStepInfo, "name">): string {
-  return (
-    STEP_LABELS[step.name] ??
-    step.name.replace(
-      /^preflight (.+) \(([a-f0-9]+)\)$/,
-      (_match, name: string, sha: string) => `Preflight: ${STEP_LABELS[name] ?? name} (${sha})`,
-    )
-  );
-}
-
-function isAdvisoryStep(step: { advisory?: UpdateStepAdvisory }): boolean {
-  return step.advisory !== undefined;
-}
-
-/** Convert updater failure reasons and stderr tails into operator-facing recovery hints. */
-function inferUpdateFailureHints(result: UpdateRunResult): string[] {
-  if (result.status !== "error") {
-    return [];
-  }
-  if (result.reason === "preflight-insufficient-space") {
-    return [
-      "Free space on the preflight staging and package-manager store filesystems, then rerun the update.",
-      "Preflight stopped because storage was exhausted; trying another commit would not repair it.",
-    ];
-  }
-  if (result.reason === "pnpm-corepack-missing") {
-    return [
-      "This pnpm checkout could not auto-enable pnpm because corepack is missing.",
-      "Install pnpm manually or install Node with corepack available, then rerun the update command.",
-    ];
-  }
-  if (result.reason === "pnpm-corepack-enable-failed") {
-    return [
-      "This pnpm checkout could not auto-enable pnpm via corepack.",
-      "Run `corepack enable` manually or install pnpm manually, then rerun the update command.",
-    ];
-  }
-  if (result.reason === "pnpm-npm-bootstrap-failed") {
-    return [
-      "This pnpm checkout could not bootstrap pnpm from npm automatically.",
-      "Install pnpm manually, then rerun the update command.",
-    ];
-  }
-  if (result.reason === "preferred-manager-unavailable") {
-    return [
-      "This checkout requires its declared package manager and the updater could not find it.",
-      "Install the missing package manager manually, then rerun the update command.",
-    ];
-  }
-  if (result.mode !== "npm") {
-    return [];
-  }
-  const failedStep = [...result.steps].toReversed().find((step) => step.exitCode !== 0);
-  if (!failedStep) {
-    return [];
-  }
-
-  const stderr = normalizeLowercaseStringOrEmpty(failedStep.stderrTail);
-  const hints: string[] = [];
-  const isGlobalPackageInstallStep =
-    failedStep.name.startsWith("global update") || failedStep.name.startsWith("global install");
-
-  if (isGlobalPackageInstallStep && stderr.includes("eacces")) {
-    hints.push(
-      "Detected permission failure (EACCES). Re-run with a writable global prefix or sudo (for system-managed Node installs).",
-    );
-    hints.push(
-      "If you recover with sudo/manual package install on a managed Gateway, stop the Gateway first so it does not load files while the package tree is being replaced.",
-    );
-    hints.push("Example: npm config set prefix ~/.local && npm i -g openclaw@latest");
-    hints.push(
-      "System install outline: openclaw gateway stop -> sudo <system-npm> i -g openclaw@latest -> openclaw gateway install --force -> openclaw gateway restart.",
-    );
-  }
-
-  if (
-    failedStep.name.startsWith("global update") &&
-    (stderr.includes("node-gyp") || stderr.includes("prebuild"))
-  ) {
-    hints.push(
-      "Detected native optional dependency build failure. The updater retries with --omit=optional automatically.",
-    );
-    hints.push("If it still fails: npm i -g openclaw@latest --omit=optional");
-  }
-
-  return hints;
-}
-
-/** Runner-facing progress callbacks plus terminal spinner cleanup. */
 type ProgressController = {
-  progress: UpdateStepProgress;
+  progress: UpdateDisplayProgress;
   stop: () => void;
+  suspend: () => void;
+  resume: () => void;
+  dispose: () => void;
 };
 
-/** Create a progress adapter for the updater runner without coupling runner code to terminal UI. */
-export function createUpdateProgress(enabled: boolean): ProgressController {
+export function createUpdateProgress(
+  enabled: boolean,
+  run?: UpdateCommandOptions["run"],
+): ProgressController {
   if (!enabled) {
-    return {
-      progress: {},
-      stop: () => {},
-    };
+    return { progress: {}, stop: () => {}, suspend: () => {}, resume: () => {}, dispose: () => {} };
   }
 
   let currentSpinner: ReturnType<typeof spinner> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stepNotice: ReturnType<typeof setInterval> | undefined;
+  let currentRecord: UpdateRunRecord | undefined;
+  let pendingRead: AbortController | undefined;
+  let pendingPoll: Promise<void> | undefined;
+  let polling = true;
+  let observation: "active" | "suspended" | "disposed" = "active";
+  const seenPhases = new Set<UpdateRunPhase>();
   const stop = () => {
+    clearInterval(stepNotice);
+    stepNotice = undefined;
     currentSpinner?.clear();
     currentSpinner = null;
   };
-
-  const progress: UpdateStepProgress = {
-    onStepStart: (step) => {
+  const clearTimer = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const pausePolling = () => {
+    polling = false;
+    clearTimer();
+    pendingRead?.abort();
+  };
+  const renderRecord = (record: UpdateRunRecord | undefined) => {
+    if (observation !== "active" || !run || !record) {
+      return;
+    }
+    currentRecord = record;
+    for (const phase of UPDATE_RUN_PHASES) {
+      const recorded = record.steps.some(
+        (step) => step.step === phase && step.status !== "pending",
+      );
+      if (!seenPhases.has(phase) && (recorded || phase === record.phase)) {
+        seenPhases.add(phase);
+        stop();
+        defaultRuntime.log(`Phase: ${phase}`);
+      }
+    }
+    if (record.status !== "running") {
+      clearTimer();
+    }
+  };
+  const finalize = (
+    record: UpdateRunRecord | undefined,
+    terminal = record?.status !== "running",
+  ) => {
+    try {
+      renderRecord(record);
+    } finally {
+      if (terminal) {
+        observation = "disposed";
+        pausePolling();
+        if (run && activeUpdateProgress.get(run.runId)?.finish === finalize) {
+          activeUpdateProgress.delete(run.runId);
+        }
+      }
       stop();
+    }
+  };
+  const poll = async () => {
+    timer = undefined;
+    if (!polling || pendingRead || observation !== "active" || !run) {
+      return;
+    }
+    const controller = new AbortController();
+    pendingRead = controller;
+    try {
+      const record = await getUpdateRunForProgressAsync(
+        run.runId,
+        { env: run.env },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        if (!currentRecord || !record || record.updatedAtMs >= currentRecord.updatedAtMs) {
+          renderRecord(record);
+        }
+        polling = record?.status === "running";
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && !isStateDatabaseMaintenanceContention(error)) {
+        polling = false;
+        defaultRuntime.error(`Update progress history unavailable: ${formatErrorMessage(error)}`);
+      }
+    } finally {
+      pendingRead = undefined;
+      if (polling && observation === "active") {
+        timer = setTimeout(startPoll, UPDATE_PROGRESS_POLL_MS);
+        timer.unref?.();
+      }
+    }
+  };
+  const startPoll = () => {
+    pendingPoll = poll();
+  };
+  const suspend = () => {
+    if (observation === "active") {
+      observation = "suspended";
+      currentRecord = undefined;
+      pausePolling();
+      stop();
+    }
+  };
+  const resume = () => {
+    if (observation === "suspended") {
+      observation = "active";
+      polling = true;
+      startPoll();
+    }
+  };
+  if (run) {
+    startPoll();
+    activeUpdateProgress.set(run.runId, {
+      finish: finalize,
+      pause: () => {
+        pausePolling();
+        stop();
+      },
+      suspendForDoctor: async () => {
+        if (observation !== "active") {
+          return () => {};
+        }
+        suspend();
+        await pendingPoll;
+        return resume;
+      },
+    });
+  }
+  const progress: UpdateDisplayProgress = {
+    onStepStart: (step, record) => {
+      finalize(record ?? currentRecord, false);
+      const label = currentRecord ? `${currentRecord.phase} — ${step.name}` : step.name;
       if (process.stdout.isTTY) {
         currentSpinner = spinner({ indicator: "timer" });
-        currentSpinner.start(theme.accent(getStepLabel(step)));
+        currentSpinner.start(theme.accent(label));
       } else {
-        defaultRuntime.log(`${getStepLabel(step)}...`);
+        defaultRuntime.log(`${label}...`);
+        const startedAtMs = Date.now();
+        stepNotice = setInterval(() => {
+          defaultRuntime.log(
+            `${label} — still running (${formatDurationPrecise(Date.now() - startedAtMs)})`,
+          );
+        }, UPDATE_STEP_NOTICE_MS);
+        stepNotice.unref?.();
       }
     },
-    onStepComplete: (step) => {
-      stop();
+    onStepComplete: (step, record) => {
+      finalize(record ?? currentRecord, false);
       printStep(step);
     },
   };
 
-  return { progress, stop };
+  return {
+    progress,
+    stop,
+    suspend,
+    resume,
+    dispose: () => finalize(currentRecord, true),
+  };
 }
 
-type DisplayStep = Pick<
-  UpdateStepResult,
-  | "name"
-  | "durationMs"
-  | "exitCode"
-  | "advisory"
-  | "stdoutTail"
-  | "stderrTail"
-  | "termination"
-  | "signal"
->;
-
-function printStep(step: DisplayStep): void {
+function printStep(step: Omit<UpdateStepResult, "cwd">): void {
   const duration = theme.muted(`(${formatDurationPrecise(step.durationMs)})`);
   const termination =
     step.termination === "timeout" || step.termination === "no-output-timeout"
@@ -195,15 +255,37 @@ function printStep(step: DisplayStep): void {
       : step.signal
         ? ` — interrupted (${step.signal})`
         : "";
-  defaultRuntime.log(`  ${formatStepStatus(step)} ${getStepLabel(step)}${termination} ${duration}`);
-  if (!isAdvisoryStep(step) && step.exitCode === 0) {
+  const statusIcon = step.advisory
+    ? theme.warn("!")
+    : !isFailedUpdateStep(step)
+      ? theme.success("\u2713")
+      : step.exitCode === null
+        ? theme.warn("?")
+        : theme.error("\u2717");
+  defaultRuntime.log(`  ${statusIcon} ${step.name}${termination} ${duration}`);
+  for (const finding of step.doctorLintFindings ?? []) {
+    defaultRuntime.log(`    ${formatUpdateDoctorLintFinding(finding)}`);
+  }
+  if (step.advisory === undefined && !isFailedUpdateStep(step)) {
     return;
   }
-  // Build tools often report failures on stdout. Keep the final diagnostic from
-  // each stream, so npm's stderr footer cannot hide the actual build error.
-  const color = isAdvisoryStep(step) ? theme.warn : theme.error;
-  for (const output of [step.stdoutTail, step.stderrTail]) {
-    for (const line of (output ?? "").trimEnd().split("\n").slice(-10)) {
+  if (!step.advisory && step.failureFacts?.length) {
+    for (const fact of step.failureFacts) {
+      defaultRuntime.log(`    ${theme.error(formatUpdateFailureFact(fact))}`);
+    }
+  }
+  const color = step.advisory !== undefined ? theme.warn : theme.error;
+  if (step.advisory) {
+    defaultRuntime.log(`    ${color(step.advisory.message)}`);
+  }
+  const tails = step.advisory
+    ? [step.stdoutTail, step.stderrTail]
+    : updateStepDiagnostics(step).tails;
+  for (const output of tails) {
+    for (const line of (output ?? "")
+      .trimEnd()
+      .split("\n")
+      .slice(step.termination === "signal" ? -80 : -10)) {
       if (line.trim()) {
         defaultRuntime.log(`    ${color(line)}`);
       }
@@ -211,82 +293,81 @@ function printStep(step: DisplayStep): void {
   }
 }
 
-function formatStepStatus(step: {
-  exitCode: number | null;
-  advisory?: UpdateStepAdvisory;
-}): string {
-  if (isAdvisoryStep(step)) {
-    return theme.warn("!");
-  }
-  if (step.exitCode === 0) {
-    return theme.success("\u2713");
-  }
-  if (step.exitCode === null) {
-    return theme.warn("?");
-  }
-  return theme.error("\u2717");
+export async function prepareResult(
+  result: UpdateRunResult,
+  opts: UpdateCommandOptions,
+  reportHints: {
+    nextAction?: string;
+    record?: UpdateRunRecord;
+    readHistory?: boolean;
+  } = {},
+  assertCurrent?: () => void,
+): Promise<(additionalSteps?: readonly UpdateStepResult[]) => void> {
+  assertCurrent?.();
+  const finalizeProgress = result.runId ? activeUpdateProgress.get(result.runId) : undefined;
+  finalizeProgress?.pause();
+  const readRun =
+    result.runId && !reportHints.record && reportHints.readHistory !== false
+      ? () => {
+          assertCurrent?.();
+          try {
+            return getUpdateRun(result.runId!, { env: opts.run?.env });
+          } catch (error) {
+            defaultRuntime.error(`Update report history unavailable: ${formatErrorMessage(error)}`);
+            return undefined;
+          }
+        }
+      : undefined;
+  const run = reportHints.record ?? readRun?.();
+  return (additionalSteps = []) => {
+    const reportedResult = additionalSteps.length
+      ? { ...result, steps: [...result.steps, ...additionalSteps] }
+      : result;
+    const reportedRun = run ? projectUpdateRunResultSteps(run, additionalSteps) : undefined;
+    const status: UpdateRunRecord["status"] =
+      result.status === "ok" ? "succeeded" : result.status === "error" ? "failed" : "skipped";
+    const summary = reportedRun ?? {
+      status,
+      reason: result.reason ?? null,
+      before: result.before,
+      after: result.after,
+      verification: result.verification,
+      steps: reportedResult.steps.flatMap(updateRunStepsFromResultStep),
+      origin: {},
+    };
+    finalizeProgress?.finish(reportedRun);
+    if (opts.json) {
+      defaultRuntime.writeJson({
+        ...reportedResult,
+        ...(reportedRun ? { run: toPublicUpdateRun(reportedRun) } : {}),
+      });
+      return;
+    }
+    defaultRuntime.log("");
+    defaultRuntime.log(
+      theme.heading(
+        renderUpdateRunSummary(
+          reportHints.nextAction
+            ? { ...summary, origin: { ...summary.origin, nextAction: reportHints.nextAction } }
+            : summary,
+        ),
+      ),
+    );
+    for (const warning of updateRunWarningMessages(summary.steps)) {
+      defaultRuntime.log(`Warning: ${warning}`);
+    }
+    for (const owed of reportedRun ? listUpdateOwedSteps(reportedRun) : []) {
+      defaultRuntime.log(`Warning: ${formatUpdateOwedStep(owed)}`);
+    }
+    for (const step of additionalSteps) {
+      if (step.name === AUTOMATIC_RECOVERY_CLEANUP_STEP && step.diagnostics?.[0]) {
+        defaultRuntime.log(step.diagnostics[0]);
+      }
+    }
+  };
 }
 
-type PrintResultOptions = UpdateCommandOptions & {
-  hideSteps?: boolean;
-};
-
-/** Render a completed updater run as JSON or terminal output. */
-export function printResult(result: UpdateRunResult, opts: PrintResultOptions): void {
-  if (opts.json) {
-    defaultRuntime.writeJson(result);
-    return;
-  }
-
-  const statusColor =
-    result.status === "ok" ? theme.success : result.status === "skipped" ? theme.warn : theme.error;
-
-  defaultRuntime.log("");
-  defaultRuntime.log(
-    `${theme.heading("Update Result:")} ${statusColor(result.status.toUpperCase())}`,
-  );
-  if (result.root) {
-    defaultRuntime.log(`  Root: ${theme.muted(result.root)}`);
-  }
-  if (result.reason) {
-    defaultRuntime.log(`  Reason: ${theme.muted(result.reason)}`);
-  }
-
-  if (result.before?.version || result.before?.sha) {
-    const before = result.before.version ?? result.before.sha?.slice(0, 8) ?? "";
-    defaultRuntime.log(`  Before: ${theme.muted(before)}`);
-  }
-  if (result.after?.version || result.after?.sha) {
-    const after = result.after.version ?? result.after.sha?.slice(0, 8) ?? "";
-    defaultRuntime.log(`  After: ${theme.muted(after)}`);
-  }
-
-  // Some preflight failures are synthesized without a progress callback. Keep
-  // their diagnostics visible even when successful streamed steps are hidden.
-  const steps = opts.hideSteps
-    ? result.steps.filter((step) => step.exitCode !== 0 || isAdvisoryStep(step))
-    : result.steps;
-  if (steps.length > 0) {
-    defaultRuntime.log("");
-    defaultRuntime.log(theme.heading("Steps:"));
-    for (const step of steps) {
-      printStep(step);
-    }
-  }
-
-  const hints = inferUpdateFailureHints(result);
-  if (hints.length > 0) {
-    defaultRuntime.log("");
-    defaultRuntime.log(theme.heading("Recovery hints:"));
-    for (const hint of hints) {
-      defaultRuntime.log(`  - ${theme.warn(hint)}`);
-    }
-  }
-
-  defaultRuntime.log("");
-  const totalTime =
-    result.durationMs < 60_000
-      ? formatDurationPrecise(result.durationMs)
-      : (formatDurationCompact(result.durationMs, { spaced: true }) ?? "0ms");
-  defaultRuntime.log(`Total time: ${theme.muted(totalTime)}`);
+export async function printResult(...args: Parameters<typeof prepareResult>): Promise<void> {
+  const emit = await prepareResult(...args);
+  emit();
 }

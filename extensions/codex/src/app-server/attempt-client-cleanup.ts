@@ -1,23 +1,28 @@
-/**
- * Best-effort cleanup helpers for Codex app-server startup attempts and turns.
- */
-import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  AgentHarnessPreflightError,
+  embeddedAgentLog,
+  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
 import { unsubscribeCodexAppServerLiveThread } from "./client-runtime.js";
-import { CodexAppServerRpcError, type CodexAppServerClient } from "./client.js";
+import {
+  CodexAppServerRpcError,
+  isCodexAppServerBrokenPipeError,
+  isCodexAppServerOverloadError,
+  isCodexAppServerRequestTimeoutError,
+  type CodexAppServerClient,
+} from "./client.js";
+import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { retireSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
-/** Timeout for best-effort app-server turn interruption during cleanup. */
 export const CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS = 5_000;
-/** Timeout for best-effort thread unsubscribe during cleanup. */
 export const CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 const CODEX_NO_ACTIVE_TURN_ERROR_CODE = -32_600;
 const CODEX_NO_ACTIVE_TURN_ERROR_MESSAGE = "no active turn to interrupt";
 
-/** Identifies Codex's exact proof that an interrupt target already finished. */
-export function isCodexAlreadyTerminalInterruptError(
-  error: unknown,
-): error is CodexAppServerRpcError {
+export function isCodexNoActiveTurnInterruptError(error: unknown): error is CodexAppServerRpcError {
   return (
     error instanceof CodexAppServerRpcError &&
     error.code === CODEX_NO_ACTIVE_TURN_ERROR_CODE &&
@@ -25,7 +30,6 @@ export function isCodexAlreadyTerminalInterruptError(
   );
 }
 
-/** Raised when a thread subscription may be live on a client OpenClaw no longer controls. */
 export class CodexAppServerUnsafeSubscriptionError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -33,13 +37,6 @@ export class CodexAppServerUnsafeSubscriptionError extends Error {
   }
 }
 
-export function isCodexAppServerUnsafeSubscriptionError(
-  error: unknown,
-): error is CodexAppServerUnsafeSubscriptionError {
-  return error instanceof CodexAppServerUnsafeSubscriptionError;
-}
-
-/** Asserts Codex resumed the exact thread this attempt subscribed to. */
 export function assertCodexThreadResumeSubscription(
   requestedThreadId: string,
   returnedThreadId: string,
@@ -51,18 +48,6 @@ export function assertCodexThreadResumeSubscription(
   }
 }
 
-async function closeClientAndWaitIfAvailable(client: CodexAppServerClient): Promise<void> {
-  const closeable = client as {
-    close?: CodexAppServerClient["close"];
-    closeAndWait?: CodexAppServerClient["closeAndWait"];
-  };
-  if (typeof closeable.closeAndWait === "function") {
-    await closeable.closeAndWait();
-    return;
-  }
-  closeable.close?.();
-}
-
 export async function closeCodexStartupClientBestEffort(
   client: CodexAppServerClient | undefined,
 ): Promise<void> {
@@ -70,14 +55,11 @@ export async function closeCodexStartupClientBestEffort(
     return;
   }
   const retiredSharedClient = retireSharedCodexAppServerClientIfCurrent(client);
-  // Detached entries retain every ordinary and native lease; only isolated or
-  // already-closed shared clients may be joined without aborting sibling turns.
   if (!retiredSharedClient || retiredSharedClient.closed) {
-    await closeClientAndWaitIfAvailable(client);
+    await client.closeAndWait();
   }
 }
 
-/** Retires an unsafe turn client without replacing an already-authoritative failure. */
 export async function retireUnsafeCodexTurnClientBestEffort(
   client: CodexAppServerClient,
   operation: string,
@@ -100,13 +82,13 @@ export async function retireUnsafeCodexTurnClientBestEffort(
   }
 }
 
-/** Sends a bounded turn interrupt and waits for Codex to confirm terminal abort handling. */
 export async function interruptCodexTurnAndWaitBestEffort(
   client: CodexAppServerClient,
   params: {
     threadId: string;
     turnId: string;
     timeoutMs?: number;
+    assertCurrent?: () => void;
   },
 ): Promise<boolean> {
   const timeoutMs =
@@ -114,46 +96,80 @@ export async function interruptCodexTurnAndWaitBestEffort(
       ? params.timeoutMs
       : CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS;
   const requestParams = { threadId: params.threadId, turnId: params.turnId };
-  let completion: { completion: Promise<boolean>; cancel: () => void } | undefined;
+  let cancelWatch: (() => void) | undefined;
   try {
-    // Codex acknowledges interruption before publishing turn/completed. Register
-    // first so an immediate exact-turn terminal cannot race past its owner.
-    completion = params.turnId
-      ? getCodexAppServerTurnRouter(client).watchNativeTurnCompletion({
-          threadId: params.threadId,
-          turnId: params.turnId,
-          timeoutMs,
-        })
-      : undefined;
-    await client.request("turn/interrupt", requestParams, { timeoutMs });
-    return completion ? await completion.completion : true;
-  } catch (error) {
-    if (isCodexAlreadyTerminalInterruptError(error)) {
+    params.assertCurrent?.();
+    if (!params.turnId) {
+      await client.request("turn/interrupt", requestParams, {
+        timeoutMs,
+        assertCurrent: params.assertCurrent,
+      });
       return true;
     }
+    const deadline = performance.now() + timeoutMs;
+    const started = createDeferred<boolean>();
+    const completion = getCodexAppServerTurnRouter(client).watchNativeTurnCompletion({
+      threadId: params.threadId,
+      turnId: params.turnId,
+      timeoutMs,
+      onStarted: () => started.resolve(true),
+    });
+    cancelWatch = completion.cancel;
+    if (completion.state !== "pending") {
+      return await completion.completion;
+    }
+    const requestInterrupt = async () => {
+      try {
+        params.assertCurrent?.();
+        await client.request("turn/interrupt", requestParams, {
+          assertCurrent: params.assertCurrent,
+          timeoutMs: Math.max(1, deadline - performance.now()),
+          signal: completion.settledSignal,
+        });
+        return true;
+      } catch (error) {
+        if (completion.state === "confirmed") {
+          return true;
+        }
+        if (isCodexNoActiveTurnInterruptError(error)) {
+          return false;
+        }
+        throw error;
+      }
+    };
+    if (!(await requestInterrupt())) {
+      const activated = await Promise.race([
+        completion.completion.then(() => false),
+        started.promise,
+      ]);
+      if (activated && completion.state === "pending" && performance.now() < deadline) {
+        await requestInterrupt();
+      }
+    }
+    return await completion.completion;
+  } catch (error) {
     embeddedAgentLog.debug("codex app-server turn interrupt failed during abort", { error });
     return false;
   } finally {
-    completion?.cancel();
+    cancelWatch?.();
   }
 }
 
-/** Stops native terminals on the cancelled thread without retiring peer threads. */
 export async function terminateCodexBackgroundTerminals(
   client: CodexAppServerClient,
   threadId: string,
+  oneShotCliRun = false,
+  waitForNativeItems?: (signal: AbortSignal) => Promise<void>,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const options = {
     timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
     signal: AbortSignal.timeout(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS),
+    assertCurrent,
   };
   try {
-    // Codex returns the complete inventory when limit is omitted. Its process
-    // IDs are thread-owned handles, not host PIDs or process-group authority.
     const { data } = await client.request("thread/backgroundTerminals/list", { threadId }, options);
     for (const { processId } of data) {
-      // False also means it exited between listing and termination. The final
-      // inventory distinguishes that benign race from a failed termination.
       await client.request(
         "thread/backgroundTerminals/terminate",
         { threadId, processId },
@@ -169,7 +185,11 @@ export async function terminateCodexBackgroundTerminals(
       if (remaining.data.length > 0) {
         throw new Error("native background terminals remain running");
       }
+      if (oneShotCliRun) {
+        throw new Error("native terminal termination did not confirm process cleanup");
+      }
     }
+    await waitForNativeItems?.(options.signal);
   } catch (cause) {
     throw new Error(
       "Codex background-terminal cleanup failed; inspect the thread's running terminals before starting more work.",
@@ -178,13 +198,13 @@ export async function terminateCodexBackgroundTerminals(
   }
 }
 
-/** Unsubscribes from a thread while swallowing cleanup-only failures. */
 export async function unsubscribeCodexThreadBestEffort(
   client: CodexAppServerClient,
   params: {
     threadId: string;
     timeoutMs: number;
     assertCurrent?: () => void;
+    withCurrent?: (write: () => void) => Promise<void>;
   },
 ): Promise<boolean> {
   try {
@@ -193,6 +213,7 @@ export async function unsubscribeCodexThreadBestEffort(
       params.threadId,
       params.timeoutMs,
       params.assertCurrent,
+      params.withCurrent,
     );
     return true;
   } catch (error) {
@@ -203,4 +224,24 @@ export async function unsubscribeCodexThreadBestEffort(
     });
     return false;
   }
+}
+
+export function shouldRetireCodexStartupClient(
+  error: unknown,
+  spawnedBy: EmbeddedRunAttemptParams["spawnedBy"],
+  signal: AbortSignal,
+): boolean {
+  const cause = codexPrewriteRejectionCause(error);
+  if (
+    signal.aborted ||
+    isCodexAppServerStartupError(cause) ||
+    isCodexAppServerRequestTimeoutError(cause)
+  ) {
+    return true;
+  }
+  return (
+    !isCodexAppServerOverloadError(cause) &&
+    !(cause instanceof AgentHarnessPreflightError && cause.scope === undefined) &&
+    (isCodexAppServerBrokenPipeError(cause) || !spawnedBy)
+  );
 }

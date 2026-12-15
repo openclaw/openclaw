@@ -1,11 +1,16 @@
 {
   "id": "byteplus",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providerCatalogEntry": "./provider-discovery.ts",
   "providers": ["byteplus", "byteplus-plan"],
+  "providerNames": {
+    "byteplus": "BytePlus",
+    "byteplus-plan": "BytePlus Coding Plan"
+  },
   "setup": {
     "providers": [
       {
@@ -16,6 +21,20 @@
   },
   "providerAuthAliases": {
     "byteplus-plan": "byteplus"
+  },
+  "providerRequest": {
+    "providers": {
+      "byteplus": {
+        "openAICompletions": {
+          "supportsStreamingUsage": true
+        }
+      },
+      "byteplus-plan": {
+        "openAICompletions": {
+          "supportsStreamingUsage": true
+        }
+      }
+    }
   },
   "modelCatalog": {
     "providers": {

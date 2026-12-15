@@ -1,4 +1,3 @@
-/** Byte-bounded UTF-8 tail storage for browser subprocess diagnostics. */
 import { StringDecoder } from "node:string_decoder";
 
 function decodeUtf8Tail(buffer: Buffer): string {
@@ -7,14 +6,6 @@ function decodeUtf8Tail(buffer: Buffer): string {
     start += 1;
   }
   return new StringDecoder("utf8").write(buffer.subarray(start));
-}
-
-export function decodeBoundedUtf8Tail(buffer: Buffer, maxBytes: number): string {
-  if (maxBytes <= 0 || buffer.length === 0) {
-    return "";
-  }
-  const tail = buffer.length > maxBytes ? buffer.subarray(buffer.length - maxBytes) : buffer;
-  return decodeUtf8Tail(tail);
 }
 
 export function createBoundedUtf8Tail(maxBytes: number) {

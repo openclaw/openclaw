@@ -1,10 +1,9 @@
-/* Extracted from the sessions context meter; keep its dimensions and tones. */
 .session-context-meter {
   display: block;
   width: 84px;
   height: 3px;
   overflow: hidden;
-  background: var(--bg-hover);
+  background: var(--surface-selected);
   border-radius: var(--radius-full);
 }
 
@@ -19,7 +18,6 @@
   color: var(--ok);
 }
 
-/* Stale token snapshots keep a neutral meter; they must not read as danger. */
 .session-context-meter--stale {
   color: var(--muted);
 }

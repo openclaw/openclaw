@@ -1,265 +1,272 @@
-/** Runs prompt assembly, admission, submission, and prompt-local recovery. */
-import { formatErrorMessage } from "../../../infra/errors.js";
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import {
-  buildHeartbeatOutcomeContext,
-  claimHeartbeatOutcomeForRun,
-} from "../../../infra/heartbeat-outcome-store.js";
-import { releasePendingAgentSteeringItems } from "../../subagents/registry/subagent-registry.js";
+  mergeAgentRunAttemptTerminal,
+  projectAgentRunAttemptTerminal,
+  setAgentRunAttemptTerminalFailure,
+  type AgentRunAttemptFailureSource,
+} from "../../agent-run-terminal-outcome.js";
+import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
+import {
+  buildAgentRunBlockedUserMessage,
+  runBeforeAgentRunGate,
+} from "../../harness/before-agent-run.js";
+import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
+import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
+import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
+import {
+  persistToolResultProjections,
+  persistSessionSystemPrompt,
+} from "../session-prompt-state.js";
 import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
-import { runEmbeddedAttemptBeforeAgentRun } from "./attempt-before-agent-run.js";
+import { createAbortableError, isOpenClawAbortableWrapper } from "./abortable.js";
+import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
   prepareEmbeddedAttemptPromptAssembly,
   prepareEmbeddedAttemptPromptContext,
 } from "./attempt-prompt-build.js";
-import {
-  handleEmbeddedAttemptMidTurnPrecheck,
-  prepareEmbeddedAttemptPromptPreflight,
-} from "./attempt-prompt-preflight.js";
+import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
-import {
-  type createPromptBuildToolPolicy,
-  observeEmbeddedAttemptPrompt,
-} from "./attempt-prompt-support.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcript-helpers.js";
-import type { MidTurnPrecheckRequest } from "./midturn-precheck.js";
+import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
+import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
+import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
+import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
+import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 
-type PromptAssemblyInput = Parameters<typeof prepareEmbeddedAttemptPromptAssembly>[0];
-type PromptAssemblyResult = Awaited<ReturnType<typeof prepareEmbeddedAttemptPromptAssembly>>;
-type PromptContextInput = Parameters<typeof prepareEmbeddedAttemptPromptContext>[0];
-type PromptContextResult = ReturnType<typeof prepareEmbeddedAttemptPromptContext>;
-type PromptErrorInput = Parameters<typeof handleEmbeddedAttemptPromptError>[0];
-type PromptExecutionInput = Parameters<typeof prepareEmbeddedAttemptPromptExecution>[0];
-type PromptObservationInput = Parameters<typeof observeEmbeddedAttemptPrompt>[0];
-type PromptPreflightInput = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0];
-type PromptSubmissionInput = Parameters<typeof submitEmbeddedAttemptPrompt>[0];
-type BeforeAgentRunOutcome = NonNullable<
-  Awaited<ReturnType<typeof runEmbeddedAttemptBeforeAgentRun>>
->;
-type PromptPhaseState = Omit<PromptPreflightInput["state"], "skipPromptSubmission">;
+type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
-type PromptAssemblyPhaseInput = Omit<
-  PromptAssemblyInput,
-  | "attempt"
-  | "activeSession"
-  | "sessionManager"
-  | "applyPromptBuildToolsAllow"
-  | "setLeasedSteering"
->;
-type PromptContextPhaseInput = Omit<
-  PromptContextInput,
-  "attempt" | "messages" | "prompt" | "replaceSessionMessages"
->;
-type PromptExecutionPhaseInput = Omit<
-  PromptExecutionInput,
-  "attempt" | "prompt" | "skipPromptSubmission"
->;
-type PromptObservationPhaseInput = Omit<
-  PromptObservationInput,
-  | "attempt"
-  | "contextTokenBudget"
-  | "effectivePrompt"
-  | "hookMessagesForCurrentPrompt"
-  | "imageCount"
-  | "llmBoundaryPromptForPrecheck"
-  | "promptForModel"
-  | "promptSubmissionRuntimeOnly"
-  | "reserveTokens"
-  | "sessionMessages"
-  | "skipPromptSubmission"
-  | "systemPromptForHook"
-  | "transcriptLeafId"
->;
-type PromptPreflightPhaseInput = Omit<
-  PromptPreflightInput,
-  | "attempt"
-  | "activeContextEngine"
-  | "contextTokenBudget"
-  | "hookMessagesForCurrentPrompt"
-  | "promptForPrecheck"
-  | "reserveTokens"
-  | "sessionMessageCount"
-  | "state"
-  | "systemPrompt"
-  | "toolResultMaxChars"
-> & {
-  activeContextEngine?: PromptPreflightInput["activeContextEngine"];
+export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
+  requestBoundaryCompacted?: true;
+  engineCompactionRequested?: true;
+  finalPromptText?: string;
+  yieldAborted: boolean;
 };
-type PromptSubmissionPhaseInput = Pick<
-  PromptSubmissionInput,
-  | "promptActiveSession"
-  | "sessionPromptState"
-  | "toolResultPromptProjectionState"
-  | "trajectoryRecorder"
->;
-type WithOwnedTranscriptWrite = <T>(operation: () => Promise<T> | T) => Promise<T>;
 
-export async function runEmbeddedAttemptPromptPhase(input: {
-  attempt: PromptAssemblyInput["attempt"];
-  activeSession: PromptAssemblyInput["activeSession"];
-  sessionManager: PromptAssemblyInput["sessionManager"];
-  withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
-  getCompactionReserveTokens: () => number;
-  emptyExplicitToolAllowlistError?: Error;
-  assembly: PromptAssemblyPhaseInput;
-  context: PromptContextPhaseInput;
-  execution: PromptExecutionPhaseInput;
-  googlePromptCache: {
-    extraParams: Parameters<typeof prepareGooglePromptCacheStreamFn>[0]["extraParams"];
-    signal: AbortSignal;
-  };
-  observation: PromptObservationPhaseInput;
-  toolPolicy: ReturnType<typeof createPromptBuildToolPolicy>;
-  preflight: PromptPreflightPhaseInput;
-  submission: PromptSubmissionPhaseInput;
-  lifecycle: {
-    readState: () => PromptPhaseState;
-    writeState: (state: PromptPhaseState) => void;
-    getPrePromptMessageCount: () => number;
-    setPrePromptMessageCount: (count: number) => void;
-    setCurrentUserTimestampOverride: (
-      override: PromptContextResult["currentUserTimestampOverride"],
-    ) => void;
-    setPromptCacheChangesForTurn: (
-      changes: PromptAssemblyResult["promptCacheChangesForTurn"],
-    ) => void;
-    setCodeModeReconciliationReadAuthorized: (value: boolean) => void;
-    setFinalPromptText: (prompt: string) => void;
-    markBeforeAgentRunBlocked: (outcome: BeforeAgentRunOutcome) => void;
-    markYieldAborted: () => void;
-    isRunBudgetTimeoutAbort: (error: unknown) => boolean;
-    readYieldState: () => Pick<
-      PromptErrorInput,
-      "yieldAbortSettled" | "yieldDetected" | "yieldMessage"
-    >;
-    stopAcceptingSteerMessages: () => void;
-    takePendingMidTurnPrecheckRequest: () => MidTurnPrecheckRequest | null | undefined;
-  };
-}): Promise<{ promptStartedAt: number }> {
-  const { activeSession, attempt, sessionManager } = input;
+export async function runEmbeddedAttemptPromptPhase(
+  input: EmbeddedAttemptExecutionPhaseInput & { preparedStreamRuntime: PreparedStreamRuntime },
+  promptState: EmbeddedAttemptPromptState,
+): Promise<{ promptStartedAt: number; transcriptLeafId: string | null }> {
+  const {
+    attempt,
+    activeContextEngine,
+    isRawModelRun,
+    prepared,
+    preparedStreamRuntime,
+    runAbortController,
+  } = input;
+  const { sessionRuntime, promptToolPolicy } = prepared;
+  const {
+    agentSession: {
+      activeSession,
+      compactionEnabled,
+      hookRunner,
+      setActiveSessionSystemPrompt,
+      settingsManager,
+    },
+    boundary: {
+      boundaryTimezone,
+      includeBoundaryTimestamp,
+      orphanRepair,
+      setCurrentUserTimestampOverride,
+    },
+    cacheTrace,
+    preparedUserTurnMessage,
+    sessionManager,
+    sessionPromptState,
+    state: sessionRuntimeState,
+    toolResultPromptProjectionState,
+    trajectoryRecorder,
+    transcriptPolicy: { supportsTurnInstructionReferences, preserveSignedThinkingBeforeCompaction },
+    transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
+  } = sessionRuntime;
+  const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
+  const {
+    history: {
+      contextEnginePromptAuthority,
+      unwindowedContextEngineMessagesForPrecheck,
+      estimateFixedRequest,
+    },
+    promptActiveSession,
+    stream: { stopAcceptingSteerMessages },
+  } = preparedStreamRuntime;
+  const { withOwnedTranscriptWrite } = input.sessionLock;
+  const withTranscriptWrite = <T>(write: () => Promise<T>) =>
+    withOwnedTranscriptWrite(() => withSessionManagerAppend(sessionManager, write));
+  const { diagnosticTrace, runTrace } = input.diagnostics;
+  const { systemPromptReport, runtimeInfo } = prepared.systemPrompt;
+  let systemPromptText = sessionRuntimeState.systemPromptText;
+  const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
-  let leasedSteering: PromptAssemblyResult["leasedSteering"];
+  let requestBoundaryCompacted = false;
+  let engineCompactionRequested = false;
+  const useRequestBoundary =
+    compactionEnabled &&
+    attempt.operation !== "settled-tool-finalization" &&
+    attempt.trigger !== "memory";
 
-  const patchState = (patch: Partial<PromptPhaseState>) => {
-    input.lifecycle.writeState({ ...input.lifecycle.readState(), ...patch });
+  const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
+    input.state.terminal = setAgentRunAttemptTerminalFailure(
+      input.state.terminal,
+      error !== null && error !== undefined ? { error, source: source ?? "prompt" } : null,
+    );
   };
-  const publishDispatchState = (state: PromptPreflightInput["state"]) => {
-    const { skipPromptSubmission: nextSkipPromptSubmission, ...phaseState } = state;
-    skipPromptSubmission = nextSkipPromptSubmission;
-    input.lifecycle.writeState(phaseState);
-  };
-  const releaseLeasedSteering = (error?: unknown) => {
-    if (!leasedSteering) {
-      return;
-    }
-    releasePendingAgentSteeringItems({
-      runIds: leasedSteering.runIds,
-      leaseId: leasedSteering.leaseId,
-      error: error ? formatErrorMessage(error) : undefined,
-    });
-    leasedSteering = undefined;
-  };
-  const handleMidTurnPrecheckRequest = (request: MidTurnPrecheckRequest) => {
-    const outcome = handleEmbeddedAttemptMidTurnPrecheck({
-      attempt,
-      request,
-      sessionAgentId: input.context.sessionAgentId,
-      sessionManager,
-      prePromptMessageCount: input.lifecycle.getPrePromptMessageCount(),
-      replaceSessionMessages: (messages) => {
-        activeSession.agent.state.messages = messages;
-      },
-    });
-    patchState({
-      preflightRecovery: outcome.preflightRecovery,
-      ...(outcome.promptError
-        ? { promptError: outcome.promptError, promptErrorSource: "precheck" }
-        : {}),
-    });
+  const publishDispatchState = (state: PromptPreflightState) => {
+    skipPromptSubmission = state.skipPromptSubmission;
+    promptState.contextBudgetStatus = state.contextBudgetStatus;
+    setFailure(state.promptError, state.promptErrorSource);
   };
 
   const promptStartedAt = Date.now();
 
-  const promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
-    attempt,
-    activeSession,
-    sessionManager,
-    ...input.assembly,
-    applyPromptBuildToolsAllow: (toolsAllow) => {
-      const promptToolSurface = input.toolPolicy.apply(toolsAllow);
-      input.lifecycle.setCodeModeReconciliationReadAuthorized(promptToolSurface.coreReadAuthorized);
-      return promptToolSurface.activeToolNames;
-    },
-    setLeasedSteering: (lease) => {
-      leasedSteering = lease;
-    },
-  });
-  if (input.emptyExplicitToolAllowlistError) {
-    patchState({
-      promptError: input.emptyExplicitToolAllowlistError,
-      promptErrorSource: "precheck",
-    });
-    skipPromptSubmission = true;
-    log.warn(`[tools] ${input.emptyExplicitToolAllowlistError.message}`);
-  }
-  const { hookCtx, promptBuildPrependContext, promptBuildAppendContext, transcriptLeafId } =
-    promptAssembly;
-  leasedSteering = promptAssembly.leasedSteering ?? leasedSteering;
-  input.lifecycle.setPromptCacheChangesForTurn(promptAssembly.promptCacheChangesForTurn);
-
+  let transcriptLeafId: string | null = null;
   try {
-    const canClaimHeartbeatOutcome =
-      attempt.trigger === "user" && attempt.sessionPersistence !== "detached";
-    const heartbeatOutcomeContext =
-      canClaimHeartbeatOutcome && attempt.sessionKey
-        ? buildHeartbeatOutcomeContext(
-            claimHeartbeatOutcomeForRun({
-              agentId: input.context.sessionAgentId,
-              sessionKey: attempt.sessionKey,
-              storePath: attempt.sessionTarget?.storePath,
-              runId: attempt.runId,
-            }),
-          )
-        : undefined;
-    const promptContext = prepareEmbeddedAttemptPromptContext({
+    if (attempt.inputAlreadyDelivered) {
+      runAbortController.signal.throwIfAborted();
+      input.sessionLock.ownedTranscriptWriteContext.assertCommitAllowed?.();
+      return { promptStartedAt, transcriptLeafId };
+    }
+    const promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
       attempt,
-      ...(heartbeatOutcomeContext ? { heartbeatOutcomeContext } : {}),
+      activeSession,
+      sessionManager,
+      hookRunner,
+      hookAgentId: sessionAgentId,
+      diagnosticTrace,
+      isRawModelRun,
+      ...(orphanRepair ? { orphanRepair } : {}),
+      sessionAgentId,
+      runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
+      systemPromptText,
+      runAbortSignal: input.runAbortController.signal,
+      getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
+      workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
+      projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,
+      hasBaselineTools: promptToolPolicy.hasBaselineTools,
+      setActiveSessionSystemPrompt,
+      applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
+        return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
+      },
+      prepareSystemPrompt: async (currentSystemPrompt) => {
+        const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
+          promptToolPolicy.current.effectiveTools,
+        );
+        return refresh ? refresh(currentSystemPrompt) : currentSystemPrompt;
+      },
+    });
+    input.setup.prepStages.mark("prompt-build");
+    systemPromptText = sessionRuntimeState.systemPromptText;
+    if (prepared.toolCatalog.emptyExplicitToolAllowlistError) {
+      setFailure(prepared.toolCatalog.emptyExplicitToolAllowlistError, "precheck");
+      skipPromptSubmission = true;
+      log.warn(`[tools] ${prepared.toolCatalog.emptyExplicitToolAllowlistError.message}`);
+    }
+    const { hookCtx, promptBuildPrependContext, promptBuildAppendContext } = promptAssembly;
+    transcriptLeafId = promptAssembly.transcriptLeafId;
+    const currentInboundContext = isRawModelRun
+      ? attempt.currentInboundContext
+      : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
+
+    const promptContext = await prepareEmbeddedAttemptPromptContext({
+      supportsTurnInstructionReferences,
+      sessionVersion: sessionManager.getHeader()?.version,
+      attempt:
+        currentInboundContext === attempt.currentInboundContext
+          ? attempt
+          : { ...attempt, currentInboundContext },
+      systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
+      mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
+      capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
+      ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
       },
-      ...input.context,
+      ...(boundaryTimezone ? { boundaryTimezone } : {}),
+      includeBoundaryTimestamp,
+      isRawModelRun,
+      ...(preparedUserTurnMessage ? { preparedUserTurnMessage } : {}),
+      sessionAgentId,
+      ...(systemPromptReport ? { systemPromptReport } : {}),
+      systemPromptText,
+      toolResultPromptProjectionState,
     });
+    input.setup.prepStages.mark("prompt-context");
+    if (runAbortController.signal.aborted) {
+      throw createAbortableError(runAbortController.signal);
+    }
+    promptAssembly.assertHostActive?.();
     const { hookMessagesForCurrentPrompt, promptForModel, systemPromptForHook } = promptContext;
-    input.lifecycle.setPrePromptMessageCount(promptContext.prePromptMessageCount);
-    input.lifecycle.setCurrentUserTimestampOverride(promptContext.currentUserTimestampOverride);
-    const beforeAgentRunOutcome =
-      attempt.operation === "settled-tool-finalization"
-        ? undefined
-        : await runEmbeddedAttemptBeforeAgentRun({
-            attempt,
-            activeSession,
-            hookContext: hookCtx,
-            hookMessages: hookMessagesForCurrentPrompt,
-            hookRunner: input.assembly.hookRunner,
-            modelPrompt: promptForModel,
-            sessionManager,
-            systemPrompt: systemPromptForHook,
-            withOwnedTranscriptWrite: input.withOwnedTranscriptWrite,
-          });
-    if (beforeAgentRunOutcome) {
-      input.lifecycle.markBeforeAgentRunBlocked(beforeAgentRunOutcome);
-      patchState({
-        promptError: beforeAgentRunOutcome.promptError,
-        promptErrorSource: "hook:before_agent_run",
-      });
-      skipPromptSubmission = true;
+    sessionRuntimeState.prePromptMessageCount = promptContext.prePromptMessageCount;
+    setCurrentUserTimestampOverride(promptContext.currentUserTimestampOverride);
+    const imageResult = await prepareEmbeddedAttemptPromptExecution({
+      mediaOwnerAgentId: sessionAgentId,
+      effectiveFsWorkspaceOnly,
+      effectiveWorkspace,
+      sandbox,
+      attempt,
+      prompt: promptContext.promptSubmission.prompt,
+      skipPromptSubmission,
+    });
+    runAbortController.signal.throwIfAborted();
+    promptAssembly.assertHostActive?.();
+    if (attempt.operation !== "settled-tool-finalization") {
+      const block = await runBeforeAgentRunGate(
+        hookRunner,
+        {
+          prompt: promptForModel,
+          images: imageResult.images,
+          systemPrompt: systemPromptForHook,
+          messages: hookMessagesForCurrentPrompt,
+          channelId: hookCtx.channelId,
+          accountId: attempt.agentAccountId,
+          senderId: attempt.senderId ?? undefined,
+          senderIsOwner: attempt.senderIsOwner,
+        },
+        hookCtx,
+      );
+      if (block) {
+        const redactedUserMessage = buildAgentRunBlockedUserMessage(attempt.runId, block);
+        if (
+          !sessionMessagesContainIdempotencyKey(
+            activeSession.messages,
+            redactedUserMessage.idempotencyKey,
+          )
+        ) {
+          try {
+            await withOwnedTranscriptWrite(() =>
+              withSessionManagerAppend(sessionManager, async () => {
+                await sessionManager.appendMessageAsync(redactedUserMessage);
+                sessionManager.flushPendingPersistence();
+              }),
+            );
+            activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
+              sessionManager.buildSessionContext().messages,
+              { preserveSignedThinking: preserveSignedThinkingBeforeCompaction },
+            );
+          } catch (err) {
+            log.warn(
+              `before_agent_run block: failed to persist redacted user message: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
+        input.state.beforeAgentRunBlockedBy = block.blockedBy;
+        setFailure(new Error(block.message), "hook:before_agent_run");
+        skipPromptSubmission = true;
+      }
     }
 
     if (!skipPromptSubmission) {
@@ -270,102 +277,285 @@ export async function runEmbeddedAttemptPromptPhase(input: {
           resolvedApiKey,
           authStorage: attempt.authStorage,
         }),
-        extraParams: input.googlePromptCache.extraParams,
+        extraParams: effectiveExtraParams,
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,
         sessionManager: {
-          appendCustomEntry: async (customType, data) => {
-            await input.withOwnedTranscriptWrite(() => {
-              sessionManager.appendCustomEntry(customType, data);
+          appendCustomEntryAsync: async (customType, data) => {
+            await withTranscriptWrite(async () => {
+              runAbortController.signal.throwIfAborted();
+              await sessionManager.appendCustomEntryAsync(customType, data);
             });
           },
           getEntries: () => sessionManager.getEntries(),
         },
-        signal: input.googlePromptCache.signal,
+        signal: runAbortController.signal,
         streamFn: activeSession.agent.streamFn,
-        systemPrompt: input.assembly.systemPromptText,
       });
       if (googlePromptCacheStreamFn) {
         activeSession.agent.streamFn = googlePromptCacheStreamFn;
       }
     }
 
-    const imageResult = await prepareEmbeddedAttemptPromptExecution({
-      ...input.execution,
-      attempt,
-      prompt: promptContext.promptSubmission.prompt,
-      skipPromptSubmission,
-    });
-    const reserveTokens = input.getCompactionReserveTokens();
-    let state: PromptPreflightInput["state"] = {
-      ...input.lifecycle.readState(),
+    const reserveTokens = settingsManager.getCompactionReserveTokens();
+    const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
+    let state: PromptPreflightState = {
+      contextBudgetStatus: promptState.contextBudgetStatus,
+      promptError: terminal.promptError,
+      promptErrorSource: terminal.promptErrorSource,
       skipPromptSubmission: observeEmbeddedAttemptPrompt({
-        ...input.observation,
-        effectiveTools: input.toolPolicy.current.effectiveTools,
-        tools: input.toolPolicy.current.tools,
-        uncompactedEffectiveTools: input.toolPolicy.current.uncompactedEffectiveTools,
+        ...promptContext,
+        cacheTrace,
+        diagnosticTrace,
+        hookAgentId: sessionAgentId,
+        hookRunner,
+        isRawModelRun,
+        runTrace,
+        streamStrategy,
+        systemPromptText,
+        toolSearchCompacted,
+        trajectoryRecorder,
+        transport: effectiveAgentTransport,
+        effectiveTools: promptToolPolicy.current.effectiveTools,
+        tools: promptToolPolicy.current.tools,
+        uncompactedEffectiveTools: promptToolPolicy.current.uncompactedEffectiveTools,
         attempt,
-        contextTokenBudget: promptContext.contextTokenBudget,
-        effectivePrompt: promptContext.effectivePrompt,
-        hookMessagesForCurrentPrompt: promptContext.hookMessagesForCurrentPrompt,
         imageCount: imageResult.images.length,
-        llmBoundaryPromptForPrecheck: promptContext.llmBoundaryPromptForPrecheck,
-        promptForModel: promptContext.promptForModel,
-        promptSubmissionRuntimeOnly: promptContext.promptSubmission.runtimeOnly,
         reserveTokens,
         sessionMessages: activeSession.messages,
         skipPromptSubmission,
-        systemPromptForHook: promptContext.systemPromptForHook,
         transcriptLeafId,
       }).skipPromptSubmission,
     };
-    // Publish each admission transition before the next fallible phase so outer cleanup sees it.
     publishDispatchState(state);
 
-    const { activeContextEngine, ...preflight } = input.preflight;
+    const fixedTokenPressure = state.skipPromptSubmission
+      ? undefined
+      : estimateFixedRequest({
+          systemPrompt: promptContext.systemPromptForHook,
+          tools: activeSession.agent.state.tools,
+        });
+    let compactionRequestBudget: CompactionRequestBudget | undefined;
+    let forkHistoryBounded = false;
+    if (!state.skipPromptSubmission) {
+      const userTurnRecorder = attempt.userTurnTranscriptRecorder;
+      const pendingUserIdempotencyKey =
+        attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
+          ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
+          : undefined;
+      const foregroundBudget = {
+        contextWindow: promptContext.contextTokenBudget,
+        reserveTokens,
+      };
+      const pendingContextMessages = promptContext.runtimeContextMessageForCurrentTurn
+        ? [promptContext.runtimeContextMessageForCurrentTurn]
+        : [];
+      compactionRequestBudget = createCompactionRequestBudget({
+        ...foregroundBudget,
+        fixedTokenPressure,
+        systemPrompt: promptContext.systemPromptForHook,
+        tools: activeSession.agent.state.tools,
+        pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
+        pendingImageCount: imageResult.images.length,
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
+        pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
+          ? undefined
+          : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
+        pendingUserIdempotencyKey,
+      });
+      attempt.onCompactionRequestBudget?.(compactionRequestBudget);
+      if (preparedStreamRuntime.history.explicitChatFork) {
+        const history = boundForkWorkingContext(
+          activeSession.messages,
+          compactionRequestBudget,
+          Math.min(
+            attempt.model.maxTokens,
+            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
+          ),
+          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+        );
+        if (history !== activeSession.messages) {
+          forkHistoryBounded = true;
+          activeSession.agent.state.messages = history;
+          sessionRuntimeState.prePromptMessageCount = history.length;
+          promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
+            [...history, ...pendingContextMessages],
+          );
+        }
+      }
+    }
+
     state = await prepareEmbeddedAttemptPromptPreflight({
-      ...preflight,
+      contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
+      includeBoundaryTimestamp,
+      ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
+      ...(unwindowedContextEngineMessagesForPrecheck
+        ? { unwindowedContextEngineMessagesForPrecheck }
+        : {}),
       attempt,
-      ...(activeContextEngine ? { activeContextEngine } : {}),
       contextTokenBudget: promptContext.contextTokenBudget,
       hookMessagesForCurrentPrompt: promptContext.hookMessagesForCurrentPrompt,
       promptForPrecheck: promptContext.llmBoundaryPromptForPrecheck,
+      fixedTokenPressure,
       reserveTokens,
       sessionMessageCount: activeSession.messages.length,
       state,
       systemPrompt: promptContext.systemPromptForHook,
       toolResultMaxChars: promptContext.promptToolResultMaxChars,
+      toolSchemaTokens: fixedTokenPressure
+        ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+        : undefined,
     });
+    input.setup.prepStages.mark("compaction-preflight");
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const beforeBoundaryCompaction = useRequestBoundary
+        ? buildAttemptMemoryCheckpoint(
+            attempt,
+            promptContext.contextTokenBudget,
+            runAbortController.signal,
+          )
+        : undefined;
       await submitEmbeddedAttemptPrompt({
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
+        registration: preparedStreamRuntime.stream.registration,
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
+        ...(useRequestBoundary
+          ? {
+              compactBeforeRequest: createRequestBoundaryCompaction({
+                session: activeSession,
+                engineRequest: activeContextEngine?.info.ownsCompaction
+                  ? {
+                      owner: activeContextEngine,
+                      compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
+                      onRequested: () => {
+                        requestBoundaryCompacted = true;
+                        engineCompactionRequested = true;
+                      },
+                    }
+                  : undefined,
+                contextTokenBudget: promptContext.contextTokenBudget,
+                reserveTokens,
+                maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
+                runId: attempt.runId,
+                isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
+                timeoutMs: input.sessionLock.compactionTimeoutMs,
+                authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
+                ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
+                ...(attempt.sessionKey
+                  ? {
+                      hookContext: {
+                        hookRunner,
+                        sessionId: attempt.sessionId,
+                        sessionKey: attempt.sessionKey,
+                        sessionAgentId,
+                        workspaceDir: effectiveWorkspace,
+                        messageProvider: attempt.messageProvider,
+                        onHookMessages: async ({ phase, messages }) => {
+                          const visible = messages.filter((message) => message.trim());
+                          if (visible.length) {
+                            await attempt.onAgentEvent?.({
+                              stream: "compaction",
+                              data: {
+                                phase: phase === "before" ? "start" : "end",
+                                ...(phase === "after" ? { completed: true } : {}),
+                                messages: visible,
+                              },
+                              sessionKey: attempt.sessionKey,
+                            });
+                          }
+                        },
+                      },
+                    }
+                  : {}),
+                postCompaction: {
+                  config: attempt.config,
+                  sessionKey: attempt.sessionKey,
+                  sessionId: attempt.sessionId,
+                  agentId: sessionAgentId,
+                  memoryAudience: attempt.memoryAudience,
+                  sandboxed: sandbox?.enabled === true,
+                  sessionFile: attempt.sessionFile,
+                },
+                assertActive: () => {
+                  runAbortController.signal.throwIfAborted();
+                  promptAssembly.assertHostActive?.();
+                },
+                withTranscriptWrite,
+                onCompacted: () => {
+                  requestBoundaryCompacted = true;
+                },
+              }),
+            }
+          : {}),
+        prepareRequestTokenPressure: (context) => {
+          const pressure = estimateFixedRequest(context);
+          if (!activeSession.isCompacting) {
+            attempt.onCompactionRequestBudget?.(
+              createCompactionRequestBudget({
+                contextWindow: promptContext.contextTokenBudget,
+                reserveTokens,
+                fixedTokenPressure: pressure,
+              }),
+            );
+          }
+          return pressure;
+        },
+        onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
-        ...(leasedSteering ? { leasedSteering } : {}),
         modelPrompt: promptContext.promptForModel,
-        onFinalPromptText: input.lifecycle.setFinalPromptText,
-        onSteeringAcknowledged: () => {
-          leasedSteering = undefined;
+        onFinalPromptText: (prompt) => {
+          promptState.finalPromptText = prompt;
+        },
+        assertHostActive: promptAssembly.assertHostActive,
+        withTranscriptWrite,
+        getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
+        contextHandoff: preparedStreamRuntime.history.handoffRecord,
+        persistToolResultProjections: async () => {
+          if (
+            !isRawModelRun &&
+            (sessionRuntime.prepareSystemPromptUpdate ||
+              sessionPromptState.pendingToolSurface ||
+              sessionPromptState.usageRanking?.snapshot !==
+                sessionPromptState.persistedUsageRanking ||
+              toolResultPromptProjectionState.frozen.size > 0)
+          ) {
+            await withTranscriptWrite(async () => {
+              runAbortController.signal.throwIfAborted();
+              await persistToolResultProjections(
+                toolResultPromptProjectionState,
+                (customType, data) => sessionManager.appendCustomEntryAsync(customType, data),
+              );
+              await persistSessionSystemPrompt(sessionPromptState, (customType, data) =>
+                sessionManager.appendCustomEntryAsync(customType, data),
+              );
+            });
+          }
         },
         ...(promptBuildPrependContext ? { prependContext: promptBuildPrependContext } : {}),
         ...(promptContext.runtimeContextMessageForCurrentTurn
           ? { runtimeContextMessage: promptContext.runtimeContextMessageForCurrentTurn }
           : {}),
         runtimeOnly: promptContext.promptSubmission.runtimeOnly === true,
+        setNextUserMessagePersistence: sessionManager.setNextUserMessagePersistence,
         systemPrompt: promptContext.systemPromptForHook,
         toolResultAggregateMaxChars: promptContext.promptToolResultAggregateMaxChars,
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
-        transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
-        ...input.submission,
+        promptActiveSession,
+        toolResultPromptProjectionState,
+        trajectoryRecorder,
       });
-    } else {
-      releaseLeasedSteering(state.promptError ?? "prompt submission skipped");
     }
     publishDispatchState(state);
   } catch (error) {
@@ -373,41 +563,42 @@ export async function runEmbeddedAttemptPromptPhase(input: {
       activeSession,
       attempt,
       error,
-      handleMidTurnPrecheckRequest,
-      markYieldAborted: input.lifecycle.markYieldAborted,
-      releaseLeasedSteering,
-      withOwnedTranscriptWrite: input.withOwnedTranscriptWrite,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
+      markYieldAborted: () => {
+        promptState.yieldAborted = true;
+        input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
+          kind: "aborted",
+          source: "yield_cleanup",
+        });
+      },
+      withOwnedTranscriptWrite,
       ...input.lifecycle.readYieldState(),
     });
-    // The timeout owner records its terminal before aborting the prompt. That
-    // abort is not a provider failure and must leave timeout salvage eligible.
     if (
       promptErrorOutcome.promptFailure &&
-      !input.lifecycle.isRunBudgetTimeoutAbort(promptErrorOutcome.promptFailure.error)
+      !(
+        projectAgentRunAttemptTerminal(input.state.terminal).timedOutByRunBudget &&
+        isOpenClawAbortableWrapper(promptErrorOutcome.promptFailure.error) &&
+        promptErrorOutcome.promptFailure.error instanceof Error &&
+        promptErrorOutcome.promptFailure.error.cause === runAbortController.signal.reason
+      )
     ) {
-      patchState({
-        promptError: promptErrorOutcome.promptFailure.error,
-        promptErrorSource: promptErrorOutcome.promptFailure.source,
-      });
+      setFailure(promptErrorOutcome.promptFailure.error, promptErrorOutcome.promptFailure.source);
     }
   } finally {
-    input.lifecycle.stopAcceptingSteerMessages();
-    log.debug(
-      `embedded run prompt end: runId=${attempt.runId} sessionId=${attempt.sessionId} durationMs=${Date.now() - promptStartedAt}`,
+    stopAcceptingSteerMessages();
+  }
+
+  if (requestBoundaryCompacted) {
+    await withTranscriptWrite(() =>
+      removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
     );
+    promptState.requestBoundaryCompacted = true;
+    if (engineCompactionRequested) {
+      promptState.engineCompactionRequested = true;
+    }
+    setFailure(new RequestBoundaryCompactedSignal(), "precheck");
   }
 
-  const pendingMidTurnPrecheckRequest = input.lifecycle.takePendingMidTurnPrecheckRequest();
-  if (pendingMidTurnPrecheckRequest) {
-    await input.withOwnedTranscriptWrite(() => {
-      removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
-      const state = input.lifecycle.readState();
-      if (!state.preflightRecovery && state.promptErrorSource !== "precheck") {
-        patchState({ promptError: null, promptErrorSource: null });
-        handleMidTurnPrecheckRequest(pendingMidTurnPrecheckRequest);
-      }
-    });
-  }
-
-  return { promptStartedAt };
+  return { promptStartedAt, transcriptLeafId };
 }

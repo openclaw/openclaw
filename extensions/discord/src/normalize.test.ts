@@ -1,4 +1,3 @@
-// Discord tests cover normalize plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   looksLikeDiscordTargetId,
@@ -12,7 +11,7 @@ describe("discord target normalization", () => {
   });
 
   it("keeps explicit outbound targets and rejects missing recipients", () => {
-    expect(normalizeDiscordOutboundTarget("1234567890")).toEqual({
+    expect(normalizeDiscordOutboundTarget("  1234567890  ")).toEqual({
       ok: true,
       to: "channel:1234567890",
     });

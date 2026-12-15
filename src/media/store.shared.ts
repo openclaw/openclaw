@@ -1,7 +1,40 @@
-// Media files remain readable by sandbox container UIDs; the private media
-// directory is the trust boundary. Temp and final writes must use one mode.
+import { formatByteSize } from "@openclaw/normalization-core";
+
 export const MEDIA_FILE_MODE = 0o644;
 
-export function formatMediaLimitMb(maxBytes: number): string {
-  return `${(maxBytes / (1024 * 1024)).toFixed(0)}MB`;
+export function formatMediaSize(bytes: number): string {
+  return formatByteSize(bytes, {
+    style: "legacy-binary",
+    maxUnit: "mega",
+    separator: "",
+    fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
+  });
+}
+
+export function formatExactMediaSize(bytes: number): string {
+  const unit = bytes >= 1024 * 1024 ? 1024 * 1024 : bytes >= 1024 ? 1024 : 1;
+  const text = formatMediaSize(bytes);
+  return Number.isInteger((bytes / unit) * 100) ? text : `${text} (${bytes} bytes)`;
+}
+
+type SaveMediaSourceErrorCode =
+  | "invalid-path"
+  | "not-found"
+  | "not-file"
+  | "path-mismatch"
+  | "too-large";
+
+export class SaveMediaSourceError extends Error {
+  code: SaveMediaSourceErrorCode;
+
+  constructor(code: SaveMediaSourceErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.code = code;
+    this.name = "SaveMediaSourceError";
+  }
+
+  static tooLarge(maxBytes: number, options?: ErrorOptions): SaveMediaSourceError {
+    const limit = formatMediaSize(maxBytes);
+    return new SaveMediaSourceError("too-large", `Media exceeds ${limit} limit`, options);
+  }
 }

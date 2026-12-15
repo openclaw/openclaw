@@ -1,0 +1,18 @@
+import type { TranslationMap } from "../lib/types.ts";
+import { en } from "./en.ts";
+
+const enBoardWebsite = {
+  board: {
+    widget: {
+      websiteOpen: "Open website",
+      websiteEmbedHint: "If this site doesn’t load here, open it in a new tab.",
+      websiteSameOrigin:
+        "Open this website in a new tab. Gateway and OpenClaw pages can’t be embedded in a website widget.",
+    },
+  },
+} satisfies TranslationMap;
+
+export const registerBoardWebsiteEnglish = Object.assign(
+  () => Object.assign(en.board.widget, enBoardWebsite.board.widget),
+  { catalog: enBoardWebsite },
+);

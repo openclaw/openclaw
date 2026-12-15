@@ -1,12 +1,14 @@
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
-import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import type {
+  DurableComposerDraft,
+  DurableComposerDraftScope,
+  DurableDraftModelSelection,
+} from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
-import { releaseChatAttachmentPayloads } from "../chat/attachment-payload-store.ts";
+import { chatAttachmentDraftSignature } from "../chat/composer-draft.ts";
 import {
   captureDurableChatAttachments,
-  chatAttachmentDraftSignature,
-  durableComposerDraftMatches,
   durableComposerScopeIdentity,
   hydrateDurableComposerAttachments,
   reportDurableComposerStorageError,
@@ -16,38 +18,76 @@ import {
 
 type NewSessionDraftState = {
   message: string;
+  mentions?: readonly HumanMention[];
   attachments: ChatAttachment[];
   incognito: boolean;
+  permissionMode?: DurableComposerDraft["permissionMode"];
 };
 
-type DraftLineage = { revision: number; writeId?: string; localWriteIds: Set<string> };
+type DraftRetirement = { revision: number; writeId?: string };
+type DraftLineage = {
+  revision: number;
+  writeId?: string;
+  localWriteIds: Set<string>;
+  retirement?: Promise<DraftRetirement | undefined>;
+};
+type DraftMutation = {
+  writeId: string;
+  retired: boolean;
+  committedRevision: number;
+  writes: Set<Promise<void>>;
+};
+type PendingDraftSnapshot = DurableChatComposerSnapshot & {
+  mutation: DraftMutation;
+  retirement?: Promise<DraftRetirement | undefined>;
+};
+export type NewSessionDraftHandoff = ReturnType<NewSessionDraftPersistence["captureSubmission"]>;
+const createMutation = (): DraftMutation => ({
+  writeId: Math.random().toString(36).slice(2),
+  retired: false,
+  committedRevision: 0,
+  writes: new Set(),
+});
 
-const durableComposerStore = import("../../lib/chat/composer-draft-store.runtime.ts");
+let durableComposerStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
+const loadDurableComposerStore = () =>
+  (durableComposerStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
+
 const NEW_SESSION_DRAFT_PERSIST_DELAY_MS = 200;
 
 export class NewSessionDraftPersistence {
+  modelSelection:
+    | {
+        read: () => DurableDraftModelSelection | undefined;
+        restore: (selection: DurableDraftModelSelection | undefined) => void;
+        retire: () => void;
+      }
+    | undefined;
+  private restorePromise: Promise<boolean> | undefined;
+  private contentReconciled = false;
+  private readonly pendingSelectionMutations = new Set<"model" | "permission">();
   private gatewayOwner = "";
   private recoveryScope = "";
   private routeKey = "";
   private revision = 0;
   private mutationGeneration = 0;
-  // Mutation counter at the last programmatic content replacement (reset,
-  // handoff, restore). A generation beyond it means the composer holds text
-  // the user typed; a restore must never apply over that, and `revision`
-  // cannot arbitrate because `selectRoute` zeroes it after late owner setup.
+  private mutation = createMutation();
+  private inheritedWriteIds: readonly (string | undefined)[] = [];
+  private disconnected = false;
+  private pendingHandoffMutation: DraftMutation | null = null;
+  private submittedMutation: DraftMutation | null = null;
   private pristineMutationBaseline = 0;
   private restoreGeneration = 0;
   private restoredIdentity = "";
-  private pending: DurableChatComposerSnapshot | null = null;
+  private pending: PendingDraftSnapshot | null = null;
   private timer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private incognitoRetirement: Promise<void> = Promise.resolve();
   private readonly lineageByScope = new Map<string, DraftLineage>();
+  private static readonly active = new Set<NewSessionDraftPersistence>();
 
   constructor(
     private readonly read: () => NewSessionDraftState,
     private readonly apply: (
-      message: string,
-      attachments: ChatAttachment[],
+      state: Omit<NewSessionDraftState, "incognito">,
       resetVisibility?: boolean,
     ) => void,
     private readonly onStorageError: () => void,
@@ -66,13 +106,14 @@ export class NewSessionDraftPersistence {
     this.persistNow();
     this.restoreGeneration += 1;
     this.restoredIdentity = "";
+    this.contentReconciled = false;
     this.routeKey = "";
     this.gatewayOwner = gatewayOwner;
     this.recoveryScope = recoveryScope;
     if (currentOwner && !preserveCurrent) {
-      this.apply("", [], true);
+      this.pendingSelectionMutations.clear();
+      this.apply({ message: "", attachments: [], permissionMode: undefined }, true);
     }
-    // The route may win the startup race; activate it as soon as its owner exists.
     if (!preserveCurrent) {
       this.activateRoute(routeKey);
     }
@@ -80,15 +121,18 @@ export class NewSessionDraftPersistence {
 
   setIncognito(incognito: boolean): Promise<void> {
     if (incognito) {
-      this.incognitoRetirement = this.retireActive();
-      return this.incognitoRetirement;
+      return this.retireActive();
     }
-    return this.incognitoRetirement;
+    const scope = this.scope();
+    return (
+      (scope ? this.lineage(scope).retirement : undefined)?.then(() => {}) ?? Promise.resolve()
+    );
   }
 
   transitionIncognito(wasIncognito: boolean, incognito: boolean, publish: () => void) {
     const transition = this.setIncognito(incognito);
     if (wasIncognito && !incognito) {
+      this.noteUserMutation();
       void transition.finally(publish);
       return;
     }
@@ -101,7 +145,11 @@ export class NewSessionDraftPersistence {
     }
     if (this.routeKey !== routeKey) {
       this.persistNow();
+      if (this.routeKey) {
+        this.pendingSelectionMutations.clear();
+      }
       this.routeKey = routeKey;
+      this.contentReconciled = false;
       this.revision = 0;
     }
   }
@@ -117,6 +165,7 @@ export class NewSessionDraftPersistence {
       return;
     }
     this.restoredIdentity = identity;
+    this.contentReconciled = false;
     if (this.read().incognito) {
       void this.retireActive();
       return;
@@ -124,16 +173,92 @@ export class NewSessionDraftPersistence {
     const generation = ++this.restoreGeneration;
     const mutationGeneration = this.mutationGeneration;
     const baseline = this.read();
-    const signature = chatAttachmentDraftSignature(baseline.message, baseline.attachments);
-    void this.restoreScope(scope, generation, mutationGeneration, signature);
+    const signature = chatAttachmentDraftSignature(
+      baseline.message,
+      baseline.attachments,
+      undefined,
+      baseline.mentions,
+    );
+    const isCurrent = () => {
+      const current = this.read();
+      return (
+        generation === this.restoreGeneration &&
+        mutationGeneration === this.mutationGeneration &&
+        this.matchesScope(scope) &&
+        signature ===
+          chatAttachmentDraftSignature(
+            current.message,
+            current.attachments,
+            undefined,
+            current.mentions,
+          )
+      );
+    };
+    const restoring = this.restoreScope(scope, mutationGeneration, isCurrent);
+    this.restorePromise = restoring;
+    void restoring.then(
+      (reconciled) => {
+        if (this.restorePromise === restoring) {
+          this.restorePromise = undefined;
+          this.contentReconciled = reconciled;
+          this.flushSelectionMutations();
+        }
+      },
+      () => {
+        if (this.restorePromise === restoring) {
+          this.restorePromise = undefined;
+          this.contentReconciled = false;
+          reportDurableComposerStorageError(scope, this.onStorageError);
+        }
+      },
+    );
   }
 
   noteDraftReplaced() {
+    this.restoreGeneration += 1;
+    this.mutationGeneration += 1;
+    this.mutation = createMutation();
+    this.pendingHandoffMutation = null;
+    this.submittedMutation = null;
+    this.inheritedWriteIds = [];
     this.pristineMutationBaseline = this.mutationGeneration;
   }
 
+  noteSelectionMutation(field: "model" | "permission") {
+    const rehydrate =
+      !this.contentReconciled &&
+      this.mutationGeneration === this.pristineMutationBaseline &&
+      (this.submittedMutation === this.mutation || !this.restorePromise);
+    this.submittedMutation = null;
+    this.pendingSelectionMutations.add(field);
+    if (rehydrate) {
+      this.restoredIdentity = "";
+      this.activateRoute(this.routeKey);
+    } else {
+      this.flushSelectionMutations();
+    }
+  }
+
+  private flushSelectionMutations() {
+    if (
+      this.pendingSelectionMutations.size > 0 &&
+      !this.restorePromise &&
+      this.restoredIdentity &&
+      (this.contentReconciled || this.mutationGeneration > this.pristineMutationBaseline) &&
+      !this.disconnected &&
+      this.submittedMutation !== this.mutation
+    ) {
+      this.noteUserMutation();
+      this.persistNow();
+    }
+  }
+
   noteUserMutation() {
+    this.pendingSelectionMutations.clear();
     this.mutationGeneration += 1;
+    this.mutation = createMutation();
+    this.pendingHandoffMutation = null;
+    this.submittedMutation = null;
     this.revision = nextDraftRevision(this.revision);
     if (this.read().incognito) {
       return;
@@ -147,72 +272,109 @@ export class NewSessionDraftPersistence {
     this.timer = globalThis.setTimeout(() => this.persistNow(), NEW_SESSION_DRAFT_PERSIST_DELAY_MS);
   }
 
-  async retireActive(): Promise<void> {
+  retireActive(): Promise<void> {
     this.mutationGeneration += 1;
+    this.mutation.retired = true;
     this.discardPending();
     const requestedRevision = nextDraftRevision(this.revision);
     this.revision = requestedRevision;
     const scope = this.scope();
     if (!scope) {
-      return;
+      return Promise.resolve();
     }
-    const { retireDurableComposerDraft } = await durableComposerStore;
     const lineage = this.lineage(scope);
-    const minimumRevision = Math.max(requestedRevision, lineage.revision);
-    const result = await retireDurableComposerDraft(scope, minimumRevision);
-    if (result.status === "storage-failed") {
-      reportDurableComposerStorageError(scope, this.onStorageError);
-    } else if (result.status === "persisted") {
-      lineage.localWriteIds.clear();
-      this.adoptCommittedRevision(scope, result.revision ?? minimumRevision, result.writeId);
+    lineage.localWriteIds.clear();
+    lineage.retirement = (async () => {
+      const { retireDurableComposerDraft } = await loadDurableComposerStore();
+      const minimumRevision = Math.max(requestedRevision, lineage.revision);
+      const result = await retireDurableComposerDraft(scope, minimumRevision);
+      if (result.status === "storage-failed") {
+        reportDurableComposerStorageError(scope, this.onStorageError);
+      } else if (result.status === "persisted") {
+        const revision = result.revision ?? minimumRevision;
+        this.adoptCommittedRevision(scope, revision, result.writeId);
+        return { revision, writeId: result.writeId };
+      }
+      return undefined;
+    })();
+    return lineage.retirement.then(() => {});
+  }
+
+  captureSubmission() {
+    this.pendingSelectionMutations.clear();
+    this.reconcileHandoffCommit();
+    this.submittedMutation = this.mutation;
+    if (this.mutationGeneration === this.pristineMutationBaseline) {
+      if (this.restorePromise) {
+        this.contentReconciled = false;
+      }
+      this.restoreGeneration += 1;
+    }
+    this.persistNow();
+    const scope = this.scope();
+    const lineage = scope ? this.lineage(scope) : null;
+    return {
+      scope,
+      mutation: this.mutation,
+      revision: this.revision,
+      incognito: this.read().incognito,
+      permissionMode: this.read().permissionMode,
+      pendingEdit:
+        this.mutationGeneration > this.pristineMutationBaseline &&
+        this.mutation.committedRevision === 0,
+      writeIds: new Set([
+        lineage?.writeId,
+        this.mutation.writeId,
+        ...this.inheritedWriteIds,
+        ...(lineage?.localWriteIds ?? []),
+      ]),
+    };
+  }
+
+  adoptHandoff(handoff: NewSessionDraftHandoff) {
+    if (handoff.scope && this.matchesScope(handoff.scope)) {
+      this.mutation = handoff.mutation;
+      this.revision = Math.max(this.revision, handoff.revision);
+      if (handoff.pendingEdit && !handoff.mutation.committedRevision) {
+        this.pristineMutationBaseline = this.mutationGeneration - 1;
+        this.pendingHandoffMutation = handoff.mutation;
+      }
+      this.inheritedWriteIds = [...handoff.writeIds];
     }
   }
 
-  async clearSubmittedDraft(): Promise<void> {
-    this.persistNow();
-    this.mutationGeneration += 1;
-    const scope = this.scope();
+  async clearSubmittedDraft(
+    submitted: ReturnType<NewSessionDraftPersistence["captureSubmission"]>,
+    consume?: () => void,
+  ): Promise<void> {
+    submitted.mutation.retired = true;
+    const { scope } = submitted;
+    if (this.mutation === submitted.mutation && this.matchesScope(scope)) {
+      this.modelSelection?.retire();
+      consume?.();
+    }
+    await Promise.all(submitted.mutation.writes);
     if (!scope) {
       return;
     }
-    const submitted = this.read();
-    const submittedAttachments = captureDurableChatAttachments(submitted.attachments);
-    const { readDurableComposerDraft } = await durableComposerStore;
-    const lineage = this.lineage(scope);
-    let expectedRevision = lineage.revision;
-    let expectedWriteId = lineage.writeId;
-    // A closing source page can finish an identical write between read and CAS.
-    // Re-read boundedly; differing newer content always wins immediately.
+    const { readDurableComposerDraft } = await loadDurableComposerStore();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const current = await readDurableComposerDraft(scope);
       if (current.status === "storage-failed") {
         reportDurableComposerStorageError(scope, this.onStorageError);
         return;
       }
-      const currentRevision =
-        (current.status === "found" ? current.draft.revision : current.revision) ?? 0;
-      const currentWriteId = current.status === "found" ? current.draft.writeId : current.writeId;
-      if (currentRevision !== expectedRevision || currentWriteId !== expectedWriteId) {
-        if (
-          current.status !== "found" ||
-          !(await durableComposerDraftMatches(
-            current.draft,
-            submitted.message,
-            submittedAttachments,
-          ))
-        ) {
-          return;
-        }
-        expectedRevision = currentRevision;
-        expectedWriteId = currentWriteId;
-        this.adoptCommittedRevision(scope, currentRevision, currentWriteId);
+      if (current.status !== "found" || !submitted.writeIds.has(current.draft.writeId)) {
+        return;
       }
-      const revision = nextDraftRevision(Math.max(this.revision, expectedRevision));
+      const currentRevision = current.draft.revision;
+      const currentWriteId = current.draft.writeId;
+      const revision = nextDraftRevision(currentRevision);
       const writeId = `clear:${revision}`;
       const { result } = await writeDurableComposerSnapshot({
         scope,
-        expectedRevision,
-        ...(expectedWriteId ? { expectedWriteId } : {}),
+        expectedRevision: currentRevision,
+        ...(currentWriteId ? { expectedWriteId: currentWriteId } : {}),
         revision,
         text: "",
         storedAttachments: [],
@@ -220,6 +382,16 @@ export class NewSessionDraftPersistence {
       });
       if (result.status === "persisted") {
         this.adoptCommittedRevision(scope, result.revision ?? revision, result.writeId ?? writeId);
+        for (const view of NewSessionDraftPersistence.active) {
+          const activeScope = view.scope();
+          if (
+            activeScope &&
+            durableComposerScopeIdentity(activeScope) === durableComposerScopeIdentity(scope)
+          ) {
+            view.restoredIdentity = "";
+            view.activateRoute(activeScope.scopeKey);
+          }
+        }
         return;
       }
       if (result.status === "storage-failed") {
@@ -240,16 +412,31 @@ export class NewSessionDraftPersistence {
       return;
     }
     this.pending = null;
-    // Start each captured write before teardown; native transactions and CAS
-    // order writes without delaying attachments behind a promise chain.
-    void (async () => {
+    const writing = (async () => {
       try {
-        const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
+        const retirement = snapshot.retirement ? await snapshot.retirement : undefined;
+        if (
+          snapshot.mutation.retired ||
+          !this.lineage(snapshot.scope).localWriteIds.has(snapshot.writeId)
+        ) {
+          return;
+        }
+        const write =
+          retirement && retirement.revision > snapshot.expectedRevision
+            ? {
+                ...snapshot,
+                expectedRevision: retirement.revision,
+                expectedWriteId: retirement.writeId,
+                revision: nextDraftRevision(Math.max(snapshot.revision, retirement.revision)),
+              }
+            : snapshot;
+        const { result, payloadUnavailable } = await writeDurableComposerSnapshot(write);
         if (payloadUnavailable) {
           reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
         }
         if (result.status === "persisted" || result.status === "payload-too-large") {
-          const committedRevision = result.revision ?? snapshot.revision;
+          const committedRevision = result.revision ?? write.revision;
+          snapshot.mutation.committedRevision = committedRevision;
           this.adoptCommittedRevision(
             snapshot.scope,
             committedRevision,
@@ -264,7 +451,12 @@ export class NewSessionDraftPersistence {
           reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
           return;
         }
-        if (this.routeKey !== snapshot.scope.scopeKey || this.revision !== snapshot.revision) {
+        if (
+          this.disconnected ||
+          snapshot.mutation.retired ||
+          this.routeKey !== snapshot.scope.scopeKey ||
+          this.revision !== snapshot.revision
+        ) {
           return;
         }
         this.restoredIdentity = "";
@@ -273,9 +465,18 @@ export class NewSessionDraftPersistence {
         this.forgetLocalWrite(snapshot);
       }
     })();
+    snapshot.mutation.writes.add(writing);
+    void writing.finally(() => snapshot.mutation.writes.delete(writing));
+  }
+
+  connect() {
+    this.disconnected = false;
+    NewSessionDraftPersistence.active.add(this);
   }
 
   disconnect() {
+    this.disconnected = true;
+    NewSessionDraftPersistence.active.delete(this);
     this.persistNow();
     this.restoreGeneration += 1;
   }
@@ -291,23 +492,38 @@ export class NewSessionDraftPersistence {
     };
   }
 
-  private snapshot(): DurableChatComposerSnapshot | null {
+  private matchesScope(scope: DurableComposerDraftScope | null): boolean {
+    const current = this.scope();
+    return scope === null
+      ? current === null
+      : current !== null &&
+          durableComposerScopeIdentity(scope) === durableComposerScopeIdentity(current);
+  }
+
+  private snapshot(): PendingDraftSnapshot | null {
     const scope = this.scope();
-    if (!scope || this.revision <= 0) {
+    if (!scope || this.revision <= 0 || this.mutation.retired) {
       return null;
     }
     const state = this.read();
     const lineage = this.lineage(scope);
     const expectedWriteIds = [...lineage.localWriteIds];
-    const writeId = `${this.revision}:${Math.random().toString(36).slice(2)}`;
+    const writeId = this.mutation.writeId;
     lineage.localWriteIds.add(writeId);
     return {
       scope,
+      mutation: this.mutation,
+      retirement: lineage.retirement,
       expectedRevision: lineage.revision,
       ...(lineage.writeId ? { expectedWriteId: lineage.writeId } : {}),
       expectedWriteIds,
       revision: this.revision,
       text: state.message,
+      ...(state.mentions?.length
+        ? { mentions: state.mentions.map((mention) => ({ ...mention })) }
+        : {}),
+      modelSelection: this.modelSelection?.read(),
+      permissionMode: state.permissionMode,
       storedAttachments: captureDurableChatAttachments(state.attachments),
       writeId,
     };
@@ -315,37 +531,27 @@ export class NewSessionDraftPersistence {
 
   private async restoreScope(
     scope: DurableComposerDraftScope,
-    generation: number,
     mutationGeneration: number,
-    signature: string,
-  ) {
-    const { readDurableComposerDraft } = await durableComposerStore;
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const { readDurableComposerDraft } = await loadDurableComposerStore();
     const result = await readDurableComposerDraft(scope);
     if (result.status === "storage-failed") {
       reportDurableComposerStorageError(scope, this.onStorageError);
-      return;
+      return false;
     }
     const storedRevision = result.status === "found" ? result.draft.revision : result.revision;
     const storedWriteId = result.status === "found" ? result.draft.writeId : result.writeId;
     const lineage = this.lineage(scope);
-    // An absent authoritative row clears committed facts, never in-flight IDs.
     lineage.revision = storedRevision ?? 0;
     lineage.writeId = storedWriteId;
-    const current = this.read();
-    const currentScope = this.scope();
-    if (
-      generation !== this.restoreGeneration ||
-      mutationGeneration !== this.mutationGeneration ||
-      !currentScope ||
-      durableComposerScopeIdentity(scope) !== durableComposerScopeIdentity(currentScope) ||
-      signature !== chatAttachmentDraftSignature(current.message, current.attachments)
-    ) {
-      return;
+    if (!isCurrent()) {
+      return false;
     }
-    // Restore only into a pristine composer: anything the user typed on this
-    // route wins over the stored draft, even when the stored revision is
-    // higher (after a reload `revision` restarts at 0, so revision order
-    // cannot arbitrate against live input).
+    this.reconcileHandoffCommit();
+    if (this.submittedMutation === this.mutation && this.mutation.committedRevision > 0) {
+      return false;
+    }
     if (
       storedRevision === undefined ||
       storedRevision < this.revision ||
@@ -354,13 +560,11 @@ export class NewSessionDraftPersistence {
       if (storedRevision !== undefined && storedRevision >= this.revision) {
         this.revision = nextDraftRevision(storedRevision);
       } else if (this.revision <= 0 && mutationGeneration > this.pristineMutationBaseline) {
-        // Text typed before route activation: selectRoute zeroed its revision,
-        // so mint one or the snapshot below is empty and the draft never lands.
         this.revision = nextDraftRevision(0);
       }
       this.pending = this.snapshot();
       this.persistNow();
-      return;
+      return true;
     }
     let attachments: ChatAttachment[] = [];
     if (result.status === "found") {
@@ -368,24 +572,40 @@ export class NewSessionDraftPersistence {
         attachments = await hydrateDurableComposerAttachments(result.draft.attachments);
       } catch {
         reportDurableComposerStorageError(scope, this.onStorageError);
-        return;
+        return false;
       }
     }
-    const hydratedCurrent = this.read();
-    const hydratedScope = this.scope();
-    if (
-      generation !== this.restoreGeneration ||
-      mutationGeneration !== this.mutationGeneration ||
-      !hydratedScope ||
-      durableComposerScopeIdentity(scope) !== durableComposerScopeIdentity(hydratedScope) ||
-      signature !==
-        chatAttachmentDraftSignature(hydratedCurrent.message, hydratedCurrent.attachments)
-    ) {
-      releaseChatAttachmentPayloads(attachments);
-      return;
+    if (!isCurrent()) {
+      return false;
     }
     this.revision = storedRevision;
-    this.apply(result.status === "found" ? result.draft.text : "", attachments);
+    const draft = result.status === "found" ? result.draft : undefined;
+    const permissionMode = this.pendingSelectionMutations.has("permission")
+      ? this.read().permissionMode
+      : draft?.permissionMode;
+    this.apply({
+      message: draft?.text ?? "",
+      attachments,
+      mentions: draft?.mentions,
+      permissionMode,
+    });
+    this.modelSelection?.restore(
+      result.status === "found" ? result.draft.modelSelection : undefined,
+    );
+    this.mutation.committedRevision = storedRevision;
+    return true;
+  }
+
+  private reconcileHandoffCommit() {
+    if (
+      this.pendingHandoffMutation === this.mutation &&
+      this.mutation.committedRevision > 0 &&
+      this.submittedMutation !== this.mutation
+    ) {
+      this.revision = Math.max(this.revision, this.mutation.committedRevision);
+      this.pristineMutationBaseline = this.mutationGeneration;
+      this.pendingHandoffMutation = null;
+    }
   }
 
   private clearTimer() {
@@ -413,7 +633,12 @@ export class NewSessionDraftPersistence {
       return;
     }
     lineage.localWriteIds.delete(snapshot.writeId);
-    if (!lineage.revision && !lineage.writeId && !lineage.localWriteIds.size) {
+    if (
+      !lineage.revision &&
+      !lineage.writeId &&
+      !lineage.localWriteIds.size &&
+      !lineage.retirement
+    ) {
       this.lineageByScope.delete(identity);
     }
   }
@@ -433,18 +658,12 @@ export class NewSessionDraftPersistence {
     revision: number,
     writeId?: string,
   ) {
-    const identity = durableComposerScopeIdentity(scope);
     const lineage = this.lineage(scope);
     lineage.revision = revision;
     if (writeId) {
       lineage.writeId = writeId;
     }
-    const currentScope = this.scope();
-    if (
-      currentScope &&
-      durableComposerScopeIdentity(currentScope) === identity &&
-      revision > this.revision
-    ) {
+    if (this.matchesScope(scope) && revision > this.revision) {
       this.revision = revision;
     }
   }

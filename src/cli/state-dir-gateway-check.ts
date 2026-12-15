@@ -1,17 +1,23 @@
 import path from "node:path";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
+import {
+  resolveGatewayNativeServiceIdentityConflict,
+  resolveGatewaySystemdServiceNameCandidates,
+} from "../daemon/constants.js";
+import { resolveGatewayService } from "../daemon/service.js";
 import {
   buildGatewayConnectionDetails,
   callGateway,
   isGatewayCredentialsRequiredError,
 } from "../gateway/call.js";
 import type { GatewayClientOptions } from "../gateway/client.js";
+import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
 const STATE_DIR_CHECK_TIMEOUT_MS = 3_000;
@@ -22,6 +28,45 @@ export type CliGatewayStateDirOutcome =
   | { kind: "warn"; message: string }
   | { kind: "refuse"; message: string };
 
+export const GATEWAY_SERVICE_PATHS_UNVERIFIED =
+  "Installed Gateway service state and config paths could not be verified. Inspect the service environment with `openclaw gateway status --deep` before repairing plugin state.";
+
+export async function inspectInstalledGatewayStatePaths(
+  timeoutMs = STATE_DIR_CHECK_TIMEOUT_MS,
+): Promise<
+  { kind: "known"; stateDir: string; configPath: string } | { kind: "absent" | "unknown" }
+> {
+  try {
+    const serviceEnv = { ...process.env };
+    delete serviceEnv.OPENCLAW_STATE_DIR;
+    delete serviceEnv.OPENCLAW_CONFIG_PATH;
+    delete serviceEnv.OPENCLAW_HOME;
+    const command = await resolveGatewayService().readCommand(serviceEnv, {
+      timeoutMs,
+      requireEffective: true,
+    });
+    if (!command) {
+      return { kind: "absent" };
+    }
+    const environment = command.environment;
+    if (
+      !environment ||
+      !["OPENCLAW_STATE_DIR", "OPENCLAW_HOME", "HOME", "USERPROFILE"].some((key) =>
+        environment[key]?.trim(),
+      )
+    ) {
+      return { kind: "unknown" };
+    }
+    return {
+      kind: "known",
+      stateDir: resolveStateDir(environment),
+      configPath: resolveConfigPath(environment),
+    };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
 export function compareCliGatewayStateDirs(params: {
   cliStateDir: string;
   cliConfigPath: string;
@@ -30,6 +75,7 @@ export function compareCliGatewayStateDirs(params: {
   source: "live Gateway" | "installed Gateway service";
   mode: "refuse" | "warn";
   command?: string;
+  serviceSelector?: string;
 }): CliGatewayStateDirOutcome {
   const cliStateDir = resolveIdentityPathViaExistingAncestorSync(params.cliStateDir);
   const cliConfigPath = resolveIdentityPathViaExistingAncestorSync(params.cliConfigPath);
@@ -38,9 +84,9 @@ export function compareCliGatewayStateDirs(params: {
     params.gatewayConfigPath ?? path.join(gatewayStateDir, "openclaw.json"),
   );
   const differences = [
-    cliStateDir !== gatewayStateDir &&
+    path.relative(cliStateDir, gatewayStateDir) !== "" &&
       `state directories (CLI: ${params.cliStateDir}; Gateway: ${gatewayStateDir})`,
-    cliConfigPath !== gatewayConfigPath &&
+    path.relative(cliConfigPath, gatewayConfigPath) !== "" &&
       `config paths (CLI: ${params.cliConfigPath}; Gateway: ${gatewayConfigPath})`,
   ].filter((difference): difference is string => Boolean(difference));
   if (differences.length === 0) {
@@ -61,6 +107,11 @@ export function compareCliGatewayStateDirs(params: {
       params.source === "live Gateway"
         ? "To write another local store intentionally, stop the running Gateway first."
         : "To write another local store intentionally, uninstall or reconfigure the divergent Gateway service first.",
+      ...(params.serviceSelector
+        ? [
+            `This shell selects that service with ${params.serviceSelector}; if it was inherited from another Gateway, remove ${params.serviceSelector.split("=")[0]} from this shell's environment and retry.`,
+          ]
+        : []),
     ].join(" "),
   };
 }
@@ -69,13 +120,14 @@ export async function checkCliGatewayStateDir(params: {
   command: string;
   config?: OpenClawConfig;
 }): Promise<CliGatewayStateDirOutcome> {
+  const signal = getAsyncWorkSignal();
   const cliStateDir = resolveStateDir(process.env);
   const cliConfigPath = resolveConfigPath(process.env);
   const details = buildGatewayConnectionDetails({ config: params.config });
   if (!isLoopbackGatewayUrl(details.url)) {
     return {
       kind: "warn",
-      message: `Gateway target ${details.url} is remote. Local credentials and configuration do not reach that Gateway.`,
+      message: `Gateway target ${projectGatewayUrlForDiagnostics(details.url)} is remote. Local credentials and configuration do not reach that Gateway.`,
     };
   }
 
@@ -89,6 +141,7 @@ export async function checkCliGatewayStateDir(params: {
       scopes: [ADMIN_SCOPE],
       sharedStateMode: "read-only",
       timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
+      signal,
       onHelloOk: (value) => {
         hello = value;
       },
@@ -96,6 +149,7 @@ export async function checkCliGatewayStateDir(params: {
   } catch (error) {
     connectionError = error;
   }
+  signal?.throwIfAborted();
   if (hello?.snapshot.stateDir) {
     return compareCliGatewayStateDirs({
       cliStateDir,
@@ -108,23 +162,30 @@ export async function checkCliGatewayStateDir(params: {
     });
   }
 
-  const serviceEnv = { ...process.env };
-  // Caller path overrides select the write target, not the installed service definition.
-  delete serviceEnv.OPENCLAW_STATE_DIR;
-  delete serviceEnv.OPENCLAW_CONFIG_PATH;
-  const serviceState = await readGatewayServiceState(resolveGatewayService(), {
-    env: serviceEnv,
-    timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
-  });
-  if (serviceState.installed) {
+  const servicePaths = await inspectInstalledGatewayStatePaths();
+  signal?.throwIfAborted();
+  if (servicePaths.kind === "unknown") {
+    return { kind: "warn", message: GATEWAY_SERVICE_PATHS_UNVERIFIED };
+  }
+  if (servicePaths.kind === "known") {
+    const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);
+    const selectorValue = conflict && process.env[conflict.envKey]?.trim();
+    const selectsLegacyUnit =
+      conflict?.envKey === "OPENCLAW_SYSTEMD_UNIT" &&
+      resolveGatewaySystemdServiceNameCandidates(process.env.OPENCLAW_PROFILE).some(
+        (name) => selectorValue === name || selectorValue === `${name}.service`,
+      );
+    const redirectingSelector =
+      conflict && !selectsLegacyUnit ? `${conflict.envKey}=${selectorValue}` : undefined;
     return compareCliGatewayStateDirs({
       cliStateDir,
       cliConfigPath,
-      gatewayStateDir: resolveStateDir(serviceState.env),
-      gatewayConfigPath: resolveConfigPath(serviceState.env),
+      gatewayStateDir: servicePaths.stateDir,
+      gatewayConfigPath: servicePaths.configPath,
       source: "installed Gateway service",
       mode: "refuse",
       command: params.command,
+      serviceSelector: redirectingSelector,
     });
   }
 
@@ -135,7 +196,9 @@ export async function checkCliGatewayStateDir(params: {
       timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
       includeDetails: false,
       suppressStoredDeviceAuth: true,
+      signal,
     });
+    signal?.throwIfAborted();
     if (probe.gatewayReached) {
       return {
         kind: "warn",

@@ -1,9 +1,7 @@
-// Canvas doctor contract migrates documents from configured host roots into core storage.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { pathExists } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   listLegacyCanvasDocumentIds,
   migrateCanvasHostConfig,
@@ -12,7 +10,6 @@ import {
 
 const RETIRED_CANVAS_HOST_CONFIG_PATH = ["plugins", "entries", "canvas", "config", "host"] as const;
 
-/** Retired Canvas file-host settings detected before strict plugin validation. */
 export const legacyConfigRules = [
   {
     path: ["canvasHost"],
@@ -25,7 +22,6 @@ export const legacyConfigRules = [
   })),
 ];
 
-/** Removes retired file-host config while preserving the surviving enablement switch. */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];
@@ -37,6 +33,16 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
   {
     id: "canvas-custom-root-documents-to-core",
     label: "Canvas documents in a custom host root",
+    collectBackupResources(params) {
+      const legacyDir = resolveLegacyCanvasDocumentsDir(params);
+      if (!legacyDir || listLegacyCanvasDocumentIds(legacyDir).length === 0) {
+        return [];
+      }
+      return [
+        { path: legacyDir, kind: "directory" },
+        { path: path.resolve(params.stateDir, "canvas", "documents"), kind: "directory" },
+      ];
+    },
     async detectLegacyState(params) {
       const legacyDir = resolveLegacyCanvasDocumentsDir(params);
       if (!legacyDir) {
@@ -64,6 +70,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       if (documentIds.length === 0) {
         return { changes, warnings };
       }
+      const { pathExists } = await import("openclaw/plugin-sdk/text-utility-runtime");
 
       const coreDir = path.resolve(params.stateDir, "canvas", "documents");
       await fs.mkdir(coreDir, { recursive: true });
@@ -86,7 +93,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
           if (await pathExists(targetDir)) {
             throw new Error("core target was created during migration");
           }
-          // Publish only a complete same-filesystem copy; interrupted copies stay invisible.
           await fs.rename(tempDocumentDir, targetDir);
           await fs.rm(sourceDir, { recursive: true, force: true });
           migrated += 1;
@@ -107,9 +113,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         if ((await fs.readdir(legacyDir)).length === 0) {
           await fs.rmdir(legacyDir);
         }
-      } catch {
-        // A retained or concurrently created document keeps the legacy directory in place.
-      }
+      } catch {}
       return { changes, warnings };
     },
   },

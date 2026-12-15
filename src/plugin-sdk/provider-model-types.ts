@@ -1,26 +1,58 @@
-/**
- * Public SDK type surface for model provider and model definition config.
- */
+import type { ModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { ModelInferenceCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ModelApi } from "../config/types.models.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export type {
-  BedrockDiscoveryConfig,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "../agents/model-profile.types.js";
+
+export type ProviderFastModePolicyContext = {
+  provider: string;
+  modelId: string;
+  api?: string;
+  baseUrl?: string;
+  authMode?: string;
+  runtimeId?: string;
+  supportedServiceTiers?: readonly string[];
+  modelParams?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  requestCapabilities: {
+    endpointClass: string;
+    allowsAnthropicServiceTier: boolean;
+  };
+};
+
+export type {
   ModelApi,
-  ModelCompatConfig,
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "../config/types.models.js";
+export type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 
 export type ProviderModelRouteSource = {
   api?: ModelApi | null;
   baseUrl?: unknown;
 };
 
-/** A concrete provider route. Order expresses provider default, never credential precedence. */
 export type ProviderModelRouteAuthRequirement = "api-key" | "subscription";
+export type ProviderModelAuthPolicyContext = {
+  provider: string;
+  mode?: string;
+  authFlow?: string;
+  capability?: string;
+  api?: string;
+  baseUrl?: string;
+};
+
+export type ProviderModelAuthPolicy = {
+  authRequirement: ProviderModelRouteAuthRequirement | null;
+  compatible: boolean;
+  incompatibilityReason?: string;
+};
 export type ProviderRouteOverridePresence = "none" | "present";
 export type ProviderModelRouteRuntimePolicy = {
-  /** Agent runtime ids that can reproduce this route without losing transport behavior. */
   compatibleIds: readonly string[];
 };
 
@@ -28,9 +60,8 @@ export type ProviderModelRouteCandidate = {
   api: ModelApi;
   baseUrl: string;
   authRequirement: ProviderModelRouteAuthRequirement;
-  /** Secret-free summary of request behavior the selected runtime must reproduce. */
+  inference?: ModelInferenceCapabilities;
   requestTransportOverrides: ProviderRouteOverridePresence;
-  /** Provider-owned native-runtime compatibility for this concrete route. */
   runtimePolicy?: ProviderModelRouteRuntimePolicy;
 };
 
@@ -38,12 +69,12 @@ export type ProviderModelRouteResolution =
   | {
       kind: "routes";
       routes: readonly [ProviderModelRouteCandidate, ...ProviderModelRouteCandidate[]];
-      /** Advisory only; authored agentRuntime policy remains authoritative. */
+      preferredAuthRequirement?: ProviderModelRouteAuthRequirement;
+      keepAuthRequirement?: boolean;
       defaultRuntimeId?: string;
     }
   | {
       kind: "indeterminate";
-      /** Advisory only; preserves the provider's implicit runtime while route facts are absent. */
       defaultRuntimeId?: string;
     }
   | {
@@ -55,24 +86,39 @@ export type ProviderModelRouteResolution =
 export type ProviderResolveModelRoutesContext = {
   provider: string;
   modelId?: string;
-  /** Effective secret-free request behavior for this provider/model pair. */
+  capability?: string;
   requestTransportOverrides?: ProviderRouteOverridePresence;
   configuredModel?: ProviderModelRouteSource;
   configuredProvider?: ProviderModelRouteSource;
-  /** Environment view; the provider owns interpretation of its variables. */
+  routeIntent?: {
+    runtimeId?: string;
+    authRequirement?: ProviderModelRouteAuthRequirement;
+    source: "explicit" | "inherited";
+  };
   env?: Readonly<Record<string, string | undefined>>;
-  /** Physical route facts for one logical model; input order is not preference. */
   observedRoutes?: readonly ProviderModelRouteSource[];
 };
 
-export type ProviderNormalizeModelCatalogIdContext = {
-  provider: string;
-  modelId: string;
-};
+export type ProviderNormalizeModelCatalogIdContext = ModelCatalogRef;
 
-/** Compares reported response identity without rewriting authored route identity. */
 export type ProviderResponseModelEquivalenceContext = {
   provider: string;
   requestedModelId: string;
   responseModelId: string;
+};
+
+export type ProviderToolSearchPolicyContext = {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+};
+
+export type ProviderNativeWebSearchPolicyContext = {
+  config?: OpenClawConfig;
+  provider: string;
+  modelId?: string;
+  api?: string;
+  baseUrl?: string;
+  modelParams?: Record<string, unknown>;
 };

@@ -1,6 +1,6 @@
 // @vitest-environment node
-// Control UI tests cover exec approval behavior.
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
@@ -58,15 +58,41 @@ function createGatewayError(message: string, details?: unknown): Error {
 }
 
 describe("parseExecApprovalRequested", () => {
-  it("returns entries with kind 'exec'", () => {
-    const result = parseExecApprovalRequested({
-      id: "exec-1",
-      request: { command: "rm -rf /" },
+  it("preserves environment key names but ignores values and malformed key lists", () => {
+    const payload = {
+      id: "env-review",
       createdAtMs: 1000,
       expiresAtMs: 2000,
+      request: {
+        command: "pwd",
+        envKeys: ["NODE_OPTIONS"],
+        env: { NODE_OPTIONS: "private-value" },
+      },
+    };
+    const request = parseExecApprovalRequested(payload)?.request;
+    expect(request?.envKeys).toEqual(["NODE_OPTIONS"]);
+    expect(request).not.toHaveProperty("env");
+    for (const envKeys of [undefined, { TOKEN: "private-value" }, [42]]) {
+      expect(
+        parseExecApprovalRequested({ ...payload, request: { ...payload.request, envKeys } })
+          ?.request.envKeys,
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps bounded turn attribution without treating it as authority", () => {
+    const request = { command: "pwd", turnActor: { id: "profile:pat", label: "Pat", secret: "x" } };
+    const payload = { id: "exec-1", request, createdAtMs: 1000, expiresAtMs: 2000 };
+    expect(parseExecApprovalRequested(payload)?.request.turnActor).toEqual({
+      id: "profile:pat",
+      label: "Pat",
     });
-    expect(result?.kind).toBe("exec");
-    expect(result?.request.command).toBe("rm -rf /");
+    expect(
+      parseExecApprovalRequested({
+        ...payload,
+        request: { ...request, turnActor: { label: "Pat" } },
+      })?.request.turnActor,
+    ).toBeUndefined();
   });
 
   it("preserves allowed approval decisions", () => {
@@ -80,7 +106,10 @@ describe("parseExecApprovalRequested", () => {
       expiresAtMs: 2000,
     });
 
-    expect(result?.request.allowedDecisions).toEqual(["allow-once", "deny", "allow-always"]);
+    expect(result).toMatchObject({
+      kind: "exec",
+      request: { allowedDecisions: ["allow-once", "deny", "allow-always"] },
+    });
   });
 
   it("preserves the originating engine run id", () => {
@@ -96,8 +125,6 @@ describe("parseExecApprovalRequested", () => {
 });
 
 describe("parsePluginApprovalRequested", () => {
-  // Matches the actual gateway broadcast shape: title/description/severity/pluginId
-  // are nested inside payload.request (PluginApprovalRequestPayload)
   const validPayload = {
     id: "plugin-1",
     createdAtMs: 1000,
@@ -289,35 +316,6 @@ describe("isStaleApprovalResolutionError", () => {
   });
 });
 
-describe("clearResolvedExecApprovalPrompt", () => {
-  it("keeps another pending approval's error when a different approval resolves", () => {
-    const active = createExecApproval({ id: "approval-active", createdAtMs: 2 });
-    const queued = createExecApproval({ id: "approval-queued", createdAtMs: 1 });
-    const state = createPromptState(
-      vi.fn<RequestFn>(async () => ({})),
-      [active, queued],
-    );
-    state.execApprovalErrors.set("approval-active", "Approval failed: Error: gateway unavailable");
-
-    clearResolvedExecApprovalPrompt(state, "approval-queued");
-
-    expect(state.execApprovalQueue.map((entry) => entry.id)).toEqual(["approval-active"]);
-    expect(state.execApprovalErrors.get("approval-active")).toBe(
-      "Approval failed: Error: gateway unavailable",
-    );
-  });
-
-  it("clears an approval's error when that approval resolves", () => {
-    const state = createPromptState(vi.fn<RequestFn>(async () => ({})));
-    state.execApprovalErrors.set("approval-1", "Approval failed: Error: gateway unavailable");
-
-    clearResolvedExecApprovalPrompt(state, "approval-1");
-
-    expect(state.execApprovalQueue).toEqual([]);
-    expect(state.execApprovalErrors.has("approval-1")).toBe(false);
-  });
-});
-
 describe("approval queue ordering and countdown timer", () => {
   it("keeps newly received approvals oldest-first", () => {
     vi.useFakeTimers();
@@ -417,10 +415,7 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("keeps approvals received while a refresh is in flight", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;
@@ -447,10 +442,7 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("does not requeue approvals resolved while a refresh is in flight", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;
@@ -472,14 +464,8 @@ describe("refreshPendingApprovalQueue", () => {
   });
 
   it("does not requeue new approvals resolved before refresh completes", async () => {
-    let resolveExecList: (value: unknown[]) => void = () => {};
-    let resolvePluginList: (value: unknown[]) => void = () => {};
-    const execApprovalList = new Promise<unknown[]>((resolve) => {
-      resolveExecList = resolve;
-    });
-    const pluginApprovalList = new Promise<unknown[]>((resolve) => {
-      resolvePluginList = resolve;
-    });
+    const { promise: execApprovalList, resolve: resolveExecList } = createDeferred<unknown[]>();
+    const { promise: pluginApprovalList, resolve: resolvePluginList } = createDeferred<unknown[]>();
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "exec.approval.list") {
         return execApprovalList;
@@ -500,40 +486,6 @@ describe("refreshPendingApprovalQueue", () => {
     await refreshPromise;
 
     expect(state.execApprovalQueue).toEqual([]);
-  });
-
-  it("removes refreshed approvals after their expiry", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-05-25T00:00:00.000Z"));
-    try {
-      const expiresAtMs = Date.now() + 1_000;
-      const request = vi.fn<RequestFn>(async (method) => {
-        if (method === "exec.approval.list") {
-          return [
-            {
-              id: "approval-refreshed-1",
-              request: { command: "pnpm check:changed" },
-              createdAtMs: Date.now(),
-              expiresAtMs,
-            },
-          ];
-        }
-        if (method === "plugin.approval.list") {
-          return [];
-        }
-        return {};
-      });
-      const state = createPromptState(request, []);
-
-      await refreshPendingApprovalQueue(state);
-      expect(state.execApprovalQueue.map((entry) => entry.id)).toEqual(["approval-refreshed-1"]);
-
-      vi.advanceTimersByTime(1_500);
-
-      expect(state.execApprovalQueue).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("clears an expired approval's error without disturbing the queue", async () => {

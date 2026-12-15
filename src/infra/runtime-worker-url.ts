@@ -1,26 +1,88 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readRootJsonObjectSync } from "@openclaw/fs-safe/json";
+import { isEmbeddedStandaloneModule, resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveRuntimeProcessDistRoot } from "../../runtime-process-bootstrap.generated.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
+import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 
-/** Resolve a source worker sibling or its stable packaged path under dist. */
+declare const SEALED_RUNTIME_BUILD: boolean;
+
 export function resolveRuntimeWorkerUrl(params: {
   currentModuleUrl: string;
   sourceWorkerName: string;
   distWorkerPath: string;
+  sourceExtension?: ".ts" | ".mts" | ".mjs";
+  root?: string;
+  package?: { name: string; distWorkerPath: string };
 }): URL {
-  const currentPath = fileURLToPath(params.currentModuleUrl);
-  const normalized = currentPath.replaceAll(path.sep, "/");
-  const distMarker = "/dist/";
-  const distIndex = normalized.lastIndexOf(distMarker);
-  if (distIndex >= 0) {
-    const distRoot = currentPath.slice(0, distIndex + distMarker.length);
-    return pathToFileURL(path.join(distRoot, params.distWorkerPath));
+  if (params.root !== undefined) {
+    return pathToFileURL(path.join(params.root, "dist", params.distWorkerPath));
   }
-  const extension = path.extname(currentPath) || ".js";
+  const currentPath = fileURLToPath(params.currentModuleUrl);
+  const distRoot = resolveRuntimeProcessDistRoot(currentPath);
+  if (distRoot !== undefined) {
+    let workerPath = params.distWorkerPath;
+    if (params.package) {
+      const packageRoot = path.resolve(distRoot, "..");
+      const manifest = readRootJsonObjectSync({
+        rootDir: packageRoot,
+        relativePath: "package.json",
+        boundaryLabel: "runtime worker package",
+        rejectHardlinks: false,
+      });
+      if (!manifest.ok) {
+        throw new Error(`Cannot resolve runtime worker package: ${packageRoot}/package.json`);
+      }
+      if (manifest.value.name === params.package.name) {
+        workerPath = params.package.distWorkerPath;
+      }
+    }
+    return pathToFileURL(path.join(distRoot, workerPath));
+  }
+  const extension = params.sourceExtension ?? (path.extname(currentPath) || ".js");
   return new URL(`./${params.sourceWorkerName}${extension}`, params.currentModuleUrl);
+}
+
+function isBunTargetRuntime(execPath: string): boolean {
+  return execPath === process.execPath ? Boolean(process.versions.bun) : isBunRuntime(execPath);
+}
+
+export function resolveRuntimeArgs(execPath = process.execPath): string[] {
+  return isBunTargetRuntime(execPath) ? ["--no-install"] : [];
+}
+
+export function runtimeNeedsTypeScriptLoader(modulePath: string, execPath = process.execPath) {
+  return /\.[cm]?ts$/.test(modulePath) && !isBunTargetRuntime(execPath);
+}
+
+function sourceWorkerPreload(): string[] {
+  return ["--import", resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerThreadLoader).href];
 }
 
 export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath): string[] {
   const entry = fileURLToPath(url);
-  return /\.[cm]?ts$/.test(entry) && !isBunRuntime(execPath) ? ["--import", "tsx", entry] : [entry];
+  const args = runtimeNeedsTypeScriptLoader(entry, execPath)
+    ? sourceWorkerPreload()
+    : resolveRuntimeArgs(execPath);
+  return [...args, entry];
+}
+
+export function resolveRuntimeWorkerEnv(url: URL, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (isEmbeddedStandaloneModule(url.href)) {
+    return { ...env, BUN_BE_BUN: "0" };
+  }
+  return resolveRuntimeScriptEnv(env);
+}
+
+export function resolveRuntimeWorkerThreadExecArgv(
+  url: URL,
+  execPath = process.execPath,
+): string[] {
+  if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
+    return [];
+  }
+  return url.protocol === "file:" && runtimeNeedsTypeScriptLoader(fileURLToPath(url), execPath)
+    ? sourceWorkerPreload()
+    : [];
 }

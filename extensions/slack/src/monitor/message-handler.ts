@@ -1,36 +1,36 @@
-// Slack plugin module implements message handler behavior.
 import {
   createChannelInboundDebouncer,
+  resolveInboundDebounceMs,
   shouldDebounceTextInbound,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { collectErrorGraphCandidates, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import {
-  getRuntimeConfigSnapshot,
-  getRuntimeConfigSourceSnapshot,
-  selectApplicableRuntimeConfig,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
-import type { ResolvedSlackAccount } from "../accounts.js";
-import type { SlackSendIdentity } from "../send.js";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { resolveSlackAccount } from "../accounts.js";
+import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
+import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
-import { hasSlackMessageTableBlock } from "./block-text.js";
+import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
+import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
-import type { SlackIngressTurnLifecycle } from "./ingress.js";
+import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
 import {
   buildSlackMessageDispatchReplayKey,
   claimSlackMessageDispatchReplay,
   createSlackMessageDispatchReplayGuard,
+  SlackMessageDispatchRetryError,
   type SlackMessageDispatchReplayClaim,
-  type SlackMessageDispatchReplayGuard,
 } from "./message-dispatch-dedupe.js";
 import {
   buildSlackDebounceKey,
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
-import type { PreparedSlackMessage } from "./message-handler/types.js";
+import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
+import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
@@ -39,38 +39,19 @@ const loadSlackMessagePipeline = createLazyRuntimeModule(
 
 export type SlackMessageHandler = (
   message: SlackMessageEvent,
-  opts: {
-    source: "message" | "app_mention";
-    wasMentioned?: boolean;
-    relayIdentity?: SlackSendIdentity;
-    /** Non-serializable listener scope for a validated enterprise event. */
-    eventScope?: SlackEventScope;
-    /** Wait until any inbound debounce flush and dispatch has completed. */
+  opts: SlackMessageSourceOptions & {
     awaitDispatch?: boolean;
-    /** Durable ingress ownership carried into reply-lane adoption. */
     turnAdoptionLifecycle?: SlackIngressTurnLifecycle;
   },
-) => Promise<void>;
+) => Promise<boolean>;
 
-type SlackDispatchCompletion = ReturnType<typeof createDeferred<void>>;
+type SlackDispatchCompletion = ReturnType<typeof createDeferred<boolean>>;
 
-type IngressSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
-  retryAttempt?: number;
-};
-
-type QueuedSlackMessageOptions = IngressSlackMessageOptions & {
+type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
   dispatchCompletion?: Omit<SlackDispatchCompletion, "promise">;
 };
 
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
-const RETRYABLE_FLUSH_RETRY_DELAY_MS = 1_000;
-const REPLY_SESSION_INIT_CONFLICT_MESSAGE_RE = /reply session initialization conflicted for \S+/u;
-
-function isRetryableSlackInboundError(error: unknown): boolean {
-  return collectErrorGraphCandidates(error, (current) => [current.cause, current.error]).some(
-    (candidate) => REPLY_SESSION_INIT_CONFLICT_MESSAGE_RE.test(formatErrorMessage(candidate)),
-  );
-}
 
 function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonitorContext["cfg"]) {
   const text = message.text ?? "";
@@ -85,116 +66,73 @@ function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonito
 
 export function createSlackMessageHandler(params: {
   ctx: SlackMonitorContext;
-  account: ResolvedSlackAccount;
-  /** Called on each inbound event to update liveness tracking. */
+  abortSignal?: AbortSignal;
   trackEvent?: () => void;
-  /** Called after access/routing preparation accepts a human message. */
   onPrepared?: (prepared: PreparedSlackMessage) => void;
-  dispatchReplayGuard?: SlackMessageDispatchReplayGuard;
 }): SlackMessageHandler {
-  const { ctx, account, trackEvent, onPrepared } = params;
-  const startupRuntimeConfig = getRuntimeConfigSnapshot();
-  const startupRuntimeSourceConfig = getRuntimeConfigSourceSnapshot();
-  // Bind snapshot ownership once so unrelated process-global config cannot replace scoped monitors.
-  const followsRuntimeConfig =
-    !startupRuntimeConfig ||
-    startupRuntimeConfig === ctx.cfg ||
-    (startupRuntimeSourceConfig !== null &&
-      selectApplicableRuntimeConfig({
-        inputConfig: ctx.cfg,
-        runtimeConfig: startupRuntimeConfig,
-        runtimeSourceConfig: startupRuntimeSourceConfig,
-      }) === startupRuntimeConfig);
-  const runtimeContexts = new WeakMap<
-    NonNullable<SlackMonitorContext["cfg"]>,
-    SlackMonitorContext
-  >();
-  const resolveRuntimeContext = (): SlackMonitorContext => {
-    // Channel monitors outlive config reloads; pin one live snapshot per turn without reconnecting.
-    const runtimeConfig = getRuntimeConfigSnapshot();
-    if (!followsRuntimeConfig || !runtimeConfig || runtimeConfig === ctx.cfg) {
-      return ctx;
-    }
-    const cached = runtimeContexts.get(runtimeConfig);
-    if (cached) {
-      return cached;
-    }
-    // Keep identity, allowlists, and other mutable monitor state live while pinning this config.
-    const runtimeContext = Object.create(ctx) as SlackMonitorContext;
-    runtimeContext.cfg = runtimeConfig;
-    runtimeContexts.set(runtimeConfig, runtimeContext);
-    return runtimeContext;
-  };
-  const dispatchReplayGuard =
-    params.dispatchReplayGuard ??
-    createSlackMessageDispatchReplayGuard({
-      onDiskError: (error) =>
-        ctx.runtime.error?.(
-          `slack message dispatch dedupe persistence failed: ${formatErrorMessage(error)}`,
-        ),
-    });
-  const { debounceMs, debouncer } = createChannelInboundDebouncer<{
+  const { ctx, trackEvent, onPrepared } = params;
+  const readConfig = createRuntimeConfigReader(ctx.cfg);
+  const dispatchReplayGuard = createSlackMessageDispatchReplayGuard({
+    onDiskError: (error) =>
+      ctx.runtime.error?.(
+        `slack message dispatch dedupe persistence failed: ${formatErrorMessage(error)}`,
+      ),
+  });
+  const { debouncer } = createChannelInboundDebouncer<{
     message: SlackMessageEvent;
     opts: QueuedSlackMessageOptions;
+    debounceMs: number;
+    buffered?: ReturnType<NonNullable<SlackIngressTurnLifecycle["onDebounceBuffered"]>>;
+    replyRootSessionKey?: string;
+    agentViewRootTs?: string;
+    retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
     cfg: ctx.cfg,
     channel: "slack",
+    serializeImmediate: true,
+    resolveDebounceMs: (entry) => entry.debounceMs,
+    canAppend: (entry, [first]) =>
+      entry.agentViewRootTs === first?.agentViewRootTs &&
+      entry.replyRootSessionKey === first?.replyRootSessionKey &&
+      entry.buffered?.laneKey === first?.buffered?.laneKey &&
+      JSON.stringify(normalizeSlackAppContextEntities(entry.message.app_context)) ===
+        JSON.stringify(normalizeSlackAppContextEntities(first?.message.app_context)),
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     shouldDebounce: (entry) =>
-      !entry.opts.eventScope && shouldDebounceSlackMessage(entry.message, ctx.cfg),
+      !entry.retry &&
+      !entry.opts.eventScope &&
+      entry.opts.source !== "block_action" &&
+      shouldDebounceSlackMessage(entry.message, ctx.cfg),
     onFlush: (entries, createFlush) =>
       createFlush({
+        lifecycle: {
+          abortSignal: AbortSignal.any(
+            [
+              params.abortSignal,
+              ...entries.map((entry) => entry.opts.turnAdoptionLifecycle?.abortSignal),
+            ].filter((signal) => signal !== undefined),
+          ),
+        },
         dispatch: async (admissionLifecycle) => {
-          const retryEntries = (sourceError: unknown): boolean => {
-            if (
-              !isRetryableSlackInboundError(sourceError) ||
-              entries.some((entry) => entry.opts.eventScope)
-            ) {
-              return false;
-            }
-            const nextEntries = entries
-              .map((entry) => {
-                // Relay delivery owns retry until its dispatch completion is acknowledged.
-                // Scheduling here as well can race the router redelivery and duplicate a reply.
-                if (entry.opts.dispatchCompletion) {
-                  return null;
-                }
-                const retryAttempt = entry.opts.retryAttempt ?? 0;
-                if (retryAttempt >= RETRYABLE_FLUSH_MAX_ATTEMPTS) {
-                  return null;
-                }
-                const { dispatchCompletion: _dispatchCompletion, ...retryOpts } = entry.opts;
-                return {
-                  ...entry,
-                  opts: {
-                    ...retryOpts,
-                    retryAttempt: retryAttempt + 1,
-                  },
-                };
-              })
-              .filter((entry) => entry !== null);
-            if (nextEntries.length === 0) {
-              return false;
-            }
-            const retryTimer = setTimeout(() => {
-              for (const entry of nextEntries) {
-                // Re-enter the normal inbound path so retry ordering and debouncing stay consistent.
-                void enqueueSlackMessage(entry.message, entry.opts).catch((err: unknown) => {
-                  ctx.runtime.error?.(
-                    `slack inbound retry enqueue failed: ${formatErrorMessage(err)}`,
-                  );
-                });
-              }
-            }, RETRYABLE_FLUSH_RETRY_DELAY_MS);
-            retryTimer.unref?.();
-            return true;
-          };
           const completions = entries
             .map((entry) => entry.opts.dispatchCompletion)
             .filter((completion) => completion !== undefined);
+          const retry = entries.find((entry) => entry.retry)?.retry;
+          let admittedContext = retry?.runtimeContext;
           try {
-            await (async () => {
+            if ((await entries[0]?.opts.turnAdoptionLifecycle?.debouncePredecessor) === false) {
+              await Promise.all(
+                entries.map(async (entry) => entry.opts.turnAdoptionLifecycle?.onCancelled?.()),
+              );
+              for (const completion of completions) {
+                completion.resolve(false);
+              }
+              return;
+            }
+            const runtimeContext = (admittedContext ??= await ctx.readRuntimeContext());
+            admissionLifecycle.abortSignal.throwIfAborted();
+            const refusedSilently = await (async (): Promise<boolean> => {
               const flushedEntry = entries.at(-1);
               if (flushedEntry) {
                 const teamId = flushedEntry.opts.eventScope?.teamId;
@@ -218,11 +156,12 @@ export function createSlackMessageHandler(params: {
                   }
                 }
               }
-              // Logical-identity claims: Slack sends message + app_mention twins with
-              // distinct event_ids for one post, so the durable queue cannot dedupe
-              // them. Same-flush twins share one claim and one logical message while
-              // retaining the latest event's routing and any earlier mention.
               const claims: SlackMessageDispatchReplayClaim[] = [];
+              const releaseClaims = (error?: unknown) => {
+                for (const handle of claims) {
+                  handle.release(error === undefined ? {} : { error });
+                }
+              };
               const claimedKeys = new Map<string, number>();
               const surviving: typeof entries = [];
               let latestSurviving: (typeof entries)[number] | undefined;
@@ -243,6 +182,7 @@ export function createSlackMessageHandler(params: {
                   const existing = surviving[existingIndex];
                   const merged = {
                     ...entry,
+                    replyRootSessionKey: entry.replyRootSessionKey ?? existing?.replyRootSessionKey,
                     opts: {
                       ...entry.opts,
                       ...(existing?.opts.source === "app_mention"
@@ -258,6 +198,19 @@ export function createSlackMessageHandler(params: {
                 const claim = await claimSlackMessageDispatchReplay({
                   guard: dispatchReplayGuard,
                   key: replayKey,
+                  onWaiting: () => {
+                    const waiting = entry.buffered ? entries : [entry];
+                    if (waiting.some((other) => other.message.ts !== entry.message.ts)) {
+                      return;
+                    }
+                    for (const twin of waiting) {
+                      twin.opts.turnAdoptionLifecycle?.onDispatchWaiting?.();
+                    }
+                    admissionLifecycle.onDeferred();
+                  },
+                }).catch((error: unknown) => {
+                  releaseClaims(error);
+                  throw error;
                 });
                 if (claim.kind === "claimed") {
                   claims.push(claim.handle);
@@ -266,11 +219,6 @@ export function createSlackMessageHandler(params: {
                   latestSurviving = entry;
                 }
               }
-              const releaseClaims = (error?: unknown) => {
-                for (const handle of claims) {
-                  handle.release(error === undefined ? {} : { error });
-                }
-              };
               const commitClaims = async () => {
                 for (const handle of claims) {
                   await handle.commit();
@@ -279,40 +227,68 @@ export function createSlackMessageHandler(params: {
               const last = latestSurviving;
               if (!last) {
                 releaseClaims();
-                return;
+                return false;
               }
               const combinedText =
                 surviving.length === 1
                   ? (last.message.text ?? "")
                   : surviving
-                      .map((entry) => entry.message.text ?? "")
+                      .map(({ message }) =>
+                        resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }),
+                      )
                       .filter(Boolean)
                       .join("\n");
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
-              const syntheticMessage: SlackMessageEvent = {
+              const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
+                blocks: surviving.length === 1 ? last.message.blocks : undefined,
+                attachments:
+                  surviving.length === 1
+                    ? last.message.attachments
+                    : surviving.flatMap(({ message }) => message.attachments ?? []),
+                [draftReplySession]: last.replyRootSessionKey,
               };
-              const { prepareSlackMessage, dispatchPreparedSlackMessage } =
-                await loadSlackMessagePipeline();
+              const sourceMessageIds = surviving.flatMap((entry) =>
+                entry.message.ts ? [entry.message.ts] : [],
+              );
               const {
                 dispatchCompletion: _completion,
                 awaitDispatch: _awaitDispatch,
-                turnAdoptionLifecycle,
+                turnAdoptionLifecycle: lastLifecycle,
                 ...lastOpts
               } = last.opts;
-              let prepared: Awaited<ReturnType<typeof prepareSlackMessage>>;
+              const batch =
+                entries.length > 1
+                  ? fanInChannelIngressLifecycles(entries.map((entry) => entry.buffered?.lifecycle))
+                      .lifecycle
+                  : undefined;
+              const turnAdoptionLifecycle = batch ?? lastLifecycle;
               let visibleDrop = false;
               let settlementHandedOff = false;
               try {
-                const runtimeContext = resolveRuntimeContext();
-                prepared = await prepareSlackMessage({
+                admissionLifecycle.abortSignal.throwIfAborted();
+                const { prepareSlackMessage, dispatchPreparedSlackMessage } =
+                  await loadSlackMessagePipeline();
+                admissionLifecycle.abortSignal.throwIfAborted();
+                const prepared = await prepareSlackMessage({
                   ctx: runtimeContext,
-                  account,
+                  account: resolveSlackAccount({
+                    cfg: runtimeContext.cfg,
+                    accountId: ctx.accountId,
+                  }),
                   message: syntheticMessage,
                   opts: {
                     ...lastOpts,
+                    senderAuthentication: surviving.every(
+                      (entry) => entry.opts.senderAuthentication === "verified",
+                    )
+                      ? "verified"
+                      : "asserted",
                     wasMentioned: combinedMentioned || last.opts.wasMentioned,
+                    sourceMessageIds,
+                    abortSignal: admissionLifecycle.abortSignal,
+                    isRuntimePolicyCurrent: runtimeContext.isRuntimePolicyCurrent,
                     onVisibleDrop: () => {
                       visibleDrop = true;
                     },
@@ -320,22 +296,33 @@ export function createSlackMessageHandler(params: {
                 });
                 if (!prepared) {
                   if (visibleDrop) {
-                    // The gate already produced a sender-visible notice. Commit the
-                    // logical claim so a later message/app_mention twin cannot repeat it.
                     await commitClaims();
-                    return;
+                    return false;
                   }
-                  // Gated before dispatch: release so the surviving twin can run the
-                  // same gate; nothing visible was produced, so no duplicate risk.
                   releaseClaims();
-                  return;
+                  return true;
                 }
-                await turnAdoptionLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
-                // Commit at adoption (durable turn ownership), release on abandonment;
-                // deferred turns hand settlement to the reply lane with the claim held.
+                if (batch) {
+                  await entries
+                    .at(-1)
+                    ?.opts.turnAdoptionLifecycle?.onSessionRouted?.(
+                      prepared.route.sessionKey,
+                      batch.onAdoptionFinalizing,
+                    );
+                } else {
+                  await lastLifecycle?.onSessionRouted?.(prepared.route.sessionKey);
+                }
+                admissionLifecycle.abortSignal.throwIfAborted();
+                const deferredHeartbeatIntervals = [
+                  turnAdoptionLifecycle?.deferredHeartbeatIntervalMs,
+                  admissionLifecycle.deferredHeartbeatIntervalMs,
+                ].filter(
+                  (interval): interval is number =>
+                    interval !== undefined && Number.isFinite(interval) && interval > 0,
+                );
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
-                  admission: turnAdoptionLifecycle?.admission ?? "exclusive",
+                  admission: "exclusive",
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
@@ -356,43 +343,73 @@ export function createSlackMessageHandler(params: {
                     turnAdoptionLifecycle?.onDeferredHeartbeat?.();
                     admissionLifecycle.onDeferredHeartbeat?.();
                   },
+                  ...(deferredHeartbeatIntervals.length > 0
+                    ? { deferredHeartbeatIntervalMs: Math.min(...deferredHeartbeatIntervals) }
+                    : {}),
                   onAbandoned: () => {
                     settlementHandedOff = true;
                     releaseClaims();
-                    // Slack has no owner-local teardown gated on core claim release.
                     void turnAdoptionLifecycle?.onAbandoned();
                     void admissionLifecycle.onAbandoned();
                   },
+                  onDropped: turnAdoptionLifecycle?.onDropped
+                    ? async (reason) => {
+                        settlementHandedOff = true;
+                        const outcomes = await Promise.allSettled(
+                          [turnAdoptionLifecycle, admissionLifecycle].map(async (lifecycle) =>
+                            lifecycle?.onDropped
+                              ? lifecycle.onDropped(reason)
+                              : lifecycle?.onAbandoned?.(),
+                          ),
+                        );
+                        const failure = outcomes.find((result) => result.status === "rejected");
+                        if (failure?.status === "rejected") {
+                          releaseClaims(failure.reason);
+                          throw failure.reason;
+                        }
+                        await commitClaims();
+                      }
+                    : undefined,
                 };
                 onPrepared?.(prepared);
-                if (surviving.length > 1) {
-                  const ids = surviving
-                    .map((entry) => entry.message.ts)
-                    .filter(Boolean) as string[];
-                  if (ids.length > 0) {
-                    prepared.ctxPayload.MessageSids = ids;
-                    prepared.ctxPayload.MessageSidFirst = ids[0];
-                    prepared.ctxPayload.MessageSidLast = ids[ids.length - 1];
-                  }
+                if (surviving.length > 1 && sourceMessageIds.length > 0) {
+                  prepared.ctxPayload.MessageSids = sourceMessageIds;
+                  prepared.ctxPayload.MessageSidFirst = sourceMessageIds[0];
+                  prepared.ctxPayload.MessageSidLast = sourceMessageIds.at(-1);
                 }
                 await dispatchPreparedSlackMessage(prepared);
                 if (!turnAdoptionLifecycle && !settlementHandedOff) {
                   await commitClaims();
                 } else if (!settlementHandedOff) {
-                  // Dispatch finished without adoption or deferral (skip/no-reply):
-                  // deliberate terminal handling, release for gate-idempotent twins.
                   releaseClaims();
                 }
+                return false;
               } catch (error) {
                 releaseClaims(error);
                 throw error;
               }
             })();
             for (const completion of completions) {
-              completion.resolve();
+              completion.resolve(refusedSilently);
             }
           } catch (error) {
-            retryEntries(error);
+            const runtimeContext = admittedContext;
+            if (
+              runtimeContext &&
+              (retry?.attempt ?? 0) < RETRYABLE_FLUSH_MAX_ATTEMPTS &&
+              error instanceof SlackMessageDispatchRetryError &&
+              !entries.some((entry) => entry.opts.eventScope || entry.opts.dispatchCompletion)
+            ) {
+              await Promise.all(
+                entries.map((entry) =>
+                  debouncer.enqueue({
+                    ...entry,
+                    retry: { attempt: (retry?.attempt ?? 0) + 1, runtimeContext },
+                  }),
+                ),
+              );
+              return;
+            }
             for (const completion of completions) {
               completion.reject(error);
             }
@@ -404,7 +421,6 @@ export function createSlackMessageHandler(params: {
       ctx.runtime.error?.(`slack inbound debounce flush failed: ${formatErrorMessage(err)}`);
     },
   });
-  // Keep cache and in-flight lookups with Bolt's client; replaced clients start fresh.
   const threadTsResolvers = new WeakMap<
     SlackEventScope["client"],
     ReturnType<typeof createSlackThreadTsResolver>
@@ -413,7 +429,7 @@ export function createSlackMessageHandler(params: {
 
   async function enqueueSlackMessage(
     message: SlackMessageEvent,
-    opts: IngressSlackMessageOptions,
+    opts: Parameters<SlackMessageHandler>[1],
   ): Promise<SlackDispatchCompletion | undefined> {
     if (opts.source === "message" && message.type !== "message") {
       return undefined;
@@ -427,8 +443,6 @@ export function createSlackMessageHandler(params: {
     ) {
       return undefined;
     }
-    // Record Slack's explicit type before thread-resolution awaits.
-    // Relay and native events can overlap; a following typeless bot event must see it.
     ctx.rememberSlackChannelType(message.channel, message.channel_type, opts.eventScope);
     trackEvent?.();
     const client = opts.eventScope?.client ?? ctx.app.client;
@@ -443,14 +457,44 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
+    let replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
+    const { channel, channel_type, thread_ts, ts } = resolvedMessage;
+    if (
+      !replyRootSessionKey &&
+      thread_ts &&
+      thread_ts !== ts &&
+      normalizeSlackChannelType(
+        channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope),
+        channel,
+      ) !== "im"
+    ) {
+      replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {
+        channelId: channel,
+        threadTs: thread_ts,
+        eventScope: opts.eventScope,
+      });
+    }
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,
       ctx.accountId,
       teamId,
     );
+    const debounceMs = resolveInboundDebounceMs({ cfg: readConfig(), channel: "slack" });
     const canDebounce =
-      !opts.eventScope && debounceMs > 0 && shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
+      !opts.eventScope &&
+      opts.source !== "block_action" &&
+      debounceMs > 0 &&
+      shouldDebounceSlackMessage(resolvedMessage, ctx.cfg);
+    let agentViewRootTs: string | undefined;
+    if (canDebounce && conversationKey && channel.startsWith("D")) {
+      if (isSlackAppContext(resolvedMessage.app_context)) {
+        await ctx.recordSlackAgentView();
+      }
+      if (await ctx.isSlackAgentView()) {
+        agentViewRootTs = ts;
+      }
+    }
     if (!canDebounce && conversationKey) {
       const pendingKeys = pendingTopLevelDebounceKeys.get(conversationKey);
       if (pendingKeys && pendingKeys.size > 0) {
@@ -465,9 +509,14 @@ export function createSlackMessageHandler(params: {
       pendingKeys.add(debounceKey);
       pendingTopLevelDebounceKeys.set(conversationKey, pendingKeys);
     }
-    const dispatchCompletion = opts.awaitDispatch ? createDeferred<void>() : undefined;
+    const dispatchCompletion = opts.awaitDispatch ? createDeferred<boolean>() : undefined;
     await debouncer.enqueue({
+      debounceMs,
+      agentViewRootTs,
+      buffered:
+        canDebounce && debounceKey ? opts.turnAdoptionLifecycle?.onDebounceBuffered?.() : undefined,
       message: resolvedMessage,
+      replyRootSessionKey,
       opts: {
         ...opts,
         ...(dispatchCompletion
@@ -485,6 +534,6 @@ export function createSlackMessageHandler(params: {
 
   return async (message, opts) => {
     const dispatchCompletion = await enqueueSlackMessage(message, opts);
-    await dispatchCompletion?.promise;
+    return (await dispatchCompletion?.promise) ?? false;
   };
 }

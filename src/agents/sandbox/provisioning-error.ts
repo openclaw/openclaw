@@ -1,3 +1,4 @@
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isTrustedSecretSurfaceUnavailableError,
@@ -6,7 +7,13 @@ import {
 
 const SANDBOX_PROVISIONING_ERROR_CODE = "sandbox_provisioning";
 
-/** Model-independent sandbox setup failure that must not consume model fallbacks. */
+export class SandboxRuntimeRetiredError extends Error {
+  constructor(readonly runtimeId: string) {
+    super(`Sandbox runtime "${runtimeId}" has been permanently released.`);
+    this.name = "SandboxRuntimeRetiredError";
+  }
+}
+
 class SandboxProvisioningError extends Error {
   readonly code = SANDBOX_PROVISIONING_ERROR_CODE;
   readonly backendId: string;
@@ -18,7 +25,6 @@ class SandboxProvisioningError extends Error {
   }
 }
 
-/** Preserve an existing typed failure or attach sandbox ownership to a backend setup error. */
 export function toSandboxProvisioningError(error: unknown, backendId: string) {
   if (error instanceof SandboxProvisioningError) {
     return error;
@@ -30,31 +36,20 @@ export function toSandboxProvisioningError(error: unknown, backendId: string) {
   return new SandboxProvisioningError(message, { backendId, cause: error });
 }
 
-/** Recognize the provisioning marker through ordinary error-wrapper cause chains. */
-export function isSandboxProvisioningError(error: unknown, seen: Set<object> = new Set()): boolean {
-  if (error instanceof SandboxProvisioningError) {
-    return true;
-  }
-  if (!error || typeof error !== "object" || seen.has(error)) {
-    return false;
-  }
-  seen.add(error);
-  const candidate = error as {
-    name?: unknown;
-    code?: unknown;
-    cause?: unknown;
-    error?: unknown;
-    errors?: unknown;
-  };
-  if (
-    candidate.name === "SandboxProvisioningError" &&
-    candidate.code === SANDBOX_PROVISIONING_ERROR_CODE
-  ) {
-    return true;
-  }
-  return [
-    candidate.cause,
-    candidate.error,
-    ...(Array.isArray(candidate.errors) ? candidate.errors : []),
-  ].some((nested) => isSandboxProvisioningError(nested, seen));
+export function isSandboxProvisioningError(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some((candidate) => {
+    try {
+      return (
+        candidate instanceof SandboxProvisioningError ||
+        (candidate !== null &&
+          typeof candidate === "object" &&
+          "name" in candidate &&
+          candidate.name === "SandboxProvisioningError" &&
+          "code" in candidate &&
+          candidate.code === SANDBOX_PROVISIONING_ERROR_CODE)
+      );
+    } catch {
+      return false;
+    }
+  });
 }

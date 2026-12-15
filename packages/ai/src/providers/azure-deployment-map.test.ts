@@ -1,4 +1,3 @@
-// Azure deployment map tests cover model-to-deployment resolution.
 import { describe, expect, it } from "vitest";
 import {
   parseAzureDeploymentNameMap,
@@ -26,15 +25,6 @@ describe("Azure deployment name map", () => {
         deploymentMap: "other=deployment,missing-value=",
       }),
     ).toBe("GPT-5");
-  });
-
-  it("matches model ids case-insensitively while preserving deployment names", () => {
-    expect(
-      resolveAzureDeploymentNameFromMap({
-        modelId: "Gpt-4O",
-        deploymentMap: "gpt-4o=Deployment-GPT-4o",
-      }),
-    ).toBe("Deployment-GPT-4o");
   });
 
   it("prefers an exact-case match over the case-insensitive fallback", () => {

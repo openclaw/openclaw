@@ -1,61 +1,92 @@
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { normalizeBasePath } from "../app-route-paths.ts";
+import { fetchWithControlUiAuth } from "../app/control-ui-auth.ts";
+import { isConfiguredUiDevGateway } from "../dev-gateway.ts";
 
-// Gateway startup owns connection context; avatar presentation stays in lazy views.
 let appGatewayOrigin: string | null = null;
 let appGatewayResourceBasePath = "";
-let appGatewayAuthHeader: string | null = null;
-// More than one cache is keyed by the Gateway HTTP context (avatars,
-// geolocation), so every subscriber must be notified on a switch. A single slot
-// would silently drop whichever registered first.
-const gatewayContextResets = new Set<() => void>();
+let appGatewayAuthTokens: readonly string[] = [];
+let appGatewayStorageScope: string | undefined;
+let gatewayRequests = new AbortController();
+const gatewayContextResets = createChangeListeners();
 
-export function registerAvatarGatewayReset(reset: () => void): void {
-  gatewayContextResets.add(reset);
-}
+export const registerAvatarGatewayReset = gatewayContextResets.subscribe;
 
 export function readAvatarGatewayContext() {
   return {
     origin: appGatewayOrigin,
     resourceBasePath: appGatewayResourceBasePath,
-    authHeader: appGatewayAuthHeader,
+    authTokens: appGatewayAuthTokens,
+    storageScope: appGatewayStorageScope,
   };
 }
 
-function toHttpOrigin(url: string | null | undefined): string | null {
-  if (!url) {
-    return null;
+export async function fetchGatewayContextResource(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const origin = appGatewayOrigin ?? globalThis.location?.origin ?? "http://localhost";
+  if (new URL(url, origin).origin !== origin) {
+    throw new Error("Resource must belong to the connected Gateway");
   }
-  try {
-    const parsed = new URL(url);
-    const scheme =
-      parsed.protocol === "wss:" ? "https:" : parsed.protocol === "ws:" ? "http:" : parsed.protocol;
-    return `${scheme}//${parsed.host}`;
-  } catch {
-    return null;
+  const requestSignal = AbortSignal.any([
+    gatewayRequests.signal,
+    AbortSignal.timeout(timeoutMs),
+    ...(signal ? [signal] : []),
+  ]);
+  const response = await fetchWithControlUiAuth(
+    url,
+    { credentials: "include", signal: requestSignal },
+    appGatewayAuthTokens,
+    () => true,
+  );
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel();
+    throw new Error("Gateway credentials rejected");
   }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+  }
+  return response;
 }
 
-/** Keeps avatar routes, credentials, and cached images scoped to the current gateway. */
+function toHttpOrigin(url: string | null | undefined): string | null {
+  const parsed = url ? URL.parse(url) : null;
+  if (!parsed) {
+    return null;
+  }
+  const scheme =
+    parsed.protocol === "wss:" ? "https:" : parsed.protocol === "ws:" ? "http:" : parsed.protocol;
+  return `${scheme}//${parsed.host}`;
+}
+
 export function setAvatarGatewayOrigin(
   gatewayUrl: string | null | undefined,
-  authHeader: string | null = null,
+  authTokens: readonly string[] = [],
   resourceBasePath = "",
+  storageScope?: string,
 ): void {
-  const nextOrigin = toHttpOrigin(gatewayUrl);
+  const nextOrigin =
+    gatewayUrl && isConfiguredUiDevGateway(gatewayUrl)
+      ? (globalThis.location?.origin ?? null)
+      : toHttpOrigin(gatewayUrl);
   const documentOrigin = globalThis.location?.origin;
   const nextResourceBasePath =
     nextOrigin && documentOrigin === nextOrigin ? normalizeBasePath(resourceBasePath) : "";
-  const nextAuthHeader = authHeader?.trim() || null;
   if (
     appGatewayOrigin !== nextOrigin ||
     appGatewayResourceBasePath !== nextResourceBasePath ||
-    appGatewayAuthHeader !== nextAuthHeader
+    (appGatewayStorageScope !== undefined && appGatewayStorageScope !== storageScope) ||
+    appGatewayAuthTokens.length !== authTokens.length ||
+    appGatewayAuthTokens.some((token, index) => token !== authTokens[index])
   ) {
-    for (const reset of gatewayContextResets) {
-      reset();
-    }
+    gatewayRequests.abort();
+    gatewayRequests = new AbortController();
+    gatewayContextResets.publish();
   }
   appGatewayOrigin = nextOrigin;
   appGatewayResourceBasePath = nextResourceBasePath;
-  appGatewayAuthHeader = nextAuthHeader;
+  appGatewayAuthTokens = [...authTokens];
+  appGatewayStorageScope = storageScope;
 }

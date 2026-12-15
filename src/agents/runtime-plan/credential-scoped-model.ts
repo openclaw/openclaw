@@ -1,28 +1,16 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { shouldPreferProviderRuntimeResolvedModel } from "../../plugins/provider-runtime.js";
+import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
   resolveProviderModelMaterializationAuthMode,
-  resolveProviderModelRouteAuthRequirement,
   type ProviderModelRouteMaterializationAuthMode,
 } from "../provider-model-route-auth.js";
-import { materializePreparedRuntimeModel } from "./materialize-model.js";
-import {
-  agentRuntimeAuthPlanMatchesTarget,
-  type PreparedAgentRuntimeAuthAttempt,
-} from "./prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "./types.js";
-
-type RuntimeRouteModel = {
-  provider?: string;
-  id?: string;
-  api?: string | null;
-  baseUrl?: string;
-};
-
-type RuntimeModelAuthSelection =
-  | { authProfileId: string }
-  | { authProfileMode: ProviderModelRouteMaterializationAuthMode }
-  | undefined;
+import { materializePreparedRuntimeModel, type RuntimeRouteModel } from "./materialize-model.js";
+import { agentRuntimeAuthPlanMatchesTarget } from "./prepare-auth.js";
+import type { PreparedAgentRuntimeAuthAttempt, AgentRuntimeAuthPlan } from "./types.js";
 
 export function providerUsesCredentialScopedModelMetadata(params: {
   provider: string;
@@ -47,7 +35,6 @@ export function providerUsesCredentialScopedModelMetadata(params: {
   });
 }
 
-/** Reuses forwarded model auth only when the prepared plan owns the exact target. */
 export function resolveReusableRuntimeModelAuth(params: {
   plan?: AgentRuntimeAuthPlan;
   provider: string;
@@ -56,7 +43,10 @@ export function resolveReusableRuntimeModelAuth(params: {
 }): {
   plan?: AgentRuntimeAuthPlan;
   authProfileId?: string;
-  modelAuth: RuntimeModelAuthSelection;
+  modelAuth:
+    | { authProfileId: string }
+    | { authProfileMode: ProviderModelRouteMaterializationAuthMode }
+    | undefined;
 } {
   const plan =
     params.plan &&
@@ -77,7 +67,6 @@ export function resolveReusableRuntimeModelAuth(params: {
   return { plan, authProfileId, modelAuth };
 }
 
-/** Direct auth after a profile attempt must drop credential-scoped model metadata. */
 export function shouldForceDirectAuthFallbackModelResolve(params: {
   attempt: PreparedAgentRuntimeAuthAttempt;
   priorProfileAttempted: boolean;
@@ -85,7 +74,6 @@ export function shouldForceDirectAuthFallbackModelResolve(params: {
   return params.attempt.kind === "direct" && params.priorProfileAttempted;
 }
 
-/** Re-resolves when the selected profile or direct credential can change provider metadata. */
 function shouldForceCredentialScopedModelResolve(
   plan: Pick<AgentRuntimeAuthPlan, "forwardedAuthProfileId" | "selectedAuthMode">,
   requestedProfileId?: string,
@@ -98,22 +86,6 @@ function shouldForceCredentialScopedModelResolve(
   );
 }
 
-/** Re-resolves metadata whenever the prepared credential can change provider limits. */
-function shouldMaterializeAuthPlanModel(
-  plan: Pick<AgentRuntimeAuthPlan, "forwardedAuthProfileId" | "modelRoute" | "selectedAuthMode">,
-  requestedProfileId?: string,
-  providerUsesProfileScopedModelMetadata = false,
-): boolean {
-  return Boolean(
-    plan.modelRoute ||
-    shouldForceCredentialScopedModelResolve(
-      plan,
-      requestedProfileId,
-      providerUsesProfileScopedModelMetadata,
-    ),
-  );
-}
-
 export function resolveCredentialScopedAuthAttemptModelDecision(params: {
   attempt: PreparedAgentRuntimeAuthAttempt;
   priorProfileAttempted: boolean;
@@ -122,18 +94,24 @@ export function resolveCredentialScopedAuthAttemptModelDecision(params: {
 }) {
   const forceResolve = shouldForceDirectAuthFallbackModelResolve(params);
   const shouldMaterialize =
-    shouldMaterializeAuthPlanModel(
+    Boolean(params.attempt.plan.modelRoute) ||
+    shouldForceCredentialScopedModelResolve(
       params.attempt.plan,
       params.requestedProfileId,
       params.providerUsesProfileScopedModelMetadata,
-    ) || forceResolve;
+    ) ||
+    forceResolve;
   return {
     forceResolve,
     shouldMaterialize,
     authRequirement:
       params.attempt.plan.modelRoute?.authRequirement ??
       (shouldMaterialize && params.providerUsesProfileScopedModelMetadata
-        ? resolveProviderModelRouteAuthRequirement(params.attempt.plan.selectedAuthMode)
+        ? (resolveProviderModelAuthPolicy({
+            provider: params.attempt.plan.providerForAuth,
+            mode: params.attempt.plan.selectedAuthMode,
+            authFlow: params.attempt.plan.selectedAuthFlow,
+          }).authRequirement ?? undefined)
         : undefined),
   };
 }
@@ -151,19 +129,21 @@ export function hasPreparedAuthAttemptModelMetadata(params: {
   );
 }
 
+const ROUTE_MODEL_MEMO_MAX_ENTRIES = 64;
+
 export function createPreparedRuntimeModelMaterializer<Model extends RuntimeRouteModel>(params: {
   provider: string;
   modelId: string;
   config?: OpenClawConfig;
+  workspaceDir?: string;
+  metadataSnapshot?: PluginMetadataSnapshot;
   getModel(): Model;
   nativeModelOwned: boolean;
   requestedProfileId?: string;
   providerUsesProfileScopedModelMetadata: boolean;
-  resolveModel(request: {
-    config: OpenClawConfig;
-    authProfileId?: string;
-    authProfileMode?: ProviderModelRouteMaterializationAuthMode;
-  }): Promise<{ model?: Model | null; error?: string }>;
+  providerOwnsDynamicModelRefresh?: boolean;
+  generationRouteModelMemo?: Map<string, Promise<Model>>;
+  resolveModel: Parameters<typeof materializePreparedRuntimeModel<Model>>[0]["resolveModel"];
 }) {
   const materializedRouteModels = new WeakMap<AgentRuntimeAuthPlan, Promise<Model>>();
   const materializeUncached = async (
@@ -171,8 +151,6 @@ export function createPreparedRuntimeModelMaterializer<Model extends RuntimeRout
     forceResolve = false,
   ): Promise<Model> => {
     const model = params.getModel();
-    // Native harness sessions own their model tuple. Route preparation may
-    // attest auth/transport, but must not rediscover or replace that model.
     if (params.nativeModelOwned) {
       return model;
     }
@@ -182,9 +160,9 @@ export function createPreparedRuntimeModelMaterializer<Model extends RuntimeRout
         provider: params.provider,
         modelId: params.modelId,
         config: params.config,
+        workspaceDir: params.workspaceDir,
+        metadataSnapshot: params.metadataSnapshot,
         model,
-        // Credential-scoped providers must replace metadata whenever the
-        // prepared profile or direct auth source changes.
         forceResolve:
           forceResolve ||
           shouldForceCredentialScopedModelResolve(
@@ -197,17 +175,50 @@ export function createPreparedRuntimeModelMaterializer<Model extends RuntimeRout
     );
   };
   const materialize = (plan: AgentRuntimeAuthPlan): Promise<Model> => {
-    if (!plan.modelRoute) {
+    const willResolve = shouldForceCredentialScopedModelResolve(
+      plan,
+      params.requestedProfileId,
+      params.providerUsesProfileScopedModelMetadata,
+    );
+    const memo =
+      params.nativeModelOwned || !willResolve || params.providerOwnsDynamicModelRefresh
+        ? undefined
+        : params.generationRouteModelMemo;
+    if (!plan.modelRoute && !memo) {
       return materializeUncached(plan);
     }
-    const cached = materializedRouteModels.get(plan);
-    if (cached) {
-      return cached;
+    if (plan.modelRoute) {
+      const cached = materializedRouteModels.get(plan);
+      if (cached) {
+        return cached;
+      }
     }
-    // Prepared plans are immutable within one run. Carry their exact model
-    // tuple into auth initialization instead of repeating provider discovery.
-    const materialized = materializeUncached(plan);
-    materializedRouteModels.set(plan, materialized);
+    const route = memo ? plan.modelRoute : undefined;
+    const materialized = memo
+      ? getOrCreatePromise(
+          memo,
+          JSON.stringify([
+            params.provider,
+            params.modelId,
+            plan.forwardedAuthProfileId ?? "",
+            plan.selectedAuthMode ?? "",
+            plan.selectedAuthFlow ?? "",
+            route?.api ?? "",
+            route?.baseUrl ?? "",
+            route?.authRequirement ?? "",
+            params.requestedProfileId?.trim() ?? "",
+            params.providerUsesProfileScopedModelMetadata,
+          ]),
+          () => {
+            pruneMapToMaxSize(memo, ROUTE_MODEL_MEMO_MAX_ENTRIES - 1);
+            return materializeUncached(plan);
+          },
+          { cacheRejections: false },
+        )
+      : materializeUncached(plan);
+    if (plan.modelRoute) {
+      materializedRouteModels.set(plan, materialized);
+    }
     return materialized;
   };
   return { materialize, materializeUncached };

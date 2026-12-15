@@ -34,7 +34,6 @@ type MockHttpInterceptor = {
   requestBody?: MockHttpValueMatcher;
   requestHeaders?: MockHttpHeaderMatcher;
   reply: MockHttpReply | Error;
-  times?: number;
 };
 
 type MockHttp = {
@@ -55,7 +54,6 @@ function replyHeaders(reply: MockHttpReply): MockHttpHeaders {
   return headers;
 }
 
-/** Creates an explicit lifecycle for tests that cannot use Vitest hooks. */
 export function createMockHttp(): MockHttp {
   let agent: MockAgent | undefined;
   let previousDispatcher: ReturnType<typeof getGlobalDispatcher> | undefined;
@@ -78,7 +76,6 @@ export function createMockHttp(): MockHttp {
       agent = new MockAgent({ enableCallHistory: true });
       agent.disableNetConnect();
       setGlobalDispatcher(agent);
-      // Node's DOM fetch type and root undici's fetch type use different iterator declarations.
       globalThis.fetch = undiciFetch as unknown as typeof globalThis.fetch;
     },
     intercept(params) {
@@ -93,16 +90,14 @@ export function createMockHttp(): MockHttp {
         ...(params.requestBody === undefined ? {} : { body: params.requestBody }),
         ...(params.requestHeaders === undefined ? {} : { headers: params.requestHeaders }),
       });
-      const scope =
-        params.reply instanceof Error
-          ? interceptor.replyWithError(params.reply)
-          : interceptor.reply(
-              params.reply.status ?? 200,
-              "json" in params.reply ? JSON.stringify(params.reply.json) : params.reply.body,
-              { headers: replyHeaders(params.reply) },
-            );
-      if (params.times !== undefined) {
-        scope.times(params.times);
+      if (params.reply instanceof Error) {
+        interceptor.replyWithError(params.reply);
+      } else {
+        interceptor.reply(
+          params.reply.status ?? 200,
+          "json" in params.reply ? JSON.stringify(params.reply.json) : params.reply.body,
+          { headers: replyHeaders(params.reply) },
+        );
       }
     },
     requests() {
@@ -121,7 +116,6 @@ export function createMockHttp(): MockHttp {
       try {
         currentAgent.assertNoPendingInterceptors();
       } finally {
-        // Global dispatcher state outlives Vitest modules under --isolate=false.
         globalThis.fetch = fetch;
         setGlobalDispatcher(dispatcher);
         await currentAgent.close();
@@ -130,7 +124,6 @@ export function createMockHttp(): MockHttp {
   };
 }
 
-/** Installs a fresh, network-disabled MockAgent for every test in the current suite. */
 export function useMockHttp(): MockHttp {
   const mockHttp = createMockHttp();
   beforeEach(() => mockHttp.setup());

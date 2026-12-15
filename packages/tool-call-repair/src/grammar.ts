@@ -1,23 +1,16 @@
-/** Legacy marker some models emit after a serialized JSON tool request. */
 export const END_TOOL_REQUEST = "[END_TOOL_REQUEST]";
-/** Harmony stream marker that introduces the target channel before a tool call. */
 export const HARMONY_CHANNEL_MARKER = "<|channel|>";
-/** Harmony stream marker that may separate the header from the JSON payload. */
 export const HARMONY_MESSAGE_MARKER = "<|message|>";
-/** Harmony stream marker that may close a serialized tool-call payload. */
 export const HARMONY_CALL_MARKER = "<|call|>";
 
-/** Tool names in bracket/plain-text repairs intentionally match provider-safe ids only. */
 export function isPlainTextToolNameChar(char: string | undefined): boolean {
   return Boolean(char && /[A-Za-z0-9_-]/.test(char));
 }
 
-/** XML-ish function tags allow namespace punctuation used by some model families. */
 export function isXmlishNameChar(char: string | undefined): boolean {
   return Boolean(char && /[A-Za-z0-9_.:-]/.test(char));
 }
 
-/** Skips spaces and tabs only, preserving line boundaries for grammar decisions. */
 export function skipHorizontalWhitespace(text: string, start: number): number {
   let index = start;
   while (index < text.length && (text[index] === " " || text[index] === "\t")) {
@@ -26,7 +19,6 @@ export function skipHorizontalWhitespace(text: string, start: number): number {
   return index;
 }
 
-/** Skips indentation whitespace without crossing the current line boundary. */
 export function skipLineIndentation(text: string, start: number): number {
   let index = start;
   while (index < text.length && /[^\S\r\n]/u.test(text[index] ?? "")) {
@@ -35,7 +27,6 @@ export function skipLineIndentation(text: string, start: number): number {
   return index;
 }
 
-/** Skips all JavaScript whitespace when line structure is no longer meaningful. */
 export function skipWhitespace(text: string, start: number): number {
   let index = start;
   while (index < text.length && /\s/.test(text[index] ?? "")) {
@@ -44,7 +35,6 @@ export function skipWhitespace(text: string, start: number): number {
   return index;
 }
 
-/** Consumes either Unix or Windows line endings and returns the first offset after them. */
 export function consumeLineBreak(text: string, start: number): number | null {
   if (text[start] === "\r") {
     return text[start + 1] === "\n" ? start + 2 : start + 1;
@@ -57,7 +47,6 @@ export function consumeLineBreak(text: string, start: number): number | null {
 
 export type StructuralLineBreakOptions = {
   lineBreakOffsets: ReadonlySet<number>;
-  usedLineBreakOffsets?: Set<number>;
 };
 
 export function consumeStructuralLineBreakAfterHorizontalWhitespace(
@@ -72,7 +61,6 @@ export function consumeStructuralLineBreakAfterHorizontalWhitespace(
   }
   for (let offset = start; offset <= right; offset += 1) {
     if (options?.lineBreakOffsets.has(offset)) {
-      options.usedLineBreakOffsets?.add(offset);
       return offset;
     }
   }
@@ -81,7 +69,6 @@ export function consumeStructuralLineBreakAfterHorizontalWhitespace(
 
 const utf8Encoder = new TextEncoder();
 
-/** Returns the encoded byte length when a source span stays within its serialized limit. */
 export function utf8ByteLengthWithinLimit(
   text: string,
   start: number,
@@ -110,7 +97,6 @@ type XmlishToolCallCandidate = {
 };
 export type XmlishToolCallScan =
   | { at: number; candidate?: XmlishToolCallCandidate; kind: "invalid" }
-  // `completeEnd` is safe for static stripping only; the prefix remains non-executable.
   | { candidate?: XmlishToolCallCandidate; completeEnd?: number; kind: "prefix" }
   | (XmlishToolCallCandidate & {
       end: number;
@@ -153,7 +139,18 @@ export function indexOfAsciiMarkerIgnoreCase(text: string, marker: string, start
   return -1;
 }
 
-/** Uncapped structural scan shared by parsing, stripping, and stream buffering. */
+export function scanToolCallNameEnd(
+  text: string,
+  start: number,
+  isNameChar = isXmlishNameChar,
+): number {
+  let end = start;
+  while (isNameChar(text[end]) && end - start < 121) {
+    end += 1;
+  }
+  return end;
+}
+
 export function scanXmlishToolCall(
   text: string,
   start = 0,
@@ -175,9 +172,7 @@ export function scanXmlishToolCall(
     }
     cursor += FUNCTION_OPEN.length;
     const nameStart = cursor;
-    while (isXmlishNameChar(text[cursor]) && cursor - nameStart < 121) {
-      cursor += 1;
-    }
+    cursor = scanToolCallNameEnd(text, nameStart);
     name = { start: nameStart, end: cursor };
     syntax = "function";
     if (cursor - nameStart > 120) {
@@ -193,9 +188,7 @@ export function scanXmlishToolCall(
   } else if (text[cursor] === "[") {
     cursor += 1;
     const firstNameStart = cursor;
-    while (isPlainTextToolNameChar(text[cursor]) && cursor - firstNameStart < 121) {
-      cursor += 1;
-    }
+    cursor = scanToolCallNameEnd(text, firstNameStart, isPlainTextToolNameChar);
     if (cursor - firstNameStart > 120) {
       return { kind: "invalid", at: cursor };
     }
@@ -209,9 +202,7 @@ export function scanXmlishToolCall(
       syntax = "tool-bracket";
       cursor += 1;
       const nameStart = cursor;
-      while (isPlainTextToolNameChar(text[cursor]) && cursor - nameStart < 121) {
-        cursor += 1;
-      }
+      cursor = scanToolCallNameEnd(text, nameStart, isPlainTextToolNameChar);
       name = { start: nameStart, end: cursor };
       if (cursor - nameStart > 120) {
         return { kind: "invalid", at: cursor };
@@ -283,10 +274,7 @@ export function scanXmlishToolCall(
     }
     if (startsWithAsciiMarkerIgnoreCase(text, markerStart, PARAMETER_OPEN)) {
       const nameStart = markerStart + PARAMETER_OPEN.length;
-      let nameEnd = nameStart;
-      while (isXmlishNameChar(text[nameEnd]) && nameEnd - nameStart < 121) {
-        nameEnd += 1;
-      }
+      const nameEnd = scanToolCallNameEnd(text, nameStart);
       if (nameEnd - nameStart > 120) {
         return { kind: "invalid", at: markerStart, candidate: candidate(markerStart) };
       }
@@ -318,4 +306,41 @@ export function scanXmlishToolCall(
     }
     return { kind: "invalid", at: markerStart, candidate: candidate(markerStart) };
   }
+}
+
+export type JsonObjectScanState = {
+  depth: number;
+  escaped: boolean;
+  inString: boolean;
+};
+
+export function scanJsonObject(
+  text: string,
+  start: number,
+  state: JsonObjectScanState = { depth: 0, escaped: false, inString: false },
+): { end: number; kind: "complete" | "prefix"; state: JsonObjectScanState } {
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (state.inString) {
+      if (state.escaped) {
+        state.escaped = false;
+      } else if (char === "\\") {
+        state.escaped = true;
+      } else if (char === '"') {
+        state.inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      state.inString = true;
+    } else if (char === "{") {
+      state.depth += 1;
+    } else if (char === "}") {
+      state.depth -= 1;
+      if (state.depth === 0) {
+        return { kind: "complete", end: index + 1, state };
+      }
+    }
+  }
+  return { kind: "prefix", end: text.length, state };
 }

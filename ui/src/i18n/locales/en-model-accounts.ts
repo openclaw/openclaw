@@ -1,0 +1,84 @@
+import type { TranslationMap } from "../lib/types.ts";
+import { registerModelAccountListEnglish } from "./en-model-account-list.ts";
+import { en } from "./en.ts";
+
+const accountList = registerModelAccountListEnglish.catalog.profilePage.modelAccounts;
+const enModelAccounts = {
+  profilePage: {
+    modelAccounts: {
+      title: "Saved accounts",
+      addAccount: "Add account",
+      provider: "Provider",
+      method: "Sign-in method",
+      noMethods: "No personal sign-in methods are available. Ask your admin for help.",
+      gateway: "Gateway",
+      gatewayUnavailable: "Address unavailable",
+      person: "Person",
+      currentPerson: "Current person",
+      noPerson: "Not identified",
+      personalDescription:
+        "Sign-in saves an account for this person on this Gateway. Shared and agent accounts stay unchanged.",
+      signInUnavailable: "Sign-in unavailable",
+      connectionSettings: "Connection settings",
+      unavailable: {
+        identity:
+          "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use.",
+        write:
+          "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway.",
+        profile: "Your profile hasn’t loaded. Use Refresh at the top of this page to try again.",
+        disconnected: "Reconnect to the Gateway to add or change accounts.",
+      },
+      description: "Choose the default account for new sessions.",
+      descriptionMore:
+        "Existing sessions keep their account choice. Shared fallback rules still apply; this preference isn’t a billing guarantee.",
+      empty: "No personal default selected. New sessions use the shared default account.",
+      linkedStatus: "New session default",
+      gatewayAccount: "Account",
+      savedAccounts: "Saved accounts",
+      loadMore: accountList.loadMore,
+      inventoryFailed: accountList.inventoryFailed,
+      authTypes: {
+        oauth: "Browser sign-in · saved account",
+        token: "Token · saved account",
+        api_key: "API key · saved account",
+      },
+      checkStatusAction: "Check status",
+      actionFailed: "Couldn’t update saved accounts. Try again.",
+      signInFailed: "Sign-in is still in progress.",
+      statusFailed: "Couldn’t check sign-in status. Select Check status or Cancel.",
+      statusTimedOut: "Sign-in hasn’t finished. Check its status or cancel and sign in again.",
+      notices: {
+        connected: "Account added.",
+        cancelled: "Sign-in canceled. This attempt didn’t add an account.",
+        expired: "This sign-in attempt is no longer available. Use Add account to start a new one.",
+        selected: "Default updated for new sessions. Existing sessions are unchanged.",
+        cleared:
+          "New sessions use the shared default for this provider. Saved accounts and existing sessions are unchanged.",
+      },
+      connectErrors: {
+        exchange:
+          "OpenClaw couldn’t finish the provider sign-in. Use Add account to start a new attempt.",
+        identity:
+          "OpenClaw couldn’t verify the account for this provider. Use Add account to start a new sign-in.",
+        authority:
+          "Couldn’t finish sign-in because your access changed. Reconnect to the Gateway and try again.",
+        unavailable: "Couldn’t save the account. Sign in again or ask your admin for help.",
+      },
+      inputLabel: "Use an existing shared account",
+      inputDescription:
+        "Admin only: choose an existing shared account for this person’s new sessions. This doesn’t sign in or change the saved account.",
+      inputPlaceholder: "openai:alice",
+      linkAction: "Use for new sessions",
+      unlinkAction: "Use shared default",
+      connectAction: "Sign in",
+      cancelAction: "Cancel",
+    },
+  },
+} satisfies TranslationMap;
+
+export const registerModelAccountsEnglish = Object.assign(
+  () => {
+    en.profilePage = Object.assign({}, en.profilePage, enModelAccounts.profilePage);
+  },
+  { catalog: enModelAccounts },
+);

@@ -1,22 +1,24 @@
 import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import {
   listRuntimePluginIdsFromRegistry,
-  registryMatchesManifestPluginIds,
+  createRuntimePluginManifestLookup,
 } from "../plugins/active-runtime-registry.js";
-import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import {
-  getActivePluginRegistry,
-  getActivePluginRegistryWorkspaceDir,
-  getActivePluginRuntimeSubagentMode,
-} from "../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { getReusablePluginRuntimeActivation } from "../plugins/runtime/load-context.js";
 import { prepareOwnedPluginLoadContext } from "./prepared-model-runtime.plugin-context.js";
+import type { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
-import { loadAgentRuntimePluginRegistryHandle } from "./runtime-plugins.js";
+import { retainRuntimePluginWork } from "./runtime-plugin-work.js";
+import {
+  loadAgentRuntimePluginRegistryHandle,
+  loadAgentRuntimePluginRegistryHandleAsync,
+} from "./runtime-plugins.js";
 
 type PreparedInboundRegistryInput = Pick<
   PreparedModelRuntimeInput,
@@ -26,8 +28,10 @@ type PreparedInboundRegistryInput = Pick<
 export type PreparedInboundRegistryLoader = (
   input: PreparedInboundRegistryInput,
   metadataSnapshot: PluginMetadataSnapshot,
-  configuredHarnessRuntimes?: readonly string[],
-) => PluginRegistry;
+  getConfiguredHarnessRuntimes?: () => readonly string[],
+  onPrimaryRegistry?: (registry: PluginRegistry) => void,
+  onRegistryReady?: (registry: PluginRegistry) => void,
+) => Promise<PluginRegistry>;
 
 function inboundRegistryIdentity(input: PreparedInboundRegistryInput): string {
   return JSON.stringify({
@@ -38,17 +42,15 @@ function inboundRegistryIdentity(input: PreparedInboundRegistryInput): string {
   });
 }
 
-/** Groups model-selected workspace facts while keeping generic inbound identity narrower. */
 export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntimeInput): string {
   return JSON.stringify({
     config: hashRuntimeConfigValue(input.config),
     env: hashRuntimeConfigValue(input.env ?? process.env),
     readOnly: input.readOnly === true,
     loadRuntimePlugins: input.loadRuntimePlugins === true,
+    runtimePluginPurpose: input.runtimePluginPurpose,
     workspaceDir: input.workspaceDir,
     allowGatewaySubagentBinding: input.allowGatewaySubagentBinding === true,
-    // Normalization already resolves each model to its runtime. The workspace
-    // registry depends on provider/runtime ownership, not the model id itself.
     runtimePluginSelections: input.runtimePluginSelections?.map(({ provider, runtime }) => ({
       provider,
       runtime,
@@ -56,116 +58,206 @@ export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntim
   });
 }
 
-/** Loads generic plugin facts without acquiring model, catalog, or credential state. */
-export function loadPreparedInboundPluginRegistry(
+function resolveLendingGatewayRegistry(
   input: PreparedInboundRegistryInput,
-  metadataSnapshot = prepareOwnedPluginLoadContext(input, input.env ?? process.env, undefined),
-  configuredHarnessRuntimes?: readonly string[],
-): PluginRegistry {
-  const activeRegistry = getActivePluginRegistry();
-  // Identity is the generation authority. Manifest equivalence alone could let a
-  // stale active registry satisfy a newer bundled snapshot.
+): PluginRegistry | undefined {
+  if (input.allowGatewaySubagentBinding !== true || input.env !== undefined) {
+    return undefined;
+  }
+  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  return requestRegistry && getPluginRegistryGatewayOwner(requestRegistry)?.current();
+}
+
+function resolveInboundRegistryLoad(
+  input: PreparedInboundRegistryInput,
+  metadataSnapshot: PluginMetadataSnapshot,
+  getConfiguredHarnessRuntimes?: () => readonly string[],
+) {
+  const env = input.env ?? process.env;
+  const gatewayRegistry = resolveLendingGatewayRegistry(input);
   const reusableGatewayRegistry =
-    input.allowGatewaySubagentBinding === true &&
-    input.env === undefined &&
-    getActivePluginRuntimeSubagentMode() === "gateway-bindable" &&
-    activeRegistry &&
-    getActivePluginRegistryWorkspaceDir() === metadataSnapshot.workspaceDir &&
-    getCurrentPluginMetadataSnapshot({
+    gatewayRegistry &&
+    getReusablePluginRuntimeActivation(gatewayRegistry, {
       config: input.config,
+      env: process.env,
       workspaceDir: metadataSnapshot.workspaceDir,
-      allowWorkspaceScopedSnapshot: true,
-    }) === metadataSnapshot &&
-    registryMatchesManifestPluginIds(
-      activeRegistry,
-      metadataSnapshot.manifestRegistry.plugins,
-      listRuntimePluginIdsFromRegistry(activeRegistry),
+      metadataSnapshot,
+    }) &&
+    listRuntimePluginIdsFromRegistry(gatewayRegistry).every(
+      createRuntimePluginManifestLookup(gatewayRegistry, metadataSnapshot.manifestRegistry.plugins),
     )
-      ? activeRegistry
+      ? gatewayRegistry
       : undefined;
-  const registry =
-    reusableGatewayRegistry ??
-    loadAgentRuntimePluginRegistryHandle({
+  return {
+    reusableGatewayRegistry,
+    params: {
       config: input.config,
-      env: input.env ?? process.env,
+      env,
       ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
       ...(input.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true } : {}),
       metadataSnapshot,
       preferBuiltPluginArtifacts: true,
-      configuredHarnessRuntimes,
-    });
-  prepareOwnedPluginLoadContext(input, input.env ?? process.env, registry, metadataSnapshot, true);
-  return registry;
-}
-
-/** Creates one lifecycle-batch loader that shares exact generic registry identities. */
-export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLoader {
-  const registries = new Map<
-    string,
-    { metadataSnapshot: PluginMetadataSnapshot; registry: PluginRegistry }
-  >();
-  return (input, metadataSnapshot, configuredHarnessRuntimes) => {
-    const key = inboundRegistryIdentity(input);
-    const existing = registries.get(key);
-    if (existing?.metadataSnapshot === metadataSnapshot) {
-      return existing.registry;
-    }
-    const registry = loadPreparedInboundPluginRegistry(
-      input,
-      metadataSnapshot,
-      configuredHarnessRuntimes,
-    );
-    registries.set(key, { metadataSnapshot, registry });
-    return registry;
+      getConfiguredHarnessRuntimes,
+      borrowRegistry: gatewayRegistry,
+    },
   };
 }
 
-/** Prepares distinct generic-inbound and model-selected registries for one workspace generation. */
-export function prepareWorkspacePluginRegistries(
+export function loadPreparedInboundPluginRegistry(
+  input: PreparedInboundRegistryInput,
+  metadataSnapshot = prepareOwnedPluginLoadContext(input, input.env ?? process.env, undefined),
+  getConfiguredHarnessRuntimes?: () => readonly string[],
+  onPrimaryRegistry?: (registry: PluginRegistry) => void,
+): PluginRegistry {
+  const { reusableGatewayRegistry, params } = resolveInboundRegistryLoad(
+    input,
+    metadataSnapshot,
+    getConfiguredHarnessRuntimes,
+  );
+  const registry =
+    reusableGatewayRegistry ?? loadAgentRuntimePluginRegistryHandle(params, onPrimaryRegistry);
+  if (reusableGatewayRegistry) {
+    onPrimaryRegistry?.(reusableGatewayRegistry);
+  }
+  prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
+  return registry;
+}
+
+export function createPreparedInboundRegistryLoader(): PreparedInboundRegistryLoader {
+  const registries = new Map<
+    string,
+    {
+      metadataSnapshot: PluginMetadataSnapshot;
+      registry: PluginRegistry;
+      primaryRegistry: PluginRegistry;
+    }
+  >();
+  return async (
+    input,
+    metadataSnapshot,
+    getConfiguredHarnessRuntimes,
+    onPrimaryRegistry,
+    onRegistryReady,
+  ) => {
+    const key = inboundRegistryIdentity(input);
+    const existing = registries.get(key);
+    if (existing?.metadataSnapshot === metadataSnapshot) {
+      onPrimaryRegistry?.(existing.primaryRegistry);
+      onRegistryReady?.(existing.registry);
+      return existing.registry;
+    }
+    const { reusableGatewayRegistry, params } = resolveInboundRegistryLoad(
+      input,
+      metadataSnapshot,
+      getConfiguredHarnessRuntimes,
+    );
+    const releaseLender =
+      params.borrowRegistry && !reusableGatewayRegistry
+        ? retainRuntimePluginWork([params.borrowRegistry], "registry-construction")
+        : undefined;
+    try {
+      let sourceRegistry: PluginRegistry | undefined;
+      const registry =
+        reusableGatewayRegistry ??
+        (await loadAgentRuntimePluginRegistryHandleAsync(params, (source) => {
+          sourceRegistry = source;
+        }));
+      prepareOwnedPluginLoadContext(input, params.env, registry, metadataSnapshot, true);
+      onRegistryReady?.(registry);
+      const primaryRegistry = sourceRegistry ?? registry;
+      registries.set(key, { metadataSnapshot, registry, primaryRegistry });
+      onPrimaryRegistry?.(primaryRegistry);
+      return registry;
+    } finally {
+      releaseLender?.();
+    }
+  };
+}
+
+type PreparedWorkspacePluginRegistries = {
+  runtimePluginRegistry?: PluginRegistry;
+  inboundPluginRegistry?: PluginRegistry;
+  primaryRegistry?: PluginRegistry;
+};
+
+export async function prepareWorkspacePluginRegistries(
   input: PreparedModelRuntimeInput,
   metadataSnapshot: PluginMetadataSnapshot,
+  retainRegistry: (registry: PluginRegistry) => void,
   loadInboundRegistry?: PreparedInboundRegistryLoader,
   preferBuiltPluginArtifacts = false,
   reusableGeneration?: PreparedModelRuntimePluginGeneration,
   getConfiguredHarnessRuntimes?: () => readonly string[],
-): {
-  runtimePluginRegistry?: PluginRegistry;
-  inboundPluginRegistry?: PluginRegistry;
-} {
-  // Read-only catalog owners stay runtime-free. Executable probes opt in to provider runtime,
-  // while non-core harness probes carry the exact selected plugin generation.
+  basePluginIds?: readonly string[],
+  loadRuntimeRegistry:
+    | PreparedModelRuntimeBuildResources["load"]
+    | typeof loadAgentRuntimePluginRegistryHandleAsync = loadAgentRuntimePluginRegistryHandleAsync,
+  signal?: AbortSignal,
+): Promise<PreparedWorkspacePluginRegistries> {
   if (input.readOnly && !input.loadRuntimePlugins && !input.runtimePluginSelections) {
     return {};
   }
-  // Resolve batch facts only for a registry load; read-only and reused registries need no scan.
-  const inboundPluginRegistry = input.readOnly
-    ? undefined
-    : (reusableGeneration?.inboundPluginRegistry ??
-      loadInboundRegistry?.(input, metadataSnapshot, getConfiguredHarnessRuntimes?.()));
-  const baseRegistry = reusableGeneration?.pluginRegistry ?? inboundPluginRegistry;
-  const runtimePluginRegistry =
-    input.runtimePluginSelections || !baseRegistry
-      ? loadAgentRuntimePluginRegistryHandle({
-          ...(input.loadRuntimePlugins
-            ? { basePluginIds: [] }
-            : baseRegistry
-              ? { basePluginIds: listRuntimePluginIdsFromRegistry(baseRegistry) }
-              : {}),
-          ...(reusableGeneration?.pluginRegistry
-            ? { reusableRegistry: reusableGeneration.pluginRegistry }
-            : {}),
-          config: input.config,
-          env: input.env ?? process.env,
-          ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
-          ...(input.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true } : {}),
+  let primaryRegistry: PluginRegistry | undefined;
+  const inboundPluginRegistry =
+    input.readOnly || input.runtimePluginPurpose === "isolated-completion"
+      ? undefined
+      : (reusableGeneration?.inboundPluginRegistry ??
+        (await loadInboundRegistry?.(
+          input,
           metadataSnapshot,
-          ...(preferBuiltPluginArtifacts ? { preferBuiltPluginArtifacts: true } : {}),
-          selections: input.runtimePluginSelections,
-          configuredHarnessRuntimes: getConfiguredHarnessRuntimes?.(),
-        })
+          getConfiguredHarnessRuntimes,
+          (source) => {
+            primaryRegistry = source;
+          },
+          retainRegistry,
+        )));
+  const baseRegistry = reusableGeneration?.pluginRegistry ?? inboundPluginRegistry;
+  for (const registry of new Set([inboundPluginRegistry, baseRegistry])) {
+    if (registry) {
+      retainRegistry(registry);
+    }
+  }
+  signal?.throwIfAborted();
+  primaryRegistry ??= reusableGeneration?.mediaCapabilityProviderSource?.registry ?? baseRegistry;
+  let loadedPrimaryRegistry: PluginRegistry | undefined;
+  const registry =
+    input.runtimePluginSelections || !baseRegistry
+      ? await loadRuntimeRegistry(
+          {
+            ...(input.loadRuntimePlugins
+              ? { basePluginIds: [] }
+              : baseRegistry
+                ? { basePluginIds: listRuntimePluginIdsFromRegistry(baseRegistry) }
+                : basePluginIds !== undefined
+                  ? { basePluginIds }
+                  : {}),
+            ...(baseRegistry ? { reusableRegistry: baseRegistry } : {}),
+            purpose: input.runtimePluginPurpose,
+            config: input.config,
+            env: input.env ?? process.env,
+            ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
+            ...(input.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true } : {}),
+            metadataSnapshot,
+            ...(preferBuiltPluginArtifacts ? { preferBuiltPluginArtifacts: true } : {}),
+            selections: input.runtimePluginSelections,
+            getConfiguredHarnessRuntimes,
+            borrowRegistry: resolveLendingGatewayRegistry(input),
+          },
+          (source) => {
+            loadedPrimaryRegistry =
+              reusableGeneration && source === reusableGeneration.pluginRegistry
+                ? (reusableGeneration.mediaCapabilityProviderSource?.registry ?? source)
+                : source;
+          },
+        )
       : baseRegistry;
+  retainRegistry(registry);
   return {
-    runtimePluginRegistry,
+    runtimePluginRegistry: registry,
+    primaryRegistry:
+      registry === baseRegistry
+        ? (primaryRegistry ?? registry)
+        : (loadedPrimaryRegistry ?? registry),
     ...(inboundPluginRegistry ? { inboundPluginRegistry } : {}),
   };
 }

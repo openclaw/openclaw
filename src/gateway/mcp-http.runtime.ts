@@ -1,12 +1,53 @@
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
+import {
+  readAdmittedRunOperatorAuthority,
+  type AdmittedRunContext,
+} from "../agents/admitted-run-context.js";
+import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-// MCP loopback runtime scope cache.
-// Resolves Gateway-visible tools for MCP clients with short-lived schema caching.
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { normalizeToolPolicyName } from "../agents/tool-policy.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
+import {
+  loadPairedComputerUseAvailabilityForSurface,
+  type PairedComputerUseAvailability,
+} from "../agents/computer-use-node-capabilities.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
+import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
+import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
+import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import {
+  isCoreCodingSurfaceToolName,
+  listCoreToolFactoryDescriptors,
+} from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../agents/tool-operation-identity.js";
+import { filterToolEntries } from "../agents/tool-operation-policy.js";
+import {
+  normalizeToolPolicyName,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "../agents/tool-policy.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
+import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
+import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
+import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { DirectoryCache } from "../infra/outbound/directory-cache.js";
+import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { SkillWorkshopRunOptions } from "../skills/workshop/types.js";
+import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   buildMcpToolSchema,
@@ -14,37 +55,117 @@ import {
   type McpLoopbackTool,
   type McpToolSchemaEntry,
 } from "./mcp-http.schema.js";
+import { withReadySessionRows } from "./session-row-prepared-read.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { assertCompletionGrantLineage } from "./tool-resolution-completion.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-// MCP loopback runtime scopes gateway tools to the current session/channel
-// context and caches the expensive schema projection for short bursts of tool
-// list/call traffic from the same MCP client.
-const TOOL_CACHE_TTL_MS = 30_000;
-const TOOL_CACHE_MAX_ENTRIES = 256;
-const NATIVE_TOOL_EXCLUDE = new Set(["read", "write", "edit", "apply_patch", "exec", "process"]);
+const NATIVE_TOOL_EXCLUDE = new Set(
+  listCoreToolFactoryDescriptors()
+    .map(({ name }) => name)
+    .filter(isCoreCodingSurfaceToolName),
+);
 
-type CachedScopedTools = {
+export type McpLoopbackScopedTools = {
   agentId: string | undefined;
-  // Tool policy resolves the workspace root (grant value, else the agent's
-  // configured workspace). Hook context must carry the same one the tools were
-  // built with, or before-tool-call policy resolves state against a different root.
   workspaceDir: string | undefined;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
+  sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
+  reusable: boolean;
 };
 
-type McpLoopbackScopeParams = Omit<McpLoopbackRequestContext, "senderIsOwner" | "skillWorkshop"> & {
-  skillWorkshop?: SkillWorkshopRunOptions;
+type McpLoopbackScopeParams = {
+  admittedRunContext?: AdmittedRunContext;
+  sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
+  context: Omit<McpLoopbackRequestContext, "senderIsOwner"> & { senderIsOwner?: boolean };
   cfg: OpenClawConfig;
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
-  grantToken?: string;
-  senderIsOwner: boolean | undefined;
-  yieldContextCacheKey?: string;
+  skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  skillsSnapshot?: SkillSnapshot;
+  bundledTools?: readonly AnyAgentTool[];
+  defaultMediatedToolNames?: readonly string[];
+  preparedSandbox?: SandboxContext;
+  messageActionTurnCapability?: string;
+  memoryAudience?: MemoryAudience;
+  observeMemoryImport?: MemoryScribeWork["observe"];
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
+  isGrantCurrent?: () => boolean;
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
+  nodeExecAvailability?: Awaited<ReturnType<typeof loadNodeExecAvailability>>;
+  pairedComputerUseAvailability?: PairedComputerUseAvailability;
+  signal?: AbortSignal;
 };
 
 type LoopbackToolsAllowMode = "exact" | "policy";
+
+async function captureMcpLoopbackScope(params: McpLoopbackScopeParams) {
+  const canPreparePortal =
+    params.context.senderIsOwner === false &&
+    Boolean(params.context.sessionKey.trim() && params.context.sessionId);
+  const gateway = canPreparePortal ? getInProcessGatewayToolContext() : undefined;
+  const projection = gateway ? getSessionRowProjection(gateway) : undefined;
+  const prepared = await prepareSessionCapabilityRead(() => {
+    params.signal?.throwIfAborted();
+    assertCompletionGrantLineage(params);
+    hasSessionControlAuthority(readAdmittedRunOperatorAuthority(params.admittedRunContext));
+    if (params.isGrantCurrent?.() === false) {
+      throw new Error("MCP tool grant is no longer current");
+    }
+    if (
+      canPreparePortal &&
+      (getInProcessGatewayToolContext() !== gateway ||
+        getSessionRowProjection(gateway) !== projection)
+    ) {
+      throw new Error("MCP tool preparation belongs to a retired Gateway");
+    }
+  });
+  return {
+    ...params,
+    context:
+      params.context.recordedInputProvenance?.kind === "external_user" &&
+      hasMixedCliInput(params.admittedRunContext?.operationalRunInstance)
+        ? { ...params.context, recordedInputProvenance: undefined }
+        : params.context,
+    projection,
+    assertCurrent: prepared.read,
+    [Symbol.dispose]: prepared.release,
+  };
+}
+
+type CapturedMcpLoopbackScope = Awaited<ReturnType<typeof captureMcpLoopbackScope>>;
+
+function captureMcpCatalogSessionFacts(params: CapturedMcpLoopbackScope) {
+  if (!params.projection) {
+    return undefined;
+  }
+  const { sessionAgentId: agentId } = resolveSessionAgentIds({
+    config: params.cfg,
+    sessionKey: params.context.sessionKey,
+    agentId: params.context.agentId,
+  });
+  const row = params.projection.capture({ agentId, key: params.context.sessionKey });
+  return {
+    projection: params.projection,
+    generation: row?.generation,
+    revision: row?.databaseFactsRevision,
+  };
+}
+
+function isMcpCatalogSessionCurrent(
+  catalog: Pick<McpLoopbackScopedTools, "sessionFacts">,
+  params: CapturedMcpLoopbackScope,
+) {
+  const current = captureMcpCatalogSessionFacts(params);
+  return (
+    catalog.sessionFacts?.projection === current?.projection &&
+    catalog.sessionFacts?.generation === current?.generation &&
+    catalog.sessionFacts?.revision === current?.revision
+  );
+}
 
 function resolveMediatedNativeTools(
   toolsAllow: string[] | undefined,
@@ -53,14 +174,11 @@ function resolveMediatedNativeTools(
   if (mode === "exact") {
     return new Set(
       (toolsAllow ?? [])
-        .map((name) => normalizeToolPolicyName(name))
+        .map(normalizeConcreteToolName)
         .filter((name) => NATIVE_TOOL_EXCLUDE.has(name)),
     );
   }
-  if (
-    toolsAllow === undefined ||
-    toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")
-  ) {
+  if (toolsAllow === undefined) {
     return new Set();
   }
   return new Set(
@@ -71,221 +189,311 @@ function resolveMediatedNativeTools(
   );
 }
 
-function resolveMcpLoopbackTools(
+async function resolveNodeExecScope(
+  params: CapturedMcpLoopbackScope,
+  mode: LoopbackToolsAllowMode,
+): Promise<CapturedMcpLoopbackScope> {
+  const shouldResolveExec =
+    !params.context.trustedInternalHandoff &&
+    !toolPolicyRestrictsTools(pickSandboxToolPolicy(params.context.conversationToolPolicy)) &&
+    params.context.nodeExecAllowed === true &&
+    !params.defaultMediatedToolNames?.length &&
+    resolveMediatedNativeTools(params.context.toolsAllow, mode).size === 0;
+  if (!shouldResolveExec) {
+    return params;
+  }
+  const nodeExecAvailability = await loadNodeExecAvailability(params.signal);
+  params.assertCurrent();
+  return { ...params, nodeExecAvailability };
+}
+
+function isComputerAllowedByMcpScope(
   params: McpLoopbackScopeParams,
   mode: LoopbackToolsAllowMode,
-): {
-  agentId: string | undefined;
-  workspaceDir?: string;
-  tools: McpLoopbackTool[];
-} {
+): boolean {
+  const { toolsAllow } = params.context;
+  if (mode === "exact") {
+    return (
+      toolsAllow === undefined ||
+      toolsAllow.some((name) => normalizeConcreteToolName(name) === "computer")
+    );
+  }
+  return applyEmbeddedAttemptToolsAllow([{ name: "computer" }], toolsAllow).length === 1;
+}
+
+type ResolvedNodeScope = {
+  params: CapturedMcpLoopbackScope;
+  policyResolved?: McpLoopbackScopedTools;
+};
+
+async function resolvePairedComputerNodeScope(
+  params: CapturedMcpLoopbackScope,
+  mode: LoopbackToolsAllowMode,
+): Promise<ResolvedNodeScope> {
+  params.assertCurrent();
+  const canReachOrdinaryComputerSurface =
+    isComputerAllowedByMcpScope(params, mode) && params.context.modelHasVision !== false;
+  if (!canReachOrdinaryComputerSurface) {
+    return { params };
+  }
+  const policyResolved = await resolveMcpLoopbackTools(params, mode);
+  params.assertCurrent();
+  const computerAllowed = policyResolved.tools.some(
+    (tool) => readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
+  );
+  const pairedComputerUseAvailability = await loadPairedComputerUseAvailabilityForSurface({
+    computerAllowed,
+    modelHasVision: params.context.modelHasVision,
+    signal: params.signal,
+  });
+  params.assertCurrent();
+  if (!pairedComputerUseAvailability) {
+    return { params, policyResolved };
+  }
+  const resolvedParams = {
+    params: {
+      ...params,
+      pairedComputerUseAvailability,
+    },
+  };
+  return pairedComputerUseAvailability.prepared
+    ? resolvedParams
+    : { ...resolvedParams, policyResolved };
+}
+
+async function resolveMcpLoopbackTools(
+  params: CapturedMcpLoopbackScope,
+  mode: LoopbackToolsAllowMode,
+  policyResolved?: McpLoopbackScopedTools,
+): Promise<McpLoopbackScopedTools> {
+  return withReadyMcpSession(params, () =>
+    policyResolved && isMcpCatalogSessionCurrent(policyResolved, params)
+      ? policyResolved
+      : constructMcpLoopbackTools(params, mode),
+  );
+}
+
+async function withReadyMcpSession<T>(
+  params: CapturedMcpLoopbackScope,
+  consume: () => T,
+): Promise<T> {
+  params.assertCurrent();
+  const { sessionKey, sessionId, senderIsOwner } = params.context;
+  if (!params.projection || !sessionId || senderIsOwner !== false) {
+    return consume();
+  }
+  const { sessionAgentId: agentId } = resolveSessionAgentIds({
+    config: params.cfg,
+    sessionKey,
+    agentId: params.context.agentId,
+  });
+  let receipt: {
+    sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
+    sharingRevision: object | undefined;
+  };
+  do {
+    receipt = await withReadySessionRows(
+      params.projection,
+      () => [{ agentId, key: sessionKey }],
+      () => {
+        params.assertCurrent();
+        return {
+          sessionFacts: captureMcpCatalogSessionFacts(params),
+          sharingRevision: params.projection?.sharingRevision,
+        };
+      },
+    );
+    params.assertCurrent();
+  } while (
+    receipt.sharingRevision === undefined ||
+    receipt.sharingRevision !== params.projection.sharingRevision ||
+    !isMcpCatalogSessionCurrent(receipt, params)
+  );
+  return consume();
+}
+
+async function constructMcpLoopbackTools(
+  params: CapturedMcpLoopbackScope,
+  mode: LoopbackToolsAllowMode,
+): Promise<McpLoopbackScopedTools> {
+  params.assertCurrent();
+  const sessionFacts = captureMcpCatalogSessionFacts(params);
+  const {
+    toolsAllow,
+    webSearchDisabled,
+    excludedToolNames,
+    toolSurfacePresentation: _presentation,
+    ...context
+  } = params.context;
   const excludeToolNames = new Set(NATIVE_TOOL_EXCLUDE);
-  // Restricted CLI grants use OpenClaw's implementations for coding tools;
-  // native CLI tools bypass path, approval, sandbox, and exec policy.
-  const mediatedNativeTools = resolveMediatedNativeTools(params.toolsAllow, mode);
+  if (webSearchDisabled) {
+    excludeToolNames.add("web_search");
+  }
+  const mediatedNativeTools =
+    toolsAllow === undefined &&
+    (context.trustedInternalHandoff ||
+      toolPolicyRestrictsTools(pickSandboxToolPolicy(context.conversationToolPolicy)))
+      ? new Set(NATIVE_TOOL_EXCLUDE)
+      : resolveMediatedNativeTools(toolsAllow, mode);
+  for (const toolName of params.defaultMediatedToolNames ?? []) {
+    const name = normalizeToolPolicyName(toolName);
+    if (!NATIVE_TOOL_EXCLUDE.has(name)) {
+      throw new Error(`Unknown host-owned coding tool: ${toolName}`);
+    }
+    mediatedNativeTools.add(name);
+  }
+  const includeNodeExecTool = context.nodeExecAllowed === true && mediatedNativeTools.size === 0;
+  const scribe = context.toolBindings?.knowledge_scribe;
+  const memoryImport = scribe === "memory" || isMemoryScribeSelection(scribe);
+  if (memoryImport && toolsAllow === undefined) {
+    mediatedNativeTools.add("read");
+  }
   for (const toolName of mediatedNativeTools) {
     excludeToolNames.delete(toolName);
   }
-  const includeNodeExecTool = params.nodeExecAllowed === true && mediatedNativeTools.size === 0;
   if (includeNodeExecTool) {
     excludeToolNames.delete("exec");
   }
-  const {
-    toolsAllow: _toolsAllow,
-    authProfileStoreAgentDir,
-    grantToken: _grantToken,
-    ...scopeParams
-  } = params;
-  const scoped = resolveGatewayScopedTools({
-    ...scopeParams,
-    agentDir: authProfileStoreAgentDir,
+  for (const toolName of excludedToolNames ?? []) {
+    excludeToolNames.add(normalizeToolPolicyName(toolName));
+  }
+  const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
+    ...context,
+    messageActionTurnCapability: params.messageActionTurnCapability,
+    memoryAudience: params.memoryAudience,
+    getCurrentUserMessages: params.getCurrentUserMessages,
+    ...(params.observeMemoryImport
+      ? {
+          toolBindings: {
+            ...context.toolBindings,
+            knowledge_memory_import_progress: params.observeMemoryImport,
+          },
+        }
+      : {}),
+    toolsAllow,
+    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
+    cfg: params.cfg,
+    authProfileStore: params.authProfileStore,
+    onYield: params.onYield,
+    skillLibraryAuthoring: params.skillLibraryAuthoring,
+    skillsSnapshot: params.skillsSnapshot,
+    bundledTools: params.bundledTools,
+    nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
+    agentDir: params.authProfileStoreAgentDir,
     conversationReadOrigin: "delegated",
     surface: "loopback",
+    admittedRunContext: params.admittedRunContext,
+    sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
+    isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
+    preparedSandbox: params.preparedSandbox,
+    memoryImportRead: memoryImport && mediatedNativeTools.has("read"),
     includeNodeExecTool,
-  });
+    nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
+    pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,
+  };
+  const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
+  params.assertCurrent();
+  const permissionTools = scoped.permissionTools ?? scoped.tools;
+  const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
+  const tools =
+    params.admittedRunContext && toolsAllow?.length
+      ? permissionTools.map((tool) => {
+          const allowed = allowedTools.get(tool);
+          if (allowed) {
+            return allowed;
+          }
+          const refused =
+            readToolExecutionRefusal(tool.execute)?.pureGate === true
+              ? copyAgentToolMetadata(tool, { ...tool })
+              : gateAgentToolExecution(
+                  tool,
+                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+                );
+          return markAgentToolExecutionUnavailable(refused, true);
+        })
+      : [...allowedTools.values()];
+  const toolSchema = buildMcpToolSchema(tools);
+  const schemaNames = new Set(toolSchema.map((tool) => tool.name));
+  scoped.captureFinalToolAllowlists?.(
+    new Set(
+      [...allowedTools.values()]
+        .filter((tool) => schemaNames.has(tool.name))
+        .flatMap(toolPolicyNames),
+    ),
+  );
+  const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools:
-      mode === "exact"
-        ? applyGrantToolsAllow(scoped.tools, params.toolsAllow)
-        : applyPolicyToolsAllow(scoped.tools, params.toolsAllow),
+    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
+    sessionFacts,
+    reusable:
+      !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,
   };
 }
 
-/** Resolves loopback-visible tools from the exact names carried by a minted grant. */
-export function resolveMcpLoopbackScopedTools(params: McpLoopbackScopeParams): {
-  agentId: string | undefined;
-  workspaceDir?: string;
-  tools: McpLoopbackTool[];
-} {
-  return resolveMcpLoopbackTools(params, "exact");
+async function resolveMcpLoopbackCatalog(
+  params: McpLoopbackScopeParams,
+  mode: LoopbackToolsAllowMode,
+): Promise<McpLoopbackScopedTools> {
+  using scope = await captureMcpLoopbackScope(params);
+  const resolved = await resolvePairedComputerNodeScope(
+    await resolveNodeExecScope(scope, mode),
+    mode,
+  );
+  for (;;) {
+    const tools = await resolveMcpLoopbackTools(resolved.params, mode, resolved.policyResolved);
+    resolved.params.assertCurrent();
+    if (isMcpCatalogSessionCurrent(tools, resolved.params)) {
+      return tools;
+    }
+  }
 }
 
-/** Materializes runtime policy expressions against the concrete loopback catalog. */
-export function resolveMcpLoopbackPolicyTools(params: McpLoopbackScopeParams): {
-  agentId: string | undefined;
-  tools: McpLoopbackTool[];
-} {
-  return resolveMcpLoopbackTools(params, "policy");
+export function resolveMcpLoopbackScopedTools(
+  params: McpLoopbackScopeParams,
+): Promise<McpLoopbackScopedTools> {
+  return resolveMcpLoopbackCatalog(params, "exact");
 }
 
-/**
- * Hard-enforces a per-run grant allowlist on the loopback surface. Both
- * tools/list and tools/call consume this list, so a tool outside the
- * allowlist can be neither discovered nor executed even when the CLI runs
- * with a bypass permission mode. An empty allowlist fails closed.
- */
-function applyGrantToolsAllow(
+export function resolveMcpLoopbackPolicyTools(
+  params: McpLoopbackScopeParams,
+): Promise<McpLoopbackScopedTools> {
+  return resolveMcpLoopbackCatalog(params, "policy");
+}
+
+function resolveAllowedLoopbackHandles(
   tools: McpLoopbackTool[],
   toolsAllow: string[] | undefined,
-): McpLoopbackTool[] {
+  mode: LoopbackToolsAllowMode,
+) {
+  const entries = tools.map((tool) => [tool, tool] as const);
   if (!toolsAllow) {
-    return tools;
+    return new Map(entries);
   }
-  const allowed = new Set(toolsAllow.map((name) => normalizeToolPolicyName(name)).filter(Boolean));
-  return tools.filter((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name !== undefined && allowed.has(normalizeToolPolicyName(name));
-  });
-}
-
-function applyPolicyToolsAllow(
-  tools: McpLoopbackTool[],
-  toolsAllow: string[] | undefined,
-): McpLoopbackTool[] {
-  if (!toolsAllow) {
-    return tools;
+  type Entry = (typeof entries)[number];
+  const toolOf = ([, tool]: Entry) => tool;
+  const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
+  if (mode === "exact") {
+    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
+    return new Map(
+      filterToolEntries(entries, toolOf, withTool, (name) =>
+        allowed.has(normalizeConcreteToolName(name)),
+      ),
+    );
   }
-  // Grant lists remain exact; only this pre-mint path may expand groups,
-  // globs, plugin ids, and write-to-apply_patch policy semantics.
-  const candidates = tools.flatMap((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name ? [{ name, tool }] : [];
-  });
-  return applyEmbeddedAttemptToolsAllow(candidates, toolsAllow, {
-    toolMeta: (candidate) => getPluginToolMeta(candidate.tool),
-  }).map((candidate) => candidate.tool);
-}
-
-/** Short-lived cache for loopback tool lists keyed by session/channel context. */
-export class McpLoopbackToolCache {
-  #entries = new DirectoryCache<CachedScopedTools>(TOOL_CACHE_TTL_MS, TOOL_CACHE_MAX_ENTRIES);
-  // Revocation needs the config scopes where one grant may have cached tools.
-  #grantConfigScopes = new Map<string, Set<OpenClawConfig>>();
-
-  resolve(params: McpLoopbackScopeParams): CachedScopedTools {
-    // Callers differing only in capabilities must not share cached tool lists.
-    const clientCapsCacheKey = [...new Set(params.clientCaps ?? [])].toSorted().join(",");
-    const cacheKey = [
-      params.grantToken ?? "",
-      params.sessionKey,
-      params.runtimePolicySessionKey ?? "",
-      params.runtimePolicyAgentId ?? "",
-      params.agentId ?? "",
-      params.sessionId ?? "",
-      params.runId ?? "",
-      params.workspaceDir ?? "",
-      params.cwd ?? "",
-      params.modelProvider ?? "",
-      params.modelId ?? "",
-      params.modelHasVision === true ? "vision" : "text-only",
-      params.yieldContextCacheKey ?? "",
-      params.messageProvider ?? "",
-      clientCapsCacheKey,
-      params.currentChannelId ?? "",
-      params.currentThreadTs ?? "",
-      params.currentMessageId ?? "",
-      params.replyToMode ?? "",
-      params.currentInboundAudio === true ? "audio" : "no-audio",
-      params.accountId ?? "",
-      params.inboundEventKind ?? "",
-      params.sourceReplyDeliveryMode ?? "",
-      params.sourceReplyOnly === true ? "source-reply-only" : "",
-      params.taskSuggestionDeliveryMode ?? "",
-      params.requireExplicitMessageTarget === true ? "explicit-message-target" : "",
-      // Unset (full scope) must never share a cache row with an empty
-      // allowlist (deny-all), so the marker distinguishes presence.
-      params.toolsAllow ? `allow:${[...new Set(params.toolsAllow)].toSorted().join(",")}` : "",
-      JSON.stringify(params.skillWorkshop?.proposalRevision ?? null),
-      // A delegation-restricted attempt must never read or seed the cached
-      // full-capability list for the same session/run context.
-      params.delegationCapability === "report_only" ? "delegation:report_only" : "",
-      JSON.stringify(params.scheduledToolPolicy ?? null),
-      params.nodeExecAllowed === true ? "node-exec" : "",
-      params.execSession?.execHost ?? "",
-      params.execSession?.execNode ?? "",
-      params.execSession?.permissionMode ?? "",
-      params.execOverrides?.mode ?? "",
-      params.execOverrides?.host ?? "",
-      params.execOverrides?.security ?? "",
-      params.execOverrides?.ask ?? "",
-      params.execOverrides?.node ?? "",
-      params.bashElevated ? "elevated-present" : "elevated-absent",
-      params.bashElevated?.enabled === true ? "elevated-enabled" : "elevated-disabled",
-      params.bashElevated?.allowed === true ? "elevated-allowed" : "elevated-blocked",
-      params.bashElevated?.defaultLevel ?? "",
-      params.bashElevated?.fullAccessAvailable === true
-        ? "full-access-available"
-        : params.bashElevated?.fullAccessAvailable === false
-          ? "full-access-unavailable"
-          : "",
-      params.bashElevated?.fullAccessBlockedReason ?? "",
-      params.trigger ?? "",
-      params.approvalReviewerDeviceId ?? "",
-      params.channelContext?.sender?.id ?? "",
-      params.channelContext?.chat?.id ?? "",
-      params.senderName ?? "",
-      params.senderUsername ?? "",
-      params.senderE164 ?? "",
-      params.groupId ?? "",
-      params.groupChannel ?? "",
-      params.groupSpace ?? "",
-      params.spawnedBy ?? "",
-      params.senderIsOwner === true
-        ? "owner"
-        : params.senderIsOwner === false
-          ? "non-owner"
-          : "unknown-owner",
-    ].join("\u0000");
-    const cached = this.#entries.get(cacheKey, params.cfg);
-    if (cached) {
-      return cached;
-    }
-
-    const next = resolveMcpLoopbackScopedTools(params);
-    const nextEntry: CachedScopedTools = {
-      agentId: next.agentId,
-      workspaceDir: next.workspaceDir,
-      tools: next.tools,
-      toolSchema: buildMcpToolSchema(next.tools),
-    };
-    this.#entries.set(cacheKey, nextEntry, params.cfg);
-    if (params.grantToken) {
-      const scopes = this.#grantConfigScopes.get(params.grantToken) ?? new Set<OpenClawConfig>();
-      scopes.add(params.cfg);
-      this.#grantConfigScopes.set(params.grantToken, scopes);
-    }
-    return nextEntry;
-  }
-
-  evictGrant(token: string): boolean {
-    const scopes = this.#grantConfigScopes.get(token);
-    if (!scopes) {
-      return false;
-    }
-    const cacheKeyPrefix = `${token}\u0000`;
-    for (const cfg of scopes) {
-      this.#entries.clearMatching((cacheKey) => cacheKey.startsWith(cacheKeyPrefix), cfg);
-    }
-    this.#grantConfigScopes.delete(token);
-    return true;
-  }
-
-  clear(): void {
-    this.#entries.clear();
-    this.#grantConfigScopes.clear();
-  }
+  return new Map(
+    applyEmbeddedToolEntryCap(
+      entries.filter(([, tool]) => readMcpLoopbackToolName(tool)),
+      toolsAllow,
+      toolOf,
+      withTool,
+      { toolMeta: getPluginToolMeta },
+    ),
+  );
 }

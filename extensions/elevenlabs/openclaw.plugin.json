@@ -1,9 +1,13 @@
 {
   "id": "elevenlabs",
+  "categories": ["voice"],
+  "providerNames": {
+    "elevenlabs": "ElevenLabs"
+  },
+  "capabilityCatalogEntry": "./capability-catalog.ts",
   "doctorContract": {
     "configRepair": true
   },
-  "icon": "https://cdn.simpleicons.org/elevenlabs",
   "activation": {
     "onStartup": false
   },

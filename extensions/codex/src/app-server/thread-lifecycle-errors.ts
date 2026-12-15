@@ -2,11 +2,19 @@ import {
   AgentHarnessPreflightError,
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-
 export class CodexThreadStartRequestError extends Error {
   constructor(cause: unknown) {
     super(`thread/start: ${formatErrorMessage(cause)}`, { cause });
     this.name = "CodexThreadStartRequestError";
+  }
+}
+
+export class CodexThreadClientReplacementError extends AgentHarnessPreflightError {
+  constructor() {
+    super(
+      "Codex did not confirm unloading its previous configuration after a settled failure; a fresh client is required.",
+    );
+    this.name = "CodexThreadClientReplacementError";
   }
 }
 
@@ -17,16 +25,22 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
-export class CodexRestrictedToolSurfaceAttestationError extends Error {
-  constructor(cause: unknown) {
-    super("Codex restricted-tool-surface MCP attestation failed", { cause });
-    this.name = "CodexRestrictedToolSurfaceAttestationError";
-  }
+const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export class CodexThreadBusyError extends AgentHarnessPreflightError {
+  override readonly code = NATIVE_THREAD_BUSY_CODE;
 }
 
 export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
-  constructor() {
-    super("Codex session became active in another runner; wait for it to finish before continuing");
+  override readonly code?: string;
+
+  constructor(message?: string, options?: { userMessage?: string }) {
+    super(
+      message ??
+        "Codex session became active in another runner; wait for it to finish before continuing",
+      options,
+    );
     this.name = "CodexAdoptedThreadActiveError";
+    this.code = message === undefined ? NATIVE_THREAD_BUSY_CODE : undefined;
   }
 }

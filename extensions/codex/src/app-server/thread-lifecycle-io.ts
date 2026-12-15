@@ -7,58 +7,96 @@ import {
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
-import { resolveCodexAppServerLocalHomeDir } from "./auth-start-options.js";
 import {
-  CodexAppServerRpcError,
-  isCodexAppServerOverloadError,
-  resolveCodexAppServerClientInstanceId,
-} from "./client.js";
-import { isMessageOnlyCodexSourceReply } from "./dynamic-tool-profile.js";
-import { markStartedCodexManagedThread } from "./managed-thread-store.js";
-import { applyCodexNativeSkillIsolation } from "./native-skill-isolation.js";
+  resolveCodexAppServerLocalHomeDir,
+  usesManagedCodexThreadUnloading,
+} from "./auth-start-options.js";
+import { recordThreadSettings } from "./client-fork-settings.js";
+import { hasCodexAppServerSiblingThreadWork } from "./client-runtime.js";
+import {
+  createCodexEphemeralThreadPolicy,
+  createCodexPersistentThreadPolicy,
+} from "./client-thread-owner.js";
+import { CodexAppServerRpcError, isCodexAppServerOverloadError } from "./client.js";
+import { seedCodexHistory } from "./context-engine-history.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
-  attestCodexPluginThreadApps,
+  attestCodexThreadToolSurface,
   discardUnattestedCodexPluginThread,
 } from "./plugin-thread-attestation.js";
-import {
-  buildCodexPluginAppsConfigPatchFromPolicyContext,
-  mergeCodexThreadConfigs,
-} from "./plugin-thread-config.js";
+import type { CodexPluginThreadConfig } from "./plugin-thread-config.js";
 import {
   assertCodexThreadAcceptsDirectInput,
   assertCodexThreadStartResponse,
+  resolveCodexThreadRolloutPath,
 } from "./protocol-validators.js";
+import type { CodexThreadResumeParams } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
+import {
+  CodexAppServerScopedRequestRejectedError,
+  isCodexThreadClosingError,
+  isCodexThreadReadMissingError,
+} from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
+import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
+import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
   fingerprintCodexThreadConfig,
   readActiveCodexTurnIdsFromResume,
 } from "./thread-fingerprints.js";
 import {
-  CodexAdoptedThreadActiveError,
-  CodexRestrictedToolSurfaceAttestationError,
   CodexThreadBindingConflictError,
+  CodexThreadClientReplacementError,
   CodexThreadStartRequestError,
 } from "./thread-lifecycle-errors.js";
-import { resolveCodexThreadAgentDir } from "./thread-lifecycle-preflight.js";
 import {
-  buildStartedCodexThreadBinding,
-  resolveCodexThreadRolloutPath,
-} from "./thread-lifecycle-result.js";
+  buildCodexThreadBindingPolicy,
+  buildCodexThreadRequestConfig,
+  prepareCodexThreadFinalConfigPatch,
+  resolveCodexThreadAgentDir,
+  withCodexThreadWriteCurrent,
+  type CodexThreadRequestContext,
+} from "./thread-lifecycle-preflight.js";
+import { recordCodexThreadReady } from "./thread-lifecycle-timing.js";
 import type {
   CodexAppServerThreadLifecycleBinding,
   CodexStartOrResumeThreadParams,
-  CodexResumeThreadContext,
-  CodexStartThreadContext,
+  CodexThreadFinalConfigPatchResult,
+  CodexThreadResumePreparation,
 } from "./thread-lifecycle-types.js";
 import { resolveCodexAppServerModelProvider } from "./thread-model-selection.js";
-import { CodexThreadPolicyHandoffError, refreshCodexThreadPolicy } from "./thread-policy.js";
 import {
-  attestCodexRestrictedToolSurfaceMcpServersDisabled,
-  buildThreadResumeParams,
-  buildThreadStartParams,
-} from "./thread-requests.js";
+  CodexThreadPolicyHandoffError,
+  fingerprintCodexThreadPolicy,
+  refreshCodexThreadPolicy,
+} from "./thread-policy.js";
+import { buildCodexThreadGenericInstructions, buildThreadStartParams } from "./thread-requests.js";
+import {
+  buildRestrictedThreadConfigFingerprint,
+  isRestrictedThreadConfigCompatible,
+} from "./thread-restricted-resume.js";
 import { resumeCodexAppServerThread } from "./thread-resume.js";
+import { hasCodexAppServerSiblingRouteWork } from "./turn-router.js";
+
+export type CodexResumeThreadContext = CodexThreadRequestContext & {
+  binding: CodexAppServerThreadBinding;
+  requireRestrictedThreadConfigFingerprint?: boolean;
+  stageBindingReplacement: (operation: string) => void;
+  prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
+  buildLoadedPluginThreadConfig?: (
+    binding: CodexAppServerThreadBinding,
+  ) => Promise<CodexPluginThreadConfig | undefined>;
+  prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult;
+  prepareResume: () => Promise<CodexThreadResumePreparation>;
+  releaseRetainedThread: (assertCurrent: () => void) => Promise<boolean>;
+};
+
+export type CodexStartThreadContext = CodexThreadRequestContext & {
+  prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
+  preserveExistingBinding: boolean;
+  rotatedContextEngineBinding: boolean;
+  replacementPredecessor?: CodexAppServerThreadBinding;
+};
 
 export async function resumeExistingCodexThread(
   params: CodexStartOrResumeThreadParams,
@@ -67,124 +105,154 @@ export async function resumeExistingCodexThread(
   const {
     binding: resumeBinding,
     bindingIdentity,
-    startModelSelection,
     startModelProvider,
-    userMcpServersConfigPatch,
     dynamicToolsFingerprint,
-    dynamicToolsContainDeferred,
     webSearchThreadConfigFingerprint,
-    nativeSkillIsolationFingerprint,
-    userMcpServersFingerprint,
     ringZeroConfigFingerprint,
     ringZeroClientInstanceId,
-    networkProxyConfigFingerprint,
-    contextEngineBinding,
-    environmentSelectionFingerprint,
-    hostSystemAgentActive,
-    ringZeroActive,
     restrictedToolSurface,
-    restrictedToolSurfaceInheritedMcpServerNames,
-    nativeSkillIsolation,
     lifecycleTiming,
     normalizeBindingModelProvider,
     throwIfAborted,
-    clearCurrentBinding,
+    stageBindingReplacement,
   } = context;
+  let acceptedConfiguration: CodexThreadResumePreparation | undefined;
+  let disposeConfiguration: (() => void) | undefined;
   let resumeReservation: { release: () => void } | undefined;
-  let resumeResponseAccepted = false;
   let ordinaryAppConfigChanged = false;
   let policyOutcome: CodexThreadPolicyHandoffError["outcome"] = "not-written";
-  const assertHandoffCurrent = () => {
-    params.params.hostCapabilities.assertActive();
-    throwIfAborted();
-    context.assertResumeOwnership();
-    context.assertResumeConfiguration();
-  };
   const abandonClient =
     params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client));
   try {
+    const configuration = await context.prepareResume();
+    const promptBinding =
+      resumeBinding.connectionScope === "supervision" && configuration.model
+        ? { ...resumeBinding, model: configuration.model }
+        : resumeBinding;
+    const assertHandoffCurrent = configuration.assertConfigured;
+    disposeConfiguration = configuration.dispose;
+    const releasedOnClient = await context.releaseRetainedThread(configuration.assertCurrent);
+    configuration.assertCurrent();
+    await configuration.releaseFailedRemoteRuntime(releasedOnClient);
+    const clientBoundThread =
+      ringZeroClientInstanceId !== undefined ||
+      resumeBinding.ringZeroClientInstanceId !== undefined ||
+      resumeBinding.ringZeroConfigFingerprint !== undefined ||
+      context.ringZeroActive;
+    const managedThreadUnloading = usesManagedCodexThreadUnloading(params.appServer.start);
+    const threadUnloaded = managedThreadUnloading && (await configuration.waitForUnload());
+    const sharedEntry = getCurrentSharedClientEntry(params.client);
+    if (
+      configuration.settledSystemError &&
+      !threadUnloaded &&
+      !clientBoundThread &&
+      resumeBinding.connectionScope !== "supervision" &&
+      (!sharedEntry || (sharedEntry.activeLeases <= 1 && sharedEntry.pendingAcquires === 0)) &&
+      !hasCodexAppServerSiblingThreadWork(params.client, resumeBinding.threadId) &&
+      !hasCodexAppServerSiblingRouteWork(params.client, resumeBinding.threadId)
+    ) {
+      await abandonClient();
+      throw new CodexThreadClientReplacementError();
+    }
+    if (managedThreadUnloading) {
+      configuration.assertConfigured();
+    }
     const authProfileId =
       resumeBinding.connectionScope === "supervision"
         ? undefined
         : (params.params.authProfileId ?? resumeBinding.authProfileId);
-    const finalConfigPatch = context.prebuiltFinalConfigPatch ??
-      params.buildFinalConfigPatch?.({
-        action: "resume",
-        binding: resumeBinding,
-      }) ?? {
-        configPatch: params.finalConfigPatch,
-        nativeHookRelayGeneration: params.nativeHookRelayGeneration,
-      };
-    // A cold thread has no scoped inventory yet. Build its complete config before
-    // resume (including scheduled tool ceilings), then admit the loaded thread below.
+    const finalConfigPatch =
+      context.prebuiltFinalConfigPatch ??
+      (await prepareCodexThreadFinalConfigPatch(
+        params,
+        context.nativeModelInputTools,
+        resumeBinding,
+      ));
     const pluginThreadConfig =
       context.prebuiltPluginThreadConfig ??
-      (params.pluginThreadConfig?.requiresCurrentPolicyCheck
+      (params.pluginThreadConfig?.enabled
         ? await lifecycleTiming.measure("plugin-config-build", () =>
             params.pluginThreadConfig?.build(),
           )
         : undefined);
-    const pluginAppsConfigPatch =
-      pluginThreadConfig?.configPatch ??
-      (params.pluginThreadConfig?.enabled && resumeBinding.pluginAppPolicyContext
-        ? buildCodexPluginAppsConfigPatchFromPolicyContext(resumeBinding.pluginAppPolicyContext)
-        : undefined);
-    const resumeConfig = applyCodexNativeSkillIsolation(
-      mergeCodexThreadConfigs(
-        params.config,
-        userMcpServersConfigPatch,
-        pluginAppsConfigPatch,
-        finalConfigPatch.configPatch,
-      ),
-      nativeSkillIsolation,
+    const resumeConfig = buildCodexThreadRequestConfig(
+      params,
+      context,
+      pluginThreadConfig?.configPatch,
+      finalConfigPatch.configPatch,
     );
-    const resumeParams = lifecycleTiming.measureSync("thread-resume-params", () =>
-      buildThreadResumeParams(params.params, {
-        threadId: resumeBinding.threadId,
-        cwd: params.cwd,
-        authProfileId,
-        model: startModelSelection.model,
-        modelProvider: startModelProvider,
-        preserveNativeModel: resumeBinding.preserveNativeModel === true,
-        appServer: params.appServer,
-        dynamicTools: params.dynamicTools,
-        developerInstructions: params.developerInstructions,
-        config: resumeConfig,
-        nativeCodeModeEnabled: params.nativeCodeModeEnabled,
-        nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
-        nativeCodeModeOnlyEnabled: params.nativeCodeModeOnlyEnabled,
-        webSearchAllowed: params.webSearchAllowed,
-        hostSystemAgentActive,
-        restrictedToolSurfaceInheritedMcpServerNames,
-        shellEnvironment: params.shellEnvironment,
-        disableLoginShell: params.disableLoginShell,
-      }),
+    const resumeParams = await lifecycleTiming.measure("thread-resume-params", () =>
+      context.buildResumeParams(promptBinding, authProfileId, resumeConfig),
     );
+    if (!isRestrictedThreadConfigCompatible(params, context, resumeParams, authProfileId)) {
+      stageBindingReplacement("rotating changed restricted thread configuration");
+      return undefined;
+    }
     const requestModelProvider =
       typeof resumeParams.modelProvider === "string" && resumeParams.modelProvider.trim()
         ? resumeParams.modelProvider
         : undefined;
-    // Keep ownership accounting atomic with the resume request: a
-    // pre-aborted request retains no subscription, so it must not reserve.
     throwIfAborted();
     resumeReservation = params.reserveResumeThread?.(resumeBinding.threadId);
+    const assertResumeCurrent = () => {
+      configuration.assertCurrent();
+      context.assertInferenceConfig(
+        resumeParams.config,
+        requestModelProvider ??
+          (resumeBinding.preserveNativeModel
+            ? (configuration.modelProvider ?? undefined)
+            : undefined),
+      );
+    };
+    const requestOptions = {
+      signal: params.signal,
+      withCurrent: (write: () => void) => withCodexThreadWriteCurrent(params, write),
+      assertCurrent: assertResumeCurrent,
+    };
     const response = await lifecycleTiming.measure("thread-resume-request", () =>
       resumeCodexAppServerThread({
         client: params.client,
-        // Retiring the exact client keeps an indeterminate resume
-        // subscription from ever re-entering the shared pool.
         abandonClient,
         request: resumeParams,
-        signal: params.signal,
-        assertCurrent: context.assertResumeOwnership,
-        isPrewriteOwnershipError: (error) => error instanceof CodexAdoptedThreadActiveError,
+        ...requestOptions,
+        ...(managedThreadUnloading
+          ? {
+              requestResume: async (request: CodexThreadResumeParams) => {
+                try {
+                  return await params.client.request("thread/resume", request, requestOptions);
+                } catch (error) {
+                  if (!isCodexThreadClosingError(error, resumeBinding.threadId)) {
+                    throw error;
+                  }
+                  let closed: boolean;
+                  try {
+                    closed = await configuration.waitForUnload(true);
+                    assertResumeCurrent();
+                  } catch (cause) {
+                    throw new CodexAppServerScopedRequestRejectedError(
+                      "Codex thread/resume handoff ended before replay",
+                      { cause },
+                    );
+                  }
+                  if (!closed) {
+                    throw error;
+                  }
+                  return await params.client.request("thread/resume", request, requestOptions);
+                }
+              },
+            }
+          : {}),
       }),
     );
-    resumeResponseAccepted = true;
+    acceptedConfiguration = configuration;
+    recordThreadSettings(params.client, resumeBinding.threadId, resumeParams, params.nativeConfig);
     assertCodexThreadAcceptsDirectInput(response.thread);
-    context.assertResumeConfiguration();
-    // Current-policy denial must release this subscription and stop, not retry
-    // as a fresh thread. A confirmed config change still follows normal rotation.
+    configuration.assertConfigured();
+    if (requestModelProvider && response.modelProvider !== requestModelProvider) {
+      throw new Error(
+        "Codex resumed a different model provider than the one selected for this turn",
+      );
+    }
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);
     if (
       loadedPluginThreadConfig &&
@@ -196,73 +264,88 @@ export async function resumeExistingCodexThread(
         !resumeBinding.pendingResumeConfiguration;
       throw new Error("Codex thread app policy changed; a fresh thread configuration is required");
     }
-    await attestCodexPluginThreadApps({
+    const provisionalAppIds =
+      loadedPluginThreadConfig?.provisionalAppIds ?? pluginThreadConfig?.provisionalAppIds ?? [];
+    await attestCodexThreadToolSurface({
       client: params.client,
       threadId: response.thread.id,
-      appIds:
-        loadedPluginThreadConfig?.provisionalAppIds ?? pluginThreadConfig?.provisionalAppIds ?? [],
+      appIds: provisionalAppIds,
       signal: params.signal,
+      threadConfig: resumeParams.config,
+      restrictedToolSurface,
+      lifecycleTiming,
+      assertCurrent: assertHandoffCurrent,
+      withCurrent: params.authority?.withCurrent,
     });
-    if (
-      ringZeroActive ||
-      isMessageOnlyCodexSourceReply(params.params) ||
-      params.params.pluginHarnessToolPolicyRestricted === true
-    ) {
-      try {
-        await lifecycleTiming.measure("restricted-tool-surface-mcp-attestation", () =>
-          attestCodexRestrictedToolSurfaceMcpServersDisabled(
-            params.client,
-            response.thread.id,
-            resumeParams.config,
-            params.signal,
+    throwIfAborted();
+    const managedCollaboration =
+      resumeBinding.connectionScope !== "supervision" && params.params.trigger !== "cron";
+    const threadPolicyFingerprint = fingerprintCodexThreadPolicy({
+      developerInstructions: resumeParams.developerInstructions,
+      managedCollaboration,
+    });
+    if (resumeBinding.threadPolicyFingerprint !== threadPolicyFingerprint) {
+      if (resumeBinding.threadPolicyFingerprint !== undefined) {
+        const invalidated = await lifecycleTiming.measure("thread-resume-invalidate-policy", () =>
+          params.bindingStore.mutate(
+            bindingIdentity,
+            {
+              kind: "patch",
+              threadId: resumeBinding.threadId,
+              patch: { threadPolicyFingerprint: undefined },
+            },
+            assertHandoffCurrent,
+            params.authority,
           ),
         );
-      } catch (error) {
-        context.assertResumeOwnership();
-        await abandonClient();
-        throw new CodexRestrictedToolSurfaceAttestationError(error);
+        if (!invalidated) {
+          throw new CodexThreadBindingConflictError(
+            resumeBinding.threadId,
+            "changing a resumed thread policy",
+          );
+        }
       }
+      await refreshCodexThreadPolicy({
+        client: params.client,
+        threadId: resumeBinding.threadId,
+        developerInstructions: resumeParams.developerInstructions,
+        managedCollaboration,
+        timeoutMs: params.appServer.requestTimeoutMs,
+        signal: params.signal,
+        assertCurrent: assertHandoffCurrent,
+        withCurrent: params.authority?.withCurrent,
+      });
     }
-    throwIfAborted();
-    await refreshCodexThreadPolicy({
-      client: params.client,
-      threadId: resumeBinding.threadId,
-      developerInstructions: resumeParams.developerInstructions,
-      timeoutMs: params.appServer.requestTimeoutMs,
-      signal: params.signal,
-      assertCurrent: assertHandoffCurrent,
-    });
     policyOutcome = "acknowledged";
     assertHandoffCurrent();
     const resumePatch = {
-      // Resume moves native subscription ownership to this physical client.
-      // Keeping its previous client id disables warm reuse after every restart.
-      clientId: resolveCodexAppServerClientInstanceId(params.client),
+      clientId: params.client.getInstanceId(),
       pendingResumeConfiguration: undefined,
+      threadPolicyFingerprint,
+      ...(params.agentWorkspaceDeveloperInstructions !== undefined
+        ? { agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions }
+        : {}),
       cwd: params.cwd,
       rolloutPath: resolveCodexThreadRolloutPath(response.thread) ?? resumeBinding.rolloutPath,
       authProfileId,
-      model: response.model ?? resumeParams.model ?? params.params.modelId,
+      model: resumeParams.model ?? response.model ?? params.params.modelId,
       preserveNativeModel: resumeBinding.preserveNativeModel === true ? true : undefined,
-      modelProvider: normalizeBindingModelProvider(
+      modelProvider: await normalizeBindingModelProvider(
         authProfileId,
         response.modelProvider ?? requestModelProvider ?? startModelProvider,
       ),
-      dynamicToolsFingerprint,
-      dynamicToolsContainDeferred,
+      ...buildCodexThreadBindingPolicy(params, context),
       webSearchThreadConfigFingerprint,
-      nativeSkillIsolationFingerprint,
-      userMcpServersFingerprint,
       mcpServersFingerprint:
         params.mcpServersFingerprintEvaluated === true
           ? params.mcpServersFingerprint
           : resumeBinding.mcpServersFingerprint,
-      configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
       ringZeroConfigFingerprint,
       ringZeroClientInstanceId,
       nativeToolPolicyRestricted: restrictedToolSurface ? true : undefined,
-      networkProxyProfileName: params.appServer.networkProxy?.profileName,
-      networkProxyConfigFingerprint,
+      restrictedThreadConfigFingerprint: context.requireRestrictedThreadConfigFingerprint
+        ? resumeBinding.restrictedThreadConfigFingerprint
+        : undefined,
       nativeHookRelayGeneration:
         finalConfigPatch.nativeHookRelayGeneration ?? resumeBinding.nativeHookRelayGeneration,
       appServerRuntimeFingerprint:
@@ -274,14 +357,13 @@ export async function resumeExistingCodexThread(
         pluginThreadConfig?.inputFingerprint ?? resumeBinding.pluginAppsInputFingerprint,
       pluginAppPolicyContext:
         pluginThreadConfig?.policyContext ?? resumeBinding.pluginAppPolicyContext,
-      contextEngine: contextEngineBinding,
-      environmentSelectionFingerprint,
     } satisfies Partial<Omit<CodexAppServerThreadBinding, "threadId">>;
     const committed = await lifecycleTiming.measure("thread-resume-write-binding", () =>
       params.bindingStore.mutate(
         bindingIdentity,
         { kind: "patch", threadId: resumeBinding.threadId, patch: resumePatch },
         assertHandoffCurrent,
+        params.authority,
       ),
     );
     if (!committed) {
@@ -291,74 +373,54 @@ export async function resumeExistingCodexThread(
       );
     }
     assertHandoffCurrent();
-    if (contextEngineBinding) {
-      embeddedAgentLog.info("codex app-server wrote context-engine thread binding", {
-        sessionId: params.params.sessionId,
-        sessionKey: params.params.sessionKey,
-        threadId: response.thread.id,
-        engineId: contextEngineBinding.engineId,
-        epoch: contextEngineBinding.projection?.epoch,
-        fingerprint: contextEngineBinding.projection?.fingerprint,
-        action: "resumed",
-      });
-    }
-    lifecycleTiming.mark("thread-ready");
-    lifecycleTiming.logSummary({
-      runId: params.params.runId,
-      sessionId: params.params.sessionId,
-      sessionKey: params.params.sessionKey,
-      threadId: response.thread.id,
-      action: "resumed",
-    });
+    recordCodexThreadReady(params, context, response.thread.id, "resumed");
     const activeTurnIds = readActiveCodexTurnIdsFromResume(response);
+    const sameWorkspace = instructionPathKey(response.cwd) === instructionPathKey(params.cwd);
     return {
       ...resumeBinding,
       threadId: response.thread.id,
       ...resumePatch,
       liveThreadConfigFingerprint: fingerprintCodexThreadConfig(
-        {
-          ...resumeParams,
-          model:
-            resumeBinding.preserveNativeModel === true
-              ? null
-              : (response.model ?? resumeParams.model ?? null),
-          requestedModel:
-            resumeBinding.preserveNativeModel === true ? null : (resumeParams.model ?? null),
-          modelProvider:
-            resumeBinding.preserveNativeModel === true ? null : (resumePatch.modelProvider ?? null),
-          requestedModelProvider:
-            resumeBinding.preserveNativeModel === true
-              ? null
-              : (resumeParams.modelProvider ?? resumePatch.modelProvider ?? null),
-        },
+        resumeParams,
         authProfileId,
         dynamicToolsFingerprint,
+        {
+          model: response.model,
+          modelProvider: resumePatch.modelProvider ?? null,
+          preserveNativeModel: resumeBinding.preserveNativeModel,
+        },
+        params,
       ),
+      liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
+      preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
+      preparedInstructionSources:
+        params.environmentSelection ||
+        resumeBinding.environmentSelectionFingerprint !== undefined ||
+        !sameWorkspace
+          ? null
+          : response.instructionSources,
       lifecycle: {
         action: "resumed",
+        resumeInstructionSources:
+          params.environmentSelection?.length === 1 && sameWorkspace
+            ? response.instructionSources
+            : undefined,
         ...(activeTurnIds.length ? { activeTurnIds } : {}),
       },
     };
   } catch (error) {
     resumeReservation?.release();
-    // Pre-write ownership conflicts and unsafe helper outcomes cannot rotate
-    // the binding. Overload is an exact pre-enqueue rejection, not a stale thread.
     if (
-      !resumeResponseAccepted &&
-      (!(error instanceof CodexAppServerRpcError) || isCodexAppServerOverloadError(error))
+      !acceptedConfiguration &&
+      (!(error instanceof CodexAppServerRpcError) ||
+        (error.method === "thread/read" &&
+          !isCodexThreadReadMissingError(error, resumeBinding.threadId)) ||
+        isCodexAppServerOverloadError(error) ||
+        isCodexThreadClosingError(error, resumeBinding.threadId))
     ) {
       throw error;
     }
-    if (error instanceof CodexRestrictedToolSurfaceAttestationError) {
-      if (
-        !resumeBinding.pendingResumeConfiguration &&
-        resumeBinding.connectionScope !== "supervision"
-      ) {
-        await clearCurrentBinding("retiring a failed restricted-tool-surface attestation");
-      }
-      throw error;
-    }
-    if (resumeResponseAccepted) {
+    if (acceptedConfiguration) {
       const handoffError =
         error instanceof CodexThreadPolicyHandoffError ||
         error instanceof CodexAppServerUnsafeSubscriptionError
@@ -367,22 +429,20 @@ export async function resumeExistingCodexThread(
       const subscriptionReleased = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId: resumeBinding.threadId,
         timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-        assertCurrent: context.assertResumeOwnership,
+        assertCurrent: acceptedConfiguration.assertCurrent,
+        withCurrent: params.authority?.withCurrent,
       }).catch(() => false);
       if (
         !subscriptionReleased ||
         (handoffError instanceof CodexThreadPolicyHandoffError &&
           handoffError.outcome === "unknown")
       ) {
-        // Revoked cleanup authority cannot block retiring the exact client;
-        // detachment leaves sibling leases alive while preventing that client from being reacquired.
         if (resumeBinding.connectionScope === "supervision") {
           await retireUnsafeCodexTurnClientBestEffort(params.client, "session policy handoff");
         } else {
           try {
             await abandonClient();
           } catch (cause) {
-            // A secondary cleanup failure must not erase the native policy-write outcome.
             throw new CodexThreadPolicyHandoffError(
               handoffError instanceof CodexThreadPolicyHandoffError
                 ? handoffError.outcome
@@ -395,15 +455,15 @@ export async function resumeExistingCodexThread(
           }
         }
       }
-      // Only a confirmed ordinary app-config change may rotate after resume.
-      // Supervised policy writes and failed admission never replay accepted history.
       if (!ordinaryAppConfigChanged || !subscriptionReleased) {
         throw handoffError;
       }
-      assertHandoffCurrent();
+      acceptedConfiguration.assertConfigured();
     }
     if (
+      (!acceptedConfiguration && resumeBinding.historyCoveredThrough !== undefined) ||
       resumeBinding.pendingResumeConfiguration ||
+      resumeBinding.preserveNativeModel ||
       resumeBinding.connectionScope === "supervision" ||
       params.signal?.aborted
     ) {
@@ -411,8 +471,11 @@ export async function resumeExistingCodexThread(
     }
     embeddedAgentLog.warn("codex app-server thread resume failed; starting a new thread", {
       error,
+      rpcMethod: error instanceof CodexAppServerRpcError ? error.method : undefined,
     });
-    await clearCurrentBinding("rotating a stale thread binding");
+    stageBindingReplacement("rotating a stale thread binding");
+  } finally {
+    disposeConfiguration?.();
   }
 
   return undefined;
@@ -422,27 +485,19 @@ export async function startFreshCodexThread(
   params: CodexStartOrResumeThreadParams,
   context: CodexStartThreadContext,
 ): Promise<CodexAppServerThreadLifecycleBinding> {
-  const clientId = resolveCodexAppServerClientInstanceId(params.client);
+  const clientId = params.client.getInstanceId();
   const {
     bindingIdentity,
     startModelSelection,
     startModelProvider,
-    userMcpServersConfigPatch,
     dynamicToolsFingerprint,
-    dynamicToolsContainDeferred,
     webSearchThreadConfigFingerprint,
-    nativeSkillIsolationFingerprint,
-    userMcpServersFingerprint,
     ringZeroConfigFingerprint,
     ringZeroClientInstanceId,
-    networkProxyConfigFingerprint,
     contextEngineBinding,
-    environmentSelectionFingerprint,
     hostSystemAgentActive,
-    ringZeroActive,
     restrictedToolSurface,
     restrictedToolSurfaceInheritedMcpServerNames,
-    nativeSkillIsolation,
     lifecycleTiming,
     normalizeBindingModelProvider,
     throwIfAborted,
@@ -457,48 +512,51 @@ export async function startFreshCodexThread(
         params.pluginThreadConfig?.build(),
       )))
     : undefined;
-  const finalConfigPatch = params.buildFinalConfigPatch?.({ action: "start" }) ?? {
-    configPatch: params.finalConfigPatch,
-    nativeHookRelayGeneration: params.nativeHookRelayGeneration,
-  };
+  const finalConfigPatch = await prepareCodexThreadFinalConfigPatch(
+    params,
+    context.nativeModelInputTools,
+  );
   const config = lifecycleTiming.measureSync("merge-thread-config", () =>
-    applyCodexNativeSkillIsolation(
-      mergeCodexThreadConfigs(
-        params.config,
-        userMcpServersConfigPatch,
-        pluginThreadConfig?.configPatch,
-        finalConfigPatch.configPatch,
-      ),
-      nativeSkillIsolation,
+    buildCodexThreadRequestConfig(
+      params,
+      context,
+      pluginThreadConfig?.configPatch,
+      finalConfigPatch.configPatch,
     ),
   );
-  const startParams = lifecycleTiming.measureSync("thread-start-params", () =>
-    buildThreadStartParams(params.params, {
-      cwd: params.cwd,
-      dynamicTools: params.dynamicTools,
-      appServer: params.appServer,
-      developerInstructions: params.developerInstructions,
-      config,
-      nativeCodeModeEnabled: params.nativeCodeModeEnabled,
-      nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
-      nativeCodeModeOnlyEnabled: params.nativeCodeModeOnlyEnabled,
-      webSearchAllowed: params.webSearchAllowed,
-      environmentSelection: params.environmentSelection,
-      model: startModelSelection.model,
-      modelProvider: startModelProvider,
-      hostSystemAgentActive,
-      restrictedToolSurfaceInheritedMcpServerNames,
-      shellEnvironment: params.shellEnvironment,
-      disableLoginShell: params.disableLoginShell,
-    }),
+  const startParams = await lifecycleTiming.measure(
+    "thread-start-params",
+    async () =>
+      await buildThreadStartParams(params.params, {
+        ...params,
+        config,
+        model: startModelSelection.model,
+        modelProvider: startModelProvider,
+        hostSystemAgentActive,
+        restrictedToolSurfaceInheritedMcpServerNames,
+      }),
   );
   const requestModelProvider =
     typeof startParams.modelProvider === "string" && startParams.modelProvider.trim()
       ? startParams.modelProvider
       : undefined;
+  const assertCurrent = () => {
+    throwIfAborted();
+    params.params.hostCapabilities.assertActive();
+    params.assertCurrent?.();
+  };
+  const assertInferenceCurrent = () => {
+    assertCurrent();
+    context.assertInferenceConfig(startParams.config, requestModelProvider);
+  };
   const threadStartResponse = await lifecycleTiming.measure("thread-start-request", async () => {
     try {
-      return await params.client.request("thread/start", startParams, { signal: params.signal });
+      assertCurrent();
+      return await params.client.request("thread/start", startParams, {
+        signal: params.signal,
+        assertCurrent: assertInferenceCurrent,
+        withCurrent: (write) => withCodexThreadWriteCurrent(params, write),
+      });
     } catch (error) {
       if (error instanceof CodexAppServerRpcError) {
         throw new CodexThreadStartRequestError(error);
@@ -507,143 +565,118 @@ export async function startFreshCodexThread(
     }
   });
   const response = assertCodexThreadStartResponse(threadStartResponse);
+  recordThreadSettings(params.client, response.thread.id, startParams, params.nativeConfig);
   const provisionalAppIds = pluginThreadConfig?.provisionalAppIds;
-  // A deny-by-default app becomes callable only under this exact thread's
-  // allowlist. Never persist or run the thread before Codex confirms it.
-  if (provisionalAppIds?.length) {
-    try {
-      await lifecycleTiming.measure("plugin-app-attestation", () =>
-        attestCodexPluginThreadApps({
-          client: params.client,
-          threadId: response.thread.id,
-          appIds: provisionalAppIds,
-          signal: params.signal,
-        }),
-      );
-    } catch (error) {
-      const cleanupConfirmed = await discardUnattestedCodexPluginThread({
-        client: params.client,
-        threadId: response.thread.id,
-        ephemeral: startParams.ephemeral === true,
+  const rejectUncommittedThread = async (cause: unknown): Promise<never> => {
+    const cleanupConfirmed = await discardUnattestedCodexPluginThread({
+      client: params.client,
+      threadId: response.thread.id,
+      ephemeral: startParams.ephemeral === true,
+    });
+    if (!cleanupConfirmed) {
+      await (params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client)))();
+      throw new CodexAppServerUnsafeSubscriptionError("Codex uncommitted thread cleanup failed", {
+        cause,
       });
-      if (!cleanupConfirmed) {
-        await (params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client)))();
-        throw new CodexAppServerUnsafeSubscriptionError(
-          "Codex plugin app attestation cleanup failed",
-          { cause: error },
-        );
-      }
-      throw error;
     }
+    throw cause;
+  };
+  try {
+    await attestCodexThreadToolSurface({
+      client: params.client,
+      threadId: response.thread.id,
+      appIds: provisionalAppIds ?? [],
+      signal: params.signal,
+      threadConfig: startParams.config,
+      restrictedToolSurface,
+      lifecycleTiming,
+      assertCurrent,
+      withCurrent: params.authority?.withCurrent,
+    });
+    await seedCodexHistory(params, {
+      response,
+      expectedModel: startParams.model,
+      expectedProvider: requestModelProvider ?? startModelProvider,
+      lifecycleTiming,
+      assertCurrent,
+    });
+    assertCurrent();
+  } catch (error) {
+    return await rejectUncommittedThread(error);
   }
   const rolloutPath = resolveCodexThreadRolloutPath(response.thread);
-  if (
-    ringZeroActive ||
-    isMessageOnlyCodexSourceReply(params.params) ||
-    params.params.pluginHarnessToolPolicyRestricted === true
-  ) {
-    try {
-      await lifecycleTiming.measure("restricted-tool-surface-mcp-attestation", () =>
-        attestCodexRestrictedToolSurfaceMcpServersDisabled(
-          params.client,
-          response.thread.id,
-          startParams.config,
-          params.signal,
-        ),
-      );
-    } catch (error) {
-      await (params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client)))();
-      throw error;
-    }
-  }
-  try {
-    throwIfAborted();
-  } catch (error) {
-    if (replacementPredecessor) {
-      const cleanupConfirmed = await discardUnattestedCodexPluginThread({
-        client: params.client,
-        threadId: response.thread.id,
-        ephemeral: startParams.ephemeral === true,
-      });
-      if (!cleanupConfirmed) {
-        await (params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client)))();
-        throw new CodexAppServerUnsafeSubscriptionError(
-          "Codex successor cleanup failed after an aborted binding replacement",
-          { cause: error },
-        );
-      }
-    }
-    throw error;
-  }
-  const modelProvider = resolveCodexAppServerModelProvider({
+  const modelProvider = await resolveCodexAppServerModelProvider({
+    homeScope: params.appServer.start.homeScope,
     provider: params.params.provider,
     authProfileId: params.params.authProfileId,
     authProfileStore: params.params.authProfileStore,
     agentDir: params.params.agentDir,
     config: params.params.config,
   });
-  const bindingModelProvider = normalizeBindingModelProvider(
+  const bindingModelProvider = await normalizeBindingModelProvider(
     params.params.authProfileId,
     response.modelProvider ?? requestModelProvider ?? startModelProvider ?? modelProvider,
   );
   const nextMcpServersFingerprint =
     params.mcpServersFingerprintEvaluated === true ? params.mcpServersFingerprint : undefined;
+  const restrictedThreadConfigFingerprint = buildRestrictedThreadConfigFingerprint(
+    params,
+    context,
+    startParams,
+    { model: response.model, modelProvider: bindingModelProvider ?? null },
+  );
+  const baseInstructions = context.resolveOpenClawBaseInstructions();
+  const startedBinding: CodexAppServerThreadBinding = {
+    threadId: response.thread.id,
+    ...(clientId ? { clientId } : {}),
+    cwd: params.cwd,
+    ...(rolloutPath ? { rolloutPath } : {}),
+    authProfileId: params.params.authProfileId,
+    agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
+    model: response.model ?? startParams.model ?? params.params.modelId,
+    modelProvider: bindingModelProvider,
+    ...buildCodexThreadBindingPolicy(params, context),
+    ...(params.contextEngineProjection?.deliveredFingerprint
+      ? {
+          contextEngine: buildContextEngineBinding(
+            params.params,
+            params.contextEngineProjection,
+            true,
+          ),
+        }
+      : {}),
+    restrictedThreadConfigFingerprint,
+    threadPolicyFingerprint: fingerprintCodexThreadPolicy({
+      developerInstructions: startParams.developerInstructions,
+      managedCollaboration: params.params.trigger !== "cron",
+    }),
+    mcpServersFingerprint: nextMcpServersFingerprint,
+    ringZeroConfigFingerprint,
+    ringZeroClientInstanceId,
+    nativeHookRelayGeneration: finalConfigPatch.nativeHookRelayGeneration,
+    appServerRuntimeFingerprint: params.appServerRuntimeFingerprint,
+    pluginAppsFingerprint: pluginThreadConfig?.fingerprint,
+    pluginAppsInputFingerprint: pluginThreadConfig?.inputFingerprint,
+    pluginAppPolicyContext: pluginThreadConfig?.policyContext,
+  };
   if (!preserveExistingBinding) {
     const nextBinding: CodexAppServerThreadBinding = {
-      threadId: response.thread.id,
-      ...(clientId ? { clientId } : {}),
-      cwd: params.cwd,
-      ...(rolloutPath ? { rolloutPath } : {}),
-      authProfileId: params.params.authProfileId,
-      agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
-      model: response.model ?? startParams.model ?? params.params.modelId,
-      modelProvider: bindingModelProvider,
-      dynamicToolsFingerprint,
-      dynamicToolsContainDeferred,
+      ...startedBinding,
       webSearchThreadConfigFingerprint,
-      nativeSkillIsolationFingerprint,
-      userMcpServersFingerprint,
-      mcpServersFingerprint: nextMcpServersFingerprint,
-      configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
-      ringZeroConfigFingerprint,
-      ringZeroClientInstanceId,
       nativeToolPolicyRestricted: restrictedToolSurface ? true : undefined,
-      networkProxyProfileName: params.appServer.networkProxy?.profileName,
-      networkProxyConfigFingerprint,
-      nativeHookRelayGeneration: finalConfigPatch.nativeHookRelayGeneration,
-      appServerRuntimeFingerprint: params.appServerRuntimeFingerprint,
-      pluginAppsFingerprint: pluginThreadConfig?.fingerprint,
-      pluginAppsInputFingerprint: pluginThreadConfig?.inputFingerprint,
-      pluginAppPolicyContext: pluginThreadConfig?.policyContext,
-      contextEngine: contextEngineBinding,
-      environmentSelectionFingerprint,
-    };
-    const cleanupUncommittedSuccessor = async (cause?: unknown) => {
-      const cleanupConfirmed = await discardUnattestedCodexPluginThread({
-        client: params.client,
-        threadId: response.thread.id,
-        ephemeral: startParams.ephemeral === true,
-      });
-      if (!cleanupConfirmed) {
-        await (params.abandonClient ?? (() => closeCodexStartupClientBestEffort(params.client)))();
-        throw new CodexAppServerUnsafeSubscriptionError(
-          "Codex successor cleanup failed after a binding replacement conflict",
-          cause === undefined ? undefined : { cause },
-        );
-      }
     };
     const managedSourceHomeId = codexCatalogHomeId(
       resolveCodexAppServerLocalHomeDir(params.appServer.start, resolveCodexThreadAgentDir(params)),
     );
-    await lifecycleTiming.measure("thread-start-mark-managed", () =>
-      markStartedCodexManagedThread(params.bindingStore.managedThreads, {
-        sourceHomeId: managedSourceHomeId,
-        threadId: response.thread.id,
-        ...(rolloutPath ? { rolloutPath } : {}),
-      }),
-    );
     let committed: boolean;
     try {
+      await lifecycleTiming.measure("thread-start-mark-managed", () =>
+        params.bindingStore.managedThreads?.mark({
+          sourceHomeId: managedSourceHomeId,
+          threadId: response.thread.id,
+          ...(rolloutPath ? { rolloutPath } : {}),
+        }),
+      );
       committed = await lifecycleTiming.measure("thread-start-write-binding", () =>
         params.bindingStore.mutate(
           bindingIdentity,
@@ -654,55 +687,66 @@ export async function startFreshCodexThread(
                 binding: nextBinding,
               }
             : { kind: "set", if: { kind: "absent" }, binding: nextBinding },
+          assertCurrent,
+          params.authority,
         ),
       );
     } catch (error) {
-      if (replacementPredecessor) {
-        await cleanupUncommittedSuccessor(error);
-      }
-      throw error;
+      return await rejectUncommittedThread(error);
     }
     if (!committed) {
-      if (replacementPredecessor) {
-        await cleanupUncommittedSuccessor();
-      }
-      throw new CodexThreadBindingConflictError(
-        replacementPredecessor?.threadId ?? response.thread.id,
-        "committing a fresh thread",
+      return await rejectUncommittedThread(
+        new CodexThreadBindingConflictError(
+          replacementPredecessor?.threadId ?? response.thread.id,
+          "committing a fresh thread",
+        ),
       );
     }
-    if (contextEngineBinding) {
-      embeddedAgentLog.info("codex app-server wrote context-engine thread binding", {
-        sessionId: params.params.sessionId,
-        sessionKey: params.params.sessionKey,
-        threadId: response.thread.id,
-        engineId: contextEngineBinding.engineId,
-        epoch: contextEngineBinding.projection?.epoch,
-        fingerprint: contextEngineBinding.projection?.fingerprint,
-        action: rotatedContextEngineBinding ? "rotated" : "started",
-      });
-    }
   }
-  lifecycleTiming.mark("thread-ready");
-  lifecycleTiming.logSummary({
-    runId: params.params.runId,
-    sessionId: params.params.sessionId,
-    sessionKey: params.params.sessionKey,
-    threadId: response.thread.id,
-    action: rotatedContextEngineBinding ? "rotated" : "started",
-  });
-  return buildStartedCodexThreadBinding({
-    bindingModelProvider,
-    clientId,
-    context,
-    finalConfigPatch,
-    nextMcpServersFingerprint,
+  recordCodexThreadReady(
     params,
-    pluginThreadConfig,
-    response,
-    rolloutPath,
-    startModelProvider: requestModelProvider ?? startModelProvider,
-    startParams,
-    modelProvider,
-  });
+    {
+      lifecycleTiming,
+      contextEngineBinding: preserveExistingBinding ? undefined : contextEngineBinding,
+    },
+    response.thread.id,
+    rotatedContextEngineBinding ? "rotated" : "started",
+  );
+  return {
+    ...startedBinding,
+    modelProvider:
+      response.modelProvider ?? requestModelProvider ?? startModelProvider ?? modelProvider,
+    preparedOpenClawBaseInstructions: baseInstructions,
+    liveThreadEphemeralPolicy: startParams.ephemeral
+      ? createCodexEphemeralThreadPolicy(
+          {
+            ...params,
+            baseInstructions,
+            config: startParams.config,
+            developerInstructions: buildCodexThreadGenericInstructions(params.params, {
+              ...params,
+              config: startParams.config,
+            }),
+          },
+          context.effectiveConfig.config,
+        )
+      : createCodexPersistentThreadPolicy(params.refreshableInstructions),
+    ...(!preserveExistingBinding
+      ? {
+          liveThreadConfigFingerprint: fingerprintCodexThreadConfig(
+            startParams,
+            params.params.authProfileId,
+            dynamicToolsFingerprint,
+            { model: response.model, modelProvider: bindingModelProvider ?? null },
+            params,
+          ),
+        }
+      : {}),
+    preparedInstructionSources: response.instructionSources,
+    lifecycle: {
+      action: "started",
+      ...(preserveExistingBinding ? { preserveExistingBinding: true as const } : {}),
+      ...(rotatedContextEngineBinding ? { rotatedContextEngineBinding: true } : {}),
+    },
+  };
 }

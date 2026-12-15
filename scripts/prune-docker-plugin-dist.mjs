@@ -1,31 +1,22 @@
-// Prunes omitted bundled plugin files and their unshared runtime dependencies
-// from Docker-oriented production package output.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { composePackagePlugins } from "../src/infra/package-plugin-composition.ts";
 import { collectRootPackageExcludedExtensionDirs } from "./lib/bundled-plugin-build-entries.mjs";
+import {
+  linkInstalledPackageDirectory,
+  linkSourcePluginDependencies,
+} from "./lib/bundled-plugin-dependency-links.mjs";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { removePathIfExists } from "./runtime-postbuild-shared.mjs";
 
 const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies"];
 
-function parsePluginList(value) {
+export function parseDockerPluginKeepList(value) {
   if (typeof value !== "string") {
     return new Set();
   }
-  return new Set(
-    value
-      .split(/[\s,]+/u)
-      .map((entry) => entry.trim())
-      .filter(Boolean),
-  );
-}
-
-/**
- * Parses OPENCLAW_EXTENSIONS into the bundled plugin ids that Docker should keep.
- */
-export function parseDockerPluginKeepList(value) {
-  return parsePluginList(value);
+  return new Set(value.split(/[\s,]+/u).filter(Boolean));
 }
 
 function readPackageJson(filePath) {
@@ -55,8 +46,6 @@ function nodeModulePath(repoRoot, packageName) {
   return path.join(repoRoot, "node_modules", ...packageName.split("/"));
 }
 
-// Follow Node's importer-relative lookup: hoisted installs can contain several versions,
-// and root-only traversal can misclassify a kept dependency as exclusive to an omitted plugin.
 function resolveNodeModulePackageDir(importerDir, packageName) {
   let currentDir = fs.realpathSync(importerDir);
 
@@ -81,9 +70,7 @@ function removeEmptyScopeDir(repoRoot, packageName) {
   const scopeDir = path.join(repoRoot, "node_modules", scope);
   try {
     fs.rmdirSync(scopeDir);
-  } catch {
-    // Scope still has other packages or does not exist.
-  }
+  } catch {}
 }
 
 function collectPackageRuntimeClosure(repoRoot, seeds, options = {}) {
@@ -168,9 +155,6 @@ function pruneNodeModulesForOmittedPlugins(repoRoot, bundledPluginDir, omittedPl
   );
 
   const keptClosure = collectPackageRuntimeClosure(repoRoot, keptSeeds);
-  // Hoisted workspace dev dependencies can satisfy optional peers of omitted
-  // plugins. Treat those installed peer-only branches as removal candidates;
-  // the kept runtime closure below remains authoritative.
   const omittedClosure = collectPackageRuntimeClosure(repoRoot, omittedSeeds, {
     includeOptionalPeers: true,
   });
@@ -195,9 +179,105 @@ function pruneNodeModulesForOmittedPlugins(repoRoot, bundledPluginDir, omittedPl
   return removed;
 }
 
-/**
- * Removes omitted plugin dist trees plus node_modules packages not needed by kept runtime code.
- */
+function linkRetainedPluginDependencies(repoRoot, bundledPluginDir, retainedPluginIds) {
+  const unreachable = [];
+  for (const pluginId of [...retainedPluginIds].toSorted((left, right) =>
+    left.localeCompare(right),
+  )) {
+    const distPluginDir = path.join(repoRoot, "dist", "extensions", pluginId);
+    if (!fs.existsSync(distPluginDir)) {
+      continue;
+    }
+    const pluginDir = path.join(repoRoot, bundledPluginDir, pluginId);
+    const distNodeModules = path.join(distPluginDir, "node_modules");
+    fs.rmSync(distNodeModules, { recursive: true, force: true });
+    linkSourcePluginDependencies(pluginDir, distNodeModules);
+    const packageJson = readPackageJson(path.join(pluginDir, "package.json"));
+    for (const packageName of Object.keys(packageJson?.dependencies ?? {})) {
+      if (
+        !(packageName in (packageJson.optionalDependencies ?? {})) &&
+        !resolveNodeModulePackageDir(distPluginDir, packageName)
+      ) {
+        unreachable.push(`${pluginId}: ${packageName}`);
+      }
+    }
+  }
+  if (unreachable.length > 0) {
+    throw new Error(
+      `plugin dependencies are not reachable from their packaged dist roots:\n${unreachable.join("\n")}`,
+    );
+  }
+}
+
+function composeRetainedPluginDistribution(repoRoot, bundledPluginDir, retainedPluginIds) {
+  if (retainedPluginIds.length === 0) {
+    return;
+  }
+  const rootPackagePath = path.join(repoRoot, "package.json");
+  const rootPackageJson = readPackageJson(rootPackagePath);
+  if (!rootPackageJson) {
+    throw new Error("selected Docker distribution is missing its root package manifest");
+  }
+  const selected = retainedPluginIds
+    .toSorted((left, right) => left.localeCompare(right))
+    .map((id) => {
+      const pluginDir = path.join(repoRoot, bundledPluginDir, id);
+      const packageJson = readPackageJson(path.join(pluginDir, "package.json"));
+      if (!packageJson) {
+        throw new Error(`selected Docker plugin is missing its package manifest: ${id}`);
+      }
+      return { id, pluginDir, packageJson };
+    });
+  const composed = composePackagePlugins(
+    rootPackageJson,
+    selected.map(({ id, packageJson }) => ({ id, packageJson })),
+  );
+  const links = new Map();
+  for (const { id, pluginDir, packageJson } of selected) {
+    for (const field of RUNTIME_DEPENDENCY_FIELDS) {
+      for (const [packageName, version] of Object.entries(packageJson[field] ?? {})) {
+        const source = resolveNodeModulePackageDir(pluginDir, packageName);
+        if (!source) {
+          if (field === "optionalDependencies") {
+            continue;
+          }
+          throw new Error(
+            `selected Docker plugin ${id} is missing installed dependency ${packageName}`,
+          );
+        }
+        const sourcePackageJson = readPackageJson(path.join(source, "package.json"));
+        if (sourcePackageJson?.version !== version) {
+          throw new Error(
+            `selected Docker plugin ${id} installed ${packageName}@${sourcePackageJson?.version ?? "unknown"}, expected ${version}`,
+          );
+        }
+        const target = nodeModulePath(repoRoot, packageName);
+        const targetStat = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (targetStat) {
+          const targetPackageJson = readPackageJson(path.join(target, "package.json"));
+          if (targetPackageJson?.version !== version) {
+            throw new Error(
+              `selected Docker plugin ${id} cannot replace root ${packageName}@${targetPackageJson?.version ?? "unknown"} with ${version}`,
+            );
+          }
+          continue;
+        }
+        const previous = links.get(packageName);
+        if (previous && previous !== source) {
+          throw new Error(
+            `selected Docker plugins resolve ${packageName}@${version} to different installed packages`,
+          );
+        }
+        links.set(packageName, source);
+      }
+    }
+  }
+  for (const [packageName, source] of links) {
+    linkInstalledPackageDirectory(source, nodeModulePath(repoRoot, packageName));
+  }
+  fs.writeFileSync(rootPackagePath, `${JSON.stringify(composed, null, 2)}\n`);
+}
+
 export function pruneDockerPluginDist(params = {}) {
   const repoRoot = params.cwd ?? params.repoRoot ?? process.cwd();
   const env = params.env ?? process.env;
@@ -209,8 +289,6 @@ export function pruneDockerPluginDist(params = {}) {
   );
   const removed = [];
 
-  // The removals below recurse into dist/ and dist-runtime/ plugin trees;
-  // refuse to follow a symlinked output root into its target.
   assertRealOutputRoot(path.join(repoRoot, "dist"));
   assertRealOutputRoot(path.join(repoRoot, "dist-runtime"));
 
@@ -232,6 +310,12 @@ export function pruneDockerPluginDist(params = {}) {
       removed.push(path.relative(repoRoot, absolutePluginPath).replaceAll("\\", "/"));
     }
   }
+
+  const retainedPluginIds = [...excludedPluginIds].filter((pluginId) =>
+    keepPluginIds.has(pluginId),
+  );
+  linkRetainedPluginDependencies(repoRoot, bundledPluginDir, retainedPluginIds);
+  composeRetainedPluginDistribution(repoRoot, bundledPluginDir, retainedPluginIds);
 
   return removed;
 }

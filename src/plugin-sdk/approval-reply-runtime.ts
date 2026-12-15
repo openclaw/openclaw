@@ -1,8 +1,19 @@
-/**
- * Runtime SDK subpath for building approval replies and exec approval presentations.
- */
+import { resolveControlUiLinkLocation } from "../config/control-ui-link-base.js";
+import type { OpenClawConfig } from "../config/types.js";
+
+export { truncateExecApprovalCommand } from "../infra/exec-approval-text-sanitize.js";
+
+export function resolveExecApprovalReviewUrl(
+  cfg: OpenClawConfig,
+  approvalId: string,
+): string | undefined {
+  const location = resolveControlUiLinkLocation(cfg);
+  return location
+    ? `${location.origin}${location.basePath}/approve/${encodeURIComponent(approvalId)}`
+    : undefined;
+}
+
 export {
-  // Shipped Plugin SDK compatibility alias; remove in the next major release.
   buildApprovalButtonPresentation as buildApprovalPresentation,
   buildApprovalPresentationFromActionDescriptors,
   buildExecApprovalPresentation,

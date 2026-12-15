@@ -1,26 +1,18 @@
-// TTS provider registry core stores provider factories and defaults.
 import type { OpenClawConfig } from "../config/types.js";
 import {
   buildCapabilityProviderIndex,
-  normalizeCapabilityProviderId,
+  normalizeCapabilityProviderId as normalizeSpeechProviderId,
 } from "../plugins/provider-registry-shared.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
-import type { SpeechProviderId } from "./provider-types.js";
+import type { SpeechProviderId } from "./tts-runtime-types.js";
 
-/** Resolver contract for configured speech provider discovery and lookup. */
 export type SpeechProviderRegistryResolver = {
   getProvider: (providerId: string, cfg?: OpenClawConfig) => SpeechProviderPlugin | undefined;
   listProviders: (cfg?: OpenClawConfig) => SpeechProviderPlugin[];
 };
 
-/** Normalize user/provider IDs into the canonical speech provider ID shape. */
-export function normalizeSpeechProviderId(
-  providerId: string | undefined,
-): SpeechProviderId | undefined {
-  return normalizeCapabilityProviderId(providerId);
-}
+export { normalizeSpeechProviderId };
 
-/** Order speech providers by priority and provider ID for deterministic equal-priority fallback. */
 export function compareSpeechProviderOrder(
   left: SpeechProviderPlugin,
   right: SpeechProviderPlugin,
@@ -33,15 +25,7 @@ export function compareSpeechProviderOrder(
   return left.id.localeCompare(right.id);
 }
 
-/** Create a registry facade with canonical listing, alias lookup, and ID canonicalization. */
 export function createSpeechProviderRegistry(resolver: SpeechProviderRegistryResolver) {
-  const buildAliasIndex = (cfg?: OpenClawConfig) =>
-    buildCapabilityProviderIndex(resolver.listProviders(cfg), "aliases");
-
-  const listProviders = (cfg?: OpenClawConfig): SpeechProviderPlugin[] => [
-    ...buildCapabilityProviderIndex(resolver.listProviders(cfg), "canonical").values(),
-  ];
-
   const getProvider = (
     providerId: string | undefined,
     cfg?: OpenClawConfig,
@@ -50,23 +34,23 @@ export function createSpeechProviderRegistry(resolver: SpeechProviderRegistryRes
     if (!normalized) {
       return undefined;
     }
-    return resolver.getProvider(normalized, cfg) ?? buildAliasIndex(cfg).get(normalized);
-  };
-
-  const canonicalizeProviderId = (
-    providerId: string | undefined,
-    cfg?: OpenClawConfig,
-  ): SpeechProviderId | undefined => {
-    const normalized = normalizeSpeechProviderId(providerId);
-    if (!normalized) {
-      return undefined;
-    }
-    return getProvider(normalized, cfg)?.id ?? normalized;
+    return (
+      resolver.getProvider(normalized, cfg) ??
+      buildCapabilityProviderIndex(resolver.listProviders(cfg), "aliases").get(normalized)
+    );
   };
 
   return {
-    canonicalizeSpeechProviderId: canonicalizeProviderId,
+    canonicalizeSpeechProviderId: (
+      providerId: string | undefined,
+      cfg?: OpenClawConfig,
+    ): SpeechProviderId | undefined => {
+      const normalized = normalizeSpeechProviderId(providerId);
+      return normalized ? (getProvider(normalized, cfg)?.id ?? normalized) : undefined;
+    },
     getSpeechProvider: getProvider,
-    listSpeechProviders: listProviders,
+    listSpeechProviders: (cfg?: OpenClawConfig): SpeechProviderPlugin[] => [
+      ...buildCapabilityProviderIndex(resolver.listProviders(cfg), "canonical").values(),
+    ],
   };
 }

@@ -1,4 +1,3 @@
-// NPM CLI fixture writers used by installer shell-script tests.
 import { chmodSync, writeFileSync } from "node:fs";
 
 export function writeNpmInstallRetryFixture(path: string) {
@@ -28,7 +27,6 @@ export function writeNpmInstallRetryFixture(path: string) {
       "  fi",
       "  exit 0",
       "fi",
-      // npm expands --silent after the installer's configured error log level.
       'for arg in "$@"; do [[ "$arg" == "--silent" ]] && exit 1; done',
       'printf "%s (attempt %s)\\n" "$NPM_FAKE_ERROR" "$attempt" >&2',
       "exit 1",
@@ -125,6 +123,41 @@ export function writeNpmLifecycleFixture(path: string) {
       'mkdir -p "$NPM_FAKE_PACKAGE_DIR/dist"',
       'printf "#!/usr/bin/env node\\n" > "$NPM_FAKE_PACKAGE_DIR/dist/entry.js"',
       'if [[ "${NPM_FAKE_KEEP_GUARD:-0}" == "1" ]]; then : > "$NPM_FAKE_PACKAGE_DIR/.openclaw-lifecycle-pending"; else rm -f "$NPM_FAKE_PACKAGE_DIR/.openclaw-lifecycle-pending"; fi',
+      "exit 0",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(path, 0o755);
+}
+
+export function writeNpmRawConfigFixture(
+  path: string,
+  options: { prefixInstaller: boolean; globalConfig: boolean; logCalls: boolean },
+) {
+  writeFileSync(
+    path,
+    [
+      options.prefixInstaller ? "#!/bin/bash" : "#!/usr/bin/env bash",
+      ...(options.logCalls ? ['printf "%s\\n" "$*" >> "$NPM_FAKE_CALLS"'] : []),
+      'if [[ "$1" == "config" && "$2" == "get" ]]; then',
+      '  if [[ "$3" == "min-release-age" ]]; then',
+      "    printf 'null\\n'",
+      "    exit 0",
+      "  fi",
+      ...(options.globalConfig
+        ? [
+            '  if [[ "$3" == "globalconfig" ]]; then',
+            '    printf "%s\\n" "$NPM_FAKE_GLOBALCONFIG"',
+            "    exit 0",
+            "  fi",
+          ]
+        : []),
+      '  if [[ "$3" == "before" ]]; then',
+      "    printf '2026-01-01T00:00:00.000Z\\n'",
+      "    exit 0",
+      "  fi",
+      "fi",
+      'printf "%s\\n" "$@" > "$NPM_FAKE_INSTALL_ARGS"',
       "exit 0",
       "",
     ].join("\n"),

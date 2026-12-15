@@ -1,11 +1,20 @@
+import type { SystemAgentChatParams } from "@openclaw/gateway-protocol";
+import type { SystemAgentPluginReference } from "@openclaw/gateway-protocol/system-agent-context";
 import {
   readSystemAgentSessionInvalidatedErrorDetails,
   readSystemAgentInferenceUnavailableErrorDetails,
-  type SystemAgentChatParams,
-} from "@openclaw/gateway-protocol";
+} from "../../../../packages/gateway-protocol/src/system-agent-error-details.ts";
 import { inferBasePathFromPathname, routeIdFromPath } from "../../app-route-paths.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 
 export type CustodianSessionVariant = "onboarding" | "new-agent" | "caretaker";
+
+export function canCallCustodianChat(snapshot: ApplicationGatewaySnapshot): boolean {
+  return canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin", {
+    requireAdvertisement: false,
+  });
+}
 
 export function sessionVariant(
   onboarding: boolean,
@@ -17,6 +26,7 @@ export function sessionVariant(
 export function custodianChatParams(
   variant: CustodianSessionVariant,
   message?: string,
+  plugin?: SystemAgentPluginReference,
 ): Pick<SystemAgentChatParams, "welcomeVariant" | "message" | "context"> {
   const variantParams = variant === "caretaker" ? {} : { welcomeVariant: variant };
   if (message === undefined) {
@@ -24,7 +34,11 @@ export function custodianChatParams(
   }
   const pathname = window.location.pathname;
   const page = routeIdFromPath(pathname, inferBasePathFromPathname(pathname));
-  return { ...variantParams, message, ...(page ? { context: { page } } : {}) };
+  return {
+    ...variantParams,
+    message,
+    ...(page ? { context: { page, ...(plugin ? { plugin } : {}) } } : {}),
+  };
 }
 
 export function hasCustodianUserInput(params: SystemAgentChatParams): boolean {

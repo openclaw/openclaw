@@ -5,6 +5,20 @@ import { getSecurityNoteTitle } from "../wizard/setup.security-note.js";
 import { requestTelemetryConsent, requireRiskAcknowledgement } from "../wizard/setup.shared.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
+export type GuidedAccessMode = "full" | "guarded";
+
+export async function persistGuidedAccessMode(mode: GuidedAccessMode): Promise<void> {
+  const { mutateConfigFileWithRetry } = await import("../config/config.js");
+  await mutateConfigFileWithRetry({
+    mutate: (draft) => {
+      if (draft.wizard?.accessMode === mode) {
+        return;
+      }
+      draft.wizard = { ...draft.wizard, accessMode: mode };
+    },
+  });
+}
+
 async function persistRiskAcknowledgement(config: OpenClawConfig): Promise<string | undefined> {
   const securityAcknowledgedAt = config.wizard?.securityAcknowledgedAt;
   if (!securityAcknowledgedAt) {
@@ -56,7 +70,6 @@ export async function requestGuidedOnboardingConsent(params: {
       })) === "quick";
   }
   let acknowledgedConfig = await requireRiskAcknowledgement({
-    // Quick start acknowledges here; Custom keeps the full note and confirmation.
     opts: quickstart ? { ...opts, acceptRisk: true } : opts,
     prompter,
     config: existingConfig,
@@ -84,13 +97,12 @@ export async function requestGuidedOnboardingConsent(params: {
       };
     }
   }
-  const onboardingSecurityAcknowledgedAt = securityAcknowledgedAt;
-  if (!onboardingSecurityAcknowledgedAt) {
+  if (!securityAcknowledgedAt) {
     throw new Error("Local onboarding requires its persisted security acknowledgement.");
   }
   return {
     quickstart,
     config: acknowledgedConfig,
-    securityAcknowledgedAt: onboardingSecurityAcknowledgedAt,
+    securityAcknowledgedAt,
   };
 }

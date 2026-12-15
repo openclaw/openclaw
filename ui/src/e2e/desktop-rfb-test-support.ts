@@ -1,16 +1,24 @@
 import type { Locator, Page } from "playwright";
+import type { DesktopClient } from "../components/desktop/desktop-client.ts";
 
-/** Count Desktop transport lifecycle calls without opening a real RFB socket. */
+export function createRfbRawFrame(): number[] {
+  const width = 96;
+  const height = 64;
+  const message = Buffer.alloc(16 + width * height * 4);
+  message.writeUInt16BE(1, 2);
+  message.writeUInt16BE(width, 8);
+  message.writeUInt16BE(height, 10);
+  for (let offset = 16; offset < message.length; offset += 4) {
+    message.set([24, 180, 160, 0], offset);
+  }
+  return [...message];
+}
+
 export async function installDesktopClientFake(panel: Locator): Promise<void> {
   await panel.evaluate((element) => {
     (
       element as HTMLElement & {
-        desktopClientFactory: () => {
-          connect(options: { credentials?: { username?: string; password?: string } }): Promise<{
-            disconnect(): void;
-            disableInput(): void;
-          }>;
-        };
+        desktopClientFactory: () => Pick<DesktopClient, "connect">;
       }
     ).desktopClientFactory = () => ({
       async connect(options) {
@@ -18,6 +26,13 @@ export async function installDesktopClientFake(panel: Locator): Promise<void> {
         element.dataset.usedCredentials = options.credentials?.password ? "true" : "false";
         return {
           disableInput() {},
+          setPresented() {
+            return true;
+          },
+          sendBackspace() {},
+          sendKeyboardEvent() {},
+          sendText() {},
+          setSizingMode() {},
           disconnect() {
             element.dataset.disconnectCount = String(
               Number(element.dataset.disconnectCount ?? "0") + 1,
@@ -29,7 +44,6 @@ export async function installDesktopClientFake(panel: Locator): Promise<void> {
   });
 }
 
-/** Install the scripted RFB 3.8 endpoint used by Desktop's canonical noVNC E2E. */
 export async function installScriptedRfbServer(
   page: Page,
   options: { disconnectAfterLastPeer?: boolean } = {},
@@ -38,6 +52,8 @@ export async function installScriptedRfbServer(
     const GatewaySocket = window.WebSocket;
     const sockets = new Set<FakeRfbSocket>();
     const events: string[] = [];
+    const keyEvents: Array<{ down: boolean; keysym: number }> = [];
+    let keyEventError: string | undefined;
     let nextId = 0;
     let desktopTeardown = false;
     class FakeRfbSocket extends EventTarget {
@@ -47,7 +63,19 @@ export async function installScriptedRfbServer(
       onerror: ((event: Event) => void) | null = null;
       onmessage: ((event: MessageEvent<ArrayBuffer>) => void) | null = null;
       onopen: ((event: Event) => void) | null = null;
-      onclose: ((event: CloseEvent) => void) | null = null;
+      private closeHandler: ((event: CloseEvent) => void) | null = null;
+      private readonly dispatchClose = (event: Event) => this.closeHandler?.(event as CloseEvent);
+      get onclose() {
+        return this.closeHandler;
+      }
+      set onclose(handler: ((event: CloseEvent) => void) | null) {
+        if (!this.closeHandler && handler) {
+          this.addEventListener("close", this.dispatchClose);
+        } else if (this.closeHandler && !handler) {
+          this.removeEventListener("close", this.dispatchClose);
+        }
+        this.closeHandler = handler;
+      }
       private handshake = 0;
       private readonly id: number;
       authenticated = false;
@@ -65,16 +93,35 @@ export async function installScriptedRfbServer(
           this.deliver(new TextEncoder().encode("RFB 003.008\n"));
         }, 0);
       }
-      private deliver(bytes: Uint8Array<ArrayBuffer>): void {
+      deliver(bytes: Uint8Array<ArrayBuffer>): void {
         setTimeout(() => {
           if (this.readyState === 1) {
             this.onmessage?.(new MessageEvent("message", { data: bytes.buffer }));
           }
         }, 0);
       }
-      send(): void {
-        // Handshake replies are fixed-size, so respond by stage instead of
-        // parsing: version -> security types, choice -> ok, init -> ServerInit.
+      send(data: Uint8Array): void {
+        if (this.authenticated) {
+          if (data[0] === 4) {
+            const bytes = data.slice();
+            if (
+              bytes.length !== 8 ||
+              (bytes[1] !== 0 && bytes[1] !== 1) ||
+              bytes[2] !== 0 ||
+              bytes[3] !== 0
+            ) {
+              keyEventError = "Malformed RFB KeyEvent";
+            } else if (keyEvents.length === 1024) {
+              keyEventError = "Scripted RFB keyboard observation limit exceeded";
+            } else {
+              keyEvents.push({
+                down: bytes[1] === 1,
+                keysym: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4),
+              });
+            }
+          }
+          return;
+        }
         this.handshake += 1;
         if (this.handshake === 1) {
           this.deliver(new Uint8Array([1, 1]));
@@ -103,23 +150,23 @@ export async function installScriptedRfbServer(
         }
       }
       close(code = 1000, reason = ""): void {
-        if (this.readyState === 3) {
+        if (this.readyState >= 2) {
           return;
         }
-        this.readyState = 3;
-        sockets.delete(this);
-        events.push(`closed:${this.id}`);
-        if (
-          disconnectAfterLastPeer &&
-          this.authenticated &&
-          ![...sockets].some((socket) => socket.authenticated)
-        ) {
-          // Model an old native desktop teardown crossing the replacement handshake.
-          desktopTeardown = true;
-        }
-        const event = new CloseEvent("close", { code, reason });
-        this.onclose?.(event);
-        this.dispatchEvent(new CloseEvent("close", { code, reason }));
+        this.readyState = 2;
+        setTimeout(() => {
+          this.readyState = 3;
+          sockets.delete(this);
+          events.push(`closed:${this.id}`);
+          if (
+            disconnectAfterLastPeer &&
+            this.authenticated &&
+            ![...sockets].some((socket) => socket.authenticated)
+          ) {
+            desktopTeardown = true;
+          }
+          this.dispatchEvent(new CloseEvent("close", { code, reason }));
+        }, 0);
       }
     }
     const RoutedSocket = function (url: string, protocols?: string | string[]) {
@@ -136,17 +183,77 @@ export async function installScriptedRfbServer(
     });
     window.WebSocket = RoutedSocket as unknown as typeof WebSocket;
     (
-      window as typeof window & { triggerDesktopRfbDisconnect?: (reason: string) => void }
-    ).triggerDesktopRfbDisconnect = (reason) => {
+      window as typeof window & {
+        triggerDesktopRfbDisconnect?: (reason: string, code?: number) => void;
+      }
+    ).triggerDesktopRfbDisconnect = (reason, code = 1006) => {
       for (const socket of sockets) {
-        socket.close(1006, reason);
+        socket.close(code, reason);
       }
     };
     (window as typeof window & { desktopRfbEvents?: () => string[] }).desktopRfbEvents = () => [
       ...events,
     ];
+    (
+      window as typeof window & { desktopRfbConnectionCount?: () => number }
+    ).desktopRfbConnectionCount = () => nextId;
+    (
+      window as typeof window & {
+        desktopRfbKeyEvents?: () => Array<{ down: boolean; keysym: number }>;
+      }
+    ).desktopRfbKeyEvents = () => {
+      if (keyEventError) {
+        throw new Error(keyEventError);
+      }
+      return keyEvents.map(({ down, keysym }) => ({ down, keysym }));
+    };
+    (window as typeof window & { desktopRfbSend?: (chunks: number[][]) => void }).desktopRfbSend = (
+      chunks,
+    ) => {
+      for (const socket of sockets) {
+        if (socket.authenticated && socket.readyState === 1) {
+          for (const chunk of chunks) {
+            socket.deliver(new Uint8Array(chunk));
+          }
+        }
+      }
+    };
   }, options);
   return {
+    connectionCount: () =>
+      page.evaluate(
+        () =>
+          (
+            window as typeof window & { desktopRfbConnectionCount?: () => number }
+          ).desktopRfbConnectionCount?.() ?? 0,
+      ),
+    keyEvents: () =>
+      page.evaluate(
+        () =>
+          (
+            window as typeof window & {
+              desktopRfbKeyEvents?: () => Array<{ down: boolean; keysym: number }>;
+            }
+          ).desktopRfbKeyEvents?.() ?? [],
+      ),
+    send: (chunks: number[][]) =>
+      page.evaluate(
+        (messages) =>
+          (
+            window as typeof window & { desktopRfbSend?: (chunks: number[][]) => void }
+          ).desktopRfbSend?.(messages),
+        chunks,
+      ),
+    disconnect: (reason: string, code = 1006) =>
+      page.evaluate(
+        ({ message, closeCode }) =>
+          (
+            window as typeof window & {
+              triggerDesktopRfbDisconnect?: (reason: string, code?: number) => void;
+            }
+          ).triggerDesktopRfbDisconnect?.(message, closeCode),
+        { message: reason, closeCode: code },
+      ),
     events: () =>
       page.evaluate(
         () =>

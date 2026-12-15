@@ -1,74 +1,74 @@
-import type { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
-  loadAuthProfileStoreForRuntime,
-  updateAuthProfileStoreWithLock,
-} from "../agents/auth-profiles/store.js";
-import type { readCodexCliActiveApiKey } from "../agents/cli-credentials.js";
+  SetupInferenceActivationRejection,
+  SetupInferenceFailureStatus,
+} from "../../packages/gateway-protocol/src/schema/setup-inference.js";
+import type { AgentRunResultView } from "../agents/agent-run-result.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
+import { describeFailoverError } from "../agents/failover-error.js";
+import { FAILOVER_PROBE_STATUS as SETUP_STATUS_BY_FAILOVER_REASON } from "../agents/failover/probe-status.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../agents/workspace-default.js";
-import type {
-  detectInferenceBackends,
-  InferenceBackendKind,
-} from "../commands/onboard-inference.js";
+import type { InferenceBackendKind } from "../commands/onboard-inference.js";
+import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { enablePluginInConfig } from "../plugins/enable.js";
-import type {
-  ProviderAuthChoiceMetadata,
-  resolveManifestProviderAuthChoice,
-  resolveManifestProviderAuthChoices,
-} from "../plugins/provider-auth-choices.js";
-import type { resolvePluginProvidersCore } from "../plugins/providers.runtime.js";
+import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveUserPath } from "../utils.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
-import type { probeLocalCommand } from "./probes.js";
+import type { SystemAgentConfiguredRoute } from "./inference-route.js";
 import type {
   SetupInferenceAuthOption,
   SetupInferenceManualProvider,
   SetupInferencePrepareOption,
 } from "./setup-inference-auth-options.js";
-import { resolveSetupInferenceCandidateBrandId } from "./setup-inference-brand.js";
-import type {
-  captureSystemAgentOwnerPluginArtifacts,
-  createSystemAgentVerifiedInferenceBinding,
-  SystemAgentVerifiedInferenceBinding,
-  SystemAgentVerifiedInferenceDeps,
-} from "./verified-inference.js";
+import type { SetupNativeSessionCatalogOption } from "./setup-native-session-catalogs.js";
+import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
 
 export const setupInferenceLog = createSubsystemLogger("system-agent/setup-inference");
 
-/**
- * Inference is the one required onboarding step (docs/cli/setup.md
- * "Setup bootstrap"). This module gives structured clients (macOS app) the
- * same ladder the conversation uses, with one hard guarantee: a candidate is
- * persisted as the default model only after a real completion round-trips.
- * A failing candidate must never leave config pointing at a broken model.
- */
 export const SETUP_INFERENCE_TEST_TIMEOUT_MS = 90_000;
+export const SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS = 30_000;
+const SETUP_INFERENCE_MIN_CONTEXT_TOKENS = 16_384;
 
-export const SETUP_INFERENCE_TEST_PROMPT = "Reply with the single word OK. Do not use tools.";
+export function resolveSetupContextShortfall(
+  route: { modelLabel: string; modelTarget?: "utility" },
+  contextTokens: number | undefined,
+): string | undefined {
+  if (
+    route.modelTarget === "utility" ||
+    contextTokens === undefined ||
+    contextTokens >= SETUP_INFERENCE_MIN_CONTEXT_TOKENS
+  ) {
+    return undefined;
+  }
+  return `${route.modelLabel} has an effective context window of ${contextTokens} tokens. A first OpenClaw turn usually needs at least ${SETUP_INFERENCE_MIN_CONTEXT_TOKENS} for the system prompt and tool definitions, so messages may fail with a context overflow. Raise the model's context limit (the server's context size, and contextWindow or contextTokens in its model settings), or choose a larger model.`;
+}
 
 const PROVIDER_AUTO_SETUP_KIND_PREFIX = "provider-auto:";
-
-export const AUTO_LOCAL_MODEL_LEAN_ANNOUNCEMENT =
-  "This model is small, so I set up the lean surface — switching to a bigger model later lifts it.";
+const SAVED_AUTH_SETUP_KIND_PREFIX = "saved-auth:";
 
 export type ProviderAutoSetupInferenceKind = `provider-auto:${string}`;
+export type SavedAuthSetupInferenceKind = `saved-auth:${string}`;
 
-export type SetupInferenceKind = InferenceBackendKind | ProviderAutoSetupInferenceKind;
+export type SetupInferenceKind =
+  | InferenceBackendKind
+  | ProviderAutoSetupInferenceKind
+  | SavedAuthSetupInferenceKind;
 
 export type SetupInferenceCandidate = {
+  modelTarget?: "utility";
   kind: SetupInferenceKind;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   modelRef: string;
-  /** @deprecated Gateway wire compatibility for older macOS clients. Always false. */
-  recommended: false;
+  recommended: boolean;
   credentials?: boolean;
   icon?: string;
   website?: string;
@@ -76,64 +76,46 @@ export type SetupInferenceCandidate = {
 
 export type SetupInferenceUnavailableCandidate = {
   id: string;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   reason: string;
-  /** Provider-owned interactive sign-in that can replace the unavailable route. */
   authOptionId?: string;
-  /** Provider-owned manual secret route that can replace the unavailable route. */
   manualProviderId?: string;
   icon?: string;
   website?: string;
 };
 
 export type SetupInferenceDetection = {
+  utilityModel?: string;
+  setupModel?: string;
   candidates: SetupInferenceCandidate[];
-  /** Installed integrations that cannot safely run the tool-free setup probe. */
   unavailableCandidates: SetupInferenceUnavailableCandidate[];
-  /** Text-inference key/token methods exposed by installed provider manifests. */
   manualProviders: SetupInferenceManualProvider[];
-  /** Interactive provider-owned browser and device-code sign-in methods. */
   authOptions: SetupInferenceAuthOption[];
-  /** Provider-owned app-guided local model setup methods. */
   prepareOptions?: SetupInferencePrepareOption[];
-  /** Curated tools clients can offer when no existing AI access is detected. */
   recommendedInstalls: SetupRecommendedInstall[];
-  /** Resolved workspace the setup apply would use (display + default). */
+  nativeSessionCatalogs?: SetupNativeSessionCatalogOption[];
+  nativeSessionCatalogPreferenceRequired?: boolean;
   workspace: string;
   configuredModel?: string;
-  /** The connected Gateway already has a configured default-agent model. */
   setupComplete: boolean;
 };
 
-export type SetupInferenceStatus =
-  | "ok"
-  | "auth"
-  | "rate_limit"
-  | "billing"
-  | "timeout"
-  | "format"
-  | "unavailable"
-  | "unknown";
-
-export type SetupInferenceFailureStatus = Exclude<SetupInferenceStatus, "ok">;
+export type { SetupInferenceFailureStatus };
+export type SetupInferenceStatus = "ok" | SetupInferenceFailureStatus;
 
 export type ActivateSetupInferenceResult =
-  | {
-      ok: true;
-      modelRef: string;
-      latencyMs: number;
+  | (Extract<VerifySetupInferenceResult, { ok: true }> & {
       lines: string[];
+      modelName?: string;
       gatewayRestartRequired?: true;
-    }
-  | { ok: false; status: SetupInferenceFailureStatus; error: string };
+    })
+  | (Extract<VerifySetupInferenceResult, { ok: false }> & {
+      disposition?: SetupInferenceActivationRejection["disposition"];
+      activationRecovery?: "claude-code-sign-in";
+    });
 
-/**
- * The config commit may have happened, so callers must verify current setup
- * instead of treating this like a definitive candidate failure and retrying.
- */
 export class SetupInferenceActivationIndeterminateError extends Error {
   override name = "SetupInferenceActivationIndeterminateError";
 }
@@ -142,11 +124,6 @@ export class SetupInferenceActivationUnavailableError extends Error {
   override name = "SetupInferenceActivationUnavailableError";
 }
 
-/**
- * The live-tested owner no longer matches current config. Activation maps this
- * to `{ ok: false, status: "auth" }` so the guided-onboarding ladder can move
- * to its next candidate instead of crashing the CLI.
- */
 export class SetupInferenceOwnerDriftError extends Error {
   override name = "SetupInferenceOwnerDriftError";
 }
@@ -154,62 +131,55 @@ export class SetupInferenceOwnerDriftError extends Error {
 export type VerifySetupInferenceResult =
   | {
       ok: true;
+      modelTarget?: "utility";
       modelRef: string;
       latencyMs: number;
-      authProfiles?: ProviderAuthResult["profiles"];
+      warning?: string;
     }
   | {
       ok: false;
       status: SetupInferenceFailureStatus;
       error: string;
-      authProfiles?: ProviderAuthResult["profiles"];
     };
 
 export type CompleteSetupInferenceResult =
-  | { ok: true; modelRef: string; latencyMs: number; text: string }
-  | { ok: false; status: SetupInferenceFailureStatus; error: string };
+  | (Omit<Extract<VerifySetupInferenceResult, { ok: true }>, "modelTarget"> & {
+      text: string;
+    })
+  | Extract<VerifySetupInferenceResult, { ok: false }>;
 
 export type BoundVerifySetupInferenceResult =
-  | {
-      ok: true;
-      modelRef: string;
-      latencyMs: number;
+  | (Extract<VerifySetupInferenceResult, { ok: true }> & {
       binding: SystemAgentVerifiedInferenceBinding;
-    }
-  | { ok: false; status: SetupInferenceFailureStatus; error: string };
+    })
+  | Extract<VerifySetupInferenceResult, { ok: false }>;
 
 export type ActivateSetupInferenceParams = {
   kind: SetupInferenceKind | "api-key" | "provider-auth";
-  /** Configured agent that owns the route being tested and persisted. */
+  automaticSetup?: true;
+  selectModel?: boolean;
+  requireUnconfiguredPrimary?: true;
+  modelTarget?: "utility";
   agentId?: string;
-  /** Exact explicit model to probe and persist instead of the route's starter model. */
   modelRef?: string;
-  /** Manual step only: provider-auth choice returned by detection. */
   authChoice?: string;
-  /** Manual step only: the pasted API key or token. Never logged. */
   apiKey?: string;
   workspace?: string;
   surface: "cli" | "gateway";
-  /** False when an enclosing persistent-operation boundary owns the setup audit. */
+  isRemoteProviderAuth?: boolean;
+  nativeSessionCatalogsEnabled?: boolean;
   recordSetupAudit?: boolean;
   runtime: RuntimeEnv;
-  /** Interactive provider login transport, required for `provider-auth`. */
+  activationConfirmed?: true;
   prompter?: WizardPrompter;
-  /** Cancels provider-owned browser callbacks and device-code polling. */
   signal?: AbortSignal;
-  /** Session cancellation gate; interactive credentials must never persist after cancel. */
   isCancelled?: () => boolean;
-  /** Lock the caller's cancellation boundary before the first durable setup effect. */
+  assertCurrent?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Observe the authored config held by the inference writer before it commits. */
+  onPreparationComplete?: () => void;
+  onActivationStarted?: () => void;
   onCommitStarted?: (sourceConfig: OpenClawConfig) => void;
-  /** Gateway callers await application only after releasing the setup queue and lane. */
-  onRuntimeApplication?: (
-    application: ReturnType<
-      typeof import("../config/runtime-write-application.js").createRuntimeConfigWriteApplication
-    >,
-  ) => void;
-  deps?: ActivateSetupInferenceDeps;
+  onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
 
 export class SetupInferenceCancelledError extends Error {
@@ -219,103 +189,54 @@ export class SetupInferenceCancelledError extends Error {
 }
 
 export function throwIfSetupInferenceCancelled(
-  params: Pick<ActivateSetupInferenceParams, "signal" | "isCancelled">,
+  params: Pick<ActivateSetupInferenceParams, "signal" | "isCancelled" | "assertCurrent">,
 ): void {
   if (params.signal?.aborted || params.isCancelled?.()) {
     throw new SetupInferenceCancelledError();
   }
+  params.assertCurrent?.();
 }
 
 export async function waitForProviderAuth<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (!signal) {
-    return await promise;
-  }
-  if (signal.aborted) {
-    throw new SetupInferenceCancelledError();
-  }
-  let rejectAborted: ((reason: unknown) => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    rejectAborted = reject;
-  });
-  const onAbort = () => rejectAborted?.(new SetupInferenceCancelledError());
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    return await Promise.race([promise, aborted]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
+  return await racePromiseWithAbortSignal(
+    promise,
+    signal,
+    () => new SetupInferenceCancelledError(),
+  );
 }
-
-type SetupInferenceRunEmbeddedAgent = (
-  params: Parameters<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>[0] & {
-    onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
-    authProfileStateMode?: "read-write" | "read-only";
-    preparedModelRuntimeMode?: "isolated-read-only";
-  },
-) => ReturnType<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>;
-
-export type ActivateSetupInferenceDeps = {
-  readConfigFileSnapshot?: typeof import("../config/config.js").readConfigFileSnapshot;
-  runEmbeddedAgent?: SetupInferenceRunEmbeddedAgent;
-  runCliAgent?: typeof import("../agents/cli-runner.js").runCliAgent;
-  ensureCodexRuntimePlugin?: typeof import("../commands/codex-runtime-plugin-install.js").ensureCodexRuntimePluginForModelSelection;
-  transformConfigWithPendingPluginInstalls?: typeof import("../plugins/install-record-commit.js").transformConfigWithPendingPluginInstalls;
-  refreshPluginRegistryAfterConfigMutation?: typeof import("../plugins/registry-refresh.js").refreshPluginRegistryAfterConfigMutation;
-  resolvePluginProviders?: typeof resolvePluginProvidersCore;
-  resolveManifestProviderAuthChoice?: typeof resolveManifestProviderAuthChoice;
-  enablePluginInConfig?: typeof enablePluginInConfig;
-  updateAuthProfileStoreWithLock?: typeof updateAuthProfileStoreWithLock;
-  loadPersistedAuthProfileStore?: typeof loadPersistedAuthProfileStore;
-  loadAuthProfileStoreForRuntime?: typeof loadAuthProfileStoreForRuntime;
-  ensureAuthProfileStore?: typeof import("../agents/auth-profiles/store.js").ensureAuthProfileStore;
-  resolveCliAuthBindingFingerprint?: typeof import("../agents/cli-auth-epoch.js").resolveCliAuthBindingFingerprint;
-  resolveCliRuntimeArtifactFingerprint?: typeof import("../agents/cli-auth-epoch.js").resolveCliRuntimeArtifactFingerprint;
-  resolveCliRuntimeOwnerFingerprint?: typeof import("../agents/cli-auth-epoch.js").resolveCliRuntimeOwnerFingerprint;
-  resolveApiKeyForProvider?: typeof import("../agents/model-auth.js").resolveApiKeyForProviderCore;
-  resolvePluginMetadataSnapshot?: typeof import("../plugins/plugin-metadata-snapshot.js").resolvePluginMetadataSnapshot;
-  readCodexCliActiveApiKey?: typeof readCodexCliActiveApiKey;
-  loadPluginRegistrySnapshot?: SystemAgentVerifiedInferenceDeps["loadPluginRegistrySnapshot"];
-  fingerprintPluginRuntimeArtifact?: SystemAgentVerifiedInferenceDeps["fingerprintPluginRuntimeArtifact"];
-  captureSystemAgentOwnerPluginArtifacts?: typeof captureSystemAgentOwnerPluginArtifacts;
-  createSystemAgentVerifiedInferenceBinding?: typeof createSystemAgentVerifiedInferenceBinding;
-  readPersistedInstalledPluginIndexInstallRecords?: typeof import("../plugins/installed-plugin-index-records.js").readPersistedInstalledPluginIndexInstallRecords;
-  markRetainedManagedNpmInstall?: typeof import("../plugins/managed-npm-retention.js").markRetainedManagedNpmInstall;
-  clearLoadInstalledPluginIndexInstallRecordsCache?: typeof import("../plugins/installed-plugin-index-records.js").clearLoadInstalledPluginIndexInstallRecordsCache;
-  clearPluginMetadataLifecycleCaches?: typeof import("../plugins/plugin-metadata-lifecycle.js").clearPluginMetadataLifecycleCaches;
-  invalidatePluginRuntimeDiscoveryAfterConfigMutation?: typeof import("../plugins/registry-refresh.js").invalidatePluginRuntimeDiscoveryAfterConfigMutation;
-  disposeOpenClawAgentDatabaseByPath?: typeof import("../state/openclaw-agent-db.js").disposeOpenClawAgentDatabaseByPath;
-  createTempDir?: () => Promise<string>;
-  removeTempDir?: (dir: string) => Promise<void>;
-  timeoutMs?: number;
-};
-
-export type DetectSetupInferenceDeps = {
-  /** Supplies prepared setup choices before native or provider discovery starts. */
-  onPartial?: (detection: SetupInferenceDetection) => void;
-  detectInferenceBackends?: typeof detectInferenceBackends;
-  probeLocalCommand?: typeof probeLocalCommand;
-  resolveManifestProviderAuthChoices?: typeof resolveManifestProviderAuthChoices;
-  resolvePluginProviders?: typeof resolvePluginProvidersCore;
-  enablePluginInConfig?: typeof enablePluginInConfig;
-};
 
 export function toProviderAutoSetupKind(choiceId: string): ProviderAutoSetupInferenceKind {
   return `${PROVIDER_AUTO_SETUP_KIND_PREFIX}${encodeURIComponent(choiceId)}`;
 }
 
+export function toSavedAuthSetupKind(profileId: string): SavedAuthSetupInferenceKind {
+  return `${SAVED_AUTH_SETUP_KIND_PREFIX}${encodeURIComponent(profileId)}`;
+}
+
+export function parseSavedAuthSetupProfileId(kind: string): string | undefined {
+  return parseEncodedSetupKind(kind, SAVED_AUTH_SETUP_KIND_PREFIX);
+}
+
+export function parseInferenceRef(modelRef: string): { provider: string; model: string } {
+  const slash = modelRef.indexOf("/");
+  return slash === -1
+    ? { provider: modelRef, model: "" }
+    : { provider: modelRef.slice(0, slash), model: modelRef.slice(slash + 1) };
+}
+
 export function parseProviderAutoSetupChoiceId(kind: string): string | undefined {
-  if (!kind.startsWith(PROVIDER_AUTO_SETUP_KIND_PREFIX)) {
-    return undefined;
-  }
-  const encoded = kind.slice(PROVIDER_AUTO_SETUP_KIND_PREFIX.length);
-  if (!encoded) {
+  return parseEncodedSetupKind(kind, PROVIDER_AUTO_SETUP_KIND_PREFIX);
+}
+
+function parseEncodedSetupKind(kind: string, prefix: string): string | undefined {
+  if (!kind.startsWith(prefix)) {
     return undefined;
   }
   try {
-    return decodeURIComponent(encoded) || undefined;
+    return decodeURIComponent(kind.slice(prefix.length)) || undefined;
   } catch {
     return undefined;
   }
@@ -331,7 +252,7 @@ export function invalidSetupConfigError(snapshot: {
 }
 
 export async function redactSetupInferenceError(
-  message: string,
+  message: unknown,
   ...apiKeys: Array<string | undefined>
 ): Promise<string> {
   const secrets = new Set(
@@ -339,7 +260,7 @@ export async function redactSetupInferenceError(
       .flatMap((apiKey) => [apiKey, apiKey?.trim()])
       .filter((value): value is string => Boolean(value)),
   );
-  let redacted = message;
+  let redacted = coerceErrorMessage(message);
   for (const secret of Array.from(secrets).toSorted((a, b) => b.length - a.length)) {
     redacted = redacted.split(secret).join("[redacted]");
   }
@@ -356,7 +277,12 @@ export function resolveCandidatePresentation(
       entry.choiceId === candidate.kind ||
       entry.deprecatedChoiceIds?.includes(candidate.kind) === true,
   );
-  const brandId = resolveSetupInferenceCandidateBrandId(candidate, choice?.providerId);
+  const brandId =
+    candidate.kind === "claude-cli"
+      ? "claude"
+      : candidate.kind === "codex-cli"
+        ? "openai"
+        : choice?.providerId?.trim() || candidate.modelRef.split("/", 1)[0]?.trim() || undefined;
   return {
     ...(brandId ? { brandId } : {}),
     ...(choice?.icon ? { icon: choice.icon } : {}),
@@ -372,4 +298,210 @@ export function resolveSetupInferenceWorkspace(
   return resolveUserPath(
     config?.agents?.defaults?.workspace?.trim() || DEFAULT_AGENT_WORKSPACE_DIR,
   );
+}
+
+export function describeSetupInferenceError(
+  error: unknown,
+  route: SystemAgentConfiguredRoute,
+): { status: SetupInferenceFailureStatus; error: string } {
+  const described = describeFailoverError(error);
+  const origin = URL.parse(
+    route.runConfig.models?.providers?.[route.provider]?.baseUrl ?? "",
+  )?.origin;
+  const connectionError = !origin
+    ? undefined
+    : described.code === "ECONNREFUSED"
+      ? `Nothing is listening at ${origin}. Start the server or check the URL, then retry setup.`
+      : described.code === "ENOTFOUND"
+        ? `The server name in ${origin} could not be found. Check the URL and DNS settings, then retry setup.`
+        : described.code === "EHOSTUNREACH" || described.code === "ENETUNREACH"
+          ? `Cannot reach ${origin}. Check the URL and network connection from the Gateway host, then retry setup.`
+          : undefined;
+  return connectionError
+    ? { status: "unavailable", error: `${connectionError} No default model was changed.` }
+    : {
+        status: described.reason ? SETUP_STATUS_BY_FAILOVER_REASON[described.reason] : "unknown",
+        error: described.message,
+      };
+}
+
+export function validateSetupInferenceEvidence(
+  route: {
+    runner: "cli" | "embedded";
+    agentHarnessRuntimeOverride?: string;
+    modelLabel: string;
+    modelTarget?: "utility";
+  },
+  verification: { auth: AgentExecutionAuthBinding; contextTokens?: number },
+  options: { automaticSetup?: true } = {},
+): { failure?: Extract<ActivateSetupInferenceResult, { ok: false }>; warning?: string } {
+  const shortfall = resolveSetupContextShortfall(route, verification.contextTokens);
+  if (shortfall && options.automaticSetup) {
+    return { failure: { ok: false, status: "unavailable", error: shortfall } };
+  }
+  const params = {
+    runner: route.runner,
+    configuredHarnessId:
+      route.runner === "embedded" ? route.agentHarnessRuntimeOverride : undefined,
+    auth: verification.auth,
+  };
+  let reason: string | undefined;
+  if (
+    !params.auth.authFingerprint &&
+    (!params.auth.runtimeOwnerFingerprint ||
+      !params.auth.runtimeOwnerKind ||
+      !params.auth.runtimeOwnerId?.trim())
+  ) {
+    reason = "its runtime did not report an owner that OpenClaw can safely reuse";
+  } else if (
+    params.runner === "cli" &&
+    (!params.auth.runtimeArtifactFingerprint || !params.auth.runtimeArtifactId?.trim())
+  ) {
+    reason = "its CLI executable/package artifact could not be safely reused";
+  } else if (params.runner === "embedded") {
+    const successfulHarnessId = params.auth.agentHarnessId?.trim();
+    const configuredHarnessId = params.configuredHarnessId?.trim();
+    if (
+      !successfulHarnessId ||
+      (configuredHarnessId !== undefined &&
+        configuredHarnessId !== "auto" &&
+        successfulHarnessId !== configuredHarnessId)
+    ) {
+      reason = "its exact agent harness could not be safely reused";
+    } else if (
+      successfulHarnessId !== "openclaw" &&
+      (params.auth.runtimeOwnerKind !== "plugin-harness" ||
+        params.auth.runtimeOwnerId?.trim() !== successfulHarnessId ||
+        !params.auth.runtimeArtifactFingerprint ||
+        !params.auth.runtimeArtifactId?.trim())
+    ) {
+      reason = "its agent harness artifact could not be safely reused";
+    }
+  }
+  if (reason) {
+    const error = `Inference succeeded, but ${reason}. No default model was changed.`;
+    return { failure: { ok: false, status: "unknown", error } };
+  }
+  return shortfall ? { warning: shortfall } : {};
+}
+
+export async function resolveToolFreeCliSetupError(
+  route: SystemAgentConfiguredRoute,
+): Promise<string | undefined> {
+  if (route.runner !== "cli") {
+    return undefined;
+  }
+  const [{ resolveCliBackendConfig }, { GEMINI_CLI_DEFAULT_MODEL_REF }] = await Promise.all([
+    import("../agents/cli-backends.js"),
+    import("../commands/onboard-inference-ambient.js"),
+  ]);
+  const backend = resolveCliBackendConfig(route.provider, route.runConfig, {
+    agentId: route.agentId,
+  });
+  if (backend?.sideQuestionToolMode === "disabled") {
+    return undefined;
+  }
+  const geminiCliProvider = parseInferenceRef(GEMINI_CLI_DEFAULT_MODEL_REF).provider;
+  if (backend?.nativeToolMode === "none" && route.provider !== geminiCliProvider) {
+    return undefined;
+  }
+  return route.provider === geminiCliProvider
+    ? "Gemini CLI cannot be used for inference-gated setup because it has no hard tool-free mode. Choose Claude Code, Codex, or an API-key provider; normal Gemini CLI agent runs remain available after setup."
+    : `CLI backend ${backend?.id ?? route.provider} cannot be used for inference-gated setup because it has no hard tool-free mode. Choose another inference provider.`;
+}
+
+export async function resolveSetupInferenceWinnerError(
+  route: SystemAgentConfiguredRoute,
+  result: AgentRunResultView,
+): Promise<string | undefined> {
+  const winnerProvider = result.meta?.executionTrace?.winnerProvider?.trim();
+  const winnerModel = result.meta?.executionTrace?.winnerModel?.trim();
+  if (!winnerProvider || !winnerModel) {
+    return "The inference run did not report which provider and model produced its reply.";
+  }
+  if (winnerProvider === route.provider) {
+    if (winnerModel === route.model) {
+      return undefined;
+    }
+    const { resolveDirectBundledProviderPolicySurface } =
+      await import("../plugins/provider-policy-surface.js");
+    const equivalent = resolveDirectBundledProviderPolicySurface(
+      route.provider,
+    )?.isResponseModelEquivalent?.({
+      provider: route.provider,
+      requestedModelId: route.model,
+      responseModelId: winnerModel,
+    });
+    if (equivalent === true) {
+      return undefined;
+    }
+  }
+  return `The inference run answered through ${winnerProvider}/${winnerModel} instead of the requested ${route.provider}/${route.model}. Disable model-routing overrides or choose the working route directly, then retry.`;
+}
+
+export type StagedCandidate = {
+  modelRef: string;
+  modelTarget?: "utility";
+  agentRuntimeId?: string;
+  authProfileId?: string;
+  pluginId?: string;
+  config: OpenClawConfig;
+  pendingPluginInstalls?: Record<string, PluginInstallRecord>;
+};
+export type StageFailure = { error: string };
+export type SaveSetupCredentialParams = {
+  profile: ProviderAuthResult["profiles"][number];
+  config: OpenClawConfig;
+  baseConfig: OpenClawConfig;
+  agentDir: string;
+  modelRef: string;
+  authChoice?: string;
+  pluginId?: string;
+  agentRuntimeId?: string;
+  beforePersistentEffect?: () => void | Promise<void>;
+  beforeWrite?: () => void;
+  persistAuthProfiles?: (profiles: ProviderAuthResult["profiles"]) => Promise<void>;
+};
+export function validateSetupModelTarget(
+  expected: "utility" | undefined,
+  requested: "utility" | undefined,
+): StageFailure | undefined {
+  return expected === requested
+    ? undefined
+    : {
+        error:
+          expected === "utility"
+            ? "This model is for setup and utility tasks. Update this client and select utility setup; it cannot be activated as a regular agent model."
+            : "The requested setup model role does not match this provider choice. Refresh setup and choose again.",
+      };
+}
+export type StageContext = {
+  params: ActivateSetupInferenceParams;
+  snapshot: ConfigFileSnapshot;
+  cfg: OpenClawConfig;
+  routeAgentId: string;
+  agentDir: string;
+  workspace: string;
+  effects: { credentialsSaved: boolean; configPersisted: boolean };
+  beforePersistentEffect: (effect?: "credential") => Promise<void>;
+};
+
+export function resolveSetupModel(params: {
+  label: string;
+  providerId: string;
+  defaultModel?: string;
+  modelRef?: string;
+}): string | StageFailure {
+  const selected = params.modelRef?.trim() || params.defaultModel;
+  const modelRef = selected ? normalizeAgentModelRefForConfig(selected) : "";
+  if (!modelRef || !parseInferenceRef(modelRef).model) {
+    return { error: `${params.label} does not expose a starter model for app-guided setup.` };
+  }
+  const provider = params.defaultModel
+    ? parseInferenceRef(normalizeAgentModelRefForConfig(params.defaultModel)).provider
+    : params.providerId;
+  if (normalizeProviderId(parseInferenceRef(modelRef).provider) !== normalizeProviderId(provider)) {
+    return { error: `${modelRef} is not compatible with the ${params.label} inference route.` };
+  }
+  return modelRef;
 }

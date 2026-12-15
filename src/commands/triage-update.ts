@@ -1,17 +1,22 @@
-// Preserve one failed update as bounded diagnostics across the updater's fresh CLI handoff.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { z } from "zod";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveStateDir } from "../config/paths.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
-import { writeTextAtomic } from "../infra/json-files.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { UpdateDoctorLintFindingSchema } from "../infra/update-doctor-lint-schema.js";
+import { normalizeUpdateDoctorLintFindings } from "../infra/update-doctor-lint.js";
+import { normalizeUpdateFailureFacts } from "../infra/update-failure-facts.js";
+import { UpdateFailureFactSchema } from "../infra/update-run-schema.js";
+import { formatUpdateDoctorLintReceipt, isFailedUpdateStep } from "../infra/update-run-step.js";
 import {
   redactSupportString,
   type SupportRedactionContext,
 } from "../logging/diagnostic-support-redaction.js";
-import { classifyUpdateOutcome } from "../shared/update-outcome.js";
+import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 
 const UPDATE_FAILURE_MAX_BYTES = 8 * 1024;
@@ -20,107 +25,132 @@ const updateIdentitySchema = z.object({
   sha: z.string().nullish(),
   version: z.string().nullish(),
 });
-const updateFailureSchema = z
-  .union([
-    z.object({
-      result: z.object({
-        status: z.enum(["ok", "error", "skipped"]),
-        mode: z.enum(["git", "pnpm", "bun", "npm", "unknown"]),
-        root: z.string().optional(),
-        reason: z.string().optional(),
-        before: updateIdentitySchema.optional(),
-        after: updateIdentitySchema.optional(),
-        steps: z.array(
-          z.object({
-            name: z.string(),
-            exitCode: z.number().int().nullable(),
-            stdoutTail: z.string().nullish(),
-            stderrTail: z.string().nullish(),
-            termination: z.enum(["exit", "timeout", "no-output-timeout", "signal"]).optional(),
-            advisory: z
-              .object({ kind: z.literal("package-post-install-doctor"), message: z.string() })
-              .optional(),
-          }),
-        ),
-        recovery: z
-          .object({
-            serviceRestartSafe: z.boolean(),
-            reason: z.string().optional(),
-            version: z.string().optional(),
-            buildId: z.string().optional(),
-            service: z.enum(["healthy", "failed"]).optional(),
-          })
-          .optional(),
-        postUpdate: z
-          .object({
-            plugins: z
-              .object({
-                status: z.enum(["ok", "warning", "skipped", "error"]),
-                reason: z.string().optional(),
-                sync: z.object({ errors: z.array(z.string()) }).optional(),
-                npm: z
-                  .object({
-                    outcomes: z.array(
+const createUpdateFailureSchema = <T extends z.ZodRawShape>(stepFields: T) =>
+  z
+    .union([
+      z.object({
+        result: z.object({
+          runId: z.uuid().optional().catch(undefined),
+          status: z.enum(["ok", "error", "skipped"]),
+          mode: z.enum(["git", "pnpm", "bun", "npm", "unknown"]),
+          root: z.string().optional(),
+          reason: z.string().optional(),
+          before: updateIdentitySchema.optional(),
+          after: updateIdentitySchema.optional(),
+          target: updateIdentitySchema.optional(),
+          steps: z.array(
+            z.object({
+              name: z.string(),
+              exitCode: z.number().int().nullable(),
+              stdoutTail: z.string().nullish(),
+              stderrTail: z.string().nullish(),
+              sqliteContentionCallSite: z.string().optional(),
+              failureFacts: z.array(UpdateFailureFactSchema).max(5).optional(),
+              termination: z.enum(["exit", "timeout", "no-output-timeout", "signal"]).optional(),
+              advisory: z
+                .object({
+                  kind: z.enum([
+                    "package-post-install-doctor",
+                    "candidate-runtime-unavailable",
+                    "recoverable-maintenance",
+                  ]),
+                  message: z.string(),
+                  details: z.array(z.string()).optional(),
+                })
+                .optional(),
+              ...stepFields,
+            }),
+          ),
+          recovery: z
+            .object({
+              serviceRestartSafe: z.boolean(),
+              reason: z.string().optional(),
+              packageRollbackVerified: z.boolean().optional(),
+              version: z.string().optional(),
+              buildId: z.string().optional(),
+              service: z.enum(["healthy", "failed"]).optional(),
+            })
+            .optional(),
+          postUpdate: z
+            .object({
+              plugins: z
+                .object({
+                  status: z.enum(["ok", "warning", "skipped", "error"]),
+                  reason: z.string().optional(),
+                  sync: z.object({ errors: z.array(z.string()) }).optional(),
+                  npm: z
+                    .object({
+                      outcomes: z.array(
+                        z.object({
+                          pluginId: z.string(),
+                          status: z.enum(["updated", "unchanged", "skipped", "error"]),
+                          message: z.string(),
+                        }),
+                      ),
+                    })
+                    .optional(),
+                  integrityDrifts: z
+                    .array(
                       z.object({
                         pluginId: z.string(),
-                        status: z.enum(["updated", "unchanged", "skipped", "error"]),
+                        spec: z.string(),
+                        expectedIntegrity: z.string(),
+                        actualIntegrity: z.string(),
+                      }),
+                    )
+                    .optional(),
+                  warnings: z
+                    .array(
+                      z.object({
+                        pluginId: z.string().optional(),
+                        reason: z.string(),
                         message: z.string(),
                       }),
-                    ),
-                  })
-                  .optional(),
-                integrityDrifts: z
-                  .array(
-                    z.object({
-                      pluginId: z.string(),
-                      spec: z.string(),
-                      expectedIntegrity: z.string(),
-                      actualIntegrity: z.string(),
-                    }),
-                  )
-                  .optional(),
-                warnings: z
-                  .array(
-                    z.object({
-                      pluginId: z.string().optional(),
-                      reason: z.string(),
-                      message: z.string(),
-                    }),
-                  )
-                  .optional(),
-              })
-              .optional(),
-          })
-          .optional(),
-      }),
-      error: z.string().trim().min(1).optional(),
-      omittedDetails: z.number().int().nonnegative().optional(),
-    }),
-    z
-      .object({
-        error: z.string().trim().min(1),
+                    )
+                    .optional(),
+                })
+                .optional(),
+            })
+            .optional(),
+        }),
+        error: z.string().trim().min(1).optional(),
         omittedDetails: z.number().int().nonnegative().optional(),
-      })
-      .strict(),
-  ])
-  .refine(
-    (failure) =>
-      Boolean(failure.error) ||
-      ("result" in failure && classifyUpdateOutcome(failure.result) === "failed"),
-  );
+      }),
+      z
+        .object({
+          error: z.string().trim().min(1),
+          omittedDetails: z.number().int().nonnegative().optional(),
+        })
+        .strict(),
+    ])
+    .refine(
+      (failure) =>
+        Boolean(failure.error) ||
+        ("result" in failure && classifyUpdateOutcome(failure.result) === "failed"),
+    );
 
-/** Full UpdateRunResult values satisfy this diagnostic-only projection. */
-export type TriageUpdateFailure = z.infer<typeof updateFailureSchema>;
+export const updateFailureSchema = createUpdateFailureSchema({});
+const updateFailureArtifactSchema = createUpdateFailureSchema({
+  doctorLintFindings: z.array(UpdateDoctorLintFindingSchema).optional(),
+  signal: z.string().max(32).nullable().optional(),
+  killed: z.boolean().optional(),
+  outputLimitExceeded: z.boolean().optional(),
+});
+
+export type TriageUpdateFailure = z.infer<typeof updateFailureArtifactSchema>;
 
 export function sanitizeTriageUpdateFailure(
   input: unknown,
   redaction: SupportRedactionContext,
+  format: "prompt" | "artifact" | "stored" | "inventory" = "prompt",
+  errorDetail?: string,
 ): TriageUpdateFailure {
-  const parsed = updateFailureSchema.safeParse(input);
+  const parsed = updateFailureArtifactSchema.safeParse(input);
   if (!parsed.success) {
     throw new Error("Invalid update failure diagnostics: expected a failed result or error.");
   }
   const failure = parsed.data;
+  const compact = format === "artifact" || format === "stored";
   type Excerpt = "head" | "tail" | "ends";
   function text(value: string, maxBytes: number, excerpt?: Excerpt): string;
   function text(
@@ -142,24 +172,31 @@ export function sanitizeTriageUpdateFailure(
     if (Buffer.byteLength(JSON.stringify(redacted)) <= maxBytes) {
       return redacted;
     }
-    // Reserve quotes and the omission marker; escaping also consumes the JSON field budget.
-    let budget = maxBytes - 5;
+    let budget = maxBytes - 7;
     for (;;) {
       const headBytes = Math.floor(budget / 2);
+      const head = truncateUtf8Prefix(redacted, excerpt === "ends" ? headBytes : budget).replace(
+        /\s+\S*$/u,
+        "",
+      );
+      const tail = truncateUtf8Suffix(
+        redacted,
+        excerpt === "ends" ? budget - headBytes : budget,
+      ).replace(/^\S*\s+/u, "");
       const bounded =
         excerpt === "tail"
-          ? `...${truncateUtf8Suffix(redacted, budget)}`
+          ? `... ${tail}`
           : excerpt === "ends"
-            ? `${truncateUtf8Prefix(redacted, headBytes)}...${truncateUtf8Suffix(redacted, budget - headBytes)}`
-            : `${truncateUtf8Prefix(redacted, budget)}...`;
+            ? `${head} ... ${tail}`
+            : `${head} ...`;
       const bytes = Buffer.byteLength(JSON.stringify(bounded));
       if (bytes <= maxBytes) {
         return bounded;
       }
-      budget = Math.floor((budget * (maxBytes - 5)) / (bytes - 5));
+      budget = Math.floor((budget * (maxBytes - 7)) / (bytes - 7));
     }
   }
-  const error = text(failure.error, 768, "ends");
+  let error = text(failure.error, 768, "ends");
   if (!("result" in failure)) {
     if (!error) {
       throw new Error("Update failure diagnostics contain no readable error.");
@@ -167,6 +204,34 @@ export function sanitizeTriageUpdateFailure(
     return { error, ...(failure.omittedDetails ? { omittedDetails: failure.omittedDetails } : {}) };
   }
   const result = failure.result;
+  const lintReceipt = (step: (typeof result.steps)[number]) =>
+    formatUpdateDoctorLintReceipt(
+      {
+        ...step,
+        signal: step.signal === null ? null : text(step.signal, 32),
+        doctorLintFindings: step.doctorLintFindings
+          ? normalizeUpdateDoctorLintFindings(step.doctorLintFindings, redaction.env)
+          : undefined,
+      },
+      384,
+    ).replace(/\s+/gu, " ");
+  if (compact) {
+    const lint =
+      result.steps.findLast((step) => step.doctorLintFindings && isFailedUpdateStep(step)) ??
+      result.steps.findLast((step) => step.doctorLintFindings);
+    if (lint) {
+      const detail = text(errorDetail, Number.MAX_SAFE_INTEGER);
+      const receipt = ` Doctor lint receipt: ${lintReceipt(lint)}`;
+      let suffix = `${detail ? `. ${detail}` : ""}${receipt}`;
+      if (768 - Buffer.byteLength(JSON.stringify(suffix)) <= 7) {
+        suffix = `. Complete Doctor lint inventory unavailable: diagnostic link exceeds error limit.${receipt}`;
+      }
+      const errorBudget = 768 - Buffer.byteLength(JSON.stringify(suffix));
+      error = `${text(failure.error ?? result.reason ?? "Update failed", errorBudget, "ends")}${suffix}`;
+    }
+  }
+  const preserveFindings =
+    format !== "prompt" && result.steps.some((step) => step.doctorLintFindings !== undefined);
   const identity = (value: typeof result.before) =>
     value ? { sha: text(value.sha, 48), version: text(value.version, 48) } : undefined;
   let omittedDetails = failure.omittedDetails ?? 0;
@@ -212,8 +277,6 @@ export function sanitizeTriageUpdateFailure(
           message: text(warning.message, 64, "ends"),
         }))
       : undefined;
-  // Fresh Doctor and config validation append terminal failures. Reserve the latest
-  // warning before earlier errors, and retain it if whole-record pruning is needed.
   const warnings = takePluginErrors(pluginWarnings?.slice(-1));
   const postUpdate = plugins
     ? {
@@ -255,11 +318,23 @@ export function sanitizeTriageUpdateFailure(
       }
     : undefined;
   takePluginErrors(pluginWarnings?.slice(0, -1), true, warnings);
-  const failedSteps = result.steps.filter((step) => step.exitCode !== 0 && !step.advisory);
-  omittedDetails += Math.max(0, failedSteps.length - 3);
+  const failedSteps = result.steps.filter(isFailedUpdateStep);
+  const trigger = failedSteps.length > 1 ? failedSteps[0] : undefined;
+  const latest = new Set([...(trigger ? [trigger] : []), ...failedSteps.slice(-2)]);
+  const retained = new Set(
+    result.steps.filter(
+      (step) =>
+        latest.has(step) ||
+        (preserveFindings && step.doctorLintFindings !== undefined) ||
+        format === "stored",
+    ),
+  );
+  omittedDetails += failedSteps.filter((step) => !retained.has(step)).length;
+  const retainedSteps = Array.from(retained);
   const sanitized = {
     ...(error ? { error } : {}),
     result: {
+      ...(result.runId ? { runId: result.runId } : {}),
       status: result.status,
       mode: result.mode,
       reason: text(result.reason, 128),
@@ -267,10 +342,12 @@ export function sanitizeTriageUpdateFailure(
       root: text(result.root, 96),
       before: identity(result.before),
       after: identity(result.after),
+      target: identity(result.target),
       recovery: result.recovery
         ? {
             serviceRestartSafe: result.recovery.serviceRestartSafe,
             reason: text(result.recovery.reason, 96),
+            packageRollbackVerified: result.recovery.packageRollbackVerified,
             ...(result.recovery.serviceRestartSafe
               ? {
                   version: text(result.recovery.version, 48),
@@ -280,55 +357,78 @@ export function sanitizeTriageUpdateFailure(
               : {}),
           }
         : undefined,
-      // Successful steps are not the failure. Keep the latest failures in execution order.
-      steps: failedSteps.slice(-3).map((step) => ({
+      steps: Array.from(retained, (step) => ({
         name: text(step.name, 64),
         exitCode: step.exitCode,
         termination: step.termination,
-        stderrTail: text(step.stderrTail, 160, "tail"),
+        signal:
+          format !== "prompt" ? (step.signal === null ? null : text(step.signal, 32)) : undefined,
+        killed: format !== "prompt" ? step.killed : undefined,
+        outputLimitExceeded: format !== "prompt" ? step.outputLimitExceeded : undefined,
+        stderrTail:
+          compact && step.doctorLintFindings
+            ? lintReceipt(step)
+            : text(step.stderrTail, 384, "ends"),
+        sqliteContentionCallSite: isFailedUpdateStep(step)
+          ? text(
+              step.sqliteContentionCallSite ??
+                step.stderrTail?.match(
+                  /SQLite contention call site:\r?\n[^\r\n]*(?:\r?\n[ \t]+at[^\r\n]*){0,12}/u,
+                )?.[0],
+              1024,
+            )
+          : undefined,
         stdoutTail: text(step.stdoutTail, 160, "tail"),
+        failureFacts: step.failureFacts?.length
+          ? normalizeUpdateFailureFacts(step.failureFacts, redaction.env)
+          : undefined,
+        doctorLintFindings:
+          format === "inventory" && step.doctorLintFindings
+            ? normalizeUpdateDoctorLintFindings(step.doctorLintFindings, redaction.env)
+            : undefined,
+        advisory:
+          (preserveFindings || compact) && step.advisory
+            ? { kind: step.advisory.kind, message: text(step.advisory.message, 500) }
+            : undefined,
       })),
     },
     omittedDetails,
   };
-  // Fit whole records, retaining the latest failed step and at least one plugin cause.
-  // Field caps reserve room for these plus identity and restart safety even after JSON escaping.
-  while (Buffer.byteLength(JSON.stringify(sanitized)) > UPDATE_FAILURE_PROMPT_MAX_BYTES) {
-    if (sanitized.result.steps.length > 1) {
-      sanitized.result.steps.shift();
+  if (format === "inventory" && preserveFindings) {
+    return sanitized;
+  }
+  const maxBytes = compact ? UPDATE_FAILURE_MAX_BYTES - 1 : UPDATE_FAILURE_PROMPT_MAX_BYTES;
+  const recordOf = (step: (typeof result.steps)[number] | undefined) =>
+    step ? sanitized.result.steps[retainedSteps.indexOf(step)] : undefined;
+  const latestRecord = recordOf(failedSteps.at(-1));
+  const protectedRecords = new Set([recordOf(trigger), latestRecord]);
+  while (Buffer.byteLength(JSON.stringify(sanitized)) > maxBytes) {
+    const steps = sanitized.result.steps;
+    if (steps.length > 1) {
+      const older = steps.findIndex((step) => !protectedRecords.has(step));
+      steps.splice(older === -1 ? steps.findIndex((step) => step !== latestRecord) : older, 1);
     } else if (removePluginDetails.length > 1) {
       removePluginDetails.pop()?.();
+    } else if ((sanitized.result.steps[0]?.failureFacts?.length ?? 0) > 1) {
+      sanitized.result.steps[0]?.failureFacts?.pop();
     } else {
-      throw new Error("Update failure diagnostics exceed the 4 KiB prompt limit.");
+      throw new Error(`Update failure diagnostics exceed the ${maxBytes}-byte limit.`);
     }
     sanitized.omittedDetails += 1;
   }
   return sanitized;
 }
 
-export async function writeTriageUpdateFailure(
-  failure: TriageUpdateFailure,
-  options: { env?: NodeJS.ProcessEnv; outputPath?: string } = {},
-): Promise<string> {
-  const env = options.env ?? process.env;
-  const stateDir = resolveStateDir(env);
-  const sanitized = sanitizeTriageUpdateFailure(failure, { env, stateDir });
-  const body = `${JSON.stringify(sanitized)}\n`;
-  const outputPath =
-    options.outputPath ??
-    path.join(stateDir, "logs", "support", `openclaw-update-failure-${randomUUID()}.json`);
-  // The managed helper's private handoff keeps the latest complete outcome after cleanup.
-  await writeTextAtomic(outputPath, body, { mode: 0o600, dirMode: 0o700 });
-  return outputPath;
-}
-
-export async function readTriageUpdateFailure(
+export async function readTriageUpdateArtifact(
   inputPath: string,
   redaction: SupportRedactionContext,
-): Promise<TriageUpdateFailure> {
-  const file = await fs.open(inputPath, "r");
+): Promise<{ failure: TriageUpdateFailure; save: () => Promise<string> }> {
+  const flags =
+    process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
+  const file = await fs.open(inputPath, flags);
   try {
-    if (!(await file.stat()).isFile()) {
+    const opened = await file.stat();
+    if (!opened.isFile()) {
       throw new Error("Update failure diagnostics must be a regular file.");
     }
     const raw = await readFileDescriptorBounded(file.fd, UPDATE_FAILURE_MAX_BYTES);
@@ -338,8 +438,133 @@ export async function readTriageUpdateFailure(
     } catch {
       throw new Error("Invalid update failure diagnostics JSON.");
     }
-    return sanitizeTriageUpdateFailure(input, redaction);
+    const failure = sanitizeTriageUpdateFailure(input, redaction, "stored");
+    const serialized = `${JSON.stringify(failure)}\n`;
+    const support = path.resolve(redaction.stateDir, "logs", "support");
+    const resolved = path.resolve(inputPath);
+    if (
+      path.dirname(resolved) === support &&
+      /^openclaw-update-failure-[\da-f]{8}([-_])[\da-f]{4}\1[\da-f]{4}\1[\da-f]{4}\1[\da-f]{12}\.json$/iu.test(
+        path.basename(resolved),
+      ) &&
+      raw.equals(Buffer.from(serialized))
+    ) {
+      const named = await fs.lstat(resolved).catch(() => undefined);
+      if (named?.isFile() && named.dev === opened.dev && named.ino === opened.ino) {
+        return { failure, save: async () => resolved };
+      }
+    }
+    return {
+      failure,
+      save: async () => {
+        const copy = path.join(support, updateDiagnosticArtifactName("failure"));
+        await writeTriageText(copy, serialized);
+        return copy;
+      },
+    };
   } finally {
     await file.close();
   }
+}
+
+async function writeTriageText(
+  filePath: string,
+  content: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  await replaceFileAtomic({
+    allowDrvfsRenameRecovery: true,
+    filePath,
+    content,
+    mode: 0o600,
+    dirMode: 0o700,
+    copyFallbackOnPermissionError: true,
+    syncTempFile: true,
+    syncParentDir: true,
+    assertBeforeMutation: assertCurrent,
+  });
+}
+
+function updateDiagnosticArtifactName(kind: "lint" | "failure", id: string = randomUUID()): string {
+  return `openclaw-update-${kind}-${id.replaceAll("-", "_")}.json`;
+}
+
+async function writeUpdateFailureLintArtifact(
+  inventory: TriageUpdateFailure,
+  directory: string,
+  assertCurrent?: () => void,
+): Promise<string> {
+  const outputPath = path.join(directory, updateDiagnosticArtifactName("lint"));
+  await writeTriageText(outputPath, `${JSON.stringify(inventory)}\n`, assertCurrent);
+  return outputPath;
+}
+
+export async function writeTriageUpdateFailure(
+  failure: TriageUpdateFailure,
+  options: { env?: NodeJS.ProcessEnv; outputPath?: string; assertCurrent?: () => void } = {},
+): Promise<string> {
+  options.assertCurrent?.();
+  const env = options.env ?? process.env;
+  const stateDir = resolveStateDir(env);
+  const outputPath =
+    options.outputPath ??
+    path.join(stateDir, "logs", "support", updateDiagnosticArtifactName("failure"));
+  const inventory = sanitizeTriageUpdateFailure(failure, { env, stateDir }, "inventory");
+  let detail: string | undefined;
+  if ("result" in inventory && inventory.result.steps.some((step) => step.doctorLintFindings)) {
+    detail = await writeUpdateFailureLintArtifact(
+      inventory,
+      path.dirname(outputPath),
+      options.assertCurrent,
+    ).then(
+      (inventoryPath) => `Complete Doctor lint inventory: ${inventoryPath}`,
+      (error: unknown) =>
+        `Complete Doctor lint inventory unavailable: ${formatErrorMessage(error)}`,
+    );
+  }
+  options.assertCurrent?.();
+  const sanitized = sanitizeTriageUpdateFailure(inventory, { env, stateDir }, "artifact", detail);
+  await writeTriageText(outputPath, `${JSON.stringify(sanitized)}\n`, options.assertCurrent);
+  return outputPath;
+}
+
+export async function readPendingTriageUpdateFailure(
+  env: NodeJS.ProcessEnv,
+  redaction: SupportRedactionContext,
+): Promise<TriageUpdateFailure | undefined> {
+  const { readRestartSentinelReadOnly } = await import("../infra/restart-sentinel.js");
+  const sentinel = await readRestartSentinelReadOnly(env);
+  if (sentinel?.payload.kind !== "update") {
+    return undefined;
+  }
+  const { payload } = sentinel;
+  const stats = payload.stats;
+  if (
+    classifyUpdateOutcome({ status: payload.status, reason: stats?.reason ?? undefined }) !==
+    "failed"
+  ) {
+    return undefined;
+  }
+  return sanitizeTriageUpdateFailure(
+    {
+      result: {
+        ...(stats?.runId ? { runId: stats.runId } : {}),
+        status: payload.status,
+        mode: stats?.mode ?? "unknown",
+        root: stats?.root,
+        reason: stats?.reason ?? undefined,
+        before: stats?.before ?? undefined,
+        after: stats?.after ?? undefined,
+        recovery: stats?.recovery,
+        steps: (stats?.steps ?? []).map((step) => ({
+          name: step.name,
+          exitCode: step.log?.exitCode ?? null,
+          stderrTail: step.log?.stderrTail,
+          stdoutTail: step.log?.stdoutTail,
+          failureFacts: step.failureFacts,
+        })),
+      },
+    },
+    redaction,
+  );
 }

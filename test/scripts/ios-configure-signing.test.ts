@@ -1,4 +1,3 @@
-// iOS configure signing tests cover generated local signing defaults.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -40,7 +39,7 @@ function readGeneratedSigning(): string {
   return readFileSync(fixtureLocalSigningFile, "utf8");
 }
 
-describe.sequential("scripts/ios-configure-signing.sh", () => {
+describe("scripts/ios-configure-signing.sh", { concurrent: false }, () => {
   beforeAll(() => {
     const fixtureRoot = makeTempDir(tempDirs, "openclaw-ios-configure-signing-");
     const scriptsDir = path.join(fixtureRoot, "scripts");

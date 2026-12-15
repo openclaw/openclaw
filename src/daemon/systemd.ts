@@ -1,10 +1,8 @@
-/** Linux systemd user service installer, parser, and lifecycle controls. */
+export { resolveSystemdUserServiceAccount } from "./systemd-user-transport.js";
 export {
   isNonFatalSystemdInstallProbeError,
-  hasSudoToRootSystemdUserManagerMismatch,
   isSystemdUnitActive,
   isSystemdUserServiceAvailable,
-  resolveSystemdUserServiceAccount,
   type SystemdUnitScope,
 } from "./systemd-exec.js";
 export {
@@ -17,7 +15,6 @@ export {
   restartSystemdService,
   startSystemdService,
   stopSystemdService,
-  uninstallLegacySystemdUnits,
   uninstallUserSystemdGatewayUnit,
 } from "./systemd-lifecycle.js";
 export { enableSystemdUserLinger, readSystemdUserLingerStatus } from "./systemd-linger.js";

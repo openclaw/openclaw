@@ -1,4 +1,3 @@
-// Runs package-backed Docker artifact lanes and writes bounded QA evidence.
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import {
   QA_EVIDENCE_FILENAME,
   type QaEvidenceSummaryJson,
-} from "../../../../extensions/qa-lab/api.js";
+} from "../../../../extensions/qa-lab/test-api.js";
 import { coerceErrorMessage as formatErrorMessage } from "../../../../scripts/lib/error-format.mts";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
@@ -93,7 +92,7 @@ function assertIdentity(identity: ArtifactIdentity, lane: DockerArtifactProofLan
   }
 }
 
-export function formatDockerArtifactIdentityDetails(identity: ArtifactIdentity) {
+function formatDockerArtifactIdentityDetails(identity: ArtifactIdentity) {
   const containers = identity.containers
     .map((container) => `${container.role}=${container.id.slice(0, 12)}`)
     .join(", ");

@@ -6,22 +6,30 @@ import type {
   InstalledPluginIndexRecord,
 } from "./installed-plugin-index-types.js";
 import { isPathInside, safeRealpathSync } from "./path-safety.js";
-import type { PluginRegistryDifference } from "./plugin-registry-snapshot.types.js";
+import type {
+  PluginRegistryDifference,
+  PluginRegistryDifferenceFacet,
+} from "./plugin-registry-snapshot.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 export function isContainedPluginPath(
   rootPath: string,
   targetPath: string,
   cache: Map<string, string>,
 ): boolean {
-  // Project unresolved suffixes from the nearest real ancestor so missing disabled
-  // artifacts stay inspectable without accepting symlink or path-alias escapes.
   const resolveProjectedPath = (inputPath: string): string | null => {
     const target = path.resolve(inputPath);
     for (let cursor = target; ; cursor = path.dirname(cursor)) {
       try {
-        fs.lstatSync(cursor);
+        if (!cache.has(cursor)) {
+          fs.lstatSync(cursor);
+        }
         const realCursor = safeRealpathSync(cursor, cache);
-        return realCursor ? path.resolve(realCursor, path.relative(cursor, target)) : null;
+        return realCursor
+          ? cursor === target
+            ? realCursor
+            : path.resolve(realCursor, path.relative(cursor, target))
+          : null;
       } catch {
         if (cursor === path.dirname(cursor)) {
           return null;
@@ -41,12 +49,11 @@ function resolvePluginRegistryRecordContent(
   const {
     doctorContractFile: _doctorContractFile,
     manifestFile: _manifestFile,
+    sourceAdmissions: _sourceAdmissions,
     packageBuild,
     packageJson,
     ...record
   } = plugin;
-  // Only bundledDist changes runtime artifact selection. The store drops other build metadata,
-  // so omit packageBuild when bundledDist is undeclared or legacy rows report false drift.
   const stableRecord = Object.assign(
     record,
     packageBuild?.bundledDist === undefined
@@ -56,13 +63,9 @@ function resolvePluginRegistryRecordContent(
   if (!packageJson || !comparePackageJsonPath) {
     return stableRecord;
   }
-  const {
-    fileSignature: _fileSignature,
-    path: packageJsonPath,
-    ...stablePackageJson
-  } = packageJson;
+  const { fileSignature: _fileSignature, ...stablePackageJson } = packageJson;
   return Object.assign(stableRecord, {
-    packageJson: Object.assign(stablePackageJson, { path: packageJsonPath }),
+    packageJson: stablePackageJson,
   });
 }
 
@@ -112,20 +115,17 @@ export function diffPluginRegistryRecords(
   comparePackageJsonPath: boolean,
   excludedPlugins: ReadonlyMap<string, string>,
 ): PluginRegistryDifference[] {
-  // Attribute the same normalized record, install, and diagnostic facts that can make the
-  // whole registry stale. Reporting a narrower comparison would hide the owning plugin.
   const persistedPlugins = new Map(persisted.plugins.map((plugin) => [plugin.pluginId, plugin]));
   const derivedPlugins = new Map(derived.plugins.map((plugin) => [plugin.pluginId, plugin]));
+  const persistedDiagnostics = groupPluginRecords(persisted.diagnostics, (entry) => entry.pluginId);
+  const derivedDiagnostics = groupPluginRecords(derived.diagnostics, (entry) => entry.pluginId);
   const pluginIds = new Set([
     ...persistedPlugins.keys(),
     ...derivedPlugins.keys(),
     ...Object.keys(persisted.installRecords),
     ...Object.keys(derived.installRecords),
-    ...persisted.diagnostics.flatMap((diagnostic) =>
-      diagnostic.pluginId ? [diagnostic.pluginId] : [],
-    ),
-    ...derived.diagnostics.flatMap((diagnostic) =>
-      diagnostic.pluginId ? [diagnostic.pluginId] : [],
+    ...[...persistedDiagnostics.keys(), ...derivedDiagnostics.keys()].filter(
+      (pluginId): pluginId is string => Boolean(pluginId),
     ),
   ]);
   return [...pluginIds]
@@ -134,25 +134,32 @@ export function diffPluginRegistryRecords(
     .flatMap((pluginId) => {
       const persistedPlugin = persistedPlugins.get(pluginId);
       const derivedPlugin = derivedPlugins.get(pluginId);
-      const persistedContent = [
-        persistedPlugin
-          ? resolvePluginRegistryRecordContent(persistedPlugin, comparePackageJsonPath)
-          : undefined,
-        persisted.installRecords[pluginId],
-        persisted.diagnostics.filter((diagnostic) => diagnostic.pluginId === pluginId),
+      const facets: Array<[PluginRegistryDifferenceFacet, unknown, unknown]> = [
+        [
+          "record",
+          persistedPlugin
+            ? resolvePluginRegistryRecordContent(persistedPlugin, comparePackageJsonPath)
+            : undefined,
+          derivedPlugin
+            ? resolvePluginRegistryRecordContent(derivedPlugin, comparePackageJsonPath)
+            : undefined,
+        ],
+        ["install", persisted.installRecords[pluginId], derived.installRecords[pluginId]],
+        [
+          "diagnostics",
+          persistedDiagnostics.get(pluginId) ?? [],
+          derivedDiagnostics.get(pluginId) ?? [],
+        ],
       ];
-      const derivedContent = [
-        derivedPlugin
-          ? resolvePluginRegistryRecordContent(derivedPlugin, comparePackageJsonPath)
-          : undefined,
-        derived.installRecords[pluginId],
-        derived.diagnostics.filter((diagnostic) => diagnostic.pluginId === pluginId),
-      ];
-      return isDeepStrictEqual(persistedContent, derivedContent)
+      const changed = facets
+        .filter(([, before, after]) => !isDeepStrictEqual(before, after))
+        .map(([facet]) => facet);
+      return changed.length === 0
         ? []
         : [
             {
               pluginId,
+              changed,
               persistedSource: persistedPlugin?.source ?? persistedPlugin?.manifestPath ?? null,
               derivedSource: derivedPlugin?.source ?? derivedPlugin?.manifestPath ?? null,
             },

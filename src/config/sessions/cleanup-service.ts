@@ -1,10 +1,17 @@
-// Session cleanup service for store entries and transcript/artifact files.
-// Supports dry-run/apply modes, stale pruning, missing transcript fixes, DM-scope retirement, and disk budgets.
-
 import fs from "node:fs";
-import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { getLogger } from "../../logging/logger.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { peerKindMatches } from "../../routing/peer-kind-match.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
+import {
+  normalizeAccountId,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
+import type { createAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-cleanup.js";
+import { listRouteBindings } from "../bindings.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
   createSessionsCleanupFailure,
@@ -12,15 +19,15 @@ import {
   type SessionCleanupSummary,
   type SessionsCleanupFailure,
 } from "./cleanup-result.js";
+import { withSessionCleanupStore } from "./cleanup-service-read.js";
+import type { SessionCleanupReadResult } from "./cleanup-service-read.types.js";
 import {
   pruneUnreferencedSessionArtifacts,
   resolveSessionArtifactCanonicalPathsForEntry,
 } from "./disk-budget.js";
-import { resolveSessionStorePathCore } from "./paths.js";
+import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./paths.js";
 import {
   applySessionEntryLifecycleMutation,
-  inspectTranscriptEventsSync,
-  listSessionEntriesCore,
   purgeDeletedAgentSessionEntries,
   type SessionEntryLifecycleRemoval,
 } from "./session-accessor.js";
@@ -29,15 +36,11 @@ import {
   inspectSqliteSessionHistoryDiskBudget,
 } from "./session-history-eviction.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
+import { planSessionEntryMaintenance } from "./store-maintenance-plan.js";
 import { collectSessionMaintenancePreserveKeysForStore } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import {
-  archiveStaleDashboardEntries,
-  capEntryCount,
-  pruneStaleModelRunEntries,
-  pruneStaleEntries,
-  shouldPreserveMaintenanceEntry,
-  shouldRunModelRunPrune,
+  countUnarchivedSessionEntries,
   type ResolvedSessionMaintenanceConfig,
 } from "./store-maintenance.js";
 import {
@@ -53,12 +56,9 @@ export {
   isSessionsCleanupPartialResult,
   serializeSessionCleanupResult,
   SessionsCleanupFailureError,
-  type SessionCleanupSummary,
-  type SessionsCleanupFailure,
-  type SessionsCleanupPartialErrorDetail,
-  type SessionsCleanupPartialResult,
   type SessionsCleanupResult,
 } from "./cleanup-result.js";
+export { resolveSessionCleanupAction } from "./cleanup-action.js";
 
 export type SessionsCleanupOptions = SessionStoreSelectionOptions & {
   dryRun?: boolean;
@@ -69,122 +69,15 @@ export type SessionsCleanupOptions = SessionStoreSelectionOptions & {
   fixDmScope?: boolean;
 };
 
-type SessionCleanupAction =
-  | "keep"
-  | "archive-dashboard"
-  | "prune-missing"
-  | "prune-model-run"
-  | "prune-stale"
-  | "cap-overflow"
-  | "retire-dm-scope";
-
 type SessionsCleanupRunResult = {
   mode: ResolvedSessionMaintenanceConfig["mode"];
-  previewResults: Array<{
-    summary: SessionCleanupSummary;
-    beforeStore: Record<string, SessionEntry>;
-    missingKeys: Set<string>;
-    modelRunPrunedKeys: Set<string>;
-    archivedKeys?: Set<string>;
-    staleKeys: Set<string>;
-    cappedKeys: Set<string>;
-    dmScopeRetiredKeys: Set<string>;
-  }>;
+  previewResults: Array<Awaited<ReturnType<typeof previewStoreCleanup>>>;
   appliedSummaries: SessionCleanupSummary[];
 } & ({ failure?: never } | { failure: SessionsCleanupFailure });
 
 function resolveCleanupSqlitePath(target: SessionStoreTarget): string {
   return resolveSqliteTargetFromSessionStorePath(target.storePath, { agentId: target.agentId })
     .path;
-}
-
-function loadCleanupSessionStore(
-  target: SessionStoreTarget,
-  options: { createIfMissing?: boolean } = {},
-): Record<string, SessionEntry> {
-  if (options.createIfMissing !== true && !fs.existsSync(resolveCleanupSqlitePath(target))) {
-    return {};
-  }
-  return Object.fromEntries(
-    listSessionEntriesCore({
-      agentId: target.agentId,
-      storePath: target.storePath,
-    }).map(({ sessionKey, entry }) => [sessionKey, entry]),
-  );
-}
-
-function isTranscriptMessageRole(role: unknown): boolean {
-  return (
-    role === "user" ||
-    role === "assistant" ||
-    role === "tool" ||
-    role === "toolResult" ||
-    role === "system"
-  );
-}
-
-function isTranscriptMessageRecord(entry: unknown): boolean {
-  if (!entry || typeof entry !== "object") {
-    return false;
-  }
-  const record = entry as { message?: unknown; role?: unknown; type?: unknown };
-  if (record.type === "message") {
-    return true;
-  }
-  if (
-    record.type === undefined &&
-    record.message &&
-    typeof record.message === "object" &&
-    isTranscriptMessageRole((record.message as { role?: unknown }).role)
-  ) {
-    return true;
-  }
-  return record.type === undefined && isTranscriptMessageRole(record.role);
-}
-
-function inspectConfirmedMessageFreeTranscript(params: {
-  agentId: string;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-}) {
-  try {
-    const inspection = inspectTranscriptEventsSync(params);
-    return inspection.events.some(isTranscriptMessageRecord) ? undefined : inspection;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Resolves the action label for one session key from cleanup key sets. */
-export function resolveSessionCleanupAction(params: {
-  key: string;
-  missingKeys: Set<string>;
-  modelRunPrunedKeys: Set<string>;
-  archivedKeys?: Set<string>;
-  staleKeys: Set<string>;
-  cappedKeys: Set<string>;
-  dmScopeRetiredKeys: Set<string>;
-}): SessionCleanupAction {
-  if (params.dmScopeRetiredKeys.has(params.key)) {
-    return "retire-dm-scope";
-  }
-  if (params.missingKeys.has(params.key)) {
-    return "prune-missing";
-  }
-  if (params.modelRunPrunedKeys.has(params.key)) {
-    return "prune-model-run";
-  }
-  if (params.archivedKeys?.has(params.key)) {
-    return "archive-dashboard";
-  }
-  if (params.staleKeys.has(params.key)) {
-    return "prune-stale";
-  }
-  if (params.cappedKeys.has(params.key)) {
-    return "cap-overflow";
-  }
-  return "keep";
 }
 
 function isMainScopeStaleDirectSessionKey(params: {
@@ -204,19 +97,88 @@ function isMainScopeStaleDirectSessionKey(params: {
     return false;
   }
   const parts = parsed.rest.split(":");
-  // A nested agent wrapper is opaque plugin identity, never a stale DM route.
   if (parts[0] === "agent") {
     return false;
   }
-  return (
-    (parts.length === 2 && parts[0] === "direct" && Boolean(parts[1])) ||
-    (parts.length === 3 && Boolean(parts[0]) && parts[1] === "direct" && Boolean(parts[2])) ||
-    (parts.length === 4 &&
-      Boolean(parts[0]) &&
-      Boolean(parts[1]) &&
-      parts[2] === "direct" &&
-      Boolean(parts[3]))
+  const dmScope =
+    parts.length === 2 && parts[0] === "direct" && parts[1]
+      ? "per-peer"
+      : parts.length === 3 && parts[0] && parts[1] === "direct" && parts[2]
+        ? "per-channel-peer"
+        : parts.length === 4 && parts[0] && parts[1] && parts[2] === "direct" && parts[3]
+          ? "per-account-channel-peer"
+          : undefined;
+  if (!dmScope) {
+    return false;
+  }
+
+  const bindings = listRouteBindings(params.cfg);
+  const accountIds = new Set(
+    bindings.map((binding) => normalizeAccountId(binding.match.accountId)),
   );
+  let wildcardAccount = "openclaw-cleanup-route";
+  while (accountIds.has(wildcardAccount)) {
+    wildcardAccount += "-next";
+  }
+  const keyPeerId = parts.at(-1)!;
+  return !bindings.some((binding) => {
+    if (
+      binding.session?.dmScope !== dmScope ||
+      normalizeAgentId(binding.agentId) !== normalizeAgentId(params.targetAgentId)
+    ) {
+      return false;
+    }
+    const channel = normalizeLowercaseStringOrEmpty(binding.match.channel);
+    if (dmScope !== "per-peer" && channel !== parts[0]) {
+      return false;
+    }
+    const accountId =
+      dmScope === "per-account-channel-peer"
+        ? parts[1]
+        : binding.match.accountId?.trim() === "*"
+          ? wildcardAccount
+          : binding.match.accountId;
+    const peers = new Set([keyPeerId]);
+    if (binding.match.peer?.id) {
+      peers.add(binding.match.peer.id);
+    }
+    for (const [canonical, aliases] of Object.entries(params.cfg.session?.identityLinks ?? {})) {
+      if (normalizeLowercaseStringOrEmpty(canonical) !== keyPeerId) {
+        continue;
+      }
+      for (const alias of aliases) {
+        peers.add(
+          normalizeLowercaseStringOrEmpty(alias).startsWith(`${channel}:`)
+            ? alias.trim().slice(channel.length + 1)
+            : alias,
+        );
+      }
+    }
+    const roleWitnesses = binding.match.roles?.length
+      ? binding.match.roles.map((role) => [role])
+      : [[]];
+    return [...peers].some((id) =>
+      roleWitnesses.some(
+        (memberRoleIds) =>
+          resolveAgentRoute({
+            cfg: params.cfg,
+            channel,
+            accountId,
+            defaultAgentId: params.targetAgentId,
+            peer: { kind: "direct", id },
+            parentPeer:
+              channel === "matrix" &&
+              binding.match.peer &&
+              peerKindMatches(binding.match.peer.kind, "channel")
+                ? { kind: "channel", id: binding.match.peer.id }
+                : undefined,
+            guildId: binding.match.guildId,
+            teamId: binding.match.teamId,
+            memberRoleIds,
+          }).sessionKey === params.key,
+      ),
+    );
+  });
 }
 
 function retireMainScopeDirectSessionEntries(params: {
@@ -228,7 +190,6 @@ function retireMainScopeDirectSessionEntries(params: {
 }): number {
   let retired = 0;
   for (const [key, entry] of Object.entries(params.store)) {
-    // Scope repair cannot retire a user-shelved archive; deletion stays explicit.
     if (entry.archivedAt !== undefined) {
       continue;
     }
@@ -248,65 +209,13 @@ function retireMainScopeDirectSessionEntries(params: {
   return retired;
 }
 
-function pruneMissingTranscriptEntries(params: {
-  store: Record<string, SessionEntry>;
-  target: SessionStoreTarget;
-  onPruned?: (
-    key: string,
-    entry: SessionEntry,
-    inspection?: ReturnType<typeof inspectConfirmedMessageFreeTranscript>,
-  ) => void;
-}): number {
-  let removed = 0;
-  for (const [key, entry] of Object.entries(params.store)) {
-    // `--fix-missing` cannot release harness ownership or delete a user-shelved archive.
-    if (
-      (entry?.modelSelectionLocked === true || entry?.archivedAt !== undefined) &&
-      shouldPreserveMaintenanceEntry({ key, entry })
-    ) {
-      continue;
-    }
-    const legacySessionFile = (entry as { sessionFile?: unknown }).sessionFile;
-    // Explicitly pending sessions and their shipped pre-flag shape may not have a first turn yet.
-    if (
-      parseAgentSessionKey(key) &&
-      (entry.initializationPending === true ||
-        (entry.sessionId === key &&
-          (typeof legacySessionFile !== "string" || !legacySessionFile.trim())))
-    ) {
-      continue;
-    }
-    if (!entry?.sessionId) {
-      if (parseAgentSessionKey(key)) {
-        // Agent-scoped keys without session ids are valid routing entries; keep them.
-        continue;
-      }
-      delete params.store[key];
-      removed += 1;
-      params.onPruned?.(key, entry);
-      continue;
-    }
-    const inspection = inspectConfirmedMessageFreeTranscript({
-      ...params.target,
-      sessionId: entry.sessionId,
-      sessionKey: key,
-    });
-    if (inspection) {
-      delete params.store[key];
-      removed += 1;
-      params.onPruned?.(key, entry, inspection);
-    }
-  }
-  return removed;
-}
-
 function addEntryArtifactPathsToSet(params: {
   paths: Set<string>;
   store: Record<string, SessionEntry>;
   storePath: string;
   keys: ReadonlySet<string>;
 }): void {
-  const sessionsDir = path.dirname(params.storePath);
+  const sessionsDir = resolveSessionArtifactDirectory(params.storePath);
   for (const key of params.keys) {
     const entry = params.store[key];
     if (!entry) {
@@ -328,30 +237,24 @@ async function previewStoreCleanup(params: {
   mode: ResolvedSessionMaintenanceConfig["mode"];
   dryRun: boolean;
   activeKey?: string;
-  fixMissing?: boolean;
   fixDmScope?: boolean;
+  snapshot: SessionCleanupReadResult;
 }) {
-  const beforeStore = loadCleanupSessionStore(params.target, {
-    createIfMissing: !params.dryRun,
-  });
-  // Preview always mutates a clone so dry-run output can report exact counts without touching disk.
+  const beforeStore = params.snapshot.store;
   const previewStore = structuredClone(beforeStore);
   const staleKeys = new Set<string>();
   const cappedKeys = new Set<string>();
   const missingKeys = new Set<string>();
   const modelRunPrunedKeys = new Set<string>();
   const archivedKeys = new Set<string>();
+  const capArchivedKeys = new Set<string>();
+  const ageArchivedKeys = new Set<string>();
   const dmScopeRetiredKeys = new Set<string>();
-  const missing =
-    params.fixMissing === true
-      ? pruneMissingTranscriptEntries({
-          store: previewStore,
-          target: params.target,
-          onPruned: (key) => {
-            missingKeys.add(key);
-          },
-        })
-      : 0;
+  for (const { sessionKey } of params.snapshot.missing) {
+    missingKeys.add(sessionKey);
+    delete previewStore[sessionKey];
+  }
+  const missing = missingKeys.size;
   const dmScopeRetired =
     params.fixDmScope === true
       ? retireMainScopeDirectSessionEntries({
@@ -364,80 +267,51 @@ async function previewStoreCleanup(params: {
           },
         })
       : 0;
-  const preserveSessionKeys = collectSessionMaintenancePreserveKeysForStore({
+  const protection = await collectSessionMaintenancePreserveKeysForStore({
     storePath: params.target.storePath,
     store: previewStore,
     baseKeys: [params.activeKey],
   });
-  const modelRunPruned = shouldRunModelRunPrune({
+  const {
+    modelRunPruned,
+    archived: totalArchived,
+    capArchived,
+    pruned,
+    capped,
+  } = planSessionEntryMaintenance({
     maintenance: params.maintenance,
-    entryCount: Object.keys(previewStore).length,
-    // `sessions cleanup` applies the cap immediately (apply path forces maintenance and the
-    // preview caps unconditionally below), so mirror that here: prune stale probes before the
-    // forced cap can evict real sessions in their place.
-    force: true,
-  })
-    ? pruneStaleModelRunEntries(previewStore, params.maintenance.modelRunPruneAfterMs, {
-        log: false,
-        preserveKeys: preserveSessionKeys,
-        preserveRecentMs: params.maintenance.preserveRecentMs,
-        onPruned: ({ key }) => {
-          modelRunPrunedKeys.add(key);
-        },
-      })
-    : 0;
-  const archived = archiveStaleDashboardEntries(
-    previewStore,
-    params.maintenance.archiveDashboardAfterMs,
-    {
-      log: false,
-      onArchived: ({ key }) => {
-        archivedKeys.add(key);
-      },
-      preserveKeys: preserveSessionKeys,
-    },
-  );
-  const pruned = pruneStaleEntries(previewStore, params.maintenance.pruneAfterMs, {
+    initialUnarchivedCount: countUnarchivedSessionEntries(previewStore),
+    forceMaintenance: true,
+    readPreserveKeys: () => protection.keys,
+    deferArchiving: protection.deferArchiving,
     log: false,
-    preserveKeys: preserveSessionKeys,
-    preserveRecentMs: params.maintenance.preserveRecentMs,
-    onPruned: ({ key }) => {
-      staleKeys.add(key);
+    readAgeCandidates: () => previewStore,
+    readCapCandidates: () => ({ store: previewStore, maxEntries: params.maintenance.maxEntries }),
+    onRemoved: ({ key }, reason) => {
+      const keys =
+        reason === "model-run-pruned"
+          ? modelRunPrunedKeys
+          : reason === "pruned"
+            ? staleKeys
+            : cappedKeys;
+      keys.add(key);
+    },
+    onArchived: ({ key }, phase) => {
+      const keys =
+        phase === "dashboard" ? archivedKeys : phase === "age" ? ageArchivedKeys : capArchivedKeys;
+      keys.add(key);
     },
   });
-  const capped = capEntryCount(previewStore, params.maintenance.maxEntries, {
-    log: false,
-    preserveKeys: preserveSessionKeys,
-    preserveRecentMs: params.maintenance.preserveRecentMs,
-    onCapped: ({ key }) => {
-      cappedKeys.add(key);
-    },
-  });
-  const entryCleanupArtifactPaths = new Set<string>();
-  addEntryArtifactPathsToSet({
-    paths: entryCleanupArtifactPaths,
-    store: beforeStore,
-    storePath: params.target.storePath,
-    keys: modelRunPrunedKeys,
-  });
-  addEntryArtifactPathsToSet({
-    paths: entryCleanupArtifactPaths,
-    store: beforeStore,
-    storePath: params.target.storePath,
-    keys: staleKeys,
-  });
-  addEntryArtifactPathsToSet({
-    paths: entryCleanupArtifactPaths,
-    store: beforeStore,
-    storePath: params.target.storePath,
-    keys: cappedKeys,
-  });
-  addEntryArtifactPathsToSet({
-    paths: entryCleanupArtifactPaths,
-    store: beforeStore,
-    storePath: params.target.storePath,
-    keys: dmScopeRetiredKeys,
-  });
+  const archived = totalArchived - capArchived;
+  const entryCleanupArtifactPaths = new Set(params.snapshot.retainedArtifactPaths);
+  for (const keys of [modelRunPrunedKeys, staleKeys, cappedKeys, dmScopeRetiredKeys]) {
+    addEntryArtifactPathsToSet({
+      paths: entryCleanupArtifactPaths,
+      store: beforeStore,
+      storePath: params.target.storePath,
+      keys,
+    });
+  }
   const diskBudgetPreview = fs.existsSync(resolveCleanupSqlitePath(params.target))
     ? await inspectSqliteSessionHistoryDiskBudget({
         agentId: params.target.agentId,
@@ -461,6 +335,7 @@ async function previewStoreCleanup(params: {
     dmScopeRetired > 0 ||
     modelRunPruned > 0 ||
     archived > 0 ||
+    capArchived > 0 ||
     pruned > 0 ||
     capped > 0 ||
     unreferencedArtifacts.removedFiles > 0 ||
@@ -479,6 +354,7 @@ async function previewStoreCleanup(params: {
     dmScopeRetired,
     modelRunPruned,
     archived,
+    capArchived,
     pruned,
     capped,
     unreferencedArtifacts,
@@ -492,19 +368,24 @@ async function previewStoreCleanup(params: {
     missingKeys,
     modelRunPrunedKeys,
     archivedKeys,
+    capArchivedKeys,
+    ageArchivedKeys,
     staleKeys,
     cappedKeys,
     dmScopeRetiredKeys,
   };
 }
 
-/** Runs session cleanup preview/apply for the selected store targets. */
 export async function runSessionsCleanup(params: {
   cfg: OpenClawConfig;
   opts: SessionsCleanupOptions;
   targets?: SessionStoreTarget[];
+  reclamationMode?: "worker" | "in-process";
+  assertCurrent?: () => void;
+  commitGuard?: () => void;
 }): Promise<SessionsCleanupRunResult> {
   const { cfg, opts } = params;
+  params.assertCurrent?.();
   const maintenance = resolveMaintenanceConfig();
   const mode = opts.enforce ? "enforce" : maintenance.mode;
   const targets =
@@ -516,17 +397,24 @@ export async function runSessionsCleanup(params: {
     });
 
   const previewResults: SessionsCleanupRunResult["previewResults"] = [];
-  for (const target of targets) {
-    const result = await previewStoreCleanup({
-      cfg,
+  for (const target of opts.dryRun ? targets : []) {
+    const result = await withSessionCleanupStore(
       target,
-      maintenance,
-      mode,
-      dryRun: Boolean(opts.dryRun),
-      activeKey: opts.activeKey,
-      fixMissing: Boolean(opts.fixMissing),
-      fixDmScope: Boolean(opts.fixDmScope),
-    });
+      async (owner) => {
+        const snapshot = await owner.read(Boolean(opts.fixMissing));
+        return previewStoreCleanup({
+          cfg,
+          target,
+          maintenance,
+          mode,
+          dryRun: Boolean(opts.dryRun),
+          activeKey: opts.activeKey,
+          fixDmScope: Boolean(opts.fixDmScope),
+          snapshot,
+        });
+      },
+      { assertCurrent: params.assertCurrent },
+    );
     previewResults.push(result);
   }
 
@@ -538,129 +426,143 @@ export async function runSessionsCleanup(params: {
       for (const target of targets) {
         failingTarget = target;
         failingTargetLifecycleCommitted = false;
-        const applyStore = loadCleanupSessionStore(target, { createIfMissing: true });
-        const missingRemovals: SessionEntryLifecycleRemoval[] = [];
-        const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
-        if (opts.fixMissing) {
-          pruneMissingTranscriptEntries({
-            store: applyStore,
-            target,
-            onPruned: (sessionKey, entry, inspection) => {
-              missingRemovals.push({
-                sessionKey,
-                expectedEntry: structuredClone(entry),
-                archiveRemovedTranscript: true,
-                ...(inspection ? { expectedTranscriptSnapshot: inspection.snapshot } : {}),
-              });
-            },
-          });
-        }
-        if (opts.fixDmScope) {
-          retireMainScopeDirectSessionEntries({
-            cfg,
-            store: applyStore,
-            targetAgentId: target.agentId,
-            activeKey: opts.activeKey,
-            onRetired: (sessionKey, entry) => {
-              dmScopeRetiredRemovals.push({
-                sessionKey,
-                expectedEntry: structuredClone(entry),
-                archiveRemovedTranscript: true,
-              });
-            },
-          });
-        }
-        const removals: SessionEntryLifecycleRemoval[] = [
-          ...missingRemovals,
-          ...dmScopeRetiredRemovals,
-        ];
-        const lifecycleResult = await applySessionEntryLifecycleMutation({
-          agentId: target.agentId,
-          storePath: target.storePath,
-          removals,
-          activeSessionKey: opts.activeKey,
-          maintenanceOverride: {
-            ...maintenance,
-            mode,
-          },
-          onLifecycleCommitted: () => {
-            failingTargetLifecycleCommitted = true;
-          },
-        });
-        const postApplyStore = loadCleanupSessionStore(target, { createIfMissing: true });
-        const appliedUnreferencedArtifacts =
-          mode === "warn"
-            ? null
-            : await pruneUnreferencedSessionArtifacts({
-                store: postApplyStore,
-                storePath: target.storePath,
-                olderThanMs: maintenance.pruneAfterMs,
-                dryRun: false,
-              });
-        const removedSessionKeys = new Set(lifecycleResult.removedSessionKeys);
-        const unreferencedArtifacts =
-          mode === "warn"
-            ? {
-                scannedFiles: 0,
-                removedFiles: 0,
-                freedBytes: 0,
-                olderThanMs: maintenance.pruneAfterMs,
+        await withSessionCleanupStore(
+          target,
+          async (owner) => {
+            let missingRemovals: SessionEntryLifecycleRemoval[] = [];
+            const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
+            if (opts.fixMissing || opts.fixDmScope) {
+              const snapshot = await owner.read(Boolean(opts.fixMissing));
+              const applyStore = snapshot.store;
+              if (opts.fixMissing) {
+                missingRemovals = snapshot.missing;
+                for (const { sessionKey } of missingRemovals) {
+                  delete applyStore[sessionKey];
+                }
               }
-            : (appliedUnreferencedArtifacts ?? {
-                scannedFiles: 0,
-                removedFiles: 0,
-                freedBytes: 0,
-                olderThanMs: maintenance.pruneAfterMs,
-              });
-        const appliedDiskBudget = await enforceSqliteSessionHistoryDiskBudget({
-          agentId: target.agentId,
-          storePath: target.storePath,
-          mode,
-          maintenance,
-        });
-        const missing = missingRemovals.filter(({ sessionKey }) =>
-          removedSessionKeys.has(sessionKey),
-        ).length;
-        const dmScopeRetired = dmScopeRetiredRemovals.filter(({ sessionKey }) =>
-          removedSessionKeys.has(sessionKey),
-        ).length;
-        const maintenanceRemovedEntries =
-          lifecycleResult.modelRunPruned + lifecycleResult.pruned + lifecycleResult.capped;
-        const summary: SessionCleanupSummary = {
-          agentId: target.agentId,
-          storePath: target.storePath,
-          mode,
-          dryRun: false,
-          beforeCount: lifecycleResult.beforeCount,
-          afterCount: lifecycleResult.afterCount,
-          missing,
-          dmScopeRetired,
-          modelRunPruned: lifecycleResult.modelRunPruned,
-          archived: lifecycleResult.archived,
-          pruned: lifecycleResult.pruned,
-          capped: lifecycleResult.capped,
-          unreferencedArtifacts,
-          diskBudget: appliedDiskBudget,
-          wouldMutate:
-            lifecycleResult.removedEntries > 0 ||
-            lifecycleResult.archived > 0 ||
-            maintenanceRemovedEntries > 0 ||
-            unreferencedArtifacts.removedFiles > 0 ||
-            (appliedDiskBudget?.removedEntries ?? 0) > 0 ||
-            (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
-            // Checkpoint/incremental-vacuum reclamation mutates the store
-            // even when no session or archive was removed.
-            (appliedDiskBudget != null &&
-              appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
-          applied: true,
-          appliedCount: lifecycleResult.afterCount,
-        };
-        appliedSummaries.push(summary);
+              if (opts.fixDmScope) {
+                retireMainScopeDirectSessionEntries({
+                  cfg,
+                  store: applyStore,
+                  targetAgentId: target.agentId,
+                  activeKey: opts.activeKey,
+                  onRetired: (sessionKey, entry) => {
+                    dmScopeRetiredRemovals.push({
+                      sessionKey,
+                      expectedEntry: structuredClone(entry),
+                      archiveRemovedTranscript: true,
+                    });
+                  },
+                });
+              }
+            }
+            const removals: SessionEntryLifecycleRemoval[] = [
+              ...missingRemovals,
+              ...dmScopeRetiredRemovals,
+            ];
+            await yieldToEventLoop();
+            owner.assertCurrent();
+            const lifecycleResult = await applySessionEntryLifecycleMutation(
+              {
+                agentId: target.agentId,
+                storePath: target.storePath,
+                removals,
+                commitGuard: () => {
+                  owner.assertCurrent();
+                  params.commitGuard?.();
+                },
+                activeSessionKey: opts.activeKey,
+                maintenanceOverride: {
+                  ...maintenance,
+                  mode,
+                },
+                onLifecycleCommitted: () => {
+                  failingTargetLifecycleCommitted = true;
+                },
+              },
+              owner.resolved,
+            );
+            await yieldToEventLoop();
+            owner.assertCurrent();
+            const retainedArtifactPaths = new Set<string>();
+            const unreferencedArtifacts =
+              mode === "warn"
+                ? {
+                    scannedFiles: 0,
+                    removedFiles: 0,
+                    freedBytes: 0,
+                    olderThanMs: maintenance.pruneAfterMs,
+                  }
+                : await pruneUnreferencedSessionArtifacts({
+                    store: async () => {
+                      const snapshot = await owner.read();
+                      for (const artifactPath of snapshot.retainedArtifactPaths) {
+                        retainedArtifactPaths.add(artifactPath);
+                      }
+                      return snapshot.store;
+                    },
+                    storePath: target.storePath,
+                    olderThanMs: maintenance.pruneAfterMs,
+                    dryRun: false,
+                    excludeCanonicalPaths: retainedArtifactPaths,
+                  });
+            owner.assertCurrent();
+            const removedSessionKeys = new Set(lifecycleResult.removedSessionKeys);
+            const appliedDiskBudget = await enforceSqliteSessionHistoryDiskBudget({
+              agentId: target.agentId,
+              storePath: target.storePath,
+              mode,
+              maintenance,
+              reclamationMode: params.reclamationMode,
+            });
+            owner.assertCurrent();
+            const finalCount =
+              (appliedDiskBudget?.removedEntries ?? 0) > 0
+                ? Object.keys((await owner.read()).store).length
+                : lifecycleResult.afterCount;
+            const missing = missingRemovals.filter(({ sessionKey }) =>
+              removedSessionKeys.has(sessionKey),
+            ).length;
+            const dmScopeRetired = dmScopeRetiredRemovals.filter(({ sessionKey }) =>
+              removedSessionKeys.has(sessionKey),
+            ).length;
+            const maintenanceRemovedEntries =
+              lifecycleResult.modelRunPruned + lifecycleResult.pruned + lifecycleResult.capped;
+            const summary: SessionCleanupSummary = {
+              agentId: target.agentId,
+              storePath: target.storePath,
+              mode,
+              dryRun: false,
+              beforeCount: lifecycleResult.beforeCount,
+              afterCount: finalCount,
+              missing,
+              dmScopeRetired,
+              modelRunPruned: lifecycleResult.modelRunPruned,
+              archived: lifecycleResult.archived - (lifecycleResult.capArchived ?? 0),
+              capArchived: lifecycleResult.capArchived ?? 0,
+              pruned: lifecycleResult.pruned,
+              capped: lifecycleResult.capped,
+              unreferencedArtifacts,
+              diskBudget: appliedDiskBudget,
+              wouldMutate:
+                lifecycleResult.removedEntries > 0 ||
+                lifecycleResult.archived > 0 ||
+                maintenanceRemovedEntries > 0 ||
+                unreferencedArtifacts.removedFiles > 0 ||
+                (appliedDiskBudget?.removedEntries ?? 0) > 0 ||
+                (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
+                (appliedDiskBudget != null &&
+                  appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
+              applied: true,
+              appliedCount: finalCount,
+            };
+            appliedSummaries.push(summary);
+          },
+          { assertCurrent: params.assertCurrent },
+        );
       }
     }
   } catch (cause) {
-    // A first-store failure preserves the existing rejection contract. Once a
-    // store commits, the owner must return its summary with the later failure.
     if (!failingTarget) {
       throw cause;
     }
@@ -683,13 +585,18 @@ export async function runSessionsCleanup(params: {
   return { mode, previewResults, appliedSummaries };
 }
 
-/** Purge session store entries for a deleted agent (#65524). Best-effort. */
 export async function purgeAgentSessionStoreEntries(
   cfg: OpenClawConfig,
   agentId: string,
+  options: {
+    runDatabaseCleanup?: ReturnType<typeof createAgentDeletionDatabaseCleanup>;
+    onFailure?: (failure: { path: string; reason: string }) => void;
+  } = {},
 ): Promise<boolean> {
   const normalizedAgentId = normalizeAgentId(agentId);
   let storePath = typeof cfg.session?.store === "string" ? cfg.session.store : "<default>";
+  let failurePath = storePath;
+  let step = "resolve session store";
   try {
     storePath = resolveSessionStorePathCore(cfg.session?.store, {
       agentId: normalizedAgentId,
@@ -698,22 +605,37 @@ export async function purgeAgentSessionStoreEntries(
       agentId: normalizedAgentId,
       defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
     });
+    failurePath = sqliteTarget.path;
     if (!fs.existsSync(sqliteTarget.path)) {
       return false;
     }
-    await purgeDeletedAgentSessionEntries({
-      cfg,
-      agentId: normalizedAgentId,
-      storeAgentId: sqliteTarget.agentId ?? normalizedAgentId,
-      storePath,
-    });
+    const storeAgentId = sqliteTarget.agentId ?? normalizedAgentId;
+    const purge = async () => {
+      step = "purge session entries";
+      await purgeDeletedAgentSessionEntries({
+        cfg,
+        agentId: normalizedAgentId,
+        storeAgentId,
+        storePath,
+      });
+      step = "close session-store cleanup";
+    };
+    if (options.runDatabaseCleanup) {
+      step = "admit session-store cleanup";
+      await options.runDatabaseCleanup({ agentId: storeAgentId, path: sqliteTarget.path }, purge);
+    } else {
+      await purge();
+    }
     return false;
   } catch (error) {
+    const failure = { path: failurePath, reason: `${step}: ${formatErrorMessageWithCode(error)}` };
     getLogger().warn("session store purge failed during agent deletion", {
       agentId: normalizedAgentId,
       error,
       storePath,
+      ...failure,
     });
+    options.onFailure?.(failure);
     return true;
   }
 }

@@ -1,16 +1,17 @@
-/** Builds doctor/install repair hints for missing official external plugin owners. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveConfiguredChannelPresencePolicy } from "./channel-plugin-ids.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import {
   getOfficialExternalPluginCatalogEntry,
+  getOfficialExternalPluginCatalogEntryForPackage,
   getOfficialExternalPluginCatalogManifest,
+  isExternallyDistributedPlugin,
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginInstallSources,
   resolveOfficialExternalPluginLabel,
+  type OfficialExternalPluginCatalogEntry,
 } from "./official-external-plugin-catalog.js";
 
-/** Repair hint for installing an official external plugin that owns a missing surface. */
 export type OfficialExternalPluginRepairHint = {
   pluginId: string;
   channelId?: string;
@@ -25,23 +26,56 @@ type MissingOfficialExternalChannelPluginRepairHint = OfficialExternalPluginRepa
   channelId: string;
 };
 
-/** Resolves install/doctor commands for an official external plugin or channel id. */
+export function tracksPluginDependencyStatus(candidate: {
+  origin: string;
+  pluginId: string;
+  packageName?: string;
+  packageBuild?: { bundledDist?: boolean };
+}): boolean {
+  return candidate.origin !== "bundled" || isExternallyDistributedPlugin(candidate);
+}
+
+export function resolveExternalPluginRuntimeDependencyRepairHint(candidate: {
+  origin: string;
+  pluginId: string;
+  packageName?: string;
+  packageBuild?: { bundledDist?: boolean };
+}): string | undefined {
+  if (!tracksPluginDependencyStatus(candidate)) {
+    return undefined;
+  }
+  const entry = getOfficialExternalPluginCatalogEntryForPackage(candidate.packageName);
+  const hint =
+    entry && resolveOfficialExternalPluginId(entry) === candidate.pluginId
+      ? buildOfficialExternalPluginRepairHint(entry, candidate.pluginId)
+      : null;
+  return hint
+    ? `runtime dependencies are missing for externally distributed plugin ${hint.label}; ${hint.repairHint}`
+    : `runtime dependencies are missing for externally distributed plugin ${candidate.pluginId}; reinstall or update the plugin package, then restart the Gateway.`;
+}
+
 export function resolveOfficialExternalPluginRepairHint(
   pluginIdOrChannelId: string,
 ): OfficialExternalPluginRepairHint | null {
   const entry = getOfficialExternalPluginCatalogEntry(pluginIdOrChannelId);
-  if (!entry) {
+  return entry ? buildOfficialExternalPluginRepairHint(entry, pluginIdOrChannelId) : null;
+}
+
+function buildOfficialExternalPluginRepairHint(
+  entry: OfficialExternalPluginCatalogEntry,
+  pluginIdOrChannelId: string,
+): OfficialExternalPluginRepairHint | null {
+  const installSource = resolveOfficialExternalPluginInstallSources(entry)[0];
+  if (!installSource) {
     return null;
   }
-  const installSpec = resolveOfficialExternalPluginInstallSources(entry)[0]?.spec;
-  if (!installSpec) {
-    return null;
-  }
+  const installSpec = installSource.spec;
   const manifest = getOfficialExternalPluginCatalogManifest(entry);
   const pluginId = resolveOfficialExternalPluginId(entry) ?? pluginIdOrChannelId.trim();
   const channelId = manifest?.channel?.id?.trim();
   const label = resolveOfficialExternalPluginLabel(entry);
-  const installCommand = `openclaw plugins install ${installSpec}`;
+  const installTarget = installSource.source === "npm" ? `npm:${installSpec}` : installSpec;
+  const installCommand = `openclaw plugins install ${installTarget}`;
   const doctorFixCommand = "openclaw doctor --fix";
   return {
     pluginId,
@@ -59,11 +93,9 @@ type MissingOfficialExternalChannelPluginRepairHintParams = {
   activationSourceConfig?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  /** Prepared manifest facts avoid rebuilding the registry for this resolution. */
   manifestRecords?: readonly PluginManifestRecord[];
 };
 
-/** Resolves repair hints for missing configured channels with one presence-policy pass. */
 export function resolveMissingOfficialExternalChannelPluginRepairHints(
   params: MissingOfficialExternalChannelPluginRepairHintParams & {
     channelIds: readonly string[];
@@ -97,18 +129,13 @@ export function resolveMissingOfficialExternalChannelPluginRepairHints(
   });
 }
 
-/** Resolves a repair hint only when a missing configured channel is blocked by no plugin owner. */
 export function resolveMissingOfficialExternalChannelPluginRepairHint(
   params: MissingOfficialExternalChannelPluginRepairHintParams & { channelId: string },
 ): MissingOfficialExternalChannelPluginRepairHint | null {
   return (
     resolveMissingOfficialExternalChannelPluginRepairHints({
-      config: params.config,
-      activationSourceConfig: params.activationSourceConfig,
+      ...params,
       channelIds: [params.channelId],
-      workspaceDir: params.workspaceDir,
-      env: params.env,
-      manifestRecords: params.manifestRecords,
     })[0] ?? null
   );
 }

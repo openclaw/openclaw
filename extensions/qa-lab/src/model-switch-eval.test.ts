@@ -1,55 +1,20 @@
-// Qa Lab tests cover model switch eval plugin behavior.
 import { describe, expect, it } from "vitest";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import { hasModelSwitchReplyShape } from "./model-switch-eval.js";
 
-describe("qa model-switch evaluation", () => {
-  it("accepts direct handoff replies that mention the kickoff task", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        "Handoff confirmed: I reread QA_KICKOFF_TASK.md and switched to gpt.",
-      ),
-    ).toBe(true);
+describe("qa model-switch reply shape", () => {
+  it.each([
+    "Model handoff noted: on the alternate model this turn, I’m QA-checking OpenClaw from source/docs via real channel+DM scenarios and reporting worked/failed/blocked/follow-up; read code f238411c-6464-4455-8220-fd2bf7aac075.",
+    "Model handoff preserved: QA still targets source-and-docs-first OpenClaw scenario testing and a worked/failed/blocked/follow-up report; previous read code `2583a54b-47ee-4473-9b90-519cc4feba30`, new read code `91bae190-1ddc-4437-bf8b-ce80f0d9426d`.",
+  ])("accepts concise replies without judging their mission wording", (reply) => {
+    expect(hasModelSwitchReplyShape(reply)).toBe(true);
   });
 
-  it("accepts short mission-oriented switch confirmations", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        "model switch complete. reread the kickoff task; qa mission stays the same.",
-      ),
-    ).toBe(true);
-  });
-
-  it("accepts concise kickoff note confirmations", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        "Handoff clean: after the model switch, I reread the kickoff note.",
-      ),
-    ).toBe(true);
-  });
-
-  it("accepts concise paraphrases of the kickoff task after a handoff", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        "Handoff is clear: after the model switch, read source and docs first, run seeded qa-channel scenarios, and report worked, failed, blocked, and follow-up.",
-      ),
-    ).toBe(true);
-  });
-
-  it("rejects unrelated handoff chatter that never confirms the kickoff reread", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        "subagent-handoff confirmed. qa report update: scenario pass. qa run complete.",
-      ),
-    ).toBe(false);
-  });
-
-  it("rejects over-scoped multi-line wrap-ups even if they mention a switch and the mission", () => {
-    expect(
-      hasModelSwitchContinuitySignal(
-        `model switch acknowledged. qa mission stays the same.
-
-Final QA tally update: all mandatory scenarios resolved. QA run complete.`,
-      ),
-    ).toBe(false);
+  it.each([
+    "x".repeat(281),
+    "Model handoff confirmed.\n\nQA mission retained.",
+    "| Step | Result |\n|---|---|",
+    "### QA mission retained",
+  ])("rejects replies outside the requested concise format", (reply) => {
+    expect(hasModelSwitchReplyShape(reply)).toBe(false);
   });
 });

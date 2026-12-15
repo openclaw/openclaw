@@ -1,41 +1,55 @@
+import type { SessionAdmissionTransition } from "../../../config/sessions/session-admission-transition.types.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import {
-  runWithoutOwnedSessionTranscriptWrites,
   withOwnedSessionTranscriptWrites,
   type SessionTranscriptWriterFence,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
-import { registerAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import type { AgentRunSessionTarget } from "../../run-session-target.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
+import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { AgentMessage } from "../../runtime/index.js";
+import type { CustomMessage } from "../../sessions/messages.js";
+import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import type { AcceptedCompactionSuccessor } from "../compaction-successor.js";
 import { log } from "../logger.js";
-import type { PreparedEmbeddedRunInput } from "./execution-context.js";
+import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
+import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
 } from "./session-bootstrap.js";
-
-const MID_TURN_PRECHECK_CONTINUATION_PROMPT =
-  "Continue from the current transcript after the latest tool result. Do not repeat the original user request, and do not rerun completed tools unless the transcript shows they are still needed.";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
+import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type ActivePrompt = {
   override?: string;
   persisted: boolean;
   internal: boolean;
+  replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
+  includeToolFailureInstruction?: true;
+  resumeAfterEngineCompaction?: true;
+  afterRepetition?: true;
 };
 
-export function createEmbeddedRunSessionPromptState(input: {
-  runParams: PreparedEmbeddedRunInput["runParams"];
+export async function createEmbeddedRunSessionPromptState(input: {
+  runParams: RunEmbeddedAgentParamsWithSessionFile;
   sessionAgentId: string;
   resolvedSessionKey: string;
-  lifecycleGeneration: PreparedEmbeddedRunInput["lifecycleGeneration"];
+  lifecycleGeneration: NonNullable<RunEmbeddedAgentParamsWithSessionFile["lifecycleGeneration"]>;
+  onInterrupt: (reason: Error) => void;
 }) {
   const { runParams: params, sessionAgentId, resolvedSessionKey, lifecycleGeneration } = input;
   let activeSessionId = params.sessionId;
   let activeSessionFile = params.sessionFile;
   let activeSessionTarget: ContextEngineSessionTarget | undefined =
-    buildContextEngineCompactionSessionTarget({
+    await buildContextEngineCompactionSessionTarget({
       agentId: params.agentId ?? sessionAgentId,
       config: params.config,
       sessionFile: activeSessionFile,
@@ -50,25 +64,46 @@ export function createEmbeddedRunSessionPromptState(input: {
         expectedWriterRunId,
       }
     : undefined;
-  const initialWriter = prepareInitialSessionWriter({
+  const initialOwner = await prepareInitialSessionWriter({
     runParams: params,
     target: activeSessionTarget,
+    onInterrupt: input.onInterrupt,
   });
+  const initialWriter = initialOwner?.writer;
   const initialTarget = initialWriter ? { ...activeSessionTarget } : undefined;
   let sessionTargetAdopted = false;
   let committedCompactionSuccessor: AcceptedCompactionSuccessor | undefined;
-  // Only retries after this run mutates its transcript may wait for deferred projection work.
-  // Fresh attempts retain the projection owner's bounded, retryable failure contract.
+  const committedCompactionTransitions: SessionAdmissionTransition[] = [];
   let settleOwnedTranscriptProjection = false;
   let suppressNextUserMessagePersistence = params.suppressNextUserMessagePersistence ?? false;
-  let activePrompt: ActivePrompt = {
+  let basePromptOverride: string | undefined;
+  let continuation: EmbeddedRunAttemptParams["continuation"];
+  const releaseContinuation = () => {
+    if (continuation) {
+      continuation.messages = [];
+      continuation.prompt = "";
+      continuation = undefined;
+    }
+  };
+  let compactionContinuationInstruction: string | undefined;
+  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
+  const activePrompt: ActivePrompt = {
+    ...(handedOffTranscript?.includeToolFailureInstruction
+      ? { includeToolFailureInstruction: true }
+      : {}),
+    get override() {
+      const instruction = compactionContinuationInstruction;
+      return instruction && basePromptOverride?.trim()
+        ? `${basePromptOverride}\n\n${instruction}`
+        : (instruction ?? basePromptOverride);
+    },
     persisted: suppressNextUserMessagePersistence,
     internal: false,
   };
 
-  const notifySessionIdChanged = () => {
-    // Update host provenance before callbacks can close the exact run owner.
+  const notifySessionIdChanged = (previousSessionId: string) => {
     registerAgentRunContext(params.runId, { sessionId: activeSessionId, lifecycleGeneration });
+    adoptExecRequestSession({ runId: params.runId, previousSessionId, sessionId: activeSessionId });
     params.replyOperation?.updateSessionId(activeSessionId);
     params.onSessionIdChanged?.(activeSessionId);
   };
@@ -76,8 +111,9 @@ export function createEmbeddedRunSessionPromptState(input: {
     if (!nextSessionId || nextSessionId === activeSessionId) {
       return;
     }
+    const previousSessionId = activeSessionId;
     activeSessionId = nextSessionId;
-    notifySessionIdChanged();
+    notifySessionIdChanged(previousSessionId);
   };
   const capturePreparedCompactionTarget = (
     target: Pick<AcceptedCompactionSuccessor, "sessionId" | "sessionFile" | "sessionTarget">,
@@ -88,24 +124,41 @@ export function createEmbeddedRunSessionPromptState(input: {
     sessionTargetAdopted = true;
   };
   const recordCommittedCompactionSuccessor = (accepted: AcceptedCompactionSuccessor) => {
-    // Commit-edge bookkeeping only: observers may cancel before the patch promise
-    // returns, so neither notification callbacks nor another await belongs here.
+    if (accepted.admissionTransition && committedCompactionSuccessor !== accepted) {
+      committedCompactionTransitions.push(accepted.admissionTransition);
+    }
     committedCompactionSuccessor = accepted;
     capturePreparedCompactionTarget(accepted);
   };
   const notifyCompactionSessionAdopted = (previousSessionId: string | undefined) => {
     if (previousSessionId && previousSessionId !== activeSessionId) {
-      notifySessionIdChanged();
+      notifySessionIdChanged(previousSessionId);
     }
   };
-  // Internal control prompts are model-only context, never operator-authored transcript turns.
-  const activateInternalPrompt = (prompt: string) => {
-    activePrompt = { override: prompt, persisted: true, internal: true };
+  const activateInternalPrompt = (prompt: string, afterRepetition?: true) => {
+    basePromptOverride = prompt;
+    Object.assign(activePrompt, {
+      persisted: true,
+      internal: true,
+      replayCurrentTranscript: undefined,
+      afterRepetition,
+    });
     suppressNextUserMessagePersistence = true;
   };
+  if (params.pluginRuntimeRefreshContinuation) {
+    activateInternalPrompt(params.prompt);
+  }
+  const activateCompactionContinuation = (instruction: string) => {
+    compactionContinuationInstruction = instruction;
+    activateInternalPrompt(basePromptOverride ?? "");
+  };
+  const clearCompactionContinuation = () => (compactionContinuationInstruction = undefined);
   const onUserMessagePersisted: NonNullable<
-    PreparedEmbeddedRunInput["runParams"]["onUserMessagePersisted"]
+    RunEmbeddedAgentParamsWithSessionFile["onUserMessagePersisted"]
   > = (message) => {
+    if (activePrompt.internal) {
+      clearCompactionContinuation();
+    }
     const messageMetadata = message as {
       __openclaw?: { beforeAgentRunBlocked?: unknown };
     };
@@ -119,31 +172,80 @@ export function createEmbeddedRunSessionPromptState(input: {
       markCurrentUserMessagePersisted();
       return;
     }
+    if (blockedBeforeAgentRun !== undefined) {
+      recorder.markBlocked();
+      markCurrentUserMessagePersisted();
+      return;
+    }
     const markWhenPersisted = (persisted: { message?: unknown } | undefined) => {
       if (persisted?.message || recorder.hasPersisted()) {
         markCurrentUserMessagePersisted();
       }
     };
-    const canonicalPersistence =
-      blockedBeforeAgentRun !== undefined
-        ? recorder.persistBlocked(message)
-        : recorder.persistApproved();
-    const observedPersistence = canonicalPersistence
+    const observedPersistence = recorder
+      .persistApproved()
       .then(markWhenPersisted)
       .catch((persistError: unknown) => {
         log.warn(
-          `failed to persist canonical ${blockedBeforeAgentRun !== undefined ? "blocked " : ""}embedded user turn transcript: ${formatErrorMessage(persistError)}`,
+          `failed to persist canonical embedded user turn transcript: ${formatErrorMessage(persistError)}`,
         );
       });
     recorder.markRuntimePersistencePending(observedPersistence);
+  };
+  const canReplayCurrentUserTurn = () => {
+    const recorder = params.userTurnTranscriptRecorder;
+    return (
+      !activePrompt.internal && activePrompt.persisted && Boolean(persistedUserTurnKey(recorder))
+    );
+  };
+  const continueTranscript = (options?: {
+    unsettledTail?: boolean;
+    includeToolFailureInstruction?: boolean;
+    afterRepetition?: true;
+    transcript?: readonly AgentMessage[];
+  }) => {
+    if (options?.includeToolFailureInstruction) {
+      activePrompt.includeToolFailureInstruction = true;
+    }
+    if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
+      activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
+        ? "with_tool_failure_instruction"
+        : true;
+      return;
+    }
+    activateInternalPrompt(
+      activePrompt.includeToolFailureInstruction &&
+        !turnHoldsToolFailureInstruction(
+          options?.transcript ?? [],
+          persistedUserTurnKey(params.userTurnTranscriptRecorder),
+        )
+        ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
+        : TRANSCRIPT_CONTINUATION_PROMPT,
+      options?.afterRepetition,
+    );
   };
   const waitForCurrentUserMessagePersistence = async () => {
     if (params.userTurnTranscriptRecorder?.hasRuntimePersistencePending() === true) {
       await params.userTurnTranscriptRecorder.waitForRuntimePersistence();
     }
   };
+  if (
+    handedOffTranscript &&
+    !params.pluginRuntimeRefreshContinuation &&
+    params.modelRun !== true &&
+    params.promptMode !== "none"
+  ) {
+    continueTranscript({ unsettledTail: handedOffTranscript.unsettledTail });
+  }
 
   return {
+    [Symbol.asyncDispose]: async () => {
+      try {
+        await initialOwner?.close();
+      } finally {
+        releaseContinuation();
+      }
+    },
     get sessionId() {
       return activeSessionId;
     },
@@ -163,27 +265,66 @@ export function createEmbeddedRunSessionPromptState(input: {
     get sessionTargetAdopted() {
       return sessionTargetAdopted;
     },
+    get committedCompactionTransitions() {
+      return Object.freeze([...committedCompactionTransitions]);
+    },
     get committedCompactionSuccessor() {
       return committedCompactionSuccessor;
     },
-    // Context engines receive only portable session identity. Keep the admitted
-    // writer fact private while carrying it across rebased/adopted targets.
     get sessionWriterFence() {
       return existingWriterFence ?? initialWriter?.committedFence;
     },
-    withSessionWriterContext: <T>(run: () => Promise<T>): Promise<T> =>
-      initialWriter && !initialWriter.committedFence
-        ? withOwnedSessionTranscriptWrites(
-            {
-              sessionTarget: initialTarget,
-              initialWriter,
-              withTranscriptWrite: async (write) => await write(),
-            },
-            run,
-          )
-        : runWithoutOwnedSessionTranscriptWrites(run),
+    withSessionWriterContext: <T>(run: () => Promise<T>): Promise<T> => {
+      const withContext = () =>
+        initialWriter && !initialWriter.committedFence
+          ? withOwnedSessionTranscriptWrites(
+              {
+                sessionTarget: initialTarget,
+                initialWriter,
+                withTranscriptWrite: initialWriter.withTranscriptWrite,
+              },
+              run,
+            )
+          : runWithoutOwnedSessionTranscriptWrites(run);
+      return initialOwner && !initialWriter?.committedFence
+        ? initialOwner.run(withContext)
+        : withContext();
+    },
+    recordOutputLimitNotice: async (toolCallId: string | undefined) => {
+      const note: CustomMessage = {
+        role: "custom",
+        customType: "incomplete-tool-call",
+        content: buildOutputLimitNoticeText(toolCallId),
+        display: false,
+        details: { reason: "max_output_tokens", ...(toolCallId ? { toolCallId } : {}) },
+        timestamp: Date.now(),
+      };
+      if (params.sessionManager) {
+        await params.sessionManager.appendMessageAsync(note);
+      } else {
+        const target = activeSessionTarget;
+        if (!target?.agentId || !target.sessionId || !target.sessionKey || !target.storePath) {
+          throw new Error("Missing session transcript target for output-limit recovery");
+        }
+        await appendSessionTranscriptNote(
+          {
+            ...target,
+            agentId: target.agentId,
+            sessionId: target.sessionId,
+            sessionKey: target.sessionKey,
+            storePath: target.storePath,
+            ...(existingWriterFence ?? initialWriter?.committedFence),
+          },
+          note,
+          { config: params.config },
+        );
+      }
+    },
     get activePrompt() {
       return activePrompt;
+    },
+    get continuation() {
+      return continuation;
     },
     get suppressNextUserMessagePersistence() {
       return suppressNextUserMessagePersistence;
@@ -196,6 +337,8 @@ export function createEmbeddedRunSessionPromptState(input: {
     recordCommittedCompactionSuccessor,
     notifyCompactionSessionAdopted,
     activateInternalPrompt,
+    activateCompactionContinuation,
+    clearCompactionContinuation,
     markOwnedTranscriptRetry: () => {
       settleOwnedTranscriptProjection = true;
     },
@@ -204,8 +347,6 @@ export function createEmbeddedRunSessionPromptState(input: {
       abortSignal?: AbortSignal,
     ) => {
       const sessionId = target?.sessionId ?? activeSessionId;
-      // A caller's manager owns the transcript even when metadata has a durable target.
-      // Waiting on that borrowed identity can block an unrelated in-memory retry.
       if (settleOwnedTranscriptProjection && !params.sessionManager && target && sessionId) {
         settleOwnedTranscriptProjection = false;
         const { waitForSessionTranscriptProjection } =
@@ -213,11 +354,25 @@ export function createEmbeddedRunSessionPromptState(input: {
         await waitForSessionTranscriptProjection({ ...target, sessionId }, abortSignal);
       }
     },
-    continueFromCurrentTranscript: (options?: { includeToolFailureInstruction?: boolean }) => {
-      const prompt = options?.includeToolFailureInstruction
-        ? `${MID_TURN_PRECHECK_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : MID_TURN_PRECHECK_CONTINUATION_PROMPT;
-      activateInternalPrompt(prompt);
+    continueFromCurrentTranscript: (options?: {
+      unsettledTail?: boolean;
+      includeToolFailureInstruction?: boolean;
+      afterRepetition?: true;
+      messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
+      transcript?: readonly AgentMessage[];
+    }) => {
+      if (params.modelRun === true || params.promptMode === "none") {
+        return;
+      }
+      if (options?.messages) {
+        const messages = [...(continuation?.messages ?? []), ...options.messages];
+        releaseContinuation();
+        continuation = {
+          prompt: params.prompt,
+          messages,
+        };
+      }
+      continueTranscript(options);
     },
     onUserMessagePersisted,
     waitForCurrentUserMessagePersistence,
@@ -228,7 +383,7 @@ export function createEmbeddedRunSessionPromptState(input: {
       if (activePrompt.internal) {
         suppressNextUserMessagePersistence = activePrompt.persisted;
       } else if (activePrompt.persisted) {
-        activateInternalPrompt(MID_TURN_PRECHECK_CONTINUATION_PROMPT);
+        continueTranscript();
       }
     },
   };

@@ -55,10 +55,6 @@ openclaw_normalize_utc_build_timestamp() {
     "${year}" "${month}" "${day}" "${hour}" "${minute}" "${second}" "${fraction}"
 }
 
-openclaw_is_utc_build_timestamp() {
-  openclaw_normalize_utc_build_timestamp "${1:-}" >/dev/null
-}
-
 openclaw_resolve_git_commit() {
   local root_dir="$1"
   local candidate
@@ -81,7 +77,7 @@ openclaw_resolve_git_commit() {
     echo "ERROR: git rev-parse HEAD must return a full 40-character hexadecimal commit." >&2
     return 1
   fi
-  # GITHUB_SHA names the workflow invocation and can differ from a checked-out tag.
+
   if [[ -z "${candidate}" ]]; then
     candidate="$(openclaw_trim_build_metadata_value "${GITHUB_SHA:-}")"
     if [[ -n "${candidate}" ]] && ! openclaw_is_full_git_commit "${candidate}"; then

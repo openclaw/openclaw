@@ -1,14 +1,21 @@
-// CDP navigation receipts and session configuration survive an allowed document
-// change. Page data, execution contexts, and actions still require that document.
-// These are exact protocol methods, never a caller-supplied access override.
 export const TAB_SCOPED_COMMANDS = new Set([
   "Page.navigate",
   "Page.reload",
   "Page.navigateToHistoryEntry",
   "Page.enable",
   "Page.setLifecycleEventsEnabled",
+  "Fetch.enable",
+  "Fetch.disable",
+  "Fetch.continueRequest",
+  "Fetch.continueResponse",
+  "Fetch.continueWithAuth",
+  "Fetch.failRequest",
+  "Fetch.fulfillRequest",
   "Network.enable",
   "Network.setAttachDebugStack",
+  "Network.setBypassServiceWorker",
+  "Network.setCacheDisabled",
+  "Network.setExtraHTTPHeaders",
   "Runtime.enable",
   "Runtime.runIfWaitingForDebugger",
   "Target.setAutoAttach",

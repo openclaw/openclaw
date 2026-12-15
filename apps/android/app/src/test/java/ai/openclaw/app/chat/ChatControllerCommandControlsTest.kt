@@ -1,5 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
@@ -20,8 +22,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class ChatControllerCommandControlsTest {
   private val json = chatControllerTestJson
 
@@ -29,27 +34,29 @@ class ChatControllerCommandControlsTest {
   fun parseChatCommandsKeepsTextAliasesAndArgumentFlag() {
     val commands =
       parseChatCommands(
-        json,
-        """
-        {
-          "commands": [
+        json
+          .parseToJsonElement(
+            """
             {
-              "name": "new",
-              "description": "Start a fresh chat",
-              "category": "session",
-              "textAliases": ["/new", "/reset"],
-              "acceptsArgs": false
-            },
-            {
-              "name": "/model",
-              "description": "Switch models",
-              "category": "options",
-              "textAliases": ["model", "/model"],
-              "acceptsArgs": true
+              "commands": [
+                {
+                  "name": "new",
+                  "description": "Start a fresh chat",
+                  "category": "session",
+                  "textAliases": ["/new", "/reset"],
+                  "acceptsArgs": false
+                },
+                {
+                  "name": "/model",
+                  "description": "Switch models",
+                  "category": "options",
+                  "textAliases": ["model", "/model"],
+                  "acceptsArgs": true
+                }
+              ]
             }
-          ]
-        }
-        """.trimIndent(),
+            """.trimIndent(),
+          ).jsonObject,
       )
 
     assertEquals(2, commands.size)
@@ -139,8 +146,10 @@ class ChatControllerCommandControlsTest {
       val controller =
         createChatController(
           requestGatewayForGateway = { gatewayId, method, _ ->
-            require(method == "chat.metadata")
-            if (gatewayId == "gateway-a") {
+            require(method == "chat.metadata" || method == "models.list")
+            if (method == "models.list") {
+              """{"models":[]}"""
+            } else if (gatewayId == "gateway-a") {
               gatewayAResponse.await()
             } else {
               commandResponse("gateway-b")
@@ -263,7 +272,7 @@ class ChatControllerCommandControlsTest {
             }
 
             else -> {
-              "{}"
+              emptyChatGatewayResponse(method)
             }
           }
         }
@@ -313,7 +322,7 @@ class ChatControllerCommandControlsTest {
             createCalls += 1
             if (createCalls == 1) {
               throw GatewayRequestRejected(
-                GatewaySession.ErrorShape(
+                ErrorShape(
                   code = "INVALID_REQUEST",
                   message =
                     "invalid sessions.create params: at root: unexpected property 'succeedsParent'",
@@ -402,14 +411,15 @@ class ChatControllerCommandControlsTest {
         }
 
       controller.patchSession(
-        key = "main",
-        ownerAgentId = "owner-a",
-        expectedSessionId = "session-main",
-        clearLabel = true,
-        clearCategory = true,
-        pinned = true,
-        archived = false,
-        unread = true,
+        ChatSessionPatch(
+          key = "main",
+          ownerAgentId = "owner-a",
+          expectedSessionId = "session-main",
+          clearLabel = true,
+          clearCategory = true,
+          archived = false,
+          unread = true,
+        ),
       )
       controller.deleteSession("main", ownerAgentId = "main")
 
@@ -419,7 +429,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"expectedSessionId\":\"session-main\""))
       assertTrue(patch.contains("\"label\":null"))
       assertTrue(patch.contains("\"category\":null"))
-      assertTrue(patch.contains("\"pinned\":true"))
+      assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))
 
@@ -437,8 +447,8 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[]}""")
         }
 
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", color = "purple"))
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", clearColor = true))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", color = "purple")))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", clearColor = true)))
 
       val patches = requests.filter { it.first == "sessions.patch" }.map { json.parseToJsonElement(it.second!!).jsonObject }
       assertEquals(listOf(JsonPrimitive("purple"), JsonNull), patches.map { it["color"] })
@@ -455,7 +465,7 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[]}""")
         }
 
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", label = "Renamed chat"))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", label = "Renamed chat")))
 
       val patch = requests.single { it.first == "sessions.patch" }.second.orEmpty()
       assertTrue(patch.contains("\"key\":\"main\""))
@@ -471,6 +481,7 @@ class ChatControllerCommandControlsTest {
       val controller =
         ChatController(
           scope = this,
+          commandOutbox = this.createChatCommandOutbox(),
           json = json,
           requestGateway = { method, _ ->
             check(method != "sessions.patch") { "archive must use its captured request lease" }
@@ -491,9 +502,11 @@ class ChatControllerCommandControlsTest {
 
       assertTrue(
         controller.patchSession(
-          key = "agent:main:side",
-          expectedSessionId = "session-side",
-          archived = true,
+          ChatSessionPatch(
+            key = "agent:main:side",
+            expectedSessionId = "session-side",
+            archived = true,
+          ),
         ),
       )
 
@@ -508,6 +521,8 @@ class ChatControllerCommandControlsTest {
       val controller =
         ChatController(
           scope = this,
+          commandOutbox = this.createChatCommandOutbox(),
+          cacheScope = { ChatCacheScope("gateway-test", 1L) },
           json = json,
           requestGateway = { method, _ ->
             requests += method
@@ -515,7 +530,7 @@ class ChatControllerCommandControlsTest {
           },
         )
 
-      assertFalse(controller.patchSession(key = "agent:main:cached", archived = true))
+      assertFalse(controller.patchSession(ChatSessionPatch(key = "agent:main:cached", archived = true)))
       assertFalse(requests.contains("sessions.patch"))
     }
 
@@ -533,7 +548,11 @@ class ChatControllerCommandControlsTest {
           }
         }
 
-      controller.renameSessionGroup(from = "Work", to = "Focus")
+      controller.refreshSessions(limit = 100)
+      advanceUntilIdle()
+      requests.clear()
+
+      controller.renameSessionGroup(from = "Work", to = "Focus", expectedGatewayId = "gateway-test")
 
       // Membership enumeration sends the explicit high bound (absent limit is
       // capped at 100 rows server-side) across active + archived rows.
@@ -545,8 +564,70 @@ class ChatControllerCommandControlsTest {
       assertEquals(2, patches.size)
       assertTrue(patches.any { it.contains("\"key\":\"agent:main:active\"") && it.contains("\"category\":\"Focus\"") })
       assertTrue(patches.any { it.contains("\"key\":\"agent:main:archived\"") && it.contains("\"category\":\"Focus\"") })
-      // The session list refreshes (windowed) after the fan-out.
-      assertTrue(lists.last().contains("\"limit\""))
+      // Group enumeration must not replace the requested display window.
+      assertEquals(JsonPrimitive(100), json.parseToJsonElement(lists.last()).jsonObject["limit"])
+    }
+
+  @Test
+  fun renameSessionGroupDoesNotCrossGatewayAfterAcceptedListResponse() =
+    runTest {
+      var gatewayScope = ChatCacheScope("gateway-a", 1)
+      val listEntered = CompletableDeferred<Unit>()
+      val firstListResponse = CompletableDeferred<String>()
+      val patches = mutableListOf<Pair<String, String?>>()
+
+      suspend fun request(
+        gatewayId: String,
+        method: String,
+        paramsJson: String?,
+      ): String =
+        when (method) {
+          "sessions.list" -> {
+            if (gatewayId == "gateway-a" && !paramsJson.orEmpty().contains("\"archived\":true")) {
+              listEntered.complete(Unit)
+              firstListResponse.await()
+            } else {
+              """{"sessions":[]}"""
+            }
+          }
+
+          "sessions.patch" -> {
+            patches += gatewayId to paramsJson
+            "{}"
+          }
+
+          else -> {
+            emptyChatGatewayResponse(method)
+          }
+        }
+
+      val controller =
+        createChatController(
+          cacheScope = { gatewayScope },
+          requestGatewayForGateway = { gatewayId, method, paramsJson ->
+            if (gatewayId != gatewayScope.gatewayId) throw GatewayRequestNotEnqueued("gateway request lease changed")
+            request(gatewayId, method, paramsJson)
+          },
+          requestGateway = { method, paramsJson -> request(gatewayScope.gatewayId, method, paramsJson) },
+        )
+      val rename = async { controller.renameSessionGroup(from = "Work", to = "Focus", expectedGatewayId = "gateway-a") }
+      try {
+        listEntered.await()
+        // A accepted this reply before retirement; its queued continuation resumes on B.
+        firstListResponse.complete("""{"sessions":[{"key":"agent:main:from-a","category":"Work"}]}""")
+        gatewayScope = ChatCacheScope("gateway-b", 2)
+        controller.onGatewayScopeChanging()
+        controller.handleGatewayEvent("agent", """{"stream":"error"}""")
+        val replacementError = controller.errorText.value
+        assertFalse(replacementError.isNullOrEmpty())
+        rename.await()
+
+        assertTrue("Retired group selection must not mutate a replacement gateway: $patches", patches.isEmpty())
+        assertEquals(replacementError, controller.errorText.value)
+      } finally {
+        firstListResponse.complete("""{"sessions":[]}""")
+        rename.cancelAndJoin()
+      }
     }
 
   @Test
@@ -568,7 +649,7 @@ class ChatControllerCommandControlsTest {
           }
         }
 
-      controller.dissolveSessionGroup("Work")
+      controller.dissolveSessionGroup("Work", expectedGatewayId = "gateway-test")
 
       // One failed member patch must not abandon the remaining members.
       val patches = requests.filter { it.first == "sessions.patch" }.map { it.second.orEmpty() }
@@ -664,11 +745,17 @@ class ChatControllerCommandControlsTest {
     runTest {
       val controller =
         createScriptedChatController {
-          respond("sessions.list", """{"sessions":[{"key":"main","label":"Named","category":"Work","color":" BLUE "}]}""")
+          respond(
+            "sessions.list",
+            """{"sessions":[{"key":"main","label":"Named","autoLabel":"Device fallback","displayName":"Generated title","category":"Work","color":" BLUE "}]}""",
+          )
         }
 
       controller.refreshSessions()
       advanceUntilIdle()
+      val initialSession = controller.sessions.value.single()
+      assertEquals("Device fallback", initialSession.autoLabel)
+      assertEquals("Generated title", initialSession.displayName)
       assertEquals(
         "Work",
         controller.sessions.value
@@ -686,11 +773,13 @@ class ChatControllerCommandControlsTest {
       // Another client cleared the metadata; the gateway sends explicit nulls.
       controller.handleGatewayEvent(
         "sessions.changed",
-        """{"sessionKey":"main","session":{"key":"main","agentId":"main","label":null,"category":null,"color":null}}""",
+        """{"sessionKey":"main","session":{"key":"main","agentId":"main","label":null,"autoLabel":null,"displayName":null,"category":null,"color":null}}""",
       )
       advanceUntilIdle()
       val merged = controller.sessions.value.single()
       assertEquals(null, merged.label)
+      assertEquals(null, merged.autoLabel)
+      assertEquals(null, merged.displayName)
       assertEquals(null, merged.category)
       assertEquals(null, merged.color)
     }
@@ -731,7 +820,7 @@ class ChatControllerCommandControlsTest {
           gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
         }
 
-      assertTrue(controller.patchSession(key = "main", unread = false))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", unread = false)))
       advanceUntilIdle()
 
       val patch = requests.single { it.first == "sessions.patch" }.second.orEmpty()
@@ -755,9 +844,11 @@ class ChatControllerCommandControlsTest {
       assertEquals("agent:main:side", controller.sessionKey.value)
 
       controller.patchSession(
-        key = "agent:main:side",
-        expectedSessionId = "session-side",
-        archived = true,
+        ChatSessionPatch(
+          key = "agent:main:side",
+          expectedSessionId = "session-side",
+          archived = true,
+        ),
       )
       advanceUntilIdle()
       assertEquals("main", controller.sessionKey.value)
@@ -912,7 +1003,8 @@ class ChatControllerCommandControlsTest {
           respond("chat.send", """{"runId":"run-new"}""")
           respond("health", "{}")
         }
-      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      runCurrent()
 
       assertTrue(controller.sendMessageAwaitAcceptance("/new", "off", emptyList()))
 
@@ -922,19 +1014,49 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRejectsWhileRunPending() =
+  fun startNewChatSucceedsWhileRunPending() =
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
           respond("chat.send", """{"runId":"run-1"}""")
+          respond("sessions.create", """{"ok":true,"key":"agent:main:dashboard:fresh"}""")
+          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
           respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
         }
-      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      runCurrent()
 
       assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
       assertEquals(1, controller.pendingRunCount.value)
-      assertEquals(false, controller.startNewChatAwait())
+      assertTrue(controller.startNewChatAwait())
+
+      val create = requests.first { it.first == "sessions.create" }.second.orEmpty()
+      assertTrue(create.contains("\"parentSessionKey\":\"main\""))
+      assertTrue(create.contains("\"emitCommandHooks\":true"))
+      assertTrue(create.contains("\"succeedsParent\":false"))
+      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+      assertEquals(0, controller.pendingRunCount.value)
+      assertTrue(requests.none { it.first == "chat.abort" || it.first == "chat.stop" })
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  fun startNewWorktreeStillWaitsWhileRunPending() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.send", """{"runId":"run-1"}""")
+          respond("sessions.create", """{"ok":true,"key":"agent:main:dashboard:fresh"}""")
+          respond("health", "{}")
+        }
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+      assertEquals(false, controller.startNewChatAwait(worktree = true))
       assertTrue(requests.none { it.first == "sessions.create" })
+      assertEquals(1, controller.pendingRunCount.value)
     }
 
   @Test
@@ -968,6 +1090,61 @@ class ChatControllerCommandControlsTest {
       assertEquals(false, second.await())
       assertEquals(1, createCount)
       assertEquals(1, requests.count { it.first == "sessions.create" })
+    }
+
+  @Test
+  fun newChatOwnsProgressWhilePreviousSessionListFinishes() =
+    runTest {
+      val key = "agent:main:dashboard:fresh"
+      val sessionsEntered = CompletableDeferred<Unit>()
+      val releaseSessions = CompletableDeferred<Unit>()
+      val createEntered = CompletableDeferred<Unit>()
+      val releaseCreate = CompletableDeferred<Unit>()
+      val gateway = ScriptedGateway(json)
+      var sessionsRequests = 0
+      gateway.respond("sessions.list") {
+        if (sessionsRequests++ == 0) {
+          sessionsEntered.complete(Unit)
+          releaseSessions.await()
+        }
+        """{"sessions":[]}"""
+      }
+      gateway.respond("sessions.create") {
+        createEntered.complete(Unit)
+        releaseCreate.await()
+        """{"ok":true,"key":"$key"}"""
+      }
+      gateway.respond("chat.history") { params ->
+        historyResponse(if (gateway.sessionKeyOf(params) == key) "fresh-session" else "parent-session", emptyList())
+      }
+      gateway.respondWith("sessions.branches.list", """{"branches":[]}""")
+      val controller = createChatController(cacheScope = { ChatCacheScope("gateway-a", 1) }, requestGateway = gateway::request)
+      controller.load("main")
+      sessionsEntered.await()
+
+      val create = async { controller.startNewChatAwait() }
+      try {
+        createEntered.await()
+        assertEquals("parent-session", controller.sessionId.value)
+        assertTrue(controller.healthOk.value)
+        assertFalse("Session creation must not claim transcript loading", controller.historyLoading.value)
+        assertTrue(controller.isCreatingSession.value)
+        releaseSessions.complete(Unit)
+        runCurrent()
+
+        assertTrue("A completed history tail must not clear New's progress", controller.isCreatingSession.value)
+        assertFalse(controller.historyLoading.value)
+        releaseCreate.complete(Unit)
+        assertTrue(create.await())
+        assertEquals(key, controller.sessionKey.value)
+        assertEquals("fresh-session", controller.sessionId.value)
+        assertFalse(controller.isCreatingSession.value)
+        assertFalse(controller.historyLoading.value)
+      } finally {
+        releaseSessions.complete(Unit)
+        releaseCreate.complete(Unit)
+        create.cancelAndJoin()
+      }
     }
 
   @Test
@@ -1008,6 +1185,7 @@ class ChatControllerCommandControlsTest {
           assertEquals("main", controller.sessionKey.value)
           assertEquals("parent-session", controller.sessionId.value)
           assertFalse(controller.historyLoading.value)
+          assertTrue("New stays pending through same-session history; refreshLoadedParent=$refreshLoadedParent", controller.isCreatingSession.value)
         } finally {
           releaseCreate.complete(Unit)
         }
@@ -1015,6 +1193,7 @@ class ChatControllerCommandControlsTest {
         assertTrue("New must survive same-session history; refreshLoadedParent=$refreshLoadedParent", create.await())
         assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
         assertEquals("fresh-session", controller.sessionId.value)
+        assertFalse(controller.isCreatingSession.value)
         assertEquals(1, requests.count { it.first == "sessions.create" })
       }
     }
@@ -1110,6 +1289,7 @@ class ChatControllerCommandControlsTest {
 
           assertFalse("A stale create must not select its result after $change", create.await())
           runCurrent()
+          assertFalse(controller.isCreatingSession.value)
           assertEquals(selectedKey, controller.sessionKey.value)
           assertEquals(selectedOwner, controller.sessionOwnerAgentId.value)
           assertEquals(selectedSessionId, controller.sessionId.value)
@@ -1150,6 +1330,7 @@ class ChatControllerCommandControlsTest {
         createResponse.completeExceptionally(IllegalStateException("old create failed"))
         assertFalse(create.await())
         assertEquals("other", controller.sessionKey.value)
+        assertFalse(controller.isCreatingSession.value)
         assertTrue(controller.historyLoading.value)
         assertNull(controller.errorText.value)
 
@@ -1187,7 +1368,7 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatCancellationClearsSpinnerWhenRefreshFinishesBeforeAdmission() =
+  fun startNewChatCancellationClearsCreationAfterRefreshFinishesBeforeAdmission() =
     runTest {
       val gatewayScope = ChatCacheScope("gateway-a", 1)
       val gateway = ScriptedGateway(json)
@@ -1232,11 +1413,12 @@ class ChatControllerCommandControlsTest {
       assertEquals(2, gateway.callCount("chat.history"))
       assertEquals(1, gateway.callCount("sessions.create"))
       assertNull(controller.errorText.value)
+      assertFalse(controller.isCreatingSession.value)
       assertFalse(controller.historyLoading.value)
     }
 
   @Test
-  fun startNewChatCancellationClearsOnlyItsOwnFreshHistoryLoad() =
+  fun startNewChatCancellationKeepsSelectedHydrationAlive() =
     runTest {
       for (refreshBeforeCancellation in listOf(false, true)) {
         val firstHistoryEntered = CompletableDeferred<Unit>()
@@ -1257,6 +1439,7 @@ class ChatControllerCommandControlsTest {
         try {
           firstHistoryEntered.await()
           assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+          assertTrue(controller.isCreatingSession.value)
           assertTrue(controller.historyLoading.value)
           if (refreshBeforeCancellation) {
             controller.refresh()
@@ -1267,14 +1450,15 @@ class ChatControllerCommandControlsTest {
 
           assertTrue(create.isCancelled)
           assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
-          assertEquals("Only a newer history request may retain loading", refreshBeforeCancellation, controller.historyLoading.value)
+          assertFalse(controller.isCreatingSession.value)
+          assertTrue("Selected history stays loading until its controller-owned request finishes", controller.historyLoading.value)
           assertNull(controller.errorText.value)
 
           releaseHistory.complete(Unit)
-          if (!refreshBeforeCancellation) controller.refresh()
           advanceUntilIdle()
           assertEquals("fresh-session", controller.sessionId.value)
           assertFalse(controller.historyLoading.value)
+          assertTrue(controller.healthOk.value)
         } finally {
           releaseHistory.complete(Unit)
           create.cancelAndJoin()

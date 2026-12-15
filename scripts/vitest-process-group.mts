@@ -1,4 +1,3 @@
-// Shared Vitest child process-group signal forwarding helpers.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,7 +21,6 @@ type CleanupParams = ProcessGroupParams & {
   forceSignal?: VitestProcessSignal | null;
   forceSignalDelayMs?: number;
   forwardedSignals?: VitestProcessSignal[];
-  onSignal?: (signal: VitestProcessSignal) => void;
   processObject?: NodeJS.Process;
 };
 type DiagnosticsProbe = (
@@ -193,9 +191,6 @@ function runVitestDiagnosticsProbe(
   });
 }
 
-/**
- * Logs bounded process-group evidence without argv, identities, paths, endpoints, or FD targets.
- */
 export async function writeVitestProcessDiagnostics(params: DiagnosticsParams) {
   const pid = params.childPid;
   const log = params.log ?? console.error;
@@ -255,9 +250,6 @@ export async function writeVitestProcessDiagnostics(params: DiagnosticsParams) {
   log(`[vitest] fd summary: ${fdSummary ?? "unavailable"}`);
 }
 
-/**
- * Signals the stalled Vitest group synchronously, then runs diagnostics under one deadline.
- */
 export function terminateVitestProcessGroupForTimeout(params: TimeoutTerminationParams) {
   const platform = params.platform ?? process.platform;
   const log = params.log ?? console.error;
@@ -317,9 +309,6 @@ export function shouldUseDetachedVitestProcessGroup(
   return platform !== "win32";
 }
 
-/**
- * Resolves the PID or process-group target for Vitest signal forwarding.
- */
 export function resolveVitestProcessGroupSignalTarget(params: SignalTargetParams): number | null {
   const pid = params.childPid;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
@@ -328,9 +317,6 @@ export function resolveVitestProcessGroupSignalTarget(params: SignalTargetParams
   return shouldUseDetachedVitestProcessGroup(params.platform) ? -pid : pid;
 }
 
-/**
- * Forwards a signal to the Vitest child or process group.
- */
 export function forwardSignalToVitestProcessGroup(params: ForwardSignalParams) {
   const target = resolveVitestProcessGroupSignalTarget({
     childPid: params.child.pid,
@@ -351,9 +337,6 @@ export function forwardSignalToVitestProcessGroup(params: ForwardSignalParams) {
   }
 }
 
-/**
- * Force-cleans any remaining processes in a Vitest child process group.
- */
 export function forceKillVitestProcessGroup(
   child: VitestChild,
   kill: KillProcess = process.kill.bind(process),
@@ -577,15 +560,10 @@ function waitForChildCompletionEvent(child: ChildProcess, event: "exit" | "close
   );
 }
 
-/**
- * Resolves only after the child completion contract and any owned POSIX group are joined.
- */
 export function createVitestProcessCompletion(params: CompletionParams) {
   const { child, detached, platform = process.platform } = params;
   const exitCompletion = waitForChildCompletionEvent(child, "exit");
   const closeCompletion = waitForChildCompletionEvent(child, "close");
-  // `close` drains inherited pipes, while the group join proves pipe-independent
-  // descendants are gone before a sequential caller advances.
   const groupCompletion = exitCompletion.then(async (result) => {
     if (detached && shouldUseDetachedVitestProcessGroup(platform)) {
       await joinVitestProcessGroup(child, platform, params.kill ?? process.kill.bind(process));
@@ -619,9 +597,6 @@ function ensureProcessListenerCapacity(
   }
 }
 
-/**
- * Installs signal/exit cleanup handlers for a Vitest child process group.
- */
 export function installVitestProcessGroupCleanup(params: CleanupParams) {
   const processObject = params.processObject ?? process;
   const platform = params.platform ?? process.platform;
@@ -631,9 +606,9 @@ export function installVitestProcessGroupCleanup(params: CleanupParams) {
   const forceSignalDelayMs = params.forceSignalDelayMs ?? 0;
   const forwardedSignals = params.forwardedSignals ?? ["SIGINT", "SIGTERM"];
   const child = params.child;
-  const onSignal = params.onSignal;
 
   let active = true;
+  let forwardedSignal: VitestProcessSignal | undefined;
 
   const forward = (signal: VitestProcessSignal) => {
     if (!active) {
@@ -650,7 +625,7 @@ export function installVitestProcessGroupCleanup(params: CleanupParams) {
   const signalHandlers = new Map<VitestProcessSignal, () => void>();
   for (const signal of forwardedSignals) {
     const handler = () => {
-      onSignal?.(signal);
+      forwardedSignal ??= signal;
       forward(signal);
       if (forceSignal) {
         if (forceSignalDelayMs > 0) {
@@ -671,14 +646,17 @@ export function installVitestProcessGroupCleanup(params: CleanupParams) {
   ensureProcessListenerCapacity(processObject, "exit");
   processObject.on("exit", exitHandler);
 
-  return () => {
-    if (!active) {
-      return;
-    }
-    active = false;
-    for (const [signal, handler] of signalHandlers) {
-      processObject.off(signal, handler);
-    }
-    processObject.off("exit", exitHandler);
+  return {
+    getForwardedSignal: () => forwardedSignal,
+    teardown: () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      for (const [signal, handler] of signalHandlers) {
+        processObject.off(signal, handler);
+      }
+      processObject.off("exit", exitHandler);
+    },
   };
 }

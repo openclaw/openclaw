@@ -1,17 +1,9 @@
 import Foundation
 
-/// Node command that mirrors the Anthropic `computer_20251124` action set. One
-/// action per invoke; pointer coordinates are in reference-screenshot pixels
-/// (the `screen.snapshot` frame captured at `maxWidth == refWidth`), which the
-/// fulfilling node maps back to display points.
 public enum OpenClawComputerCommand: String, Codable, Sendable {
     case act = "computer.act"
 }
 
-/// Discriminates the requested computer action. The macOS node maps each case
-/// onto the embedded Peekaboo automation engine plus a narrow CoreGraphics
-/// path for primitives Peekaboo does not express (middle/triple click,
-/// separate mouse down/up, modifier-held clicks/scroll).
 public enum OpenClawComputerAction: String, Codable, CaseIterable, Sendable {
     case screenshot
     case leftClick = "left_click"
@@ -76,11 +68,6 @@ public enum OpenClawComputerAction: String, Codable, CaseIterable, Sendable {
         }
         self = action
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(self.rawValue)
-    }
 }
 
 public enum OpenClawComputerScrollDirection: String, Codable, Sendable {
@@ -103,12 +90,8 @@ public enum OpenClawComputerEscalationReason: String, Codable, Sendable {
     case other
 }
 
-/// Wire params for `computer.act`. All coordinate fields are reference-screenshot
-/// pixels at `refWidth`; `keys` is a chord for key/hold_key; `modifiers` are
-/// modifier keys held during pointer actions; `scrollAmount` is wheel ticks.
 public struct OpenClawComputerActParams: Codable, Sendable, Equatable {
     public var action: OpenClawComputerAction
-    /// Opaque identity returned with the screenshot that supplied coordinates.
     public var displayFrameId: String?
     public var x: Double?
     public var y: Double?
@@ -129,6 +112,7 @@ public struct OpenClawComputerActParams: Codable, Sendable, Equatable {
     public var query: String?
     public var depth: Int?
     public var maxElements: Int?
+    public var includeScreenshot: Bool?
     public var app: String?
     public var value: String?
     public var path: [String]?
@@ -160,6 +144,7 @@ public struct OpenClawComputerActParams: Codable, Sendable, Equatable {
         query: String? = nil,
         depth: Int? = nil,
         maxElements: Int? = nil,
+        includeScreenshot: Bool? = nil,
         app: String? = nil,
         value: String? = nil,
         path: [String]? = nil,
@@ -190,6 +175,7 @@ public struct OpenClawComputerActParams: Codable, Sendable, Equatable {
         self.query = query
         self.depth = depth
         self.maxElements = maxElements
+        self.includeScreenshot = includeScreenshot
         self.app = app
         self.value = value
         self.path = path
@@ -281,7 +267,6 @@ public struct OpenClawComputerEscalation: Codable, Sendable, Equatable {
     }
 }
 
-/// Canonical result of a `computer.act` action.
 public struct OpenClawComputerActResult: Codable, Sendable, Equatable {
     public var ok: Bool
     public var effect: OpenClawComputerActionEffect?

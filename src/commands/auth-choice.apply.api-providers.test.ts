@@ -1,4 +1,3 @@
-// API-provider auth-choice tests cover built-in provider config, API keys, and provider plugin setup.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as providerAuthChoices from "../plugins/provider-auth-choices.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -126,23 +125,25 @@ describe("normalizeApiKeyTokenProviderAuthChoice", () => {
       resolvePluginProviders.mockImplementation((params) =>
         params?.workspaceDir === workspaceDir ? [provider] : [],
       );
-      prepareAuthChoiceLoadedPluginProvider.mockImplementation(async (params) =>
-        params.authChoice === "workspace-provider-auth"
-          ? {
-              config: params.config,
-              authProfiles: [
-                {
-                  profileId: "workspace-provider:default",
-                  credential: {
-                    type: "api_key",
-                    provider: "workspace-provider",
-                    key: "fixture-workspace-key",
+      prepareAuthChoiceLoadedPluginProvider.mockImplementation(async (params, consume) =>
+        consume(
+          params.authChoice === "workspace-provider-auth"
+            ? {
+                config: params.config,
+                authProfiles: [
+                  {
+                    profileId: "workspace-provider:default",
+                    credential: {
+                      type: "api_key",
+                      provider: "workspace-provider",
+                      key: "fixture-workspace-key",
+                    },
                   },
-                },
-              ],
-              persistAuthProfiles: async () => {},
-            }
-          : null,
+                ],
+                persistAuthProfiles: async () => {},
+              }
+            : null,
+        ),
       );
 
       const prepared = await prepareAuthChoice({
@@ -172,6 +173,9 @@ describe("normalizeApiKeyTokenProviderAuthChoice", () => {
     "resolves workspace-only deprecated auth choices from the %s",
     async (source) => {
       const workspaceDir = "/tmp/selected-agent-workspace";
+      prepareAuthChoiceLoadedPluginProvider.mockImplementation(async (_params, consume) =>
+        consume(null),
+      );
       vi.spyOn(
         providerAuthChoices,
         "resolveManifestDeprecatedProviderAuthChoice",

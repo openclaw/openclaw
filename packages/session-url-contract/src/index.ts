@@ -7,8 +7,16 @@ import {
   normalizeControlUiBasePath,
   parseShortSessionRef,
 } from "./grammar.js";
+import { isIncognitoSessionKey, parseAgentSessionKeyParts } from "./session-key.js";
 
 export { controlUiSessionSlug, normalizeControlUiBasePath };
+export {
+  buildAgentMainSessionKey,
+  DEFAULT_MAIN_KEY,
+  normalizeMainKey,
+  parseAgentSessionKeyParts,
+  type ParsedAgentSessionKey,
+} from "./session-key.js";
 export * from "./focus.js";
 export {
   CONTROL_UI_RESERVED_ROUTE_SEGMENTS,
@@ -18,44 +26,18 @@ export {
   type ControlUiCatalogSharePathMatch,
 } from "./share.js";
 
-// Control UI session URL grammar shared by browser and plugin consumers.
 export type ControlUiSessionNamespace = "chat" | "dashboard";
-
-type BuildControlUiSessionPathParams = {
-  namespace: ControlUiSessionNamespace;
-  sessionKey: string;
-  fallbackAgentId?: string;
-  basePath?: string;
-  displayName?: string;
-  exactKey?: boolean;
-  mainKey?: string;
-  shortIdLength?: number;
-};
-
-type BuildControlUiCatalogSessionUrlParams = {
-  namespace: ControlUiSessionNamespace;
-  agentId: string;
-  basePath?: string;
-  catalog: string;
-  host: string;
-  thread: string;
-};
 
 export const SESSION_UUID_SUFFIX_RE =
   /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
 export const SHORT_SESSION_ID_RE = /^[0-9a-f]{8,32}$/iu;
 
 function agentSessionKeyParts(sessionKey: string): { agentId: string; rest: string } | null {
-  const parts = sessionKey.split(":");
-  if (parts.length < 3 || parts[0]?.toLowerCase() !== "agent") {
+  const parsed = parseAgentSessionKeyParts(sessionKey);
+  if (!parsed || parsed.rest.split(":").some((segment) => !segment)) {
     return null;
   }
-  const agentId = normalizeNullableString(parts[1]);
-  const restSegments = parts.slice(2);
-  if (!agentId || restSegments.some((segment) => !segment)) {
-    return null;
-  }
-  return { agentId: normalizeAgentId(agentId), rest: restSegments.join(":") };
+  return { agentId: normalizeAgentId(parsed.agentId), rest: parsed.rest };
 }
 
 function encodePathSegment(segment: string): string {
@@ -65,14 +47,20 @@ function encodePathSegment(segment: string): string {
   if (segment === "..") {
     return "~dotdot";
   }
-  // encodeURIComponent leaves "." alone, so a key segment like "release.js" would
-  // reach the server looking like a static asset request and never hit the SPA.
-  // pathForWorkboardBoard escapes dots for the same reason.
   const encoded = encodeURIComponent(segment).replaceAll(".", "%2E");
   return encoded.startsWith("~") ? `~${encoded}` : encoded;
 }
 
-export function buildControlUiSessionPath(params: BuildControlUiSessionPathParams): string | null {
+export function buildControlUiSessionPath(params: {
+  namespace: ControlUiSessionNamespace;
+  sessionKey: string;
+  fallbackAgentId?: string;
+  basePath?: string;
+  displayName?: string;
+  exactKey?: boolean;
+  mainKey?: string;
+  shortIdLength?: number;
+}): string | null {
   const rawKey = normalizeNullableString(params.sessionKey);
   const parsed = rawKey ? agentSessionKeyParts(rawKey) : null;
   const fallbackAgentId = normalizeNullableString(params.fallbackAgentId);
@@ -86,9 +74,8 @@ export function buildControlUiSessionPath(params: BuildControlUiSessionPathParam
   const normalizedRest = rest.toLowerCase();
   const mainKey = normalizeNullableString(params.mainKey)?.toLowerCase() ?? DEFAULT_MAIN_KEY;
   if (
-    (!parsed && normalizedRest === DEFAULT_MAIN_KEY) ||
     normalizedRest === mainKey ||
-    normalizedRest === "global"
+    (!parsed && (normalizedRest === DEFAULT_MAIN_KEY || normalizedRest === "global"))
   ) {
     return `${namespace}/${encodedAgentId}`;
   }
@@ -96,7 +83,7 @@ export function buildControlUiSessionPath(params: BuildControlUiSessionPathParam
   if (segments.some((segment) => !segment)) {
     return null;
   }
-  if (params.exactKey) {
+  if (params.exactKey || isIncognitoSessionKey(rawKey) || normalizedRest === "global") {
     const segment = segments[0] ?? "";
     return segments.length === 1 &&
       (isReservedSessionRest(segment, params.mainKey) || parseShortSessionRef(segment))
@@ -127,9 +114,14 @@ export function buildControlUiSessionPath(params: BuildControlUiSessionPathParam
   return `${namespace}/${encodedAgentId}/${segments.map(encodePathSegment).join("/")}`;
 }
 
-export function buildControlUiCatalogSessionUrl(
-  params: BuildControlUiCatalogSessionUrlParams,
-): string | null {
+export function buildControlUiCatalogSessionUrl(params: {
+  namespace: ControlUiSessionNamespace;
+  agentId: string;
+  basePath?: string;
+  catalog: string;
+  host: string;
+  thread: string;
+}): string | null {
   const catalog = normalizeNullableString(params.catalog);
   const host = normalizeNullableString(params.host);
   const thread = normalizeNullableString(params.thread);

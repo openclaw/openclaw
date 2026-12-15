@@ -54,55 +54,74 @@ telephony, meetings, browser realtime, and native push-to-talk clients.
   </Card>
 </CardGroup>
 
+## Local media files
+
+`view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`,
+and `video_generate` use the task's working directory for relative paths. A task
+running in a Git worktree can read media from that worktree even when the agent's
+default workspace is elsewhere.
+
+Workspace-only access follows the session's approved filesystem root, which can
+include parent directories of the current working directory. Host tools can also
+read the Gateway's media store, including browser screenshots and staged inbound
+attachments. Paths and symlinks outside these roots are rejected. Sandboxed tools
+read through the sandbox filesystem; selecting a host worktree does not grant
+access outside the sandbox.
+
+Without workspace-only access, unsandboxed media tools can also load other host
+files when the current turn's tool policy allows `read`. Denying `read` keeps
+these tools within their existing media, workspace, and approved attachment roots.
+
 ## Provider capability matrix
 
-<Note>
-This table covers the dedicated media-generation, TTS, and STT plugins. Many
-chat-model providers (Anthropic, Google, OpenAI, and others) also understand
-inbound media through their reply model; see the full provider list in
-[Media understanding](/nodes/media-understanding#provider-support-matrix).
-</Note>
+Provider tables are generated from plugin manifests and distinguish included
+plugins from plugins you install separately:
 
-| Provider          | Image | Video | Music | TTS | STT | Realtime voice | Media understanding |
-| ----------------- | :---: | :---: | :---: | :-: | :-: | :------------: | :-----------------: |
-| Alibaba           |       |   ✓   |       |     |     |                |                     |
-| Azure Speech      |       |       |       |  ✓  |     |                |                     |
-| BytePlus          |       |   ✓   |       |     |     |                |                     |
-| ComfyUI           |   ✓   |   ✓   |   ✓   |     |     |                |                     |
-| Deepgram          |       |       |       |     |  ✓  |                |                     |
-| DeepInfra         |   ✓   |   ✓   |       |  ✓  |  ✓  |                |          ✓          |
-| ElevenLabs        |       |       |       |  ✓  |  ✓  |                |                     |
-| fal               |   ✓   |   ✓   |   ✓   |     |     |                |                     |
-| Google            |   ✓   |   ✓   |   ✓   |  ✓  |  ✓  |       ✓        |          ✓          |
-| Gradium           |       |       |       |  ✓  |     |                |                     |
-| Inworld           |       |       |       |  ✓  |     |                |                     |
-| LiteLLM           |   ✓   |       |       |     |     |                |                     |
-| Local CLI         |       |       |       |  ✓  |     |                |                     |
-| Microsoft         |       |       |       |  ✓  |     |                |                     |
-| Microsoft Foundry |   ✓   |       |       |     |     |                |                     |
-| MiniMax           |   ✓   |   ✓   |   ✓   |  ✓  |     |                |                     |
-| Mistral           |       |       |       |     |  ✓  |                |                     |
-| OpenAI            |   ✓   |   ✓   |       |  ✓  |  ✓  |       ✓        |          ✓          |
-| OpenRouter        |   ✓   |   ✓   |   ✓   |  ✓  |  ✓  |                |          ✓          |
-| PixVerse          |       |   ✓   |       |     |     |                |                     |
-| Qwen              |       |   ✓   |       |     |     |                |          ✓          |
-| Runway            |       |   ✓   |       |     |     |                |                     |
-| SenseAudio        |       |       |       |     |  ✓  |                |                     |
-| Together          |       |   ✓   |       |     |     |                |                     |
-| Volcengine        |       |       |       |  ✓  |     |                |                     |
-| Vydra             |   ✓   |   ✓   |       |  ✓  |     |                |                     |
-| xAI               |   ✓   |   ✓   |       |  ✓  |  ✓  |                |          ✓          |
-| Xiaomi MiMo       |       |       |       |  ✓  |     |                |                     |
+- [Image generation](/tools/image-generation#supported-providers)
+- [Video generation](/tools/video-generation#supported-providers)
+- [Music generation](/tools/music-generation#supported-providers)
+- [Text-to-speech](/tools/tts/quickstart#supported-providers)
+- [Media understanding and batch transcription](/nodes/media-understanding#provider-support-matrix)
 
-<Note>
-**Realtime voice** here means provider-native bidirectional realtime (Talk
-`realtime` mode, e.g. Gemini Live or the OpenAI Realtime API) — only Google
-and OpenAI register it today. Deepgram, ElevenLabs, Mistral, OpenAI, and xAI
-separately register Voice Call streaming STT (one-way audio-to-text); see
-[Speech-to-text and Voice Call](#speech-to-text-and-voice-call) below.
-xAI Realtime voice is an upstream capability but is not registered in
-OpenClaw until the shared realtime-voice contract can represent it.
-</Note>
+### Realtime transcription
+
+<!-- openclaw-plugin-inventory:realtime-transcription-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve realtime transcription, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id  | Plugin                                      | Availability                                                  |
+| ------------ | ------------------------------------------- | ------------------------------------------------------------- |
+| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                          |
+| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                          |
+| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution) |
+| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                          |
+| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                          |
+
+<!-- openclaw-plugin-inventory:realtime-transcription-end -->
+
+### Realtime voice
+
+<!-- openclaw-plugin-inventory:realtime-voice-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve realtime voice, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id          | Plugin                              | Availability         |
+| -------------------- | ----------------------------------- | -------------------- |
+| `google`             | [google](/plugins/reference/google) | Included in OpenClaw |
+| `grok-voice`         | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+| `openai`             | [openai](/plugins/reference/openai) | Included in OpenClaw |
+| `vllm-omni-duplex`   | [vllm](/plugins/reference/vllm)     | Included in OpenClaw |
+| `xai`                | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+| `xai-realtime-voice` | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+
+<!-- openclaw-plugin-inventory:realtime-voice-end -->
+
+Realtime voice means provider-native bidirectional audio for Talk `realtime` mode.
+Realtime transcription is one-way audio-to-text, including Voice Call streaming STT.
 
 ## Async vs synchronous
 
@@ -114,29 +133,39 @@ OpenClaw until the shared realtime-voice contract can represent it.
 | Music          | Asynchronous | Same provider-processing characteristic as video.                                                    |
 
 For async tools, OpenClaw submits the request to the provider, returns a task
-id immediately, and tracks the job in the task ledger. The agent continues
+id immediately, and tracks the job in the media runtime. The agent continues
 responding to other messages while the job runs. When the provider finishes,
 OpenClaw wakes the agent with the generated media paths so it can tell the
 user through the session's normal visible-reply mode: automatic final reply
 delivery when configured, or `message(action="send")` when the session requires
 the message tool. If the requester session is inactive or its active wake
 fails, and some generated media is still missing from the completion reply,
-OpenClaw sends an idempotent direct fallback with only the missing media. Media
+OpenClaw sends a direct fallback with only the missing media, without duplicate
+sends on retries. Media
 already delivered by the completion reply is not posted again.
+
+If completion delivery cannot be confirmed and the original session still exists,
+OpenClaw tries to retain the generated media references in that session's history.
+Completion stays bound to the original session and storage location; a replacement
+session never receives it. Transient queue admission failures use a bounded retry.
+If both queue admission and history storage remain unavailable, the completion
+ends with a diagnostic and process-local media references; durable recovery is
+not guaranteed. The local history notice does not resend media to the channel.
 
 ## Speech-to-text and Voice Call
 
-Deepgram, DeepInfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter,
-SenseAudio, and xAI can all transcribe inbound audio through the batch
-`tools.media.audio` path when configured. Channel plugins that preflight a
+Every configured provider whose plugin supports audio transcription can
+transcribe inbound audio through the batch `tools.media.audio` path. The
+[media-understanding provider matrix](/nodes/media-understanding#provider-support-matrix)
+lists the bundled ones; `openclaw capability audio providers` lists the ones
+on a host. Channel plugins that preflight a
 voice note for mention gating or command parsing mark the transcribed
 attachment on the inbound context, so the shared media-understanding pass
 reuses that transcript instead of making a second STT call for the same
 audio.
 
-Deepgram, ElevenLabs, Mistral, OpenAI, and xAI also register Voice Call
-streaming STT providers, so live phone audio can be forwarded to the selected
-vendor without waiting for a completed recording.
+Plugins declaring realtime transcription can stream live audio to text without
+waiting for a completed recording. See [Realtime transcription](#realtime-transcription).
 
 For live user conversations, prefer [Talk mode](/nodes/talk). Batch audio
 attachments stay on the media path; browser realtime, native push-to-talk,
@@ -145,29 +174,7 @@ catalogs returned by the Gateway.
 
 ## Provider mappings (how vendors split across surfaces)
 
-<AccordionGroup>
-  <Accordion title="Google">
-    Image, video, music, batch TTS, batch STT, backend realtime voice, and
-    media-understanding surfaces.
-  </Accordion>
-  <Accordion title="OpenAI">
-    Image, video, batch TTS, batch STT, Voice Call streaming STT, backend
-    realtime voice, and memory-embedding surfaces.
-  </Accordion>
-  <Accordion title="DeepInfra">
-    Chat/model routing, image generation/editing, text-to-video, batch TTS,
-    batch STT, image media understanding, and memory-embedding surfaces.
-    DeepInfra also exposes reranking, classification, object-detection, and
-    other native model types; OpenClaw has no provider contract for those
-    categories yet, so this plugin does not register them.
-  </Accordion>
-  <Accordion title="xAI">
-    Image, video, search, code-execution, batch TTS, batch STT, and Voice
-    Call streaming STT. xAI Realtime voice is an upstream capability but is
-    not registered in OpenClaw until the shared realtime-voice contract can
-    represent it.
-  </Accordion>
-</AccordionGroup>
+See the [Plugin inventory](/plugins/plugin-inventory) for each plugin's declared capabilities.
 
 ## Related
 

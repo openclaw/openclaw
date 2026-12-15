@@ -1,24 +1,75 @@
-// Z.AI tests cover its cold provider thinking policy.
+import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it } from "vitest";
 import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
 
 describe("zai provider thinking policy", () => {
-  it.each(["glm-5.3", "glm-5.3-flash", "glm-5.3-preview"])(
-    "exposes GLM 5.3 effort levels and default for %s",
-    (modelId) => {
-      expect(resolveThinkingProfile({ provider: "zai", modelId })).toEqual({
-        levels: [
-          { id: "low", label: "low" },
-          { id: "high", label: "high" },
-          { id: "max", label: "max" },
-        ],
-        defaultLevel: "max",
-      });
+  const selected: ProviderDefaultThinkingPolicyContext = {
+    provider: "zai",
+    modelId: "glm-5.3",
+    reasoning: true,
+    modelProfileDefaultThinkingLevel: "max",
+  };
+  const defaults: Array<{
+    name: string;
+    context: ProviderDefaultThinkingPolicyContext;
+    requested?: "low" | "max";
+  }> = [
+    { name: "authored max", context: selected, requested: "max" },
+    {
+      name: "alternate low",
+      context: { ...selected, modelProfileDefaultThinkingLevel: "low" },
+      requested: "low",
     },
-  );
+    {
+      name: "no prepared default",
+      context: { ...selected, modelProfileDefaultThinkingLevel: undefined },
+    },
+    { name: "reasoning disabled", context: { ...selected, reasoning: false }, requested: "max" },
+    {
+      name: "reasoning unreported",
+      context: { ...selected, reasoning: undefined },
+      requested: "max",
+    },
+    {
+      name: "max unavailable",
+      context: { ...selected, thinkingLevelMap: { max: null } },
+      requested: "max",
+    },
+    { name: "preview sibling", context: { ...selected, modelId: "glm-5.3-preview" } },
+    { name: "Flash sibling", context: { ...selected, modelId: "glm-5.3-flash" } },
+    { name: "provider alias", context: { ...selected, provider: "z.ai" }, requested: "max" },
+  ];
 
-  it.each(["glm-5.2", "glm-5.2-flash"])("exposes full GLM 5.2 levels for %s", (modelId) => {
-    expect(resolveThinkingProfile({ provider: "zai", modelId })).toEqual({
+  it.each(defaults)("preserves the provider offer with $name", ({ context, requested }) => {
+    const profile = resolveThinkingProfile(context);
+    expect(profile).toMatchObject({
+      levels: [
+        { id: "low", label: "low" },
+        { id: "high", label: "high" },
+        { id: "max", label: "max" },
+      ],
+      defaultLevel: "max",
+    });
+    if (requested === undefined) {
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    } else {
+      expect(profile.requestedDefaultLevel).toBe(requested);
+    }
+  });
+
+  it("exposes GLM 5.3 effort levels for preview models", () => {
+    expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.3-preview" })).toEqual({
+      levels: [
+        { id: "low", label: "low" },
+        { id: "high", label: "high" },
+        { id: "max", label: "max" },
+      ],
+      defaultLevel: "max",
+    });
+  });
+
+  it("exposes full GLM 5.2 levels for Flash", () => {
+    expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.2-flash" })).toEqual({
       levels: [
         { id: "off", label: "off" },
         { id: "low", label: "low" },
@@ -29,32 +80,45 @@ describe("zai provider thinking policy", () => {
     });
   });
 
-  it.each(["glm-5.1", "glm-4.7"])("keeps older GLM models binary for %s", (modelId) => {
-    expect(resolveThinkingProfile({ provider: "zai", modelId })).toEqual({
-      levels: [
-        { id: "off", label: "off" },
-        { id: "low", label: "on" },
-      ],
-      defaultLevel: "off",
-    });
-  });
+  it.each([
+    { modelId: "glm-5.2", level: "off", requested: "off" },
+    { modelId: " GLM-5.2 ", level: "low", requested: "low" },
+    { modelId: "glm-5.2", level: undefined, requested: undefined },
+    { modelId: "glm-5.2-flash", level: "low", requested: undefined },
+    { modelId: "glm-5.2-preview", level: "low", requested: undefined },
+  ] as const)(
+    "offers the prepared GLM 5.2 intent for $modelId/$level",
+    ({ modelId, level, requested }) => {
+      const profile = resolveThinkingProfile({
+        provider: "zai",
+        modelId,
+        modelProfileDefaultThinkingLevel: level,
+      });
+      expect(profile).toMatchObject({
+        levels: [
+          { id: "off", label: "off" },
+          { id: "low", label: "low" },
+          { id: "high", label: "high" },
+          { id: "max", label: "max" },
+        ],
+        defaultLevel: "off",
+      });
+      if (requested === undefined) {
+        expect(profile).not.toHaveProperty("requestedDefaultLevel");
+      } else {
+        expect(profile.requestedDefaultLevel).toBe(requested);
+      }
+    },
+  );
 
   it.each([
-    ["glm-5.3", "off", "low"],
     ["glm-5.3", "minimal", "low"],
-    ["glm-5.3", "low", "low"],
     ["glm-5.3", "medium", "high"],
-    ["glm-5.3", "high", "high"],
     ["glm-5.3", "adaptive", "max"],
     ["glm-5.3", "xhigh", "max"],
-    ["glm-5.3", "max", "max"],
-    ["glm-5.3-flash", "off", "low"],
-    ["glm-5.3-flash", "low", "low"],
-    ["glm-5.3-flash", "high", "high"],
-    ["glm-5.3-flash", "max", "max"],
     ["glm-5.2", "low", "high"],
+    ["glm-5.2", "off", undefined],
     ["glm-5.2", "max", "max"],
-    ["glm-5.1", "high", undefined],
   ] as const)("maps %s %s to reasoning effort %s", (modelId, level, expected) => {
     expect(resolveZaiReasoningEffort(modelId, level)).toBe(expected);
   });

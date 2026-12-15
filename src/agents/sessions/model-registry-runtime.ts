@@ -5,12 +5,12 @@ import {
   type LlmRuntime,
 } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
-import "../ai-transport-runtime-host.js";
 import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
+import { runPluginStreamConsumer } from "../../plugins/plugin-instance-scope.js";
 
 type ModelRegistryRuntime = {
   apiRegistry: ApiRegistry;
-  llmRuntime: LlmRuntime;
+  llmRuntime: LlmRuntime & { runStream: typeof runPluginStreamConsumer };
 };
 
 const modelRegistryRuntimes = new WeakMap<object, ModelRegistryRuntime>();
@@ -20,17 +20,15 @@ function resetApiRegistry(runtime: ModelRegistryRuntime): void {
   registerBuiltInApiProviders(runtime.apiRegistry);
 }
 
-/** Creates the runtime facts owned by one model-registry lifecycle. */
 export function initializeModelRegistryRuntime(owner: object): void {
   const apiRegistry = createApiRegistry();
-  const llmRuntime = createLlmRuntime(apiRegistry);
+  const llmRuntime = { ...createLlmRuntime(apiRegistry), runStream: runPluginStreamConsumer };
   const runtime = { apiRegistry, llmRuntime };
   bindStreamLlmRuntime(llmRuntime.streamSimple, llmRuntime);
   resetApiRegistry(runtime);
   modelRegistryRuntimes.set(owner, runtime);
 }
 
-/** Returns the prepared runtime facts for one model-registry lifecycle. */
 export function getModelRegistryRuntime(owner: object): ModelRegistryRuntime {
   const runtime = modelRegistryRuntimes.get(owner);
   if (!runtime) {

@@ -1,16 +1,15 @@
-/** Normalizes durable plugin install records into installed-index metadata and back. */
 import {
   createPluginInstallRecordMap,
   parsePluginInstallRecordMap,
   setPluginInstallRecordMapEntry,
 } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
 import type {
   InstalledPluginIndex,
   InstalledPluginInstallRecordInfo,
 } from "./installed-plugin-index-types.js";
 
-/** Normalizes raw plugin install records into index-safe install record metadata. */
 export function normalizeInstallRecordMap(
   records: Record<string, PluginInstallRecord> | undefined,
 ): Record<string, InstalledPluginInstallRecordInfo> {
@@ -31,18 +30,28 @@ function restoreInstallRecordMap(
   return restored;
 }
 
-/** Extracts raw plugin install records from either current or legacy installed-index shapes. */
 export function extractPluginInstallRecordsFromInstalledPluginIndex(
   index: InstalledPluginIndex | null | undefined,
 ): Record<string, PluginInstallRecord> {
-  if (index && Object.hasOwn(index, "installRecords")) {
-    return restoreInstallRecordMap(index.installRecords);
+  const facts = index ? getInstalledPluginIndexFacts(index) : undefined;
+  if (!facts) {
+    return restoreInstallRecordMap(index?.installRecords);
   }
+  const parsed = (facts.installRecords ??= restoreInstallRecordMap(index?.installRecords));
   const records = createPluginInstallRecordMap<PluginInstallRecord>();
-  for (const plugin of index?.plugins ?? []) {
-    if (plugin.installRecord) {
-      setPluginInstallRecordMapEntry(records, plugin.pluginId, plugin.installRecord);
-    }
+  for (const [pluginId, record] of Object.entries(parsed)) {
+    setPluginInstallRecordMapEntry(records, pluginId, {
+      ...record,
+      ...(record.clawhubTrustReasons
+        ? { clawhubTrustReasons: [...record.clawhubTrustReasons] }
+        : {}),
+      ...(record.contextEngineIdsByPlugin
+        ? { contextEngineIdsByPlugin: structuredClone(record.contextEngineIdsByPlugin) }
+        : {}),
+      ...(record.acceptedSurface
+        ? { acceptedSurface: structuredClone(record.acceptedSurface) }
+        : {}),
+    });
   }
-  return restoreInstallRecordMap(records);
+  return records;
 }

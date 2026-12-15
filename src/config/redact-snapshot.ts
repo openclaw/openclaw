@@ -1,19 +1,22 @@
-// Redacts runtime config snapshots before diagnostics or UI exposure.
 import {
   hasSensitiveUrlHintTag,
   isSensitiveUrlConfigPath,
   redactSensitiveUrlLikeString,
 } from "@openclaw/net-policy/redact-sensitive-url";
-import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asNonArrayRecord,
+  isRecord as isObjectRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { containsEnvVarReference } from "./env-substitution.js";
+import { REDACTED_SENTINEL } from "./redact-sentinel.js";
 import {
   replaceSensitiveValuesInRaw,
   shouldFallbackToStructuredRawRedaction,
 } from "./redact-snapshot.raw.js";
-import { isSecretRefShape, redactSecretRefId } from "./redact-snapshot.secret-ref.js";
+import { isSecretRefShape } from "./redact-snapshot.secret-ref.js";
 import { isSensitiveConfigPath } from "./sensitive-paths.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 
@@ -27,8 +30,9 @@ function isSensitivePath(path: string): boolean {
   return isSensitiveConfigPath(path);
 }
 
-function isEnvVarPlaceholder(value: string): boolean {
-  return ENV_VAR_PLACEHOLDER_PATTERN.test(value.trim());
+function isConcreteSensitiveString(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed !== "" && !ENV_VAR_PLACEHOLDER_PATTERN.test(trimmed);
 }
 
 function isWholeObjectSensitivePath(path: string): boolean {
@@ -36,20 +40,13 @@ function isWholeObjectSensitivePath(path: string): boolean {
   return lowered.endsWith("serviceaccount") || lowered.endsWith("serviceaccountref");
 }
 
-function isSensitiveUrlPath(path: string): boolean {
-  return isSensitiveUrlConfigPath(path);
-}
-
 function hasSensitiveUrlHintPath(hints: ConfigUiHints | undefined, paths: string[]): boolean {
-  if (!hints) {
-    return false;
-  }
-  return paths.some((path) => hasSensitiveUrlHintTag(hints[path]));
+  return paths.some((path) => hasSensitiveUrlHintTag(hints?.[path]));
 }
 
 function collectSensitiveStrings(value: unknown, values: string[]): void {
   if (typeof value === "string") {
-    if (!isEnvVarPlaceholder(value)) {
+    if (isConcreteSensitiveString(value)) {
       values.push(value);
     }
     return;
@@ -62,12 +59,8 @@ function collectSensitiveStrings(value: unknown, values: string[]): void {
   }
   if (isObjectRecord(value)) {
     const obj = value;
-    // SecretRef objects include structural fields like source/provider that are
-    // not secret material and may appear widely in config text.
     if (isSecretRefShape(obj)) {
-      if (!isEnvVarPlaceholder(obj.id)) {
-        values.push(obj.id);
-      }
+      collectSensitiveStrings(obj.id, values);
       return;
     }
     for (const item of Object.values(obj)) {
@@ -77,19 +70,10 @@ function collectSensitiveStrings(value: unknown, values: string[]): void {
 }
 
 function isExplicitlyNonSensitivePath(hints: ConfigUiHints | undefined, paths: string[]): boolean {
-  if (!hints) {
-    return false;
-  }
-  return paths.some((path) => hints[path]?.sensitive === false);
+  return paths.some((path) => hints?.[path]?.sensitive === false);
 }
 
-/**
- * Sentinel value used to replace sensitive config fields in gateway responses.
- * Write-side handlers (config.set, config.apply, config.patch) detect this
- * sentinel and restore the original value from the on-disk config, so a
- * round-trip through the Web UI does not corrupt credentials.
- */
-export const REDACTED_SENTINEL = "__OPENCLAW_REDACTED__";
+export { REDACTED_SENTINEL } from "./redact-sentinel.js";
 
 function isSecretRefWithProvider(
   value: Record<string, unknown>,
@@ -97,14 +81,7 @@ function isSecretRefWithProvider(
   return isSecretRefShape(value) && typeof value.provider === "string";
 }
 
-// ConfigUiHints' keys look like this:
-// - path.subpath.key (nested objects)
-// - path.subpath[].key (object in array in object)
-// - path.*.key (object in record in object)
-// records are handled by the lookup, but arrays need two entries in
-// the Set, as their first lookup is done before the code knows it's
-// an array.
-function buildRedactionLookup(hints: ConfigUiHints): Set<string> {
+function buildRedactionLookup(hints: ConfigUiHints): ReadonlySet<string> | undefined {
   const result = new Set<string>();
 
   for (const [path, hint] of Object.entries(hints)) {
@@ -123,16 +100,18 @@ function buildRedactionLookup(hints: ConfigUiHints): Set<string> {
       if (part.endsWith("[]")) {
         result.add(`${joinedPath}.${part.slice(0, -2)}`);
       }
-      // hey, greptile, notice how this is *NOT* in an else block?
       joinedPath = `${joinedPath}.${part}`;
       result.add(joinedPath);
     }
   }
-  if (result.size !== 0) {
-    result.add("");
+  if (result.size === 0) {
+    return undefined;
   }
+  result.add("");
   return result;
 }
+
+const redactionLookups = new WeakMap<ConfigUiHints, ReadonlySet<string> | undefined>();
 
 type RedactionContext = {
   hints: ConfigUiHints | undefined;
@@ -140,29 +119,24 @@ type RedactionContext = {
 };
 
 function createRedactionContext(hints?: ConfigUiHints): RedactionContext {
-  const lookup = hints ? buildRedactionLookup(hints) : undefined;
-  return { hints, lookup: lookup?.has("") ? lookup : undefined };
+  let lookup: ReadonlySet<string> | undefined;
+  if (hints) {
+    if (redactionLookups.has(hints)) {
+      lookup = redactionLookups.get(hints);
+    } else {
+      lookup = buildRedactionLookup(hints);
+      redactionLookups.set(hints, lookup);
+    }
+  }
+  return { hints, lookup };
 }
 
-// Schema lookup coverage is prefix-scoped. After a path misses, heuristic detection must own the
-// whole subtree so dynamic plugin, channel, and env keys cannot escape redaction or restoration.
 function withoutRedactionLookup(context: RedactionContext): RedactionContext {
-  return context.lookup ? { hints: context.hints, lookup: undefined } : context;
+  return context.lookup ? { ...context, lookup: undefined } : context;
 }
 
-/** Deep-walk an object and replace values at sensitive paths with the redaction sentinel. */
-function redactObject<T>(obj: T, hints?: ConfigUiHints): T {
-  return redactValue(obj, "", [], createRedactionContext(hints)) as T;
-}
-
-/**
- * Collect all sensitive string values from a config object.
- * Used for text-based redaction of the raw JSON5 source.
- */
-function collectSensitiveValues(obj: unknown, hints?: ConfigUiHints): string[] {
-  const result: string[] = [];
-  redactValue(obj, "", result, createRedactionContext(hints));
-  return result;
+function redactObject<T>(obj: T, context: RedactionContext, values: string[] = []): T {
+  return redactValue(obj, "", values, context) as T;
 }
 
 function redactValue(
@@ -184,7 +158,7 @@ function redactValue(
     return obj.map((item) => {
       if (
         typeof item === "string" &&
-        !isEnvVarPlaceholder(item) &&
+        isConcreteSensitiveString(item) &&
         (schemaMatched || heuristicSensitive)
       ) {
         values.push(item);
@@ -208,19 +182,22 @@ function redactValue(
       : undefined;
     if (candidate) {
       result[key] = value;
-      if (typeof value === "string" && !isEnvVarPlaceholder(value)) {
+      if (typeof value === "string") {
+        if (!isConcreteSensitiveString(value)) {
+          continue;
+        }
         result[key] = REDACTED_SENTINEL;
         values.push(value);
       } else if (typeof value === "object" && value !== null) {
         if (context.hints?.[candidate]?.sensitive === true && !Array.isArray(value)) {
-          const objectValue = toObjectRecord(value);
+          const objectValue = asNonArrayRecord(value);
           if (isSecretRefShape(objectValue)) {
-            result[key] = redactSecretRefId({
-              value: objectValue,
-              values,
-              redactedSentinel: REDACTED_SENTINEL,
-              isEnvVarPlaceholder,
-            });
+            const redacted = { ...objectValue };
+            if (isConcreteSensitiveString(objectValue.id)) {
+              values.push(objectValue.id);
+              redacted.id = REDACTED_SENTINEL;
+            }
+            result[key] = redacted;
           } else {
             collectSensitiveStrings(objectValue, values);
             result[key] = REDACTED_SENTINEL;
@@ -244,7 +221,7 @@ function redactValue(
       typeof value === "string" &&
       !markedNonSensitive &&
       isSensitivePath(path) &&
-      !isEnvVarPlaceholder(value)
+      isConcreteSensitiveString(value)
     ) {
       result[key] = REDACTED_SENTINEL;
       values.push(value);
@@ -261,7 +238,7 @@ function redactValue(
       result[key] = REDACTED_SENTINEL;
     } else if (
       typeof value === "string" &&
-      (hasSensitiveUrlHintPath(context.hints, hintPaths) || isSensitiveUrlPath(path))
+      (hasSensitiveUrlHintPath(context.hints, hintPaths) || isSensitiveUrlConfigPath(path))
     ) {
       const scrubbed = redactSensitiveUrlLikeString(value);
       if (scrubbed !== value) {
@@ -279,61 +256,22 @@ function redactValue(
   return result;
 }
 
-/**
- * Replace known sensitive values in a raw JSON5 string with the sentinel.
- * Values are replaced longest-first to avoid partial matches.
- */
-function redactRawText(raw: string, config: unknown, hints?: ConfigUiHints): string {
-  const sensitiveValues = collectSensitiveValues(config, hints);
-  return replaceSensitiveValuesInRaw({
-    raw,
-    sensitiveValues,
-    redactedSentinel: REDACTED_SENTINEL,
-  });
-}
-
-let suppressRestoreWarnings = false;
-
-function withRestoreWarningsSuppressed<T>(fn: () => T): T {
-  const prev = suppressRestoreWarnings;
-  suppressRestoreWarnings = true;
-  try {
-    return fn();
-  } finally {
-    suppressRestoreWarnings = prev;
-  }
-}
-
-/**
- * Redact sensitive fields from a plain config object (not a full snapshot).
- * Used by write endpoints (config.set, config.patch, config.apply) to avoid
- * leaking credentials in their responses.
- */
 export function redactConfigObject<T>(value: T, uiHints?: ConfigUiHints): T {
-  return redactObject(value, uiHints);
+  return redactObject(value, createRedactionContext(uiHints));
 }
 
-/**
- * Returns a copy of the config snapshot with all sensitive fields replaced by
- * {@link REDACTED_SENTINEL}. The `hash` is preserved because it tracks config identity.
- *
- * Both `config` (the parsed object) and `raw` (the JSON5 source) are scrubbed so no credential can
- * leak through either path. Schema hints determine sensitivity when supplied; otherwise path-based
- * detection applies.
- */
 export function redactConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   uiHints?: ConfigUiHints,
-): ConfigFileSnapshot {
-  // Internal migration inputs can contain resolved secrets; never expose them in public snapshots.
+): Omit<ConfigFileSnapshot, "authoredConfig" | "sourceConfigBeforeMigrations"> {
   const {
+    authoredConfig: _authoredConfig,
     sourceConfigBeforeMigrations: _sourceConfigBeforeMigrations,
     pluginMetadataSnapshot: _pluginMetadataSnapshot,
     ...publicSnapshot
   } = snapshot as typeof snapshot & { pluginMetadataSnapshot?: unknown };
 
   if (!snapshot.valid) {
-    // Invalid configs cannot be safely redacted and restored, so withhold their contents.
     const redactedConfig = {} as ConfigFileSnapshot["config"];
     const redactedResolved = {} as ConfigFileSnapshot["resolved"];
     return {
@@ -346,24 +284,27 @@ export function redactConfigSnapshot(
       resolved: redactedResolved,
     };
   }
-  const redactedConfig = redactObject(snapshot.config, uiHints);
-  const redactedParsed = snapshot.parsed ? redactObject(snapshot.parsed, uiHints) : snapshot.parsed;
-  let redactedRaw = snapshot.raw ? redactRawText(snapshot.raw, snapshot.config, uiHints) : null;
+  const context = createRedactionContext(uiHints);
+  const sensitiveValues: string[] = [];
+  const redactedConfig = redactObject(snapshot.config, context, sensitiveValues);
+  const redactedParsed = snapshot.parsed ? redactObject(snapshot.parsed, context) : snapshot.parsed;
+  let redactedRaw = snapshot.raw
+    ? replaceSensitiveValuesInRaw({
+        raw: snapshot.raw,
+        sensitiveValues,
+        redactedSentinel: REDACTED_SENTINEL,
+      })
+    : null;
   if (
     redactedRaw &&
     shouldFallbackToStructuredRawRedaction({
       redactedRaw,
-      originalConfig: snapshot.parsed ?? snapshot.config,
-      restoreParsed: (parsed) =>
-        withRestoreWarningsSuppressed(() =>
-          restoreRedactedValues(parsed, snapshot.config, uiHints),
-        ),
+      redactedConfig: redactedParsed ?? redactedConfig,
     })
   ) {
     redactedRaw = null;
   }
-  // Also redact the resolved config (contains values after ${ENV} substitution)
-  const redactedResolved = redactConfigObject(snapshot.resolved, uiHints);
+  const redactedResolved = redactObject(snapshot.resolved, context);
   return {
     ...publicSnapshot,
     sourceConfig: redactedResolved,
@@ -382,17 +323,18 @@ type RedactionResult = {
   humanReadableMessage?: string;
 };
 
-/**
- * Deep-walk `incoming` and replace any {@link REDACTED_SENTINEL} values
- * (on sensitive paths) with the corresponding value from `original`.
- *
- * This is called by config.set / config.apply / config.patch before writing,
- * so that credentials survive a Web UI round-trip unmodified.
- */
 export function restoreRedactedValues(
   incoming: unknown,
   original: unknown,
   hints?: ConfigUiHints,
+): RedactionResult {
+  return restoreRedactedValuesWithContext(incoming, original, createRedactionContext(hints));
+}
+
+function restoreRedactedValuesWithContext(
+  incoming: unknown,
+  original: unknown,
+  context: RedactionContext,
 ): RedactionResult {
   if (incoming === null || incoming === undefined) {
     return { ok: false, error: "no input" };
@@ -401,7 +343,7 @@ export function restoreRedactedValues(
     return { ok: false, error: "input not an object" };
   }
   try {
-    const restored = restoreRedactedValue(incoming, original, "", createRedactionContext(hints));
+    const restored = restoreRedactedValue(incoming, original, "", context);
     assertNoRedactedSentinel(restored, "");
     return { ok: true, result: restored };
   } catch (err) {
@@ -411,17 +353,15 @@ export function restoreRedactedValues(
         humanReadableMessage: err.humanReadableMessage,
       };
     }
-    throw err; // some coding error, pass through
+    throw err;
   }
 }
 
 class RedactionError extends Error {
-  public readonly key: string;
   public readonly humanReadableMessage: string;
 
   constructor(key: string, humanReadableMessage?: string) {
     super("internal error class---should never escape");
-    this.key = key;
     this.humanReadableMessage =
       humanReadableMessage ??
       `Sentinel value "${REDACTED_SENTINEL}" in key ${key} is not valid as real data`;
@@ -429,18 +369,16 @@ class RedactionError extends Error {
   }
 }
 
-function restoreOriginalValueOrThrow(params: {
-  key: string;
-  path: string;
-  original: Record<string, unknown>;
-}): unknown {
-  if (Object.hasOwn(params.original, params.key)) {
-    return params.original[params.key];
+function restoreOriginalValueOrThrow(
+  original: Record<string, unknown>,
+  key: string,
+  path: string,
+): unknown {
+  if (Object.hasOwn(original, key)) {
+    return original[key];
   }
-  if (!suppressRestoreWarnings) {
-    log.warn(`Cannot un-redact config key ${params.path} as it doesn't have any value`);
-  }
-  throw new RedactionError(params.path);
+  log.warn(`Cannot un-redact config key ${path} as it doesn't have any value`);
+  throw new RedactionError(path);
 }
 
 function assertNoRedactedSentinel(value: unknown, path: string): void {
@@ -470,15 +408,13 @@ function maybeRestoreSecretRefId(params: {
   original: unknown;
   path: string;
 }): { handled: false } | { handled: true; value: unknown } {
-  const incomingObj = toObjectRecord(params.incoming);
+  const incomingObj = asNonArrayRecord(params.incoming);
   if (!isSecretRefShape(incomingObj) || incomingObj.id !== REDACTED_SENTINEL) {
     return { handled: false };
   }
 
-  const originalObj = toObjectRecord(params.original);
+  const originalObj = asNonArrayRecord(params.original);
   if (!isSecretRefWithProvider(originalObj)) {
-    // Automatic restore needs provider as part of the identity; source+id alone can match the
-    // wrong secret provider after config edits.
     if (isSecretRefShape(originalObj)) {
       throw new RedactionError(
         params.path,
@@ -492,24 +428,26 @@ function maybeRestoreSecretRefId(params: {
   }
 
   if (!isSecretRefWithProvider(incomingObj)) {
-    // A redacted id is only restorable when the incoming object still carries the stable SecretRef
-    // identity fields that were visible in the redacted snapshot.
     throw new RedactionError(
       params.path,
       `SecretRef at ${params.path} must include source, provider, and id when redacted placeholders are present.`,
     );
   }
 
-  if (incomingObj.source !== originalObj.source || incomingObj.provider !== originalObj.provider) {
-    // Changing source/provider while keeping a redacted id would silently bind the old secret id to
-    // a different backend. Require an explicit id for that edit.
+  const restored = { ...incomingObj, id: originalObj.id };
+  if (incomingObj.source === REDACTED_SENTINEL && incomingObj.provider === REDACTED_SENTINEL) {
+    restored.source = originalObj.source;
+    restored.provider = originalObj.provider;
+  }
+
+  if (restored.source !== originalObj.source || restored.provider !== originalObj.provider) {
     throw new RedactionError(
       params.path,
       `SecretRef at ${params.path} changed source/provider while id is redacted. Provide an explicit id when changing source/provider.`,
     );
   }
 
-  return { handled: true, value: { ...incomingObj, id: originalObj.id } };
+  return { handled: true, value: restored };
 }
 
 type RedactedArrayIdentity = {
@@ -523,7 +461,6 @@ function readRedactedArrayItemId(item: unknown): string | undefined {
     return undefined;
   }
   const id = item.id;
-  // Authored env references and escapes differ from their resolved snapshot identities.
   if (
     typeof id !== "string" ||
     id.length === 0 ||
@@ -553,49 +490,6 @@ function indexRedactedArrayItemsById(items: unknown[]): Map<string, RedactedArra
   return itemsById;
 }
 
-function mapRedactedArray(params: {
-  incoming: unknown[];
-  original: unknown;
-  path: string;
-  mapItem: (item: unknown, originalItem: unknown) => unknown;
-}): unknown[] {
-  const originalArray = Array.isArray(params.original) ? params.original : [];
-  if (params.incoming.length < originalArray.length) {
-    log.warn(`Redacted config array key ${params.path} has been truncated`);
-  }
-  const originalById = indexRedactedArrayItemsById(originalArray);
-  const incomingById = indexRedactedArrayItemsById(params.incoming);
-  const reservedOriginalIndexes = new Set<number>();
-  for (const [id, incomingIdentity] of incomingById) {
-    const originalIdentity = originalById.get(id);
-    if (incomingIdentity.count === 1 && originalIdentity?.count === 1) {
-      reservedOriginalIndexes.add(originalIdentity.index);
-    }
-  }
-  const hasUniqueOriginalIdentity = Array.from(originalById.values()).some(
-    (identity) => identity.count === 1,
-  );
-
-  return params.incoming.map((item, index) => {
-    const id = readRedactedArrayItemId(item);
-    const originalIdentity = id === undefined ? undefined : originalById.get(id);
-    const incomingIdentity = id === undefined ? undefined : incomingById.get(id);
-    if (incomingIdentity?.count === 1 && originalIdentity?.count === 1) {
-      return params.mapItem(item, originalIdentity.item);
-    }
-    if (incomingIdentity?.count === 1 && !originalIdentity && hasUniqueOriginalIdentity) {
-      return params.mapItem(item, undefined);
-    }
-    // Positional fallback must not reuse a secret already reserved for another identified entry.
-    const originalItem = reservedOriginalIndexes.has(index) ? undefined : originalArray[index];
-    return params.mapItem(item, originalItem);
-  });
-}
-
-function toObjectRecord(value: unknown): Record<string, unknown> {
-  return isObjectRecord(value) ? value : {};
-}
-
 function restoreRedactedValue(
   incoming: unknown,
   original: unknown,
@@ -612,64 +506,71 @@ function restoreRedactedValue(
     const fallbackContext = schemaMatched ? context : withoutRedactionLookup(context);
     const heuristicSensitive =
       !isExplicitlyNonSensitivePath(context.hints, [path]) && isSensitivePath(path);
-    return mapRedactedArray({
-      incoming,
-      original,
-      path,
-      mapItem: (item, originalItem) =>
-        item === REDACTED_SENTINEL && (schemaMatched || heuristicSensitive)
-          ? originalItem
-          : restoreRedactedValue(item, originalItem, path, fallbackContext),
+    const originalArray = Array.isArray(original) ? original : [];
+    if (incoming.length < originalArray.length) {
+      log.warn(`Redacted config array key ${path} has been truncated`);
+    }
+    const originalById = indexRedactedArrayItemsById(originalArray);
+    const incomingById = indexRedactedArrayItemsById(incoming);
+    const reservedOriginalIndexes = new Set<number>();
+    for (const [id, incomingIdentity] of incomingById) {
+      const originalIdentity = originalById.get(id);
+      if (incomingIdentity.count === 1 && originalIdentity?.count === 1) {
+        reservedOriginalIndexes.add(originalIdentity.index);
+      }
+    }
+    const hasUniqueOriginalIdentity = Array.from(originalById.values()).some(
+      (identity) => identity.count === 1,
+    );
+    return incoming.map((item, index) => {
+      const id = readRedactedArrayItemId(item);
+      const originalIdentity = id === undefined ? undefined : originalById.get(id);
+      const incomingIdentity = id === undefined ? undefined : incomingById.get(id);
+      let originalItem: unknown;
+      if (incomingIdentity?.count === 1 && originalIdentity?.count === 1) {
+        originalItem = originalIdentity.item;
+      } else if (
+        !(incomingIdentity?.count === 1 && !originalIdentity && hasUniqueOriginalIdentity)
+      ) {
+        originalItem = reservedOriginalIndexes.has(index) ? undefined : originalArray[index];
+      }
+      return item === REDACTED_SENTINEL && (schemaMatched || heuristicSensitive)
+        ? originalItem
+        : restoreRedactedValue(item, originalItem, path, fallbackContext);
     });
   }
 
-  const orig = toObjectRecord(original);
+  const orig = asNonArrayRecord(original);
   const result: Record<string, unknown> = {};
   const fallbackContext = withoutRedactionLookup(context);
-  for (const [key, value] of Object.entries(toObjectRecord(incoming))) {
+  for (const [key, value] of Object.entries(asNonArrayRecord(incoming))) {
     const path = prefix ? `${prefix}.${key}` : key;
     const wildcardPath = prefix ? `${prefix}.*` : "*";
     const candidate = context.lookup
       ? [path, wildcardPath].find((entry) => context.lookup?.has(entry))
       : undefined;
-    if (candidate) {
-      if (
-        value === REDACTED_SENTINEL &&
-        (context.hints?.[candidate]?.sensitive === true ||
-          hasSensitiveUrlHintPath(context.hints, [candidate, path, wildcardPath]) ||
-          isSensitiveUrlPath(path))
-      ) {
-        result[key] = restoreOriginalValueOrThrow({ key, path: candidate, original: orig });
-      } else if (typeof value === "object" && value !== null) {
-        const restoredSecretRef = maybeRestoreSecretRefId({
-          incoming: value,
-          original: orig[key],
-          path,
-        });
-        result[key] = restoredSecretRef.handled
-          ? restoredSecretRef.value
-          : restoreRedactedValue(value, orig[key], candidate, context);
-      } else {
-        result[key] = value;
-      }
-      continue;
-    }
-
     const hintPaths = [path, wildcardPath];
     const canRestore =
-      !isExplicitlyNonSensitivePath(context.hints, hintPaths) &&
-      (isSensitivePath(path) ||
-        hasSensitiveUrlHintPath(context.hints, hintPaths) ||
-        isSensitiveUrlPath(path));
+      (candidate
+        ? context.hints?.[candidate]?.sensitive === true
+        : !isExplicitlyNonSensitivePath(context.hints, hintPaths) && isSensitivePath(path)) ||
+      hasSensitiveUrlHintPath(context.hints, hintPaths) ||
+      isSensitiveUrlConfigPath(path);
     if (value === REDACTED_SENTINEL && canRestore) {
-      result[key] = restoreOriginalValueOrThrow({ key, path, original: orig });
+      result[key] = restoreOriginalValueOrThrow(orig, key, candidate ?? path);
     } else if (typeof value === "object" && value !== null) {
-      const restoredSecretRef = canRestore
-        ? maybeRestoreSecretRefId({ incoming: value, original: orig[key], path })
-        : { handled: false as const };
+      const restoredSecretRef =
+        candidate || canRestore
+          ? maybeRestoreSecretRefId({ incoming: value, original: orig[key], path })
+          : { handled: false as const };
       result[key] = restoredSecretRef.handled
         ? restoredSecretRef.value
-        : restoreRedactedValue(value, orig[key], path, fallbackContext);
+        : restoreRedactedValue(
+            value,
+            orig[key],
+            candidate ?? path,
+            candidate ? context : fallbackContext,
+          );
     } else {
       result[key] = value;
     }

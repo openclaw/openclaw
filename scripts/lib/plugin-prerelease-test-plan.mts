@@ -1,10 +1,6 @@
-// Defines the plugin prerelease validation surface and matching test lanes.
 import { BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS } from "./docker-e2e-scenarios.mts";
 
-type PrereleaseSurfaceEntry = { surfaces: readonly string[] };
-
-/** Required behavioral surfaces that plugin prerelease validation must cover. */
-export const PLUGIN_PRERELEASE_REQUIRED_SURFACES = Object.freeze([
+const PLUGIN_PRERELEASE_REQUIRED_SURFACES = Object.freeze([
   "package-artifact",
   "bundled-lifecycle",
   "external-plugins",
@@ -134,17 +130,56 @@ const staticChecks = Object.freeze([
   },
 ]);
 
-function coveredSurfaces(entries: readonly PrereleaseSurfaceEntry[]): string[] {
-  return [
-    ...new Set(
-      entries
-        .flatMap((entry) => entry.surfaces)
-        .filter((surface) => typeof surface === "string" && surface.length > 0),
-    ),
-  ].toSorted((a, b) => a.localeCompare(b));
+export async function resolvePluginPrereleaseExtensionRuntime({
+  fullReleaseValidation,
+  env = process.env,
+}: {
+  fullReleaseValidation: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{
+  test_runtime_policy: "node" | "bun-all" | "dual-all";
+  requires_bun: boolean;
+}> {
+  const explicitPolicy = env.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim();
+  const policy = explicitPolicy
+    ? (await import("./ci-test-runtime.mts")).resolveCiTestRuntimePolicy(env)
+    : fullReleaseValidation
+      ? "dual-all"
+      : "bun-all";
+  return { test_runtime_policy: policy, requires_bun: policy !== "node" };
 }
 
-/** Build the plugin prerelease plan from Docker lanes and static checks. */
+export async function resolvePluginPrereleaseExtensionRuntimes({
+  planGroups,
+  vitestArgs = [],
+  cwd = process.cwd(),
+  ...options
+}: Parameters<typeof resolvePluginPrereleaseExtensionRuntime>[0] & {
+  planGroups: readonly { config: string; roots: readonly string[] }[];
+  vitestArgs?: readonly string[];
+  cwd?: string;
+}) {
+  const { test_runtime_policy } = await resolvePluginPrereleaseExtensionRuntime(options);
+  const { ciTestShardRuntimes } = await import("./ci-test-runtime.mts");
+  return ciTestShardRuntimes(
+    {
+      groups: planGroups.map((group) => ({
+        configs: [group.config],
+        includePatterns: group.roots.map((root) =>
+          root.endsWith(".test.ts") ? root : `${root}/**/*.test.ts`,
+        ),
+        vitestArgs,
+      })),
+    },
+    test_runtime_policy,
+    cwd,
+  ).map((test_runtime) => ({
+    test_runtime_policy,
+    test_runtime,
+    requires_bun: test_runtime === "bun",
+  }));
+}
+
 export function createPluginPrereleaseTestPlan() {
   const dockerLanes = pluginPrereleaseDockerLanes.map((entry) => entry.lane);
   const allEntries = [...pluginPrereleaseDockerLanes, ...staticChecks];
@@ -156,11 +191,12 @@ export function createPluginPrereleaseTestPlan() {
       command: entry.command,
       surfaces: entry.surfaces.slice(),
     })),
-    surfaces: coveredSurfaces(allEntries),
+    surfaces: [...new Set(allEntries.flatMap((entry) => entry.surfaces))].toSorted((a, b) =>
+      a.localeCompare(b),
+    ),
   };
 }
 
-/** Assert that a plugin prerelease plan covers every required surface. */
 export function assertPluginPrereleaseTestPlanComplete(
   plan: ReturnType<typeof createPluginPrereleaseTestPlan> = createPluginPrereleaseTestPlan(),
 ) {

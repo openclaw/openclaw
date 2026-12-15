@@ -25,7 +25,6 @@ describe("parseSessionDiffPatch", () => {
   it("numbers rows and inserts gap markers between hunks", () => {
     const { lines, truncated } = parseSessionDiffPatch(PATCH, gap);
     expect(truncated).toBe(false);
-    // Leading gap: first hunk starts at old line 3.
     expect(lines[0]).toEqual({
       kind: "skip",
       text: "2 unmodified lines",
@@ -35,7 +34,6 @@ describe("parseSessionDiffPatch", () => {
     expect(lines[2]).toEqual({ kind: "del", lineNo: 4, text: "old line" });
     expect(lines[3]).toEqual({ kind: "add", lineNo: 4, text: "new line" });
     expect(lines[4]).toEqual({ kind: "add", lineNo: 5, text: "added line" });
-    // Gap between hunk 1 (old lines 3-4 consumed) and hunk 2 (old line 160).
     expect(lines[5]).toEqual({
       kind: "skip",
       text: "155 unmodified lines",
@@ -64,10 +62,20 @@ describe("parseSessionDiffPatch", () => {
   });
 
   it("bounds output and reports truncation", () => {
-    const body = Array.from({ length: 50 }, (_, i) => `+line ${i}`).join("\n");
-    const patch = `--- a/x\n+++ b/x\n@@ -1,0 +1,50 @@\n${body}\n`;
-    const { lines, truncated } = parseSessionDiffPatch(patch, gap, 10);
+    const body = Array.from({ length: 601 }, (_, i) => `+line ${i}`).join("\n");
+    const patch = `--- a/x\n+++ b/x\n@@ -0,0 +1,601 @@\n${body}\n`;
+    const { lines, truncated } = parseSessionDiffPatch(patch, gap);
     expect(truncated).toBe(true);
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(600);
+    expect(lines.at(-1)).toEqual({ kind: "add", lineNo: 600, text: "line 599" });
+  });
+
+  it("stops before a gap when the previous hunk fills the render limit", () => {
+    const deletions = Array.from({ length: 600 }, (_, i) => `-old ${i + 1}`);
+    const patch = ["@@ -1,600 +0,0 @@", ...deletions, "@@ -601,0 +2 @@", "+added"].join("\n");
+    const { lines, truncated } = parseSessionDiffPatch(patch, gap);
+    expect(truncated).toBe(true);
+    expect(lines).toHaveLength(600);
+    expect(lines.at(-1)).toEqual({ kind: "del", lineNo: 600, text: "old 600" });
   });
 });

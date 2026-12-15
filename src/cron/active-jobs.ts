@@ -1,10 +1,22 @@
-/** Tracks in-process cron executions so schedulers and wake paths avoid duplicate runs. */
-import type { CommandLaneTaskMarker } from "../process/command-queue.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  type AdmittedRunContext,
+  type OperationalRunInstanceRef,
+} from "../agents/admitted-run-context.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import type { ReplyOperationObservation } from "../sessions/reply-operation-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CronPayload } from "./types.js";
 
 type CronActiveJobState = {
   activeJobs: Map<string, CronActiveJobMarker>;
+  selfRemovalOwners: WeakMap<() => void, () => CronActiveJobMarker | undefined>;
+  admittedJobRuns: WeakMap<
+    CronActiveJobMarker,
+    {
+      context: AdmittedRunContext;
+      assertActive: NonNullable<ReturnType<typeof resolveAdmittedRunActiveAssertion>>;
+    }
+  >;
   generation: number;
   nextToken: number;
   emptyWaiters: Set<() => void>;
@@ -12,30 +24,94 @@ type CronActiveJobState = {
 
 const CRON_ACTIVE_JOB_STATE_KEY = Symbol.for("openclaw.cron.activeJobs");
 
+export function bindCronJobAdmittedRun(
+  marker: CronActiveJobMarker | undefined,
+  context: AdmittedRunContext,
+  signal: AbortSignal,
+): void {
+  const assertActive = resolveAdmittedRunActiveAssertion(context, signal);
+  if (marker && assertActive && isCronActiveJobMarkerCurrent(marker)) {
+    getCronActiveJobState().admittedJobRuns.set(marker, { context, assertActive });
+  }
+}
+
+export function bindCronSelfRemovalCommitGuard(
+  jobId: string,
+  instance: OperationalRunInstanceRef,
+  commitGuard: () => void,
+  assertCallerActive: () => void,
+): () => void {
+  const { admittedJobRuns, selfRemovalOwners } = getCronActiveJobState();
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  const owner = marker && admittedJobRuns.get(marker);
+  const assertBinding = () => {
+    if (
+      !marker ||
+      !owner ||
+      owner.context.operationalRunInstance.instanceId !== instance.instanceId ||
+      owner.context.operationalRunInstance.runId !== instance.runId ||
+      getCurrentCronActiveJobMarker(jobId) !== marker ||
+      admittedJobRuns.get(marker) !== owner
+    ) {
+      throw new TypeError(
+        "Cron self-removal requires the exact live run; the job was not removed.",
+      );
+    }
+    owner.assertActive.assertScopeCurrent();
+    return owner;
+  };
+  let validated = false;
+  const selfRemovalGuard = () => {
+    validated = false;
+    commitGuard();
+    assertCallerActive();
+    assertBinding().assertActive();
+    validated = true;
+  };
+  selfRemovalOwners.set(selfRemovalGuard, () => {
+    try {
+      if (!validated) {
+        return undefined;
+      }
+      assertBinding();
+      return marker;
+    } catch {
+      return undefined;
+    }
+  });
+  return selfRemovalGuard;
+}
+
 export type CronActiveJobMarker = {
   jobId: string;
-  payloadKind?: CronPayload["kind"];
+  agentId?: string;
+  sessionKey?: string;
+  stateIdentityKey?: string;
   generation: number;
   token: number;
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  deferredNoticeIds?: Set<string>;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
+  onceIntervalChangeId?: string;
   triggerMutated?: true;
+  messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
+  selfRemovalAccepted?: true;
   preserveAcrossGenerationAdvance?: boolean;
   onInactive?: Set<() => void>;
   inactiveNotified?: true;
-  heartbeatWait?: {
-    owningCronLaneTaskMarker?: CommandLaneTaskMarker;
-  };
+  idleAdmissionWait?: { replyOperation?: ReplyOperationObservation };
 };
 
 function getCronActiveJobState(): CronActiveJobState {
-  // Cron runs can cross module reload boundaries in tests and dev watch; keep
-  // the in-flight job set process-global so duplicate-run guards share state.
   const state = resolveGlobalSingleton<CronActiveJobState>(CRON_ACTIVE_JOB_STATE_KEY, () => ({
     activeJobs: new Map<string, CronActiveJobMarker>(),
+    selfRemovalOwners: new WeakMap(),
+    admittedJobRuns: new WeakMap(),
     generation: 0,
     nextToken: 1,
     emptyWaiters: new Set<() => void>(),
@@ -43,6 +119,8 @@ function getCronActiveJobState(): CronActiveJobState {
   state.generation ??= 0;
   state.nextToken ??= 1;
   state.activeJobs ??= new Map<string, CronActiveJobMarker>();
+  state.selfRemovalOwners ??= new WeakMap();
+  state.admittedJobRuns ??= new WeakMap();
   state.emptyWaiters ??= new Set<() => void>();
   return state;
 }
@@ -91,10 +169,14 @@ function notifyCronJobInactive(marker: CronActiveJobMarker) {
   marker.onInactive?.clear();
 }
 
-/** Marks a cron job id as currently executing for duplicate-run suppression. */
 export function markCronJobActive(
   jobId: string,
-  opts?: { payloadKind?: CronPayload["kind"]; preserveAcrossGenerationAdvance?: boolean },
+  opts?: {
+    agentId?: string;
+    sessionKey?: string;
+    stateIdentityKey?: string;
+    preserveAcrossGenerationAdvance?: boolean;
+  },
 ): CronActiveJobMarker | undefined {
   if (!jobId) {
     return undefined;
@@ -104,16 +186,18 @@ export function markCronJobActive(
   state.nextToken += 1;
   const marker: CronActiveJobMarker = {
     jobId,
-    ...(opts?.payloadKind ? { payloadKind: opts.payloadKind } : {}),
+    ...(opts?.agentId ? { agentId: opts.agentId } : {}),
+    ...(opts?.sessionKey ? { sessionKey: opts.sessionKey } : {}),
+    ...(opts?.stateIdentityKey ? { stateIdentityKey: opts.stateIdentityKey } : {}),
     generation: state.generation,
     token,
     ...(opts?.preserveAcrossGenerationAdvance ? { preserveAcrossGenerationAdvance: true } : {}),
   };
   state.activeJobs.set(jobId, marker);
+  notifyGatewayWorkMetricsChanged();
   return marker;
 }
 
-/** Clears the active marker when a cron run exits or is abandoned. */
 export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) {
   if (!jobId) {
     return;
@@ -127,45 +211,76 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
     state.activeJobs.delete(jobId);
     notifyCronJobInactive(activeMarker);
   } else if (marker?.jobId === jobId) {
-    // The caller is finalizing this exact run even when a same-id replacement
-    // now owns the map slot. Notify only the retired marker's listeners.
     notifyCronJobInactive(marker);
   }
   notifyActiveCronJobWaitersIfEmpty(state);
+  notifyGatewayWorkMetricsChanged();
 }
 
-/** Records a durable schedule edit against the exact run that was active for it. */
-export function noteActiveCronJobScheduleMutation(jobId: string): void {
-  const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    // Keep mutation history on the admitted run: A→B→A has the original
-    // schedule value but still belongs to the operator's newer edit.
-    marker.scheduleMutated = true;
-  }
-}
-
-/** Records a durable trigger edit against the exact run that evaluated it. */
-export function noteActiveCronJobTriggerMutation(jobId: string): void {
-  const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    // A→B→A restores the script but cannot return ownership of the new
-    // trigger state to an evaluation admitted before either durable edit.
-    marker.triggerMutated = true;
-  }
-}
-
-/** Retires the admitted job identity after its deletion becomes durable. */
-export function noteActiveCronJobRemoval(jobId: string): CronActiveJobMarker | undefined {
+export function activeCronJobNoticeIds(jobId: string): Set<string> | undefined {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (!marker) {
     return undefined;
   }
-  // A reused ID names a new job, not a reschedule of the old invocation.
-  // Keep its marker until completion so duplicate-run guards remain intact.
+  marker.deferredNoticeIds ??= new Set();
+  return marker.deferredNoticeIds;
+}
+
+export function noteActiveCronJobScheduleMutation(
+  jobId: string,
+  onceIntervalChangeId?: string,
+): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
+    marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobTriggerMutation(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.triggerMutated = true;
+  }
+}
+
+export function noteActiveCronJobMessageSourceAuthorityMutation(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.messageSourceAuthorityRevoked = true;
+  }
+}
+
+export function noteActiveCronJobRemoval(
+  jobId: string,
+  commitGuard?: () => void,
+  afterRemoval?: (marker: CronActiveJobMarker | undefined) => void,
+): CronActiveJobMarker | undefined {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (!marker) {
+    afterRemoval?.(undefined);
+    return undefined;
+  }
   marker.scheduleMutated = true;
   marker.jobRemoved = true;
-  requestCronActiveJobMarkerCancellation(marker, "Cron job removed by operator.");
+  try {
+    if (!commitGuard || getCronActiveJobState().selfRemovalOwners.get(commitGuard)?.() !== marker) {
+      requestCronActiveJobMarkerCancellation(marker, "Cron job removed by operator.");
+    } else {
+      marker.selfRemovalAccepted = true;
+    }
+  } finally {
+    afterRemoval?.(marker);
+  }
   return marker;
+}
+
+export function isCronSelfRemovalCurrent(marker: CronActiveJobMarker | undefined): boolean {
+  return (
+    marker?.selfRemovalAccepted === true &&
+    marker.cancellation?.kind !== "requested" &&
+    getCurrentCronActiveJobMarker(marker.jobId) === marker
+  );
 }
 
 function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, reason: string): void {
@@ -177,7 +292,6 @@ function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, rea
   cancellation?.cancel(reason);
 }
 
-/** Requests cancellation now or when the exact active run binds its controller. */
 export function requestActiveCronJobCancellation(jobId: string, reason: string): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
@@ -185,34 +299,85 @@ export function requestActiveCronJobCancellation(jobId: string, reason: string):
   }
 }
 
-/** Revokes every active run admitted from one payload family. */
-export function requestActiveCronJobCancellationByPayloadKind(
-  payloadKind: CronPayload["kind"],
-  reason: string,
-): void {
+export function captureActiveCronJobAgentDeletion(
+  agentId: string,
+  stateIdentityKey: string,
+): () => void {
   const state = getCronActiveJobState();
-  for (const marker of state.activeJobs.values()) {
-    if (
-      marker.payloadKind !== payloadKind ||
-      !isMarkerActiveInGeneration(marker, state.generation)
-    ) {
-      continue;
+  const markers = [...state.activeJobs.values()].filter(
+    (marker) =>
+      marker.agentId === agentId &&
+      marker.stateIdentityKey === stateIdentityKey &&
+      isMarkerActiveInGeneration(marker, state.generation),
+  );
+  return () => {
+    for (const marker of markers) {
+      if (getCurrentCronActiveJobMarker(marker.jobId) === marker) {
+        requestCronActiveJobMarkerCancellation(marker, "Cron job agent deletion began.");
+      }
     }
-    requestCronActiveJobMarkerCancellation(marker, reason);
-  }
+  };
 }
 
-/** Returns whether the given cron job id is currently executing in this process. */
 export function isCronJobActive(jobId: string) {
-  if (!jobId) {
+  return getCurrentCronActiveJobMarker(jobId) !== undefined;
+}
+
+export function listActiveCronJobIds(): string[] {
+  return [...getCronActiveJobState().activeJobs.keys()].filter(isCronJobActive);
+}
+
+export function hasActiveCronJobsForAgent(
+  agentId: string,
+  exceptJobId?: string,
+  options?: { excludeIdleWaiters?: true },
+): boolean {
+  for (const marker of getCronActiveJobState().activeJobs.values()) {
+    if (
+      marker.jobId !== exceptJobId &&
+      !(options?.excludeIdleWaiters && marker.idleAdmissionWait) &&
+      !marker.inactiveNotified &&
+      (!marker.agentId || marker.agentId === agentId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function markCronJobWaitingForIdle(
+  marker: CronActiveJobMarker | undefined,
+  replyOperation?: ReplyOperationObservation,
+): () => void {
+  if (!marker || !isCronActiveJobMarkerCurrent(marker)) {
+    throw new Error("Cron idle admission lost its active run marker");
+  }
+  const waiting = { replyOperation };
+  marker.idleAdmissionWait = waiting;
+  notifyGatewayWorkMetricsChanged();
+  return () => {
+    if (marker.idleAdmissionWait === waiting) {
+      delete marker.idleAdmissionWait;
+      notifyGatewayWorkMetricsChanged();
+    }
+  };
+}
+
+export function isCronReplyOperationWaitingForIdle(operation: ReplyOperationObservation): boolean {
+  if (operation.abortSignal.aborted || operation.result) {
     return false;
   }
-  const state = getCronActiveJobState();
-  const marker = state.activeJobs.get(jobId);
-  return marker ? isMarkerActiveInGeneration(marker, state.generation) : false;
+  for (const marker of getCronActiveJobState().activeJobs.values()) {
+    if (
+      marker.idleAdmissionWait?.replyOperation === operation &&
+      isCronActiveJobMarkerCurrent(marker)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/** Runs a callback when the exact cron job no longer has an active in-process run. */
 export function onCronJobInactive(
   marker: CronActiveJobMarker | undefined,
   callback: () => void,
@@ -236,61 +401,6 @@ export function isCronActiveJobMarkerCurrent(marker: CronActiveJobMarker | undef
   );
 }
 
-/** Returns whether any cron run is active in this process. */
-export function hasActiveCronJobs() {
-  return getActiveCronJobCountForGeneration(getCronActiveJobState()) > 0;
-}
-
-/** Ignores only the exact cron executions represented by one coalesced heartbeat wake. */
-export function hasActiveCronJobsExceptMarkers(markersToIgnore: readonly CronActiveJobMarker[]) {
-  const state = getCronActiveJobState();
-  const ignoredMarkers = new Set(markersToIgnore);
-  for (const marker of state.activeJobs.values()) {
-    if (!ignoredMarkers.has(marker) && isMarkerActiveInGeneration(marker, state.generation)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Records that an exact cron execution is idle until its heartbeat wake settles. */
-export function markCronJobWaitingForHeartbeat(
-  marker: CronActiveJobMarker | undefined,
-  owningCronLaneTaskMarker?: CommandLaneTaskMarker,
-): () => void {
-  if (!marker || !isCronActiveJobMarkerCurrent(marker)) {
-    return () => {};
-  }
-  const heartbeatWait = owningCronLaneTaskMarker ? { owningCronLaneTaskMarker } : {};
-  marker.heartbeatWait = heartbeatWait;
-  return () => {
-    if (marker.heartbeatWait === heartbeatWait) {
-      delete marker.heartbeatWait;
-    }
-  };
-}
-
-/** Returns exact live cron and lane owners currently waiting on heartbeat settlement. */
-export function listCronHeartbeatWaitOwners(): {
-  activeJobMarkers: CronActiveJobMarker[];
-  owningCronLaneTaskMarkers: CommandLaneTaskMarker[];
-} {
-  const state = getCronActiveJobState();
-  const activeJobMarkers: CronActiveJobMarker[] = [];
-  const owningCronLaneTaskMarkers: CommandLaneTaskMarker[] = [];
-  for (const marker of state.activeJobs.values()) {
-    if (!marker.heartbeatWait || !isMarkerActiveInGeneration(marker, state.generation)) {
-      continue;
-    }
-    activeJobMarkers.push(marker);
-    if (marker.heartbeatWait.owningCronLaneTaskMarker) {
-      owningCronLaneTaskMarkers.push(marker.heartbeatWait.owningCronLaneTaskMarker);
-    }
-  }
-  return { activeJobMarkers, owningCronLaneTaskMarkers };
-}
-
-/** Returns the number of active cron runs in this process. */
 export function getActiveCronJobCount() {
   return getActiveCronJobCountForGeneration(getCronActiveJobState());
 }
@@ -324,7 +434,6 @@ export async function waitForActiveCronJobs(timeoutMs: number): Promise<{
   };
 }
 
-/** Starts a new process-lifecycle generation without clearing still-finalizing old runs. */
 export function advanceCronActiveJobGeneration() {
   const state = getCronActiveJobState();
   state.generation += 1;
@@ -338,9 +447,9 @@ export function advanceCronActiveJobGeneration() {
     }
   }
   notifyActiveCronJobWaitersIfEmpty(state);
+  notifyGatewayWorkMetricsChanged();
 }
 
-/** Clears process-global cron active-job state at process-lifecycle boundaries. */
 export function resetCronActiveJobs() {
   const state = getCronActiveJobState();
   state.generation += 1;
@@ -349,4 +458,5 @@ export function resetCronActiveJobs() {
   }
   state.activeJobs.clear();
   notifyActiveCronJobWaitersIfEmpty(state);
+  notifyGatewayWorkMetricsChanged();
 }

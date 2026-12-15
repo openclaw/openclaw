@@ -1,54 +1,60 @@
-// Provides small process-local dedupe caches.
 import { resolveNonNegativeIntegerOption } from "../../packages/normalization-core/src/number-coercion.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 
-/** Small in-memory TTL/LRU-style cache for replay and duplicate suppression. */
+export function rememberBoundedKey(keys: Set<string>, key: string, maxSize: number): boolean {
+  if (keys.has(key)) {
+    return false;
+  }
+  if (keys.size >= maxSize) {
+    const oldest = keys.values().next().value;
+    if (oldest !== undefined) {
+      keys.delete(oldest);
+    }
+  }
+  keys.add(key);
+  return true;
+}
+
 export type DedupeCache = {
-  /** Returns true for a recent duplicate; records the key and optional owner when absent. */
   check: (key: string | undefined | null, now?: number, ownerToken?: object) => boolean;
-  /** Returns true for a recent duplicate without refreshing or recording the key. */
   peek: (key: string | undefined | null, now?: number) => boolean;
   delete: (key: string | undefined | null, ownerToken?: object) => void;
   clear: () => void;
   size: () => number;
 };
 
-/** Dedupe cache bounds; ttlMs <= 0 disables expiry, maxSize <= 0 disables storage. */
 export type DedupeCacheOptions = {
   ttlMs: number;
   maxSize: number;
 };
 
-/** @deprecated Use resolveNonNegativeIntegerOption for new internal numeric option normalization. */
-export { resolveNonNegativeIntegerOption as resolveDedupeNonNegativeInteger };
-
-/** Creates a bounded in-memory dedupe cache with optional TTL expiry. */
 export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
   const ttlMs = resolveNonNegativeIntegerOption(options.ttlMs, 0);
   const maxSize = resolveNonNegativeIntegerOption(options.maxSize, 0);
   const cache = new Map<string, { ownerToken?: object; recordedAt: number }>();
-
-  const record = (key: string, recordedAt: number, ownerToken?: object) => {
-    cache.delete(key);
-    cache.set(key, { recordedAt, ...(ownerToken ? { ownerToken } : {}) });
-  };
-
-  const touch = (key: string, now: number) => {
-    record(key, now, cache.get(key)?.ownerToken);
-  };
+  let oldestRecordedAt = Number.POSITIVE_INFINITY;
+  let newestRecordedAt = Number.NEGATIVE_INFINITY;
+  let timestampsOrdered = true;
 
   const prune = (now: number) => {
     const cutoff = ttlMs > 0 ? now - ttlMs : undefined;
-    if (cutoff !== undefined) {
+    if (cutoff !== undefined && cutoff >= oldestRecordedAt) {
+      oldestRecordedAt = Number.POSITIVE_INFINITY;
       for (const [entryKey, entry] of cache) {
         if (entry.recordedAt <= cutoff) {
           cache.delete(entryKey);
+        } else if (entry.recordedAt < oldestRecordedAt) {
+          oldestRecordedAt = entry.recordedAt;
+          if (timestampsOrdered) {
+            break;
+          }
         }
       }
     }
     if (maxSize <= 0) {
       cache.clear();
+      oldestRecordedAt = Number.POSITIVE_INFINITY;
       return;
     }
     pruneMapToMaxSize(cache, maxSize);
@@ -64,8 +70,9 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
       return false;
     }
     if (touchOnRead) {
-      // check() refreshes recency so active duplicate bursts keep their key near the LRU tail.
-      touch(key, now);
+      existing.recordedAt = now;
+      cache.delete(key);
+      cache.set(key, existing);
     }
     return true;
   };
@@ -76,10 +83,19 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
         return false;
       }
       const checkedAt = now ?? Date.now();
+      if (ttlMs > 0) {
+        if (checkedAt < oldestRecordedAt) {
+          oldestRecordedAt = checkedAt;
+        }
+        if (timestampsOrdered) {
+          timestampsOrdered = checkedAt >= newestRecordedAt;
+          newestRecordedAt = checkedAt;
+        }
+      }
       if (hasUnexpired(key, checkedAt, true)) {
         return true;
       }
-      record(key, checkedAt, ownerToken);
+      cache.set(key, { recordedAt: checkedAt, ...(ownerToken ? { ownerToken } : {}) });
       prune(checkedAt);
       return false;
     },
@@ -100,12 +116,14 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
     },
     clear: () => {
       cache.clear();
+      oldestRecordedAt = Number.POSITIVE_INFINITY;
+      newestRecordedAt = Number.NEGATIVE_INFINITY;
+      timestampsOrdered = true;
     },
     size: () => cache.size,
   };
 }
 
-/** Resolves a process-global dedupe cache for hot paths that can load this module twice. */
 export function resolveGlobalDedupeCache(key: symbol, options: DedupeCacheOptions): DedupeCache {
   return resolveGlobalSingleton(key, () => createDedupeCache(options));
 }

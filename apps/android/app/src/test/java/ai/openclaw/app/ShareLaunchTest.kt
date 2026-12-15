@@ -323,16 +323,16 @@ class ShareLaunchTest {
 
     assertTrue(queue.enqueue(first, owner))
     assertTrue(queue.enqueue(second, owner))
-    assertEquals(first, queue.head.value)
+    assertEquals(listOf(first, second), queue.queued.value)
     assertFalse(queue.acknowledgeHead(second.id, owner))
-    assertEquals(first, queue.head.value)
+    assertEquals(listOf(first, second), queue.queued.value)
 
     runBlocking { assertTrue(queue.withHeadLease(first.id, owner) {}) }
     assertTrue(queue.acknowledgeHead(first.id, owner))
-    assertEquals(second, queue.head.value)
+    assertEquals(listOf(second), queue.queued.value)
     runBlocking { assertTrue(queue.withHeadLease(second.id, owner) {}) }
     assertTrue(queue.acknowledgeHead(second.id, owner))
-    assertNull(queue.head.value)
+    assertTrue(queue.queued.value.isEmpty())
   }
 
   @Test
@@ -345,7 +345,7 @@ class ShareLaunchTest {
     assertTrue(queue.enqueue(first, owner))
     assertFalse(queue.enqueue(overflow, owner))
     assertEquals(1, queue.size())
-    assertEquals(first, queue.head.value)
+    assertEquals(listOf(first), queue.queued.value)
   }
 
   @Test
@@ -359,10 +359,10 @@ class ShareLaunchTest {
       queue.enqueue(first, ownerA)
       queue.enqueue(second, ownerB)
 
-      assertEquals(first, queue.head.value)
+      assertEquals(listOf(first, second), queue.queued.value)
       assertTrue(queue.withHeadLease(second.id, ownerB) {})
       assertTrue(queue.acknowledgeHead(second.id, ownerB))
-      assertEquals(first, queue.head.value)
+      assertEquals(listOf(first), queue.queued.value)
       assertTrue(queue.withHeadLease(first.id, ownerA) {})
     }
 
@@ -399,26 +399,42 @@ class ShareLaunchTest {
       assertTrue(firstLoader.await())
       assertFalse(staleLoader.await())
       assertFalse(staleLoaderRan)
-      assertEquals(next, queue.head.value)
+      assertEquals(listOf(next), queue.queued.value)
     }
 
   @Test
-  fun claimedShareCannotRetargetAcrossComposerNavigation() =
+  fun claimedSharesMigrateTogetherWithoutRetargetingAnotherOwner() =
     runBlocking {
-      val queue = ChatShareDraftQueue(capacity = 1)
+      val queue = ChatShareDraftQueue(capacity = 3)
       val share = ChatShareDraft(id = 1, text = "private", attachments = emptyList(), droppedAttachmentCount = 0)
+      val otherShare = ChatShareDraft(id = 2, text = "other", attachments = emptyList(), droppedAttachmentCount = 0)
+      val nextShare = ChatShareDraft(id = 3, text = "next", attachments = emptyList(), droppedAttachmentCount = 0)
       val ownerA = composerOwner("agent-a", "session-a")
       val ownerB = composerOwner("agent-b", "session-b")
       val resolvedA = ownerA.copy(sessionKey = "agent:agent-a:device")
       queue.enqueue(share, ownerA)
+      queue.enqueue(otherShare, ownerB)
+      queue.enqueue(nextShare, ownerA)
 
       assertTrue(queue.withHeadLease(share.id, ownerA) {})
       assertFalse(queue.withHeadLease(share.id, ownerB) {})
       assertFalse(queue.acknowledgeHead(share.id, ownerB))
+      assertFalse(queue.withHeadLease(nextShare.id, ownerA) {})
 
       queue.migrateOwner(ownerA, resolvedA)
+      assertEquals(listOf(share, otherShare, nextShare), queue.queued.value)
+      assertEquals(resolvedA, queue.ownerOf(share.id))
+      assertEquals(ownerB, queue.ownerOf(otherShare.id))
+      assertEquals(resolvedA, queue.ownerOf(nextShare.id))
+      assertEquals(1L, queue.ownerRevision.value)
+      queue.migrateOwner(ownerA, resolvedA)
+      assertEquals(1L, queue.ownerRevision.value)
+
       assertTrue(queue.withHeadLease(share.id, resolvedA) {})
       assertTrue(queue.acknowledgeHead(share.id, resolvedA))
+      assertTrue(queue.withHeadLease(nextShare.id, resolvedA) {})
+      assertTrue(queue.acknowledgeHead(nextShare.id, resolvedA))
+      assertEquals(listOf(otherShare), queue.queued.value)
     }
 
   @Test

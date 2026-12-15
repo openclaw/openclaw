@@ -49,7 +49,7 @@ Orders
 - Active order detail: `ordercli foodora order <orderCode>`
 - History detail JSON: `ordercli foodora history show <orderCode> --json`
 
-Reorder (adds to cart)
+Reorder (adds to cart; use `--confirm` only when the user requests the cart change, not for history or status)
 
 - Preview: `ordercli foodora reorder <orderCode>`
 - Confirm: `ordercli foodora reorder <orderCode> --confirm`
@@ -75,4 +75,3 @@ Deliveroo (WIP, not working yet)
 Notes
 
 - Use `--config /tmp/ordercli.json` for testing.
-- Confirm before any reorder or cart-changing action.

@@ -1,14 +1,62 @@
 import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
+import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
+import type { ReplyBackendHandle } from "../../sessions/session-controller.contracts.js";
+import { resolveReplyExpectation } from "../reply-completion.js";
 import type { CliExecutionTarget, RunCliAgentParams } from "./types.js";
 
-/** Preparation and execution must agree on the owner of private prompt context. */
+export function unsupportedIsolatedCompletionError(
+  backendId: string,
+): Error & { code: "unsupported" } {
+  return Object.assign(
+    new Error(
+      `CLI backend "${backendId}" does not support isolated completion; OpenClaw did not start the run.`,
+    ),
+    { name: "IsolatedCompletionUnsupportedError", code: "unsupported" as const },
+  );
+}
+
+export function attachCliReplyBackend(
+  params: RunCliAgentParams,
+  cancel: () => void,
+  capabilities?: Pick<
+    ReplyBackendHandle,
+    | "messageInjectionV2"
+    | "supportsTranscriptCommitWait"
+    | "turnStatus"
+    | "supportsQueueMessageImages"
+  >,
+) {
+  if (!params.replyOperation) {
+    return undefined;
+  }
+  const handle: ReplyBackendHandle = {
+    kind: "cli" as const,
+    runId: params.runId,
+    toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+    terminalReplyExpectation: resolveReplyExpectation(params),
+    supportsUserReplyPromotion: true,
+    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+    cancel,
+    ...capabilities,
+    get turnStatus() {
+      return capabilities?.turnStatus;
+    },
+    get supportsQueueMessageImages() {
+      return capabilities?.supportsQueueMessageImages;
+    },
+  };
+  params.replyOperation.attachBackend(handle);
+  return () => params.replyOperation?.detachBackend(handle);
+}
+
 export function resolveCliExecutionTarget(context: {
   params: Pick<RunCliAgentParams, "sessionEntry" | "controlOperation">;
   backendId: string;
   execute?: CliBackendExecute;
 }): CliExecutionTarget {
   const entry = context.params.sessionEntry;
-  // Claude placement owns its CLI, auth, transcript, and exec tools together.
   if (context.backendId === "claude-cli" && entry?.execHost === "node") {
     const nodeId = entry.execNode?.trim();
     if (!nodeId) {
@@ -22,4 +70,18 @@ export function resolveCliExecutionTarget(context: {
   return context.execute && context.params.controlOperation !== "compact"
     ? { kind: "plugin", execute: context.execute }
     : { kind: "process" };
+}
+
+export function retainCliPluginExecutionConsumer(
+  execute: CliBackendExecute | undefined,
+): PluginInstanceConsumer | undefined {
+  const owner = execute ? getPluginValueInstance(execute) : undefined;
+  if (!owner) {
+    return undefined;
+  }
+  try {
+    return owner.retainConsumer();
+  } catch {
+    return undefined;
+  }
 }

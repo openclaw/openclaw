@@ -1,12 +1,16 @@
+import type { PluginUiCapability } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
 import type { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type {
   PluginManifestCatalog,
   PluginManifestChannelConfig,
   PluginManifestContracts,
   PluginManifestProviderEndpoint,
+  PluginManifestNativeSessionCatalogSetup,
+  PluginManifestOnboardingScope,
 } from "./manifest-types.js";
 import type {
   OpenClawPackageManifest,
+  OpenClawPackageBuild,
   PluginPackageChannel,
   PluginPackageInstall,
 } from "./package-manifest.types.js";
@@ -16,11 +20,13 @@ type ManifestKey = typeof MANIFEST_KEY;
 export type OfficialExternalProviderAuthChoice = {
   method?: string;
   choiceId?: string;
+  modelTarget?: "utility";
+  platforms?: readonly NodeJS.Platform[];
   deprecatedChoiceIds?: readonly string[];
   choiceLabel?: string;
   choiceHint?: string;
   assistantPriority?: number;
-  assistantVisibility?: "visible" | "manual-only";
+  assistantVisibility?: "visible" | "manual-only" | "detected-only";
   groupId?: string;
   groupLabel?: string;
   groupHint?: string;
@@ -28,7 +34,7 @@ export type OfficialExternalProviderAuthChoice = {
   cliFlag?: string;
   cliOption?: string;
   cliDescription?: string;
-  onboardingScopes?: readonly ("text-inference" | "image-generation" | "music-generation")[];
+  onboardingScopes?: readonly PluginManifestOnboardingScope[];
 };
 
 type OfficialExternalProviderCatalogProvider = {
@@ -68,22 +74,21 @@ export type OfficialExternalChannelSecretContract = {
 };
 
 type OfficialExternalCatalogChannel = PluginPackageChannel & {
-  /** Older hosted catalogs used a flat env list before configuredState became canonical. */
   envVars?: readonly string[];
 };
 
-/** Manifest-like metadata stored in official external catalog entries. */
 export type OfficialExternalPluginCatalogManifest = {
+  build?: Pick<OpenClawPackageBuild, "bundledDist">;
   legacyPluginIds?: readonly string[];
   legacyNpmPackageNames?: readonly string[];
   setupFeatures?: OpenClawPackageManifest["setupFeatures"];
+  setup?: { nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup };
   plugin?: {
     id?: string;
     label?: string;
   };
   catalog?: PluginManifestCatalog;
   channel?: OfficialExternalCatalogChannel;
-  /** Host fallback for external channels that do not yet publish a secret-contract artifact. */
   channelSecrets?: {
     fields?: readonly {
       field?: string;
@@ -91,25 +96,20 @@ export type OfficialExternalPluginCatalogManifest = {
       activationEnv?: string;
     }[];
   };
-  /** Host validation overlays for compatibility-sensitive external channel cutovers. */
   channelHostConfig?: {
     docsSource?: "external" | "official";
     compatibilityMigration?: string;
     schemaAllOf?: readonly Record<string, unknown>[];
   };
   providers?: readonly OfficialExternalProviderCatalogProvider[];
-  /**
-   * Mirrors the plugin manifest's providerEndpoints so endpoint classification
-   * keeps working when the plugin is not installed (dist excludes it).
-   */
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   webSearchProviders?: readonly OfficialExternalWebSearchProvider[];
   install?: PluginPackageInstall & { sourceRef?: string };
   contracts?: PluginManifestContracts;
+  uiCapabilities?: PluginUiCapability[];
   channelConfigs?: Record<string, PluginManifestChannelConfig>;
 };
 
-/** Raw official external catalog entry loaded from generated catalog JSON. */
 export type OfficialExternalPluginCatalogEntry = {
   id?: string;
   title?: string;
@@ -122,11 +122,12 @@ export type OfficialExternalPluginCatalogEntry = {
   name?: string;
   version?: string;
   description?: string;
-  icon?: string;
   source?: string;
   kind?: string;
   featured?: boolean;
   featuredAt?: number;
+  categories?: string[];
+  downloads?: number;
   install?: {
     candidates?: readonly OfficialExternalPluginCatalogInstallCandidate[];
   };
@@ -182,7 +183,6 @@ export type OfficialExternalPluginCatalogProfileConfig = {
   sources?: Record<string, OfficialExternalPluginCatalogSourceProfile>;
 };
 
-/** Feed-shaped wrapper used by the bundled external plugin catalog fallback. */
 export type OfficialExternalPluginCatalogFeed = {
   schemaVersion: 1 | 2;
   id: string;
@@ -253,3 +253,11 @@ export type HostedOfficialExternalPluginCatalogLoadResult =
         checksum?: string;
       };
     };
+
+export type OfficialCatalogResult = Pick<
+  HostedOfficialExternalPluginCatalogLoadResult,
+  "entries"
+> & {
+  error?: string;
+  hostedFeaturedAuthoritative?: boolean;
+};

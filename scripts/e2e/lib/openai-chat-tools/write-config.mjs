@@ -1,4 +1,3 @@
-// Config writer for OpenAI chat tools E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
 import { readPositiveIntEnv, readTcpPortEnv } from "../env-limits.mjs";
@@ -77,12 +76,28 @@ const config = {
   },
   plugins: {
     enabled: true,
+    slots: { memory: "none" },
     allow: ["openai"],
     entries: { openai: { enabled: true } },
   },
   skills: { allowBundled: [] },
   tools: { allow: ["get_weather"] },
 };
+
+const coldStorageMode = process.env.OPENCLAW_FROZEN_TARGET_SESSION_COLD_STORAGE_MODE ?? "required";
+if (coldStorageMode === "required" || coldStorageMode === "legacy") {
+  config.session = {
+    maintenance: {
+      mode: "warn",
+      pruneAfter: "3650d",
+      archiveDashboardAfter: false,
+      maxDiskBytes: false,
+      coldStorage: { enabled: true, afterDays: 30 },
+    },
+  };
+} else if (coldStorageMode !== "unsupported") {
+  throw new Error("invalid frozen session cold-storage mode");
+}
 
 fs.mkdirSync(path.dirname(configPath), { recursive: true });
 fs.mkdirSync(workspaceDir, { recursive: true });

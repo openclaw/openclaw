@@ -1,4 +1,3 @@
-// Builds prompt context facts from inbound channel and sender metadata.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveConversationLabel } from "../../channels/conversation-label.js";
@@ -9,7 +8,7 @@ import {
   stripLegacyMediaContextFields,
   type LegacyMediaContextKey,
 } from "../../media/media-facts.js";
-import { resolveCommandTurnContext } from "../command-turn-context.js";
+import { createCommandTurnContext, resolveCommandTurnContext } from "../command-turn-context.js";
 import { normalizeInternalTurnContext } from "../internal-turn-source.js";
 import type {
   CanonicalInboundText,
@@ -36,20 +35,17 @@ function normalizeTextField(value: unknown): string | undefined {
 
 export function isFinalizedInboundContext<T extends Record<string, unknown>>(
   ctx: T,
-): ctx is T & CanonicalInboundText {
+): ctx is T & FinalizedRuntimeMsgContext {
   return (ctx as T & { [FINALIZED_INBOUND_CONTEXT]?: boolean })[FINALIZED_INBOUND_CONTEXT] === true;
 }
 
 function resolveCanonicalInboundText(
-  ctx: Record<string, unknown>,
+  ctx: MsgContext & { BodyStripped?: unknown },
   opts: Pick<FinalizeInboundContextOptions, "forceBodyForAgent" | "forceBodyForCommands"> = {},
 ): CanonicalInboundText {
-  const body = normalizeTextField(ctx.Body) ?? "";
+  const body = ctx.Body ?? "";
   const rawTextFromAliases =
-    normalizeTextField(ctx.RawBody) ??
-    normalizeTextField(ctx.Transcript) ??
-    normalizeTextField(ctx.BodyStripped) ??
-    body;
+    ctx.RawBody ?? ctx.Transcript ?? normalizeTextField(ctx.BodyStripped) ?? body;
   const forceTextProjection = opts.forceBodyForAgent || opts.forceBodyForCommands;
   const rawText = forceTextProjection
     ? rawTextFromAliases
@@ -58,20 +54,22 @@ function resolveCanonicalInboundText(
     ? body
     : (normalizeTextField(ctx.agentText) ??
       normalizeTextField(ctx.BodyForAgent) ??
-      normalizeTextField(ctx.CommandBody) ??
+      ctx.CommandBody ??
       rawText);
   const commandText = opts.forceBodyForCommands
-    ? (normalizeTextField(ctx.CommandBody) ?? rawText)
+    ? (ctx.CommandBody ?? rawText)
     : (normalizeTextField(ctx.commandText) ??
       normalizeTextField(ctx.BodyForCommands) ??
-      normalizeTextField(ctx.CommandBody) ??
+      ctx.CommandBody ??
       rawText);
-  return { commandText, agentText, rawText };
+  return {
+    commandText: ctx.CommandInterpretationSuppressed === true ? "" : commandText,
+    agentText,
+    rawText,
+  };
 }
 
 function foldDeprecatedPromptContextFields(ctx: MsgContext): void {
-  // Deprecated SDK field names fold here so third-party channel plugins keep working.
-  // Runtime reads only the channel-named fields; remove this with the deprecated fields.
   if (ctx.ChannelPromptContext === undefined && ctx.UntrustedContext !== undefined) {
     ctx.ChannelPromptContext = ctx.UntrustedContext;
   }
@@ -91,7 +89,6 @@ function applySupplementalContext(ctx: MsgContext): void {
     supplemental.channelStructuredContext === undefined &&
     supplemental.untrustedContext !== undefined
   ) {
-    // Fold the deprecated supplemental SDK key before projecting the canonical context shape.
     supplemental.channelStructuredContext = supplemental.untrustedContext;
   }
   delete supplemental.untrustedContext;
@@ -137,10 +134,9 @@ function finalizeInboundContextImpl<T extends Record<string, unknown>>(
   normalized.ThreadHistoryBody = normalizeTextField(normalized.ThreadHistoryBody);
   normalized.GroupSystemPrompt = normalizeTextField(normalized.GroupSystemPrompt);
   if (Array.isArray(normalized.ChannelPromptContext)) {
-    const normalizedChannelPromptContext = normalized.ChannelPromptContext.map((entry) =>
-      normalizeTextField(entry),
+    normalized.ChannelPromptContext = normalized.ChannelPromptContext.map(
+      normalizeTextField,
     ).filter((entry): entry is string => Boolean(entry));
-    normalized.ChannelPromptContext = normalizedChannelPromptContext;
   }
 
   const chatType = normalizeChatType(normalized.ChatType);
@@ -149,23 +145,19 @@ function finalizeInboundContextImpl<T extends Record<string, unknown>>(
   }
 
   Object.assign(normalized, resolveCanonicalInboundText(normalized, opts));
-  // Keep the shipped aliases as projections at the public context boundary.
   normalized.BodyForAgent = normalized.agentText;
   normalized.BodyForCommands = normalized.commandText;
 
-  const explicitLabel = normalizeOptionalString(normalized.ConversationLabel);
-  if (!explicitLabel) {
-    const resolved = normalizeOptionalString(resolveConversationLabel(normalized));
-    if (resolved) {
-      normalized.ConversationLabel = resolved;
-    }
-  } else {
-    normalized.ConversationLabel = explicitLabel;
+  const label = resolveConversationLabel(normalized);
+  if (label) {
+    normalized.ConversationLabel = label;
   }
 
-  // Always set. Default-deny when upstream forgets to populate it.
-  normalized.CommandAuthorized = normalized.CommandAuthorized === true;
-  normalized.CommandTurn = resolveCommandTurnContext(normalized);
+  const suppressCommands = normalized.CommandInterpretationSuppressed === true;
+  normalized.CommandAuthorized = !suppressCommands && normalized.CommandAuthorized === true;
+  normalized.CommandTurn = suppressCommands
+    ? createCommandTurnContext("message", { authorized: false, body: "" })
+    : resolveCommandTurnContext(normalized);
   if (normalized.CommandTurn.source === "native" || normalized.CommandTurn.source === "text") {
     normalized.CommandSource = normalized.CommandTurn.source;
     normalized.CommandAuthorized = normalized.CommandTurn.authorized;
@@ -207,12 +199,15 @@ export function finalizeInboundContext<T extends Record<string, unknown>>(
     FinalizedRuntimeMsgContext;
 }
 
-/** Keeps the shipped Plugin SDK return type while internal callers use the stricter type above. */
 export function finalizeInboundContextForSdk<T extends Record<string, unknown>>(
   ctx: T,
   opts: FinalizeInboundContextOptions = {},
-): T & FinalizedMsgContext & CanonicalInboundText {
+): T &
+  FinalizedMsgContext &
+  CanonicalInboundText &
+  Pick<FinalizedRuntimeMsgContext, "CommandTurn"> {
   return finalizeInboundContextImpl(ctx, opts, true) as T &
     FinalizedMsgContext &
-    CanonicalInboundText;
+    CanonicalInboundText &
+    Pick<FinalizedRuntimeMsgContext, "CommandTurn">;
 }

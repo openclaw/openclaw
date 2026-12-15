@@ -7,12 +7,18 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { LocalOnboardingState } from "../state/local-onboarding-state.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import {
-  runGuidedOnboarding as runGuidedOnboardingImpl,
-  type GuidedOnboardingDeps,
-} from "./onboard-guided.js";
+  runGuidedOnboardingWithFixtures as runGuidedOnboardingImpl,
+  type GuidedOrchestrationFixture as GuidedOnboardingDeps,
+} from "./onboard-guided-runtime.test-support.js";
 
 const runGuidedOnboarding = (...[opts, ...rest]: Parameters<typeof runGuidedOnboardingImpl>) =>
   runGuidedOnboardingImpl({ agentName: "main", ...opts }, ...rest);
+
+const welcomeRpc = vi.hoisted(() => vi.fn());
+vi.mock("../gateway/call.js", async (importActual) => ({
+  ...(await importActual<typeof import("../gateway/call.js")>()),
+  callGatewayCli: welcomeRpc,
+}));
 
 const restoreTerminalState = vi.hoisted(() => vi.fn());
 const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
@@ -20,6 +26,7 @@ const ensureAuthProfileStore = vi.hoisted(() =>
   vi.fn(() => ({ version: 1 as const, profiles: {} })),
 );
 const detectAvailableSetupProviderIds = vi.hoisted(() => vi.fn());
+const canOfferGatewayService = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 
 vi.mock("../../packages/terminal-core/src/restore.js", () => ({ restoreTerminalState }));
 
@@ -28,6 +35,10 @@ vi.mock("./auth-choice-prompt.js", () => ({
 }));
 
 vi.mock("../agents/auth-profiles.runtime.js", () => ({ ensureAuthProfileStore }));
+vi.mock("../wizard/setup.gateway-service-offer.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wizard/setup.gateway-service-offer.js")>()),
+  canOfferGatewayServiceForOnboarding: canOfferGatewayService,
+}));
 vi.mock("../plugins/provider-setup-availability.js", () => ({
   detectAvailableSetupProviderIds,
 }));
@@ -63,6 +74,7 @@ const localOnboarding = vi.hoisted(() => {
       (params: {
         configPath: string;
         workspace: string;
+        teamCoordinatorId?: string;
         securityAcknowledgedAt: string;
         replace?: boolean;
         expectedRunId?: string;
@@ -78,6 +90,7 @@ const localOnboarding = vi.hoisted(() => {
           runId: params.runId,
           configPath: params.configPath,
           workspace: params.workspace,
+          ...(params.teamCoordinatorId ? { teamCoordinatorId: params.teamCoordinatorId } : {}),
           securityAcknowledgedAt: params.securityAcknowledgedAt,
           startedAtMs: 1,
         };
@@ -116,6 +129,13 @@ const withConfigMutationExclusive = vi.hoisted(() =>
 const logPathTracker = createSuiteLogPathTracker("openclaw-guided-onboard-log-");
 
 vi.mock("../config/config.js", () => ({ readConfigFileSnapshot, withConfigMutationExclusive }));
+vi.mock("../wizard/setup.shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wizard/setup.shared.js")>()),
+  writeWizardConfigFile: vi.fn(async (config: OpenClawConfig) => {
+    localOnboarding.persisted.config = config;
+    return { nextConfig: config };
+  }),
+}));
 vi.mock("../state/local-onboarding-state.js", () => ({
   readLocalOnboardingState: localOnboarding.read,
   readLocalOnboardingStateForConfig: localOnboarding.readForConfig,
@@ -126,7 +146,7 @@ vi.mock("./onboard-agent.js", () => ({
   ensureOnboardingAgent: async ({ config }: { config: OpenClawConfig }) => ({
     config: {
       ...config,
-      agents: { ...config.agents, list: [{ id: "main", default: true }] },
+      agents: { ...config.agents, entries: { main: {} } },
     },
     agentId: "main",
     bootstrapPending: true,
@@ -187,8 +207,6 @@ function detection(
 function setupApplyResult() {
   return {
     configPath: "/tmp/openclaw.json",
-    configHashBefore: null,
-    configHashAfter: null,
     bootstrapPending: false,
     workspaceReady: true,
     gateway: { status: "ready" as const, action: "installed" as const },
@@ -214,6 +232,14 @@ function pendingLocalSetup(params: {
   return pending;
 }
 
+/** Accepts only the guided background-service question; other confirmations stay declined. */
+function acceptGatewayService() {
+  return vi.fn(
+    async ({ message }: Parameters<WizardPrompter["confirm"]>[0]) =>
+      message === "Keep OpenClaw running in the background?",
+  );
+}
+
 function setupDeps(params: {
   prompter: WizardPrompter;
   detect?: GuidedOnboardingDeps["detect"];
@@ -221,6 +247,7 @@ function setupDeps(params: {
   runSystemAgentChat?: GuidedOnboardingDeps["runSystemAgentChat"];
   persistRiskAcknowledgement?: GuidedOnboardingDeps["persistRiskAcknowledgement"];
   runSetupMemoryImportStep?: GuidedOnboardingDeps["runSetupMemoryImportStep"];
+  runMemorySetupFlow?: GuidedOnboardingDeps["runMemorySetupFlow"];
   runAppRecommendations?: GuidedOnboardingDeps["runAppRecommendations"];
   runBrowserHandoff?: GuidedOnboardingDeps["runBrowserHandoff"];
   applySetup?: GuidedOnboardingDeps["applySetup"];
@@ -236,9 +263,14 @@ function setupDeps(params: {
     createPrompter: () => params.prompter,
     persistAccessMode: vi.fn(async () => undefined),
     applySetup: params.applySetup ?? vi.fn(async () => setupApplyResult()),
-    launchHatchTui: vi.fn(async () => undefined),
+    launchHatchTui: vi.fn<typeof import("../tui/tui-launch.js").launchTuiCli>(
+      async () => undefined,
+    ),
     runForegroundGateway: vi.fn(async () => undefined),
     listManualOptions: vi.fn(async () => ({
+      candidates: [],
+      unavailableCandidates: [],
+      recommendedInstalls: [],
       manualProviders: [],
       authOptions: [],
       workspace: "/tmp/openclaw-workspace",
@@ -263,17 +295,14 @@ function setupDeps(params: {
         return config.wizard?.securityAcknowledgedAt;
       }),
     runSetupMemoryImportStep,
+    runMemorySetupFlow:
+      params.runMemorySetupFlow ?? vi.fn(async (config: OpenClawConfig) => config),
     runAppRecommendations:
       params.runAppRecommendations ??
-      vi.fn(async ({ config }) => ({ config, commitResult: vi.fn() })),
-    runBrowserHandoff:
-      params.runBrowserHandoff ??
-      (vi.fn(async () => ({
-        handedOff: false as const,
-        reason: "timeout" as const,
-      })) as GuidedOnboardingDeps["runBrowserHandoff"]),
+      vi.fn(async ({ config }) => ({ config, commitResult: vi.fn(async () => undefined) })),
+    runBrowserHandoff: params.runBrowserHandoff ?? vi.fn(async () => false),
     runSystemAgentChat,
-    platform: "linux",
+    observeHandoff: vi.fn(),
     ...(params.handoffMode ? { handoffMode: params.handoffMode } : {}),
   } satisfies GuidedOnboardingDeps;
 }
@@ -293,8 +322,14 @@ export function setupGuidedCustodianTestSuite() {
     withConfigMutationExclusive
       .mockReset()
       .mockImplementation(async (effect) => await effect(localOnboarding.persisted.config ?? {}));
+    welcomeRpc.mockReset().mockResolvedValue({ sessionKey: null });
     restoreTerminalState.mockClear();
-    promptAuthChoiceGrouped.mockReset();
+    canOfferGatewayService.mockReset().mockResolvedValue(true);
+    promptAuthChoiceGrouped
+      .mockReset()
+      .mockImplementation(
+        async ({ additionalGroups }) => additionalGroups?.[0]?.options[0]?.value ?? "skip",
+      );
     ensureAuthProfileStore.mockClear();
     detectAvailableSetupProviderIds.mockReset();
     detectAvailableSetupProviderIds.mockResolvedValue(new Set());
@@ -320,9 +355,12 @@ export function setupGuidedCustodianTestSuite() {
   });
 
   return {
+    acceptGatewayService,
     candidate,
+    canOfferGatewayService,
     detection,
     existingModelCandidate,
+    ensureAuthProfileStore,
     localOnboarding,
     makeRuntime,
     pendingLocalSetup,
@@ -334,5 +372,6 @@ export function setupGuidedCustodianTestSuite() {
     setupApplyResult,
     setupDeps,
     withConfigMutationExclusive,
+    welcomeRpc,
   };
 }

@@ -1,8 +1,8 @@
-// Synthetic provider module implements model/runtime integration.
 import type { OpenAICompatibleModelDiscoveryOptions } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import type {
-  ModelDefinitionConfig,
-  ModelProviderConfig,
+import {
+  resolveDefaultModelMaxTokens,
+  type ModelDefinitionConfig,
+  type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asOptionalRecord,
@@ -58,8 +58,6 @@ function projectSyntheticModels(
     const features = filterStringEntries(record.supported_features);
     const efforts = filterStringEntries(asOptionalRecord(record.reasoning_parameters)?.efforts);
     const pricing = asOptionalRecord(record.pricing);
-    // The live feed owns current limits and capabilities even for seeded IDs.
-    // ProxiedModelDetails may omit output limits and supported_features.
     models.set(id, {
       ...seed,
       id,
@@ -68,7 +66,9 @@ function projectSyntheticModels(
       input: input.includes("image") ? ["text", "image"] : ["text"],
       contextWindow,
       maxTokens: Math.min(
-        asPositiveSafeInteger(record.max_output_length) ?? seed?.maxTokens ?? 8192,
+        asPositiveSafeInteger(record.max_output_length) ??
+          seed?.maxTokens ??
+          resolveDefaultModelMaxTokens(contextWindow),
         contextWindow,
       ),
       cost: {
@@ -86,8 +86,6 @@ function projectSyntheticModels(
 }
 
 export const SYNTHETIC_MODEL_DISCOVERY: OpenAICompatibleModelDiscoveryOptions = {
-  // Discovery is OpenAI-compatible; inference stays on the Anthropic endpoint.
-  // A custom proxy's credential must never be forwarded to this vendor URL.
   endpointUrl: {
     url: "https://api.synthetic.new/openai/v1/models",
     requireBaseUrl: SYNTHETIC_BASE_URL,

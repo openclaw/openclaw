@@ -1,18 +1,21 @@
-/**
- * Model-facing thread goal tools.
- *
- * Provides create/get/update goal operations scoped to the current session store.
- */
 import { Type } from "typebox";
+import { hasQueuedGoalTurn, recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
+import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
 import {
+  clearSessionGoal,
   createSessionGoal,
   getSessionGoal,
-  MODEL_UPDATABLE_SESSION_GOAL_STATUSES,
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
   type AnyAgentTool,
@@ -23,45 +26,44 @@ import {
 } from "./common.js";
 
 type GoalToolOptions = {
+  sessionId?: string;
+  inputProvenance?: InputProvenance;
   agentSessionKey?: string;
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
 };
 
-type GoalSessionScope = {
-  sessionKey: string;
-  agentId: string;
-  storePath: string;
-};
+const GetGoalToolSchema = Type.Object({});
 
 const CreateGoalToolSchema = Type.Object({
   objective: Type.String({
     description: "Concrete objective; explicit request only.",
   }),
   token_budget: Type.Optional(
-    Type.Integer({
-      minimum: 1,
-      description: "Optional positive token budget.",
+    Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
+      description: "Positive token budget. Omit or pass null unless explicitly requested.",
     }),
   ),
 });
 
+const goalUpdates = ["complete", "blocked", "resume", "clear"] as const;
 const UpdateGoalToolSchema = Type.Object({
-  status: stringEnum(MODEL_UPDATABLE_SESSION_GOAL_STATUSES, {
-    description: "complete | blocked.",
-  }),
+  status: stringEnum(goalUpdates),
+  goal_id: Type.Optional(
+    Type.String({ description: "Current goal ID. Required for resume and clear." }),
+  ),
   note: Type.Optional(Type.String({ description: "Short status note." })),
 });
 
-function resolveGoalSessionScope(options: GoalToolOptions): GoalSessionScope {
+function resolveGoalSessionScope(options: GoalToolOptions) {
   const sessionKey = options.runSessionKey?.trim() || options.agentSessionKey?.trim();
   if (!sessionKey) {
     throw new ToolInputError("session key required");
   }
   const parsedSessionAgentId = parseAgentSessionKey(sessionKey)?.agentId;
   const parsedAgentSessionAgentId = parseAgentSessionKey(options.agentSessionKey)?.agentId;
-  // Prefer the run session's agent id; fall back to the agent session for legacy tool contexts.
   const agentId = normalizeAgentId(
     parsedSessionAgentId ?? parsedAgentSessionAgentId ?? options.sessionAgentId,
   );
@@ -74,32 +76,39 @@ function resolveGoalSessionScope(options: GoalToolOptions): GoalSessionScope {
   };
 }
 
-/** Creates the read-only tool that returns the current thread goal snapshot. */
 export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Get Goal",
     name: "get_goal",
     displaySummary: "Get the current thread goal",
-    description: "Get thread goal, status, token usage.",
-    parameters: Type.Object({}),
+    description:
+      "Get the current session goal, including its full objective, status, token usage, and optional budget. Inactive goal status stops automatic pursuit, not work authorized by the current user request; do not require Goal Resume before continuing that work within its actual permissions.",
+    parameters: GetGoalToolSchema,
     execute: async () => {
       const snapshot = await getSessionGoal({
         ...resolveGoalSessionScope(options),
         persist: false,
       });
-      return jsonResult(snapshot);
+      return jsonResult({
+        ...snapshot,
+        ...(snapshot.goal && snapshot.goal.status !== "active"
+          ? {
+              nextAction:
+                "This goal is not being pursued automatically. Continue work authorized by the current user request within its actual permissions; Goal Resume is not a prerequisite for this turn. Resume or clear it only if explicitly requested, using the goal ID above.",
+            }
+          : {}),
+      });
     },
   };
 }
 
-/** Creates the tool that starts a new thread goal when explicitly requested. */
 export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Create Goal",
     name: "create_goal",
     displaySummary: "Create a thread goal",
     description:
-      "Create goal only explicit user/system request. Optional token_budget caps goal token usage. Existing goal => fail; user-facing controls clear it.",
+      "Create a goal only when explicitly requested by the user or system instructions. Set a positive token_budget only when a budget is explicitly requested; otherwise omit it or pass null. A completed goal is replaced with a fresh active goal and fresh accounting. Fails if an unfinished goal exists; clear it only on explicit request, never mark it complete just to replace it.",
     parameters: CreateGoalToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -114,46 +123,86 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
+      recordGoalStarter(
+        { sessionKey: scope.sessionKey, goalId: goal.id },
+        options.pluginExecutionAuthority,
+      );
       return jsonResult({ status: "created", goal });
     },
   };
 }
 
-/** Creates the tool that marks the current thread goal complete or blocked. */
 export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
+  let priorAgentGoalUpdate: Pick<SessionGoal, "id" | "updatedAt"> | undefined;
   return {
     label: "Update Goal",
     name: "update_goal",
-    displaySummary: "Complete or block a thread goal",
+    displaySummary: "Complete, block, resume, or clear the current goal",
     description:
-      "Update the session goal status (complete | blocked) with an optional note. complete only achieved. blocked only same blocker 3+ consecutive goal turns; never ordinary difficulty/polish. Updating a goal does not reply to the user; provide the requested final response afterward.",
+      "Mark the session goal complete only when the full objective is verified and no required work remains. Keep working while you can make meaningful progress within the session's authorization. Mark the goal blocked immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. A failed capability check alone leaves authorization for the required action unknown. Follow the normal approval flow while an approval is pending. For other blockers, wait until the same blocker recurs on at least three consecutive goal turns and no meaningful progress is possible without user input or an external change. Count those turns from the most recent resume. Resume the same goal or clear it without marking it complete only on explicit user request. Asking to do other work does not authorize either action. If the intended action is unclear, ask and leave the goal unchanged until the user confirms. Resume renews an exhausted budget; it does not start a parallel run. Difficulty, incomplete work, or a nearly exhausted budget do not justify completion or blocking. After updating the goal, give the requested visible final response. If blocked, explain what would unblock the goal.",
     parameters: UpdateGoalToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
-      const status = readToolStringParam(params, "status", { required: true });
-      if (
-        !MODEL_UPDATABLE_SESSION_GOAL_STATUSES.includes(
-          status as (typeof MODEL_UPDATABLE_SESSION_GOAL_STATUSES)[number],
-        )
-      ) {
-        throw new ToolInputError(
-          `status must be one of ${MODEL_UPDATABLE_SESSION_GOAL_STATUSES.join(", ")}`,
-        );
+      const requestedStatus = readToolStringParam(params, "status", { required: true });
+      const status = goalUpdates.find((candidate) => candidate === requestedStatus);
+      if (status === undefined) {
+        throw new ToolInputError(`status must be one of ${goalUpdates.join(", ")}`);
       }
       const note = readToolStringParam(params, "note");
       const scope = resolveGoalSessionScope(options);
-      const goal = await updateSessionGoalStatus({
+      const mutation = {
         ...scope,
-        actor: { type: "agent", id: scope.sessionKey },
-        status: status as (typeof MODEL_UPDATABLE_SESSION_GOAL_STATUSES)[number],
-        ...(note ? { note } : {}),
-      });
-      return jsonResult({
-        status: "updated",
-        goal,
-        nextAction:
-          "Goal status was updated, but no reply was sent to the user. Continue this turn and provide the requested visible final response.",
-      });
+        actor: { type: "agent" as const, id: scope.sessionKey },
+        priorAgentGoalUpdate,
+      };
+      try {
+        if (status === "clear") {
+          const expectedGoalId = readToolStringParam(params, "goal_id", { required: true });
+          const removed = await clearSessionGoal({ ...mutation, expectedGoalId });
+          if (removed) {
+            priorAgentGoalUpdate = undefined;
+          }
+          return jsonResult({ status: removed ? "cleared" : "missing" });
+        }
+        if (
+          status === "complete" &&
+          options.inputProvenance?.kind === "internal_system" &&
+          options.inputProvenance.sourceTool === GOAL_CONTINUATION_SOURCE_TOOL &&
+          hasQueuedGoalTurn(
+            "complete",
+            scope.storePath,
+            [scope.sessionKey, options.sessionId],
+            scope.agentId,
+          )
+        ) {
+          throw new SessionGoalTransitionError(
+            "New input is waiting. Leave the goal active for the next turn.",
+          );
+        }
+        const goal = await updateSessionGoalStatus({
+          ...mutation,
+          expectedGoalId: readToolStringParam(params, "goal_id", { required: status === "resume" }),
+          status: status === "resume" ? "active" : status,
+          ...(note ? { note } : {}),
+        });
+        priorAgentGoalUpdate = { id: goal.id, updatedAt: goal.updatedAt };
+        return jsonResult({
+          status: "updated",
+          goal,
+          nextAction:
+            "Goal status was updated, but no reply was sent to the user. Continue this turn and provide the requested visible final response.",
+        });
+      } catch (err) {
+        if (err instanceof SessionGoalTransitionError) {
+          return jsonResult({
+            status: "error",
+            error: err.message,
+            nextAction:
+              "Do not retry update_goal. Call get_goal if you need the current goal, then continue this turn and provide your response to the user.",
+          });
+        }
+        throw err;
+      }
     },
   };
 }

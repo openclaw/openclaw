@@ -1,0 +1,11 @@
+import type { SpawnResult } from "../process/exec-result.js";
+import type { CommandOptions } from "../process/exec.js";
+
+export type CommandRunner = (
+  argv: string[],
+  options: Required<Pick<CommandOptions, "timeoutMs">> &
+    Pick<CommandOptions, "cwd" | "env" | "input">,
+) => Promise<
+  Pick<SpawnResult, "stdout" | "stderr" | "code"> &
+    Partial<Pick<SpawnResult, "signal" | "killed" | "termination">>
+>;

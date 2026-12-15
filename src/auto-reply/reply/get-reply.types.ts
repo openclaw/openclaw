@@ -1,59 +1,123 @@
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import type { CronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
+import type {
+  ReplyDeliveryFactsObserver,
+  ReplyDeliveryObserver,
+} from "../../agents/reply-completion.js";
+import type { SessionEntryCreationCommit } from "../../config/sessions/session-entry-creation.types.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry, SessionToolOverrides } from "../../config/sessions/types.js";
-// Shared get-reply type contracts for command, directive, and runtime layers.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
+import type { DashboardMessageReadAdmission } from "../../gateway/message-action-turn-capability.js";
+import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
-import type { SkillWorkshopProposalRevisionConstraint } from "../../skills/workshop/types.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
+import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import { getRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
-import type { FollowupQueueDisposition, QueuedFollowupReplyBatch } from "./queue/types.js";
-import type { ReplyOptionsWithAdmissionTicket } from "./reply-admission-ticket.js";
+import type { VerboseLevel } from "../thinking.shared.js";
+import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
+import type { PreparedReplyConversation } from "./prompt-session-context.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
+import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
-import type { ReplyOperation } from "./reply-run-registry.js";
+import type { ReplySourceBinding } from "./reply-source-binding.types.js";
+import type {
+  ScheduledSessionAutomation,
+  SessionEventExecution,
+} from "./session-event-contract.js";
 
 export type ReplySessionBinding = {
   sessionKey?: string;
   sessionId: string;
+  lifecycleRevision?: string;
   storePath?: string;
 };
 
 export type PendingContinuationSettlement = {
-  statusPayload: ReplyPayload;
   settle: (statusDelivered: boolean) => Promise<void>;
 };
 
+export type ReplyRunVerbosity = {
+  verboseLevelOverride?: VerboseLevel;
+  resolvedVerboseLevel: VerboseLevel;
+};
+
 type InternalReplySessionOptions = {
+  normalizeThinkingLevelOverride?: boolean;
+  withCommandNativeSubagents?: <T>(
+    binding: {
+      agentId: string;
+      sessionKey: string;
+      entry: SessionEntry;
+      storePath?: string;
+      commandBody?: string;
+    },
+    run: (
+      create:
+        | import("../../plugins/runtime/native-subagent-context.js").NativeSubagentCommandFactory
+        | undefined,
+    ) => Promise<T>,
+  ) => Promise<T>;
+  awaitSessionDiffBaseline?: () => Promise<void>;
+  modelOverride?: string;
+  scheduledAutomation?: ScheduledSessionAutomation;
+  replyExpectation?: "optional";
+  internalEventExecution?: SessionEventExecution;
+  sessionPrincipalTurn?: boolean;
+  queuedFollowupAbortSignal?: AbortSignal;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  assertChannelAuthority?: () => void;
+  extractedFileImages?: ExtractedFileImage[];
+  getProviderLoginConfig?: () => OpenClawConfig;
+  replyConversation?: PreparedReplyConversation;
+  preparedTtsPreferences?: PreparedTtsPreferences;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
-  /** Exact authority-bearing settings captured by Gateway chat admission. */
+  mediaNormalizationOwner?: "gateway";
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
-  /** Host-stamped exact-run capability for late Codex creator-authority capture. */
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
+  dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
-  /** First dispatch only: admission created this exact pinned session before reply initialization. */
+  recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
+  /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
+  pinnedMainDmRouteSessionKey?: string;
+  expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
-  /** Defers the child-completion wake until the visible waiting status is delivered. */
+  resolveReplyDelivery?: ReplyDeliveryObserver;
+  resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
+  cleanupBundleMcpOnRunEnd?: boolean;
   onPendingContinuation?: (settlement?: PendingContinuationSettlement) => void;
+  bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
+  onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
+  onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+
+  onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;
-  /** Prevent implicit rollover after a caller has durably admitted this exact session. */
+  onTranscriptStartPreparation?: () => (() => void) | undefined;
+  onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
+  onRunVerbosityResolved?: (settings: ReplyRunVerbosity) => void;
   pinExpectedExistingSession?: boolean;
   requestedSessionId?: string;
   resumeRequestedSession?: boolean;
   sessionPromptSourceReplyDeliveryMode?: GetReplyOptions["sourceReplyDeliveryMode"];
-  /** Receives terminal queue-cap outcomes without widening the public reply API. */
-  onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
-  /** Delivers queued replies only through their originating Gateway admission. */
-  onQueuedFollowupReplyBatch?: (batch: QueuedFollowupReplyBatch) => Promise<void> | void;
-  /** Overrides persisted queue mode for this reply only. */
   queueModeOverride?: QueueMode;
-  /** Dispatch-owned operation used to defer hooks until durable run admission. */
   replyOperation?: ReplyOperation;
+  /** Effective outbound channel selected by dispatch, not inferred from the incoming message. */
+  providerNoticeDeliveryChannel?: string;
+  /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
+  providerNotice?: ProviderNoticeOptions;
+  onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
+  onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
   skillOverrides?: SessionToolOverrides["skills"];
-  /** Gateway-private optimistic-concurrency constraint for an operator-requested proposal revision. */
-  skillWorkshopProposalRevision?: SkillWorkshopProposalRevisionConstraint;
   skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
 };
 
@@ -61,21 +125,50 @@ export type InternalGetReplyOptions = GetReplyOptions &
   PluginCommandReplyOptions &
   InternalReplySessionOptions &
   ReplyOptionsWithOperationRunState &
-  ReplyOptionsWithAdmissionTicket;
+  ReplySourceBinding &
+  ReplyCallbackCustodyBinding;
 
-export function shouldBridgeCliPreambleEvents(opts: InternalGetReplyOptions | undefined): boolean {
+export function prepareInternalGetReplyOptions(
+  opts: GetReplyOptions | undefined,
+  context?: MsgContext,
+): InternalGetReplyOptions | undefined {
+  const requester = context && getRequesterProfile(context)?.operatorAuthority;
+  const channelAuthority =
+    context &&
+    ((requester && !("refusal" in requester) ? requester : undefined) ??
+      getCommandOwnerAuthority(context)?.operatorAuthority);
+  if (!opts && !channelAuthority) {
+    return undefined;
+  }
+  const { operatorAuthority = channelAuthority, ...options }: InternalGetReplyOptions = opts ?? {};
+  if (operatorAuthority !== undefined) {
+    assertAdmittedRunOperatorAuthority(operatorAuthority);
+  }
+  return { ...options, operatorAuthority };
+}
+
+export function withExtractedFileImages(
+  opts: InternalGetReplyOptions | undefined,
+  extractedFileImages: ExtractedFileImage[] | undefined,
+): InternalGetReplyOptions | undefined {
+  if (!extractedFileImages || extractedFileImages.length === 0) {
+    return opts;
+  }
+  return {
+    ...opts,
+    extractedFileImages: [...(opts?.extractedFileImages ?? []), ...extractedFileImages],
+  };
+}
+
+export function shouldBridgePreambleEvents(opts: InternalGetReplyOptions | undefined): boolean {
   return opts?.commentaryProgressEnabled === true || opts?.progressPreambleEnabled === true;
 }
 
-/** Reply resolver signature used by dispatchers and tests for dependency injection. */
-export type GetReplyFromConfig = (
+type ReplyResolver<Options extends GetReplyOptions> = (
   ctx: MsgContext,
-  opts?: GetReplyOptions,
+  opts?: Options,
   configOverride?: OpenClawConfig,
 ) => Promise<ReplyPayload | ReplyPayload[] | undefined>;
 
-export type InternalGetReplyFromConfig = (
-  ctx: MsgContext,
-  opts?: InternalGetReplyOptions,
-  configOverride?: OpenClawConfig,
-) => Promise<ReplyPayload | ReplyPayload[] | undefined>;
+export type GetReplyFromConfig = ReplyResolver<GetReplyOptions>;
+export type InternalGetReplyFromConfig = ReplyResolver<InternalGetReplyOptions>;

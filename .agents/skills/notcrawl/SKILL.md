@@ -9,7 +9,7 @@ metadata:
         - notcrawl
     install:
       - kind: go
-        module: github.com/vincentkoc/notcrawl/cmd/notcrawl@latest
+        module: github.com/openclaw/notcrawl/cmd/notcrawl@latest
         bins:
           - notcrawl
 ---
@@ -33,10 +33,11 @@ notcrawl sync --source api
 Query with bounded reads:
 
 ```bash
-notcrawl search "query"
+notcrawl search --limit 20 "query"
 notcrawl databases
 notcrawl report
+notcrawl export-md  # only when Markdown files need refreshing
 notcrawl sql "select count(*) from pages;"
 ```
 
-Report workspace/teamspace, page/database titles, absolute date spans, counts, and known gaps. Use read-only SQL only; never mutate the archive. API mode requires `NOTION_TOKEN`; do not assume token availability.
+Report workspace/teamspace, page/database titles, absolute date spans, counts, and known gaps. Use SQL for read-only queries; use the sync command above to refresh archive data. API mode requires `NOTION_TOKEN`; do not assume token availability.

@@ -1,11 +1,15 @@
-/**
- * High-level runtime resolver for inbound channel access decisions.
- *
- * Channel plugins should use this subpath for new receive paths. It accepts
- * platform facts, raw allowlists, route descriptors, command facts, and access
- * group config, then returns sender/route/command/activation projections plus
- * the ordered ingress graph.
- */
+import type {
+  ChannelIngressResolver,
+  CreateChannelIngressResolverParams,
+  ResolveChannelMessageIngressParams,
+  ResolveStableChannelMessageIngressParams,
+  ResolvedChannelMessageIngress,
+} from "../channels/message-access/runtime-types.js";
+import {
+  createChannelIngressPolicyResolver,
+  resolveChannelIngressPolicy,
+  resolveStableChannelIngressPolicy,
+} from "../channels/message-access/runtime.js";
 import {
   createChannelIngressMonitor,
   type ChannelIngressMonitorDrainOptions,
@@ -14,12 +18,15 @@ import {
   type ChannelIngressMonitorPayloadCodec,
   type CreateChannelIngressMonitorOptions,
 } from "../channels/message/ingress-monitor.js";
-export {
-  channelIngressRoutes,
-  createChannelIngressResolver,
-  resolveChannelMessageIngress,
-  resolveStableChannelMessageIngress,
-} from "../channels/message-access/runtime.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import {
+  getPluginInstanceOwner,
+  getPluginValueInstance,
+  type PluginInstanceHandle,
+} from "../plugins/plugin-instance-scope.js";
+import { getPluginRecordRegistry } from "../plugins/registry-lifecycle.js";
+export { prepareChannelIngressEvent } from "../channels/message/ingress-hooks.js";
+export { channelIngressRoutes } from "../channels/message-access/runtime.js";
 export {
   meetsIdentifierAuthentication,
   type IdentifierAuthentication,
@@ -63,6 +70,60 @@ export type {
 } from "../channels/message-access/types.js";
 export type { ResolvedChannelImplicitMentions } from "../config/implicit-mentions.js";
 
+function currentIngressInstance(): PluginInstanceHandle | undefined {
+  const instance = pluginInstanceInvocation.getStore()?.instance;
+  const owner = instance && getPluginInstanceOwner(instance);
+  return owner?.instance?.hasActiveCall && owner.instance === instance && !owner.revoked
+    ? owner.instance
+    : undefined;
+}
+
+function registeredIngress(instance: PluginInstanceHandle | undefined, channelId: string) {
+  const owner = instance?.owner;
+  if (!instance?.hasActiveCall || instance.lifecycle.signal.aborted || !owner || owner.revoked) {
+    return undefined;
+  }
+  const registry = getPluginRecordRegistry(owner.registry, owner.record);
+  const registration = registry.channels.find(
+    (entry) =>
+      entry.pluginId === owner.record.id &&
+      entry.plugin.id === channelId.trim() &&
+      getPluginValueInstance(entry.plugin) === instance,
+  );
+  return registration?.captureReadAuthority?.()?.()
+    ? registration.resolveChannelRuntime?.().inbound.ingress
+    : undefined;
+}
+
+export function createChannelIngressResolver(
+  base: CreateChannelIngressResolverParams,
+): ChannelIngressResolver {
+  const instance = currentIngressInstance();
+  const policy = createChannelIngressPolicyResolver(base);
+  const resolve = () => registeredIngress(instance, base.channelId)?.createResolver(base) ?? policy;
+  return {
+    message: (params) => resolve().message(params),
+    command: (params) => resolve().command(params),
+    event: (params) => resolve().event(params),
+  };
+}
+
+export async function resolveChannelMessageIngress(
+  params: ResolveChannelMessageIngressParams,
+): Promise<ResolvedChannelMessageIngress> {
+  const ingress = registeredIngress(currentIngressInstance(), params.channelId);
+  return await (ingress ? ingress.resolve(params) : resolveChannelIngressPolicy(params));
+}
+
+export async function resolveStableChannelMessageIngress(
+  params: ResolveStableChannelMessageIngressParams,
+): Promise<ResolvedChannelMessageIngress> {
+  const ingress = registeredIngress(currentIngressInstance(), params.channelId);
+  return await (ingress
+    ? ingress.resolveStable(params)
+    : resolveStableChannelIngressPolicy(params));
+}
+
 type ChannelIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
 
 type StandardRawEventPayload = { version: 1; rawEvent: string };
@@ -71,7 +132,13 @@ type StandardRawEventAdmission<TInspection> =
   | { kind: "durable" | (null extends TInspection ? "ignored" : never) };
 type StandardRawEventIngressOptions<TRaw, TMetadata, TInspection> = Omit<
   CreateChannelIngressMonitorOptions<TRaw, string, StandardRawEventPayload, TMetadata>,
-  "admissionMode" | "drain" | "inspect" | "payload" | "pollIntervalMs" | "retention"
+  | "admissionMode"
+  | "drain"
+  | "inspect"
+  | "inspectAsync"
+  | "payload"
+  | "pollIntervalMs"
+  | "retention"
 > & {
   inspect: (raw: TRaw) => TInspection;
   payload: Omit<
@@ -83,7 +150,6 @@ type StandardRawEventIngressOptions<TRaw, TMetadata, TInspection> = Omit<
   classifyAdmissionError: (error: unknown) => string | undefined;
 };
 
-/** Version-1 raw events, 500 ms polling, eight deliveries, and standard retention. */
 export function createStandardRawEventIngressMonitor<
   TRaw,
   TMetadata,
@@ -130,7 +196,6 @@ export function createStandardRawEventIngressMonitor<
   };
 }
 
-/** Fan one logical inbound turn's ownership lifecycle across its durable claims. */
 export function fanInChannelIngressLifecycles(
   inputs: readonly (ChannelIngressLifecycle | undefined)[],
 ): {
@@ -151,25 +216,58 @@ export function fanInChannelIngressLifecycles(
   }
 
   let handedOff = false;
-  const adoptAll = async () => {
-    for (const lifecycle of lifecycles) {
-      await lifecycle.onAdopted();
+  let settledAll = false;
+  const settleOnce = async (run: () => Promise<void>) => {
+    if (settledAll) {
+      return;
+    }
+    settledAll = true;
+    await run();
+  };
+  const fanOut = async (
+    invoke: (lifecycle: ChannelIngressLifecycle) => void | Promise<void>,
+    targets: readonly ChannelIngressLifecycle[] = lifecycles,
+  ) => {
+    const outcomes = await Promise.allSettled(
+      targets.map(async (lifecycle) => await invoke(lifecycle)),
+    );
+    const failure = outcomes.find((outcome) => outcome.status === "rejected");
+    if (failure?.status === "rejected") {
+      throw failure.reason;
     }
   };
-  const fanOut = async (invoke: (lifecycle: ChannelIngressLifecycle) => void | Promise<void>) => {
-    await Promise.all(lifecycles.map(async (lifecycle) => await invoke(lifecycle)));
-  };
-  const abandonAll = () => fanOut((lifecycle) => lifecycle.onAbandoned());
-  const failAll = (error: unknown) =>
-    fanOut((lifecycle) =>
-      lifecycle.onFailed ? lifecycle.onFailed(error) : lifecycle.onAbandoned(),
+  const abandonAll = () => settleOnce(() => fanOut((lifecycle) => lifecycle.onAbandoned()));
+  const dropAll = (reason: Parameters<NonNullable<ChannelIngressLifecycle["onDropped"]>>[0]) =>
+    settleOnce(() => fanOut((lifecycle) => lifecycle.onDropped?.(reason)));
+  const failEach = (targets: readonly ChannelIngressLifecycle[], error: unknown) =>
+    fanOut(
+      (lifecycle) => (lifecycle.onFailed ? lifecycle.onFailed(error) : lifecycle.onAbandoned()),
+      targets,
     );
+  const failAll = (error: unknown) => settleOnce(() => failEach(lifecycles, error));
+  const adoptAll = async () => {
+    for (const [index, lifecycle] of lifecycles.entries()) {
+      try {
+        await lifecycle.onAdopted();
+      } catch (error) {
+        await Promise.allSettled([settleOnce(() => failEach(lifecycles.slice(index), error))]);
+        throw error;
+      }
+    }
+  };
   const supportsCancellation = lifecycles.every((lifecycle) => lifecycle.onCancelled !== undefined);
-  // Omit aggregate cancellation unless every durable source supports it. Callers
-  // can then use settle/abandon without an acknowledged-but-unsettled claim.
+  const supportsDrops = lifecycles.every((lifecycle) => lifecycle.onDropped !== undefined);
+  const deferredHeartbeatIntervals = lifecycles
+    .map((lifecycle) => lifecycle.deferredHeartbeatIntervalMs)
+    .filter(
+      (interval): interval is number =>
+        interval !== undefined && Number.isFinite(interval) && interval > 0,
+    );
   const cancelAll = () =>
-    fanOut((lifecycle) =>
-      lifecycle.onCancelled ? lifecycle.onCancelled() : lifecycle.onAbandoned(),
+    settleOnce(() =>
+      fanOut((lifecycle) =>
+        lifecycle.onCancelled ? lifecycle.onCancelled() : lifecycle.onAbandoned(),
+      ),
     );
   return {
     lifecycle: {
@@ -192,6 +290,9 @@ export function fanInChannelIngressLifecycles(
           lifecycle.onDeferredHeartbeat?.();
         }
       },
+      ...(deferredHeartbeatIntervals.length > 0
+        ? { deferredHeartbeatIntervalMs: Math.min(...deferredHeartbeatIntervals) }
+        : {}),
       onAdoptionFinalizing: () => {
         for (const lifecycle of lifecycles) {
           lifecycle.onAdoptionFinalizing();
@@ -213,12 +314,21 @@ export function fanInChannelIngressLifecycles(
         handedOff = true;
         await abandonAll();
       },
+      ...(supportsDrops
+        ? {
+            onDropped: async (
+              reason: Parameters<NonNullable<ChannelIngressLifecycle["onDropped"]>>[0],
+            ) => {
+              handedOff = true;
+              await dropAll(reason);
+            },
+          }
+        : {}),
     },
-    // A gated or deliberately skipped turn still consumed every source claim.
     settle: async () => {
       if (!handedOff) {
-        await adoptAll();
         handedOff = true;
+        await adoptAll();
       }
     },
     abandon: async (error?: unknown) => {
@@ -227,8 +337,6 @@ export function fanInChannelIngressLifecycles(
         await (error === undefined ? abandonAll() : failAll(error));
       }
     },
-    // Source-compatible lifecycles predate onCancelled. Settle each source through
-    // its strongest release callback so mixed fan-in cannot strand a durable claim.
     cancel: async () => {
       if (!handedOff) {
         handedOff = true;

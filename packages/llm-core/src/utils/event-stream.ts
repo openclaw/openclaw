@@ -1,39 +1,89 @@
-// LLM Core module implements event stream behavior.
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStreamContract,
+  ThinkingContent,
 } from "../types.js";
 
-/** Generic async-iterable event stream with a separately awaited final result. */
+const thinkingAppends = new WeakMap<
+  ThinkingContent,
+  { before: string; after: string; delta: string }
+>();
+
+export function appendAssistantThinking(block: ThinkingContent, delta: string): void {
+  const before = block.thinking;
+  block.thinking += delta;
+  thinkingAppends.set(block, { before, after: block.thinking, delta });
+}
+
+export function readAssistantThinkingAppend(
+  block: ThinkingContent,
+  previous: string,
+): string | undefined {
+  const append = thinkingAppends.get(block);
+  return append?.before === previous && append.after === block.thinking ? append.delta : undefined;
+}
+
+const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+
+export function getEventStreamCompletion(stream: object): Promise<unknown> | undefined {
+  return eventStreamCompletions.get(stream);
+}
+
+export function bindAssistantMessageEventStream(
+  source: AssistantMessageEventStreamContract,
+  run: <T>(operation: () => T) => T,
+  options?: { result?: () => Promise<AssistantMessage> },
+): AssistantMessageEventStreamContract {
+  const push = source.push.bind(source);
+  const end = source.end.bind(source);
+  const result = options?.result ?? source.result.bind(source);
+  const iterate = source[Symbol.asyncIterator].bind(source);
+  const bound: AssistantMessageEventStreamContract = {
+    push: (event) => run(() => push(event)),
+    end: (message) => run(() => end(message)),
+    result: () => run(result),
+    [Symbol.asyncIterator]: () => {
+      const iterator = run(iterate);
+      const finish = iterator.return?.bind(iterator);
+      const fail = iterator.throw?.bind(iterator);
+      return {
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+        next: (...args) => run(() => iterator.next(...args)),
+        ...(finish ? { return: (value?: unknown) => run(() => finish(value)) } : {}),
+        ...(fail ? { throw: (error?: unknown) => run(() => fail(error)) } : {}),
+      };
+    },
+  };
+  const completion = eventStreamCompletions.get(source);
+  if (completion) {
+    eventStreamCompletions.set(bound, completion);
+  }
+  return bound;
+}
+
 export class EventStream<T, R = T> implements AsyncIterable<T> {
-  private queue: T[] = [];
+  protected queue: (T | undefined)[] = [];
   private queueHead = 0;
   private waiting: ((value: IteratorResult<T>) => void)[] = [];
-  private done = false;
+  protected done = false;
   private resultSettled = false;
   private finalResultPromise: Promise<R>;
-  private resolveFinalResult: (result: R) => void;
-  private rejectFinalResult: (error: Error) => void;
+  private resolveFinalResult!: (result: R) => void;
+  private rejectFinalResult!: (error: Error) => void;
   private isComplete: (event: T) => boolean;
   private extractResult: (event: T) => R;
 
   constructor(isComplete: (event: T) => boolean, extractResult: (event: T) => R) {
     this.isComplete = isComplete;
     this.extractResult = extractResult;
-    const resolvers: Array<(result: R) => void> = [];
-    const rejecters: Array<(error: Error) => void> = [];
     this.finalResultPromise = new Promise((resolve, reject) => {
-      resolvers.push(resolve);
-      rejecters.push(reject);
+      this.resolveFinalResult = resolve;
+      this.rejectFinalResult = reject;
     });
-    const resolveFinalResult = resolvers.at(0);
-    const rejectFinalResult = rejecters.at(0);
-    if (!resolveFinalResult || !rejectFinalResult) {
-      throw new Error("event stream result promise did not initialize its resolver");
-    }
-    this.resolveFinalResult = resolveFinalResult;
-    this.rejectFinalResult = rejectFinalResult;
+    eventStreamCompletions.set(this, this.finalResultPromise);
   }
 
   push(event: T): void {
@@ -61,33 +111,24 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
       this.resultSettled = true;
       this.resolveFinalResult(result);
     } else if (!this.resultSettled) {
-      // A producer that ends without a terminal event or explicit result would
-      // otherwise leave result() pending forever; awaiting consumers dead-end
-      // silently for the whole run budget. Reject loudly instead. The
-      // pre-attached catch keeps iterate-only consumers (which legitimately
-      // never call result()) free of unhandled rejections.
       this.resultSettled = true;
       void this.finalResultPromise.catch(() => {});
       this.rejectFinalResult(
         new Error("event stream ended without a terminal event or final result"),
       );
     }
-    while (this.waiting.length > 0) {
-      const waiter = this.waiting.shift();
-      if (!waiter) {
-        break;
-      }
-      waiter({ value: undefined as unknown, done: true });
+    for (const waiter of this.waiting) {
+      waiter({ value: undefined, done: true });
     }
+    this.waiting = [];
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<T> {
     while (true) {
       if (this.queueHead < this.queue.length) {
         const event = this.queue[this.queueHead] as T;
+        this.queue[this.queueHead] = undefined;
         this.queueHead += 1;
-        // Compact only after a substantial consumed prefix reaches half the
-        // backing array, keeping dequeue amortized O(1) when consumers lag.
         if (this.queueHead >= 1024 && this.queueHead * 2 >= this.queue.length) {
           this.queue = this.queue.slice(this.queueHead);
           this.queueHead = 0;
@@ -112,11 +153,58 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
   }
 }
 
-/** Assistant-message event stream that resolves on done/error terminal events. */
 export class AssistantMessageEventStream
   extends EventStream<AssistantMessageEvent, AssistantMessage>
   implements AssistantMessageEventStreamContract
 {
+  private activeThinkingBlocks?: Set<ThinkingContent>;
+
+  override push(event: AssistantMessageEvent): void {
+    if (!this.done && event.type === "text_delta" && !event.partial) {
+      const previous = this.queue[this.queue.length - 1];
+      if (
+        previous?.type === "text_delta" &&
+        !previous.partial &&
+        previous.contentIndex === event.contentIndex
+      ) {
+        this.queue[this.queue.length - 1] = { ...event, delta: previous.delta + event.delta };
+        return;
+      }
+    }
+    if (event.type === "thinking_delta" || event.type === "thinking_end") {
+      const block = event.partial.content[event.contentIndex];
+      if (block?.type === "thinking") {
+        if (this.done || event.type === "thinking_end") {
+          thinkingAppends.delete(block);
+          this.activeThinkingBlocks?.delete(block);
+        } else if (thinkingAppends.has(block)) {
+          (this.activeThinkingBlocks ??= new Set()).add(block);
+        }
+      }
+    }
+    if (event.type === "done" || event.type === "error") {
+      this.clearThinkingAppends(event.type === "done" ? event.message : event.error);
+    }
+    super.push(event);
+  }
+
+  override end(result?: AssistantMessage): void {
+    this.clearThinkingAppends(result);
+    super.end(result);
+  }
+
+  private clearThinkingAppends(message?: AssistantMessage): void {
+    for (const block of message?.content ?? []) {
+      if (block.type === "thinking") {
+        thinkingAppends.delete(block);
+      }
+    }
+    for (const block of this.activeThinkingBlocks ?? []) {
+      thinkingAppends.delete(block);
+    }
+    this.activeThinkingBlocks = undefined;
+  }
+
   constructor() {
     super(
       (event) => event.type === "done" || event.type === "error",
@@ -132,7 +220,6 @@ export class AssistantMessageEventStream
   }
 }
 
-/** Creates an assistant-message stream for provider and plugin adapters. */
 export function createAssistantMessageEventStream(): AssistantMessageEventStream {
   return new AssistantMessageEventStream();
 }

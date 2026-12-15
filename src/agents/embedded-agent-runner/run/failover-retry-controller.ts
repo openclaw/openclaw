@@ -1,32 +1,93 @@
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
+import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
+import { monotonicNow } from "../../../shared/monotonic-time.js";
 import {
   type AuthProfileFailureReason,
   markAuthProfileFailure,
   markInlineProviderApiKeyFailure,
 } from "../../auth-profiles.js";
 import { revokeRuntimeAuthMaterializations } from "../../auth-profiles/runtime-materializations.js";
-import type { FailoverReason } from "../../embedded-agent-helpers.js";
 import {
   FailoverError,
   resolveFailoverReasonFromError,
   resolveFailoverStatus,
 } from "../../failover-error.js";
-import { isConfigBackedInlineProviderApiKey, type ResolvedProviderAuth } from "../../model-auth.js";
+import {
+  hasLongWindowRateLimitEvidence,
+  hasOrganizationTpmRateLimitEvidence,
+} from "../../failover/retry-evidence.js";
+import type { FailoverReason } from "../../failover/signal.js";
+import {
+  renderRateLimitRecoveryStopped,
+  renderRateLimitRetryExhaustion,
+} from "../../failover/user-copy.js";
+import { OAUTH_ACCESS_HASH } from "../../model-auth-runtime-shared.js";
+import { isConfigBackedInlineProviderApiKey } from "../../model-auth.js";
 import { log } from "../logger.js";
 import type { TraceAttempt } from "../types.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
-import {
-  MAX_TRANSIENT_RETRIES,
-  resolveTransientRetryDelayMs,
-  resolveOverloadProfileRotationLimit,
-  resolveRateLimitProfileRotationLimit,
-} from "./helpers.js";
-import type { prepareEmbeddedRunRuntime } from "./runtime-preparation.js";
+import type { prepareEmbeddedRunRuntime } from "./runtime.js";
+import type { EmbeddedRunAttemptResult } from "./types.js";
+
+const MAX_TRANSIENT_RETRIES = 8;
+const MAX_OUTPUT_LIMIT_RETRIES = 1;
+const MAX_TRANSIENT_RETRY_TIME_MS = 90_000;
+const TRANSIENT_RETRY_BASE_DELAY_MS = 1_000;
+const TRANSIENT_RETRY_MAX_DELAY_MS = 30_000;
+const RATE_LIMIT_RETRY_MAX_DELAY_MS = 60_000;
+const SHARED_TPM_FALLBACK_MAX_RETRIES = 2;
+const SHARED_TPM_FALLBACK_RETRY_TIME_MS = 15_000;
+
+function resolveTransientRetryDelayMs(params: {
+  retryNumber: number;
+  retryAfterMs?: number;
+  retryDelaysMs?: readonly number[];
+  elapsedMs?: number;
+  maxElapsedMs?: number;
+  rateLimit: boolean;
+}): number | undefined {
+  const remainingMs =
+    params.elapsedMs === undefined
+      ? Infinity
+      : (params.maxElapsedMs ?? MAX_TRANSIENT_RETRY_TIME_MS) - Math.max(0, params.elapsedMs);
+  if (
+    remainingMs <= 0 ||
+    (params.retryDelaysMs === undefined && params.retryAfterMs === Infinity)
+  ) {
+    return undefined;
+  }
+  const scheduledDelay = params.retryDelaysMs?.[params.retryNumber - 1];
+  if (scheduledDelay !== undefined) {
+    return scheduledDelay <= remainingMs ? scheduledDelay : undefined;
+  }
+  const maxDelayMs = params.rateLimit
+    ? RATE_LIMIT_RETRY_MAX_DELAY_MS
+    : TRANSIENT_RETRY_MAX_DELAY_MS;
+  const exponentialMs = Math.min(
+    maxDelayMs,
+    TRANSIENT_RETRY_BASE_DELAY_MS * 2 ** Math.max(0, params.retryNumber - 1),
+  );
+  const jitteredMs = Math.min(maxDelayMs, Math.round(exponentialMs * (0.5 + Math.random())));
+  const providerTiming = Number.isFinite(params.retryAfterMs);
+  const retryAfterMs = providerTiming ? Math.max(0, Math.ceil(params.retryAfterMs ?? 0)) : 0;
+  const delayMs = Math.max(jitteredMs, retryAfterMs);
+  return delayMs <= remainingMs ? delayMs : undefined;
+}
+
+const MAX_RATE_LIMIT_ATTEMPTS = 16;
+const MAX_OVERLOAD_PROFILE_ROTATIONS = 1;
+const MAX_RATE_LIMIT_PROFILE_ROTATIONS = 1;
+const RETRY_SLEEP_CHUNK_MS = 24 * 60 * 60 * 1000;
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
+export type EmbeddedRunFailoverRetryController = ReturnType<
+  typeof createEmbeddedRunFailoverRetryController
+>;
 type AuthRetryTrace = TraceAttempt & { reason: FailoverReason };
+type TransientRetryReason = FailoverReason | "output_limit";
 
 type RateLimitAuthProfileContext = {
   failoverProvider: string;
@@ -35,51 +96,41 @@ type RateLimitAuthProfileContext = {
 };
 
 export function createEmbeddedRunFailoverRetryController(input: {
-  runParams: PreparedEmbeddedRunInput["runParams"];
-  provider: string;
-  modelId: string;
-  globalLane: string;
-  agentDir: string;
-  fallbackConfigured: boolean;
-  profileFailureStore: PreparedRuntime["profileFailureStore"];
-  getLastProfileId: () => string | undefined;
+  runInput: Pick<
+    PreparedEmbeddedRunInput,
+    "runParams" | "globalLane" | "agentDir" | "fallbackConfigured" | "startedAtMs"
+  >;
+  preparedRuntime: Pick<
+    PreparedRuntime,
+    "provider" | "modelId" | "profileFailureStore" | "getApiKeyInfo" | "advanceAttemptAuthProfile"
+  > & {
+    snapshot: () => {
+      lastProfileId?: string;
+      pluginHarnessOwnsTransport: boolean;
+      agentHarness: { id: string };
+      transportConfig?: PreparedEmbeddedRunInput["runParams"]["config"];
+    };
+  };
   getSessionId: () => string;
-  harnessOwnsTransport: () => boolean;
-  getRuntimeAuthOwnerId: () => string;
-  getApiKeyInfo: () => ResolvedProviderAuth | null;
-  advanceAuthProfile: PreparedRuntime["advanceAttemptAuthProfile"];
 }) {
-  const {
-    runParams: params,
-    provider,
-    modelId,
-    globalLane,
-    agentDir,
-    fallbackConfigured,
-    profileFailureStore,
-  } = input;
-  const overloadProfileRotationLimit = resolveOverloadProfileRotationLimit();
-  const rateLimitProfileRotationLimit = resolveRateLimitProfileRotationLimit();
+  const { runInput, preparedRuntime } = input;
+  const { runParams: params, globalLane, agentDir, fallbackConfigured } = runInput;
+  const fallbackRunStartMonotonicMs = fallbackConfigured
+    ? monotonicNow() - (Date.now() - runInput.startedAtMs)
+    : 0;
+  const { provider, modelId } = preparedRuntime;
+  const advanceAttemptAuthProfile = preparedRuntime.advanceAttemptAuthProfile;
+  let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
   let rateLimitProfileRotations = 0;
   let transientRetryCount = 0;
-  let transientRetryBudget = MAX_TRANSIENT_RETRIES;
-  // Wall-clock anchor set at the first transient consult so the 90s budget
-  // counts failed-request time, not only backoff sleeps; a slow provider
-  // timeout consumes budget instead of extending the retry window.
+  let outputLimitRetryCount = 0;
+  let rateLimitSeen = false;
+  let sharedTpmFallback = false;
+  let transientRetryBudget: number | undefined;
+  let providerRequestTimeoutExplicit = false;
+  let rateLimitRetriesExhausted: number | undefined;
   let transientRetryWindowStartMs: number | null = null;
-
-  const sleepForRetry = async (delayMs: number) => {
-    try {
-      await sleepWithAbort(delayMs, params.abortSignal);
-    } catch (error) {
-      if (!params.abortSignal?.aborted) {
-        throw error;
-      }
-      const abortError = new Error("Operation aborted", { cause: error });
-      abortError.name = "AbortError";
-      throw abortError;
-    }
-  };
+  let transientRetryResumedAtMs: number | null = null;
 
   const resolveProfileFailureReason = (
     failoverReason: FailoverReason | null,
@@ -96,110 +147,159 @@ export function createEmbeddedRunFailoverRetryController(input: {
     profileId?: string;
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
+    message?: string;
+    retryAfterMs?: number;
   }) => {
-    const { profileId, reason } = failure;
-    if (input.harnessOwnsTransport() && (reason === "auth" || reason === "auth_permanent")) {
+    const { profileId, reason, message } = failure;
+    if (
+      preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
+      (reason === "auth" || reason === "auth_permanent")
+    ) {
       revokeRuntimeAuthMaterializations({
         agentDir,
         provider,
-        runtimeOwnerId: input.getRuntimeAuthOwnerId(),
+        runtimeOwnerId: preparedRuntime.snapshot().agentHarness.id,
       });
     }
     if (params.authProfileStateMode === "read-only" || !reason) {
       return;
     }
-    if (input.harnessOwnsTransport() && reason === "timeout") {
+    if (preparedRuntime.snapshot().pluginHarnessOwnsTransport && reason === "timeout") {
       return;
     }
+    const failureParams = {
+      store: preparedRuntime.profileFailureStore,
+      reason,
+      cfg: preparedRuntime.snapshot().transportConfig ?? params.config,
+      agentDir,
+      runId: params.runId,
+      modelId: failure.modelId,
+      retryAfterMs: failure.retryAfterMs,
+    };
     if (profileId) {
       await markAuthProfileFailure({
-        store: profileFailureStore,
+        ...failureParams,
         profileId,
-        reason,
-        cfg: params.config,
-        agentDir,
-        runId: params.runId,
-        modelId: failure.modelId,
+        message,
+        rejectedOAuthAccessHash:
+          reason === "auth" && attemptedAuth?.profileId === profileId
+            ? attemptedAuth[OAUTH_ACCESS_HASH]
+            : undefined,
       });
       return;
     }
-    const apiKeyInfo = input.getApiKeyInfo();
+    const apiKeyInfo = preparedRuntime.getApiKeyInfo();
     if (
       apiKeyInfo?.mode !== "api-key" ||
       !isConfigBackedInlineProviderApiKey({
-        cfg: params.config,
+        cfg: preparedRuntime.snapshot().transportConfig ?? params.config,
         provider,
         source: apiKeyInfo.source,
-        store: profileFailureStore,
+        store: preparedRuntime.profileFailureStore,
       })
     ) {
       return;
     }
     await markInlineProviderApiKeyFailure({
-      store: profileFailureStore,
+      ...failureParams,
       provider,
-      reason,
-      cfg: params.config,
-      agentDir,
-      runId: params.runId,
-      modelId: failure.modelId,
     });
   };
 
+  const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
+    if (sharedTpmFallback) {
+      return false;
+    }
+    if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) {
+      const status = resolveFailoverStatus("rate_limit");
+      log.warn(
+        `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
+      );
+      context.logFallbackDecision("fallback_model", { status });
+      throw new FailoverError(
+        renderRateLimitRetryExhaustion(rateLimitRetriesExhausted) ??
+          "The AI service is temporarily rate-limited. Please try again in a moment.",
+        {
+          reason: "rate_limit",
+          rateLimitRetriesExhausted,
+          provider: context.failoverProvider,
+          model: context.failoverModel,
+          profileId: preparedRuntime.snapshot().lastProfileId,
+          sessionId: input.getSessionId(),
+          lane: globalLane,
+          status,
+        },
+      );
+    }
+    const rotated = await preparedRuntime.advanceAttemptAuthProfile();
+    if (rotated) {
+      rateLimitProfileRotations += 1;
+    }
+    return rotated;
+  };
+
   return {
-    overloadProfileRotationLimit,
+    overloadProfileRotationLimit: MAX_OVERLOAD_PROFILE_ROTATIONS,
     get transientRetryCount() {
       return transientRetryCount;
     },
-    // Saved retry.provider.maxRetries keeps its meaning as the transient-retry
-    // attempt budget, now owned here instead of per-SDK-request.
-    setTransientRetryBudget: (maxRetries?: number) => {
-      transientRetryBudget = maxRetries ?? MAX_TRANSIENT_RETRIES;
+    get rateLimitRetriesExhausted() {
+      return rateLimitRetriesExhausted;
     },
-    advanceAuthProfile: input.advanceAuthProfile,
-    advanceRateLimitAuthProfile: async (context: RateLimitAuthProfileContext): Promise<boolean> => {
-      if (rateLimitProfileRotations >= rateLimitProfileRotationLimit && fallbackConfigured) {
-        const status = resolveFailoverStatus("rate_limit");
-        log.warn(
-          `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
-        );
-        context.logFallbackDecision("fallback_model", { status });
-        throw new FailoverError(
-          "The AI service is temporarily rate-limited. Please try again in a moment.",
-          {
-            reason: "rate_limit",
-            provider: context.failoverProvider,
-            model: context.failoverModel,
-            profileId: input.getLastProfileId(),
-            sessionId: input.getSessionId(),
-            lane: globalLane,
-            status,
-          },
-        );
+    get sharedTpmRetryDeadline() {
+      return sharedTpmFallback && transientRetryWindowStartMs !== null
+        ? transientRetryWindowStartMs + SHARED_TPM_FALLBACK_RETRY_TIME_MS
+        : undefined;
+    },
+    observeAttempt: (
+      attempt: Pick<
+        EmbeddedRunAttemptResult,
+        "providerRetryMaxRetries" | "providerRequestTimeoutExplicit" | "hasSuccessfulModelResponse"
+      >,
+    ) => {
+      attemptedAuth = preparedRuntime.snapshot().pluginHarnessOwnsTransport
+        ? null
+        : preparedRuntime.getApiKeyInfo();
+      transientRetryBudget = attempt.providerRetryMaxRetries;
+      providerRequestTimeoutExplicit = attempt.providerRequestTimeoutExplicit === true;
+      rateLimitRetriesExhausted = undefined;
+      if (attempt.hasSuccessfulModelResponse) {
+        transientRetryCount = 0;
+        rateLimitSeen = false;
+        sharedTpmFallback = false;
+        transientRetryWindowStartMs = null;
+        transientRetryResumedAtMs = null;
       }
-      const rotated = await input.advanceAuthProfile();
-      if (rotated) {
-        rateLimitProfileRotations += 1;
+    },
+    advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
+      if (
+        params.retryTransientErrors === false &&
+        (reason === "rate_limit" ||
+          reason === "overloaded" ||
+          reason === "server_error" ||
+          reason === "timeout")
+      ) {
+        return Promise.resolve(false);
       }
-      return rotated;
+      return reason === "rate_limit"
+        ? advanceRateLimitAuthProfile(context)
+        : advanceAttemptAuthProfile();
     },
     maybeMarkAuthProfileFailure,
     resolveAuthProfileFailureReason: resolveProfileFailureReason,
     recoverThrownHarnessAuthFailure: async (error: unknown): Promise<AuthRetryTrace | null> => {
-      // Native harnesses can throw before returning a terminal result. Recover only
-      // provider-auth failures here; local harness faults must keep propagating.
-      if (!input.harnessOwnsTransport()) {
+      if (!preparedRuntime.snapshot().pluginHarnessOwnsTransport) {
         return null;
       }
       const failoverReason = resolveFailoverReasonFromError(error, provider);
       if (failoverReason !== "auth" && failoverReason !== "auth_permanent") {
         return null;
       }
-      const failedProfileId = input.getLastProfileId();
+      const failedProfileId = preparedRuntime.snapshot().lastProfileId;
       const profileFailureReason = resolveProfileFailureReason(failoverReason);
       const userPinnedProfile =
         params.authProfileIdSource === "user" && failedProfileId === params.authProfileId;
-      const rotated = userPinnedProfile ? false : await input.advanceAuthProfile();
+      const rotated = userPinnedProfile ? false : await preparedRuntime.advanceAttemptAuthProfile();
       try {
         await maybeMarkAuthProfileFailure({
           profileId: failedProfileId,
@@ -220,41 +320,273 @@ export function createEmbeddedRunFailoverRetryController(input: {
         : null;
     },
     maybeRetryTransient: async (retry: {
-      reason: FailoverReason;
+      reason: TransientRetryReason;
+      sameModelRetry?: boolean;
+      retryDelaysMs?: readonly number[];
+      message?: string;
+      code?: string;
       retryAfterMs?: number;
+      maxRetryDelayMs?: number;
+      failoverEligible?: boolean;
+      onRetry?: (status: {
+        attempt: number;
+        maxRetries: number;
+        delayMs: number;
+        reason: TransientRetryReason;
+      }) => void | Promise<void>;
     }): Promise<boolean> => {
+      params.abortSignal?.throwIfAborted();
+      rateLimitRetriesExhausted = undefined;
+      const recordDecision = (
+        decision: "accepted" | "rejected",
+        reason:
+          | "non_transient"
+          | "connection_retry_disabled"
+          | "transient_retry_disabled"
+          | "long_window_rate_limit"
+          | "retry_budget_exhausted"
+          | "retry_delay_unavailable"
+          | "retry_delay_exceeds_cap"
+          | "wait_interrupted"
+          | "backoff_completed",
+      ) =>
+        emitDiagnosticsTimelineEvent(
+          {
+            type: "mark",
+            name: "model.retry.decision",
+            runId: params.runId,
+            attributes: { decision, reason, retryCount: transientRetryCount },
+          },
+          { config: params.config },
+        );
+      if (params.retryTransientErrors === false && retry.reason !== "output_limit") {
+        recordDecision("rejected", "transient_retry_disabled");
+        return false;
+      }
+      if (
+        params.retryConnectionErrors === false &&
+        retry.code !== undefined &&
+        ["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH"].includes(retry.code)
+      ) {
+        recordDecision("rejected", "connection_retry_disabled");
+        return false;
+      }
       if (
         retry.reason !== "rate_limit" &&
         retry.reason !== "overloaded" &&
         retry.reason !== "server_error" &&
-        retry.reason !== "timeout"
+        retry.reason !== "timeout" &&
+        retry.reason !== "output_limit"
       ) {
+        recordDecision("rejected", "non_transient");
         return false;
       }
-      if (transientRetryCount >= transientRetryBudget) {
+      const rateLimit = retry.reason === "rate_limit";
+      sharedTpmFallback =
+        rateLimit &&
+        fallbackConfigured &&
+        params.isFinalFallbackAttempt !== true &&
+        retry.failoverEligible !== false &&
+        (sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
+      if (rateLimit && hasLongWindowRateLimitEvidence(retry.message)) {
+        recordDecision("rejected", "long_window_rate_limit");
         return false;
       }
-      const nowMs = Date.now();
-      transientRetryWindowStartMs ??= nowMs;
-      const delayMs = resolveTransientRetryDelayMs({
-        retryNumber: transientRetryCount + 1,
-        retryAfterMs: retry.retryAfterMs,
-        elapsedMs: nowMs - transientRetryWindowStartMs,
-      });
-      if (delayMs === undefined) {
-        // The window in resolveTransientRetryDelayMs outranks the attempt budget when
-        // requests are slow, so record the truncation: a configured maxRetries that
-        // never runs must be diagnosable. Failover is the better recovery past here.
+      if (retry.sameModelRetry === false) {
+        recordDecision("rejected", "non_transient");
+        return false;
+      }
+      const retryDelayCapDisabled = retry.maxRetryDelayMs === 0;
+      const retryDelayCapMs =
+        retry.maxRetryDelayMs !== undefined &&
+        Number.isFinite(retry.maxRetryDelayMs) &&
+        retry.maxRetryDelayMs > 0
+          ? retry.maxRetryDelayMs
+          : undefined;
+      const retryWaitMs = retry.retryDelaysMs?.[transientRetryCount] ?? retry.retryAfterMs;
+      if (
+        rateLimit &&
+        retryDelayCapMs !== undefined &&
+        retryWaitMs !== undefined &&
+        retryWaitMs > retryDelayCapMs
+      ) {
+        recordDecision("rejected", "retry_delay_exceeds_cap");
         log.warn(
-          `transient retry window elapsed for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${transientRetryCount}/${transientRetryBudget} retries; failing over`,
+          `rate-limit retry wait ${retryWaitMs === Infinity ? "exceeds representable time" : `${retryWaitMs}ms`} exceeds retry.provider.maxRetryDelayMs=${retryDelayCapMs} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)}; ${retry.failoverEligible === false ? "ending replay-unsafe attempt" : "failing over"}`,
         );
         return false;
       }
-      log.warn(
-        `transient same-model retry ${transientRetryCount + 1}/${transientRetryBudget} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs}`,
+      rateLimitSeen ||= rateLimit;
+      const retryCount = transientRetryCount;
+      const retryBudget = Math.min(
+        transientRetryBudget ?? (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
+        rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,
+        sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
+        retry.retryDelaysMs?.length ?? Infinity,
       );
-      await sleepForRetry(delayMs);
+      if (
+        retryCount >= retryBudget ||
+        (retry.reason === "output_limit" && outputLimitRetryCount >= MAX_OUTPUT_LIMIT_RETRIES)
+      ) {
+        if (rateLimit) {
+          rateLimitRetriesExhausted = retryBudget === 0 ? 0 : retryCount;
+        }
+        recordDecision("rejected", "retry_budget_exhausted");
+        log.error("same-model retries exhausted", {
+          provider,
+          model: modelId,
+          reason: retry.reason,
+          retries: retryCount,
+          runId: params.runId,
+        });
+        return false;
+      }
+      const nowMs = monotonicNow();
+      const noFallbackAvailable =
+        !fallbackConfigured ||
+        params.isFinalFallbackAttempt === true ||
+        retry.failoverEligible === false;
+      if (
+        noFallbackAvailable &&
+        transientRetryWindowStartMs !== null &&
+        transientRetryResumedAtMs !== null
+      ) {
+        transientRetryWindowStartMs += nowMs - transientRetryResumedAtMs;
+      }
+      transientRetryResumedAtMs = nowMs;
+      const retryWindowStartMs = transientRetryWindowStartMs ?? nowMs;
+      const windowed =
+        retry.retryDelaysMs !== undefined ||
+        !((rateLimit && !sharedTpmFallback) || retry.reason === "output_limit");
+      const statedWaitWithinCap =
+        retry.retryAfterMs !== undefined &&
+        Number.isFinite(retry.retryAfterMs) &&
+        retry.retryAfterMs > 0 &&
+        (retryDelayCapDisabled ||
+          (retryDelayCapMs !== undefined && retry.retryAfterMs <= retryDelayCapMs));
+      const honorStatedWait =
+        retry.retryDelaysMs === undefined && windowed && noFallbackAvailable && statedWaitWithinCap;
+      const delayMs = resolveTransientRetryDelayMs({
+        retryNumber: retryCount + 1,
+        retryAfterMs: retry.retryAfterMs,
+        retryDelaysMs: retry.retryDelaysMs,
+        rateLimit,
+        maxElapsedMs: sharedTpmFallback ? SHARED_TPM_FALLBACK_RETRY_TIME_MS : undefined,
+        elapsedMs: windowed && !honorStatedWait ? nowMs - retryWindowStartMs : undefined,
+      });
+      const reserveFallback =
+        !noFallbackAvailable &&
+        retry.reason !== "output_limit" &&
+        transientRetryBudget === undefined &&
+        !providerRequestTimeoutExplicit &&
+        !preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
+        params.timeoutMs > 0 &&
+        params.timeoutMs < MAX_TIMER_TIMEOUT_MS;
+      const remainingRetryMs = reserveFallback
+        ? params.timeoutMs / 2 - (nowMs - fallbackRunStartMonotonicMs)
+        : Infinity;
+      if (delayMs === undefined || delayMs >= remainingRetryMs) {
+        recordDecision("rejected", "retry_delay_unavailable");
+        const maxWindowMs = sharedTpmFallback
+          ? SHARED_TPM_FALLBACK_RETRY_TIME_MS
+          : MAX_TRANSIENT_RETRY_TIME_MS;
+        const windowRemainingMs = maxWindowMs - (nowMs - retryWindowStartMs);
+        const exceedsExplicitCap =
+          noFallbackAvailable &&
+          retryDelayCapMs !== undefined &&
+          retryDelayCapMs > MAX_TRANSIENT_RETRY_TIME_MS &&
+          retry.retryAfterMs !== undefined &&
+          retry.retryAfterMs > retryDelayCapMs;
+        const cause =
+          retry.retryAfterMs === Infinity
+            ? "floor exceeds representable time"
+            : windowed && exceedsExplicitCap && retry.retryAfterMs !== undefined
+              ? `provider-stated wait of ${Math.ceil(retry.retryAfterMs / 1000)}s exceeds retry.provider.maxRetryDelayMs=${retryDelayCapMs}`
+              : windowed &&
+                  retry.retryAfterMs !== undefined &&
+                  retry.retryAfterMs > windowRemainingMs
+                ? `provider-stated wait of ${Math.ceil(retry.retryAfterMs / 1000)}s exceeds the retry window`
+                : "window elapsed";
+        log.warn(
+          `transient retry ${cause} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${transientRetryCount}/${retryBudget} retries; stopping same-model retries`,
+        );
+        return false;
+      }
+      if (retry.reason !== "output_limit" && !honorStatedWait) {
+        transientRetryWindowStartMs = retryWindowStartMs;
+      }
+      if (rateLimit) {
+        try {
+          await maybeMarkAuthProfileFailure({
+            profileId: preparedRuntime.snapshot().lastProfileId,
+            reason: resolveProfileFailureReason("rate_limit", { transientRateLimit: true }),
+            modelId,
+            message: retry.message,
+            retryAfterMs: retry.retryAfterMs,
+          });
+        } catch (error) {
+          log.warn(`profile failure mark failed: ${String(error)}`);
+        }
+      }
+      params.abortSignal?.throwIfAborted();
+      const outputLimit = retry.reason === "output_limit";
+      const attempt = (outputLimit ? outputLimitRetryCount : retryCount) + 1;
+      const maxRetries = outputLimit
+        ? Math.min(retryBudget, MAX_OUTPUT_LIMIT_RETRIES)
+        : retryBudget;
+      if (outputLimit || log.isEnabled("debug")) {
+        log[outputLimit ? "warn" : "debug"](
+          `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}`,
+        );
+      }
+      try {
+        await retry.onRetry?.({
+          attempt,
+          maxRetries,
+          delayMs,
+          reason: retry.reason,
+        });
+      } catch {
+        log.warn("transient retry status callback failed; continuing retry");
+      }
+      params.abortSignal?.throwIfAborted();
+      const closeRetryWait = params.onRetryWait?.(
+        Date.now() + delayMs,
+        params.abortSignal,
+        rateLimit
+          ? { rateLimitStopMessage: renderRateLimitRecoveryStopped(retryCount) }
+          : undefined,
+      );
+      const sleepStartMs = monotonicNow();
+      let completed = false;
+      try {
+        let remainingMs = delayMs;
+        while (remainingMs > 0) {
+          const chunkMs = Math.min(remainingMs, RETRY_SLEEP_CHUNK_MS);
+          try {
+            await sleepWithAbort(chunkMs, params.abortSignal);
+          } catch (error) {
+            params.abortSignal?.throwIfAborted();
+            throw error;
+          }
+          remainingMs -= chunkMs;
+        }
+        completed = true;
+      } finally {
+        if (!completed) {
+          recordDecision("rejected", "wait_interrupted");
+        }
+        closeRetryWait?.(completed);
+      }
+      if (honorStatedWait && transientRetryWindowStartMs !== null) {
+        transientRetryWindowStartMs += Math.max(0, monotonicNow() - sleepStartMs);
+      }
+      transientRetryResumedAtMs = monotonicNow();
+      recordDecision("accepted", "backoff_completed");
       transientRetryCount += 1;
+      if (retry.reason === "output_limit") {
+        outputLimitRetryCount += 1;
+      }
       return true;
     },
   };

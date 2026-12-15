@@ -1,14 +1,20 @@
 {
   "id": "cloudflare-ai-gateway",
-  "icon": "https://cdn.simpleicons.org/cloudflare",
+  "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["cloudflare-ai-gateway"],
+  "providerNames": {
+    "cloudflare-ai-gateway": "Cloudflare AI Gateway"
+  },
   "modelPricing": {
     "providers": {
       "cloudflare-ai-gateway": {
+        "modelsDev": {
+          "passthroughProviderModel": true
+        },
         "openRouter": {
           "passthroughProviderModel": true
         },

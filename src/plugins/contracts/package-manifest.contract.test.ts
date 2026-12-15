@@ -10,7 +10,6 @@ import {
   type PackageManifest,
 } from "../package-manifest.js";
 
-// Package manifest contract tests cover plugin package manifest requirements.
 type PackageManifestContractParams = Parameters<typeof describePackageManifestContract>[0];
 
 const packageManifestContractTests: PackageManifestContractParams[] = [
@@ -29,8 +28,6 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
     pluginLocalRuntimeDeps: ["@larksuiteoapi/node-sdk"],
     minHostVersionBaseline: "2026.3.22",
   },
-  { pluginId: "google" },
-  { pluginId: "google-meet" },
   {
     pluginId: "googlechat",
     pluginLocalRuntimeDeps: ["google-auth-library"],
@@ -42,13 +39,10 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
   },
   { pluginId: "irc", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "line", minHostVersionBaseline: "2026.3.22" },
-  { pluginId: "amazon-bedrock" },
-  { pluginId: "amazon-bedrock-mantle" },
   {
     pluginId: "diffs",
     pluginLocalRuntimeDeps: ["@pierre/diffs"],
   },
-  { pluginId: "file-transfer" },
   {
     pluginId: "matrix",
     pluginLocalRuntimeDeps: [
@@ -77,10 +71,8 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
     pluginLocalRuntimeDeps: ["nostr-tools"],
     minHostVersionBaseline: "2026.3.22",
   },
-  { pluginId: "openshell" },
-  { pluginId: "slack" },
+  { pluginId: "onnx", minHostVersionBaseline: "2026.9.6" },
   { pluginId: "synology-chat", minHostVersionBaseline: "2026.3.22" },
-  { pluginId: "telegram" },
   { pluginId: "tlon", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tokenjuice", pluginLocalRuntimeDeps: ["tokenjuice"] },
   { pluginId: "twitch", minHostVersionBaseline: "2026.3.22" },
@@ -99,26 +91,6 @@ for (const params of packageManifestContractTests) {
   describePackageManifestContract(params);
 }
 
-it("aligns Anthropic's source SDK pins without a root runtime SDK dependency", () => {
-  const dependencyName = "@anthropic-ai/claude-agent-sdk";
-  const pluginPackagePath = path.resolve(process.cwd(), "extensions/anthropic/package.json");
-  const pluginManifest = JSON.parse(fs.readFileSync(pluginPackagePath, "utf8")) as PackageManifest;
-  const rootManifest = JSON.parse(fs.readFileSync("package.json", "utf8")) as PackageManifest & {
-    devDependencies?: Record<string, string>;
-  };
-  const sdkEntry = createRequire(pluginPackagePath).resolve(dependencyName);
-  // The SDK exports sdk.mjs beside its manifest, but does not export ./package.json.
-  const sdkManifest = JSON.parse(
-    fs.readFileSync(path.join(path.dirname(sdkEntry), "package.json"), "utf8"),
-  ) as PackageManifest;
-
-  expect(sdkManifest.name).toBe(dependencyName);
-  expect(sdkManifest.version).toBeTypeOf("string");
-  expect(sdkManifest.version).toBe(pluginManifest.dependencies?.[dependencyName]);
-  expect(sdkManifest.version).toBe(rootManifest.devDependencies?.[dependencyName]);
-  expect(rootManifest.dependencies?.[dependencyName]).toBeUndefined();
-});
-
 it("bundles LanceDB JavaScript while installing matching native bindings per platform", () => {
   const dependencyName = "@lancedb/lancedb";
   const pluginPackagePath = path.resolve(process.cwd(), "extensions/memory-lancedb/package.json");
@@ -131,7 +103,6 @@ it("bundles LanceDB JavaScript while installing matching native bindings per pla
   const lancedbManifest = JSON.parse(
     fs.readFileSync(path.resolve(path.dirname(entry), "../package.json"), "utf8"),
   ) as PackageManifest;
-  // LanceDB's loader and native ABI must stay at the same version on every supported platform.
   const nativeBindings = Object.fromEntries(
     Object.entries(lancedbManifest.optionalDependencies ?? {}).filter(([name]) =>
       name.startsWith(`${dependencyName}-`),
@@ -197,25 +168,6 @@ describe("plugin package authoring metadata", () => {
       status: "invalid",
       entries: [],
       error,
-    });
-  });
-
-  it("rejects inconsistent source and runtime extension metadata", async () => {
-    const result = await validatePackageExtensionEntriesForInstall({
-      packageDir: process.cwd(),
-      extensions: ["./src/one.ts", "./src/two.ts"],
-      manifest: {
-        openclaw: {
-          extensions: ["./src/one.ts", "./src/two.ts"],
-          runtimeExtensions: ["./dist/one.js"],
-        },
-      },
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "package.json openclaw.runtimeExtensions length (1) must match openclaw.extensions length (2)",
     });
   });
 

@@ -1,0 +1,33 @@
+import { vi } from "vitest";
+import type { createTalkClientGatewayControlOwner } from "../client-gateway-control.js";
+
+export function createBrowserConsultOwnerFixture(
+  params: Parameters<typeof createTalkClientGatewayControlOwner>[0],
+  observe: Pick<
+    ReturnType<typeof createTalkClientGatewayControlOwner>,
+    "activate" | "adoptProvider" | "close" | "control"
+  >,
+) {
+  let closeProvider: (() => Promise<void>) | undefined;
+  const runAgentConsult = Object.assign(
+    ({ prompt, signal = new AbortController().signal }: { prompt: string; signal?: AbortSignal }) =>
+      params.runAgentConsult({ question: prompt }, signal),
+    { claimAppend: params.runAgentConsult.claimAppend, steer: params.runAgentConsult.steer },
+  );
+  return {
+    signal: new AbortController().signal,
+    activate: observe.activate,
+    adoptProvider: async (close: () => Promise<void>) => {
+      closeProvider = close;
+      await observe.adoptProvider(close);
+    },
+    close: async () => {
+      await closeProvider?.();
+      await params.closeLogicalSession();
+      await observe.close();
+    },
+    assertOpen: vi.fn(),
+    control: observe.control,
+    runAgentConsult,
+  };
+}

@@ -9,7 +9,6 @@ import {
   type TestSessionMenu,
 } from "../app-sidebar.ts";
 
-/** Shared by the multi-select and new-group-dialog sidebar cases. */
 const MULTI_SELECT_KEYS = ["agent:main:main", "agent:main:a", "agent:main:b", "agent:main:c"];
 
 export function rowLink(sidebar: SidebarLifecycleState, key: string): HTMLAnchorElement {
@@ -49,14 +48,11 @@ export async function sessionMenu(sidebar: SidebarLifecycleState): Promise<TestS
   return menu;
 }
 
-export async function mountMultiSelect(methods?: string[] | null, patchManyError?: Error) {
+export async function mountMultiSelect(methods?: string[] | null) {
   const harness = createSessionsHarness("main", MULTI_SELECT_KEYS);
   const request = vi.fn((method: string, params?: unknown) => {
     if (method !== "sessions.patchMany") {
       return Promise.reject(new Error(`unexpected request: ${method}`));
-    }
-    if (patchManyError) {
-      return Promise.reject(patchManyError);
     }
     const patchParams = params as {
       targets: Array<{ key: string; agentId?: string }>;

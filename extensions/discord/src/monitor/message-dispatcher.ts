@@ -1,54 +1,49 @@
-// Discord plugin module dispatches inbound messages into the processing queue.
+import { Routes } from "discord-api-types/v10";
 import {
   createChannelInboundDebouncer,
+  resolveInboundDebounceMs,
   shouldDebounceTextInbound,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import {
+  createChannelRunQueue,
+  resolveChannelMessageSourceReplyDeliveryMode,
+} from "openclaw/plugin-sdk/channel-outbound";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
-import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Client } from "../internal/discord.js";
-import { buildDiscordInboundJob } from "./inbound-job.js";
-import type {
-  createDiscordIngressMonitor,
-  DiscordIngressDispatchResult,
-  DiscordIngressLifecycle,
-} from "./ingress.js";
+import { withDiscordRequestAuthority } from "../internal/request-authority.js";
+import type { DiscordIngressDispatchResult, DiscordIngressLifecycle } from "./ingress.js";
 import type { DiscordMessageEvent } from "./listeners.js";
+import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
 import { createDiscordAvatarResolver } from "./message-avatar.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import {
   hasDiscordMessageStickers,
   resolveDiscordReferencedReplyMessageId,
 } from "./message-forwarded.js";
-import { applyImplicitReplyBatchGate } from "./message-handler.batch-gate.js";
 import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
-import {
-  createDiscordMessageRunQueue,
-  type DiscordMessageRunQueueTestingHooks,
-} from "./message-run-queue.js";
 import { resolveDiscordMessageText } from "./message-text.js";
 import type { DiscordMonitorStatusSink } from "./status.js";
-
-type PreflightDiscordMessage =
-  typeof import("./message-handler.preflight.js").preflightDiscordMessage;
 
 type DiscordMessageHandlerParams = Omit<
   DiscordMessagePreflightParams,
   "ackReactionScope" | "groupPolicy" | "data" | "client"
 > & {
+  readPolicy?: DiscordLivePolicyReader;
   setStatus?: DiscordMonitorStatusSink;
   abortSignal?: AbortSignal;
-  testing?: DiscordMessageHandlerTestingHooks;
-};
-
-type DiscordMessageHandlerTestingHooks = DiscordMessageRunQueueTestingHooks & {
-  preflightDiscordMessage?: PreflightDiscordMessage;
-  createIngressMonitor?: typeof createDiscordIngressMonitor;
 };
 
 const loadMessagePreflightRuntime = createLazyRuntimeModule(
   () => import("./message-handler.preflight.js"),
+);
+
+const loadMessageProcessRuntime = createLazyRuntimeModule(
+  () => import("./message-handler.process.js"),
 );
 
 type DiscordMessageDispatcher = (
@@ -59,33 +54,89 @@ type DiscordMessageDispatcher = (
 
 type DiscordMessageDispatcherWithLifecycle = DiscordMessageDispatcher & {
   deactivate: () => Promise<void>;
+  notifyDeadLetter: (
+    data: DiscordMessageEvent,
+    client: Client,
+    signal: AbortSignal,
+  ) => Promise<void>;
 };
-
-function isNonEmptyString(value: string | undefined): value is string {
-  return typeof value === "string" && value.length > 0;
-}
 
 export function createDiscordMessageDispatcher(
   params: DiscordMessageHandlerParams,
 ): DiscordMessageDispatcherWithLifecycle {
-  const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({
-    providerConfigPresent: params.cfg.channels?.discord !== undefined,
-    groupPolicy: params.discordConfig?.groupPolicy,
-    defaultGroupPolicy: params.cfg.channels?.defaults?.groupPolicy,
-  });
-  const ackReactionScope =
-    params.discordConfig?.ackReactionScope ??
-    params.cfg.messages?.ackReactionScope ??
-    "group-mentions";
-  const preflightDiscordMessageImpl = params.testing?.preflightDiscordMessage;
-  const messageRunQueue = createDiscordMessageRunQueue({
-    runtime: params.runtime,
+  const readPolicy =
+    params.readPolicy ??
+    createDiscordLivePolicyReader({
+      ...params,
+      discordConfig: {
+        ...params.discordConfig,
+        dmPolicy: params.dmPolicy,
+        allowFrom: params.allowFrom,
+        guilds: params.guildEntries,
+        dm: {
+          ...params.discordConfig?.dm,
+          enabled: params.dmEnabled,
+          groupEnabled: params.groupDmEnabled,
+          groupChannels: params.groupDmChannels,
+        },
+      },
+      resolvedAllowlist: { guildEntries: params.guildEntries, allowFrom: params.allowFrom },
+    });
+  const readConfig = createRuntimeConfigReader(params.cfg);
+  const skippedCleanup = new Set<() => Promise<void>>();
+  const runQueue = createChannelRunQueue({
     setStatus: params.setStatus,
     abortSignal: params.abortSignal,
-    testing: params.testing,
+    onError: (error) => {
+      params.runtime.error(danger(`discord message run failed: ${String(error)}`));
+    },
   });
+  let lifecycleActive = !params.abortSignal?.aborted;
+  const pendingTasks = new Set<Promise<void>>();
+  const onAbort = () => void cleanupSkippedQueuedMessages();
+
+  async function cleanupSkippedQueuedMessages() {
+    params.abortSignal?.removeEventListener("abort", onAbort);
+    if (!lifecycleActive && skippedCleanup.size === 0) {
+      return;
+    }
+    lifecycleActive = false;
+    const cleanups = [...skippedCleanup];
+    skippedCleanup.clear();
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
+  }
+
+  if (params.abortSignal?.aborted) {
+    void cleanupSkippedQueuedMessages();
+  } else {
+    params.abortSignal?.addEventListener("abort", onAbort, { once: true });
+  }
   const dispatcherShutdown = new AbortController();
   const avatarResolver = createDiscordAvatarResolver();
+  const preflightMessage = async (
+    data: DiscordMessageEvent,
+    client: Client,
+    options: Pick<DiscordMessagePreflightParams, "abortSignal" | "batch" | "turnAdoptionLifecycle">,
+  ) => {
+    const policy = await readPolicy();
+    const { preflightDiscordMessage } = await loadMessagePreflightRuntime();
+    return await preflightDiscordMessage({
+      ...params,
+      ...policy,
+      ...options,
+      readPolicy,
+      isPolicyCurrent: policy.isCurrent,
+      avatarResolver,
+      ackReactionScope:
+        params.discordConfig?.ackReactionScope ??
+        policy.cfg.messages?.ackReactionScope ??
+        "group-mentions",
+      data,
+      client,
+    });
+  };
 
   type DiscordDebounceEntry = {
     data: DiscordMessageEvent;
@@ -93,29 +144,18 @@ export function createDiscordMessageDispatcher(
     abortSignal?: AbortSignal;
     turnAdoptionLifecycle?: DiscordIngressLifecycle;
     debounceKey?: string;
+    prepared?: Awaited<
+      ReturnType<typeof import("./message-debounce.js").prepareDiscordDebounceSource>
+    >;
   };
   const pendingDebounceEntries = new Set<DiscordDebounceEntry>();
   const pendingCancellationSettlements = new Set<Promise<void>>();
-  const resolveDebounceKey = (entry: DiscordDebounceEntry) => {
-    const message = entry.data.message;
-    const authorId = entry.data.author?.id;
-    if (!message || !authorId) {
-      return null;
-    }
-    const channelId = resolveDiscordMessageChannelId({
-      message,
-      eventChannelId: entry.data.channel_id,
-    });
-    if (!channelId) {
-      return null;
-    }
-    const replyTargetId = resolveDiscordReferencedReplyMessageId(message);
-    return `discord:${params.accountId}:${channelId}:${authorId}:reply:${replyTargetId ?? "none"}`;
-  };
   const { debouncer } = createChannelInboundDebouncer<DiscordDebounceEntry>({
     cfg: params.cfg,
     channel: "discord",
-    buildKey: resolveDebounceKey,
+    resolveDebounceMs: () => resolveInboundDebounceMs({ cfg: readConfig(), channel: "discord" }),
+    buildKey: (entry) => entry.debounceKey,
+    canAppend: (entry, pending) => !entry.prepared?.separate && !pending.at(-1)?.prepared?.separate,
     shouldDebounce: (entry) => {
       const message = entry.data.message;
       if (!message) {
@@ -150,75 +190,17 @@ export function createDiscordMessageDispatcher(
             return;
           }
           try {
-            if (entries.length === 1) {
-              const preflight =
-                preflightDiscordMessageImpl ??
-                (await loadMessagePreflightRuntime()).preflightDiscordMessage;
-              const ctx = await preflight({
-                ...params,
-                avatarResolver,
-                ackReactionScope,
-                groupPolicy,
-                abortSignal,
-                data: last.data,
-                client: last.client,
-                turnAdoptionLifecycle: admissionLifecycle,
-              });
-              if (abortSignal?.aborted) {
-                await ingress.cancel();
-                return;
-              }
-              if (!ctx) {
-                await ingress.settle();
-                return;
-              }
-              applyImplicitReplyBatchGate(ctx, params.replyToMode, false);
-              messageRunQueue.enqueue(buildDiscordInboundJob(ctx, { ingressSettlement: ingress }));
-              return;
-            }
-            const combinedBaseText = entries
-              .map((entry) =>
-                resolveDiscordMessageText(entry.data.message, { includeForwarded: false }),
-              )
-              .filter(Boolean)
-              .join("\n");
-            const syntheticMessage = Object.create(Object.getPrototypeOf(last.data.message), {
-              ...Object.getOwnPropertyDescriptors(last.data.message),
-              content: { value: combinedBaseText, enumerable: true, configurable: true },
-              attachments: { value: [], enumerable: true, configurable: true },
-              message_snapshots: {
-                value: (last.data.message as { message_snapshots?: unknown }).message_snapshots,
-                enumerable: true,
-                configurable: true,
-              },
-              messageSnapshots: {
-                value: (last.data.message as { messageSnapshots?: unknown }).messageSnapshots,
-                enumerable: true,
-                configurable: true,
-              },
-              rawData: {
-                value: { ...(last.data.message as { rawData?: Record<string, unknown> }).rawData },
-                enumerable: true,
-                configurable: true,
-              },
-            }) as DiscordMessageEvent["message"];
-            const syntheticData: DiscordMessageEvent = {
-              ...last.data,
-              message: syntheticMessage,
-            };
-            const preflight =
-              preflightDiscordMessageImpl ??
-              (await loadMessagePreflightRuntime()).preflightDiscordMessage;
-            const ctx = await preflight({
-              ...params,
-              avatarResolver,
-              ackReactionScope,
-              groupPolicy,
+            const ctx = await racePromiseWithAbortSignal(
+              () =>
+                preflightMessage(last.data, last.client, {
+                  abortSignal,
+                  batch: entries.map(
+                    (entry) => entry.prepared?.source ?? { message: entry.data.message },
+                  ),
+                  turnAdoptionLifecycle: admissionLifecycle,
+                }),
               abortSignal,
-              data: syntheticData,
-              client: last.client,
-              turnAdoptionLifecycle: admissionLifecycle,
-            });
+            );
             if (abortSignal?.aborted) {
               await ingress.cancel();
               return;
@@ -227,19 +209,60 @@ export function createDiscordMessageDispatcher(
               await ingress.settle();
               return;
             }
-            applyImplicitReplyBatchGate(ctx, params.replyToMode, true);
-            const ids = entries.map((entry) => entry.data.message?.id).filter(isNonEmptyString);
-            if (ids.length > 0) {
-              const ctxBatch = ctx as typeof ctx & {
-                MessageSids?: string[];
-                MessageSidFirst?: string;
-                MessageSidLast?: string;
-              };
-              ctxBatch.MessageSids = ids;
-              ctxBatch.MessageSidFirst = ids[0];
-              ctxBatch.MessageSidLast = ids[ids.length - 1];
+            const { promise: pending, resolve: resolvePending } = createDeferred();
+            pendingTasks.add(pending);
+            const settlePending = () => {
+              pendingTasks.delete(pending);
+              resolvePending();
+            };
+            const cleanupSkipped = async () => {
+              try {
+                await ingress.cancel();
+              } catch (error) {
+                try {
+                  params.runtime.error(
+                    danger(`discord queued message cleanup failed: ${String(error)}`),
+                  );
+                } catch {}
+              } finally {
+                settlePending();
+              }
+            };
+            if (!lifecycleActive) {
+              void cleanupSkipped();
+              return;
             }
-            messageRunQueue.enqueue(buildDiscordInboundJob(ctx, { ingressSettlement: ingress }));
+            skippedCleanup.add(cleanupSkipped);
+            runQueue.enqueue(ctx.message.id, async ({ lifecycleSignal }) => {
+              skippedCleanup.delete(cleanupSkipped);
+              try {
+                const processAbortSignal =
+                  ctx.abortSignal && lifecycleSignal
+                    ? AbortSignal.any([ctx.abortSignal, lifecycleSignal])
+                    : (ctx.abortSignal ?? lifecycleSignal);
+                try {
+                  await racePromiseWithAbortSignal(async () => {
+                    const { processDiscordMessage } = await loadMessageProcessRuntime();
+                    await processDiscordMessage({ ...ctx, abortSignal: processAbortSignal });
+                  }, processAbortSignal);
+                  if (processAbortSignal?.aborted) {
+                    await ingress.cancel();
+                  } else {
+                    await ingress.settle();
+                  }
+                } catch (error) {
+                  if (processAbortSignal?.aborted) {
+                    await ingress.cancel();
+                  } else {
+                    await ingress.abandon(error);
+                    throw error;
+                  }
+                }
+              } finally {
+                settlePending();
+              }
+            });
+            await pending;
           } catch (error) {
             if (abortSignal?.aborted) {
               await ingress.cancel();
@@ -276,49 +299,62 @@ export function createDiscordMessageDispatcher(
     client: Client,
     options?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: DiscordIngressLifecycle },
   ): Promise<DiscordIngressDispatchResult> => {
+    const abortSignal = options?.abortSignal
+      ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
+      : dispatcherShutdown.signal;
     try {
-      if (dispatcherShutdown.signal.aborted || options?.abortSignal?.aborted) {
-        // Shutdown/abort before dispatch must NOT complete: completing
-        // tombstones a message that never ran, and a restarted drain would
-        // skip it forever. Retryable releases the claim for replay.
-        const reason = dispatcherShutdown.signal.aborted
-          ? (dispatcherShutdown.signal.reason ?? new Error("discord dispatcher shut down"))
-          : (options?.abortSignal?.reason ?? new Error("discord dispatch aborted"));
-        if (options?.turnAdoptionLifecycle) {
-          await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();
-          return { kind: "deferred" };
-        }
-        return { kind: "failed-retryable", error: reason };
-      }
-      // Filter bot-own messages before they enter the debounce queue.
-      // The same check exists in preflightDiscordMessage(), but by that point
-      // the message has already consumed debounce capacity and blocked
-      // legitimate user messages. On active servers this causes cumulative
-      // slowdown (see #15874).
+      abortSignal.throwIfAborted();
       const msgAuthorId = data.message?.author?.id ?? data.author?.id;
       if (params.botUserId && msgAuthorId === params.botUserId) {
         return { kind: "completed" };
       }
-      const abortSignal = options?.abortSignal
-        ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
-        : dispatcherShutdown.signal;
       const entry: DiscordDebounceEntry = {
         data,
         client,
         abortSignal,
         turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
       };
-      const debounceKey = resolveDebounceKey(entry);
-      if (debounceKey) {
-        entry.debounceKey = debounceKey;
+      const channelId =
+        data.message &&
+        resolveDiscordMessageChannelId({ message: data.message, eventChannelId: data.channel_id });
+      const author = data.author;
+      if (channelId && author?.id) {
+        const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
+        entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
+        if (data.guild_id && debouncer.shouldBuffer(entry)) {
+          entry.prepared = await racePromiseWithAbortSignal(async () => {
+            const { prepareDiscordDebounceSource } = await import("./message-debounce.js");
+            const { guildEntries, cfg, discordConfig } = await readPolicy();
+            return await prepareDiscordDebounceSource(
+              {
+                author,
+                data,
+                client,
+                abortSignal,
+                cfg,
+                discordConfig,
+                accountId: params.accountId,
+                guildEntries,
+                botUserId: params.botUserId,
+              },
+              channelId,
+              replyTargetId,
+            );
+          }, abortSignal);
+          abortSignal.throwIfAborted();
+        }
         pendingDebounceEntries.add(entry);
       }
       await debouncer.enqueue(entry);
-      if (options?.turnAdoptionLifecycle) {
-        return { kind: "deferred" };
-      }
-      return { kind: "completed" };
+      return { kind: options?.turnAdoptionLifecycle ? "deferred" : "completed" };
     } catch (err) {
+      if (abortSignal.aborted) {
+        if (options?.turnAdoptionLifecycle) {
+          await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();
+          return { kind: "deferred" };
+        }
+        return { kind: "failed-retryable", error: abortSignal.reason };
+      }
       params.runtime.error(danger(`handler failed: ${String(err)}`));
       if (options?.turnAdoptionLifecycle) {
         throw err;
@@ -330,6 +366,56 @@ export function createDiscordMessageDispatcher(
   const handler: DiscordMessageDispatcherWithLifecycle = (data, client, options) => {
     const result = dispatchMessage(data, client, options);
     return options?.turnAdoptionLifecycle ? result : result.then(() => undefined);
+  };
+
+  handler.notifyDeadLetter = async (data, client, signal) => {
+    const abortSignal = AbortSignal.any([
+      signal,
+      dispatcherShutdown.signal,
+      ...(params.abortSignal ? [params.abortSignal] : []),
+    ]);
+    const ctx = await preflightMessage(data, client, { abortSignal });
+    if (!ctx) {
+      params.runtime.error(
+        danger(
+          `discord ingress: dead-letter notice suppressed for ${data.message.id} (access or reply policy denied, or authority expired)`,
+        ),
+      );
+      return;
+    }
+    const assertCurrent = () => {
+      abortSignal.throwIfAborted();
+      if (!lifecycleActive || ctx.isPolicyCurrent?.() !== true) {
+        throw new Error("discord dead-letter notice suppressed: access authority expired");
+      }
+      if (
+        resolveChannelMessageSourceReplyDeliveryMode({
+          cfg: readConfig(),
+          ctx: {
+            ChatType: ctx.isDirectMessage
+              ? "direct"
+              : ctx.isGroupDm
+                ? "group"
+                : ctx.isGuildMessage
+                  ? "channel"
+                  : undefined,
+            InboundEventKind: ctx.inboundEventKind,
+          },
+        }) === "message_tool_only"
+      ) {
+        throw new Error("discord dead-letter notice suppressed: source-reply policy");
+      }
+    };
+    assertCurrent();
+    await withDiscordRequestAuthority(assertCurrent, () =>
+      client.rest.post(Routes.channelMessages(ctx.messageChannelId), {
+        body: {
+          content: "⚠️ Couldn't process this message after repeated failures. Please try again.",
+          message_reference: { message_id: data.message.id, fail_if_not_exists: false },
+          allowed_mentions: { parse: [], replied_user: false },
+        },
+      }),
+    );
   };
 
   handler.deactivate = async () => {
@@ -344,8 +430,10 @@ export function createDiscordMessageDispatcher(
     }
     pendingDebounceEntries.clear();
     await Promise.allSettled(pendingCancellationSettlements);
+    runQueue.deactivate();
+    await cleanupSkippedQueuedMessages();
     await debouncer.drain();
-    await messageRunQueue.deactivate();
+    await Promise.allSettled(pendingTasks);
   };
 
   return handler;

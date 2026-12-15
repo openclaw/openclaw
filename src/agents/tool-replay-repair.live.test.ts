@@ -1,23 +1,20 @@
-// Live tool replay repair tests validate repaired historical transcripts across
-// selected real model providers.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
-import { discoverAuthStorage, discoverModels } from "./agent-model-discovery.js";
+import { discoverAuthStorageFacts, discoverModelsAsync } from "./agent-model-discovery.js";
 import { resolveDefaultAgentDir } from "./agent-scope.js";
 import { sanitizeSessionHistory } from "./embedded-agent-runner/replay-history.js";
 import {
+  extractLiveResponseText,
   completeSimpleWithTimeout,
   isLiveProfileKeyModeEnabled,
   isLiveTestEnabled,
   logLiveProgress,
   readLiveTestConfig,
   resolveLiveCredentialPrecedence,
-  type CompleteSimpleContent,
 } from "./live-test-helpers.js";
 import { getApiKeyForModelCore, requireApiKey } from "./model-auth.js";
 import { ensureOpenClawModelsJson } from "./models-config.js";
@@ -105,18 +102,11 @@ function createNoopTools() {
 }
 
 function replayValidationTools(model: Model) {
-  // Responses-family providers may force or reject fresh tool-choice policy
-  // when tools are present. These probes validate repaired historical transcript
-  // shape, not new tool invocation.
   return isOpenAIResponsesFamily(model.api) ? undefined : createNoopTools();
 }
 
 function buildReplayMessages(model: Model): AgentMessage[] {
   const now = Date.now();
-  // Gemini source metadata deliberately simulates a model switch from a
-  // provider-owned transcript. That forces the same id sanitization and replay
-  // repair path that failed in real session replays, not just the happy path for
-  // a same-provider synthetic fixture.
   const source =
     model.provider === "google"
       ? {
@@ -221,16 +211,6 @@ function assistantToolCallIds(message: AgentMessage): string[] {
   return ids;
 }
 
-function responseText(content: CompleteSimpleContent): string {
-  const parts: string[] = [];
-  for (const block of content) {
-    if (block.type === "text") {
-      parts.push(block.text.trim());
-    }
-  }
-  return parts.join(" ").trim();
-}
-
 function isKnownLiveBlocker(errorMessage: string): boolean {
   return (
     /not supported when using codex with a chatgpt account/i.test(errorMessage) ||
@@ -238,47 +218,76 @@ function isKnownLiveBlocker(errorMessage: string): boolean {
   );
 }
 
+async function prepareLiveTarget(target: TargetModelRef) {
+  const cfg = await readLiveTestConfig();
+  await ensureOpenClawModelsJson(cfg);
+
+  const agentDir = resolveDefaultAgentDir(cfg);
+  const { authStorage } = await discoverAuthStorageFacts(agentDir);
+  const modelRegistry = await discoverModelsAsync(authStorage, agentDir);
+  const model =
+    (modelRegistry.find(target.provider, target.modelId) as Model | null) ??
+    createDirectTargetModel(target);
+
+  if (!model) {
+    logProgress(`[tool-replay-repair] model missing from registry: ${target.ref}`);
+    return undefined;
+  }
+
+  let apiKeyInfo;
+  try {
+    apiKeyInfo = await getApiKeyForModelCore({
+      model,
+      cfg,
+      credentialPrecedence: resolveLiveCredentialPrecedence(model.provider, REQUIRE_PROFILE_KEYS),
+    });
+  } catch (error) {
+    logProgress(`[tool-replay-repair] skip ${target.ref} (${String(error)})`);
+    return undefined;
+  }
+
+  if (REQUIRE_PROFILE_KEYS && !apiKeyInfo.source.startsWith("profile:")) {
+    logProgress(
+      `[tool-replay-repair] skip ${target.ref} (non-profile credential source: ${apiKeyInfo.source})`,
+    );
+    return undefined;
+  }
+  return { model, apiKeyInfo };
+}
+
+async function completeReplay(
+  model: Model,
+  apiKeyInfo: Awaited<ReturnType<typeof getApiKeyForModelCore>>,
+  messages: Context["messages"],
+) {
+  const response = await completeSimpleWithTimeout(
+    model,
+    {
+      systemPrompt: "You are a concise assistant. Follow the user's instruction exactly.",
+      messages,
+      tools: replayValidationTools(model),
+    },
+    { apiKey: requireApiKey(apiKeyInfo, model.provider), reasoning: "low", maxTokens: 96 },
+    120_000,
+  );
+  const text = extractLiveResponseText(response.content);
+  const errorMessage =
+    typeof (response as { errorMessage?: unknown }).errorMessage === "string"
+      ? ((response as { errorMessage?: string }).errorMessage ?? "")
+      : "";
+  return { response, text, errorMessage };
+}
+
 describeLive("tool replay repair live", () => {
   for (const target of TARGET_MODEL_REFS) {
     it(
       `accepts repaired displaced and missing tool results with ${target.ref}`,
       async () => {
-        const cfg = await readLiveTestConfig();
-        await ensureOpenClawModelsJson(cfg);
-
-        const agentDir = resolveDefaultAgentDir(cfg);
-        const authStorage = discoverAuthStorage(agentDir);
-        const modelRegistry = discoverModels(authStorage, agentDir);
-        const model =
-          (modelRegistry.find(target.provider, target.modelId) as Model | null) ??
-          createDirectTargetModel(target);
-
-        if (!model) {
-          logProgress(`[tool-replay-repair] model missing from registry: ${target.ref}`);
+        const prepared = await prepareLiveTarget(target);
+        if (!prepared) {
           return;
         }
-
-        let apiKeyInfo;
-        try {
-          apiKeyInfo = await getApiKeyForModelCore({
-            model,
-            cfg,
-            credentialPrecedence: resolveLiveCredentialPrecedence(
-              model.provider,
-              REQUIRE_PROFILE_KEYS,
-            ),
-          });
-        } catch (error) {
-          logProgress(`[tool-replay-repair] skip ${target.ref} (${String(error)})`);
-          return;
-        }
-
-        if (REQUIRE_PROFILE_KEYS && !apiKeyInfo.source.startsWith("profile:")) {
-          logProgress(
-            `[tool-replay-repair] skip ${target.ref} (non-profile credential source: ${apiKeyInfo.source})`,
-          );
-          return;
-        }
+        const { model, apiKeyInfo } = prepared;
 
         logProgress(`[tool-replay-repair] target=${target.ref} auth source=${apiKeyInfo.source}`);
         const sanitized = await sanitizeSessionHistory({
@@ -304,9 +313,6 @@ describeLive("tool replay repair live", () => {
           sanitized.slice(2, 5).map((message) => (message as { toolCallId?: string }).toolCallId),
         ).toEqual(assistantToolCallIds(assistantMessage));
 
-        // These assertions are the model-visible contract: OpenAI Responses
-        // gets Codex-compatible "aborted" outputs, while Gemini proves the
-        // generic repair does not leak OpenAI wording into other providers.
         const insertedTexts = sanitized.slice(3, 5).map(syntheticToolResultText);
         if (isOpenAIResponsesFamily(model.api)) {
           expect(insertedTexts).toEqual(["aborted", "aborted"]);
@@ -314,29 +320,11 @@ describeLive("tool replay repair live", () => {
           expect(insertedTexts).not.toContain("aborted");
         }
 
-        // Sending the repaired transcript to the real model is the live proof:
-        // providers reject malformed tool-call adjacency before generation, so
-        // any non-error response here validates the repair shape end to end.
-        const response = await completeSimpleWithTimeout(
+        const { response, text, errorMessage } = await completeReplay(
           model,
-          {
-            systemPrompt: "You are a concise assistant. Follow the user's instruction exactly.",
-            messages: sanitized as never,
-            tools: replayValidationTools(model),
-          },
-          {
-            apiKey: requireApiKey(apiKeyInfo, model.provider),
-            reasoning: "low",
-            maxTokens: 96,
-          },
-          120_000,
+          apiKeyInfo,
+          sanitized as never,
         );
-
-        const text = responseText(response.content);
-        const errorMessage =
-          typeof (response as { errorMessage?: unknown }).errorMessage === "string"
-            ? ((response as { errorMessage?: string }).errorMessage ?? "")
-            : "";
         if (errorMessage && isKnownLiveBlocker(errorMessage)) {
           logProgress(`[tool-replay-repair] skip ${target.ref} (${errorMessage})`);
           return;
@@ -353,70 +341,21 @@ describeLive("tool replay repair live", () => {
     it(
       `accepts transport replay after dropping aborted assistant tool calls with ${target.ref}`,
       async () => {
-        const cfg = await readLiveTestConfig();
-        await ensureOpenClawModelsJson(cfg);
-
-        const agentDir = resolveDefaultAgentDir(cfg);
-        const authStorage = discoverAuthStorage(agentDir);
-        const modelRegistry = discoverModels(authStorage, agentDir);
-        const model =
-          (modelRegistry.find(target.provider, target.modelId) as Model | null) ??
-          createDirectTargetModel(target);
-
-        if (!model) {
-          logProgress(`[tool-replay-repair] model missing from registry: ${target.ref}`);
+        const prepared = await prepareLiveTarget(target);
+        if (!prepared) {
           return;
         }
-
-        let apiKeyInfo;
-        try {
-          apiKeyInfo = await getApiKeyForModelCore({
-            model,
-            cfg,
-            credentialPrecedence: resolveLiveCredentialPrecedence(
-              model.provider,
-              REQUIRE_PROFILE_KEYS,
-            ),
-          });
-        } catch (error) {
-          logProgress(`[tool-replay-repair] skip ${target.ref} (${String(error)})`);
-          return;
-        }
-
-        if (REQUIRE_PROFILE_KEYS && !apiKeyInfo.source.startsWith("profile:")) {
-          logProgress(
-            `[tool-replay-repair] skip ${target.ref} (non-profile credential source: ${apiKeyInfo.source})`,
-          );
-          return;
-        }
+        const { model, apiKeyInfo } = prepared;
 
         const transformed = transformTransportMessages(buildAbortedTransportMessages(model), model);
         expect(transformed.map((message) => message.role)).toEqual(["user"]);
         expect(JSON.stringify(transformed)).not.toContain("call_transport_aborted");
 
-        // This is the transport replay regression proof: providers reject
-        // assistant(tool_call)->user replays without a matching result, so the
-        // dropped transcript must still be accepted by real model APIs.
-        const response = await completeSimpleWithTimeout(
+        const { response, text, errorMessage } = await completeReplay(
           model,
-          {
-            systemPrompt: "You are a concise assistant. Follow the user's instruction exactly.",
-            messages: transformed as never,
-            tools: replayValidationTools(model),
-          },
-          {
-            apiKey: requireApiKey(apiKeyInfo, model.provider),
-            reasoning: "low",
-            maxTokens: 96,
-          },
-          120_000,
+          apiKeyInfo,
+          transformed as never,
         );
-
-        const text = responseText(response.content);
-        const errorMessage =
-          typeof (response as { errorMessage?: unknown }).errorMessage === "string"
-            ? ((response as { errorMessage?: string }).errorMessage ?? "")
-            : "";
         if (errorMessage && isKnownLiveBlocker(errorMessage)) {
           logProgress(`[tool-replay-repair] skip ${target.ref} (${errorMessage})`);
           return;

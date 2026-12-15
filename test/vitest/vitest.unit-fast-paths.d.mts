@@ -10,9 +10,9 @@ export type UnitFastAnalysisOptions = {
 };
 
 export const forcedUnitFastTestFiles: string[];
-export function classifyUnitFastTestFileContent(source: string): string[];
 export function collectUnitFastTestCandidates(cwd?: string): string[];
 export function collectBroadUnitFastTestCandidates(cwd?: string): string[];
+export function prepareUnitFastTestFileInventory(files: string[]): void;
 export function collectUnitFastTestFileAnalysis(
   cwd?: string,
   options?: UnitFastAnalysisOptions,

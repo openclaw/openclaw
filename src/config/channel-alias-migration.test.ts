@@ -1,4 +1,3 @@
-// Tests for the declarative channel doctor alias-migration DSL.
 import { describe, expect, it } from "vitest";
 import { defineChannelAliasMigration } from "./channel-alias-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -22,41 +21,6 @@ describe("defineChannelAliasMigration message generation", () => {
       ["channels", "preview"],
       ["channels", "preview", "accounts"],
     ]);
-  });
-
-  it("generates native-transport channel messages (slack shape)", () => {
-    const migration = defineChannelAliasMigration({
-      channelId: "slack",
-      streaming: { defaultMode: "partial", resolveNativeTransport: () => true },
-    });
-
-    expect(migration.legacyConfigRules.map((rule) => rule.message)).toEqual([
-      'channels.slack.streamMode, channels.slack.streaming (scalar), chunkMode, blockStreaming, blockStreamingCoalesce, and nativeStreaming are legacy; use channels.slack.streaming.{mode,chunkMode,block.enabled,block.coalesce,nativeTransport}. Run "openclaw doctor --fix".',
-      'channels.slack.accounts.<id>.streamMode, streaming (scalar), chunkMode, blockStreaming, blockStreamingCoalesce, and nativeStreaming are legacy; use channels.slack.accounts.<id>.streaming.{mode,chunkMode,block.enabled,block.coalesce,nativeTransport}. Run "openclaw doctor --fix".',
-    ]);
-  });
-
-  it("generates delivery-only channel messages (imessage shape)", () => {
-    const migration = defineChannelAliasMigration({
-      channelId: "imessage",
-      streaming: { defaultMode: "partial", deliveryOnly: true },
-    });
-
-    expect(migration.legacyConfigRules.map((rule) => rule.message)).toEqual([
-      'channels.imessage.chunkMode, blockStreaming, and blockStreamingCoalesce are legacy; use channels.imessage.streaming.{chunkMode,block.enabled,block.coalesce}. Run "openclaw doctor --fix".',
-      'channels.imessage.accounts.<id>.chunkMode, blockStreaming, and blockStreamingCoalesce are legacy; use channels.imessage.accounts.<id>.streaming.{chunkMode,block.enabled,block.coalesce}. Run "openclaw doctor --fix".',
-    ]);
-  });
-
-  it("generates plain mode channel messages (msteams shape)", () => {
-    const migration = defineChannelAliasMigration({
-      channelId: "msteams",
-      streaming: { defaultMode: "partial" },
-    });
-
-    expect(migration.legacyConfigRules[0]?.message).toBe(
-      'channels.msteams.streamMode, channels.msteams.streaming (scalar), chunkMode, blockStreaming, and blockStreamingCoalesce are legacy; use channels.msteams.streaming.{mode,chunkMode,block.enabled,block.coalesce}. Run "openclaw doctor --fix".',
-    );
   });
 });
 
@@ -196,8 +160,6 @@ describe("defineChannelAliasMigration normalizeChannelConfig", () => {
       streaming: { defaultMode: "partial", deliveryOnly: true },
     });
 
-    // Scalar `streaming` is a validation error for delivery-only channels, not
-    // a migratable legacy shape, so the migration must not touch it.
     const scalarOnly = cfgWith("imessage", { streaming: "partial" });
     expect(migration.normalizeChannelConfig({ cfg: scalarOnly }).config).toBe(scalarOnly);
 

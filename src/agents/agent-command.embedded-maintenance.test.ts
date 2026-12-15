@@ -1,208 +1,76 @@
-/** Tests proactive embedded maintenance and final-reply lifecycle safety. */
-import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import {
   agentCommand,
-  agentCommandFromGatewayIngress,
   compactionTestRuntime,
   compactionTestState as state,
   findCompactionSessionEntry as findStoredSessionEntry,
   makeCompactionResult as makeResult,
-  readCompactionLifecyclePhases as readLifecyclePhases,
   registerAgentCommandCompactionTestHooks,
   requireCompactionStorePath as requireStorePath,
   COMPACTION_ERROR,
-  GATEWAY_INGRESS_ARGS,
 } from "./agent-command.compaction.test-support.js";
-import type { EmbeddedAgentRunResult } from "./embedded-agent.js";
+import { runAgentAttempt } from "./command/attempt-execution.js";
+import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import * as sessionMaintenance from "./session-maintenance/run.js";
 
 const {
-  appendTranscriptEvent,
-  appendTranscriptMessage,
   createAgentRunRestartAbortError,
   loadSessionEntry,
-  loadTranscriptEvents,
   patchSessionEntryCore,
-  replaceSessionEntry,
   rotateAgentEventLifecycleGeneration,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
 describe("agentCommand embedded maintenance", () => {
-  it("compacts persisted embedded turns before final delivery with memory flush disabled", async () => {
-    const storePath = requireStorePath();
-    const sessionId = "embedded-proactive-compaction";
-    const successorSessionId = "embedded-proactive-successor";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    const model = "gpt-5.6-luna";
-    const text = "answer generated before proactive compaction";
-    state.cfg = {
-      ...state.cfg,
-      agents: {
-        defaults: {
-          model: { primary: `openai/${model}` },
-          models: { [`openai/${model}`]: {} },
-          compaction: { mode: "safeguard", memoryFlush: { enabled: false } },
-        },
-      },
-      models: {
-        providers: {
-          openai: {
-            baseUrl: "https://example.test",
-            api: "openai-responses",
-            models: [
-              {
-                id: model,
-                name: "GPT-5.6 Luna",
-                reasoning: false,
-                input: ["text"],
-                contextWindow: 1_050_000,
-                maxTokens: 128_000,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
-          },
-        },
-      },
-    };
-    await replaceSessionEntry(
-      { sessionKey, storePath },
-      { sessionId, updatedAt: Date.now(), compactionCount: 4 },
-    );
-    const lastCallUsage = {
-      input: 3,
-      output: 26,
-      cacheRead: 904_813,
-      cacheWrite: 53,
-      total: 904_895,
-    };
-    const completed = makeResult({ sessionId, text, runner: "embedded" });
-    completed.meta.agentMeta = {
-      sessionId,
-      provider: "openai",
-      model,
-      agentHarnessId: "openclaw",
-      contextTokens: 922_000,
-      promptTokens: 904_869,
-      usage: lastCallUsage,
-      lastCallUsage,
-    };
-    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-      await params.userTurnTranscriptRecorder?.persistApproved();
-      await appendTranscriptMessage(
-        { agentId: "main", sessionId, sessionKey, storePath },
+  it.each([
+    { spawnedBy: "agent:main:parent", profile: "selected-human" },
+    { spawnedBy: undefined, profile: undefined },
+  ])(
+    "hands the successful foreground prompt profile to maintenance (spawnedBy=$spawnedBy)",
+    async ({ spawnedBy, profile }) => {
+      const sessionId = "maintenance-profile";
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      await compactionTestRuntime.replaceSessionEntry(
+        { sessionKey, storePath: requireStorePath() },
         {
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text }],
-            api: "openai-responses",
-            provider: "openai",
-            model,
-            stopReason: "stop",
-            timestamp: Date.now(),
-            usage: {
-              ...lastCallUsage,
-              totalTokens: lastCallUsage.total,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-          },
-          cwd: state.workspaceDir,
+          sessionId,
+          updatedAt: Date.now(),
+          createdActor: { type: "human", source: "profile", id: "selected-human" },
+          spawnedBy,
         },
       );
-      params.onSuccessfulAuthProfile?.({
-        authProfileId: "openai:completed",
-        authProfileIdSource: "user",
-      });
-      return completed;
-    });
-    state.runSessionCompactionIfNeededMock.mockImplementationOnce(async (params) => {
-      expect(findStoredSessionEntry(sessionKey)).toMatchObject({
-        pendingFinalDelivery: { kind: "replayable", text },
-        totalTokens: 904_869,
-        inputTokens: lastCallUsage.input,
-        outputTokens: lastCallUsage.output,
-        cacheRead: lastCallUsage.cacheRead,
-        cacheWrite: lastCallUsage.cacheWrite,
-      });
-      expect(params).toMatchObject({
-        agentHarnessId: "openclaw",
-        promptForEstimate: "",
-        followupRun: {
-          run: {
+      state.runAgentAttemptMock.mockImplementationOnce(runAgentAttempt);
+      using foreground = vi
+        .spyOn(embeddedAgent, "runEmbeddedAgent")
+        .mockImplementationOnce(async (run) => {
+          run.onSuccessfulAuthProfile?.("openai:successful");
+          return makeResult({
             sessionId,
-            provider: "openai",
-            model,
-            senderIsOwner: false,
-            authProfileId: "openai:completed",
-            authProfileIdSource: "user",
-          },
-        },
+            text: "answer",
+            runner: "embedded",
+            agentHarnessId: "openclaw",
+          });
+        });
+      using schedule = vi
+        .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
+        .mockImplementation(() => {});
+
+      await agentCommand({ message: "continue", sessionId, sessionKey });
+
+      expect(foreground.mock.calls[0]?.[0]).toMatchObject({
+        bootstrapUserProfileId: undefined,
+        sessionUserProfileId: profile,
       });
-      expect(params.authorize?.()).toBe(true);
-      if (!params.sessionEntry || !params.sessionStore) {
-        throw new Error("compaction fixture needs a persisted session");
-      }
-      const successor: SessionEntry = {
-        ...params.sessionEntry,
-        sessionId: successorSessionId,
-        compactionCount: 5,
-        totalTokens: 12_000,
-        totalTokensFresh: true,
-      };
-      await replaceSessionEntry({ sessionKey, storePath }, successor);
-      params.sessionStore[sessionKey] = successor;
-      return successor;
-    });
-
-    await agentCommandFromGatewayIngress(
-      {
-        message: "Recall the marker.",
-        sessionId,
-        sessionKey,
-        cwd: state.workspaceDir,
-        channel: "discord",
-        to: "discord:dm:123",
-        accountId: "main",
-        deliver: true,
-        allowModelOverride: false,
-      },
-      ...GATEWAY_INGRESS_ARGS,
-    );
-
-    expect(state.runSessionCompactionIfNeededMock).toHaveBeenCalledOnce();
-    expect(state.runCliTurnCompactionLifecycleMock).not.toHaveBeenCalled();
-    expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: expect.objectContaining({
-          meta: expect.objectContaining({
-            agentMeta: expect.objectContaining({
-              sessionId: successorSessionId,
-              compactionCount: 1,
-              compactionTokensAfter: 12_000,
-              promptTokens: 904_869,
-              usage: lastCallUsage,
-              lastCallUsage,
-            }),
-          }),
-        }),
-      }),
-    );
-    expect(state.deliveryFreshEntries.at(-1)?.sessionId).toBe(successorSessionId);
-    expect(findStoredSessionEntry(sessionKey)).toMatchObject({
-      sessionId: successorSessionId,
-      totalTokens: 12_000,
-      totalTokensFresh: true,
-      inputTokens: lastCallUsage.input,
-      outputTokens: lastCallUsage.output,
-      cacheRead: lastCallUsage.cacheRead,
-      cacheWrite: lastCallUsage.cacheWrite,
-    });
-    expect(findStoredSessionEntry(sessionKey)?.pendingFinalDelivery).toBeUndefined();
-  });
+      expect(schedule.mock.calls[0]?.[0].followupRun.run).toMatchObject({
+        authProfileId: "openai:successful",
+        sessionUserProfileId: profile,
+      });
+    },
+  );
 
   it.each([
     {
@@ -265,7 +133,7 @@ describe("agentCommand embedded maintenance", () => {
             compactionCount: 7,
             totalTokens: 777,
             totalTokensFresh: true,
-            totalTokensVersion: 1,
+            totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
           }));
         }
         const entry = loadSessionEntry(target);
@@ -314,361 +182,63 @@ describe("agentCommand embedded maintenance", () => {
     },
   );
 
-  const excludedEmbeddedRuns: Array<{
-    name: string;
-    opts?: Partial<Parameters<typeof agentCommand>[0]>;
-    agentHarnessId?: string;
-    meta?: Partial<EmbeddedAgentRunResult["meta"]>;
-    compactionCount?: number;
-    observeAuth?: boolean;
-    enabled?: boolean;
-  }> = [
-    { name: "native harness ownership", agentHarnessId: "codex" },
-    { name: "an unavailable auth selection", observeAuth: false },
-    { name: "disabled proactive compaction", enabled: false },
-    { name: "already completed in-run compaction", compactionCount: 1 },
-    { name: "a yielded turn", meta: { yielded: true } },
-    { name: "an aborted turn", meta: { aborted: true } },
-    { name: "a heartbeat", opts: { bootstrapContextRunKind: "heartbeat" } },
-    { name: "a raw model run", opts: { modelRun: true } },
-    { name: "preserved user-facing state", opts: { preserveUserFacingSessionModelState: true } },
-    { name: "hidden session effects", opts: { sessionEffects: "internal" } },
-  ];
-  it.each(excludedEmbeddedRuns)("does not add command compaction for $name", async (testCase) => {
-    const sessionId = "excluded-embedded-compaction";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    state.cfg = {
-      ...state.cfg,
-      agents: {
-        ...state.cfg?.agents,
-        defaults: {
-          ...state.cfg?.agents?.defaults,
-          compaction: { enabled: testCase.enabled, memoryFlush: { enabled: false } },
-        },
-      },
-    };
-    const completed = makeResult({
-      sessionId,
-      text: "completed answer",
-      runner: "embedded",
-      agentHarnessId: testCase.agentHarnessId ?? "openclaw",
-      compactionCount: testCase.compactionCount,
-    });
-    completed.meta = { ...completed.meta, ...testCase.meta };
-    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-      if (testCase.compactionCount) {
-        const target = params.sessionTarget;
-        const entry = target ? loadSessionEntry(target) : undefined;
-        if (!target || !entry) {
-          throw new Error("expected the in-run compaction owner");
-        }
-        params.onCompactionAccounting?.({
-          kind: "durable",
-          count: testCase.compactionCount,
-          currentContextSnapshot: { tokens: undefined },
-          target: {
-            ...target,
-            lifecycleRevision: entry.lifecycleRevision,
-            activeWriterRunId: entry.activeWriterRunId,
-          },
-        });
-      }
-      if (testCase.observeAuth !== false) {
-        params.onSuccessfulAuthProfile?.({});
-      }
-      return completed;
-    });
-
-    await agentCommand({ message: "continue", sessionId, sessionKey, ...testCase.opts });
-
-    expect(state.runSessionCompactionIfNeededMock).not.toHaveBeenCalled();
-    expect(state.runCliTurnCompactionLifecycleMock).not.toHaveBeenCalled();
-    if (testCase.observeAuth === false) {
-      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
-    }
-  });
-
-  it("keeps an observed ambient auth selection and a memory-flush successor for compaction", async () => {
-    const sessionId = "ambient-auth-compaction";
-    const successorSessionId = "memory-flush-successor";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-      params.onSuccessfulAuthProfile?.({});
-      return makeResult({
-        sessionId,
-        text: "answer",
-        runner: "embedded",
-        agentHarnessId: "openclaw",
-      });
-    });
-    state.runMemoryFlushIfNeededMock.mockImplementationOnce(async (params) => {
-      const successor = {
-        ...params.sessionEntry,
-        sessionId: successorSessionId,
-        updatedAt: Date.now(),
-      };
-      await replaceSessionEntry({ sessionKey, storePath: requireStorePath() }, successor);
-      return { sessionEntry: successor, outcome: "completed" };
-    });
-
-    await agentCommand({ message: "continue", sessionId, sessionKey });
-
-    expect(state.runSessionCompactionIfNeededMock).toHaveBeenCalledOnce();
-    const compaction = state.runSessionCompactionIfNeededMock.mock.calls[0]?.[0];
-    expect(compaction).toMatchObject({
-      sessionEntry: { sessionId: successorSessionId },
-      followupRun: { run: { sessionId: successorSessionId } },
-    });
-    expect(compaction?.followupRun.run.authProfileId).toBeUndefined();
-    expect(compaction?.followupRun.run.authProfileIdSource).toBeUndefined();
-  });
-
-  it("keeps embedded transcript ownership and flushes once for gateway ingress", async () => {
-    const storePath = requireStorePath();
-    const sessionId = "embedded-projected-final";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    await replaceSessionEntry(
-      { sessionKey, storePath },
-      {
-        sessionId,
-        updatedAt: Date.now(),
-        totalTokens: 180_000,
-        totalTokensFresh: true,
-        totalTokensVersion: 1,
-      },
-    );
-    state.runAgentAttemptMock.mockImplementationOnce(async (attempt) => {
-      if (!attempt.userTurnTranscriptRecorder) {
-        throw new Error("missing embedded user-turn transcript recorder");
-      }
-      await attempt.userTurnTranscriptRecorder.persistApproved();
-      await appendTranscriptMessage(
-        { agentId: "main", sessionId, sessionKey, storePath },
-        {
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "[Thu 2026-08-13 16:39 PDT] OVERRIDE-OK" }],
-            api: "ollama",
-            provider: "ollama",
-            model: "llama3.2:latest",
-            timestamp: Date.now(),
-          },
-          cwd: state.workspaceDir,
-        },
-      );
-      await appendTranscriptEvent(
-        { agentId: "main", sessionId, sessionKey, storePath },
-        {
-          type: "custom",
-          customType: "openclaw:bootstrap-context:full",
-          data: { runId: "embedded-run" },
-        },
-      );
-      return makeResult({
-        sessionId,
-        text: "OVERRIDE-OK",
-        runner: "embedded",
-      });
-    });
-
-    await agentCommandFromGatewayIngress(
-      {
-        message: "Reply with exactly: OVERRIDE-OK",
-        sessionId,
-        sessionKey,
-        cwd: state.workspaceDir,
-        allowModelOverride: false,
-      },
-      ...GATEWAY_INGRESS_ARGS,
-    );
-
-    const events = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId,
-      storePath,
-    })) as Array<{
-      type?: unknown;
-      customType?: unknown;
-      message?: { role?: unknown; api?: unknown };
-    }>;
-    const assistantEvents = events.filter(
-      (event) => event.type === "message" && event.message?.role === "assistant",
-    );
-    expect(assistantEvents).toHaveLength(1);
-    expect(assistantEvents.filter((event) => event.message?.api === "cli")).toHaveLength(0);
-    expect(
-      events.filter(
-        (event) =>
-          event.type === "custom" && event.customType === "openclaw:bootstrap-context:full",
-      ),
-    ).toHaveLength(1);
-    expect(state.runMemoryFlushIfNeededMock).toHaveBeenCalledOnce();
-    expect(state.runMemoryFlushIfNeededMock).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionEntry: expect.objectContaining({ totalTokens: 180_000 }) }),
-    );
-  });
-
   it.each(
     (
       [
-        ["restart-during-compaction", "reply owned by restart recovery"],
-        ["restart-after-successful-compaction", "reply owned by restart recovery after compaction"],
-        ["stale-during-compaction", "reply owned by the next gateway lifecycle"],
+        ["restart-during-compaction", "reply awaiting transport before restart"],
+        ["restart-after-successful-compaction", "reply awaiting transport after compaction"],
+        ["stale-during-compaction", "reply retained by its original gateway lifecycle"],
       ] as const
-    ).flatMap(([phase, text]) =>
-      (["cli", "embedded"] as const).map((runner) => ({ phase, text, runner })),
-    ),
-  )(
-    "does not deliver or clear the pending final for $runner $phase",
-    async ({ phase, text, runner }) => {
-      const sessionId = `${runner}-${phase}`;
-      const restart = phase !== "stale-during-compaction";
-      const sessionKey = `agent:main:explicit:${sessionId}`;
-      const abortController = new AbortController();
-      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-        if (runner === "embedded") {
-          params.onSuccessfulAuthProfile?.({});
-        }
-        return makeResult({ sessionId, text, runner, agentHarnessId: "openclaw" });
+    ).map(([phase, text]) => ({ phase, text })),
+  )("does not deliver or clear the pending CLI final for $phase", async ({ phase, text }) => {
+    const runner = "cli";
+    const sessionId = `${runner}-${phase}`;
+    const restart = phase !== "stale-during-compaction";
+    const sessionKey = `agent:main:explicit:${sessionId}`;
+    const abortController = new AbortController();
+    let pendingFinalDelivery: SessionEntry["pendingFinalDelivery"];
+    state.runAgentAttemptMock.mockImplementationOnce(async () => {
+      return makeResult({ sessionId, text, runner, agentHarnessId: "openclaw" });
+    });
+    const compact = async (params: { sessionEntry?: SessionEntry }) => {
+      pendingFinalDelivery = params.sessionEntry?.pendingFinalDelivery;
+      expect(pendingFinalDelivery).toEqual({
+        kind: "transport-only",
+        intentId: expect.any(String),
+        deliveries: [{ id: expect.any(String), state: "prepared" }],
+        createdAt: expect.any(Number),
+        context: { channel: "discord", to: "discord:dm:123", accountId: "main" },
       });
-      const compact = async (params: { sessionEntry?: SessionEntry }) => {
-        expect(params.sessionEntry).toMatchObject({
-          pendingFinalDelivery: { kind: "replayable", text },
-        });
-        if (restart) {
-          abortController.abort(createAgentRunRestartAbortError());
-        } else {
-          rotateAgentEventLifecycleGeneration();
-        }
-        if (phase === "restart-after-successful-compaction") {
-          return params.sessionEntry;
-        }
-        throw new Error(COMPACTION_ERROR);
-      };
-      if (runner === "embedded") {
-        state.runSessionCompactionIfNeededMock.mockImplementationOnce(compact);
+      expect(pendingFinalDelivery?.intentId).not.toBe("");
+      expect(pendingFinalDelivery?.deliveries?.[0]?.id).not.toBe("");
+      if (restart) {
+        abortController.abort(createAgentRunRestartAbortError());
       } else {
-        state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(compact);
+        rotateAgentEventLifecycleGeneration();
       }
+      if (phase === "restart-after-successful-compaction") {
+        return params.sessionEntry;
+      }
+      throw new Error(COMPACTION_ERROR);
+    };
+    state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(compact);
 
-      await expect(
-        agentCommand({
-          message: "room message",
-          sessionId,
-          sessionKey,
-          cwd: state.workspaceDir,
-          channel: "discord",
-          to: "discord:dm:123",
-          accountId: "main",
-          deliver: true,
-          abortSignal: abortController.signal,
-        }),
-      ).rejects.toThrow(
-        restart
-          ? "agent run aborted for restart"
-          : "Agent run belongs to a stale gateway lifecycle",
-      );
-
-      expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
-      expect(findStoredSessionEntry(sessionKey)).toMatchObject({
-        pendingFinalDelivery: { kind: "replayable", text },
-      });
-    },
-  );
-
-  it.each(["cli", "embedded"] as const)(
-    "preserves the %s maintenance failure policy for local replies",
-    async (runner) => {
-      const sessionId = `${runner}-no-delivery-compaction-failure`;
-      const sessionKey = `agent:main:explicit:${sessionId}`;
-      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-        params.onSuccessfulAuthProfile?.({});
-        return makeResult({ sessionId, text: "local final", runner, agentHarnessId: "openclaw" });
-      });
-      const compact =
-        runner === "embedded"
-          ? state.runSessionCompactionIfNeededMock
-          : state.runCliTurnCompactionLifecycleMock;
-      compact.mockRejectedValueOnce(new Error(COMPACTION_ERROR));
-
-      const command = agentCommand({
-        message: "local model run",
+    await expect(
+      agentCommand({
+        message: "room message",
         sessionId,
         sessionKey,
         cwd: state.workspaceDir,
-        json: true,
-        deliver: false,
-      });
-      if (runner === "cli") {
-        await expect(command).rejects.toThrow("Summarization failed: Connection error");
-        expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
-      } else {
-        await command;
-        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            opts: expect.objectContaining({ json: true, deliver: false }),
-            payloads: [{ text: "local final" }],
-          }),
-        );
-        expect(readLifecyclePhases()).toContain("end");
-        expect(readLifecyclePhases()).not.toContain("error");
-      }
-      expect(compact).toHaveBeenCalledOnce();
-      expect(findStoredSessionEntry(sessionKey)?.pendingFinalDelivery).toBeUndefined();
-    },
-  );
+        channel: "discord",
+        to: "discord:dm:123",
+        accountId: "main",
+        deliver: true,
+        abortSignal: abortController.signal,
+      }),
+    ).rejects.toThrow("agent run aborted for restart");
 
-  it.each(["abort", "rebound", "revision change"] as const)(
-    "does not print a completed embedded reply after %s during maintenance",
-    async (fault) => {
-      const sessionId = "invalidated-local-maintenance";
-      const sessionKey = `agent:main:explicit:${sessionId}`;
-      const controller = new AbortController();
-      const cancelled = new Error("maintenance cancelled");
-      const failure = new Error(COMPACTION_ERROR);
-      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-        params.onSuccessfulAuthProfile?.({});
-        return makeResult({
-          sessionId,
-          text: "local final",
-          runner: "embedded",
-          agentHarnessId: "openclaw",
-        });
-      });
-      state.runSessionCompactionIfNeededMock.mockImplementationOnce(async ({ sessionEntry }) => {
-        if (!sessionEntry) {
-          throw new Error("maintenance fixture requires a persisted session");
-        }
-        if (fault === "abort") {
-          controller.abort(cancelled);
-        } else {
-          await replaceSessionEntry(
-            { sessionKey, storePath: requireStorePath() },
-            {
-              ...sessionEntry,
-              sessionId: fault === "rebound" ? "replacement-session" : sessionId,
-              lifecycleRevision: randomUUID(),
-            },
-          );
-        }
-        throw failure;
-      });
-
-      await expect(
-        agentCommand({
-          message: "local model run",
-          sessionId,
-          sessionKey,
-          cwd: state.workspaceDir,
-          json: true,
-          deliver: false,
-          abortSignal: controller.signal,
-        }),
-      ).rejects.toBe(fault === "abort" ? cancelled : failure);
-
-      expect(state.runSessionCompactionIfNeededMock).toHaveBeenCalledOnce();
-      expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
-      expect(readLifecyclePhases()).not.toContain("end");
-    },
-  );
+    expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
+    expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
+    expect(findStoredSessionEntry(sessionKey)?.pendingFinalDelivery).toEqual(pendingFinalDelivery);
+  });
 });

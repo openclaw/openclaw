@@ -1,0 +1,239 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { showConfirmDialog, type ConfirmDialogOptions } from "../../components/confirm-dialog.ts";
+import { showSecretRevealDialog } from "../../components/secret-reveal-dialog.tsx";
+import { t } from "../../i18n/index.ts";
+import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
+import type {
+  DevicesPageDataState,
+  InventoryRemovalRequest,
+  RotatedDeviceTokenOutcome,
+  rotateDeviceToken,
+} from "../../lib/nodes/page-operations.ts";
+import {
+  rejectDevicePairing,
+  rejectNodePairingRequest,
+  removeInventoryEntry,
+  removeStaleInventoryEntries,
+  renameDevice,
+  revokeDeviceToken,
+} from "../../lib/nodes/page-operations.ts";
+import { showToast } from "../../lib/toast.ts";
+
+registerDevicesEnglish();
+
+type InventoryRemovalPrompt =
+  | { kind: "entry"; entry: InventoryRemovalRequest }
+  | { kind: "stale"; entries: InventoryRemovalRequest[] };
+
+export type DevicesDialogHost = {
+  canManagePairing: () => boolean;
+  gatewayConnected: () => boolean;
+  gatewayClient: () => GatewayBrowserClient | null;
+  gatewayUrl: () => string;
+  runPageTask: <T>(task: (pageState: DevicesPageDataState) => T | Promise<T>) => Promise<T>;
+  runInventoryTask: (task: (pageState: DevicesPageDataState) => unknown) => Promise<void>;
+  rotateDevice: (
+    params: Parameters<typeof rotateDeviceToken>[1],
+  ) => Promise<RotatedDeviceTokenOutcome | null>;
+};
+
+export function createDevicesDialogs(host: DevicesDialogHost) {
+  let pending: AbortController | null = null;
+
+  async function confirmDestructiveAction(
+    prompt: Omit<ConfirmDialogOptions, "danger" | "signal">,
+    run: () => Promise<unknown>,
+  ) {
+    if (!host.canManagePairing() || pending) {
+      return;
+    }
+    const controller = new AbortController();
+    pending = controller;
+    const client = host.gatewayClient();
+    const confirmed = await showConfirmDialog({
+      ...prompt,
+      danger: true,
+      signal: controller.signal,
+      canConfirm: host.canManagePairing,
+    });
+    if (pending === controller) {
+      pending = null;
+    }
+    if (
+      !confirmed ||
+      controller.signal.aborted ||
+      client !== host.gatewayClient() ||
+      !host.gatewayConnected() ||
+      !host.canManagePairing()
+    ) {
+      return;
+    }
+    await run();
+  }
+  return {
+    cancel() {
+      pending?.abort();
+      pending = null;
+    },
+    async editAlias(device: { id: string; name: string; operatorLabel?: string }): Promise<void> {
+      if (!host.canManagePairing() || pending) {
+        return;
+      }
+      const controller = new AbortController();
+      pending = controller;
+      try {
+        const { showInputDialog } = await retryControlUiImport(
+          () => import("../../components/input-dialog.tsx"),
+        );
+        await showInputDialog({
+          signal: controller.signal,
+          title: t("devices.inventory.renameTitle", { name: device.name }),
+          label: t("devices.inventory.renamePrompt"),
+          defaultValue: device.operatorLabel ?? "",
+          requireValue: true,
+          requireChange: true,
+          canSubmit: host.canManagePairing,
+          submit: (label) => {
+            if (!host.canManagePairing()) {
+              return Promise.resolve(t("devices.readOnly.pairingRequired"));
+            }
+            return host.runPageTask((pageState) =>
+              renameDevice(pageState, { deviceId: device.id, label }),
+            );
+          },
+        });
+      } catch {
+        if (!controller.signal.aborted) {
+          showToast({
+            message: t("devices.errors.editor.title"),
+            description: t("devices.errors.editor.description"),
+            severity: "error",
+          });
+        }
+      } finally {
+        if (pending === controller) {
+          pending = null;
+        }
+      }
+    },
+    confirmInventoryRemoval(prompt: InventoryRemovalPrompt): Promise<void> {
+      return confirmDestructiveAction(
+        {
+          confirmLabel: t("devices.inventory.remove"),
+          ...(prompt.kind === "entry"
+            ? {
+                title: t("devices.inventory.removePromptTitle", { name: prompt.entry.name }),
+                message: t("devices.inventory.removePromptBody"),
+                details: t("devices.inventory.deviceId", { id: prompt.entry.id }),
+              }
+            : {
+                title: t(
+                  prompt.entries.length === 1
+                    ? "devices.inventory.removeStalePromptTitleOne"
+                    : "devices.inventory.removeStalePromptTitle",
+                  { count: String(prompt.entries.length) },
+                ),
+                message: t("devices.inventory.removeStalePromptBody"),
+              }),
+        },
+        () =>
+          host.runInventoryTask((pageState) =>
+            prompt.kind === "entry"
+              ? removeInventoryEntry(pageState, prompt.entry)
+              : removeStaleInventoryEntries(pageState, prompt.entries),
+          ),
+      );
+    },
+    confirmPairingReject(target: "device" | "node", requestId: string): Promise<void> {
+      return confirmDestructiveAction(
+        {
+          title: t(
+            target === "device"
+              ? "devices.inventory.rejectDevicePromptTitle"
+              : "devices.inventory.rejectNodePromptTitle",
+          ),
+          message: t("devices.inventory.rejectPromptBody"),
+          confirmLabel: t("devices.inventory.reject"),
+        },
+        () =>
+          host.runPageTask((pageState) =>
+            target === "device"
+              ? rejectDevicePairing(pageState, requestId)
+              : rejectNodePairingRequest(pageState, requestId),
+          ),
+      );
+    },
+    confirmTokenRevoke(device: { id: string; name: string }, role: string): Promise<void> {
+      return confirmDestructiveAction(
+        {
+          title:
+            device.name === device.id
+              ? t("devices.inventory.revokePromptTitle", { role })
+              : t("devices.inventory.revokeNamedPromptTitle", { name: device.name }),
+          message: t("devices.inventory.revokePromptBody"),
+          details: t("devices.inventory.deviceId", { id: device.id }),
+          confirmLabel: t("devices.inventory.revoke"),
+        },
+        () =>
+          host.runInventoryTask((pageState) =>
+            revokeDeviceToken(pageState, {
+              deviceId: device.id,
+              gatewayUrl: host.gatewayUrl(),
+              role,
+            }),
+          ),
+      );
+    },
+    async reportRotationOutcome(
+      device: { id: string; name: string },
+      role: string,
+      scopes?: string[],
+    ) {
+      if (!host.canManagePairing()) {
+        return;
+      }
+      const outcome = await host.rotateDevice({
+        deviceId: device.id,
+        gatewayUrl: host.gatewayUrl(),
+        role,
+        scopes,
+      });
+      if (outcome) {
+        await (outcome.delivery === "in-band"
+          ? showSecretRevealDialog({
+              title: t("devices.inventory.rotatePromptTitle", { role }),
+              message: t("devices.inventory.rotatePromptBody"),
+              secret: outcome.token,
+              acknowledgeLabel: t("devices.inventory.rotateAcknowledge"),
+              dismissHint: t("devices.inventory.rotateDismissHint"),
+            })
+          : showSecretRevealDialog({
+              title: t("devices.inventory.rotateWithheldTitle", { device: device.name }),
+              message: t("devices.inventory.rotateWithheldNext"),
+              callout: t("devices.inventory.rotateWithheldException"),
+              acknowledgeLabel: t("common.close"),
+              note: t("devices.inventory.rotateWithheldNote"),
+            }));
+      }
+    },
+    async confirmExecApprovalsDiscard(): Promise<boolean> {
+      if (pending) {
+        return false;
+      }
+      const controller = new AbortController();
+      pending = controller;
+      const confirmed = await showConfirmDialog({
+        title: t("devices.execApprovals.discardPromptTitle"),
+        message: t("devices.execApprovals.discardPromptBody"),
+        confirmLabel: t("devices.execApprovals.discardConfirm"),
+        danger: true,
+        signal: controller.signal,
+      });
+      if (pending === controller) {
+        pending = null;
+      }
+      return confirmed && !controller.signal.aborted;
+    },
+  };
+}

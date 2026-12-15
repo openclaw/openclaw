@@ -1,12 +1,49 @@
-// Shares provider registry normalization helpers across plugin paths.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
+import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 
-/** Normalizes provider ids used by capability-provider registries. */
+export function resolveProviderRuntimeWorkspaceDir(
+  params: { workspaceDir?: string; pluginMetadataSnapshot?: PluginMetadataRegistryView },
+  ambientWorkspaceDir: string | undefined,
+): string | undefined {
+  return (
+    params.workspaceDir ??
+    (params.pluginMetadataSnapshot && Object.hasOwn(params.pluginMetadataSnapshot, "workspaceDir")
+      ? params.pluginMetadataSnapshot.workspaceDir
+      : ambientWorkspaceDir)
+  );
+}
+
 export function normalizeCapabilityProviderId(providerId: string | undefined): string | undefined {
   const normalized = normalizeOptionalLowercaseString(providerId);
   return normalized && !isBlockedObjectKey(normalized) ? normalized : undefined;
+}
+
+export function findCapabilityProviderEntry<
+  T extends { provider: { id: string; aliases?: readonly string[] } },
+>(entries: readonly T[], providerId: string): T | undefined {
+  const normalizedProviderId = normalizeCapabilityProviderId(providerId);
+  if (!normalizedProviderId) {
+    return undefined;
+  }
+  return (
+    entries.find(
+      ({ provider }) =>
+        isRecord(provider) && normalizeCapabilityProviderId(provider.id) === normalizedProviderId,
+    ) ??
+    entries.find(
+      ({ provider }) =>
+        isRecord(provider) &&
+        Array.isArray(provider.aliases) &&
+        provider.aliases.some(
+          (alias) =>
+            typeof alias === "string" &&
+            normalizeCapabilityProviderId(alias) === normalizedProviderId,
+        ),
+    )
+  );
 }
 
 export function matchesProviderPluginRef(
@@ -23,7 +60,6 @@ export function matchesProviderPluginRef(
   );
 }
 
-/** Preserves ordered alias overrides, including aliases of replaced canonical entries. */
 export function buildCapabilityProviderIndex<T extends { id: string; aliases?: readonly string[] }>(
   providers: readonly T[],
   mode: "canonical" | "aliases",
@@ -48,4 +84,18 @@ export function buildCapabilityProviderIndex<T extends { id: string; aliases?: r
   }
 
   return index;
+}
+
+export function createCapabilityProviderLookup<
+  T extends { id: string; aliases?: readonly string[] },
+>(providers: readonly T[]) {
+  const canonical = buildCapabilityProviderIndex(providers, "canonical");
+  const aliases = buildCapabilityProviderIndex(providers, "aliases");
+  return {
+    getProvider: (id: string | undefined) => {
+      const normalized = normalizeCapabilityProviderId(id);
+      return normalized ? aliases.get(normalized) : undefined;
+    },
+    listProviders: () => [...canonical.values()],
+  };
 }

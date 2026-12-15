@@ -1,4 +1,3 @@
-// Sms plugin module implements webhook behavior.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -6,7 +5,10 @@ import {
   isRequestBodyLimitError,
   resolveRequestClientIp,
 } from "openclaw/plugin-sdk/webhook-ingress";
-import { sendHttpRequestRejection } from "openclaw/plugin-sdk/webhook-request-guards";
+import {
+  createWebhookInFlightLimiter,
+  sendHttpRequestRejection,
+} from "openclaw/plugin-sdk/webhook-request-guards";
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import {
   createSmsDeliveryRecorder,
@@ -25,15 +27,14 @@ import {
 import type { ResolvedSmsAccount } from "./types.js";
 
 const INVALID_REQUEST_MAX_REQUESTS = 300;
+const PRE_AUTH_MAX_IN_FLIGHT = 64;
+const PRE_AUTH_MAX_IN_FLIGHT_PER_CLIENT = 16;
 const INBOUND_DISPATCH_MAX_REQUESTS = 30;
 const DELIVERY_CALLBACK_MAX_REQUESTS = 3_000;
 const DELIVERY_CALLBACK_WINDOW_MS = 60_000;
 const SMS_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const SMS_WEBHOOK_ACCEPTED_VALUE = "durable";
 
-// Count failed-auth traffic separately from the stricter dispatchable inbound quota.
-// The over-budget decision is applied only after validation fails, so a same-key
-// invalid burst cannot block a later valid Twilio callback before authentication.
 const invalidRequestRateLimiter = createFixedWindowRateLimiter({
   maxRequests: INVALID_REQUEST_MAX_REQUESTS,
   windowMs: 60_000,
@@ -104,11 +105,17 @@ function rejectInvalidRequestRateLimit(params: {
   return true;
 }
 
-// Each account route owns one durable ingress adapter.
 export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
   let deliveryRecorder = params.delivery;
-  // Status persistence gets a separate route-level safety fuse. It stays much
-  // looser than inbound quotas; overflow gets a visible 5xx instead of a false ack.
+  const preAuthInFlightLimiter = createWebhookInFlightLimiter({
+    maxInFlightPerKey: PRE_AUTH_MAX_IN_FLIGHT,
+    maxTrackedKeys: 1,
+  });
+  const preAuthInFlightKey = accountRouteRateLimitKey(params.account);
+  const clientInFlightLimiter = createWebhookInFlightLimiter({
+    maxInFlightPerKey: PRE_AUTH_MAX_IN_FLIGHT_PER_CLIENT,
+    maxTrackedKeys: PRE_AUTH_MAX_IN_FLIGHT,
+  });
   const deliveryCallbackRateLimiter = createFixedWindowRateLimiter({
     maxRequests: DELIVERY_CALLBACK_MAX_REQUESTS,
     windowMs: DELIVERY_CALLBACK_WINDOW_MS,
@@ -124,56 +131,68 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     const clientAddressKey = rateLimitKey({ account: params.account, subject: clientAddress });
     const invalidRequestRateLimited = invalidRequestRateLimiter.isRateLimited(clientAddressKey);
 
+    const routeAdmitted = preAuthInFlightLimiter.tryAcquire(preAuthInFlightKey);
+    if (!routeAdmitted || !clientInFlightLimiter.tryAcquire(clientAddressKey)) {
+      if (routeAdmitted) {
+        preAuthInFlightLimiter.release(preAuthInFlightKey);
+      }
+      params.log?.warn?.("SMS webhook pre-authentication concurrency limit exceeded");
+      await sendHttpRequestRejection(req, res, 429, "Rate limit exceeded", TWIML_CONTENT_TYPE);
+      return true;
+    }
+
     let form: Record<string, string>;
     try {
-      form = await readTwilioWebhookForm(req);
-    } catch (error) {
-      if (isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE")) {
-        await sendHttpRequestRejection(req, res, 413, "Payload too large", TWIML_CONTENT_TYPE);
-        return true;
-      }
-      if (isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")) {
-        // Twilio retries 5xx responses. Keep that outcome while the shared owner closes in order.
-        res.setHeader("cache-control", "no-store");
-        await sendHttpRequestRejection(
-          req,
-          res,
-          500,
-          "Internal Server Error",
-          "text/plain; charset=utf-8",
-        );
-        return true;
-      }
-      throw error;
-    }
-    assertSmsCredentialOwnerAvailable(params.account);
-
-    if (!params.account.dangerouslyDisableSignatureValidation) {
-      const ok = verifyTwilioSignature({
-        signature: headerValue(req.headers["x-twilio-signature"]),
-        url: resolveTwilioWebhookSignatureUrl({
-          req,
-          publicWebhookUrl: params.account.publicWebhookUrl,
-        }),
-        authToken: params.account.authToken,
-        form,
-      });
-      if (!ok) {
-        if (invalidRequestRateLimited) {
-          return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
+      try {
+        form = await readTwilioWebhookForm(req);
+      } catch (error) {
+        if (isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE")) {
+          await sendHttpRequestRejection(req, res, 413, "Payload too large", TWIML_CONTENT_TYPE);
+          return true;
         }
-        params.log?.warn?.("SMS webhook rejected invalid Twilio signature");
-        respondTwiml(res, 403, "Invalid signature");
-        return true;
+        if (isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")) {
+          res.setHeader("cache-control", "no-store");
+          await sendHttpRequestRejection(
+            req,
+            res,
+            500,
+            "Internal Server Error",
+            "text/plain; charset=utf-8",
+          );
+          return true;
+        }
+        throw error;
       }
+      assertSmsCredentialOwnerAvailable(params.account);
+
+      if (!params.account.dangerouslyDisableSignatureValidation) {
+        const ok = verifyTwilioSignature({
+          signature: headerValue(req.headers["x-twilio-signature"]),
+          url: resolveTwilioWebhookSignatureUrl({
+            req,
+            publicWebhookUrl: params.account.publicWebhookUrl,
+          }),
+          authToken: params.account.authToken,
+          form,
+        });
+        if (!ok) {
+          if (invalidRequestRateLimited) {
+            return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
+          }
+          params.log?.warn?.("SMS webhook rejected invalid Twilio signature");
+          respondTwiml(res, 403, "Invalid signature");
+          return true;
+        }
+      }
+
+      if (invalidRequestRateLimited && params.account.dangerouslyDisableSignatureValidation) {
+        return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
+      }
+    } finally {
+      clientInFlightLimiter.release(clientAddressKey);
+      preAuthInFlightLimiter.release(preAuthInFlightKey);
     }
 
-    if (invalidRequestRateLimited && params.account.dangerouslyDisableSignatureValidation) {
-      return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
-    }
-
-    // Provider delivery transitions use a separate route quota from inbound messages.
-    // The generated StatusCallback opts into 5xx retries for commit or fuse failures.
     if (isTwilioDeliveryStatusForm(form)) {
       if (
         params.account.dangerouslyDisableSignatureValidation &&
@@ -215,12 +234,6 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       return true;
     }
 
-    // Twilio egress IPs are shared across unrelated senders: an address-keyed quota
-    // would let one flooding sender 429 every sender behind that IP, so validated
-    // callbacks meter on the canonical signature-covered From value (invalid or absent
-    // From values share one bucket).
-    // With validation disabled nothing authenticates From and rotating it would bypass
-    // the cap, so unauthenticated traffic stays on the fail-closed client address key.
     const dispatchKey = params.account.dangerouslyDisableSignatureValidation
       ? clientAddressKey
       : rateLimitKey({ account: params.account, subject: resolveTwilioInboundSender(form) });
@@ -229,10 +242,6 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       respondTwiml(res, 429, "Rate limit exceeded");
       return true;
     }
-    // Sender fairness must not remove bounded admission for a signed fan-out.
-    // Keep the aggregate route ceiling separate from the sender limiter so one
-    // sender cannot monopolize the route, while many distinct valid senders also
-    // cannot create unbounded durable-ingress pressure.
     if (!params.account.dangerouslyDisableSignatureValidation) {
       const aggregateKey = accountRouteRateLimitKey(params.account);
       if (validatedInboundAggregateRateLimiter.isRateLimited(aggregateKey)) {
@@ -246,15 +255,10 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       respondTwiml(res, 400, "Missing MessageSid");
       return true;
     }
-    // Signature validation owns the parsed-but-otherwise-raw Twilio form.
-    // A 200 is impossible until SQLite commits this exact transport envelope.
     const verdict = await params.ingress.enqueue(form);
     if (verdict.duplicate) {
       params.log?.warn?.(`SMS webhook ignored replayed message ${messageSid}`);
     }
-    // Durable admission also reserves the monitor pump under this HTTP request's
-    // detached work root, so the response can acknowledge immediately after commit.
-    // Duplicates map to the committed row, so replays still ack durable (#104407).
     res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
     respondTwiml(res, 200);
     return true;

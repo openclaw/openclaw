@@ -1,4 +1,13 @@
-type DesktopDisconnectDetail = {
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
+import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
+import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import type { DesktopSizingMode } from "./desktop-panel-state.ts";
+import { openDesktopSocket } from "./desktop-socket.ts";
+
+export type DesktopDisconnectDetail = {
+  clean: boolean;
   code?: number;
   reason?: string;
 };
@@ -8,33 +17,102 @@ type DesktopSecurityFailureDetail = {
   status?: number;
 };
 
-type DesktopConnectOptions = {
-  background?: string;
-  credentials?: { username?: string; password?: string };
-  gatewayUrl?: string;
-  isCurrent: () => boolean;
-  onConnect?: () => void;
-  onDisconnect?: (detail: DesktopDisconnectDetail) => void;
-  onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
-  scaleViewport?: boolean;
-  target: HTMLElement;
-  viewOnly: boolean;
-  wsUrl: string;
-};
+export function desktopCanvas(surface: HTMLElement | undefined): HTMLCanvasElement | null {
+  return surface?.querySelector<HTMLCanvasElement>("canvas") ?? null;
+}
+
+function createDesktopViewport(host: HTMLElement) {
+  const viewport = host.ownerDocument.createElement("div");
+  viewport.style.cssText = "width:100%;height:100%;overflow:hidden";
+  const target = host.ownerDocument.createElement("div");
+  target.style.cssText = "width:100%;height:100%";
+  viewport.append(target);
+  host.append(viewport);
+  let mode: DesktopSizingMode = "fit";
+  let resize: ResizeObserver | undefined;
+  let framebuffer: MutationObserver | undefined;
+
+  const update = () => {
+    const canvas = desktopCanvas(target);
+    if (!canvas?.width || !canvas.height) {
+      return;
+    }
+    const box = viewport.getBoundingClientRect();
+    const overflows =
+      mode === "fit-height"
+        ? box.height * canvas.width > box.width * canvas.height
+        : box.width * canvas.height > box.height * canvas.width;
+    viewport.style.overflowX = mode === "fit-height" && overflows ? "scroll" : "hidden";
+    viewport.style.overflowY = mode === "fit-width" && overflows ? "scroll" : "hidden";
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    if (!width || !height) {
+      return;
+    }
+    target.style.width = `${mode === "fit-height" ? Math.max(width, (height * canvas.width) / canvas.height) : width}px`;
+    target.style.height = `${mode === "fit-width" ? Math.max(height, (width * canvas.height) / canvas.width) : height}px`;
+  };
+  const stopObserving = () => {
+    resize?.disconnect();
+    framebuffer?.disconnect();
+    resize = undefined;
+    framebuffer = undefined;
+  };
+  return {
+    target,
+    setMode(next: DesktopSizingMode) {
+      if (next === mode) {
+        return;
+      }
+      mode = next;
+      const axis = mode === "fit-height" || mode === "fit-width";
+      if (axis) {
+        if (!resize) {
+          resize = new ResizeObserver(update);
+          resize.observe(viewport);
+          framebuffer = new MutationObserver(update);
+          framebuffer.observe(target, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["width", "height"],
+          });
+        }
+        update();
+      } else {
+        stopObserving();
+        viewport.style.overflow = "hidden";
+        target.style.width = "100%";
+        target.style.height = "100%";
+        viewport.scrollLeft = 0;
+        viewport.scrollTop = 0;
+      }
+    },
+    dispose() {
+      stopObserving();
+      viewport.remove();
+    },
+  };
+}
 
 export type DesktopConnectionHandle = {
+  readonly clipboardText?: string;
   disconnect(): void;
   disableInput(): void;
-  sendBackspace?(): void;
-  sendKeyboardEvent?(event: KeyboardEvent): void;
-  sendText?(text: string): void;
-  setScaleViewport?(enabled: boolean): void;
+  setPresented(presented: boolean): boolean;
+  sendBackspace(): void;
+  sendKeyboardEvent(event: KeyboardEvent): void;
+  sendText(text: string): void;
+  setSizingMode(mode: DesktopSizingMode): void;
 };
 
 type RfbClient = EventTarget & {
   background: string;
   disconnect(): void;
+  clipboardPasteFrom(text: string): void;
+  sendKey(keysym: number, code: string | null, down?: boolean): void;
   scaleViewport: boolean;
+  resizeSession: boolean;
   viewOnly: boolean;
 };
 
@@ -44,77 +122,66 @@ type RfbConstructor = new (
   options?: { credentials?: { username?: string; password?: string } },
 ) => RfbClient;
 
-type RfbLoader = () => Promise<RfbConstructor>;
-type WebSocketFactory = (url: string) => WebSocket;
-
-const loadDefaultRfb: RfbLoader = async () => {
-  // @novnc/novnc 1.7 exports RFB from the package root; keeping this import
-  // here ensures the substantial client stays in the lazy desktop chunk.
-  const module = (await import("@novnc/novnc")) as { default: RfbConstructor };
+const loadDefaultRfb = async () => {
+  const module = (await retryControlUiImport(() => import("@novnc/novnc"))) as {
+    default: RfbConstructor;
+  };
   return module.default;
 };
 
-function resolveDesktopWebSocketUrl(wsUrl: string, gatewayUrl = globalThis.location?.href): string {
-  const base = new URL(gatewayUrl ?? globalThis.location.href, globalThis.location?.href);
-  if (base.protocol === "http:") {
-    base.protocol = "ws:";
-  } else if (base.protocol === "https:") {
-    base.protocol = "wss:";
-  }
-  const resolved = new URL(wsUrl, base);
-  if (resolved.protocol === "http:") {
-    resolved.protocol = "ws:";
-  } else if (resolved.protocol === "https:") {
-    resolved.protocol = "wss:";
-  }
-  if (resolved.protocol !== "ws:" && resolved.protocol !== "wss:") {
-    throw new Error("Desktop observer URL must use WebSocket transport");
-  }
-  return resolved.toString();
-}
-
-/** Thin owner for one noVNC RFB lifecycle. */
 export class DesktopClient {
-  constructor(
-    private readonly rfbConstructor?: RfbConstructor,
-    private readonly createWebSocket: WebSocketFactory = (url) => new WebSocket(url),
-    private readonly loadRfb: RfbLoader = loadDefaultRfb,
-  ) {}
-
-  async connect(options: DesktopConnectOptions): Promise<DesktopConnectionHandle> {
-    const Rfb = this.rfbConstructor ?? (await this.loadRfb());
-    const wsUrl = resolveDesktopWebSocketUrl(options.wsUrl, options.gatewayUrl);
-    // The socket claims control before RFB authentication; canceled lazy loads must not open it.
+  async connect(options: {
+    background?: string;
+    credentials?: { username?: string; password?: string };
+    gatewayUrl?: string;
+    isCurrent: () => boolean;
+    onConnect?: () => void;
+    onClipboardChange?: () => void;
+    platform?: string;
+    onDisconnect?: (detail: DesktopDisconnectDetail) => void;
+    onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
+    canResize?: boolean;
+    sizingMode?: DesktopSizingMode;
+    target: HTMLElement;
+    viewOnly: boolean;
+    wsUrl: string;
+  }): Promise<DesktopConnectionHandle> {
+    const Rfb = await loadDefaultRfb();
+    const wsUrl = resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl);
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = this.createWebSocket(wsUrl);
-    let closeDetail: DesktopDisconnectDetail = {};
-    socket.addEventListener("close", (event) => {
+    const socket = openDesktopSocket(wsUrl);
+    let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
+    const trackSocketClose = (event: CloseEvent) => {
       closeDetail = { code: event.code, reason: event.reason };
-    });
-    const rfb = new Rfb(
-      options.target,
-      socket,
-      options.credentials ? { credentials: options.credentials } : undefined,
-    );
+    };
+    const stopSocketClose = listen(socket, "close", trackSocketClose, { once: true });
+    const viewport = createDesktopViewport(options.target);
+    let rfb: RfbClient;
+    try {
+      rfb = new Rfb(
+        viewport.target,
+        socket,
+        options.credentials ? { credentials: options.credentials } : undefined,
+      );
+    } catch (error) {
+      viewport.dispose();
+      throw error;
+    }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     rfb.viewOnly = options.viewOnly;
-    rfb.scaleViewport = options.scaleViewport ?? true;
-    rfb.addEventListener("connect", () => options.onConnect?.());
-    rfb.addEventListener("disconnect", () => options.onDisconnect?.(closeDetail));
-    rfb.addEventListener("securityfailure", (event) => {
-      const detail = (event as CustomEvent<DesktopSecurityFailureDetail>).detail ?? {};
-      options.onSecurityFailure?.(detail);
-    });
+    rfb.resizeSession = false;
+    let retired = false;
+    let inputDisabled = false;
+    let presented = true;
+    let connected = false;
+    let sizingMode = options.sizingMode ?? "fit";
     const dispatchKeyboardEvent = (event: KeyboardEvent) => {
-      // noVNC owns keyboard translation and attaches its listeners to the
-      // canvas. Forward the offscreen mobile input's event to that same
-      // boundary so virtual-keyboard input follows the canonical RFB path.
-      options.target.querySelector("canvas")?.dispatchEvent(event);
+      desktopCanvas(options.target)?.dispatchEvent(event);
     };
-    const cloneKeyboardEvent = (event: KeyboardEvent) =>
-      new KeyboardEvent(event.type, {
+    const cloneKeyboardEvent = (event: KeyboardEvent, type = event.type) =>
+      new KeyboardEvent(type, {
         key: event.key,
         code: event.code,
         location: event.location,
@@ -127,24 +194,214 @@ export class DesktopClient {
         bubbles: true,
         cancelable: true,
       });
+    const heldKeys = new Map<string, KeyboardEvent>();
+    const activePointers = new Set<number>();
+    let clipboardText: string | undefined;
+    let copyRequested = false;
+    const cancelCopy = () => {
+      copyRequested = false;
+    };
+    const trackKeyDown = (event: KeyboardEvent) => {
+      const code = event.code || event.key;
+      if (
+        !rfb.viewOnly &&
+        !retired &&
+        code !== "Unidentified" &&
+        !(code === "CapsLock" && isApplePlatform())
+      ) {
+        heldKeys.set(code, event);
+      }
+    };
+    const trackKeyUp = (event: KeyboardEvent) => heldKeys.delete(event.code || event.key);
+    const clearHeldKeys = () => heldKeys.clear();
+    const releaseHeldKeys = () => {
+      for (const event of heldKeys.values()) {
+        dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
+      }
+      heldKeys.clear();
+    };
+    const ownsClipboardGesture = () =>
+      connected &&
+      !rfb.viewOnly &&
+      !retired &&
+      options.isCurrent() &&
+      options.target.ownerDocument.hasFocus() &&
+      options.target.contains(options.target.ownerDocument.activeElement);
+    const guestMeta = /^(darwin|macos)$/iu.test(options.platform ?? "");
+    const clipboardPress = (key: string) => {
+      const held = [...heldKeys.values()].filter((e) => e.key === "Meta" || e.key === "Control");
+      for (const event of held) {
+        dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
+      }
+      const code = guestMeta ? "MetaLeft" : "ControlLeft";
+      const keysym = guestMeta ? 0xffeb : 0xffe3;
+      rfb.sendKey(keysym, code, true);
+      rfb.sendKey(key.charCodeAt(0), "Key" + key.toUpperCase());
+      rfb.sendKey(keysym, code, false);
+      for (const event of held) {
+        dispatchKeyboardEvent(cloneKeyboardEvent(event));
+      }
+    };
+    const clipboardKeyDown = (event: KeyboardEvent) => {
+      if (!event.isTrusted || !ownsClipboardGesture() || event.altKey || event.isComposing) {
+        return;
+      }
+      const modifier =
+        event.ctrlKey !== event.metaKey && (isApplePlatform() ? event.metaKey : event.ctrlKey);
+      const key = event.key.toLowerCase();
+      copyRequested = modifier && (key === "c" || key === "x");
+      if (copyRequested && (event.metaKey || guestMeta)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        clipboardPress(key);
+      } else if (modifier && key === "v") {
+        event.stopImmediatePropagation();
+      }
+    };
+    const paste = (event: ClipboardEvent) => {
+      if (!event.isTrusted || !ownsClipboardGesture()) {
+        return;
+      }
+      event.stopPropagation();
+      event.preventDefault();
+      if (!event.clipboardData?.types.includes("text/plain")) {
+        return;
+      }
+      rfb.clipboardPasteFrom(event.clipboardData.getData("text/plain"));
+      clipboardPress("v");
+    };
+    const trackPointerDown = (event: PointerEvent) => {
+      cancelCopy();
+      activePointers.add(event.pointerId);
+    };
+    const trackPointerUp = (event: PointerEvent) => activePointers.delete(event.pointerId);
+    const inputListeners = [
+      listen(options.target, "keydown", clipboardKeyDown, true),
+      listen(options.target, "paste", paste),
+      listen(options.target, "focusout", cancelCopy),
+      listen(window, "blur", cancelCopy),
+      listen(options.target, "keydown", trackKeyDown, true),
+      listen(options.target, "keyup", trackKeyUp, true),
+      listen(options.target, "pointerdown", trackPointerDown, true),
+      listen(window, "pointerup", trackPointerUp, true),
+      listen(window, "pointercancel", trackPointerUp, true),
+      listen(window, "blur", clearHeldKeys),
+    ];
+    const stopInputTracking = () => {
+      inputListeners.forEach((stop) => stop());
+      heldKeys.clear();
+      activePointers.clear();
+    };
+    const disableInput = () => {
+      releaseHeldKeys();
+      cancelCopy();
+      clipboardText = undefined;
+      inputDisabled = true;
+      rfb.resizeSession = false;
+      rfb.viewOnly = true;
+    };
+    const applySizing = () => {
+      rfb.resizeSession = false;
+      if (retired || !options.isCurrent()) {
+        return;
+      }
+      viewport.setMode(sizingMode);
+      rfb.scaleViewport = sizingMode !== "actual";
+      rfb.resizeSession =
+        presented &&
+        connected &&
+        !rfb.viewOnly &&
+        options.canResize === true &&
+        sizingMode === "match";
+    };
+    applySizing();
+    const stopRfb = [
+      listen(rfb, "clipboard", (event) => {
+        if (retired || rfb.viewOnly || !options.isCurrent()) {
+          return;
+        }
+        // SAFETY: noVNC emits clipboard as a CustomEvent with the decoded text in detail.text.
+        const { text } = (event as CustomEvent<{ text: string }>).detail;
+        clipboardText = text;
+        if (copyRequested && ownsClipboardGesture() && navigator.userActivation?.isActive) {
+          cancelCopy();
+          void copyToClipboard(text, ownsClipboardGesture);
+        }
+        options.onClipboardChange?.();
+      }),
+      listen(rfb, "connect", () => {
+        if (retired || !options.isCurrent()) {
+          disableInput();
+          return;
+        }
+        connected = true;
+        options.onConnect?.();
+        applySizing();
+      }),
+      listen(rfb, "disconnect", (event) => {
+        retired = true;
+        disableInput();
+        stopInputTracking();
+        stopSocketClose();
+        stopRfb.forEach((stop) => stop());
+        viewport.dispose();
+        // SAFETY: noVNC's public disconnect event carries clean, even before the socket closes.
+        const { clean } = (event as CustomEvent<{ clean: boolean }>).detail;
+        options.onDisconnect?.({ ...closeDetail, clean });
+      }),
+      listen(rfb, "securityfailure", (event) => {
+        disableInput();
+        const detail = (event as CustomEvent<DesktopSecurityFailureDetail>).detail ?? {};
+        options.onSecurityFailure?.(detail);
+      }),
+    ];
     return {
-      disconnect: () => rfb.disconnect(),
-      disableInput: () => {
-        rfb.viewOnly = true;
+      get clipboardText() {
+        return rfb.viewOnly ? undefined : clipboardText;
       },
-      setScaleViewport: (enabled) => {
-        rfb.scaleViewport = enabled;
+      disconnect: () => {
+        if (!retired) {
+          retired = true;
+          disableInput();
+          stopInputTracking();
+          rfb.disconnect();
+          viewport.dispose();
+        }
+      },
+      disableInput,
+      setPresented: (value) => {
+        presented = value;
+        if (retired || inputDisabled || !options.isCurrent()) {
+          return false;
+        }
+        if (!presented && activePointers.size > 0) {
+          return false;
+        }
+        if (!presented) {
+          cancelCopy();
+          clipboardText = undefined;
+          releaseHeldKeys();
+        }
+        rfb.resizeSession = false;
+        rfb.viewOnly = !presented || options.viewOnly;
+        applySizing();
+        return true;
+      },
+      setSizingMode: (mode) => {
+        sizingMode = mode;
+        applySizing();
       },
       sendKeyboardEvent: (event) => dispatchKeyboardEvent(cloneKeyboardEvent(event)),
       sendText: (text) => {
-        // Mobile IMEs can omit keydown/keyup. "Unidentified" asks noVNC's
-        // keyboard owner to translate each inserted character and emit a
-        // balanced press/release. Line breaks need Enter rather than Unicode LF.
         const normalizedText = text.replace(/\r\n?/g, "\n");
-        for (let index = 0; index < normalizedText.length; index += 1) {
+        for (const character of normalizedText) {
+          if (character.length === 2) {
+            rfb.sendKey(0x01000000 | character.codePointAt(0)!, null);
+            continue;
+          }
           dispatchKeyboardEvent(
             new KeyboardEvent("keydown", {
-              key: normalizedText.charAt(index) === "\n" ? "Enter" : normalizedText.charAt(index),
+              key: character === "\n" ? "Enter" : character,
               code: "Unidentified",
               bubbles: true,
               cancelable: true,
@@ -152,18 +409,7 @@ export class DesktopClient {
           );
         }
       },
-      sendBackspace: () => {
-        for (const type of ["keydown", "keyup"]) {
-          dispatchKeyboardEvent(
-            new KeyboardEvent(type, {
-              key: "Backspace",
-              code: "Backspace",
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        }
-      },
+      sendBackspace: () => rfb.sendKey(0xff08, "Backspace"),
     };
   }
 }

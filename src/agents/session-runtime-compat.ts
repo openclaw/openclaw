@@ -1,31 +1,30 @@
-/**
- * Session runtime compatibility helpers.
- *
- * Resolves persisted runtime overrides without leaking provider-specific CLI runtime bindings across model routes.
- */
 import type { CliSessionBinding, SessionEntry } from "../config/sessions.js";
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import {
+  isManifestPluginAvailableForControlPlane,
+  loadManifestMetadataSnapshot,
+} from "../plugins/manifest-contract-eligibility.js";
+import { resolveProviderRefOwnership } from "../plugins/providers.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
+import { getRegisteredAgentHarness } from "./harness/registry.js";
+import { buildAgentHarnessSupportContext } from "./harness/support.js";
 import { isCliRuntimeAliasForProvider } from "./model-runtime-aliases.js";
 
-/** Persisted runtime fields used to recover session runtime compatibility. */
 type SessionRuntimeCompatEntry = Pick<
   SessionEntry,
-  "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked"
->;
-type SessionRuntimeOverrideEntry = Pick<
-  SessionEntry,
-  "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked"
+  "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked" | "pluginOwnerId"
 >;
 type ManualCompactionRuntimeEntry = Pick<
   SessionEntry,
   | "agentHarnessId"
   | "agentRuntimeOverride"
   | "cliSessionBindings"
-  | "claudeCliSessionId"
   | "cliSessionIds"
   | "modelSelectionLocked"
+  | "pluginOwnerId"
 >;
 
 type ManualCompactionCliTarget = {
@@ -34,63 +33,73 @@ type ManualCompactionCliTarget = {
   cliSessionId?: string;
 };
 
-/** Resolves the persisted runtime id, preserving locked transcript ownership. */
 export function resolvePersistedSessionRuntimeId(
   entry?: SessionRuntimeCompatEntry,
 ): string | undefined {
-  const harnessRuntime = normalizeOptionalAgentRuntimeId(entry?.agentHarnessId);
-  if (
-    entry?.modelSelectionLocked === true &&
-    harnessRuntime &&
-    !isDefaultAgentRuntimeId(harnessRuntime)
-  ) {
-    return harnessRuntime;
+  const pinnedHarness = resolveSessionPinnedHarnessId(entry);
+  if (pinnedHarness && !isDefaultAgentRuntimeId(pinnedHarness)) {
+    return pinnedHarness;
   }
   const runtimeOverride = normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride);
   if (runtimeOverride && !isDefaultAgentRuntimeId(runtimeOverride)) {
     return runtimeOverride;
   }
-  return harnessRuntime;
+  return normalizeOptionalAgentRuntimeId(entry?.agentHarnessId);
 }
-/** Resolves a runtime id only when it can serve the selected provider. */
 export function resolveCompatibleAgentRuntimeForProvider(params: {
   provider?: string | null;
   runtime?: string | null;
   cfg?: OpenClawConfig;
 }): string | undefined {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
-  if (!runtime || isDefaultAgentRuntimeId(runtime)) {
-    return undefined;
-  }
   if (runtime === "openclaw") {
     return runtime;
   }
-  const provider = params.provider?.trim().toLowerCase() ?? "";
-  // The Codex harness owns both OpenClaw's virtual Codex namespace and canonical OpenAI routes.
-  if (runtime === "codex" && (provider === "codex" || provider === "openai")) {
+  const provider = params.provider?.trim().toLowerCase();
+  if (!provider || !runtime || isDefaultAgentRuntimeId(runtime)) {
+    return undefined;
+  }
+  if (runtime === "codex") {
+    return provider === "codex" || provider === "openai" ? runtime : undefined;
+  }
+  const context = buildAgentHarnessSupportContext({
+    provider,
+    requestedRuntime: runtime,
+    config: params.cfg,
+    providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
+  });
+  if (context.modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime)) {
     return runtime;
+  }
+  const registered = getRegisteredAgentHarness(runtime);
+  if (registered) {
+    return registered.harness.supports(context).supported ? runtime : undefined;
+  }
+  const snapshot =
+    getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
+    loadManifestMetadataSnapshot({ config: params.cfg });
+  const owner = snapshot.plugins.find(
+    (plugin) =>
+      plugin.activation?.onAgentHarnesses?.includes(runtime) &&
+      isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
+  );
+  if (owner) {
+    return !owner.activation?.agentHarnessesUseProviderId || provider === runtime
+      ? runtime
+      : undefined;
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }
-/** Resolves a persisted runtime override only when it can serve the selected provider. */
 export function resolveSessionRuntimeOverrideForProvider(params: {
   provider?: string | null;
-  entry?: SessionRuntimeOverrideEntry;
+  entry?: SessionRuntimeCompatEntry;
   cfg?: OpenClawConfig;
 }): string | undefined {
-  const lockedHarness = normalizeOptionalAgentRuntimeId(params.entry?.agentHarnessId);
-  if (
-    params.entry?.modelSelectionLocked === true &&
-    lockedHarness &&
-    !isDefaultAgentRuntimeId(lockedHarness)
-  ) {
-    // A locked transcript stays with its creating harness; provider metadata on
-    // internal turns must not reinterpret that runtime as a CLI backend.
+  const lockedHarness = resolveSessionPinnedHarnessId(params.entry);
+  if (lockedHarness && !isDefaultAgentRuntimeId(lockedHarness)) {
     return lockedHarness;
   }
 
-  // agentHarnessId records the runtime that produced the existing transcript;
-  // it must not override the runtime selected for the next turn.
   return resolveCompatibleAgentRuntimeForProvider({
     provider: params.provider,
     runtime: params.entry?.agentRuntimeOverride,
@@ -98,7 +107,6 @@ export function resolveSessionRuntimeOverrideForProvider(params: {
   });
 }
 
-/** Resolves the native CLI transcript that owns manual compaction for a session. */
 export function resolveManualCompactionCliTarget(params: {
   provider?: string | null;
   entry?: ManualCompactionRuntimeEntry;
@@ -115,8 +123,6 @@ export function resolveManualCompactionCliTarget(params: {
   const selectedRuntime = resolveSessionRuntimeOverrideForProvider({
     provider: params.provider,
     entry: params.entry,
-    // Setup discovery is only relevant when this runtime owns a native transcript.
-    // Model-picker overrides without a binding must stay on the generic compaction path.
     cfg: runtimeConfig,
   });
   const persistedRuntime =
@@ -139,13 +145,9 @@ export function resolveManualCompactionCliTarget(params: {
     };
   }
 
-  // Implicit CLI selections have no runtime override. Recover ownership from
-  // the native bindings themselves, but only when exactly one runtime can
-  // serve the selected provider; ambiguity must not compact the wrong history.
   const boundRuntimeIds = new Set([
     ...Object.keys(params.entry?.cliSessionBindings ?? {}),
     ...Object.keys(params.entry?.cliSessionIds ?? {}),
-    ...(params.entry?.claudeCliSessionId ? ["claude-cli"] : []),
   ]);
   const compatibleBindings = [...boundRuntimeIds].flatMap((runtime) => {
     const compatibleRuntime = resolveCompatibleAgentRuntimeForProvider({

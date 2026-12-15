@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAccountEntry, resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
+import {
+  resolveAccountKey,
+  resolveChannelAccountKey,
+  type ChannelAccountKeyPolicy,
+} from "../routing/account-lookup.js";
 
 type AccountMergeOptions = {
   omitKeys?: string[];
@@ -8,7 +12,6 @@ type AccountMergeOptions = {
   preserveRootAllowFrom?: boolean;
 };
 
-/** Merge authored account overrides over channel defaults, with owner-selected collection rules. */
 export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
   params: AccountMergeOptions & {
     channelConfig: TConfig | undefined;
@@ -38,8 +41,6 @@ export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
       mergedFields[key] = { ...baseValue, ...accountValue };
     }
   }
-  // A restrictive root allowlist is a security boundary for owners opting into
-  // this rule: an account wildcard cannot silently widen it to every sender.
   if (
     params.preserveRootAllowFrom &&
     Array.isArray(base.allowFrom) &&
@@ -57,17 +58,30 @@ export function mergeAccountConfig<TConfig extends Record<string, unknown>>(
   return merged;
 }
 
-/** Resolve a named account before applying the shared channel inheritance rules. */
 export function resolveMergedAccountConfig<TConfig extends Record<string, unknown>>(
   params: AccountMergeOptions & {
     channelConfig: TConfig | undefined;
     accounts: Record<string, Partial<TConfig>> | undefined;
     accountId: string;
     normalizeAccountId?: (accountId: string) => string;
+    channelId?: string;
+    accountKeyPolicy?: ChannelAccountKeyPolicy;
   },
 ): TConfig {
-  const accountConfig = params.normalizeAccountId
-    ? resolveNormalizedAccountEntry(params.accounts, params.accountId, params.normalizeAccountId)
-    : resolveAccountEntry(params.accounts, params.accountId);
+  const accountKey = params.channelId
+    ? resolveChannelAccountKey(
+        params.accounts,
+        params.accountId,
+        params.channelId,
+        params.normalizeAccountId,
+        params.accountKeyPolicy,
+      )
+    : resolveAccountKey(
+        params.accounts,
+        params.accountId,
+        params.normalizeAccountId,
+        params.accountKeyPolicy,
+      );
+  const accountConfig = accountKey === undefined ? undefined : params.accounts?.[accountKey];
   return mergeAccountConfig({ ...params, accountConfig });
 }

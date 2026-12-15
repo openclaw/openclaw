@@ -8,19 +8,14 @@ scenario:
       - session-memory.compaction-empty-response-recovery
   objective: Verify an empty overflow-compaction summary is rejected, retried by the compaction owner, and persisted only after a non-empty summary is returned.
   successCriteria:
-    - The OpenClaw compaction owner issues exactly two ordered summary requests.
-    - The first summary response is the typed empty-output fault and the second returns a durable non-empty summary.
-    - Every provider request stays on one model with explicit default-mode compaction; no model fallback or safeguard retry owns recovery.
+    - Two ordered checkpoint requests; the split-turn prefix is part of the one checkpoint, not a separate summary.
+    - The first checkpoint reply is the typed empty-output fault; the retry in the same compaction succeeds before persistence.
+    - Every provider request stays on one model; no model fallback owns recovery.
     - Exactly one compaction and one final visible answer are persisted without generic incomplete-turn recovery.
-  gatewayConfigPatch:
-    agents:
-      defaults:
-        compaction:
-          mode: default
   docsRefs:
     - docs/concepts/compaction.md
   codeRefs:
-    - packages/agent-core/src/harness/compaction/compaction.ts
+    - src/agents/sessions/compaction/checkpoint.ts
     - src/agents/sessions/agent-session-compaction.ts
     - extensions/qa-lab/src/providers/mock-openai/server.ts
   execution:
@@ -32,8 +27,8 @@ scenario:
       faultMarkerPrefix: QA-COMPACTION-EMPTY-OUTPUT-ONCE
       summaryMarker: QA-COMPACTION-EMPTY-RECOVERED-SUMMARY
       finalMarker: QA-COMPACTION-EMPTY-FINAL-OK
-      emptyRetryNeedle: The previous attempt did not produce a user-visible answer.
-      reasoningRetryNeedle: The previous assistant turn recorded reasoning but did not produce a user-visible answer.
+      emptyRetryNeedle: Continue from the current state
+      reasoningRetryNeedle: Continue from the current conversation and answer the user's request now
 
 flow:
   steps:
@@ -113,9 +108,9 @@ flow:
             message:
               expr: "`expected one overflow and one compacted final request: ${JSON.stringify(scenarioRequests.map((request) => ({ cursor: request.cursor, kind: request.requestKind, outcome: request.outcome, code: request.errorCode ?? null })))}`"
         - assert:
-            expr: "compactionSummaryRequests.length === 2 && compactionSummaryRequests[0].cursor < compactionSummaryRequests[1].cursor"
+            expr: "compactionSummaryRequests.length === 2 && initialRequests[0].cursor < compactionSummaryRequests[0].cursor && compactionSummaryRequests[0].cursor < compactionSummaryRequests[1].cursor && compactionSummaryRequests[1].cursor < initialRequests[1].cursor"
             message:
-              expr: "`expected two ordered compaction summary requests: ${JSON.stringify(scenarioRequests.map((request) => ({ cursor: request.cursor, kind: request.requestKind, mode: request.compactionSummaryFaultMode })))}`"
+              expr: "`expected one failed checkpoint attempt and its retry between the overflow and the final request: ${JSON.stringify(scenarioRequests.map((request) => ({ cursor: request.cursor, kind: request.requestKind, mode: request.compactionSummaryFaultMode })))}`"
         - assert:
             expr: "compactionSummaryRequests[0].compactionSummaryFaultMode === config.faultMode && compactionSummaryRequests[1].compactionSummaryFaultMode === 'none'"
             message:

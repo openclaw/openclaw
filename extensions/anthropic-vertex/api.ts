@@ -1,7 +1,3 @@
-/**
- * Public Anthropic Vertex API barrel. It exposes lightweight discovery helpers
- * and lazy stream factories without eagerly importing the Vertex SDK runtime.
- */
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { AnthropicVertexStreamDeps } from "./stream-runtime.js";
@@ -17,16 +13,17 @@ export {
 export {
   hasAnthropicVertexAvailableAuth,
   hasAnthropicVertexCredentials,
-  resolveAnthropicVertexClientRegion,
   resolveAnthropicVertexConfigApiKey,
   resolveAnthropicVertexProjectId,
   resolveAnthropicVertexRegion,
-  resolveAnthropicVertexRegionFromBaseUrl,
 } from "./region.js";
+export {
+  resolveAnthropicVertexClientRegion,
+  resolveAnthropicVertexRegionFromBaseUrl,
+} from "./region-endpoint.js";
 
 const loadStreamRuntimeModule = createLazyRuntimeModule(() => import("./stream-runtime.js"));
 
-/** Create a lazy Anthropic Vertex stream function for a known project/region/base URL. */
 export function createAnthropicVertexStreamFn(
   projectId: string | undefined,
   region: string,
@@ -42,7 +39,6 @@ export function createAnthropicVertexStreamFn(
   };
 }
 
-/** Create a lazy Anthropic Vertex stream function using model base URL and env hints. */
 export function createAnthropicVertexStreamFnForModel(
   model: { baseUrl?: string },
   env: NodeJS.ProcessEnv = process.env,

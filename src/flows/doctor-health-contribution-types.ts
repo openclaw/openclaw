@@ -1,91 +1,125 @@
 import type { RetiredAuthProfileCleanupPlan } from "../commands/doctor-auth-legacy-oauth.js";
 import type { probeGatewayMemoryStatus } from "../commands/doctor-gateway-health.js";
+import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DoctorConfigReferenceSource } from "../commands/doctor/shared/config-flow-steps.js";
+import type { ProviderRename } from "../commands/doctor/shared/provider-rename.js";
+import type { ConfigWritePostCommitError } from "../config/io.write-errors.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { buildGatewayConnectionDetails } from "../gateway/call.js";
+import type {
+  LegacyStateMigrationStepReceipt,
+  PreparedPostSessionPluginMigration,
+} from "../infra/state-migrations.types.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { RuntimeEnv } from "../runtime.js";
-import type { HealthCheckInput, RunnableHealthCheck } from "./health-check-runner-types.js";
-import type { HealthCheck, HealthCheckContext } from "./health-checks.js";
-import type { FlowContribution } from "./types.js";
+import type { AgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import type { DoctorUpdateBudget, DoctorUpdateWork } from "./doctor-update-budget.js";
+import type { DoctorHealthCheck } from "./health-check-runner-types.js";
+import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
 type DoctorConfigResult = {
   cfg: OpenClawConfig;
+  heartbeatMigrationSource?: OpenClawConfig;
+  warnings?: string[];
+  referenceSource?: DoctorConfigReferenceSource;
   path?: string;
   shouldWriteConfig?: boolean;
-  /** Repair panels held back until the atomic config write commits. */
+  confirmedConfigSource?: { path: string; hash: string | null };
   pendingChangePanels?: readonly string[];
+  modelBillingRouteWarnings?: readonly string[];
+  modelRetirementRepairRan?: boolean;
+  retirementOnly?: boolean;
+  retirementOnlyBlockers?: readonly string[];
   sourceConfigValid?: boolean;
   sourceLastTouchedVersion?: string;
   skipPluginValidationOnWrite?: boolean;
   explicitSetPaths?: readonly (readonly string[])[];
+  persistCanonicalAgentRoster?: boolean;
   skipWizardMetadataForIncludeWrite?: boolean;
   preservedLegacyRootKeys?: readonly string[];
   shouldRepairCronCodexModelRefsAfterConfigWrite?: boolean;
   retiredPhoneControlStateCleanupPending?: boolean;
-  /** Store cleanup deferred until the repaired config reaches disk. */
   retiredAuthProfileCleanupPlans?: readonly RetiredAuthProfileCleanupPlan[];
   blockedCodexModelIdentities?: readonly string[];
-  /** Ephemeral doctor-only auth rename plan; never part of persisted config. */
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
+  retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
+  providerRenames?: readonly ProviderRename[];
   runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   invalidatePluginMetadataSnapshot?: () => void;
+  stateMigrationStepReceipts?: LegacyStateMigrationStepReceipt[];
+  postSessionPluginMigration?: PreparedPostSessionPluginMigration;
+  postSessionPluginMigrationPlanBound?: boolean;
+  preflightLegacyStateConfig?: OpenClawConfig;
 };
 
 export type DoctorHealthFlowContext = {
+  retirementOnly?: boolean;
   runtime: RuntimeEnv;
   options: DoctorOptions;
   prompter: DoctorPrompter;
   configResult: DoctorConfigResult;
   cfg: OpenClawConfig;
   cfgForPersistence: OpenClawConfig;
-  /** The finalized config-flow candidate crossed the atomic writer boundary. */
   configResultWriteCommitted?: boolean;
-  /** The requested config write was refused; later repairs must not consume its candidate. */
-  configWriteRefusal?: "validation" | "cron-owner-safety";
-  /** One-shot repairs that require a durable config write have completed. */
+  externalConfigRepairsPending?: boolean;
+  configWriteRefusal?: "validation" | "cron-owner-safety" | "include-ownership" | "config-conflict";
+  configWriteError?: ConfigWritePostCommitError;
   postConfigWriteRepairsCommitted?: boolean;
   sourceConfigValid: boolean;
   configPath: string;
-  /** Whether the selected state directory already existed before doctor startup work. */
+  originalCapture?: UpdateRecoveryBaselineRef;
   stateDirExistedAtStart?: boolean;
   env?: NodeJS.ProcessEnv;
-  /** State migration owns service activation until final readiness passes. */
   gatewayMaintenanceActive?: boolean;
+  afterRestartContributions?: DoctorHealthContribution[];
+  agentDatabaseRefusals?: readonly AgentDatabaseAdmissionRefusal[];
+  preparedAgentCount?: number;
+  updateBudget?: DoctorUpdateBudget;
+  authProfileHealthReady?: boolean;
   gatewayDetails?: ReturnType<typeof buildGatewayConnectionDetails>;
   healthOk?: boolean;
-  gatewayHealthAuthenticated?: boolean;
   gatewayHealthSkipped?: boolean;
-  gatewayStatus?: import("../status/types.js").StatusSummary;
+  gatewayStatus?: import("../status/summary.js").StatusSummary;
   gatewayMemoryProbe?: Awaited<ReturnType<typeof probeGatewayMemoryStatus>>;
   postInstallDoctorResult?: UpdatePostInstallDoctorResult;
+  updateWarnings?: string[];
+  healthFindings?: HealthFinding[];
   runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   invalidatePluginMetadataSnapshot?: () => void;
 };
 
-/** Internal facts carried through Doctor detect/repair/validate passes without widening the SDK. */
 export type DoctorHealthCheckContext = HealthCheckContext & {
+  readonly lintConfigSnapshot?: Pick<ConfigFileSnapshot, "exists" | "issues" | "warnings">;
   readonly runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
+  readonly agentDatabaseRefusals?: readonly AgentDatabaseAdmissionRefusal[];
+  readonly deferInspectionDisposal?: (dispose: () => Promise<void>) => void;
 };
 
-export type DoctorHealthContribution = FlowContribution & {
-  kind: "core";
-  surface: "health";
+export type DoctorHealthContribution = {
+  id: string;
+  label: string;
   required?: true;
-  healthChecks: readonly HealthCheckInput[];
+  updateWork?: DoctorUpdateWork;
+  healthChecks: readonly DoctorHealthCheck[];
   healthCheckIds: readonly string[];
+  pending?: DoctorContributionPending;
+  placement?: "after-restart";
+  backgroundReport?: {
+    during: "doctor:database-engine" | "doctor:db-bloat";
+    prepare: (ctx: DoctorHealthFlowContext) => Promise<() => void | Promise<void>>;
+  };
   run: (ctx: DoctorHealthFlowContext) => Promise<void>;
 };
 
-export type DoctorContributionHealthCheck =
-  | (Omit<HealthCheck, "id" | "kind" | "source"> & {
-      readonly id?: string;
-      readonly kind?: "core";
-      readonly source?: string;
-    })
-  | (Omit<RunnableHealthCheck, "id" | "kind" | "source" | "sourceContract"> & {
-      readonly id?: string;
-      readonly kind?: "core";
-      readonly source?: string;
-    });
+type DoctorContributionPending =
+  | "diagnostic-only"
+  | ((
+      ctx: DoctorHealthFlowContext,
+    ) => DoctorMaintenancePending | Promise<DoctorMaintenancePending>);
+
+export type DoctorContributionHealthCheck = Omit<DoctorHealthCheck, "id" | "kind" | "source"> & {
+  readonly id?: string;
+};

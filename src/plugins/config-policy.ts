@@ -1,52 +1,26 @@
-// Evaluates plugin config policy without activating plugin runtime code.
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolvePluginActivationDecisionShared,
-  toPluginActivationState,
-  type PluginActivationStateLike,
-} from "./config-activation-shared.js";
-import {
-  identityNormalizePluginId,
-  isBundledChannelEnabledByChannelConfig,
-  normalizePluginsConfigWithResolverCore as normalizePluginsConfigWithResolverShared,
-  type NormalizePluginId,
-  type NormalizedPluginsConfig as SharedNormalizedPluginsConfig,
-} from "./config-normalization-shared.js";
-import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { NormalizedPluginsConfig } from "./config-normalization-shared.js";
+import type { PackEntryIdHints } from "./package-entry-resolution.js";
 
-type PluginActivationState = PluginActivationStateLike;
+export { normalizePluginsConfigWithResolverCore as normalizePluginsConfigWithResolver } from "./config-normalization-shared.js";
 
-type NormalizedPluginsConfig = SharedNormalizedPluginsConfig;
-
-export function normalizePluginsConfigWithResolver(
-  config?: OpenClawConfig["plugins"],
-  normalizePluginId: NormalizePluginId = identityNormalizePluginId,
-): NormalizedPluginsConfig {
-  return normalizePluginsConfigWithResolverShared(config, normalizePluginId);
-}
-
-type PolicyEffectiveActivationParams = {
-  id: string;
-  origin: PluginOrigin;
-  config: NormalizedPluginsConfig;
-  rootConfig?: OpenClawConfig;
-  enabledByDefault?: boolean;
-  sourceConfig?: NormalizedPluginsConfig;
-  sourceRootConfig?: OpenClawConfig;
-  autoEnabledReason?: string;
-};
-
-export function resolvePolicyPluginActivationState(
-  params: PolicyEffectiveActivationParams,
-): PluginActivationState {
-  return toPluginActivationState(
-    resolvePluginActivationDecisionShared({
-      ...params,
-      activationSource: {
-        plugins: params.sourceConfig ?? params.config,
-        rootConfig: params.sourceRootConfig ?? params.rootConfig,
-      },
-      isBundledChannelEnabledByChannelConfig,
-    }),
-  );
+export function configuredPackEntryId(
+  candidate: PackEntryIdHints & { effectivePluginId?: string },
+  config: NormalizedPluginsConfig,
+) {
+  if (!candidate.runtimeIdHint) {
+    return candidate.effectivePluginId;
+  }
+  const named = (id: string) => {
+    const key = id.toLowerCase();
+    return (
+      Object.hasOwn(config.entries, key) ||
+      config.allow.includes(key) ||
+      config.deny.includes(key) ||
+      config.slots.memory === id ||
+      config.slots.contextEngine === id
+    );
+  };
+  return named(candidate.runtimeIdHint) && !named(candidate.idHint)
+    ? candidate.runtimeIdHint
+    : candidate.effectivePluginId;
 }

@@ -1,71 +1,83 @@
-import type { GatewayPostReadySidecarHandle } from "./server-startup-post-attach.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import {
+  getProcessCleanupBudget,
+  runWithProcessCleanupBudget,
+  type ProcessCleanupBudget,
+} from "../process/supervisor/cleanup-budget.js";
+import { measureGatewayCloseStep } from "./restart-trace.js";
+import type { GatewayPostReadySidecarHandle } from "./server-startup-sidecar-scheduler.js";
 
-export function createGatewaySidecarStopOwner(params: {
-  getRegistered: () => GatewayPostReadySidecarHandle[];
-  setRegistered: (sidecars: GatewayPostReadySidecarHandle[]) => void;
-}) {
+export type GatewaySidecarStopOwner = ReturnType<typeof createGatewaySidecarStopOwner>;
+
+export function createGatewaySidecarStopOwner() {
+  let registered = new Set<GatewayPostReadySidecarHandle>();
   let activeStop: Promise<void> | null = null;
+  let failure: Error | undefined;
   let phase: "open" | "closing" | "sealed" = "open";
-  const publish = (sidecars: readonly GatewayPostReadySidecarHandle[]) => {
+  let cleanupBudget: ProcessCleanupBudget | undefined;
+  const remove = (sidecar: GatewayPostReadySidecarHandle) => {
+    registered.delete(sidecar);
+  };
+  const publish = (...sidecars: GatewayPostReadySidecarHandle[]) => {
     if (phase === "sealed") {
       throw new Error("cannot publish a Gateway sidecar after shutdown sealed its owner");
     }
-    params.setRegistered(
-      mergeGatewaySidecarOwners({ registered: params.getRegistered(), published: sidecars }),
-    );
-    if (phase === "closing") {
-      void stop().catch(() => {});
+    for (const sidecar of sidecars) {
+      registered.add(sidecar);
     }
+    if (phase === "closing") {
+      void stop();
+    }
+    return () => sidecars.forEach(remove);
   };
   const beginClose = () => {
+    cleanupBudget ??= getProcessCleanupBudget();
     if (phase === "open") {
       phase = "closing";
     }
   };
   const stop = () => {
+    beginClose();
     if (activeStop) {
       return activeStop;
     }
-    // Install single-flight before any stop can synchronously publish another owner.
     const stopping = Promise.resolve().then(async () => {
       const failedSidecars = new Set<GatewayPostReadySidecarHandle>();
-      let failure: unknown;
+      failure = undefined;
       try {
-        while (params.getRegistered().some((sidecar) => !failedSidecars.has(sidecar))) {
-          const sidecars = [
-            ...new Set(params.getRegistered().filter((sidecar) => !failedSidecars.has(sidecar))),
-          ];
-          const ownedSidecars = new Set(sidecars);
-          params.setRegistered(
-            params.getRegistered().filter((sidecar) => !ownedSidecars.has(sidecar)),
-          );
-          let pending = sidecars;
-          let results: PromiseSettledResult<void>[] = [];
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            results = await Promise.allSettled(
-              pending.map(async (sidecar) => await sidecar.stop()),
-            );
-            pending = pending.filter((_sidecar, index) => results[index]?.status === "rejected");
-            if (pending.length === 0) {
-              break;
-            }
+        for (;;) {
+          const sidecars = [...registered].filter((sidecar) => !failedSidecars.has(sidecar));
+          if (sidecars.length === 0) {
+            break;
           }
-          // A late publisher can report a handle already being stopped. Keep its new owners,
-          // but remove duplicate ownership of this batch before draining the next batch.
-          params.setRegistered(
-            params.getRegistered().filter((sidecar) => !ownedSidecars.has(sidecar)),
+          sidecars.forEach(remove);
+          const results = await Promise.allSettled(
+            sidecars.map(
+              async (sidecar) =>
+                await measureGatewayCloseStep(
+                  `shutdown.sidecar.${sidecar.name ?? sidecar.stop.name}`,
+                  () => runWithProcessCleanupBudget(cleanupBudget, () => sidecar.stop()),
+                ),
+            ),
           );
+          const pending = sidecars.filter(
+            (_sidecar, index) => results[index]?.status === "rejected",
+          );
+          sidecars.forEach(remove);
           if (pending.length > 0) {
             const rejected = results.find((result) => result.status === "rejected");
-            failure ??= rejected?.reason;
+            failure ??=
+              rejected?.reason instanceof Error
+                ? rejected.reason
+                : new Error(String(rejected?.reason));
+            materializeErrorStack(failure);
             for (const sidecar of pending) {
               failedSidecars.add(sidecar);
             }
           }
         }
-        if (failedSidecars.size > 0) {
-          // Preserve ownership after the bounded shutdown retry. A later close can try again.
-          params.setRegistered([...failedSidecars, ...params.getRegistered()]);
+        if (failure) {
+          registered = new Set([...failedSidecars, ...registered]);
           throw failure;
         }
       } finally {
@@ -78,30 +90,33 @@ export function createGatewaySidecarStopOwner(params: {
   };
 
   const sealAndJoin = async () => {
-    let failure: Error | undefined;
-    while (true) {
-      const stopping = activeStop;
-      if (!stopping) {
-        phase = "sealed";
-        break;
-      }
+    for (let pending = activeStop; pending; pending = activeStop) {
       try {
-        await stopping;
+        await pending;
       } catch (error) {
         failure ??= error instanceof Error ? error : new Error(String(error));
+        materializeErrorStack(failure);
       }
     }
-    if (failure) {
-      throw failure;
+    phase = "sealed";
+    if (failure || registered.size > 0) {
+      throw failure ?? new Error("Gateway sidecar cleanup did not complete");
     }
   };
 
-  return { publish, beginClose, stop, sealAndJoin };
-}
-
-function mergeGatewaySidecarOwners(params: {
-  registered: readonly GatewayPostReadySidecarHandle[];
-  published: readonly GatewayPostReadySidecarHandle[];
-}): GatewayPostReadySidecarHandle[] {
-  return [...new Set([...params.registered, ...params.published])];
+  return {
+    publish,
+    remove,
+    snapshot: (): readonly GatewayPostReadySidecarHandle[] => [...registered],
+    beginClose,
+    stop,
+    sealAndJoin,
+    async stopAndJoin(this: void) {
+      try {
+        await stop();
+      } finally {
+        await sealAndJoin();
+      }
+    },
+  };
 }

@@ -1,0 +1,43 @@
+export type HttpContentEncoding = "br" | "gzip";
+export type HttpRepresentationEncoding = HttpContentEncoding | "identity";
+
+const HTTP_QVALUE_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
+export function resolveHttpContentEncodings(
+  header: string | string[] | undefined,
+  availableEncodings: ReadonlySet<HttpContentEncoding>,
+): HttpRepresentationEncoding[] {
+  const acceptEncoding = Array.isArray(header) ? header.join(",") : (header ?? "");
+  if (!acceptEncoding.trim()) {
+    return ["identity"];
+  }
+  const qualities = new Map<string, number>();
+  for (const entry of acceptEncoding.split(",")) {
+    const [rawName, ...rawParams] = entry.split(";");
+    const name = rawName?.trim().toLowerCase();
+    if (!name) {
+      continue;
+    }
+    const qualityParam = rawParams.find((param) => param.trim().toLowerCase().startsWith("q="));
+    const qualityText = qualityParam?.trim().slice(2);
+    const quality =
+      qualityText === undefined
+        ? 1
+        : HTTP_QVALUE_PATTERN.test(qualityText)
+          ? Number(qualityText)
+          : 0;
+    qualities.set(name, Math.max(qualities.get(name) ?? 0, quality));
+  }
+
+  const wildcardQuality = qualities.get("*");
+  const identityQuality = qualities.get("identity") ?? (wildcardQuality === 0 ? 0 : 1);
+  const qualityFor = (name: HttpRepresentationEncoding) =>
+    name === "identity" ? identityQuality : (qualities.get(name) ?? wildcardQuality ?? 0);
+  const encodings: HttpRepresentationEncoding[] = ["br", "gzip", "identity"];
+  return encodings
+    .filter(
+      (encoding) =>
+        (encoding === "identity" || availableEncodings.has(encoding)) && qualityFor(encoding) > 0,
+    )
+    .toSorted((left, right) => qualityFor(right) - qualityFor(left));
+}

@@ -1,4 +1,3 @@
-// Memory Core classifies automatic workspace context without loading the search manager.
 import path from "node:path";
 import type { MemoryPluginRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryPathClassification } from "./memory/memory-path-provenance.js";
@@ -14,6 +13,15 @@ export const classifyWorkspaceMemoryPaths: ClassifyWorkspaceMemoryPaths = async 
         absolutePath: path.resolve(params.workspaceDir, relativePath),
         source: "memory",
         workspaceDir: params.workspaceDir,
+        ...(params.readSources !== undefined
+          ? {
+              readSource: {
+                canonicalRelativePath: params.readSources.find(
+                  (source) => source.relativePath === relativePath,
+                )?.canonicalRelativePath,
+              },
+            }
+          : {}),
       });
       return { relativePath, originClass: classification.originClass };
     }),

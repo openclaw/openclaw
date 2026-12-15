@@ -5,9 +5,7 @@ private func defaultGatewayPort(tls: Bool) -> Int {
 }
 
 private func normalizeGatewayTLSFingerprint(_ value: String?) -> String? {
-    guard var value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-        return nil
-    }
+    guard var value = value?.trimmedNonEmpty else { return nil }
     if value.lowercased().hasPrefix("sha256:") {
         value.removeFirst("sha256:".count)
     }
@@ -26,8 +24,6 @@ private func normalizeGatewayContextPath(_ value: String?) -> String? {
     guard let value, !value.isEmpty else { return nil }
     let path = value.hasPrefix("/") ? value : "/\(value)"
     guard path != "/" else { return nil }
-    // Keep valid escapes such as %2F and %FF intact because decoding them can
-    // change segment boundaries or reject valid non-UTF-8 path octets.
     let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "%?#"))
     var encoded = ""
     var index = path.startIndex
@@ -74,7 +70,31 @@ extension Character {
 public enum DeepLinkRoute: Sendable, Equatable {
     case agent(AgentDeepLink)
     case gateway(GatewayConnectDeepLink)
+    case gatewayAdd(GatewayAddDeepLink)
     case dashboard
+}
+
+public struct GatewayAddDeepLink: Sendable, Equatable {
+    public let url: URL
+    public let name: String?
+
+    public init?(url: URL, name: String? = nil) {
+        guard url.baseURL == nil,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true
+        else { return nil }
+        components.scheme = "https"
+        components.host = host.lowercased()
+        guard let normalizedURL = components.url else { return nil }
+        self.url = normalizedURL
+        self.name = name?.trimmedNonEmpty
+    }
 }
 
 public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
@@ -202,8 +222,6 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
     }
 
     public func selectingEndpoint(_ endpoint: GatewayConnectEndpoint) -> GatewayConnectDeepLink {
-        // A setup pin proves only the primary direct endpoint. Proxy fallbacks must use
-        // their own system trust instead of inheriting a certificate identity they do not own.
         let tlsFingerprintSha256 = endpoint == self.connectionEndpoints.first
             ? self.tlsFingerprintSha256
             : nil
@@ -219,17 +237,8 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             password: self.password)
     }
 
-    /// Parse a gateway setup input from the QR/scanner/manual entry surfaces.
-    ///
-    /// Accepted inputs are:
-    /// - device-pair setup code (base64url-encoded JSON)
-    /// - raw setup JSON
-    /// - a copied message containing a `Setup code:` line
-    /// - an `openclaw://gateway?...` deep link
-    /// - a raw `ws://` or `wss://` gateway URL
     public static func fromSetupInput(_ input: String) -> GatewayConnectDeepLink? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard let trimmed = input.trimmedNonEmpty else { return nil }
         if let link = fromSetupCode(trimmed) {
             return link
         }
@@ -247,24 +256,8 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             password: nil)
     }
 
-    /// Parse a gateway setup payload from a device-pair setup code or copied setup text.
-    ///
-    /// Accepted inputs are:
-    /// - base64url-encoded setup JSON
-    /// - raw setup JSON
-    /// - copied text/message content containing one or more extractable setup-code candidates
-    ///
-    /// Accepted payload shapes are:
-    /// - `{url, urls?, tlsFingerprint?, expiresAtMs?, bootstrapToken?, token?, password?}`
-    /// - `{host, port?, tls?, tlsFingerprint?, expiresAtMs?, bootstrapToken?, token?, password?}`
-    ///
-    /// URL-based payloads provide the primary gateway WebSocket URL via `url`, with optional
-    /// ordered candidates in `urls`. Host-based payloads provide `host` plus optional `port`
-    /// and `tls`. In both cases, the optional `tlsFingerprint`, `expiresAtMs`, `bootstrapToken`,
-    /// `token`, and `password` fields are also supported.
     public static func fromSetupCode(_ code: String) -> GatewayConnectDeepLink? {
-        var trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard var trimmed = code.trimmedNonEmpty else { return nil }
         if trimmed.range(
             of: self.pairingSetupURLPrefix,
             options: [.anchored, .caseInsensitive]) != nil
@@ -305,8 +298,7 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
         }
         var seenURLs = Set<String>()
         let links = urlCandidates.enumerated().compactMap { index, rawURL -> GatewayConnectDeepLink? in
-            let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !url.isEmpty, seenURLs.insert(url).inserted else { return nil }
+            guard let url = rawURL.trimmedNonEmpty, seenURLs.insert(url).inserted else { return nil }
             return self.fromGatewayURLString(
                 url,
                 tlsFingerprintSha256: index == 0 ? tlsFingerprintSha256 : nil,
@@ -335,18 +327,8 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
                 password: primary.password,
                 fallbackEndpoints: fallbacks)
         }
-        guard let host = payload.host?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !host.isEmpty
-        else {
-            return nil
-        }
+        guard let host = payload.host?.trimmedNonEmpty else { return nil }
         let tls = payload.tls ?? true
-        if !tls, tlsFingerprintSha256 != nil {
-            return nil
-        }
-        if !tls, !LoopbackHost.isLocalNetworkHost(host) {
-            return nil
-        }
         return GatewayConnectDeepLink.validated(
             host: host,
             port: payload.port ?? defaultGatewayPort(tls: tls),
@@ -379,12 +361,6 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             return nil
         }
         let tls = scheme == "wss" || scheme == "https"
-        if !tls, tlsFingerprintSha256 != nil {
-            return nil
-        }
-        if !tls, !LoopbackHost.isLocalNetworkHost(hostname) {
-            return nil
-        }
         return GatewayConnectDeepLink.validated(
             host: hostname,
             port: parsed.port ?? defaultGatewayPort(tls: tls),
@@ -447,13 +423,6 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
 }
 
 public struct GatewayConnectEndpoint: Codable, Sendable, Equatable {
-    private enum CodingKeys: String, CodingKey {
-        case host
-        case port
-        case tls
-        case contextPath
-    }
-
     public let host: String
     public let port: Int
     public let tls: Bool
@@ -479,8 +448,10 @@ public struct GatewayConnectEndpoint: Codable, Sendable, Equatable {
         guard (1...65535).contains(self.port) else { return nil }
         var components = URLComponents()
         components.scheme = self.tls ? "wss" : "ws"
-        components.host = self.host
-        components.port = self.port
+        components.host = LoopbackHost.isIPv6Literal(self.host) && !self.host.hasPrefix("[")
+            ? "[" + self.host + "]"
+            : self.host
+        components.port = self.tls && self.port == 443 ? nil : self.port
         components.percentEncodedPath = self.contextPath ?? ""
         return components.url
     }
@@ -553,6 +524,17 @@ public enum DeepLinkParser {
                     key: query["key"]))
 
         case "gateway":
+            if comps.percentEncodedPath == "/add" {
+                let items = comps.queryItems ?? []
+                guard comps.user == nil, comps.password == nil, comps.port == nil,
+                      comps.fragment == nil,
+                      items.allSatisfy({ $0.name == "url" || $0.name == "name" }),
+                      Set(items.map(\.name)).count == items.count,
+                      let rawURL = query["url"], let url = URL(string: rawURL),
+                      let link = GatewayAddDeepLink(url: url, name: query["name"])
+                else { return nil }
+                return .gatewayAdd(link)
+            }
             guard let hostParam = query["host"],
                   !hostParam.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else {
@@ -565,9 +547,6 @@ public enum DeepLinkParser {
                 port = parsedPort
             } else {
                 port = defaultGatewayPort(tls: tls)
-            }
-            if !tls, !LoopbackHost.isLocalNetworkHost(hostParam) {
-                return nil
             }
             guard let link = GatewayConnectDeepLink.validated(
                 host: hostParam,

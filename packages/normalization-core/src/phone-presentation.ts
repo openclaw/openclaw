@@ -1,32 +1,36 @@
-import {
-  getCountries,
-  getCountryCallingCode,
-  parsePhoneNumberFromString,
-} from "libphonenumber-js/min";
+import { parsePhoneNumberFromString } from "libphonenumber-js/min";
+import metadata from "libphonenumber-js/min/metadata";
 
-const sharedCountryCallingCodes = (() => {
-  const counts = new Map<string, number>();
-  for (const country of getCountries()) {
-    const callingCode = getCountryCallingCode(country);
-    counts.set(callingCode, (counts.get(callingCode) ?? 0) + 1);
+const sharedCountryCallingCodes = new Set(
+  Object.entries(metadata.country_calling_codes)
+    .filter(([, countries]) => countries.length > 1)
+    .map(([callingCode]) => callingCode),
+);
+
+function parseInternationalPhoneNumber(raw: string) {
+  const candidate = raw.trim();
+  if (!candidate.startsWith("+")) {
+    return undefined;
   }
-  return new Set(
-    [...counts.entries()].filter(([, count]) => count > 1).map(([callingCode]) => callingCode),
-  );
-})();
+  const phoneNumber = parsePhoneNumberFromString(candidate, { extract: false });
+  return phoneNumber?.isPossible() ? phoneNumber : undefined;
+}
+
+export function formatInternationalPhoneNumber(raw: string): string | undefined {
+  try {
+    return parseInternationalPhoneNumber(raw)?.formatInternational();
+  } catch {
+    return undefined;
+  }
+}
 
 export function formatInternationalPhoneNumberForDisplay(
   raw: string,
   locale?: string,
 ): string | undefined {
-  const candidate = raw.trim();
-  if (!candidate.startsWith("+")) {
-    return undefined;
-  }
-
   try {
-    const phoneNumber = parsePhoneNumberFromString(candidate, { extract: false });
-    if (!phoneNumber?.isPossible()) {
+    const phoneNumber = parseInternationalPhoneNumber(raw);
+    if (!phoneNumber) {
       return undefined;
     }
 

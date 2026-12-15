@@ -1,5 +1,12 @@
-/** Physical debugger attachments and cleanup debt belong to exact native acquisitions. */
 export function createRelayDebugger({ policy, requireAutomationAllowed }) {
+  function throwCleanupErrors(errors) {
+    if (errors.length) {
+      throw new AggregateError(
+        errors,
+        `Debugger cleanup incomplete: ${errors.map(String).join("; ")}`,
+      );
+    }
+  }
   const attachments = new Map();
   const owners = new Set();
   let admission = 0;
@@ -30,8 +37,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       return record.cleaning;
     }
     const cleaning = Promise.resolve().then(async () => {
-      // Access closes immediately; dispatched acquisition/detach still drains
-      // before a successor can use this tab. No evaluation/body read is awaited.
       await Promise.allSettled([record.pending]);
       await record.previousCleanup;
       if (record.native && !record.closed) {
@@ -39,8 +44,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         try {
           await chrome.debugger.detach(target);
         } catch (error) {
-          // GetForId + FindClientHost prove absence of this exact host/client.
-          // NoTab fails before either lookup and never settles native debt.
           if (
             !record.closed &&
             !(
@@ -60,9 +63,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
     record.cleaning = cleaning;
     void cleaning
       .finally(() => {
-        if (record.cleaning === cleaning) {
-          record.cleaning = undefined;
-        }
+        record.cleaning = undefined;
       })
       .catch(() => {});
     return cleaning;
@@ -75,7 +76,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
 
   function nativeDetached(tabId) {
     let record = attachments.get(tabId);
-    // A new acquisition may be waiting on an older native client's cleanup.
     while (record?.previous && !record.previous.closed) {
       record = record.previous;
     }
@@ -102,10 +102,9 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       if (!record?.epoch || record.retired || record.owner !== isCurrent) {
         throw new Error("Debugger is not attached");
       }
-      const native = record.native;
       return () => {
         assertCurrent();
-        if (record.retired || attachments.get(tabId) !== record || record.native !== native) {
+        if (record.retired || attachments.get(tabId) !== record) {
           throw new Error("Debugger attachment retired");
         }
       };
@@ -164,8 +163,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
         await chrome.debugger.attach({ tabId }, "1.3");
-        // Mint only on native success. Identity discovery is cleanup authority
-        // even when access/socket closure overtakes the native callback.
         record.native = {};
         if (!record.closed) {
           const result = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});
@@ -198,9 +195,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         }
         throw error;
       } finally {
-        if (record.pending === pending) {
-          record.pending = undefined;
-        }
+        record.pending = undefined;
       }
     }
     const owner = {
@@ -209,9 +204,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       capture,
       requireTab: async (tabId, epoch, afterNavigation = false) => {
         assertCurrent();
-        const tab = afterNavigation
-          ? await policy.requireTabAfterNavigation(tabId, epoch)
-          : await policy.requireTab(tabId, epoch);
+        const tab = await policy.requireTab(tabId, epoch, afterNavigation);
         assertCurrent();
         return tab;
       },
@@ -228,12 +221,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         const errors = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
         );
-        if (errors.length) {
-          throw new AggregateError(
-            errors,
-            `Debugger cleanup incomplete: ${errors.map(String).join("; ")}`,
-          );
-        }
+        throwCleanupErrors(errors);
       },
     };
     owners.add(owner);
@@ -283,12 +271,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
           errors.push(error);
         }
       }
-      if (errors.length) {
-        throw new AggregateError(
-          errors,
-          `Debugger cleanup incomplete: ${errors.map(String).join("; ")}`,
-        );
-      }
+      throwCleanupErrors(errors);
     },
   };
 }

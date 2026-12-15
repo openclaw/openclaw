@@ -1,0 +1,293 @@
+import path from "node:path";
+import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
+import { vi } from "vitest";
+import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
+import {
+  describeSqliteTestCloses,
+  sqliteTestAgentResources,
+} from "./sqlite-test-close-diagnostic.ts";
+
+const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
+const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
+const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
+const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
+const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
+const diskBudgetKey = Symbol.for("openclaw.sessionDiskBudgetWorkers");
+const sessionStateNoticesKey = Symbol.for("openclaw.sessionStateNotices");
+const resetKey = Symbol.for("openclaw.globalSingletonLifecycleResets");
+const retainedCustodyKey = Symbol.for("openclaw.sqliteTestRetainedCustody");
+
+export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbol[]> = new Map([
+  [source("src/sessions/session-state-notices.ts"), [sessionStateNoticesKey]],
+  [
+    source("src/cron/store/receipt-authority-owner.ts"),
+    [Symbol.for("openclaw.cron.receiptAuthority")],
+  ],
+  [
+    source("src/state/openclaw-state-worker-owner.ts"),
+    [Symbol.for("openclaw.sharedStateWorkerOwner")],
+  ],
+  [source("src/infra/sqlite-worker-store.ts"), [brokerKey]],
+  [source("src/config/sessions/disk-budget-runtime.ts"), [diskBudgetKey]],
+  [
+    source("src/infra/device-pairing-publication.ts"),
+    [Symbol.for("openclaw.devicePairingPublications")],
+  ],
+  [
+    source("src/agents/session-placement-admission.ts"),
+    [Symbol.for("openclaw.sessionPlacementAdmissionState")],
+  ],
+  [source("src/state/openclaw-state-db-cache.ts"), [stateKey]],
+  [
+    source("src/state/openclaw-state-db-snapshot-owner.ts"),
+    [Symbol.for("openclaw.stateSnapshotOwners")],
+  ],
+  [source("src/state/openclaw-state-read-worker.ts"), [Symbol.for("openclaw.stateReadWorkers")]],
+  [source("src/gateway/session-group-catalog.ts"), [Symbol.for("openclaw.sessionGroupCatalog")]],
+  [agentSource, [agentKey]],
+  [
+    source("src/state/openclaw-agent-db-borrower.ts"),
+    [Symbol.for("openclaw.agentDatabaseBorrowers")],
+  ],
+  [
+    source("src/infra/database-engine/admission-scope.ts"),
+    [Symbol.for("openclaw.databaseProcessRole")],
+  ],
+  [source("src/infra/agent-database-readers.ts"), [Symbol.for("openclaw.agentDatabaseReaders")]],
+  [
+    source("src/infra/sqlite-wal-checkpoint.ts"),
+    [Symbol.for("openclaw.sqliteWalCheckpointListeners")],
+  ],
+  [source("src/infra/device-pairing-worker.ts"), [Symbol.for("openclaw.devicePairSetupChanges")]],
+  [
+    source("src/state/user-model-account-authority.ts"),
+    [
+      Symbol.for("openclaw.stateDomainPublication.personal-model-credentials"),
+      Symbol.for("openclaw.stateDomainPublication.auth-profile-credentials"),
+    ],
+  ],
+  [
+    source("src/state/github-publication-receipts.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.github-publication")],
+  ],
+  [
+    source("src/state/session-repository-workspaces.receipts.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.repository-workspace")],
+  ],
+  [
+    source("src/plugin-state/plugin-state-publication.ts"),
+    [
+      Symbol.for("openclaw.stateDomainPublication.plugin-state"),
+      Symbol.for("openclaw.pluginStatePublication"),
+    ],
+  ],
+  [
+    source("src/plugin-state/plugin-state-namespace-owner.ts"),
+    [Symbol.for("openclaw.pluginStateNamespaceOwner")],
+  ],
+  [
+    source("src/agents/workspace-state-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.workspace-state")],
+  ],
+  [
+    source("src/infra/exec-approvals-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.exec-approvals")],
+  ],
+  [
+    source("src/agents/sandbox/registry-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.sandbox-registry")],
+  ],
+]);
+
+type AgentLifecycleModule = Pick<
+  typeof import("../src/state/openclaw-agent-db-lifecycle.js"),
+  "agentDatabaseLifecycle" | "closeOpenClawAgentDatabasesAsync"
+>;
+type DiskBudgetOwner = {
+  pool: Pick<import("../src/infra/worker-task-pool.js").WorkerTaskPool<string, unknown>, "close">;
+};
+type AgentOwner = AgentLifecycleModule["agentDatabaseLifecycle"];
+const agentClosers = new WeakMap<AgentOwner, () => Promise<void>>();
+
+type SingletonReset = {
+  lifecycle: "close-and-restart" | "close-only" | "plugin-registry";
+  reset: () => void | Promise<void>;
+};
+
+function retainedCustody() {
+  const store = globalThis as typeof globalThis & {
+    [retainedCustodyKey]?: { sqlite: boolean; failedResets: WeakSet<SingletonReset> };
+  };
+  return (store[retainedCustodyKey] ??= { sqlite: false, failedResets: new WeakSet() });
+}
+
+export function hasRetainedSqliteTestCustody(): boolean {
+  return retainedCustody().sqlite;
+}
+
+export function retainSqliteTestCustody(): void {
+  retainedCustody().sqlite = true;
+}
+
+export async function drainSqliteTestSingletons(
+  onError: (phase: string, error: unknown) => void,
+  canRetireSource?: (key: symbol) => boolean,
+): Promise<void> {
+  const resets = (globalThis as Record<PropertyKey, unknown>)[resetKey] as
+    | Map<symbol, SingletonReset>
+    | undefined;
+  const { failedResets } = retainedCustody();
+  const entries = [...(resets ?? [])].filter(
+    ([, reset]) => reset.lifecycle !== "plugin-registry" && !failedResets.has(reset),
+  );
+  const sqliteKeys = new Set(
+    [...sqliteTestSingletonPublications.values()]
+      .flat()
+      .filter((key) => key !== sessionStateNoticesKey),
+  );
+  await Promise.all(
+    entries
+      .filter(([key]) => !sqliteKeys.has(key))
+      .map(async ([key, reset]) => {
+        try {
+          await reset.reset();
+        } catch (error) {
+          failedResets.add(reset);
+          onError(`singleton ${key.description}`, error);
+        }
+      }),
+  );
+  const closeOrder = (key: symbol) => Number(key === brokerKey);
+  const sqlite = entries
+    .filter(([key]) => sqliteKeys.has(key))
+    .toSorted(([left], [right]) => closeOrder(left) - closeOrder(right));
+  for (const [key, reset] of sqlite) {
+    if (hasRetainedSqliteTestCustody()) {
+      break;
+    }
+    try {
+      await reset.reset();
+      if (key === diskBudgetKey && canRetireSource?.(key)) {
+        const owner = (globalThis as Record<PropertyKey, unknown>)[key] as
+          | DiskBudgetOwner
+          | undefined;
+        await owner?.pool.close();
+      }
+    } catch (error) {
+      retainSqliteTestCustody();
+      onError(`singleton ${key.description}`, error);
+    }
+  }
+}
+
+export function rememberSqliteTestAgentOwner(
+  modules: Iterable<EvaluatedModuleNode>,
+  executions: ReadonlyMap<string, { external?: boolean }>,
+): void {
+  const owner = (globalThis as Record<PropertyKey, unknown>)[agentKey] as AgentOwner | undefined;
+  if (!owner || agentClosers.has(owner)) {
+    return;
+  }
+  for (const node of modules) {
+    if (node.file !== agentSource) {
+      continue;
+    }
+    const execution = executions.get(node.id.startsWith("mock:") ? node.id.slice(5) : node.id);
+    const exports = node.exports as Partial<AgentLifecycleModule> | undefined;
+    if (
+      execution &&
+      !execution.external &&
+      exports &&
+      exports.agentDatabaseLifecycle === owner &&
+      typeof exports.closeOpenClawAgentDatabasesAsync === "function" &&
+      !vi.isMockFunction(exports.closeOpenClawAgentDatabasesAsync)
+    ) {
+      agentClosers.set(owner, exports.closeOpenClawAgentDatabasesAsync);
+      return;
+    }
+  }
+}
+
+export async function drainSqliteTestAgentOwner(
+  modules: Iterable<EvaluatedModuleNode>,
+  executions: ReadonlyMap<string, { external?: boolean }>,
+  testFiles: string,
+): Promise<void> {
+  rememberSqliteTestAgentOwner(modules, executions);
+  const globalStore = globalThis as Record<PropertyKey, unknown>;
+  const owner = globalStore[agentKey] as AgentLifecycleModule["agentDatabaseLifecycle"] | undefined;
+  const resources = sqliteTestAgentResources();
+  const custody = () => ({
+    databases: owner?.databases.size ?? 0,
+    leases: owner?.leases.size ?? 0,
+    pending: owner?.pending.size ?? 0,
+    activePending: owner?.activePending.size ?? 0,
+    retainedCloses: owner?.retainedCloses.size ?? 0,
+    resources: resources?.active.size ?? 0,
+    closing: resources?.closing.size ?? 0,
+    selections: resources?.selections.size ?? 0,
+  });
+  const hasCustody = () => Object.values(custody()).some((count) => count > 0);
+  if (!hasCustody()) {
+    return;
+  }
+  console.warn(
+    `[sqlite-test-lifecycle] ${testFiles}: draining agent database custody ${JSON.stringify(custody())}`,
+  );
+  const close = owner && agentClosers.get(owner);
+  if (close) {
+    await close();
+  }
+  if (hasCustody()) {
+    throw new Error(
+      `SQLite test teardown cannot retire agent owners with unsettled database custody from ${testFiles}: ${JSON.stringify(custody())}`,
+    );
+  }
+}
+
+export async function settleSqliteTestAgentCloses(
+  reportWait?: "before-test" | "before-attempt" | "after-file",
+): Promise<void> {
+  const resources = sqliteTestAgentResources();
+  if (!resources) {
+    return;
+  }
+  const joined = new Set<Promise<unknown>>();
+  while (true) {
+    const pending = [...resources.closing.values(), ...resources.selections.values()].filter(
+      (operation): operation is Promise<unknown> =>
+        operation !== undefined && !joined.has(operation),
+    );
+    if (pending.length === 0) {
+      return;
+    }
+    if (reportWait && joined.size === 0) {
+      console.warn(
+        `[sqlite-test-lifecycle] entered=${reportWait}-close-join ${describeSqliteTestCloses()}`,
+      );
+    }
+    for (const operation of pending) {
+      joined.add(operation);
+    }
+    await Promise.allSettled(pending);
+  }
+}
+
+export function retireSqliteTestSingleton(key: symbol, testFiles: string): void {
+  const globalStore = globalThis as Record<PropertyKey, unknown>;
+  const resets = globalStore[resetKey] as Map<symbol, unknown> | undefined;
+  if (key === agentKey) {
+    const owner = globalStore[agentKey] as AgentOwner | undefined;
+    if (owner) {
+      agentClosers.delete(owner);
+    }
+  }
+  if (Object.hasOwn(globalStore, key)) {
+    if (key === stateKey) {
+      nativeSdkTestGraph.generation++;
+    }
+    console.warn(`[sqlite-test-lifecycle] ${testFiles}: retiring ${key.description}`);
+  }
+  Reflect.deleteProperty(globalStore, key);
+  resets?.delete(key);
+}

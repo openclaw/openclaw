@@ -5,7 +5,7 @@ import type { SidebarLayout } from "./sidebar-layout.ts";
 export type SidebarSessionLayouts = Record<string, SidebarLayout>;
 export type SidebarSessionActivePanels = Record<string, string>;
 
-const MAX_SIDEBAR_SESSION_LAYOUTS = 50;
+const MAX_SIDEBAR_SESSION_LAYOUTS = 500;
 
 export function normalizeSidebarSessionLayouts(value: unknown): SidebarSessionLayouts {
   const layouts: SidebarSessionLayouts = {};
@@ -25,14 +25,46 @@ export function updateSidebarSessionLayout(
   current: SidebarSessionLayouts | undefined,
   sessionKey: string,
   layout: SidebarLayout,
+  options?: {
+    geometryOnly?: boolean;
+    dashboardPresentationOverride?: SidebarLayout["dashboardPresentationOverride"];
+  },
 ): SidebarSessionLayouts {
   const key = sessionKey.trim();
-  const layouts = normalizeSidebarSessionLayouts(current);
+  const layouts = { ...current };
   if (!key) {
     return layouts;
   }
+  const previous = layouts[key];
+  const normalized = normalizeSidebarLayout(layout);
+  const next =
+    options?.geometryOnly && previous
+      ? {
+          ...previous,
+          dock: normalized.dock,
+          columns: previous.columns.map((column) => {
+            const geometry = normalized.columns.find((candidate) => candidate.id === column.id);
+            return geometry
+              ? {
+                  ...column,
+                  width: geometry.width,
+                  height: geometry.height,
+                  browserWidthPending: geometry.browserWidthPending,
+                }
+              : column;
+          }),
+        }
+      : normalized;
   delete layouts[key];
-  layouts[key] = normalizeSidebarLayout(layout);
+  layouts[key] = {
+    ...next,
+    dashboardPresentationOverride:
+      options?.dashboardPresentationOverride !== undefined
+        ? options.dashboardPresentationOverride
+        : previous
+          ? previous.dashboardPresentationOverride
+          : null,
+  };
   return Object.fromEntries(Object.entries(layouts).slice(-MAX_SIDEBAR_SESSION_LAYOUTS));
 }
 
@@ -57,7 +89,7 @@ export function updateSidebarSessionActivePanel(
 ): SidebarSessionActivePanels {
   const key = sessionKey.trim();
   const id = panelId.trim();
-  const selections = normalizeSidebarSessionActivePanels(current);
+  const selections = { ...current };
   if (!key || !id) {
     return selections;
   }

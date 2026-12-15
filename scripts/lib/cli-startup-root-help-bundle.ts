@@ -1,4 +1,3 @@
-// Resolves the generated root-help bundle identity for CLI startup metadata caching.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,12 +9,10 @@ export function resolveCliStartupRootHelpBundleIdentity(
   distDir: string,
 ): { bundleName: string; signature: string } | null {
   for (const bundleName of readdirSync(distDir).toSorted()) {
-    if (!bundleName.startsWith("root-help-") || !bundleName.endsWith(".js")) {
+    if (!bundleName.startsWith("root-help-") || !/\.m?js$/u.test(bundleName)) {
       continue;
     }
     const bundleContents = readFileSync(path.join(distDir, bundleName), "utf8");
-    // The build emits multiple root-help chunks; only the renderer owns this cache identity.
-    // Selecting a helper chunk forces metadata generation onto its expensive source fallback.
     if (!OUTPUT_ROOT_HELP_EXPORT_RE.test(bundleContents)) {
       continue;
     }

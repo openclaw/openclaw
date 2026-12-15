@@ -1,8 +1,7 @@
-// Creates and applies JSON merge-patch updates to config-like objects.
 import { isDeepStrictEqual } from "node:util";
 import { isPlainObject } from "../infra/plain-object.js";
-import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
+import { formatConfigPatchPath, isMergePatchObjectKeyAllowed } from "./patch-replace-paths.js";
 
 type PlainObject = Record<string, unknown>;
 
@@ -12,14 +11,13 @@ type MergePatchOptions = {
   path?: string;
 };
 
-function cloneUnknown<T>(value: T): T {
-  return structuredClone(value);
-}
-
-/** Builds an RFC-7396-style merge patch between source and target config values. */
-export function createMergePatch(base: unknown, target: unknown): unknown {
+export function createMergePatch(
+  base: unknown,
+  target: unknown,
+  options: Pick<MergePatchOptions, "mergeObjectArraysById"> = {},
+): unknown {
   if (!isRecord(base) || !isRecord(target)) {
-    return cloneUnknown(target);
+    return structuredClone(target);
   }
 
   const patch: Record<string, unknown> = {};
@@ -33,12 +31,27 @@ export function createMergePatch(base: unknown, target: unknown): unknown {
     }
     const targetValue = target[key];
     if (!hasBase) {
-      patch[key] = cloneUnknown(targetValue);
+      patch[key] = structuredClone(targetValue);
       continue;
     }
     const baseValue = base[key];
+    if (options.mergeObjectArraysById && isIdKeyedArray(baseValue) && isIdKeyedArray(targetValue)) {
+      const baseById = new Map(baseValue.map((entry) => [entry.id, entry]));
+      const updates: PlainObject[] = [];
+      for (const entry of targetValue) {
+        const baseEntry = baseById.get(entry.id);
+        const update = createMergePatch(baseEntry, entry, options);
+        if (isRecord(update) && Object.keys(update).length > 0) {
+          updates.push({ ...update, id: entry.id });
+        }
+      }
+      if (updates.length > 0) {
+        patch[key] = updates;
+      }
+      continue;
+    }
     if (isRecord(baseValue) && isRecord(targetValue)) {
-      const childPatch = createMergePatch(baseValue, targetValue);
+      const childPatch = createMergePatch(baseValue, targetValue, options);
       if (isRecord(childPatch) && Object.keys(childPatch).length === 0) {
         continue;
       }
@@ -46,10 +59,46 @@ export function createMergePatch(base: unknown, target: unknown): unknown {
       continue;
     }
     if (!isDeepStrictEqual(baseValue, targetValue)) {
-      patch[key] = cloneUnknown(targetValue);
+      patch[key] = structuredClone(targetValue);
     }
   }
   return patch;
+}
+
+export function mergePatchConflicts(
+  base: unknown,
+  current: unknown,
+  patch: unknown,
+  options: Pick<MergePatchOptions, "mergeObjectArraysById"> = {},
+): boolean {
+  if (
+    options.mergeObjectArraysById &&
+    isIdKeyedArray(base) &&
+    isIdKeyedArray(current) &&
+    isIdKeyedArray(patch)
+  ) {
+    const baseById = new Map(base.map((entry) => [entry.id, entry]));
+    const currentById = new Map(current.map((entry) => [entry.id, entry]));
+    return patch.some((entry) =>
+      mergePatchConflicts(baseById.get(entry.id), currentById.get(entry.id), entry, options),
+    );
+  }
+  if (!isRecord(patch)) {
+    return !isDeepStrictEqual(base, current);
+  }
+  const baseIsObject = isRecord(base);
+  const currentIsObject = isRecord(current);
+  if (baseIsObject !== currentIsObject && base !== undefined) {
+    return true;
+  }
+  if (!baseIsObject && !currentIsObject && !isDeepStrictEqual(base, current)) {
+    return true;
+  }
+  const baseRecord = baseIsObject ? base : {};
+  const currentRecord = currentIsObject ? current : {};
+  return Object.entries(patch).some(([key, childPatch]) =>
+    mergePatchConflicts(baseRecord[key], currentRecord[key], childPatch, options),
+  );
 }
 
 function isObjectWithStringId(value: unknown): value is Record<string, unknown> & { id: string } {
@@ -59,42 +108,16 @@ function isObjectWithStringId(value: unknown): value is Record<string, unknown> 
   return typeof value.id === "string" && value.id.length > 0;
 }
 
-function formatMergePatchPath(parentPath: string | undefined, key: string): string {
-  return parentPath ? `${parentPath}.${key}` : key;
+function isIdKeyedArray(value: unknown): value is (PlainObject & { id: string })[] {
+  return Array.isArray(value) && value.every(isObjectWithStringId);
 }
 
-function formatMergePatchArrayEntryPath(arrayPath: string): string {
-  return `${arrayPath}[]`;
-}
-
-/** Whether a merge-patch key is safe at its exact config path. */
-export function isMergePatchObjectKeyAllowed(key: string, parentPath?: string): boolean {
-  if (!isBlockedObjectKey(key)) {
-    return true;
-  }
-  // Browser profile names are schema-validated map ids. Their values still
-  // recurse through this guard, so nested prototype-related keys stay blocked.
-  return parentPath === "browser.profiles" && (key === "constructor" || key === "prototype");
-}
-
-/**
- * Merge arrays of object-like entries keyed by `id`.
- *
- * Contract:
- * - Base array must be fully id-keyed; otherwise return undefined (caller should replace).
- * - Patch entries with valid id merge by id (or append when the id is new).
- * - Patch entries without valid id append as-is, avoiding destructive full-array replacement.
- */
 function mergeObjectArraysById(
   base: unknown[],
   patch: unknown[],
   options: MergePatchOptions,
   arrayPath: string,
 ): unknown[] | undefined {
-  if (!base.every(isObjectWithStringId)) {
-    return undefined;
-  }
-
   const merged: unknown[] = [...base];
   const indexById = new Map<string, number>();
   for (const [index, entry] of merged.entries()) {
@@ -119,20 +142,13 @@ function mergeObjectArraysById(
 
     merged[existingIndex] = applyMergePatch(merged[existingIndex], patchEntry, {
       ...options,
-      path: formatMergePatchArrayEntryPath(arrayPath),
+      path: `${arrayPath}[]`,
     });
   }
 
   return merged;
 }
 
-/**
- * Applies an RFC 7396-style object merge patch with OpenClaw config safeguards.
- *
- * Non-object patches replace the base, `null` deletes keys, blocked prototype
- * keys are ignored outside schema-owned record-key paths, and id-keyed arrays
- * may merge when the caller opts in.
- */
 export function applyMergePatch(
   base: unknown,
   patch: unknown,
@@ -145,7 +161,7 @@ export function applyMergePatch(
   const result: PlainObject = isPlainObject(base) ? { ...base } : {};
 
   for (const [key, value] of Object.entries(patch)) {
-    const path = formatMergePatchPath(options.path, key);
+    const path = formatConfigPatchPath(options.path, key);
     if (!isMergePatchObjectKeyAllowed(key, options.path)) {
       continue;
     }
@@ -158,7 +174,6 @@ export function applyMergePatch(
         result[key] = value;
         continue;
       }
-      // Config arrays like agents/plugins can patch by id; non-id arrays keep RFC replacement.
       const mergedArray = mergeObjectArraysById(result[key] as unknown[], value, options, path);
       if (mergedArray) {
         result[key] = mergedArray;
@@ -166,8 +181,7 @@ export function applyMergePatch(
       }
     }
     if (isPlainObject(value)) {
-      const baseValue = result[key];
-      result[key] = applyMergePatch(isPlainObject(baseValue) ? baseValue : {}, value, {
+      result[key] = applyMergePatch(result[key], value, {
         ...options,
         path,
       });

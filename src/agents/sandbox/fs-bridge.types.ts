@@ -1,39 +1,73 @@
-/**
- * Public sandbox filesystem bridge contracts.
- *
- * Tool and backend code use this interface to access files through the sandbox
- * boundary instead of reaching directly into host paths.
- */
-/** Resolved sandbox path with host, relative, and container views. */
+import type { DirectoryEntry } from "../../infra/directory-entries.js";
+
+export type ReadOnlyWorkspaceSkillMount = {
+  hostPath: string;
+  containerPath: string;
+};
+
+export type SandboxFsMount = {
+  hostRoot: string;
+  canonicalHostRoot?: string;
+  containerRoot: string;
+  writable: boolean;
+  source: "workspace" | "agent" | "bind" | "protectedSkill";
+};
+
+export type SandboxFsPreparation = {
+  mounts: SandboxFsMount[];
+  readOnlyWorkspaceSkillMounts: ReadOnlyWorkspaceSkillMount[];
+  protectedSkills: Array<{ name: string; sourceFile: string; containerRoot: string }>;
+};
+
 export type SandboxResolvedPath = {
   hostPath?: string;
   relativePath: string;
   containerPath: string;
 };
 
-/** Minimal file stat shape returned by sandbox fs bridge implementations. */
 export type SandboxFsStat = {
   type: "file" | "directory" | "other";
   size: number;
   mtimeMs: number;
 };
 
-/** Filesystem operations exposed across the sandbox boundary. */
 export type SandboxFsBridge = {
+  readonly pathMappings?: readonly { readonly hostRoot: string; readonly containerRoot: string }[];
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
-  /** Reads a safely opened regular file, rejecting growth beyond an optional byte limit. */
+  resolveReadPolicyPath?(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): string | Promise<string>;
+  resolvePinnedMutationTarget?(params: {
+    filePath: string;
+    cwd?: string;
+    action: "write" | "create" | "mkdir" | "remove" | "copy-destination";
+    signal?: AbortSignal;
+  }): Promise<{ policyPath: string; pinnedPath: string }>;
+  readDirectory?(params: {
+    filePath: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }): Promise<DirectoryEntry[]>;
   readFile(params: {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
     maxBytes?: number;
+    expectedPolicyPath?: string;
   }): Promise<Buffer>;
-  /** Streams a regular file within the sandbox when the backend supports native copying. */
+  readFileWithSource?(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<{
+    data: Buffer;
+    canonicalPath: string;
+    workspaceRelativePath?: string;
+  }>;
   copyFile?(params: {
     sourcePath: string;
     destinationPath: string;
     cwd?: string;
     mkdir?: boolean;
+    pinnedPath?: string;
     signal?: AbortSignal;
   }): Promise<void>;
   writeFile(params: {
@@ -42,33 +76,31 @@ export type SandboxFsBridge = {
     data: Buffer | string;
     encoding?: BufferEncoding;
     mkdir?: boolean;
+    pinnedPath?: string;
     signal?: AbortSignal;
   }): Promise<void>;
-  /**
-   * Atomically creates a file only when no entry already exists at the path.
-   * Backends without this capability must omit it rather than emulate it with
-   * a check followed by writeFile.
-   */
-  createFileExclusive?(params: {
+  createFileExclusive?(
+    params: Parameters<SandboxFsBridge["writeFile"]>[0],
+  ): Promise<"created" | "exists">;
+  mkdirp(params: {
     filePath: string;
     cwd?: string;
-    data: Buffer | string;
-    encoding?: BufferEncoding;
-    mkdir?: boolean;
+    pinnedPath?: string;
     signal?: AbortSignal;
-  }): Promise<"created" | "exists">;
-  mkdirp(params: { filePath: string; cwd?: string; signal?: AbortSignal }): Promise<void>;
+  }): Promise<void>;
   remove(params: {
     filePath: string;
     cwd?: string;
     recursive?: boolean;
     force?: boolean;
+    pinnedPath?: string;
     signal?: AbortSignal;
   }): Promise<void>;
   rename(params: { from: string; to: string; cwd?: string; signal?: AbortSignal }): Promise<void>;
   stat(params: {
     filePath: string;
     cwd?: string;
+    expectedPolicyPath?: string;
     signal?: AbortSignal;
   }): Promise<SandboxFsStat | null>;
 };

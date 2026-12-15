@@ -1,5 +1,11 @@
-import { activeClaimKey, type ActiveHandlerState } from "./ingress-drain-state.js";
-import type { ChannelIngressQueueClaim, ChannelIngressQueueRecord } from "./ingress-queue.js";
+import {
+  activeClaimKey,
+  isPreAdoptionState,
+  type ActiveHandlerState,
+} from "./ingress-drain-state.js";
+import type { ChannelIngressQueueClaim, ChannelIngressQueueRecord } from "./ingress-queue.types.js";
+
+export type IngressSupersedeDecision = boolean | (() => boolean);
 
 type SupersedeActiveStatesParams<TPayload, TMetadata> = {
   candidate: ChannelIngressQueueRecord<TPayload, TMetadata>;
@@ -11,24 +17,13 @@ type SupersedeActiveStatesParams<TPayload, TMetadata> = {
       | ChannelIngressQueueRecord<TPayload, TMetadata>
       | ChannelIngressQueueClaim<TPayload, TMetadata>,
     pending: ChannelIngressQueueClaim<TPayload, TMetadata>,
-  ) => boolean | Promise<boolean>;
+  ) => IngressSupersedeDecision | Promise<IngressSupersedeDecision>;
   clearStallTimer: (state: ActiveHandlerState<TPayload, TMetadata>) => void;
   completeClaim: (claim: ChannelIngressQueueClaim<TPayload, TMetadata>) => Promise<void>;
   formatError: (error: unknown) => string;
   log: (message: string) => void;
 };
 
-function isPreAdoptionState<TPayload, TMetadata>(
-  state: ActiveHandlerState<TPayload, TMetadata>,
-): boolean {
-  return (
-    (state.phase === "dispatching" || state.phase === "deferred") &&
-    !state.guillotined &&
-    !state.superseded
-  );
-}
-
-/** Supersede every accepted pre-adoption claim on one lane, including released deferrals. */
 export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
   params: SupersedeActiveStatesParams<TPayload, TMetadata>,
 ): Promise<boolean> {
@@ -44,10 +39,10 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
 
   let supersededAny = false;
   for (const pending of states) {
-    if (!(await params.shouldSupersedePending?.(params.candidate, pending.claim))) {
+    const decision = await params.shouldSupersedePending?.(params.candidate, pending.claim);
+    if (!(typeof decision === "function" ? decision() : decision)) {
       continue;
     }
-    // Revalidate after the async predicate so a late true cannot kill adopted or replaced work.
     if (
       params.activeByClaim.get(activeClaimKey(pending.claim)) !== pending ||
       !isPreAdoptionState(pending) ||
@@ -57,15 +52,9 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
     }
     pending.superseded = true;
     params.clearStallTimer(pending);
+    pending.abortController.abort(new Error("ingress-superseded"));
     try {
-      pending.abortController.abort(new Error("ingress-superseded"));
-    } catch {
-      // ignore
-    }
-    try {
-      await pending.settleOnce(async () => {
-        await params.completeClaim(pending.claim);
-      });
+      await pending.settleOnce(() => params.completeClaim(pending.claim));
     } catch (error) {
       params.log(
         `ingress drain: failed to tombstone superseded event ${pending.eventId}: ${params.formatError(error)}`,

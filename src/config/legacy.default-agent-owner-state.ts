@@ -1,4 +1,3 @@
-// Config materialization carries this upgrade-only fact without restoring the retired marker.
 const legacyDefaultAgentIdByConfig = new WeakMap<object, string>();
 
 export function setRetainedLegacyDefaultAgentId(config: object, agentId: string | undefined): void {

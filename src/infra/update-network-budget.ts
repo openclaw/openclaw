@@ -1,0 +1,1 @@
+export const UPDATE_NETWORK_TIMEOUT_MS = 300_000;

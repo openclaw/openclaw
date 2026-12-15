@@ -1,60 +1,12 @@
-// Voice Call type declarations define plugin contracts.
+import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { z } from "zod";
-import type { CallMode } from "./config.js";
-
-// -----------------------------------------------------------------------------
-// Provider Identifiers
-// -----------------------------------------------------------------------------
+import type { CallBrief } from "./call-brief-schema.js";
+import type { CallMode, VoiceCallConfig, VoiceCallTtsConfig } from "./config.js";
 
 const ProviderNameSchema = z.enum(["telnyx", "twilio", "plivo", "mock"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
-// -----------------------------------------------------------------------------
-// Core Call Identifiers
-// -----------------------------------------------------------------------------
-
-/** Internal call identifier (UUID) */
 export type CallId = string;
-
-/** Provider-specific call identifier */
-type ProviderCallId = string;
-
-// -----------------------------------------------------------------------------
-// Call Lifecycle States
-// -----------------------------------------------------------------------------
-
-const CallStateSchema = z.enum([
-  // Non-terminal states
-  "initiated",
-  "ringing",
-  "answered",
-  "active",
-  "speaking",
-  "listening",
-  // Terminal states
-  "completed",
-  "hangup-user",
-  "hangup-bot",
-  "timeout",
-  "error",
-  "failed",
-  "no-answer",
-  "busy",
-  "voicemail",
-]);
-export type CallState = z.infer<typeof CallStateSchema>;
-
-export const TerminalStates = new Set<CallState>([
-  "completed",
-  "hangup-user",
-  "hangup-bot",
-  "timeout",
-  "error",
-  "failed",
-  "no-answer",
-  "busy",
-  "voicemail",
-]);
 
 const EndReasonSchema = z.enum([
   "completed",
@@ -69,81 +21,51 @@ const EndReasonSchema = z.enum([
 ]);
 export type EndReason = z.infer<typeof EndReasonSchema>;
 
-// -----------------------------------------------------------------------------
-// Normalized Call Events
-// -----------------------------------------------------------------------------
-
-const BaseEventSchema = z.object({
-  id: z.string(),
-  // Stable provider-derived key for idempotency/replay dedupe.
-  dedupeKey: z.string().optional(),
-  callId: z.string(),
-  providerCallId: z.string().optional(),
-  timestamp: z.number(),
-  // Optional per-turn nonce for speech events (Twilio <Gather> replay hardening).
-  turnToken: z.string().optional(),
-  // Optional fields for inbound call detection
-  direction: z.enum(["inbound", "outbound"]).optional(),
-  from: z.string().optional(),
-  to: z.string().optional(),
-});
-
-const NormalizedEventSchema = z.discriminatedUnion("type", [
-  BaseEventSchema.extend({
-    type: z.literal("call.initiated"),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.ringing"),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.answered"),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.active"),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.speaking"),
-    text: z.string(),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.assistant-speech"),
-    transcript: z.string(),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.speech"),
-    transcript: z.string(),
-    isFinal: z.boolean(),
-    confidence: z.number().min(0).max(1).optional(),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.silence"),
-    durationMs: z.number(),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.dtmf"),
-    digits: z.string(),
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.ended"),
-    reason: EndReasonSchema,
-  }),
-  BaseEventSchema.extend({
-    type: z.literal("call.error"),
-    error: z.string(),
-    retryable: z.boolean().optional(),
-  }),
+const CallStateSchema = z.enum([
+  "initiated",
+  "ringing",
+  "answered",
+  "active",
+  "speaking",
+  "listening",
+  ...EndReasonSchema.options,
 ]);
-export type NormalizedEvent = z.infer<typeof NormalizedEventSchema>;
+export type CallState = z.infer<typeof CallStateSchema>;
 
-// -----------------------------------------------------------------------------
-// Call Direction
-// -----------------------------------------------------------------------------
+export const TerminalStates = new Set<CallState>(EndReasonSchema.options);
+
+export type NormalizedEvent = {
+  id: string;
+  dedupeKey?: string | undefined;
+  callId: string;
+  providerCallId?: string | undefined;
+  timestamp: number;
+  answeredBy?: string | undefined;
+  turnToken?: string | undefined;
+  direction?: "inbound" | "outbound" | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+} & (
+  | { type: "call.initiated" }
+  | { type: "call.ringing" }
+  | { type: "call.answered" }
+  | { type: "call.active" }
+  | { type: "call.speaking"; text: string }
+  | { type: "call.assistant-speech"; transcript: string }
+  | {
+      type: "call.speech";
+      transcript: string;
+      isFinal: boolean;
+      confidence?: number | undefined;
+    }
+  | { type: "call.silence"; durationMs: number }
+  | { type: "call.dtmf"; digits: string }
+  | { type: "call.amd"; answeredBy: string }
+  | { type: "call.ended"; reason: EndReason }
+  | { type: "call.error"; error: string; retryable?: boolean | undefined }
+);
 
 const CallDirectionSchema = z.enum(["outbound", "inbound"]);
-
-// -----------------------------------------------------------------------------
-// Call Record
-// -----------------------------------------------------------------------------
 
 const TranscriptEntrySchema = z.object({
   timestamp: z.number(),
@@ -151,7 +73,6 @@ const TranscriptEntrySchema = z.object({
   text: z.string(),
   isFinal: z.boolean().default(true),
 });
-export type TranscriptEntry = z.infer<typeof TranscriptEntrySchema>;
 
 export const CallRecordSchema = z.object({
   callId: z.string(),
@@ -162,7 +83,6 @@ export const CallRecordSchema = z.object({
   from: z.string(),
   to: z.string(),
   sessionKey: z.string().optional(),
-  /** Agent selected when the call was created. Optional for legacy records. */
   agentId: z.string().optional(),
   startedAt: z.number(),
   answeredAt: z.number().optional(),
@@ -174,23 +94,15 @@ export const CallRecordSchema = z.object({
 });
 export type CallRecord = z.infer<typeof CallRecordSchema>;
 
-// -----------------------------------------------------------------------------
-// Webhook Types
-// -----------------------------------------------------------------------------
-
 export type WebhookVerificationResult = {
   ok: boolean;
   reason?: string;
-  /** Signature is valid, but request was seen before within replay window. */
   isReplay?: boolean;
-  /** Stable key derived from authenticated request material. */
   verifiedRequestKey?: string;
-  /** Release only this delivery's replay reservation when processing fails. */
   releaseReplay?: () => void;
 };
 
 export type WebhookParseOptions = {
-  /** Stable request key from verifyWebhook. */
   verifiedRequestKey?: string;
 };
 
@@ -203,6 +115,11 @@ export type WebhookContext = {
   remoteAddress?: string;
 };
 
+export type ToolHandlerContext = {
+  partialUserTranscript?: string;
+  abortSignal?: AbortSignal;
+};
+
 export type ProviderWebhookParseResult = {
   events: NormalizedEvent[];
   providerResponseBody?: string;
@@ -210,115 +127,76 @@ export type ProviderWebhookParseResult = {
   statusCode?: number;
 };
 
-// -----------------------------------------------------------------------------
-// Provider Method Types
-// -----------------------------------------------------------------------------
-
 export type InitiateCallInput = {
   callId: CallId;
   from: string;
   to: string;
   webhookUrl: string;
-  clientState?: Record<string, string>;
-  /** Inline TwiML to execute without fetching webhook TwiML. */
   inlineTwiml?: string;
-  /** TwiML to serve once before normal webhook-driven call handling resumes. */
   preConnectTwiml?: string;
-  /**
-   * Optional `wss://` URL the carrier should open for bidirectional Media
-   * Streaming on call connect. Used by carriers (e.g. Telnyx) that attach
-   * streaming at dial time. Twilio learns the URL from TwiML so it ignores
-   * this field.
-   */
   streamUrl?: string;
-  /** Per-call auth token the carrier echoes back on the WS upgrade. */
   streamAuthToken?: string;
+  voicemail?: Omit<VoiceCallConfig["voicemail"], "holdOpeningMaxMs">;
 };
 
 export type InitiateCallResult = {
-  providerCallId: ProviderCallId;
+  providerCallId: string;
   status: "initiated" | "queued";
 };
 
-export type HangupCallInput = {
+type CallControlInput = {
   callId: CallId;
-  providerCallId: ProviderCallId;
+  providerCallId: string;
+};
+
+export type HangupCallInput = CallControlInput & {
   reason: EndReason;
 };
 
-export type AnswerCallInput = {
-  callId: CallId;
-  providerCallId: ProviderCallId;
-  /**
-   * Optional `wss://` URL the carrier should open for bidirectional Media
-   * Streaming on answer. Used by carriers (e.g. Telnyx) that attach
-   * streaming at answer time. Twilio learns the URL from TwiML so it ignores
-   * this field.
-   */
+export type AnswerCallInput = CallControlInput & {
   streamUrl?: string;
-  /** Per-call auth token the carrier echoes back on the WS upgrade. */
   streamAuthToken?: string;
 };
 
-export type PlayTtsInput = {
-  callId: CallId;
-  providerCallId: ProviderCallId;
+export type PlayTtsInput = CallControlInput & {
   text: string;
   voice?: string;
+  tts?: VoiceCallTtsConfig;
   locale?: string;
-  /** Keep collecting speech after playback when the provider owns the listening XML. */
   listenAfterPlayback?: boolean;
-};
-
-export type SendDtmfInput = {
-  callId: CallId;
-  providerCallId: ProviderCallId;
-  digits: string;
-};
-
-export type StartListeningInput = {
-  callId: CallId;
-  providerCallId: ProviderCallId;
-  language?: string;
-  /** Optional per-turn nonce for provider callbacks (replay hardening). */
   turnToken?: string;
 };
 
-export type StopListeningInput = {
-  callId: CallId;
-  providerCallId: ProviderCallId;
+export type SendDtmfInput = CallControlInput & {
+  digits: string;
 };
 
-// -----------------------------------------------------------------------------
-// Call Status Verification (used on restart to verify persisted calls)
-// -----------------------------------------------------------------------------
-
-export type GetCallStatusInput = {
-  providerCallId: ProviderCallId;
+export type StartListeningInput = CallControlInput & {
+  language?: string;
+  turnToken?: string;
 };
+
+export type StopListeningInput = CallControlInput;
+
+export type GetCallStatusInput = Pick<CallControlInput, "providerCallId">;
 
 export type GetCallStatusResult = {
-  /** Provider-specific status string (e.g. "completed", "in-progress") */
   status: string;
-  /** True when the provider confirms the call has ended */
   isTerminal: boolean;
-  /** True when the status could not be determined (transient error) */
   isUnknown?: boolean;
 };
 
-// -----------------------------------------------------------------------------
-// Outbound Call Options
-// -----------------------------------------------------------------------------
-
 export type OutboundCallOptions = {
-  /** Message to speak when call connects */
+  brief?: CallBrief;
   message?: string;
-  /** Call mode (overrides config default) */
   mode?: CallMode;
-  /** DTMF digits to send after the call is connected */
   dtmfSequence?: string;
-  /** Session that initiated the call, used for agent context/delegated message routing */
   requesterSessionKey?: string;
-  /** Agent selected for this call instead of the plugin default. */
   agentId?: string;
+  sessionCreation?: CallSessionCreation;
+};
+
+export type CallSessionCreation = {
+  actor?: SessionEntry["createdActor"];
+  sandbox: "required";
 };

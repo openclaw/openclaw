@@ -1,19 +1,11 @@
-// Facts Commander owns after parsing: the active path and which tokens became option values.
 import type { Command, Option } from "commander";
+import { getCommandHierarchy, getRootCommand } from "./command-tree.js";
 
 const activeErrorCommandByRoot = new WeakMap<Command, Command>();
 const lazyCommands = new WeakSet<Command>();
 
 export function markCommanderLazyCommand(command: Command): void {
   lazyCommands.add(command);
-}
-
-function getCommandHierarchy(command: Command): Command[] {
-  const hierarchy: Command[] = [];
-  for (let current: Command | null = command; current; current = current.parent ?? null) {
-    hierarchy.unshift(current);
-  }
-  return hierarchy;
 }
 
 function requiresFollowingValue(token: string, options: readonly Option[]): boolean {
@@ -40,7 +32,6 @@ function requiresFollowingValue(token: string, options: readonly Option[]): bool
   return false;
 }
 
-/** Match an argv token in its actual Commander role rather than its spelling alone. */
 export function hasCommanderOptionToken(
   command: Command,
   argv: readonly string[],
@@ -60,8 +51,6 @@ export function hasCommanderOptionToken(
       commandIndex += 1;
       continue;
     }
-    // The root program enables positional options, so after dispatch Commander
-    // parses only the active command's options; ancestor flags there never reach pre-action.
     if (requiresFollowingValue(arg, hierarchy[commandIndex]?.options ?? [])) {
       const value = args[index + 1];
       if (kind === "value" && value && tokens.has(value)) {
@@ -77,24 +66,12 @@ export function hasCommanderOptionToken(
   return false;
 }
 
-/** Return the registered command path for the exact Commander node handling an error or action. */
 export function getCommanderCommandPath(command: Command): string[] {
-  const commandPath: string[] = [];
-  for (let current: Command | null = command; current?.parent; current = current.parent) {
-    commandPath.unshift(current.name());
-  }
-  return commandPath;
+  return getCommandHierarchy(command)
+    .slice(1)
+    .map((current) => current.name());
 }
 
-function getRootCommand(command: Command): Command {
-  let root = command;
-  while (root.parent) {
-    root = root.parent;
-  }
-  return root;
-}
-
-/** Resolve lazy help before classifying a possible child on Commander's active command node. */
 export function getCommanderSubcommandFact(
   command: Command,
   args: readonly string[],
@@ -118,7 +95,6 @@ export function getCommanderSubcommandFact(
   return command.commands.length > 0 ? { kind: "unknown", name: firstArgument } : undefined;
 }
 
-/** Scope the exact Commander node synchronously emitting an error. */
 export function setCommanderErrorCommand(command: Command): () => void {
   const root = getRootCommand(command);
   const previous = activeErrorCommandByRoot.get(root);
@@ -132,13 +108,11 @@ export function setCommanderErrorCommand(command: Command): () => void {
   };
 }
 
-/** Return the active parse-error path without replacing Commander's configured output handler. */
 export function getCommanderErrorCommandPath(program: Command): string[] | undefined {
   const command = activeErrorCommandByRoot.get(getRootCommand(program));
   return command ? getCommanderCommandPath(command) : undefined;
 }
 
-/** Return visible children of the non-root command synchronously emitting a parse error. */
 export function getCommanderErrorCommandNames(program: Command): string[] | undefined {
   const command = activeErrorCommandByRoot.get(getRootCommand(program));
   return command && getCommanderCommandPath(command).length

@@ -1,6 +1,7 @@
-import type fs from "node:fs";
-import type JSON5 from "json5";
+import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import type { ConfigIoDeps, ConfigSnapshotReadMeasure } from "./io.read.types.js";
+import type { ConfigMutationBase } from "./mutation-types.js";
 import type {
   ConfigWriteAfterWrite,
   RuntimeConfigSnapshotRefreshOptions,
@@ -8,17 +9,24 @@ import type {
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, ConfigValidationIssue, OpenClawConfig } from "./types.js";
 
-export type ParseConfigJson5Result = { ok: true; parsed: unknown } | { ok: false; error: string };
+export const configWriteCommittedSnapshot = Symbol("configWriteCommittedSnapshot");
 
 export type ConfigWriteResult = {
   persistedHash: string;
   persistedConfig: OpenClawConfig;
+  persistedSourceConfig?: OpenClawConfig;
+  [configWriteCommittedSnapshot]?: { hash: string; sourceConfig: OpenClawConfig };
 };
+
+export type ConfigWriteInputBasis = { kind: ConfigMutationBase; config: unknown };
 
 export const configWritePostCommitRollback = Symbol("configWritePostCommitRollback");
 
 export type InternalConfigWriteResult = ConfigWriteResult & {
-  [configWritePostCommitRollback]?: () => void;
+  [configWritePostCommitRollback]?: {
+    restoreFile: (assertCurrent: () => void) => Promise<boolean>;
+    restoreEffects: (assertCurrent: () => void) => Promise<void>;
+  };
 };
 
 export type ConfigWriteAuditOrigin =
@@ -29,53 +37,37 @@ export type ConfigWriteAuditOrigin =
   | "cli";
 
 export type ConfigWriteOptions = {
-  /** Semantic writer label recorded in the config audit journal. */
+  databaseAccess?: "none";
+  deferredPluginMigrations?: readonly DeferredPluginMigration[];
+  inputBase?: ConfigMutationBase;
   auditOrigin?: ConfigWriteAuditOrigin;
-  /** Read-time env snapshot used to validate `${VAR}` restoration decisions. */
   envSnapshotForRestore?: Record<string, string | undefined>;
-  /** Only use envSnapshotForRestore for the config path that produced it. */
   expectedConfigPath?: string;
-  /** Internal write destination captured by readConfigFileSnapshotForWrite(). */
   ownedConfigPathForWrite?: string;
-  /** Rechecks that the config path captured at mutation start is still active. */
   assertConfigPathForWrite?: () => void;
-  /** Paths that must be removed from the persisted payload. */
+  assertCurrent?: () => void;
+  assertBeforePublish?: () => void;
   unsetPaths?: string[][];
-  /** Caller-authored paths that stay persisted even when equal to defaults. */
   explicitSetPaths?: readonly (readonly string[])[];
-  /** Source-shaped values paired with explicitSetPaths. */
   explicitSetValueSource?: OpenClawConfig;
-  /** Agent ids that this write intentionally removes from the canonical roster. */
+  persistCanonicalAgentRoster?: boolean;
   allowedAgentRosterRemovals?: readonly string[];
-  /** Permit explicit local overrides below an ancestor $include without flattening it. */
   allowIncludeAncestorExplicitSetPaths?: boolean;
-  /** Fresh snapshot fast path for an immediate write. */
   baseSnapshot?: ConfigFileSnapshot;
-  /** Plugin metadata paired with baseSnapshot. */
   basePluginMetadataSnapshot?: PluginMetadataSnapshot;
-  /** Skip the runtime refresh tail when no runtime snapshot is active. */
   skipRuntimeSnapshotRefresh?: boolean;
-  /** Controls for the active runtime snapshot refresh. */
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
-  /** Allow intentionally destructive full-config writes. */
   allowDestructiveWrite?: boolean;
-  /** Allow an intentional size drop while retaining other destructive guards. */
   allowConfigSizeDrop?: boolean;
-  /** Suppress human-readable overwrite and anomaly logs. */
   skipOutputLogs?: boolean;
-  /** Runtime reload intent for committed-write observers. */
   afterWrite?: ConfigWriteAfterWrite;
-  /** Doctor-only legacy root keys retained on disk but excluded from validation. */
   preservedLegacyRootKeys?: readonly string[];
-  /** Skip plugin-aware validation for bounded repair migrations only. */
   skipPluginValidation?: boolean;
-  /** Preserve an older writer version during update handoff writes. */
+  observe?: boolean;
   lastTouchedVersionOverride?: string;
-  /** Final async authority gate after runtime preflight and before commit. */
   preCommitRuntimePreflight?: (sourceConfig: OpenClawConfig) => Promise<unknown>;
-  /** Snapshot-time hashes for include files that mutation writers may update. */
+  beforeCommit?: () => void | Promise<void>;
   includeFileHashesForWrite?: Record<string, string>;
-  /** Snapshot-time canonical include targets that writers may update. */
   includeFileTargetsForWrite?: Record<string, string>;
 };
 
@@ -85,7 +77,6 @@ export type ReadConfigFileSnapshotForWriteResult = {
 };
 
 export type ConfigWriteNotification = RuntimeConfigWriteNotification;
-export type ConfigSnapshotReadMeasure = <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
 
 export class ConfigRuntimeRefreshError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -94,46 +85,39 @@ export class ConfigRuntimeRefreshError extends Error {
   }
 }
 
-export type ConfigIoDeps = {
-  fs?: typeof fs;
-  json5?: typeof JSON5;
-  env?: NodeJS.ProcessEnv;
-  lowerPrecedenceEnv?: Readonly<Record<string, string>>;
-  homedir?: () => string;
-  configPath?: string;
-  logger?: Pick<typeof console, "error" | "warn">;
-  measure?: ConfigSnapshotReadMeasure;
-  suppressFutureVersionWarning?: boolean;
-  observe?: boolean;
-};
-
-export type NormalizedConfigIoDeps = Required<ConfigIoDeps>;
-
 export type ConfigIoFactoryOptions = ConfigIoDeps & {
   pluginValidation?: "full" | "skip" | "core-only";
   preservedLegacyRootKeys?: readonly string[];
+  deferredPluginMigrations?: readonly DeferredPluginMigration[];
   shellEnvFallback?: "load" | "defer";
 };
 
 export type ConfigSnapshotReadOptions = {
+  deferredPluginMigrations?: readonly DeferredPluginMigration[];
   measure?: ConfigSnapshotReadMeasure;
   observe?: boolean;
   isolateEnv?: boolean;
   lowerPrecedenceEnv?: Readonly<Record<string, string>>;
   allowCurrentPluginMetadata?: boolean;
   recoverSuspicious?: boolean;
+  onSourceEnvApplied?: (restore: () => void) => void;
   allowSuspiciousRecovery?: (
     candidate: OpenClawConfig,
     current: OpenClawConfig,
   ) => boolean | Promise<boolean>;
-  /** Controls whether snapshot validation resolves plugin metadata and defaults. */
   pluginValidation?: "full" | "skip" | "core-only";
   skipPluginValidation?: boolean;
   preservedLegacyRootKeys?: readonly string[];
   suppressFutureVersionWarning?: boolean;
 };
 
+export type ConfigSnapshotMetadataReadOptions = ConfigSnapshotReadOptions & {
+  prepareValidation?: "runtime" | "strict";
+  completePluginMetadata?: boolean;
+};
+
 export type ReadConfigFileSnapshotInternalResult = {
+  strictIssues?: ConfigValidationIssue[];
   snapshot: ConfigFileSnapshot;
   envSnapshotForRestore?: Record<string, string | undefined>;
   includeFileHashesForWrite?: Record<string, string>;
@@ -141,9 +125,14 @@ export type ReadConfigFileSnapshotInternalResult = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
-export type ReadConfigFileSnapshotWithPluginMetadataResult = {
-  snapshot: ConfigFileSnapshot;
-  pluginMetadataSnapshot?: PluginMetadataSnapshot;
+export type ReadConfigFileSnapshotWithPluginMetadataResult = Pick<
+  ReadConfigFileSnapshotInternalResult,
+  "strictIssues" | "snapshot" | "pluginMetadataSnapshot"
+>;
+
+export type PreparedConfigRecovery = ReadConfigFileSnapshotWithPluginMetadataResult & {
+  assertBackupUnchanged: () => void;
+  apply: (beforeCommit?: () => void) => Promise<void>;
 };
 
 export type BestEffortConfigSnapshot = {

@@ -1,19 +1,26 @@
-/**
- * Acknowledges unread state at most once per unread episode: the pending flag
- * clears when the server-confirmed read (unread=false) is observed, so fresh
- * activity while the session stays open re-acknowledges without patch loops.
- */
+import { ErrorCodes } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveGatewayReadRetryDelayMs } from "../gateway-availability.ts";
+
 export class SessionUnreadPatchGuard {
   private activeSessionKey = "";
   private activationObserved = false;
   private activationMarkedUnreadAt: number | undefined;
   private requested = false;
+  private pending: object | null = null;
+  private observedRead = false;
+  private retryAt = 0;
+  private failures = 0;
 
   beginActivation(activeSessionKey: string) {
     this.activeSessionKey = activeSessionKey.trim();
     this.activationObserved = false;
     this.activationMarkedUnreadAt = undefined;
     this.requested = false;
+    this.pending = null;
+    this.observedRead = false;
+    this.retryAt = 0;
+    this.failures = 0;
   }
 
   shouldPatch(
@@ -33,25 +40,57 @@ export class SessionUnreadPatchGuard {
       this.activationObserved = true;
       this.activationMarkedUnreadAt = marker;
     }
+    if (this.pending) {
+      this.observedRead ||= unread === false && marker === undefined;
+      return false;
+    }
     if (unread === false) {
+      if (marker !== undefined) {
+        return false;
+      }
       this.activationMarkedUnreadAt = undefined;
       this.requested = false;
+      this.retryAt = 0;
+      this.failures = 0;
       return false;
     }
     if (marker !== undefined && marker !== this.activationMarkedUnreadAt) {
       return false;
     }
-    if (unread !== true || this.requested) {
+    if (unread !== true || this.requested || Date.now() < this.retryAt) {
       return false;
     }
     this.requested = true;
+    this.observedRead = false;
+    this.pending = {};
     return true;
   }
 
-  /** A failed read patch must unlatch the episode so later snapshots retry. */
-  patchFailed(activeSessionKey: string) {
-    if (activeSessionKey.trim() === this.activeSessionKey) {
-      this.requested = false;
-    }
+  settlePatch() {
+    const pending = this.pending;
+    return (succeeded: boolean, error?: unknown) => {
+      if (pending !== this.pending) {
+        return false;
+      }
+      this.pending = null;
+      this.requested = succeeded ? !this.observedRead : isPermanentUnreadAckFailure(error);
+      if (succeeded) {
+        this.retryAt = 0;
+        this.failures = 0;
+      } else if (error !== undefined && !this.requested) {
+        const delay = resolveGatewayReadRetryDelayMs(error, this.failures++);
+        this.retryAt = Date.now() + Math.ceil(delay * (1 + Math.random() * 0.2));
+      }
+      return true;
+    };
   }
+}
+
+function isPermanentUnreadAckFailure(error: unknown): boolean {
+  const code = asNullableRecord(error)?.gatewayCode;
+  return (
+    code === ErrorCodes.INVALID_REQUEST ||
+    code === ErrorCodes.FORBIDDEN ||
+    code === ErrorCodes.APPROVAL_NOT_FOUND
+  );
 }

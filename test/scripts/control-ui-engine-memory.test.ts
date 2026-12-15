@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { summarizeWebKitHeap } from "../../scripts/lib/control-ui-engine-memory.ts";
+
+describe("WebKit Inspector heap protocol", () => {
+  it("counts self sizes and native DOM wrappers independently from object/internal flags", () => {
+    const result = summarizeWebKitHeap({
+      version: 3,
+      type: "Inspector",
+      nodeClassNames: ["<root>", "Object", "HTMLDivElement", "FunctionCodeBlock"],
+      nodes: [0, 0, 0, 0, 1, 32, 1, 2, 2, 48, 2, 4, 3, 96, 3, 1, 4, 48, 2, 4],
+    });
+    expect(result).toEqual({
+      snapshot: {
+        bytes: 224,
+        nodes: 4,
+        classes: {
+          Object: { count: 1, bytes: 32, internal: 0, objects: 1, dom: 0, native: null },
+          HTMLDivElement: { count: 2, bytes: 96, internal: 0, objects: 0, dom: 2, native: null },
+          FunctionCodeBlock: { count: 1, bytes: 96, internal: 1, objects: 0, dom: 0, native: null },
+        },
+      },
+      domNodes: [
+        { id: 2, name: "HTMLDivElement", bytes: 48 },
+        { id: 4, name: "HTMLDivElement", bytes: 48 },
+      ],
+    });
+  });
+});

@@ -34,11 +34,18 @@ public enum OpenClawNetworkInterfaceType: String, Codable, Sendable {
 
 public struct OpenClawBatteryStatusPayload: Codable, Sendable, Equatable {
     public var level: Double?
+    public var levelPercent: Int?
     public var state: OpenClawBatteryState
     public var lowPowerModeEnabled: Bool
 
-    public init(level: Double?, state: OpenClawBatteryState, lowPowerModeEnabled: Bool) {
+    public init(
+        level: Double?,
+        state: OpenClawBatteryState,
+        lowPowerModeEnabled: Bool,
+        levelPercent: Int? = nil)
+    {
         self.level = level
+        self.levelPercent = levelPercent
         self.state = state
         self.lowPowerModeEnabled = lowPowerModeEnabled
     }

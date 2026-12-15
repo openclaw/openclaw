@@ -1,5 +1,7 @@
 {
   "id": "browser",
+  "uiCapabilities": ["widget"],
+  "categories": ["web"],
   "cliCommands": [
     {
       "name": "browser",
@@ -15,11 +17,18 @@
   "contracts": {
     "tools": ["browser"]
   },
+  "toolMetadata": {
+    "browser": { "readOnlyActions": ["snapshot", "text"] }
+  },
   "commandAliases": [{ "name": "browser" }],
   "skills": ["./skills"],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {}
-  }
+  },
+  "recommendedPrompts": [
+    "Help me choose a browser profile for automation without changing my existing tabs.",
+    "Research a topic in the browser and compare sources with links."
+  ]
 }

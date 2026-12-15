@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements session behavior.
 import { DEFAULT_CONNECTION_CONFIG } from "baileys";
 
 export function createBaileysSignalRepository(
@@ -10,6 +9,7 @@ export function createBaileysSignalRepository(
 export {
   BufferJSON,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   useMultiFileAuthState,

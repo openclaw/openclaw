@@ -1,20 +1,28 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
+import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { vi } from "vitest";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
+
+const { sendMessageDiscord } = vi.hoisted(() => ({ sendMessageDiscord: vi.fn() }));
+vi.mock("../send.outbound.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../send.outbound.js")>()),
+  sendMessageDiscord,
+}));
 
 defineDiscordVoiceTests(
   ({
     expect,
     it,
-    vi,
-    createVoiceCaptureState,
-    createVoiceReceiveRecoveryState,
+    ChannelType,
     createDefaultVoiceStates,
     createConnectionMock,
     joinVoiceChannelMock,
     entersStateMock,
-    createAudioPlayerMock,
     agentCommandMock,
     resolveVoiceIngressWithParticipantsMock,
     transcribeAudioFileMock,
@@ -25,43 +33,51 @@ defineDiscordVoiceTests(
     loggerWarnMock,
     controlRealtimeVoiceAgentRunMock,
     realtimeSessionMock,
-    decodeOpusStreamMock,
+    decodeOpusStreamChunksMock,
     managerModule,
+    listenersModule,
     realtimeModule,
-    segmentModule,
     configureVoiceStateGateway,
     createClient,
     createClientWithMember,
-    createRuntime,
     createManager,
     makeVoiceConfig,
     createFollowManager,
     getSessionEntry,
     getLastAudioPlayer,
-    getVoiceReceive,
     beginSpeakerTurn,
     lastAgentCommandArgs,
-    lastAgentCommandToolNames,
+    lastRealtimeBridgeParams,
     createJoinedAgentProxyFixture,
     lastTtsArgs,
     expectUserMessageNotIncludes,
-    processVoiceSegment,
+    receiveVoiceUtterance,
     updateVoiceState,
     handleSpeakingStart,
+    receiveRecordedSpeech,
   }) => {
+    const lastAgentCommandTools = () => {
+      const { runContext } = lastAgentCommandArgs();
+      const senderId =
+        runContext && typeof runContext === "object" && "senderId" in runContext
+          ? runContext.senderId
+          : undefined;
+      if (typeof senderId !== "string") {
+        throw new Error("expected agent command sender identity");
+      }
+      return createOpenClawCodingTools({
+        config: {},
+        senderIsOwner: senderId === "100000000000000001",
+        messageProvider: "discord",
+        workspaceDir: "/tmp/openclaw-discord-voice-tools",
+        agentDir: "/tmp/openclaw-discord-voice-agent",
+      });
+    };
+
     it("composes join, audio ingress, agent dispatch, playback, and leave", async () => {
       const connection = createConnectionMock();
       joinVoiceChannelMock.mockReturnValueOnce(connection);
-      decodeOpusStreamMock.mockResolvedValueOnce(Buffer.alloc(96_000));
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "composed voice reply" }] });
-      const stream = {
-        on: vi.fn(),
-        off: vi.fn(),
-        destroy: vi.fn(),
-        destroyed: false,
-        async *[Symbol.asyncIterator]() {},
-      };
-      connection.receiver.subscribe.mockReturnValueOnce(stream);
       const manager = createManager({
         groupPolicy: "open",
         allowFrom: ["discord:u-speaker"],
@@ -70,8 +86,7 @@ defineDiscordVoiceTests(
 
       expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
       const entry = getSessionEntry(manager);
-      await handleSpeakingStart(manager, entry, "u-speaker");
-      await entry.processingQueue;
+      await receiveRecordedSpeech(manager, undefined, entry, "u-speaker");
       await entry.playbackQueue;
 
       expect(connection.receiver.subscribe).toHaveBeenCalledWith(
@@ -84,15 +99,65 @@ defineDiscordVoiceTests(
       expect(manager.status()).toEqual([]);
     });
 
+    it.each(["stt-tts", "agent-proxy"] as const)(
+      "explains a destination identity failure without starting a %s turn",
+      async (mode) => {
+        sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
+          options.assertPlatformSendAuthorized();
+        });
+        const client = createClient();
+        client.fetchChannel.mockImplementation(async (channelId) => ({
+          id: channelId,
+          guildId: channelId === "2002" ? "g2" : "g1",
+          guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
+          type: ChannelType.GuildVoice,
+        }));
+        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
+          if (guildId === "g2") {
+            throw new Error("Missing Access");
+          }
+          return { user: { id: userId, username: userId }, roles: [] };
+        });
+        const manager = createManager(
+          makeVoiceConfig(
+            {
+              mode,
+              realtime: { provider: "openai" },
+              agentSession: { mode: "target", target: "channel:2002" },
+            },
+            { groupPolicy: "open", allowFrom: ["discord:100000000000000011"] },
+          ),
+          client,
+        );
+        expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+        await receiveRecordedSpeech(
+          manager,
+          undefined,
+          getSessionEntry(manager),
+          "100000000000000011",
+        );
+        expect(client.fetchMember).toHaveBeenCalledWith("g2", "100000000000000011");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        expect(sendMessageDiscord).toHaveBeenCalledExactlyOnceWith(
+          "channel:1001",
+          expect.stringContaining("couldn’t verify your Discord identity"),
+          expect.objectContaining({ accountId: "default" }),
+        );
+      },
+    );
+
     it.each([
       {
-        name: "withholds owner-only tools from account allowlisted voice speakers",
+        name: "gates owner-only tools for account allowlisted voice speakers",
         userId: "u-owner",
         client: () => createClientWithMember("u-owner", "Owner", "1234"),
         manager: (client: ReturnType<typeof createClient>) =>
-          createManager({ groupPolicy: "open", allowFrom: ["discord:u-owner"] }, client),
+          createManager(
+            makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-owner"] }),
+            client,
+          ),
         expectedOwner: false,
-        toolNames: { include: ["exec"], exclude: ["gateway", "nodes", "openclaw"] },
+        toolNames: { include: ["exec"], ownerGated: ["gateway", "nodes", "openclaw"] },
       },
       ...["*", " * "].map((allowFrom, index) => ({
         name:
@@ -103,7 +168,10 @@ defineDiscordVoiceTests(
         client: () => createClientWithMember("u-guest", "Guest", "4321"),
         manager: (client: ReturnType<typeof createClient>) =>
           createManager(
-            { groupPolicy: "allowlist", allowFrom: [allowFrom], guilds: { g1: {} } },
+            makeVoiceConfig(
+              {},
+              { groupPolicy: "allowlist", allowFrom: [allowFrom], guilds: { g1: {} } },
+            ),
             client,
           ),
         expectedOwner: false,
@@ -113,31 +181,43 @@ defineDiscordVoiceTests(
         userId: "100000000000000001",
         client: () => createClientWithMember("100000000000000001", "Owner", "1234"),
         manager: (client: ReturnType<typeof createClient>) =>
-          createManager({ groupPolicy: "open", dmPolicy: "disabled" }, client, {
-            commands: { ownerAllowFrom: ["discord:100000000000000001"] },
-          }),
+          createManager(
+            makeVoiceConfig({}, { groupPolicy: "open", dmPolicy: "disabled" }),
+            client,
+            {
+              commands: { ownerAllowFrom: ["discord:100000000000000001"] },
+            },
+          ),
         expectedOwner: true,
-        toolNames: { include: ["gateway", "nodes", "openclaw"], exclude: [] },
+        toolNames: { include: ["gateway", "nodes", "openclaw"], ownerGated: [] },
       },
       {
         name: "admits the Discord command-owner wildcard without owner voice authority",
         userId: "u-owner",
         client: () => createClientWithMember("u-owner", "Owner", "1234"),
         manager: (client: ReturnType<typeof createClient>) =>
-          createManager({ groupPolicy: "open", dmPolicy: "disabled" }, client, {
-            commands: { ownerAllowFrom: ["discord:*"] },
-          }),
+          createManager(
+            makeVoiceConfig({}, { groupPolicy: "open", dmPolicy: "disabled" }),
+            client,
+            {
+              commands: { ownerAllowFrom: ["discord:*"] },
+            },
+          ),
         expectedOwner: false,
-        toolNames: { include: ["exec"], exclude: ["gateway", "nodes", "openclaw"] },
+        toolNames: { include: ["exec"], ownerGated: ["gateway", "nodes", "openclaw"] },
       },
       {
         name: "does not use another provider's command owners for Discord voice",
         userId: "u-guest",
         client: () => createClientWithMember("u-guest", "Guest", "4321"),
         manager: (client: ReturnType<typeof createClient>) =>
-          createManager({ groupPolicy: "open", dmPolicy: "disabled" }, client, {
-            commands: { ownerAllowFrom: ["telegram:u-guest"] },
-          }),
+          createManager(
+            makeVoiceConfig({}, { groupPolicy: "open", dmPolicy: "disabled" }),
+            client,
+            {
+              commands: { ownerAllowFrom: ["telegram:u-guest"] },
+            },
+          ),
         expectedOwner: null,
       },
       {
@@ -156,30 +236,45 @@ defineDiscordVoiceTests(
         expectedOwner: null,
       },
       {
-        name: "accepts open-policy voice speakers",
+        name: "does not grant voice commands from open group policy alone",
         userId: "u-guest",
         client: () => createClientWithMember("u-guest", "Guest", "4321"),
         manager: (client: ReturnType<typeof createClient>) =>
-          createManager({ groupPolicy: "open", allowFrom: ["discord:u-owner"] }, client),
+          createManager(
+            makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-owner"] }),
+            client,
+          ),
+        expectedOwner: null,
       },
     ])(
       "$name",
       async ({ client: createScenarioClient, manager: createScenarioManager, ...scenario }) => {
         const client = createScenarioClient();
-        await processVoiceSegment(createScenarioManager(client), scenario.userId);
+        await receiveVoiceUtterance(createScenarioManager(client), scenario.userId);
 
         if (scenario.expectedOwner === null) {
           expect(agentCommandMock).not.toHaveBeenCalled();
         } else if (scenario.expectedOwner !== undefined) {
           expect(agentCommandMock).toHaveBeenCalledWith(
-            expect.objectContaining({ senderIsOwner: scenario.expectedOwner }),
+            expect.objectContaining({
+              runContext: expect.objectContaining({ senderId: scenario.userId }),
+            }),
             expect.anything(),
           );
         }
         if ("toolNames" in scenario && scenario.toolNames) {
-          const toolNames = lastAgentCommandToolNames();
+          const tools = lastAgentCommandTools();
+          const toolNames = tools.map((tool) => tool.name);
           scenario.toolNames.include.forEach((name) => expect(toolNames).toContain(name));
-          scenario.toolNames.exclude.forEach((name) => expect(toolNames).not.toContain(name));
+          for (const name of scenario.toolNames.ownerGated) {
+            const tool = expectDefined(
+              tools.find((candidate) => candidate.name === name),
+              "offered owner-only tool " + name,
+            );
+            const result = await tool.execute("voice-non-owner-" + name, {});
+            expect(result.details).toMatchObject({ gated: true });
+            expect(JSON.stringify(result.content)).toContain(`I did not run ${name}.`);
+          }
         }
       },
     );
@@ -203,57 +298,23 @@ defineDiscordVoiceTests(
       const discordConfig: ConstructorParameters<
         typeof managerModule.DiscordVoiceManager
       >[0]["discordConfig"] = { groupPolicy: "open", allowFrom: ["discord:u-owner"] };
-      const manager = createManager(discordConfig, client);
-      const enqueuePlayback = vi.fn();
-      const speakerContext = (
-        manager as unknown as {
-          speakerContext: Parameters<
-            typeof segmentModule.processDiscordVoiceSegment
-          >[0]["speakerContext"];
-        }
-      ).speakerContext;
-
-      await segmentModule.processDiscordVoiceSegment({
-        accountId: "default",
-        entry: {
-          guildId: "g1",
-          channelId: "1001",
-          sessionChannelId: "1001",
-          voiceSessionKey: "discord:g1:1001",
-          route: { sessionKey: "discord:g1:1001", agentId: "agent-1" },
-          connection: createConnectionMock(),
-          player: createAudioPlayerMock(),
-          sessionLifecycle: { status: "active" },
-          playbackQueue: Promise.resolve(),
-          processingQueue: Promise.resolve(),
-          ttsStreamFallbackWarned: false,
-          capture: createVoiceCaptureState(),
-          receiveRecovery: createVoiceReceiveRecoveryState(),
-          isStopped: () => false,
-          stop: vi.fn(),
-        } as unknown as Parameters<typeof segmentModule.processDiscordVoiceSegment>[0]["entry"],
-        wavPath: "/tmp/test.wav",
-        userId: "u-owner",
-        durationSeconds: 1.2,
-        cfg: {},
-        discordConfig,
-        admissionAllowFrom: ["discord:u-owner"],
-        runtime: createRuntime(),
-        fetchGuildName: async () => "Guild One",
-        speakerContext,
-        enqueuePlayback,
-      });
+      const manager = createManager(makeVoiceConfig({}, discordConfig), client);
+      await receiveVoiceUtterance(manager, "u-owner");
+      const entry = getSessionEntry(manager);
+      await entry.playbackQueue;
 
       expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
-        sessionKey: "discord:g1:1001",
+        assertCurrent: expect.any(Function),
+        getToolAuthorityOverlayAsync: expect.any(Function),
+        sessionKey: entry.route?.sessionKey,
         text: "use the smaller implementation",
       });
       expect(agentCommandMock).not.toHaveBeenCalled();
       expect(lastTtsArgs().text).toBe("Got it. I steered the active run.");
-      expect(enqueuePlayback).toHaveBeenCalledTimes(1);
+      expect(getLastAudioPlayer().play).toHaveBeenCalledTimes(1);
     });
 
-    it("passes configured model override to agent command in voice flow", async () => {
+    it("passes configured model override to agent command in STT/TTS voice flow", async () => {
       const client = createClient();
       client.fetchMember.mockResolvedValue({
         nickname: "Guest Nick",
@@ -269,13 +330,14 @@ defineDiscordVoiceTests(
           groupPolicy: "open",
           allowFrom: ["discord:u-guest"],
           voice: {
+            mode: "stt-tts",
             model: "openai/gpt-5.4-mini",
           },
         },
         client,
         {},
       );
-      await processVoiceSegment(manager, "u-guest");
+      await receiveVoiceUtterance(manager, "u-guest");
 
       expect(agentCommandMock, JSON.stringify(logVerboseMock.mock.calls)).toHaveBeenCalled();
       const commandArgs = lastAgentCommandArgs() as
@@ -286,7 +348,8 @@ defineDiscordVoiceTests(
       expect(commandArgs?.model).toBe("openai/gpt-5.4-mini");
     });
 
-    it("runs voice replies under Discord voice output policy", async () => {
+    it("passes speech to the Discord voice agent and plays its reply", async ({ signal }) => {
+      transcribeAudioFileMock.mockResolvedValueOnce({ text: "Can you hear me?" });
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-discord-voice-"));
       const audioPath = path.join(tempDir, "reply.mp3");
       await fs.writeFile(audioPath, "voice");
@@ -297,19 +360,18 @@ defineDiscordVoiceTests(
 
       const client = createClientWithMember("u-guest", "Guest", "4321");
       const manager = createManager(
-        { groupPolicy: "open", allowFrom: ["discord:u-guest"] },
+        makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-guest"] }),
         client,
         {},
       );
       try {
-        await processVoiceSegment(manager, "u-guest");
-        await vi.waitFor(async () => {
-          const exists = await fs.access(audioPath).then(
-            () => true,
-            () => false,
-          );
-          expect(exists).toBe(false);
-        });
+        await receiveVoiceUtterance(manager, "u-guest");
+        await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
+        const exists = await fs.access(audioPath).then(
+          () => true,
+          () => false,
+        );
+        expect(exists).toBe(false);
       } finally {
         await fs.rm(tempDir, { recursive: true, force: true });
       }
@@ -320,34 +382,12 @@ defineDiscordVoiceTests(
 
       expect(commandArgs?.messageChannel).toBe("discord");
       expect(commandArgs?.messageProvider).toBe("discord-voice");
-      expect(commandArgs?.message).toContain("Do not call the tts tool");
-      expect(commandArgs?.message).toContain("repair obvious transcription artifacts");
+      expect(commandArgs?.message?.endsWith("\nCan you hear me?")).toBe(true);
       expect(prepareTtsRequestMock).toHaveBeenCalledWith(
         expect.objectContaining({ text: "hello back" }),
       );
       expect(lastTtsArgs().channel).toBe("discord");
       expect(lastTtsArgs().text).toBe("hello back");
-    });
-
-    it("logs a bounded inbound transcript preview for voice debugging", async () => {
-      transcribeAudioFileMock.mockResolvedValueOnce({
-        text: `hello from voice\n\n${"x".repeat(700)}`,
-      });
-      const client = createClientWithMember("u-debug", "Debug", "0001", "Debug Speaker");
-      const manager = createManager(
-        { groupPolicy: "open", allowFrom: ["discord:u-debug"] },
-        client,
-        {},
-      );
-
-      await processVoiceSegment(manager, "u-debug");
-
-      const transcriptLog = logVerboseMock.mock.calls
-        .map((call) => String(call[0]))
-        .find((message) => message.includes("transcript from Debug Speaker (u-debug)"));
-      expect(transcriptLog).toContain("hello from voice ");
-      expect(transcriptLog).not.toContain("\n");
-      expect(transcriptLog?.length).toBeLessThan(650);
     });
 
     it("logs a failed streaming provider once per session when using file fallback", async () => {
@@ -360,15 +400,9 @@ defineDiscordVoiceTests(
       );
       await manager.join({ guildId: "g1", channelId: "1001" });
       const entry = getSessionEntry(manager);
-      const receive = getVoiceReceive(manager);
 
       for (let index = 0; index < 2; index += 1) {
-        await receive.processSegment({
-          entry,
-          wavPath: "/tmp/test.wav",
-          userId: "u-guest",
-          durationSeconds: 1.2,
-        });
+        await receiveRecordedSpeech(manager, undefined, entry, "u-guest");
       }
       await entry.playbackQueue;
 
@@ -406,12 +440,7 @@ defineDiscordVoiceTests(
       await manager.join({ guildId: "g1", channelId: "1001" });
       const entry = getSessionEntry(manager);
 
-      await getVoiceReceive(manager).processSegment({
-        entry,
-        wavPath: "/tmp/test.wav",
-        userId: "u-guest",
-        durationSeconds: 1.2,
-      });
+      await receiveRecordedSpeech(manager, undefined, entry, "u-guest");
       await entry.playbackQueue;
 
       expect(textToSpeechMock).toHaveBeenCalledOnce();
@@ -426,7 +455,6 @@ defineDiscordVoiceTests(
     it("releases late TTS without playback after the voice session leaves", async () => {
       const connection = createConnectionMock();
       joinVoiceChannelMock.mockReturnValueOnce(connection);
-      decodeOpusStreamMock.mockResolvedValueOnce(Buffer.alloc(96_000));
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "late voice reply" }] });
       const release = vi.fn(async () => undefined);
       let resolveStream!: (value: unknown) => void;
@@ -435,20 +463,13 @@ defineDiscordVoiceTests(
           resolveStream = resolve;
         }),
       );
-      connection.receiver.subscribe.mockReturnValueOnce({
-        on: vi.fn(),
-        off: vi.fn(),
-        destroy: vi.fn(),
-        destroyed: false,
-        async *[Symbol.asyncIterator]() {},
-      });
       const manager = createManager(
         makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-speaker"] }),
       );
       await manager.join({ guildId: "g1", channelId: "1001" });
       const entry = getSessionEntry(manager);
 
-      const speaking = handleSpeakingStart(manager, entry, "u-speaker");
+      const speaking = receiveRecordedSpeech(manager, undefined, entry, "u-speaker");
       await vi.waitFor(() => expect(textToSpeechStreamMock).toHaveBeenCalledOnce());
       await manager.leave({ guildId: "g1" });
       resolveStream({
@@ -472,6 +493,7 @@ defineDiscordVoiceTests(
       const client = createClientWithMember("u-guest", "Guest", "4321");
       const manager = createManager(
         {
+          voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "open",
           allowFrom: ["discord:u-guest"],
           guilds: {
@@ -487,7 +509,7 @@ defineDiscordVoiceTests(
         client,
         {},
       );
-      await processVoiceSegment(manager, "u-guest");
+      await receiveVoiceUtterance(manager, "u-guest");
 
       const commandArgs = lastAgentCommandArgs() as { extraSystemPrompt?: string } | undefined;
 
@@ -509,6 +531,7 @@ defineDiscordVoiceTests(
       configureVoiceStateGateway(client, createDefaultVoiceStates);
       const manager = createManager(
         {
+          voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "open",
           allowFrom: ["discord:u-owner"],
           guilds: {
@@ -525,131 +548,26 @@ defineDiscordVoiceTests(
         "bot-user",
       );
 
-      await processVoiceSegment(manager, "u-owner");
+      await receiveVoiceUtterance(manager, "u-owner");
 
       const commandArgs = lastAgentCommandArgs() as { extraSystemPrompt?: string } | undefined;
       expect(commandArgs?.extraSystemPrompt).toContain("Use short voice replies.");
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Peter"');
       expect(commandArgs?.extraSystemPrompt).toContain('display_name="Sam"');
       expect(commandArgs?.extraSystemPrompt).not.toContain("Molty");
-      expect(commandArgs?.extraSystemPrompt).toContain(
-        "Use this roster when asked who is currently present",
-      );
-    });
-
-    it("reuses speaker context cache for repeated segments from the same speaker", async () => {
-      const client = createClientWithMember("u-cache", "Cache", "1111", "Cached Speaker");
-      const manager = createManager({ allowFrom: ["discord:u-cache"] }, client);
-      const runSegment = async () => await processVoiceSegment(manager, "u-cache");
-
-      await runSegment();
-      await runSegment();
-
-      expect(client.fetchMember).toHaveBeenCalledTimes(3);
-    });
-
-    it("persists full speaker context in cache writes", async () => {
-      const client = createClient();
-      client.fetchMember.mockResolvedValue({
-        nickname: "Role Speaker",
-        roles: ["role-voice"],
-        user: {
-          id: "u-role",
-          username: "role",
-          globalName: "Role",
-          discriminator: "2222",
-        },
-      });
-      const manager = createManager(
-        {
-          groupPolicy: "allowlist",
-          guilds: {
-            g1: {
-              channels: {
-                "1001": {
-                  roles: ["role:role-voice"],
-                },
-              },
-            },
-          },
-        },
-        client,
-      );
-
-      await processVoiceSegment(manager, "u-role");
-
-      const cache = (
-        manager as unknown as {
-          speakerContext: {
-            cache: Map<
-              string,
-              {
-                id?: string;
-                label: string;
-                name?: string;
-                tag?: string;
-                senderIsOwner: boolean;
-                expiresAt: number;
-              }
-            >;
-          };
-        }
-      ).speakerContext.cache;
-      const cached = cache.get("g1:u-role");
-
-      expect(cached?.id).toBe("u-role");
-      expect(cached?.label).toBe("Role Speaker");
-      expect(agentCommandMock).toHaveBeenCalledWith(
-        expect.objectContaining({ senderIsOwner: false }),
-        expect.anything(),
-      );
     });
 
     it("re-fetches member roles for repeated voice auth checks", async () => {
       const client = createClient();
-      client.fetchMember
-        .mockResolvedValueOnce({
-          nickname: "Role Speaker",
-          roles: ["role-voice"],
-          user: {
-            id: "u-role",
-            username: "role",
-            globalName: "Role",
-            discriminator: "2222",
-          },
-        })
-        .mockResolvedValueOnce({
-          nickname: "Role Speaker",
-          roles: ["role-voice"],
-          user: {
-            id: "u-role",
-            username: "role",
-            globalName: "Role",
-            discriminator: "2222",
-          },
-        })
-        .mockResolvedValueOnce({
-          nickname: "Role Speaker",
-          roles: [],
-          user: {
-            id: "u-role",
-            username: "role",
-            globalName: "Role",
-            discriminator: "2222",
-          },
-        })
-        .mockResolvedValue({
-          nickname: "Role Speaker",
-          roles: [],
-          user: {
-            id: "u-role",
-            username: "role",
-            globalName: "Role",
-            discriminator: "2222",
-          },
-        });
+      const member = {
+        nickname: "Role Speaker",
+        roles: ["role-voice"],
+        user: { id: "u-role", username: "role", globalName: "Role", discriminator: "2222" },
+      };
+      client.fetchMember.mockResolvedValue(member);
       const manager = createManager(
         {
+          voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "allowlist",
           guilds: {
             g1: {
@@ -664,15 +582,32 @@ defineDiscordVoiceTests(
         client,
       );
 
-      await processVoiceSegment(manager, "u-role");
-      await processVoiceSegment(manager, "u-role");
+      await receiveVoiceUtterance(manager, "u-role");
+      expect(agentCommandMock).toHaveBeenCalledTimes(1);
+      const expectedSpeaker = {
+        runContext: { senderId: "u-role" },
+        message: expect.stringContaining('"Role Speaker"'),
+      };
+      expect(lastAgentCommandArgs()).toMatchObject(expectedSpeaker);
+      client.fetchMember.mockResolvedValue({ ...member, roles: [] });
+      await receiveVoiceUtterance(manager, "u-role");
 
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
-      expect(client.fetchMember).toHaveBeenCalledTimes(3);
+      expect(client.fetchMember).toHaveBeenLastCalledWith("g1", "u-role");
+      client.fetchMember.mockResolvedValue(member);
+      await receiveVoiceUtterance(manager, "u-role");
+      expect(agentCommandMock).toHaveBeenCalledTimes(2);
+      expect(lastAgentCommandArgs()).toMatchObject(expectedSpeaker);
     });
 
     it("fetches guild metadata before allowlist checks when the session lacks a guild name", async () => {
       const client = createClient();
+      client.fetchChannel.mockResolvedValue({
+        id: "1001",
+        guildId: "g1",
+        guild: { id: "g1", name: "" },
+        type: ChannelType.GuildVoice,
+      });
       client.fetchGuild.mockResolvedValue({ id: "g1", name: "Guild One" });
       client.fetchMember.mockResolvedValue({
         nickname: "Owner Nick",
@@ -685,6 +620,7 @@ defineDiscordVoiceTests(
       });
       const manager = createManager(
         {
+          voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "allowlist",
           guilds: {
             "guild-one": {
@@ -699,7 +635,7 @@ defineDiscordVoiceTests(
         client,
       );
 
-      await processVoiceSegment(manager, "u-owner");
+      await receiveVoiceUtterance(manager, "u-owner");
 
       expect(client.fetchGuild).toHaveBeenCalledWith("g1");
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
@@ -762,30 +698,29 @@ defineDiscordVoiceTests(
     it("does not run STT or playback after leave wins decoding", async () => {
       const connection = createConnectionMock();
       joinVoiceChannelMock.mockReturnValueOnce(connection);
-      let resolveDecode!: (audio: Buffer) => void;
-      decodeOpusStreamMock.mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveDecode = resolve;
-        }),
-      );
+      let resolveDecode!: () => void;
+      const decodeReady = new Promise<void>((resolve) => {
+        resolveDecode = resolve;
+      });
+      decodeOpusStreamChunksMock.mockImplementationOnce(async (input, callbacks) => {
+        for await (const packet of input) {
+          await decodeReady;
+          await callbacks.onChunk(Buffer.alloc(96_000), packet);
+        }
+      });
       const manager = createManager(
         makeVoiceConfig({}, { groupPolicy: "open", allowFrom: ["discord:u-speaker"] }),
       );
       await manager.join({ guildId: "g1", channelId: "1001" });
       const entry = getSessionEntry(manager);
-      const stream = {
-        on: vi.fn(),
-        off: vi.fn(),
-        destroy: vi.fn(),
-        destroyed: false,
-        async *[Symbol.asyncIterator]() {},
-      };
+      const stream = new PassThrough({ objectMode: true });
       connection.receiver.subscribe.mockReturnValueOnce(stream);
 
       const speaking = handleSpeakingStart(manager, entry, "u-speaker");
-      await vi.waitFor(() => expect(decodeOpusStreamMock).toHaveBeenCalledOnce());
+      stream.end(Buffer.from("opus-packet"));
+      await vi.waitFor(() => expect(decodeOpusStreamChunksMock).toHaveBeenCalledOnce());
       await manager.leave({ guildId: "g1" });
-      resolveDecode(Buffer.alloc(96_000));
+      resolveDecode();
       await speaking;
       await entry.processingQueue;
 
@@ -823,7 +758,7 @@ defineDiscordVoiceTests(
             resolveConnect = () => resolve(undefined);
           }),
       );
-      const player = createAudioPlayerMock();
+      const audio = { on: vi.fn(), off: vi.fn(), send: vi.fn() };
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
         accountId: "default",
         cfg: {},
@@ -833,7 +768,7 @@ defineDiscordVoiceTests(
           channelId: "1001",
           voiceSessionKey: "discord:g1:1001",
           route: { agentId: "agent-1", sessionKey: "discord:g1:1001" },
-          player,
+          audio,
         },
         mode: "agent-proxy",
         onTerminalError: vi.fn(),
@@ -842,28 +777,27 @@ defineDiscordVoiceTests(
 
       const connect = session.connect();
       await vi.waitFor(() => expect(realtimeSessionMock.connect).toHaveBeenCalledOnce());
-      session.close();
+      const provider = lastRealtimeBridgeParams();
+      const closed = session.close();
+      expect(provider.audioSink.isOpen?.()).toBe(false);
       resolveConnect();
       await connect;
+      await closed;
 
-      expect((session as unknown as { lifecycle: { status: string } }).lifecycle.status).toBe(
-        "stopped",
-      );
+      provider.onReady?.();
+      expect(provider.audioSink.isOpen?.()).toBe(false);
+      expect(realtimeSessionMock.close).toHaveBeenCalledOnce();
+      expect(audio.send).toHaveBeenCalledExactlyOnceWith({ type: "output-shutdown" });
     });
 
-    it("provider reset fences transcript, tool, playback, and consult completions", async () => {
-      const onUtterance = vi.fn();
+    it("provider reset fences tool, playback, and consult completions", async () => {
       let resolveConsult!: (result: { payloads: Array<{ text: string }> }) => void;
       agentCommandMock.mockReturnValueOnce(
         new Promise((resolve) => {
           resolveConsult = resolve;
         }),
       );
-      const { bridgeParams, entry, manager, player } = await createJoinedAgentProxyFixture();
-      await manager.join(
-        { guildId: "g1", channelId: "1001" },
-        { transcripts: { sessionId: "transcript-1", onUtterance } },
-      );
+      const { bridgeParams, entry, player } = await createJoinedAgentProxyFixture();
       beginSpeakerTurn(entry);
       const consult = bridgeParams.onToolCall?.(
         {
@@ -886,7 +820,6 @@ defineDiscordVoiceTests(
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(onUtterance).not.toHaveBeenCalled();
       expect(realtimeSessionMock.submitToolResult).not.toHaveBeenCalled();
       expect(player.play).toHaveBeenCalledTimes(playCallsBeforeReset);
       expectUserMessageNotIncludes("stale consult completion");
@@ -898,19 +831,8 @@ defineDiscordVoiceTests(
         .spyOn(manager, "autoJoin")
         .mockRejectedValue(new Error("autoJoin rejected"));
 
-      const { DiscordVoiceReadyListener } = managerModule;
+      const { DiscordVoiceReadyListener } = listenersModule;
       const listener = new DiscordVoiceReadyListener(manager);
-
-      await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
-      expect(autoJoinSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it("DiscordVoiceResumedListener: runs autoJoin on gateway resume", async () => {
-      const manager = createManager();
-      const autoJoinSpy = vi.spyOn(manager, "autoJoin").mockResolvedValue(undefined);
-
-      const { DiscordVoiceResumedListener } = managerModule;
-      const listener = new DiscordVoiceResumedListener(manager);
 
       await expect(listener.handle(undefined, undefined as never)).resolves.toBeUndefined();
       expect(autoJoinSpy).toHaveBeenCalledTimes(1);

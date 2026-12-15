@@ -1,419 +1,554 @@
-/**
- * Tests gateway plugin lifecycle loading, startup, and shutdown behavior.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as registerTestCleanup, vi } from "vitest";
+import WebSocket from "ws";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as configFileSource from "../config/source-file.js";
+import * as packageRoots from "../infra/openclaw-root.js";
+import { markGatewayRestartHandled } from "../infra/restart.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
-import type { PluginRuntime } from "../plugins/runtime/types.js";
-import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
-import { getFreePort } from "../test-utils/ports.js";
+import { captureEnv } from "../test-utils/env.js";
+import { createWatcherMock } from "./config-reload.watcher.test-support.js";
 import {
+  CHANNEL_BINDING_IDS,
+  INSTANCE_BINDING_PROBE_METHOD,
+  type ChannelBindingProof,
+  type InstanceBindingProbeCoordinator,
+  type InstanceBindingProbeResult,
+} from "./server-plugins.lifecycle.test-fixtures.js";
+import {
+  closePluginGateway,
+  prepareInstanceBindingFixture,
+  installInstanceBindingConfigIo,
+  observePostReadyStartupMaintenance,
+  patchInstanceBindingTestConfig,
+  requireBoundRuntime,
+  requestInstanceBindingProbe as readProbe,
+  requestSettledInstanceBindingProbe as settledProbe,
+  reloadPlugin,
+  reloadInstanceBindingAfterServiceDeadline,
+  startPluginGateway,
+} from "./server-plugins.lifecycle.test-support.js";
+import {
+  connectReq,
   connectWebchatClient,
   installGatewayTestHooks,
   rpcReq,
   startTestGatewayServer,
 } from "./test-helpers.server.js";
 
+vi.doUnmock("../plugins/loader.js");
+
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+let restoreChannelRuntimeLoader: (() => void) | undefined;
 
-const INSTANCE_BINDING_PROBE_KEY = Symbol.for("openclaw.test.gatewayInstanceBindingProbe");
-const INSTANCE_BINDING_PROBE_METHOD = "instanceBinding.probe";
+async function prepareBinding(options?: Parameters<typeof prepareInstanceBindingFixture>[1]) {
+  const fixture = await prepareInstanceBindingFixture(
+    tempDirs.make("openclaw-instance-binding-"),
+    options,
+  );
+  restoreChannelRuntimeLoader = fixture.restoreChannelRuntimeLoader;
+  return fixture;
+}
 
-type InstanceBindingProbeResult = {
-  registryId: number;
-  sessionsId: number;
-  placementId: number;
-};
+installInstanceBindingConfigIo();
 
-type InstanceBindingProbeCoordinator = {
-  identify: (value: object) => number;
-  nextRegistryId: number;
-  runtimes: PluginRuntime[];
-  serviceStarts: number;
-  serviceStops: number;
-  serviceStopFailure?: "rejection" | "timeout";
-};
-
-function installInstanceBindingProbeCoordinator(options?: {
-  serviceStopFailure?: InstanceBindingProbeCoordinator["serviceStopFailure"];
-}): InstanceBindingProbeCoordinator {
-  const ids = new WeakMap<object, number>();
-  let nextId = 1;
-  const coordinator: InstanceBindingProbeCoordinator = {
-    identify(value) {
-      const existing = ids.get(value);
-      if (existing !== undefined) {
-        return existing;
+function controlRpcOwnedConfigWatcher(configPath: string) {
+  const createConfigFileAdapter = configFileSource.createConfigFileAdapter;
+  const configWatcher = vi
+    .spyOn(configFileSource, "createConfigFileAdapter")
+    .mockImplementation((options) => {
+      if (options.path !== configPath) {
+        return createConfigFileAdapter(options);
       }
-      const id = nextId++;
-      ids.set(value, id);
-      return id;
-    },
-    nextRegistryId: 1,
-    runtimes: [],
-    serviceStarts: 0,
-    serviceStops: 0,
-    ...(options?.serviceStopFailure ? { serviceStopFailure: options.serviceStopFailure } : {}),
-  };
-  (globalThis as Record<PropertyKey, unknown>)[INSTANCE_BINDING_PROBE_KEY] = coordinator;
-  return coordinator;
-}
-
-async function requireBoundRuntime(
-  runtimes: readonly PluginRuntime[],
-  label: string,
-): Promise<{ runtime: PluginRuntime }> {
-  for (const runtime of runtimes) {
-    if (await runtime.gateway.isAvailable()) {
-      // Plugin runtimes are proxies. Keep the async result non-thenable so
-      // Promise assimilation does not materialize the broad runtime graph.
-      return { runtime };
-    }
-  }
-  throw new Error(`${label} Gateway did not register an instance-bound plugin runtime`);
-}
-
-function requestInstanceBindingProbe(runtime: PluginRuntime) {
-  return runtime.gateway.request<InstanceBindingProbeResult>(
-    INSTANCE_BINDING_PROBE_METHOD,
-    {},
-    { scopes: ["operator.read"] },
-  );
-}
-
-async function writeInstanceBindingProbePlugin(): Promise<{ bundledRoot: string }> {
-  const bundledRoot = tempDirs.make("openclaw-instance-binding-");
-  const pluginDir = path.join(bundledRoot, "instance-binding-probe");
-  await fs.mkdir(pluginDir, { recursive: true });
-  await fs.writeFile(
-    path.join(pluginDir, "package.json"),
-    `${JSON.stringify({
-      name: "instance-binding-probe",
-      type: "commonjs",
-      main: "index.js",
-      openclaw: { extensions: ["./index.js"] },
-      peerDependencies: { openclaw: ">=2026.1.1" },
-    })}\n`,
-  );
-  await fs.writeFile(
-    path.join(pluginDir, "openclaw.plugin.json"),
-    `${JSON.stringify({
-      id: "instance-binding-probe",
-      name: "Startup plugin",
-      activation: { onStartup: true },
-      configSchema: { type: "object", additionalProperties: false, properties: {} },
-    })}\n`,
-  );
-  await fs.writeFile(
-    path.join(pluginDir, "index.js"),
-    `module.exports = {
-  id: "instance-binding-probe",
-  register(api) {
-    const coordinator = globalThis[Symbol.for("openclaw.test.gatewayInstanceBindingProbe")];
-    const registryId = coordinator.nextRegistryId++;
-    coordinator.runtimes.push(api.runtime);
-    if (coordinator.serviceStopFailure) {
-      api.registerService({
-        id: "instance-binding-service",
-        start() {
-          coordinator.serviceStarts += 1;
+      const watcher = createWatcherMock();
+      const adapter = watcher.attach(options);
+      return {
+        ...adapter,
+        async start() {
+          await adapter.start();
+          queueMicrotask(() => watcher.emit("ready"));
         },
-        stop() {
-          coordinator.serviceStops += 1;
-          if (coordinator.serviceStopFailure === "rejection") {
-            return Promise.reject(new Error("instance-binding service cleanup rejected"));
-          }
-          if (coordinator.serviceStopFailure === "timeout") {
-            return new Promise(() => {});
-          }
-        },
-      });
-    }
-    api.registerGatewayMethod("${INSTANCE_BINDING_PROBE_METHOD}", ({ context, respond }) => {
-      respond(true, {
-        registryId,
-        sessionsId: coordinator.identify(context.sessionCompanion),
-        placementId: coordinator.identify(context.workerSessionPlacementService),
-      });
-    }, { scope: "operator.read" });
-  },
-};
-`,
-  );
-  return { bundledRoot };
-}
-
-async function prepareInstanceBindingTest(options?: {
-  serviceStopFailure?: InstanceBindingProbeCoordinator["serviceStopFailure"];
-}) {
-  const coordinator = installInstanceBindingProbeCoordinator(options);
-  const plugin = await writeInstanceBindingProbePlugin();
-  process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
-  delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = plugin.bundledRoot;
-  process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR = "1";
-  process.env.OPENCLAW_SKIP_CHANNELS = "1";
-  process.env.OPENCLAW_SKIP_CRON = "1";
-  const configPath = process.env.OPENCLAW_CONFIG_PATH;
-  if (!configPath) {
-    throw new Error("gateway test hooks did not install OPENCLAW_CONFIG_PATH");
-  }
-  const config = {
-    plugins: {
-      enabled: true,
-      allow: ["instance-binding-probe"],
-      entries: { "instance-binding-probe": { enabled: true } },
-    },
-  };
-  const { loadPluginLookUpTable } = await import("../plugins/plugin-lookup-table.js");
-  expect(loadPluginLookUpTable({ config, env: process.env }).startup.pluginIds).toContain(
-    "instance-binding-probe",
-  );
-  await fs.writeFile(configPath, `${JSON.stringify(config)}\n`);
-  return { coordinator, bundledRoot: plugin.bundledRoot };
+      };
+    });
+  registerTestCleanup(() => configWatcher.mockRestore());
 }
 
 describe("gateway plugin instance bindings", () => {
-  const started: Array<Awaited<ReturnType<typeof startTestGatewayServer>>> = [];
-  const sockets: Array<Awaited<ReturnType<typeof connectWebchatClient>>> = [];
+  let activeServer: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
+  let adminSocket: Awaited<ReturnType<typeof connectWebchatClient>> | undefined;
+  const finishServiceStops: Array<() => void> = [];
 
-  afterEach(async () => {
-    for (const socket of sockets.splice(0)) {
-      socket.close();
-    }
-    for (const server of started.splice(0).toReversed()) {
-      await server.close({ reason: "instance binding cleanup" });
-    }
-    delete (globalThis as Record<PropertyKey, unknown>)[INSTANCE_BINDING_PROBE_KEY];
-    delete process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR;
+  async function startServer(options: Parameters<typeof startTestGatewayServer>[1]) {
+    const started = await startPluginGateway(options);
+    activeServer = started.server;
+    return started;
+  }
+
+  async function connectAdmin(port: number) {
+    adminSocket = await connectWebchatClient({ port, scopes: ["operator.admin"] });
+    return adminSocket;
+  }
+
+  async function expectReplacement(
+    coordinator: InstanceBindingProbeCoordinator,
+    since: number,
+    previous: InstanceBindingProbeResult,
+  ) {
+    const { runtime } = await requireBoundRuntime(coordinator, since);
+    const probe = await readProbe(runtime);
+    expect(probe.registryId).not.toBe(previous.registryId);
+    expect(probe).toMatchObject(bindingIds(previous));
+  }
+
+  const bindingIds = ({ sessionsId, placementId }: InstanceBindingProbeResult) => ({
+    sessionsId,
+    placementId,
   });
 
-  it(
-    "keeps unscoped plugin work bound to each real Gateway across reverse shutdown",
+  let channelProof: ChannelBindingProof | undefined;
+  let channelEnv: ReturnType<typeof captureEnv> | undefined;
+
+  afterEach(async () => {
+    markGatewayRestartHandled();
+    for (const finish of finishServiceStops.splice(0)) {
+      finish();
+    }
+    try {
+      await closePluginGateway(activeServer, adminSocket);
+    } finally {
+      activeServer = undefined;
+      adminSocket = undefined;
+      restoreChannelRuntimeLoader?.();
+      restoreChannelRuntimeLoader = undefined;
+      channelEnv?.restore();
+      channelEnv = undefined;
+      if (channelProof) {
+        const proof = channelProof;
+        channelProof = undefined;
+        expect
+          .soft(proof.monitors.every((monitor) => monitor.stopped && monitor.abortSignal.aborted))
+          .toBe(true);
+      }
+    }
+  });
+
+  it.each([false, true])(
+    "keeps update ownership in real handshakes after attachment and reload (host=%s)",
     { timeout: 600_000 },
-    async () => {
-      const { coordinator } = await prepareInstanceBindingTest();
-
-      const first = await startTestGatewayServer(await getFreePort(), {
-        auth: { mode: "none" },
-        controlUiEnabled: false,
-        sidecarStartup: "start",
-      });
-      started.push(first);
-      await first.startupSettled;
-      const sharedMetadata = getGatewayPluginMetadataSnapshot();
-      expect(sharedMetadata).toBeDefined();
-
-      await expect(
-        startTestGatewayServer(await getFreePort(), {
-          bind: "loopback",
-          host: "0.0.0.0",
-          auth: { mode: "none" },
-          controlUiEnabled: false,
-          sidecarStartup: "defer",
-        }),
-      ).rejects.toThrow("gateway bind=loopback resolved to non-loopback host");
-      expect(getGatewayPluginMetadataSnapshot()).toBe(sharedMetadata);
-      const firstRegistrationCount = coordinator.runtimes.length;
-      expect(firstRegistrationCount).toBeGreaterThan(0);
-      const { runtime: firstRuntime } = await requireBoundRuntime(
-        coordinator.runtimes.slice(0, firstRegistrationCount),
-        "first",
-      );
-
-      const second = await startTestGatewayServer(await getFreePort(), {
-        auth: { mode: "none" },
-        controlUiEnabled: false,
-        sidecarStartup: "start",
-      });
-      started.push(second);
-      await second.startupSettled;
-      expect(getGatewayPluginMetadataSnapshot()).toBe(sharedMetadata);
-      expect(coordinator.runtimes.length).toBeGreaterThan(firstRegistrationCount);
-      const { runtime: secondRuntime } = await requireBoundRuntime(
-        coordinator.runtimes.slice(firstRegistrationCount),
-        "second",
-      );
-
-      const firstProbe = await requestInstanceBindingProbe(firstRuntime);
-      const secondProbe = await requestInstanceBindingProbe(secondRuntime);
-      expect(firstProbe.registryId).not.toBe(secondProbe.registryId);
-      expect(firstProbe.sessionsId).not.toBe(secondProbe.sessionsId);
-      expect(firstProbe.placementId).not.toBe(secondProbe.placementId);
-      await expect(
-        firstRuntime.subagent.getSessionMessages({ sessionKey: "agent:main:main", limit: 1 }),
-      ).resolves.toEqual({ messages: [] });
-      await expect(
-        secondRuntime.subagent.getSessionMessages({ sessionKey: "agent:main:main", limit: 1 }),
-      ).resolves.toEqual({ messages: [] });
-
-      await second.close({ reason: "close last-started Gateway first" });
-      started.pop();
-      clearPluginMetadataLifecycleCaches();
-      expect(getGatewayPluginMetadataSnapshot()).toBe(sharedMetadata);
-      await expect(requestInstanceBindingProbe(secondRuntime)).rejects.toThrow(
-        "In-process gateway dispatch requires a gateway request scope or instance binding",
-      );
-      await expect(requestInstanceBindingProbe(firstRuntime)).resolves.toEqual(firstProbe);
-      await expect(
-        firstRuntime.subagent.getSessionMessages({ sessionKey: "agent:main:main", limit: 1 }),
-      ).resolves.toEqual({ messages: [] });
-      await first.close({ reason: "close final Gateway metadata owner" });
-      started.pop();
-      expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
+    async (hostOwned) => {
+      await prepareBinding();
+      const root = tempDirs.make("openclaw-update-owner-");
+      if (hostOwned) {
+        await fs.writeFile(
+          path.join(root, "openclaw-install-owner.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            owner: "macos-app",
+            displayName: "Example app",
+            updateHint: "Update through the example app.",
+          }),
+        );
+      }
+      const rootProbe = vi
+        .spyOn(packageRoots, "resolveOpenClawPackageRootSync")
+        .mockReturnValue(root);
+      registerTestCleanup(() => rootProbe.mockRestore());
+      const maintenance = await observePostReadyStartupMaintenance();
+      const { server, port } = await startServer({ sidecarStartup: "start" });
+      await server.startupSettled;
+      await maintenance.settled;
+      const checkHandshake = async (scopes = ["operator.admin"]) => {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+        try {
+          const response = await connectReq(socket, { scopes });
+          expect(response.ok).toBe(true);
+          if (!scopes.includes("operator.admin")) {
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.arrayContaining(["operator.read"]) },
+            });
+            expect(response.payload).toMatchObject({
+              auth: { scopes: expect.not.arrayContaining(["operator.admin"]) },
+            });
+          }
+          expect(response.payload).toMatchObject({
+            features: {
+              methods: expect.arrayContaining([INSTANCE_BINDING_PROBE_METHOD, "update.status"]),
+            },
+          });
+          expect(response.payload).toMatchObject({
+            features: {
+              methods: hostOwned
+                ? expect.not.arrayContaining(["update.run"])
+                : expect.arrayContaining(["update.run"]),
+            },
+          });
+        } finally {
+          socket.terminate();
+        }
+      };
+      await checkHandshake();
+      await checkHandshake(["operator.read"]);
+      const socket = await connectAdmin(port);
+      expect((await reloadPlugin(socket)).ok).toBe(true);
+      await checkHandshake();
+      await checkHandshake(["operator.read"]);
     },
   );
 
   it(
-    "keeps startup metadata through hot reload and discovers manifest changes after Gateway restart",
+    "reloads an omitted plugin setting using the replacement manifest default",
     { timeout: 600_000 },
     async () => {
-      const { coordinator, bundledRoot } = await prepareInstanceBindingTest();
-
-      const port = await getFreePort();
-      const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
-      const server = await startTestGatewayServer(port, {
-        auth: { mode: "none" },
-        controlUiEnabled: false,
-        hotReloadRecovery,
-        sidecarStartup: "start",
-      });
-      started.push(server);
-      await server.startupSettled;
-      const startupMetadata = getGatewayPluginMetadataSnapshot();
-      expect(startupMetadata?.byPluginId.get("instance-binding-probe")?.name).toBe(
-        "Startup plugin",
-      );
-      const manifestPath = path.join(bundledRoot, "instance-binding-probe", "openclaw.plugin.json");
+      const { bundledRoot } = await prepareBinding();
+      const pluginDir = path.join(bundledRoot, "instance-binding-probe");
+      const manifestPath = path.join(pluginDir, "openclaw.plugin.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
-      await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, name: "Changed plugin" }));
-      const initialRegistrationCount = coordinator.runtimes.length;
-      expect(initialRegistrationCount).toBeGreaterThan(0);
-      const { runtime: initialRuntime } = await requireBoundRuntime(
-        coordinator.runtimes.slice(0, initialRegistrationCount),
-        "initial",
+      const writeMode = (mode: string) =>
+        fs.writeFile(
+          manifestPath,
+          JSON.stringify({
+            ...manifest,
+            configSchema: {
+              type: "object",
+              properties: { mode: { type: "string", enum: [mode], default: mode } },
+            },
+          }),
+        );
+      await fs.writeFile(
+        path.join(pluginDir, "index.js"),
+        `module.exports = {
+      register(api) { api.registerGatewayMethod("defaultsProbe", () => api.pluginConfig); }
+    };`,
       );
-      const initialProbe = await requestInstanceBindingProbe(initialRuntime);
+      await writeMode("old");
+      const maintenance = await observePostReadyStartupMaintenance();
+      const { server, port } = await startServer({ sidecarStartup: "start" });
+      await server.startupSettled;
+      await maintenance.settled;
+      const socket = await connectAdmin(port);
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "old" });
+      await writeMode("new");
+      const reloaded = await reloadPlugin(socket);
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ ok: true });
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "new" });
+    },
+  );
 
-      const socket = await connectWebchatClient({ port, scopes: ["operator.admin"] });
-      sockets.push(socket);
-      const currentConfig = await rpcReq<{ hash?: string }>(socket, "config.get", {});
-      expect(currentConfig.ok).toBe(true);
-      expect(typeof currentConfig.payload?.hash).toBe("string");
-      const reload = await rpcReq(socket, "config.patch", {
-        raw: JSON.stringify({
-          plugins: {
-            entries: {
-              "instance-binding-probe": {
-                subagent: { allowModelOverride: true },
+  it("discards startup preparation overtaken by close", { timeout: 600_000 }, async () => {
+    const { coordinator } = await prepareBinding();
+    const kernelModule = await import("./server-kernel.js");
+    const createKernel = kernelModule.createGatewayKernel;
+    const prepared = createDeferred();
+    const release = createDeferred();
+    const lifecycleEvents: Array<
+      Parameters<NonNullable<InstanceBindingProbeCoordinator["onLifecycleEvent"]>>[0]
+    > = [];
+    coordinator.onLifecycleEvent = (event) => lifecycleEvents.push(event);
+    const kernelSpy = vi
+      .spyOn(kernelModule, "createGatewayKernel")
+      .mockImplementationOnce(async (...args) => {
+        const kernel = await createKernel(...args);
+        const prepare = kernel.prepareAttachedPluginRuntime;
+        return {
+          ...kernel,
+          prepareAttachedPluginRuntime: async (...prepareArgs) => {
+            const attachment = await prepare(...prepareArgs);
+            prepared.resolve();
+            await release.promise;
+            return attachment;
+          },
+        };
+      });
+    try {
+      const { server } = await startServer({ sidecarStartup: "defer" });
+      await prepared.promise;
+      const closing = server.close({ reason: "close during startup preparation" });
+      release.resolve();
+      await Promise.all([closing, server.startupSettled]);
+      expect(lifecycleEvents).toEqual([]);
+      expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
+      expect(coordinator.runtimes.length).toBeGreaterThan(0);
+      for (const runtime of coordinator.runtimes) {
+        expect(await runtime.gateway.isAvailable()).toBe(false);
+      }
+    } finally {
+      release.resolve();
+      kernelSpy.mockRestore();
+    }
+  });
+
+  it("renews channels only when their owner reloads", { timeout: 600_000 }, async () => {
+    const { coordinator, configPath, bundledRoot } = await prepareBinding({ channels: true });
+    controlRpcOwnedConfigWatcher(configPath);
+    const proof = coordinator.channelProof;
+    if (!proof) {
+      throw new Error("channel binding fixture was not installed");
+    }
+    channelProof = proof;
+    channelEnv = captureEnv(["OPENCLAW_SKIP_CHANNELS", "OPENCLAW_SKIP_PROVIDERS"]);
+    delete process.env.OPENCLAW_SKIP_CHANNELS;
+    delete process.env.OPENCLAW_SKIP_PROVIDERS;
+    const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
+    const maintenance = await observePostReadyStartupMaintenance();
+    const { server, port } = await startServer({ hotReloadRecovery, sidecarStartup: "start" });
+    await server.startupSettled;
+    await maintenance.settled;
+    await expect.poll(() => proof.monitors.length, { timeout: 30_000 }).toBe(2);
+    const initialMonitors = [...proof.monitors];
+    expect(initialMonitors.map((monitor) => monitor.channelId).toSorted()).toEqual([
+      ...CHANNEL_BINDING_IDS,
+    ]);
+    const initialProbes = await Promise.all(
+      initialMonitors.map((monitor) => settledProbe(monitor.runtime)),
+    );
+    expect(initialProbes[0]).toEqual(initialProbes[1]);
+    const { runtime: initialProbeRuntime } = await requireBoundRuntime(coordinator);
+    const startupMetadata = getGatewayPluginMetadataSnapshot();
+    expect(startupMetadata?.byPluginId.get("instance-binding-probe")?.name).toBe("Startup plugin");
+    const manifestPath = path.join(bundledRoot, "instance-binding-probe", "openclaw.plugin.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    await fs.writeFile(manifestPath, JSON.stringify({ ...manifest, name: "Changed plugin" }));
+    expect(getGatewayPluginMetadataSnapshot()).toBe(startupMetadata);
+    const registrationsBeforeReload = coordinator.runtimes.length;
+    let reloadEventIndex = proof.events.length;
+    const socket = await connectAdmin(port);
+    const reload = await patchInstanceBindingTestConfig(socket);
+    if (reload.ok) {
+      expect(reload.payload).toMatchObject({
+        sentinel: { payload: { stats: { requiresRestart: false } } },
+      });
+    } else {
+      expect(reload.error).toMatchObject({
+        code: "UNAVAILABLE",
+        details: {
+          application: { status: "deferred" },
+          persistedConfig: {
+            config: {
+              plugins: {
+                entries: { "instance-binding-probe": { subagent: { allowModelOverride: true } } },
               },
             },
           },
-        }),
-        baseHash: currentConfig.payload?.hash,
+        },
       });
-      expect(reload.ok, reload.error?.message).toBe(true);
-      await expect
-        .poll(() => coordinator.runtimes.length, { timeout: 300_000 })
-        .toBeGreaterThan(initialRegistrationCount);
-      const { runtime: reloadedRuntime } = await requireBoundRuntime(
-        coordinator.runtimes.slice(initialRegistrationCount),
-        "hot-reloaded",
-      );
-      const reloadedProbe = await requestInstanceBindingProbe(reloadedRuntime);
+    }
+    await expect
+      .poll(() => coordinator.runtimes.length, { timeout: 300_000 })
+      .toBeGreaterThan(registrationsBeforeReload);
+    const { runtime: freshRuntime } = await requireBoundRuntime(
+      coordinator,
+      registrationsBeforeReload,
+    );
+    const freshProbe = await settledProbe(freshRuntime);
+    const { runtime: selectedRuntime } = await requireBoundRuntime(coordinator);
+    await expect(readProbe(selectedRuntime)).resolves.toEqual(freshProbe);
+    expect(getGatewayPluginMetadataSnapshot()).not.toBe(startupMetadata);
+    expect(getGatewayPluginMetadataSnapshot()?.byPluginId.get("instance-binding-probe")?.name).toBe(
+      "Changed plugin",
+    );
+    await expect(
+      freshRuntime.subagent.getSessionMessages({ sessionKey: "agent:main:main", limit: 1 }),
+    ).resolves.toEqual({ messages: [] });
+    expect(freshProbe.registryId).not.toBe(initialProbes[0]!.registryId);
+    expect(freshProbe).toMatchObject(bindingIds(initialProbes[0]!));
+    expect(hotReloadRecovery).not.toHaveBeenCalled();
+    await expect(readProbe(initialProbeRuntime)).rejects.toThrow(
+      'Plugin "instance-binding-probe" runtime is no longer active.',
+    );
+    expect(proof.monitors).toEqual(initialMonitors);
+    for (const monitor of initialMonitors) {
+      expect(monitor).toMatchObject({ stopped: false, abortSignal: { aborted: false } });
+      await expect(settledProbe(monitor.runtime)).resolves.toEqual(freshProbe);
+    }
+    expect(
+      proof.events
+        .slice(reloadEventIndex)
+        .filter((event) =>
+          ["start", "stopped", "stop-aborted", "stop-unaborted"].includes(event.event),
+        ),
+    ).toEqual([]);
 
-      expect(reloadedProbe.registryId).not.toBe(initialProbe.registryId);
-      expect(reloadedProbe.sessionsId).toBe(initialProbe.sessionsId);
-      expect(reloadedProbe.placementId).toBe(initialProbe.placementId);
-      expect(getGatewayPluginMetadataSnapshot()).toBe(startupMetadata);
-      expect(
-        getGatewayPluginMetadataSnapshot()?.byPluginId.get("instance-binding-probe")?.name,
-      ).toBe("Startup plugin");
-      expect(hotReloadRecovery).not.toHaveBeenCalled();
-      await expect(requestInstanceBindingProbe(initialRuntime)).rejects.toThrow(
-        "In-process gateway dispatch requires a gateway request scope or instance binding",
+    reloadEventIndex = proof.events.length;
+    const registryBeforeChannelReload = getActivePluginRegistry();
+    const channelOwner = registryBeforeChannelReload?.plugins.find(
+      (record) => record.id === "instance-binding-channels",
+    );
+    const channelInstance = channelOwner && getPluginInstance(channelOwner);
+    expect(channelInstance?.hasRetainedConsumers).toBe(true);
+    expect(() => channelInstance!.reserveReplacement()).not.toThrow();
+    const channelReload = await rpcReq(socket, "plugins.reload", {
+      plugins: [{ pluginId: "instance-binding-channels" }],
+    });
+    expect(channelReload.ok, channelReload.error?.message).toBe(true);
+    expect(hotReloadRecovery).not.toHaveBeenCalled();
+    expect(getActivePluginRegistry()).not.toBe(registryBeforeChannelReload);
+    for (const monitor of initialMonitors) {
+      expect(monitor).toMatchObject({ stopped: true, abortSignal: { aborted: true } });
+    }
+    await settledProbe(freshRuntime);
+    const currentProbe = await rpcReq<InstanceBindingProbeResult>(
+      socket,
+      INSTANCE_BINDING_PROBE_METHOD,
+      {},
+    );
+    expect(currentProbe.ok, currentProbe.error?.message).toBe(true);
+    const channelProbe = currentProbe.payload;
+    if (!channelProbe) {
+      throw new Error("channel publication did not return an authoritative probe");
+    }
+    expect(channelProbe).toEqual({ ...freshProbe, reloadSettled: true });
+    await expect(settledProbe(freshRuntime)).resolves.toEqual(channelProbe);
+    for (const monitor of initialMonitors) {
+      await expect(readProbe(monitor.runtime)).rejects.toThrow(
+        'Plugin "instance-binding-channels" runtime is no longer active.',
       );
-      await expect(
-        reloadedRuntime.subagent.getSessionMessages({
-          sessionKey: "agent:main:main",
-          limit: 1,
-        }),
-      ).resolves.toEqual({ messages: [] });
-
-      socket.close();
-      sockets.splice(sockets.indexOf(socket), 1);
-      await server.close({ reason: "plugin metadata restart" });
-      started.splice(started.indexOf(server), 1);
-      const restarted = await startTestGatewayServer(port, {
-        auth: { mode: "none" },
-        controlUiEnabled: false,
-        sidecarStartup: "start",
-      });
-      started.push(restarted);
-      await restarted.startupSettled;
-      expect(
-        getGatewayPluginMetadataSnapshot()?.byPluginId.get("instance-binding-probe")?.name,
-      ).toBe("Changed plugin");
-    },
-  );
+    }
+    await expect
+      .poll(
+        () =>
+          proof.monitors
+            .filter((monitor) => !monitor.stopped)
+            .map((monitor) => monitor.channelId)
+            .toSorted(),
+        { timeout: 30_000 },
+      )
+      .toEqual([...CHANNEL_BINDING_IDS]);
+    await Promise.all(
+      initialMonitors.map(async (initial) => {
+        const active = proof.monitors.filter(
+          (monitor) => monitor.channelId === initial.channelId && !monitor.stopped,
+        );
+        expect(active).toHaveLength(1);
+        const monitor = active[0]!;
+        expect(monitor.runtime).not.toBe(initial.runtime);
+        await expect(readProbe(monitor.runtime)).resolves.toMatchObject({
+          registryId: channelProbe.registryId,
+        });
+        const events = proof.events
+          .slice(reloadEventIndex)
+          .filter((entry) => entry.channelId === initial.channelId);
+        const eventIndex = (event: string, runtimeId: number) =>
+          events.findIndex((entry) => entry.event === event && entry.runtimeId === runtimeId);
+        const stoppedAt = eventIndex("stopped", initial.runtimeId);
+        const registeredAt = eventIndex("register", monitor.runtimeId);
+        const startedAt = eventIndex("start", monitor.runtimeId);
+        expect(Math.min(stoppedAt, registeredAt)).toBeGreaterThanOrEqual(0);
+        expect(startedAt).toBeGreaterThan(Math.max(stoppedAt, registeredAt));
+      }),
+    );
+  });
 
   it.each(["rejection", "timeout"] as const)(
-    "keeps the active Gateway runtime when real plugin replacement cleanup fails by %s",
+    "keeps Gateway available after %s cleanup refuses replacement",
     { timeout: 600_000 },
     async (serviceStopFailure) => {
-      const { coordinator } = await prepareInstanceBindingTest({ serviceStopFailure });
-      const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
-      const port = await getFreePort();
-      const server = await startTestGatewayServer(port, {
-        auth: { mode: "none" },
-        controlUiEnabled: false,
-        hotReloadRecovery,
-        sidecarStartup: "start",
+      const { coordinator, configPath, bundledRoot } = await prepareBinding({ serviceStopFailure });
+      coordinator.reportReloadSettlement = true;
+      controlRpcOwnedConfigWatcher(configPath);
+      const maintenance = await observePostReadyStartupMaintenance();
+      finishServiceStops.push(coordinator.serviceStopCompletion.resolve);
+      const hotReloadRecovery = vi.fn(() => {
+        markGatewayRestartHandled();
+        return { status: "emitted" as const };
       });
-      started.push(server);
+      const { server, port } = await startServer({ hotReloadRecovery, sidecarStartup: "start" });
       await server.startupSettled;
+      await maintenance.settled;
 
       const initialRegistry = getActivePluginRegistry();
-      const initialRuntimeConfig = getActiveSecretsRuntimeConfigSnapshot()?.config;
+      const initialMetadata = getGatewayPluginMetadataSnapshot();
       const initialRegistrationCount = coordinator.runtimes.length;
-      const initialHandler = initialRegistry?.gatewayHandlers[INSTANCE_BINDING_PROBE_METHOD];
+      const expectNoGatewayReplacement = () => {
+        expect(
+          coordinator.registrationModes
+            .slice(initialRegistrationCount)
+            .every((mode) => mode === "discovery"),
+        ).toBe(true);
+      };
       expect(initialRegistry).toBeDefined();
-      expect(initialRuntimeConfig).toBeDefined();
-      expect(initialHandler).toBeTypeOf("function");
+      expect(initialMetadata).toBeDefined();
       expect(coordinator.serviceStarts).toBe(1);
+      const { runtime: initialRuntime } = await requireBoundRuntime(coordinator);
+      const initialProbe = await settledProbe(initialRuntime);
 
-      const socket = await connectWebchatClient({ port, scopes: ["operator.admin"] });
-      sockets.push(socket);
-      const currentConfig = await rpcReq<{ hash?: string }>(socket, "config.get", {});
-      expect(currentConfig.ok).toBe(true);
-      const reload = await rpcReq(socket, "config.patch", {
-        raw: JSON.stringify({
-          plugins: {
-            entries: {
-              "instance-binding-probe": {
-                subagent: { allowModelOverride: true },
-              },
-            },
-          },
-        }),
-        baseHash: currentConfig.payload?.hash,
+      const socket = await connectAdmin(port);
+      const currentConfig = await rpcReq(socket, "config.get", {});
+      expect(currentConfig).toMatchObject({
+        ok: true,
+        payload: { hash: expect.any(String), raw: expect.any(String) },
       });
-      expect(reload.ok, reload.error?.message).toBe(true);
-
-      await expect.poll(() => hotReloadRecovery.mock.calls.length, { timeout: 30_000 }).toBe(1);
-      expect(coordinator.serviceStops).toBe(1);
-      expect(coordinator.serviceStarts).toBe(1);
-      expect(coordinator.runtimes).toHaveLength(initialRegistrationCount);
-      expect(getActiveSecretsRuntimeConfigSnapshot()?.config).toBe(initialRuntimeConfig);
-      expect(getActivePluginRegistry()).toBe(initialRegistry);
-      expect(getActivePluginRegistry()?.gatewayHandlers[INSTANCE_BINDING_PROBE_METHOD]).toBe(
-        initialHandler,
+      const initialInstance = initialRegistry?.plugins
+        .filter((record) => record.id === "instance-binding-probe")
+        .map(getPluginInstance)[0];
+      const reload = await reloadInstanceBindingAfterServiceDeadline({
+        coordinator,
+        bundledRoot,
+        socket,
+        currentConfig,
+      });
+      expect(reload, reload.error?.message).toMatchObject({
+        ok: false,
+        error: { details: { runtime: { committed: false, phase: "drain" } } },
+      });
+      expect(reload.error?.message).toContain(
+        serviceStopFailure === "rejection"
+          ? "instance-binding service cleanup rejected"
+          : "timed out",
       );
+      expect(hotReloadRecovery).not.toHaveBeenCalled();
+      expect(coordinator.serviceStops).toBe(1);
+      const recovered = serviceStopFailure === "timeout";
+      expect(coordinator.serviceStarts).toBe(recovered ? 2 : 1);
+      expect(getGatewayPluginMetadataSnapshot()).toBe(initialMetadata);
+      if (recovered) {
+        expect(initialInstance?.disposing).toBe(true);
+        expect(coordinator.gatewayStops).toEqual([initialProbe.registryId]);
+        expect(getActivePluginRegistry()).not.toBe(initialRegistry);
+        const { runtime: restoredRuntime } = await requireBoundRuntime(
+          coordinator,
+          initialRegistrationCount,
+        );
+        const restoredProbe = await settledProbe(restoredRuntime);
+        expect(restoredProbe.registryId).not.toBe(initialProbe.registryId);
+        expect(restoredProbe).toMatchObject(bindingIds(initialProbe));
+      } else {
+        expectNoGatewayReplacement();
+        expect(getActivePluginRegistry()).toBe(initialRegistry);
+      }
+      await expect(readProbe(initialRuntime)).rejects.toThrow(
+        'Plugin "instance-binding-probe" runtime is no longer active.',
+      );
+      const afterReload = await rpcReq(socket, "config.get", {});
+      expect(afterReload).toMatchObject({
+        ok: true,
+        payload: { hash: currentConfig.payload?.hash, raw: currentConfig.payload?.raw },
+      });
+
+      const beforeRetryRegistrations = coordinator.runtimes.length;
+      const retry = await rpcReq(socket, "plugins.reload", {
+        plugins: [{ pluginId: "instance-binding-probe" }],
+      });
+      if (serviceStopFailure === "timeout") {
+        expect(retry, retry.error?.message).toMatchObject({
+          ok: true,
+          payload: { restartRequired: true },
+        });
+        expect(coordinator.serviceStarts).toBe(3);
+        await expectReplacement(coordinator, beforeRetryRegistrations, initialProbe);
+      } else {
+        expect(retry.ok).toBe(false);
+        expect(retry.error?.message).toContain("instance-binding service cleanup rejected");
+        expectNoGatewayReplacement();
+        expect(coordinator.serviceStarts).toBe(1);
+      }
+      await server.close({ reason: "close after plugin cleanup refusal" });
+      activeServer = undefined;
+      expect(coordinator.serviceStops).toBe(serviceStopFailure === "timeout" ? 3 : 1);
     },
   );
 });

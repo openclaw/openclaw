@@ -1,10 +1,32 @@
-import { vectorKnnProcessEntrypoint } from "../../extensions/memory-core/src/memory/manager-search-knn-entrypoint.ts";
+import { pluginRuntimeProcessManifest } from "../../src/infra/runtime-process-manifest.ts";
 import {
   createRuntimeProcessBuildEntries,
-  runtimeProcessCoreBuildEntries,
+  runtimeProcessCoreEntrypoints,
 } from "./runtime-process-core-build-entries.mts";
 
-export const runtimeProcessBuildEntries = {
-  ...runtimeProcessCoreBuildEntries,
-  ...createRuntimeProcessBuildEntries([vectorKnnProcessEntrypoint]),
-};
+const pluginBuildEntrypoints = Object.values(pluginRuntimeProcessManifest).flatMap((entry) => {
+  if ("build" in entry) {
+    return [];
+  }
+  return [
+    Object.assign({}, entry, {
+      currentModuleUrl: new URL(`../../${entry.ownerSource}`, import.meta.url).href,
+    }),
+  ];
+});
+
+export const runtimeProcessBuildEntrypoints = [
+  ...runtimeProcessCoreEntrypoints,
+  ...pluginBuildEntrypoints,
+];
+export const runtimeProcessBuildEntries = createRuntimeProcessBuildEntries(
+  runtimeProcessBuildEntrypoints,
+);
+
+export function createRootRuntimeProcessBuildEntries(pluginIds: readonly string[]) {
+  const selected = new Set(pluginIds);
+  return createRuntimeProcessBuildEntries([
+    ...runtimeProcessCoreEntrypoints,
+    ...pluginBuildEntrypoints.filter((entry) => selected.has(entry.plugin)),
+  ]);
+}

@@ -5,6 +5,8 @@ export type VitestHostInfo = {
   loadAverage1m?: number;
   totalMemoryBytes?: number;
   freeMemoryBytes?: number;
+  constrainedMemoryBytes?: number;
+  availableMemoryBytes?: number;
 };
 export type LocalVitestScheduling = {
   maxWorkers: number;
@@ -16,7 +18,7 @@ const MAX_LOCAL_FULL_SUITE_PARALLELISM = 10;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-function parsePositiveInt(value: string | undefined, label: string) {
+export function parseOptionalPositiveInt(value: string | undefined, label: string) {
   const text = value?.trim();
   if (!text) {
     return null;
@@ -45,6 +47,13 @@ export function isCiLikeEnv(env: Record<string, string | undefined> = process.en
 }
 
 /** @internal Shared repository-script contract. */
+export function shouldContinueVitestFailures(
+  env: Record<string, string | undefined> = process.env,
+) {
+  return isCiLikeEnv(env) || env.OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE === "1";
+}
+
+/** @internal Shared repository-script contract. */
 export function resolveLocalVitestEnv(
   env: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
@@ -67,12 +76,36 @@ export function detectVitestHostInfo() {
     loadAverage1m: os.loadavg()[0] ?? 0,
     totalMemoryBytes: os.totalmem(),
     freeMemoryBytes: os.freemem(),
+    constrainedMemoryBytes: process.constrainedMemory(),
+    availableMemoryBytes: process.availableMemory(),
   };
 }
 
+const SCHEDULING_HOST_INFO = Symbol.for("openclaw.vitestSchedulingHostInfo");
+
+function schedulingHostInfo(): ReturnType<typeof detectVitestHostInfo> {
+  const store = globalThis as Record<PropertyKey, unknown>;
+  if (!Object.hasOwn(store, SCHEDULING_HOST_INFO)) {
+    store[SCHEDULING_HOST_INFO] = detectVitestHostInfo();
+  }
+  return store[SCHEDULING_HOST_INFO] as ReturnType<typeof detectVitestHostInfo>;
+}
+
 function resolveMemoryPressureWorkerLimit(system: VitestHostInfo) {
-  const freeMemoryGb = (system.freeMemoryBytes ?? 0) / 1024 ** 3;
-  if (!Number.isFinite(freeMemoryGb) || freeMemoryGb <= 0) {
+  let freeMemoryBytes = system.freeMemoryBytes;
+  if (freeMemoryBytes === undefined || !Number.isFinite(freeMemoryBytes) || freeMemoryBytes <= 0) {
+    freeMemoryBytes = Infinity;
+  }
+  const availableMemoryBytes = system.availableMemoryBytes;
+  if (
+    availableMemoryBytes !== undefined &&
+    Number.isFinite(availableMemoryBytes) &&
+    availableMemoryBytes >= 0
+  ) {
+    freeMemoryBytes = Math.min(freeMemoryBytes, availableMemoryBytes);
+  }
+  const freeMemoryGb = freeMemoryBytes / 1024 ** 3;
+  if (!Number.isFinite(freeMemoryGb)) {
     return null;
   }
   if (freeMemoryGb <= 4) {
@@ -89,10 +122,10 @@ function resolveMemoryPressureWorkerLimit(system: VitestHostInfo) {
  */
 export function resolveLocalVitestScheduling(
   env: Record<string, string | undefined> = process.env,
-  system: VitestHostInfo = detectVitestHostInfo(),
+  system: VitestHostInfo = schedulingHostInfo(),
   pool: "forks" | "threads" = "threads",
 ): LocalVitestScheduling {
-  const override = parsePositiveInt(
+  const override = parseOptionalPositiveInt(
     env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS,
     env.OPENCLAW_VITEST_MAX_WORKERS === undefined
       ? "OPENCLAW_TEST_WORKERS"
@@ -109,7 +142,19 @@ export function resolveLocalVitestScheduling(
 
   const cpuCount = Math.max(1, system.cpuCount ?? 1);
   const loadAverage1m = Math.max(0, system.loadAverage1m ?? 0);
-  const totalMemoryGb = (system.totalMemoryBytes ?? 0) / 1024 ** 3;
+  let totalMemoryBytes = system.totalMemoryBytes ?? 0;
+  const constrainedMemoryBytes = system.constrainedMemoryBytes;
+  if (
+    constrainedMemoryBytes !== undefined &&
+    Number.isFinite(constrainedMemoryBytes) &&
+    constrainedMemoryBytes > 0
+  ) {
+    totalMemoryBytes = Number.isFinite(totalMemoryBytes)
+      ? Math.min(totalMemoryBytes, constrainedMemoryBytes)
+      : constrainedMemoryBytes;
+  }
+  const totalMemoryGb = totalMemoryBytes / 1024 ** 3;
+  const ci = isCiLikeEnv(env);
 
   let inferred =
     cpuCount <= 2
@@ -119,9 +164,16 @@ export function resolveLocalVitestScheduling(
         : cpuCount <= 8
           ? 4
           : Math.max(1, Math.floor(cpuCount * 0.75));
+  if (ci && cpuCount >= 8) {
+    inferred = Math.max(inferred, 8);
+  }
 
   if (totalMemoryGb <= 16) {
     inferred = Math.min(inferred, 2);
+  } else if (ci && totalMemoryGb >= 28 && totalMemoryGb <= 128) {
+    inferred = Math.min(inferred, 8);
+  } else if (ci && totalMemoryGb >= 24 && totalMemoryGb < 28) {
+    inferred = Math.min(inferred, 6);
   } else if (totalMemoryGb <= 32) {
     inferred = Math.min(inferred, 4);
   } else if (totalMemoryGb <= 64) {
@@ -177,11 +229,13 @@ export function resolveLocalVitestScheduling(
   }
 
   if (loadRatio >= 0.75) {
-    const maxWorkers = Math.max(2, Math.ceil(inferred * 0.75));
+    const loadWorkers = Math.ceil(inferred * 0.75);
+    const maxWorkers =
+      memoryPressureLimit === null ? loadWorkers : Math.min(loadWorkers, memoryPressureLimit);
     return {
       maxWorkers,
-      fileParallelism: true,
-      throttledBySystem: maxWorkers < inferred,
+      fileParallelism: maxWorkers > 1,
+      throttledBySystem: maxWorkers < inferred || memoryPressureLimit === 1,
     };
   }
 
@@ -195,12 +249,10 @@ export function resolveLocalVitestScheduling(
 /** @internal Shared repository-script contract. */
 export function resolveLocalFullSuiteProfile(
   env: Record<string, string | undefined> = process.env,
-  system: VitestHostInfo = detectVitestHostInfo(),
+  system: VitestHostInfo = schedulingHostInfo(),
 ) {
   const scheduling = resolveLocalVitestScheduling(env, system, "threads");
   return {
-    // Each shard is a separate Vitest process with its own module graph. Spend the
-    // host worker budget once across shards instead of multiplying it inside them.
     shardParallelism: Math.min(scheduling.maxWorkers, MAX_LOCAL_FULL_SUITE_PARALLELISM),
     vitestMaxWorkers: 1,
   };

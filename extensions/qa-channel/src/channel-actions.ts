@@ -1,5 +1,8 @@
-// Qa Channel plugin module implements channel actions behavior.
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
+import type {
+  ChannelMessageActionAdapter,
+  ChannelMessageActionName,
+} from "openclaw/plugin-sdk/channel-contract";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { Type } from "typebox";
@@ -18,7 +21,7 @@ import {
   type QaBusMessage,
 } from "./bus-client.js";
 import { QA_CHANNEL_ID } from "./channel-base.js";
-import type { ChannelMessageActionAdapter, ChannelMessageActionName } from "./runtime-api.js";
+import { collectQaMediaUrls, sendQaChannelMediaBatch } from "./outbound.js";
 import type { CoreConfig } from "./types.js";
 
 function listQaChannelActions(
@@ -73,16 +76,9 @@ function readQaSendTarget(params: Record<string, unknown>) {
   return undefined;
 }
 
-type QaMessageTarget = {
-  conversationId: string;
-  conversationKind: QaBusMessage["conversation"]["kind"];
-  threadId: string | null;
-};
+type QaMessageTarget = ReturnType<typeof readQaMessageTarget>;
 
-function readQaMessageTarget(
-  params: Record<string, unknown>,
-  action: ChannelMessageActionName,
-): QaMessageTarget {
+function readQaMessageTarget(params: Record<string, unknown>, action: ChannelMessageActionName) {
   const rawTarget = readQaSendTarget(params);
   if (!rawTarget) {
     throw new Error(`qa-channel ${action} requires a target`);
@@ -99,16 +95,12 @@ function readQaMessageTarget(
   };
 }
 
-function qaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTarget): boolean {
-  return (
-    message.conversation.id === target.conversationId &&
-    message.conversation.kind === target.conversationKind &&
-    (message.threadId ?? null) === target.threadId
-  );
-}
-
 function assertQaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTarget): void {
-  if (!qaMessageMatchesTarget(message, target)) {
+  if (
+    message.conversation.id !== target.conversationId ||
+    message.conversation.kind !== target.conversationKind ||
+    (message.threadId ?? null) !== target.threadId
+  ) {
     throw new Error("qa-channel message is not in the selected conversation");
   }
 }
@@ -147,16 +139,20 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     if (action === "thread-reply") {
       const channelId = typeof args.channelId === "string" ? args.channelId.trim() : "";
       const threadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
-      return channelId && threadId ? { to: `thread:${channelId}/${threadId}` } : null;
+      return channelId && threadId
+        ? {
+            to: buildQaTarget({ chatType: "channel", conversationId: channelId }),
+            threadId,
+          }
+        : null;
     }
     return null;
   },
   handleAction: async (context) => {
     const { action, cfg, accountId, params } = context;
-    const account = resolveQaChannelAccount({ cfg: cfg as CoreConfig, accountId });
+    const coreCfg = cfg as CoreConfig;
+    const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
     const baseUrl = account.baseUrl;
-    // These aliases shipped before QA adopted the shared message-action fields.
-    // Canonical fields win while direct API consumers retain compatibility.
     const readBoundMessage = async () => {
       const target = readQaMessageTarget(params, action);
       const { message } = await readQaBusMessage({
@@ -164,8 +160,6 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         accountId: account.accountId,
         messageId: readStringParam(params, "messageId", { required: true }),
       });
-      // QA evidence must not validate a host target while the bus acts on a
-      // foreign immutable message owner.
       assertQaMessageMatchesTarget(message, target);
       if (message.deleted) {
         throw new Error(`qa-channel message was deleted: ${message.id}`);
@@ -185,19 +179,39 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           threadId: readStringParam(params, "threadId"),
         });
         const parsed = resolved.target;
+        const replyToId =
+          readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId");
+        const mediaUrls = collectQaMediaUrls(
+          readStringParam(params, "media"),
+          ...(Array.isArray(params.mediaUrls) ? params.mediaUrls : []),
+        );
+        if (mediaUrls.length > 0) {
+          const sent = await sendQaChannelMediaBatch({
+            cfg: coreCfg,
+            accountId: account.accountId,
+            to,
+            text,
+            threadId: resolved.threadId,
+            replyToId,
+            mediaUrls,
+            mediaAccess: context.mediaAccess,
+            mediaLocalRoots: context.mediaLocalRoots,
+            mediaReadFile: context.mediaReadFile,
+          });
+          return jsonResult({ messageId: sent.messageId, mediaUrls });
+        }
         const { message } = await sendQaBusMessage({
           baseUrl,
           accountId: account.accountId,
           to: buildQaTarget({
             chatType: parsed.chatType,
             conversationId: parsed.conversationId,
-            threadId: resolved.threadId,
           }),
           text,
           senderId: account.botUserId,
           senderName: account.botDisplayName,
           threadId: resolved.threadId,
-          replyToId: readStringParam(params, "replyTo") ?? readStringParam(params, "replyToId"),
+          replyToId,
         });
         return jsonResult({ message });
       }
@@ -217,7 +231,11 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         });
         return jsonResult({
           thread,
-          target: `thread:${target.conversationId}/${thread.id}`,
+          target: buildQaTarget({
+            chatType: target.conversationKind,
+            conversationId: target.conversationId,
+          }),
+          threadId: thread.id,
         });
       }
       case "thread-reply": {
@@ -234,7 +252,6 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
           to: buildQaTarget({
             chatType: target.conversationKind,
             conversationId: target.conversationId,
-            threadId: target.threadId,
           }),
           text,
           senderId: account.botUserId,

@@ -1,25 +1,46 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef } from "../config/types.secrets.js";
+import { parseSecretRef } from "../config/types.secrets.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../secrets/runtime-auth-profile-owner.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
-import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
+import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type {
   ProviderApiKeyResolver,
   ProviderAuthResolver,
 } from "./models-config.providers.secret-helpers.js";
+import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
-/** Prepares transient auth facts without changing synchronous catalog callback contracts. */
+const unavailableDiscoveryAuthProfiles = new WeakMap<object, string>();
+
+function throwUnavailableDiscoveryAuthProfile(profileId: string, error: unknown): never {
+  if (typeof error === "object" && error !== null) {
+    unavailableDiscoveryAuthProfiles.set(error, profileId);
+  }
+  throw error;
+}
+
+export function resolveUnavailableDiscoveryAuthProfileId(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null
+    ? unavailableDiscoveryAuthProfiles.get(error)
+    : undefined;
+}
+
 export async function prepareProviderDiscoveryAuth(
   {
     agentDir,
     authStore,
+    env,
     resolveProviderApiKey,
     resolveProviderAuth,
   }: {
     agentDir: string;
     authStore: AuthProfileStore;
+    env: NodeJS.ProcessEnv;
     resolveProviderApiKey: ProviderApiKeyResolver;
     resolveProviderAuth: ProviderAuthResolver;
   },
@@ -28,7 +49,7 @@ export async function prepareProviderDiscoveryAuth(
   const profiles = new Map<string, () => string>();
   for (const [profileId, credential] of Object.entries(authStore.profiles)) {
     const field = credential.type === "api_key" ? "key" : "token";
-    const ref = coerceSecretRef(
+    const ref = parseSecretRef(
       credential.type === "api_key"
         ? credential.keyRef
         : credential.type === "token"
@@ -36,12 +57,16 @@ export async function prepareProviderDiscoveryAuth(
           : undefined,
       config?.secrets?.defaults,
     );
-    if (!ref || ref.source === "env") {
+    if (!ref) {
       continue;
     }
+    const envValue = ref.source === "env" ? normalizeOptionalString(env[ref.id.trim()]) : undefined;
+    if (envValue) {
+      profiles.set(profileId, () => envValue);
+      continue;
+    }
+    const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
     try {
-      // Only the canonical owner may redeem this exact profile's published ref.
-      // OAuth/env/plain profiles retain their existing discovery semantics.
       const resolved = await resolveApiKeyForProfile({
         cfg: config,
         store: authStore,
@@ -61,11 +86,7 @@ export async function prepareProviderDiscoveryAuth(
       }
       profiles.set(profileId, () => resolved.apiKey);
     } catch (error) {
-      // An unused account must not break another provider. Surface its failure
-      // only when a callback selects that exact profile, before HTTP can run.
-      profiles.set(profileId, () => {
-        throw error;
-      });
+      profiles.set(profileId, () => throwUnavailableDiscoveryAuthProfile(profileId, error));
     }
   }
   const enrich = <T extends { profileId?: string }>(auth: T): T => {
@@ -74,7 +95,127 @@ export async function prepareProviderDiscoveryAuth(
   };
   return {
     resolveProviderApiKey: (provider: string) => enrich(resolveProviderApiKey(provider)),
-    resolveProviderAuth: (provider: string, options?: { oauthMarker?: string }) =>
+    resolveProviderAuth: (provider: string, options?: Parameters<ProviderAuthResolver>[1]) =>
       enrich(resolveProviderAuth(provider, options)),
   };
+}
+
+export function selectExpiringCatalogOAuthProfile(
+  authStore: AuthProfileStore,
+  resolveProviderAuth: ProviderAuthResolver,
+  provider: string,
+  excludeProfileIds?: readonly string[],
+) {
+  let auth: ReturnType<ProviderAuthResolver>;
+  try {
+    auth = resolveProviderAuth(provider, { excludeProfileIds });
+  } catch {
+    return undefined;
+  }
+  const credential = auth.profileId ? authStore.profiles[auth.profileId] : undefined;
+  return auth.mode === "oauth" &&
+    auth.profileId &&
+    credential?.type === "oauth" &&
+    !credential.oauthRef &&
+    !hasUsableOAuthCredential(credential)
+    ? { profileId: auth.profileId, authFlow: auth.authFlow }
+    : undefined;
+}
+
+export async function prepareProviderCatalogOAuthAuth(
+  {
+    agentDir,
+    authStore,
+    env,
+    provider,
+    resolveProviderAuth,
+    isActive,
+    onPreparationFailure,
+  }: {
+    agentDir: string;
+    authStore: AuthProfileStore;
+    env: NodeJS.ProcessEnv;
+    provider: string;
+    resolveProviderAuth: ProviderAuthResolver;
+    isActive: () => boolean;
+    onPreparationFailure: (profileIds: readonly string[]) => void;
+  },
+  config?: OpenClawConfig,
+) {
+  const failedProfileIds: string[] = [];
+  const failures: Array<{ profileId: string; message: string }> = [];
+  let failedAuthFlow: string | undefined;
+  let preparedProfile: { profileId: string; apiKey: string; authFlow?: string } | undefined;
+  while (isActive()) {
+    const auth = selectExpiringCatalogOAuthProfile(
+      authStore,
+      resolveProviderAuth,
+      provider,
+      failedProfileIds,
+    );
+    if (!auth) {
+      break;
+    }
+    const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
+    if (!isActive()) {
+      break;
+    }
+    let message = "No OAuth credential was returned";
+    try {
+      const resolved = await resolveApiKeyForProfile({
+        cfg: config,
+        store: authStore,
+        profileId: auth.profileId,
+        agentDir,
+        allowProfileFallback: false,
+      });
+      if (resolved?.apiKey) {
+        preparedProfile = {
+          profileId: auth.profileId,
+          apiKey: resolved.apiKey,
+          authFlow:
+            resolved.credential?.type === "oauth" ? resolved.credential.authFlow : undefined,
+        };
+        break;
+      }
+    } catch (error) {
+      message = sanitizeForLog(redactSensitiveText(formatErrorMessage(error), { mode: "tools" }))
+        .replace(/\s+/gu, " ")
+        .slice(0, 500);
+    }
+    failedProfileIds.push(auth.profileId);
+    failures.push({ profileId: auth.profileId, message });
+    failedAuthFlow = auth.authFlow;
+  }
+  const resolvePreparedProviderAuth = (
+    requestedProvider?: string,
+    options?: { oauthMarker?: string },
+  ) => {
+    const target = requestedProvider?.trim() || provider;
+    const auth = resolveProviderAuth(target, {
+      ...options,
+      excludeProfileIds: failedProfileIds,
+    });
+    if (
+      auth.mode === "none" &&
+      failedProfileIds.length > 0 &&
+      resolveProviderIdForAuth(target, { config, env }) ===
+        resolveProviderIdForAuth(provider, { config, env })
+    ) {
+      onPreparationFailure(failedProfileIds);
+      return {
+        ...auth,
+        preparationFailed: true,
+        ...(failedAuthFlow ? { authFlow: failedAuthFlow } : {}),
+      };
+    }
+    return preparedProfile && auth.profileId === preparedProfile.profileId
+      ? {
+          ...auth,
+          discoveryApiKey: preparedProfile.apiKey,
+          authFlow: preparedProfile.authFlow,
+        }
+      : auth;
+  };
+  return { resolveProviderAuth: resolvePreparedProviderAuth, failures };
 }

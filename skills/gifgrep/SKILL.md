@@ -75,7 +75,7 @@ Output
 
 GIF asset hygiene
 
-- Before recommending or using an animated GIF URL, verify it resolves successfully, has `Content-Type: image/gif`, and is actually animated (multiple frames or loop metadata; e.g. inspect with `file`, `identify`, or a small script).
+- Before recommending or using an animated GIF URL, verify it resolves successfully, has `Content-Type: image/gif`, and is actually animated (decode and count at least two frames; a GIF header or loop flag alone is not proof).
 - Record attribution/license/source URL alongside the asset.
 - Do not hotlink when a local asset is needed: download/copy it into the project and reference the local file.
 

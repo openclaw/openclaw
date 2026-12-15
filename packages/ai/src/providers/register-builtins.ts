@@ -1,62 +1,24 @@
-// Built-in provider registration installs lazy protocol adapters.
-import type { ApiRegistry } from "../api-registry.js";
+import type { ApiProvider, ApiRegistry } from "../api-registry.js";
 import type {
   Api,
   AssistantMessage,
-  AssistantMessageEvent,
-  Model,
   SimpleStreamOptions,
   StreamFunction,
   StreamOptions,
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { projectProviderError, type ProviderErrorProjection } from "../utils/provider-error.js";
+import { createZeroUsage } from "../utils/usage.js";
 
-type ProviderStreams<TApi extends Api, TOptions extends StreamOptions> = {
-  stream: StreamFunction<TApi, TOptions>;
-  streamSimple: StreamFunction<TApi, SimpleStreamOptions>;
-};
+type ProviderStreams<TApi extends Api, TOptions extends StreamOptions> = Omit<
+  ApiProvider<TApi, TOptions>,
+  "api"
+>;
 
 type RegisterBuiltIn = (registry: ApiRegistry) => void;
 
-/** Source id used for built-in API provider registrations. */
 export const BUILT_IN_API_PROVIDER_SOURCE_ID = "core:built-in";
 
-async function forwardStream(
-  target: AssistantMessageEventStream,
-  source: AsyncIterable<AssistantMessageEvent>,
-): Promise<void> {
-  for await (const event of source) {
-    target.push(event);
-  }
-  target.end();
-}
-
-function createLazyLoadErrorMessage<TApi extends Api>(
-  model: Model<TApi>,
-  error: unknown,
-  signal?: AbortSignal,
-): AssistantMessage & ProviderErrorProjection {
-  return {
-    role: "assistant",
-    content: [],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-    ...projectProviderError(error, signal),
-    timestamp: Date.now(),
-  };
-}
-
-// Provider modules load on first use, while callers still receive a stream synchronously.
 function createLazyStream<TApi extends Api, TOptions extends StreamOptions, TStreams>(
   load: () => Promise<TStreams>,
   select: (streams: TStreams) => StreamFunction<TApi, TOptions>,
@@ -64,9 +26,24 @@ function createLazyStream<TApi extends Api, TOptions extends StreamOptions, TStr
   return (model, context, options) => {
     const outer = new AssistantMessageEventStream();
     load()
-      .then((streams) => forwardStream(outer, select(streams)(model, context, options)))
+      .then(async (streams) => {
+        for await (const event of select(streams)(model, context, options)) {
+          outer.push(event);
+        }
+        outer.end();
+      })
       .catch((error: unknown) => {
-        const message = createLazyLoadErrorMessage(model, error, options?.signal);
+        const lazyLoadSignal = options?.signal;
+        const message: AssistantMessage & ProviderErrorProjection = {
+          role: "assistant",
+          content: [],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: createZeroUsage(),
+          ...projectProviderError(error, lazyLoadSignal),
+          timestamp: Date.now(),
+        };
         outer.push({ type: "error", reason: message.stopReason, error: message });
         outer.end(message);
       });
@@ -92,7 +69,6 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
 }
 
 const registerBuiltIns: RegisterBuiltIn[] = [
-  // Registration is transport-free; each lazy adapter owns its fetch or construction unwrap.
   createLazyRegistration(
     "anthropic-messages",
     () => import("./anthropic.js"),
@@ -141,6 +117,14 @@ const registerBuiltIns: RegisterBuiltIn[] = [
     (module) => ({ stream: module.streamGoogle, streamSimple: module.streamSimpleGoogle }),
   ),
   createLazyRegistration(
+    "google-interactions",
+    () => import("./google-interactions.js"),
+    (module) => ({
+      stream: module.streamGoogleInteractions,
+      streamSimple: module.streamSimpleGoogleInteractions,
+    }),
+  ),
+  createLazyRegistration(
     "google-vertex",
     () => import("./google-vertex.js"),
     (module) => ({
@@ -150,14 +134,12 @@ const registerBuiltIns: RegisterBuiltIn[] = [
   ),
 ];
 
-/** Registers every built-in API provider in one runtime registry. */
 export function registerBuiltInApiProviders(registry: ApiRegistry): void {
   for (const register of registerBuiltIns) {
     register(registry);
   }
 }
 
-/** Restores the built-in provider registry state for tests. */
 export function resetApiProviders(registry: ApiRegistry): void {
   registry.unregisterApiProviders(BUILT_IN_API_PROVIDER_SOURCE_ID);
   registerBuiltInApiProviders(registry);

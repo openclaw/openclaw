@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { startsWithSvgRootElement } from "./svg-image.js";
+
+describe("startsWithSvgRootElement", () => {
+  it.each([
+    ["a self-closing root element", "<svg/>"],
+    ["leading whitespace", "\n\t <svg >"],
+    ["an XML declaration", '<?xml version="1.0"?><svg>'],
+    ["an uppercase root element", "<SVG>"],
+    ["several leading comments", "<!-- a --> <!-- b --><svg>"],
+  ])("accepts %s", (_label, text) => {
+    expect(startsWithSvgRootElement(text)).toBe(true);
+  });
+
+  it.each([
+    ["a non-SVG root element", "<html><svg></svg></html>"],
+    ["a root-like prefix", "<svgx>"],
+    ["an incomplete self-closing root element", "<svg/"],
+    ["an unterminated XML declaration", '<?xml version="1.0"'],
+    ["an unterminated comment", "<!-- never closed <svg>"],
+    ["markup between a comment and the root element", "<!-- a --> junk <svg>"],
+    ["markup between two comments", "<!-- a --> junk <!-- b --><svg>"],
+  ])("rejects %s", (_label, text) => {
+    expect(startsWithSvgRootElement(text)).toBe(false);
+  });
+});

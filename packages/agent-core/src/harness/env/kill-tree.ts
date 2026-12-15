@@ -1,10 +1,19 @@
-// Agent Core module implements kill tree behavior.
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { opendirSync, readFileSync } from "node:fs";
 
 const DEFAULT_GRACE_MS = 3000;
 const MAX_GRACE_MS = 60_000;
 const TASKKILL_COMPLETION_TIMEOUT_MS = 3000;
+const UNIX_PROCESS_TREE_TIMEOUT_MS = 500;
+const MAX_UNIX_PROCESS_TREE_PIDS = 4096;
+const MAX_UNIX_PROCESS_TREE_DEPTH = 128;
+
+type UnixProcessEntry = {
+  pid: number;
+  identity?: string;
+};
+
+type UnixProcessTree = readonly UnixProcessEntry[];
 
 export type KillProcessTreeOptions = {
   graceMs?: number;
@@ -12,55 +21,87 @@ export type KillProcessTreeOptions = {
   force?: boolean;
 };
 
-/**
- * Best-effort process-tree termination with graceful shutdown.
- * - Windows: use taskkill /T to include descendants. Sends SIGTERM-equivalent
- *   first (without /F), then force-kills if taskkill refuses or the process
- *   survives the grace period.
- * - Unix: send SIGTERM to process group first, wait grace period, then SIGKILL.
- *
- * Group kill (`process.kill(-pid, ...)`) is only used when the PID is verified
- * as its own process group leader, unless `detached: true` is explicitly passed.
- * This prevents accidentally signaling the gateway's process group when the
- * child shares its parent's group.
- *
- * - `detached: false`: skip group kill unconditionally.
- * - `detached: true`: use group kill unconditionally (trust caller).
- * - `detached` omitted: use group kill only when PID is the group leader.
- */
-export function killProcessTree(pid: number, opts?: KillProcessTreeOptions): void {
+export function killProcessTree(
+  pid: number,
+  opts?: KillProcessTreeOptions,
+): { force: () => void; exited: () => boolean } | undefined {
   if (!Number.isFinite(pid) || pid <= 0) {
-    return;
+    return undefined;
   }
 
   if (process.platform === "win32") {
     if (opts?.force === true) {
-      signalProcessTreeWindows(pid, "SIGKILL");
-      return;
+      void signalProcessTreeWindowsAndWait(pid, "SIGKILL");
+      return undefined;
     }
     const graceMs = normalizeGraceMs(opts?.graceMs);
     killProcessTreeWindows(pid, graceMs);
-    return;
+    return undefined;
   }
 
   const useGroupKill =
     opts?.detached === true || (opts?.detached !== false && isProcessGroupLeader(pid));
-  if (opts?.force === true) {
-    signalProcessTreeUnix(pid, "SIGKILL", useGroupKill);
-    return;
+  const attachedLinuxTree =
+    opts?.detached === false && !useGroupKill && process.platform === "linux";
+  const processTree = attachedLinuxTree ? collectUnixProcessTree(pid) : undefined;
+  if (attachedLinuxTree && !processTree) {
+    signalProcessTreeUnix(pid, opts?.force === true ? "SIGKILL" : "SIGTERM", false);
+    return undefined;
   }
 
-  const graceMs = normalizeGraceMs(opts?.graceMs);
-  signalProcessTreeUnix(pid, "SIGTERM", useGroupKill);
-  setTimeout(() => {
+  let forceRequested = false;
+  const force = () => {
+    if (forceRequested) {
+      return;
+    }
+    forceRequested = true;
+    const liveProcessTree = processTree?.filter(verifiedProcessInstanceAlive) ?? [];
     const stillAlive = useGroupKill
-      ? isProcessAlive(-pid) || isProcessAlive(pid)
-      : isProcessAlive(pid);
+      ? isProcessAlive(-pid)
+      : attachedLinuxTree
+        ? liveProcessTree.length > 0
+        : isProcessAlive(pid);
     if (!stillAlive) {
       return;
     }
-    signalProcessTreeUnix(pid, "SIGKILL", useGroupKill);
-  }, graceMs).unref();
+    signalProcessTreeUnix(pid, "SIGKILL", useGroupKill, processTree ? liveProcessTree : undefined);
+  };
+
+  if (opts?.force === true) {
+    if (processTree) {
+      force();
+    } else {
+      signalProcessTreeUnix(pid, "SIGKILL", useGroupKill);
+    }
+    return undefined;
+  }
+
+  signalProcessTreeUnix(pid, "SIGTERM", useGroupKill, processTree);
+  const graceMs = normalizeGraceMs(opts?.graceMs);
+  const forceTimer = setTimeout(force, graceMs);
+  if (!attachedLinuxTree) {
+    forceTimer.unref();
+  }
+  let gone = false;
+  const exited = () => {
+    gone ||= useGroupKill
+      ? !isProcessAlive(-pid)
+      : processTree
+        ? !processTree.some(capturedProcessInstanceMayBeAlive)
+        : !isProcessAlive(pid);
+    if (gone) {
+      forceRequested = true;
+      clearTimeout(forceTimer);
+    }
+    return gone;
+  };
+  return {
+    force: () => {
+      clearTimeout(forceTimer);
+      force();
+    },
+    exited,
+  };
 }
 
 export function signalProcessTree(
@@ -80,11 +121,29 @@ export function signalProcessTree(
 
   const useGroupKill =
     opts?.detached === true || (opts?.detached !== false && isProcessGroupLeader(pid));
-  signalProcessTreeUnix(pid, signal, useGroupKill);
+  const attachedLinuxTree =
+    opts?.detached === false && !useGroupKill && process.platform === "linux";
+  const processTree = attachedLinuxTree ? collectUnixProcessTree(pid) : undefined;
+  signalProcessTreeUnix(pid, signal, useGroupKill, processTree);
   opts?.onComplete?.();
 }
 
-/** Signals every process group and process still owned by one forkpty session. */
+export function readUnixProcessGroupMembers(pid: number): number[] {
+  if (process.platform === "win32" || !isProcessGroupLeader(pid)) {
+    return [pid];
+  }
+  const output = readPsOutput(["-axo", "pid=,pgid="]);
+  const members = new Set([pid]);
+  for (const line of output?.split("\n") ?? []) {
+    const [memberText, groupText] = line.trim().split(/\s+/);
+    const member = parseProcessGroupId(memberText);
+    if (member && parseProcessGroupId(groupText) === pid) {
+      members.add(member);
+    }
+  }
+  return [...members];
+}
+
 export function signalPtySessionTree(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
   if (!Number.isFinite(pid) || pid <= 0) {
     return;
@@ -95,12 +154,12 @@ export function signalPtySessionTree(pid: number, signal: "SIGTERM" | "SIGKILL")
   }
   const darwinTty = process.platform === "darwin" ? readDarwinPtyTty(pid) : undefined;
   if (process.platform === "darwin" && !darwinTty) {
-    signalProcessTreeUnix(pid, signal, true);
+    signalUnixTarget(-pid, signal);
     return;
   }
   const members = readProcessSessionMembers(pid, darwinTty);
   if (!members) {
-    signalProcessTreeUnix(pid, signal, true);
+    signalUnixTarget(-pid, signal);
     return;
   }
   const signalMembers = (snapshot: Array<{ pid: number; pgid: number }>) => {
@@ -116,8 +175,6 @@ export function signalPtySessionTree(pid: number, signal: "SIGTERM" | "SIGKILL")
     }
   };
   signalMembers(members);
-  // Keep the leader alive through the rescan: Darwin drops the controlling-tty
-  // lookup once the session leader exits.
   const remaining = readProcessSessionMembers(pid, darwinTty);
   if (remaining) {
     signalMembers(remaining);
@@ -136,9 +193,26 @@ function normalizeGraceMs(value?: number): number {
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code !== "EPERM") {
+      return false;
+    }
+    if (pid < 0 && process.platform === "linux") {
+      const { members, complete } = readLinuxProcessGroupMembers(-pid);
+      return members.length > 0 || !complete;
+    }
+  }
+  if (pid < 0 || process.platform !== "linux") {
     return true;
+  }
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const stateMatch = status.match(/^State:\s+(\S)/m);
+    return !(stateMatch?.[1] === "Z" && /^Threads:[ \t]+1[ \t]*$/m.test(status));
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -150,121 +224,284 @@ function parseProcessGroupId(value: unknown): number | undefined {
   return Number.isSafeInteger(pgid) && pgid > 0 ? pgid : undefined;
 }
 
-function readProcessGroupIdFromPs(pid: number): number | undefined {
+function readPsOutput(args: string[]): string | undefined {
   try {
-    const res = spawnSync("ps", ["-p", String(pid), "-o", "pgid="], {
+    const result = spawnSync("ps", args, {
       encoding: "utf8",
       timeout: 500,
     });
-    if (res.error || res.status !== 0) {
-      return undefined;
-    }
-    return parseProcessGroupId(res.stdout);
+    return result.error || result.status !== 0 ? undefined : result.stdout;
   } catch {
     return undefined;
   }
 }
 
-function readProcessGroupIdFromProc(pid: number): number | undefined {
+function readProcStatFields(pid: number, onUnreadable?: () => void): string[] | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const commEnd = stat.lastIndexOf(")");
     if (commEnd < 0) {
+      onUnreadable?.();
       return undefined;
     }
-    // After comm: state, ppid, pgrp. The command name may contain spaces or ')'.
-    const fields = stat
+    return stat
       .slice(commEnd + 1)
       .trim()
       .split(/\s+/);
-    return parseProcessGroupId(fields[2]);
-  } catch {
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT" && code !== "ESRCH") {
+      onUnreadable?.();
+    }
     return undefined;
   }
 }
 
 function readDarwinPtyTty(sessionLeaderPid: number): string | undefined {
-  try {
-    // Darwin ps omits numeric SIDs. A forkpty session exclusively owns its
-    // controlling tty, resolved here from the trusted spawn-time leader.
-    const leader = spawnSync("ps", ["-p", String(sessionLeaderPid), "-o", "tty="], {
-      encoding: "utf8",
-      timeout: 500,
-    });
-    const tty = leader.stdout.trim();
-    if (leader.error || leader.status !== 0 || !tty || tty === "?" || tty === "??") {
-      return undefined;
-    }
-    return tty;
-  } catch {
-    return undefined;
-  }
+  const tty = readPsOutput(["-p", String(sessionLeaderPid), "-o", "tty="])?.trim();
+  return tty && tty !== "?" && tty !== "??" ? tty : undefined;
 }
 
 function readProcessSessionMembers(
   sessionId: number,
   darwinTty?: string,
 ): Array<{ pid: number; pgid: number }> | undefined {
-  try {
-    const expectedSession = darwinTty ?? String(sessionId);
-    const args = darwinTty ? ["-t", darwinTty, "-o", "pid=,pgid="] : ["-axo", "pid=,pgid=,sid="];
-    const result = spawnSync("ps", args, {
-      encoding: "utf8",
-      timeout: 500,
-    });
-    if (result.error || result.status !== 0) {
-      return undefined;
-    }
-    const members: Array<{ pid: number; pgid: number }> = [];
-    for (const line of result.stdout.split("\n")) {
-      const [pidText, pgidText, session] = line.trim().split(/\s+/);
-      const pid = parseProcessGroupId(pidText);
-      const pgid = parseProcessGroupId(pgidText);
-      if (pid && pgid && (darwinTty || session === expectedSession)) {
-        members.push({ pid, pgid });
-      }
-    }
-    return members;
-  } catch {
+  const expectedSession = darwinTty ?? String(sessionId);
+  const args = darwinTty
+    ? ["-t", darwinTty, "-o", "pid=,pgid="]
+    : process.platform === "linux"
+      ? ["-s", expectedSession, "-o", "pid=,pgid=,sid="]
+      : ["-axo", "pid=,pgid=,sid="];
+  const output = readPsOutput(args);
+  if (output === undefined) {
     return undefined;
+  }
+  const members: Array<{ pid: number; pgid: number }> = [];
+  for (const line of output.split("\n")) {
+    const [pidText, pgidText, session] = line.trim().split(/\s+/);
+    const pid = parseProcessGroupId(pidText);
+    const pgid = parseProcessGroupId(pgidText);
+    if (pid && pgid && (darwinTty || session === expectedSession)) {
+      members.push({ pid, pgid });
+    }
+  }
+  return members;
+}
+
+function isProcessGroupLeader(pid: number): boolean {
+  const procPgid =
+    process.platform === "linux" ? parseProcessGroupId(readProcStatFields(pid)?.[2]) : undefined;
+  const pgid = procPgid ?? parseProcessGroupId(readPsOutput(["-p", String(pid), "-o", "pgid="]));
+  return pgid === pid;
+}
+
+function parsePositivePids(value: unknown): number[] {
+  if (typeof value !== "string") {
+    return [];
+  }
+  return value
+    .trim()
+    .split(/\s+/u)
+    .map((entry) => Number(entry))
+    .filter((entry) => Number.isSafeInteger(entry) && entry > 0);
+}
+
+function readUnixProcessIdentity(pid: number, deadlineMs?: number): string | undefined {
+  return readUnixProcessInstance(pid, deadlineMs)?.identity;
+}
+
+function readUnixProcessInstance(
+  pid: number,
+  deadlineMs?: number,
+): { identity: string; ppid: number } | undefined {
+  if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+    return undefined;
+  }
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const fields = readProcStatFields(pid);
+  const ppid = Number(fields?.[1]);
+  const starttime = fields?.[19];
+  if (!starttime || !/^\d+$/u.test(starttime) || !Number.isSafeInteger(ppid)) {
+    return undefined;
+  }
+  return { identity: `${pid}:${starttime}`, ppid };
+}
+
+function verifiedProcessInstanceAlive(entry: UnixProcessEntry): boolean {
+  if (!entry.identity || !isProcessAlive(entry.pid)) {
+    return false;
+  }
+  return readUnixProcessIdentity(entry.pid) === entry.identity;
+}
+
+function capturedProcessInstanceMayBeAlive(entry: UnixProcessEntry): boolean {
+  if (!entry.identity || !isProcessAlive(entry.pid)) {
+    return false;
+  }
+  const identity = readUnixProcessIdentity(entry.pid);
+  return identity === undefined || identity === entry.identity;
+}
+
+function* readUnixProcessChildren(pid: number, canReadTask: () => boolean): Generator<number> {
+  let tasks: ReturnType<typeof opendirSync> | undefined;
+  try {
+    tasks = opendirSync(`/proc/${pid}/task`);
+    while (canReadTask()) {
+      const task = tasks.readSync();
+      if (!task) {
+        return;
+      }
+      const tid = parseProcessGroupId(task.name);
+      if (!tid) {
+        continue;
+      }
+      try {
+        yield* parsePositivePids(readFileSync(`/proc/${pid}/task/${tid}/children`, "utf8"));
+      } catch {}
+    }
+  } catch {
+  } finally {
+    try {
+      tasks?.closeSync();
+    } catch {}
   }
 }
 
-/** Fail closed to direct-PID signaling when group ownership cannot be proved. */
-function isProcessGroupLeader(pid: number): boolean {
-  // Linux exposes the fact in procfs; avoid a synchronous child process on the common path.
-  const procPgid = process.platform === "linux" ? readProcessGroupIdFromProc(pid) : undefined;
-  const pgid = procPgid ?? readProcessGroupIdFromPs(pid);
-  return pgid === pid;
+function collectUnixProcessTree(rootPid: number): UnixProcessTree | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const descendants: UnixProcessEntry[] = [];
+  const seen = new Set<number>([rootPid]);
+  let taskReads = 0;
+  const deadline = Date.now() + UNIX_PROCESS_TREE_TIMEOUT_MS;
+  const rootIdentity = readUnixProcessIdentity(rootPid, deadline);
+  if (!rootIdentity || Date.now() >= deadline) {
+    return undefined;
+  }
+
+  const withinBounds = (depth: number): boolean =>
+    Date.now() < deadline && depth <= MAX_UNIX_PROCESS_TREE_DEPTH;
+  const hasCapacity = (): boolean => seen.size < MAX_UNIX_PROCESS_TREE_PIDS;
+
+  const visit = (parentPid: number, parentIdentity: string, depth: number): void => {
+    if (!withinBounds(depth) || !hasCapacity()) {
+      return;
+    }
+    if (readUnixProcessIdentity(parentPid, deadline) !== parentIdentity) {
+      return;
+    }
+    const children = readUnixProcessChildren(
+      parentPid,
+      () =>
+        withinBounds(depth) &&
+        hasCapacity() &&
+        taskReads++ < MAX_UNIX_PROCESS_TREE_PIDS &&
+        readUnixProcessIdentity(parentPid, deadline) === parentIdentity,
+    );
+    for (const childPid of children) {
+      if (!withinBounds(depth + 1) || !hasCapacity()) {
+        return;
+      }
+      if (seen.has(childPid) || childPid === process.pid) {
+        continue;
+      }
+      seen.add(childPid);
+      const instance = readUnixProcessInstance(childPid, deadline);
+      if (!instance || instance.ppid !== parentPid || !withinBounds(depth + 1)) {
+        continue;
+      }
+      visit(childPid, instance.identity, depth + 1);
+      descendants.push({ pid: childPid, identity: instance.identity });
+    }
+  };
+
+  visit(rootPid, rootIdentity, 0);
+  return [...descendants, { pid: rootPid, identity: rootIdentity }];
 }
 
 function signalProcessTreeUnix(
   pid: number,
   signal: "SIGTERM" | "SIGKILL",
   useGroupKill: boolean,
+  processTree?: UnixProcessTree,
 ): void {
   if (useGroupKill) {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      // Process group does not exist or we lack permission; try direct pid.
+    if (!signalUnixGroup(pid, signal)) {
+      for (const member of readLinuxProcessGroupMembers(pid).members) {
+        if (member !== process.pid) {
+          signalUnixTarget(member, signal);
+        }
+      }
     }
+    return;
   }
 
-  try {
-    process.kill(pid, signal);
-  } catch {
-    // Already gone.
+  const targets = processTree ?? [{ pid }];
+  for (const entry of targets) {
+    if (processTree && !verifiedProcessInstanceAlive(entry)) {
+      continue;
+    }
+    signalUnixTarget(entry.pid, signal);
   }
 }
 
 function signalUnixTarget(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
   try {
     process.kill(pid, signal);
-  } catch {
-    // Already gone or not signalable; remaining exact targets still run.
+  } catch {}
+}
+
+function signalUnixGroup(pgid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    return code !== "EPERM";
   }
+}
+
+function readLinuxProcessGroupMembers(pgid: number): { members: number[]; complete: boolean } {
+  const members: number[] = [];
+  let complete = process.platform === "linux";
+  if (!complete) {
+    return { members, complete };
+  }
+  const readGroup = (pid: number) => {
+    const fields = readProcStatFields(pid, () => {
+      complete = false;
+    });
+    const group = parseProcessGroupId(fields?.[2]);
+    if (fields && group === undefined) {
+      complete = false;
+    }
+    return group;
+  };
+  let proc: ReturnType<typeof opendirSync> | undefined;
+  try {
+    proc = opendirSync("/proc");
+    for (let entry = proc.readSync(); entry; entry = proc.readSync()) {
+      const pid = parseProcessGroupId(entry.name);
+      if (pid && pid !== pgid && readGroup(pid) === pgid) {
+        members.push(pid);
+      }
+    }
+  } catch {
+    complete = false;
+  } finally {
+    try {
+      proc?.closeSync();
+    } catch {}
+  }
+  if (readGroup(pgid) === pgid) {
+    members.push(pgid);
+  }
+  return { members, complete };
 }
 
 function runTaskkill(args: string[], onExit?: (code: number | null) => void): Promise<void> {
@@ -287,12 +524,9 @@ function runTaskkill(args: string[], onExit?: (code: number | null) => void): Pr
         detached: true,
         windowsHide: true,
       });
-      // A failed spawn emits error before a close with a negative errno. Only
-      // taskkill's first actual outcome may authorize immediate escalation.
       child.once("error", () => finish(null));
       child.once("close", (code) => finish(code));
     } catch {
-      // Ignore taskkill spawn failures.
       finish(null);
     }
   });
@@ -305,8 +539,6 @@ function killProcessTreeWindows(pid: number, graceMs: number): void {
     if (forced) {
       return;
     }
-    // Latch before probing: a later live PID could belong to a reused,
-    // unrelated Windows process tree.
     forced = true;
     if (graceTimer !== undefined) {
       clearTimeout(graceTimer);
@@ -315,10 +547,10 @@ function killProcessTreeWindows(pid: number, graceMs: number): void {
     if (!isProcessAlive(pid)) {
       return;
     }
-    signalProcessTreeWindows(pid, "SIGKILL");
+    void signalProcessTreeWindowsAndWait(pid, "SIGKILL");
   };
 
-  signalProcessTreeWindows(pid, "SIGTERM", (code) => {
+  void signalProcessTreeWindowsAndWait(pid, "SIGTERM", (code) => {
     if (code !== null && code !== 0) {
       forceKill();
     }
@@ -326,14 +558,6 @@ function killProcessTreeWindows(pid: number, graceMs: number): void {
 
   graceTimer = setTimeout(forceKill, graceMs);
   graceTimer.unref();
-}
-
-function signalProcessTreeWindows(
-  pid: number,
-  signal: "SIGTERM" | "SIGKILL",
-  onExit?: (code: number | null) => void,
-): void {
-  void signalProcessTreeWindowsAndWait(pid, signal, onExit);
 }
 
 function signalProcessTreeWindowsAndWait(

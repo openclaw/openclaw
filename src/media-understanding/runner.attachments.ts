@@ -1,27 +1,52 @@
-// Runner attachment facade keeps media attachment normalization/cache creation
-// available from the public runner module without exposing implementation files.
+import path from "node:path";
+import { mergeInboundPathRoots } from "@openclaw/media-core/inbound-path-policy";
 import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  MediaAttachmentCache,
-  type MediaAttachmentCacheOptions,
-  normalizeAttachments,
-} from "./attachments.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { resolveChannelInboundAttachmentRoots } from "../media/channel-inbound-roots.js";
+import { getSessionSafeDefaultMediaLocalRoots } from "../media/local-roots.js";
+import { normalizeMediaFacts } from "../media/media-facts.js";
+import { MediaAttachmentCache, type MediaAttachmentCacheOptions } from "./attachments.cache.js";
+import { normalizeAttachments } from "./attachments.normalize.js";
 import type { MediaAttachment } from "./types.js";
 
-/** Normalizes message context media fields for the media-understanding runner. */
 export function normalizeMediaAttachments(ctx: MsgContext): MediaAttachment[] {
-  const attachments = normalizeAttachments(ctx);
-  // Cached Telegram sticker descriptions already cover the current attachment,
-  // but supplemental quote media still needs normal understanding.
+  const attachments = normalizeAttachments(ctx.media);
   return ctx.SkipStickerMediaUnderstanding
     ? attachments.filter((attachment) => attachment.index !== 0)
     : attachments;
 }
 
-/** Creates the lazy attachment cache used by image, audio, video, and document providers. */
 export function createMediaAttachmentCache(
   attachments: MediaAttachment[],
   options?: MediaAttachmentCacheOptions,
 ): MediaAttachmentCache {
   return new MediaAttachmentCache(attachments, options);
+}
+
+export function createScopedMediaAttachmentCache(
+  attachments: MediaAttachment[],
+  params: Parameters<typeof resolveMediaAttachmentLocalRoots>[0],
+): MediaAttachmentCache {
+  return createMediaAttachmentCache(attachments, {
+    localPathRoots: resolveMediaAttachmentLocalRoots(params),
+    includeDefaultLocalPathRoots: false,
+    ssrfPolicy: params.cfg.tools?.web?.fetch?.ssrfPolicy,
+    workspaceDir: params.workspaceDir,
+  });
+}
+
+export function resolveMediaAttachmentLocalRoots(params: {
+  cfg: OpenClawConfig;
+  ctx: MsgContext;
+  workspaceDir?: string;
+}): readonly string[] {
+  const workspaceDirs = normalizeMediaFacts(params.ctx.media).flatMap((fact) =>
+    fact.workspaceDir ? [path.resolve(fact.workspaceDir)] : [],
+  );
+  return mergeInboundPathRoots(
+    getSessionSafeDefaultMediaLocalRoots(params.workspaceDir),
+    workspaceDirs,
+    params.workspaceDir ? [path.resolve(params.workspaceDir)] : undefined,
+    resolveChannelInboundAttachmentRoots(params),
+  );
 }

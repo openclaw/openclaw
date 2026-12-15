@@ -31,38 +31,21 @@ struct OpenClawChatSwarmActivityState: Equatable {
                         limit: maxTrackedSwarmChildren)
                     self.nextPhaseRank += 1
                 }
-                Self.setBounded(
-                    &self.currentPhaseByGroup,
-                    key: groupID,
-                    value: text,
-                    limit: maxTrackedSwarmGroups)
-            } else {
-                Self.setBounded(
-                    &self.latestLogByGroup,
-                    key: groupID,
-                    value: text,
-                    limit: maxTrackedSwarmGroups)
             }
+            let field: WritableKeyPath<Self, [String: String]> = kind == "phase"
+                ? \.currentPhaseByGroup : \.latestLogByGroup
+            Self.setBounded(&self[keyPath: field], key: groupID, value: text, limit: maxTrackedSwarmGroups)
             return true
         }
 
         guard let childKey = ChatPayloadDecoding.trimmedNonEmptyString(event.sessionKey) else { return true }
-        if let phase = ChatPayloadDecoding.trimmedNonEmptyString(event.swarmPhase) {
+        let inheritedPhase = event.reason == "create" && self.phaseByChild[childKey] == nil
+            ? self.currentPhaseByGroup[groupID] : nil
+        if let phase = ChatPayloadDecoding.trimmedNonEmptyString(event.swarmPhase) ?? inheritedPhase {
             Self.setBounded(
                 &self.phaseByChild,
                 key: childKey,
                 value: phase,
-                limit: maxTrackedSwarmChildren)
-            return true
-        }
-        if event.reason == "create",
-           self.phaseByChild[childKey] == nil,
-           let currentPhase = currentPhaseByGroup[groupID]
-        {
-            Self.setBounded(
-                &self.phaseByChild,
-                key: childKey,
-                value: currentPhase,
                 limit: maxTrackedSwarmChildren)
         }
         return true
@@ -100,15 +83,11 @@ struct OpenClawChatSwarmActivityState: Equatable {
     }
 }
 
-enum OpenClawChatSwarmDotStatus: Int, Comparable, Sendable {
+enum OpenClawChatSwarmDotStatus: Int, CaseIterable, Sendable {
     case running
     case queued
     case failed
     case done
-
-    static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
 
     var label: String {
         switch self {
@@ -120,20 +99,20 @@ enum OpenClawChatSwarmDotStatus: Int, Comparable, Sendable {
     }
 }
 
-struct OpenClawChatSwarmDot: Identifiable, Sendable {
+struct OpenClawChatSwarmDot: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let status: OpenClawChatSwarmDotStatus
 }
 
-struct OpenClawChatSwarmPhase: Identifiable, Sendable {
+struct OpenClawChatSwarmPhase: Identifiable, Equatable, Sendable {
     let id: String
     let title: String?
     let dots: [OpenClawChatSwarmDot]
     let hidden: Int
 }
 
-struct OpenClawChatSwarmGroup: Identifiable, Sendable {
+struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let running: Int
@@ -148,50 +127,56 @@ func buildOpenClawChatSwarmGroups(
     matchesParent: (String) -> Bool) -> [OpenClawChatSwarmGroup]
 {
     struct Entry {
-        let phase: String?
-        let phaseRank: Int
-        let log: String?
-        let dot: OpenClawChatSwarmDot
+        let index: Int
+        let status: OpenClawChatSwarmDotStatus
     }
 
     var byGroup: [String: [Entry]] = [:]
-    for row in sessions {
-        guard let groupID = row.swarmGroupId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !groupID.isEmpty,
+    for (index, row) in sessions.enumerated() {
+        guard let groupID = ChatPayloadDecoding.trimmedNonEmptyString(row.swarmGroupId),
               SelfContainedSwarmHelpers.belongsToParent(row, groupID: groupID, matchesParent: matchesParent),
               let status = SelfContainedSwarmHelpers.status(row)
         else { continue }
-        let label = [row.label, row.displayName, row.derivedTitle, row.key]
-            .compactMap { value -> String? in
-                let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-                return normalized?.isEmpty == false ? normalized : nil
-            }
-            .first ?? row.key
-        byGroup[groupID, default: []].append(Entry(
-            phase: row.swarmPhase?.trimmingCharacters(in: .whitespacesAndNewlines),
-            phaseRank: row.swarmPhaseRank ?? .max,
-            log: row.swarmLog?.trimmingCharacters(in: .whitespacesAndNewlines),
-            dot: OpenClawChatSwarmDot(id: row.key, label: label, status: status)))
+        byGroup[groupID, default: []].append(Entry(index: index, status: status))
     }
 
-    return byGroup.map { groupID, entries in
-        var phaseBuckets: [String: (title: String?, rank: Int, dots: [OpenClawChatSwarmDot])] = [:]
+    return byGroup.compactMap { groupID, entries -> OpenClawChatSwarmGroup? in
+        guard entries.contains(where: { $0.status == .queued || $0.status == .running }) else { return nil }
+        var phaseBuckets: [String: (title: String?, rank: Int, entries: [Entry])] = [:]
         for entry in entries {
-            let phaseKey = entry.phase?.isEmpty == false ? entry.phase! : "\u{0}"
-            var bucket = phaseBuckets[phaseKey] ?? (entry.phase, entry.phaseRank, [])
-            bucket.rank = min(bucket.rank, entry.phaseRank)
-            bucket.dots.append(entry.dot)
-            phaseBuckets[phaseKey] = bucket
+            let row = sessions[entry.index]
+            let phase = row.swarmPhase?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let phaseKey = phase?.isEmpty == false ? phase! : "\u{0}"
+            let rank = row.swarmPhaseRank ?? .max
+            phaseBuckets[phaseKey, default: (phase, rank, [])].entries.append(entry)
+            let minimumRank = min(phaseBuckets[phaseKey]?.rank ?? .max, rank)
+            phaseBuckets[phaseKey]?.rank = minimumRank
         }
         let phases = phaseBuckets.map { key, bucket -> OpenClawChatSwarmPhase in
-            let ordered = bucket.dots.count > maxRenderedSwarmDotsPerPhase
-                ? bucket.dots.sorted { $0.status < $1.status }
-                : bucket.dots
+            var visible: [Entry] = []
+            if bucket.entries.count > maxRenderedSwarmDotsPerPhase {
+                for status in OpenClawChatSwarmDotStatus.allCases {
+                    for entry in bucket.entries where entry.status == status {
+                        visible.append(entry)
+                        if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                    }
+                    if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                }
+            } else {
+                visible = bucket.entries
+            }
+            let dots = visible.map { entry in
+                let row = sessions[entry.index]
+                let label = [row.label, row.displayName, row.derivedTitle, row.key]
+                    .compactMap(ChatPayloadDecoding.trimmedNonEmptyString)
+                    .first ?? row.key
+                return OpenClawChatSwarmDot(id: row.key, label: label, status: entry.status)
+            }
             return OpenClawChatSwarmPhase(
                 id: key,
                 title: bucket.title,
-                dots: Array(ordered.prefix(maxRenderedSwarmDotsPerPhase)),
-                hidden: max(0, ordered.count - maxRenderedSwarmDotsPerPhase))
+                dots: dots,
+                hidden: max(0, bucket.entries.count - maxRenderedSwarmDotsPerPhase))
         }.sorted { lhs, rhs in
             let leftRank = phaseBuckets[lhs.id]?.rank ?? .max
             let rightRank = phaseBuckets[rhs.id]?.rank ?? .max
@@ -200,19 +185,16 @@ func buildOpenClawChatSwarmGroups(
             }
             return lhs.id < rhs.id
         }
-        let dots = entries.map(\.dot)
         return OpenClawChatSwarmGroup(
             id: groupID,
             label: groupID.split(separator: ":").last.map(String.init) ?? groupID,
-            running: dots.count { $0.status == .running },
-            done: dots.count { $0.status == .done },
-            failed: dots.count { $0.status == .failed },
-            narrator: entries.compactMap(\.log).first { !$0.isEmpty },
+            running: entries.count { $0.status == .running },
+            done: entries.count { $0.status == .done },
+            failed: entries.count { $0.status == .failed },
+            narrator: entries.lazy.compactMap {
+                sessions[$0.index].swarmLog?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty },
             phases: phases)
-    }.filter { group in
-        group.phases.contains { phase in
-            phase.dots.contains { $0.status == .queued || $0.status == .running }
-        }
     }.sorted { $0.id < $1.id }
 }
 
@@ -261,8 +243,7 @@ enum SelfContainedSwarmHelpers {
         {
             return matchesParent(parent)
         }
-        let kind = ChatPayloadDecoding.trimmedNonEmptyString(event.kind)
-        if kind == "phase" || kind == "log" {
+        if self.isActivityNote(event) {
             guard let sessionKey = ChatPayloadDecoding.trimmedNonEmptyString(event.sessionKey) else { return false }
             return matchesParent(sessionKey)
         }
@@ -281,7 +262,7 @@ enum SelfContainedSwarmHelpers {
 }
 
 extension OpenClawChatViewModel {
-    private func updateSwarmProjection() {
+    func updateSwarmProjection() {
         self.activeSwarmGroups = buildOpenClawChatSwarmGroups(sessions: self.swarmSessions) { candidate in
             self.matchesCurrentSessionKey(incoming: candidate, current: self.sessionKey)
         }
@@ -299,7 +280,7 @@ extension OpenClawChatViewModel {
         var nextActivity = swarmActivityState
         guard nextActivity.observe(event) else { return false }
         swarmActivityState = nextActivity
-        swarmSessions = nextActivity.decorate(swarmSessions)
+        if self.sidebarData == nil { swarmSessions = nextActivity.decorate(swarmSessions) }
         self.updateSwarmProjection()
         if event.kind != "phase", event.kind != "log" {
             self.scheduleSwarmRefresh()
@@ -311,48 +292,63 @@ extension OpenClawChatViewModel {
         sessionSnapshot: SessionSnapshot? = nil,
         retryAttempt: Int = 0) async
     {
-        let requestedKey = sessionSnapshot?.key ?? sessionKey
-        guard matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey) else { return }
-        guard let routeLease = await transport.acquireSwarmRouteLease() else {
-            self.scheduleSwarmCapabilityRetry(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                retryAttempt: retryAttempt)
+        let session = sessionSnapshot ?? self.currentSessionSnapshot()
+        guard self.isCurrentSession(session) else { return }
+        // Capability and child rows are one observation. A later refresh or reset
+        // must fence both, even when the Gateway route and session key are unchanged.
+        self.swarmRefreshGeneration &+= 1
+        let generation = self.swarmRefreshGeneration
+        let isCurrent = {
+            self.swarmRefreshGeneration == generation && self.isCurrentSession(session)
+        }
+        let routeLease = await self.transport.acquireSwarmRouteLease()
+        guard isCurrent() else { return }
+        guard let routeLease else {
+            self.scheduleSwarmCapabilityRetry(sessionSnapshot: session, retryAttempt: retryAttempt)
             return
         }
         do {
-            let enabled = try await routeLease.isEnabled(sessionKey: requestedKey)
-            guard matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey) else { return }
-            swarmEnabled = enabled
+            let enabled = try await routeLease.isEnabled(session.key)
+            guard isCurrent() else { return }
+            self.swarmEnabled = enabled
             guard enabled else {
                 self.resetSwarmProgress()
                 return
             }
-            await self.refreshSwarmSessions(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                routeLease: routeLease)
+            if self.swarmSessionKey != session.key {
+                self.swarmSessionKey = session.key
+                self.swarmActivityState.clear()
+                self.swarmSessions = []
+                self.updateSwarmProjection()
+            }
+            let rosterRead = self.sidebarData?.beginRead()
+            let result = try await routeLease.listChildSessions(session.key)
+            guard isCurrent() else { return }
+            // iOS and macOS Swarm keep showing partial rows; only sidebar hydration uses completeness for retry UI.
+            let rows = result.rows
+            if let owner = self.sidebarData, let rosterRead {
+                self.swarmRowIDs = owner.receive(rows, read: rosterRead)
+            } else if self.sidebarData == nil {
+                self.swarmSessions = self.swarmActivityState.decorate(rows)
+            }
+            self.updateSwarmProjection()
         } catch {
-            guard matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey) else { return }
-            chatUILogger.debug("swarm capability refresh failed: \(error.localizedDescription, privacy: .public)")
-            self.scheduleSwarmCapabilityRetry(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                retryAttempt: retryAttempt)
+            guard isCurrent() else { return }
+            chatUILogger.debug("swarm refresh failed \(error.localizedDescription, privacy: .public)")
+            self.scheduleSwarmCapabilityRetry(sessionSnapshot: session, retryAttempt: retryAttempt)
         }
     }
 
     private func scheduleSwarmCapabilityRetry(
-        sessionKey requestedKey: String,
-        sessionSnapshot: SessionSnapshot?,
+        sessionSnapshot: SessionSnapshot,
         retryAttempt: Int)
     {
-        guard matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey),
+        guard self.isCurrentSession(sessionSnapshot),
               swarmRefreshRetryDelays.indices.contains(retryAttempt)
         else { return }
         let delay = swarmRefreshRetryDelays[retryAttempt]
-        swarmRefreshTask?.cancel()
-        swarmRefreshTask = Task { [weak self] in
+        self.swarmRefreshTask?.cancel()
+        self.swarmRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             await self?.refreshSwarmCapability(
@@ -362,116 +358,13 @@ extension OpenClawChatViewModel {
     }
 
     func scheduleSwarmRefresh() {
-        guard swarmEnabled else { return }
-        let requestedKey = sessionKey
-        swarmRefreshTask?.cancel()
-        swarmRefreshTask = Task { [weak self] in
+        guard self.swarmEnabled else { return }
+        let session = self.currentSessionSnapshot()
+        self.swarmRefreshTask?.cancel()
+        self.swarmRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            await self?.refreshSwarmSessions(sessionKey: requestedKey)
-        }
-    }
-
-    func refreshSwarmSessions(
-        sessionKey requestedSessionKey: String? = nil,
-        sessionSnapshot: SessionSnapshot? = nil,
-        routeLease: OpenClawChatSwarmRouteLease? = nil,
-        retryAttempt: Int = 0) async
-    {
-        guard swarmEnabled else { return }
-        let requestedKey = requestedSessionKey ?? sessionSnapshot?.key ?? sessionKey
-        guard matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey) else { return }
-        let activeRouteLease: OpenClawChatSwarmRouteLease
-        if let routeLease {
-            activeRouteLease = routeLease
-        } else if let capturedRouteLease = await transport.acquireSwarmRouteLease() {
-            guard swarmEnabled,
-                  matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-            else { return }
-            do {
-                let enabled = try await capturedRouteLease.isEnabled(sessionKey: requestedKey)
-                guard swarmEnabled,
-                      matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-                else { return }
-                guard enabled else {
-                    swarmEnabled = false
-                    self.resetSwarmProgress()
-                    return
-                }
-            } catch {
-                guard swarmEnabled,
-                      matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-                else { return }
-                self.scheduleSwarmSessionRetry(
-                    sessionKey: requestedKey,
-                    sessionSnapshot: sessionSnapshot,
-                    retryAttempt: retryAttempt)
-                return
-            }
-            guard swarmEnabled,
-                  matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-            else { return }
-            activeRouteLease = capturedRouteLease
-        } else {
-            guard swarmEnabled,
-                  matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-            else { return }
-            self.scheduleSwarmSessionRetry(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                retryAttempt: retryAttempt)
-            return
-        }
-        guard swarmEnabled,
-              matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-        else { return }
-        if swarmSessionKey != sessionKey {
-            swarmSessionKey = sessionKey
-            swarmActivityState.clear()
-            swarmSessions = []
-            self.updateSwarmProjection()
-        }
-        swarmRefreshGeneration &+= 1
-        let generation = swarmRefreshGeneration
-        do {
-            let rows = try await activeRouteLease.listChildSessions(parentKey: requestedKey)
-            guard generation == swarmRefreshGeneration,
-                  swarmEnabled,
-                  matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-            else { return }
-            swarmSessions = swarmActivityState.decorate(rows)
-            self.updateSwarmProjection()
-        } catch {
-            guard generation == swarmRefreshGeneration,
-                  swarmEnabled,
-                  matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey)
-            else { return }
-            chatUILogger.debug("swarm child refresh failed: \(error.localizedDescription, privacy: .public)")
-            self.scheduleSwarmSessionRetry(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                retryAttempt: retryAttempt)
-        }
-    }
-
-    private func scheduleSwarmSessionRetry(
-        sessionKey requestedKey: String,
-        sessionSnapshot: SessionSnapshot?,
-        retryAttempt: Int)
-    {
-        guard swarmEnabled,
-              matchesCurrentSessionKey(incoming: requestedKey, current: sessionKey),
-              swarmRefreshRetryDelays.indices.contains(retryAttempt)
-        else { return }
-        let delay = swarmRefreshRetryDelays[retryAttempt]
-        swarmRefreshTask?.cancel()
-        swarmRefreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
-            await self?.refreshSwarmSessions(
-                sessionKey: requestedKey,
-                sessionSnapshot: sessionSnapshot,
-                retryAttempt: retryAttempt + 1)
+            await self?.refreshSwarmCapability(sessionSnapshot: session)
         }
     }
 

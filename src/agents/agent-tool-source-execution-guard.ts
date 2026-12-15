@@ -1,42 +1,118 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  composeSessionSourceAssertion,
+  runWithSessionSourceScope,
+  type SessionSourceAssertion,
+} from "../config/sessions/session-source-authority.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-/** Freeze the invocation's operational fence before asynchronous source work. */
-export function captureAgentToolSourceExecutionGuard(signal?: AbortSignal): () => void {
-  // This host closure checks the exact delegated claim, even with audit disabled;
-  // neither diagnostic identity tokens nor their collection grant authority.
-  const authority = getGatewayToolCallerIdentity()?.receiptAuthority;
-  return () => {
-    signal?.throwIfAborted();
-    if (authority?.() === false) {
-      throw new Error("tool invocation authority is no longer active");
+const executionBudgetContext = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentToolExecutionBudgetContext"),
+  () => new AsyncLocalStorage<{ admit: () => void }>(),
+);
+
+export function createAgentToolExecutionBudget(params: {
+  maxToolCalls?: number;
+  signal: AbortSignal;
+  abort: (reason: Error) => void;
+  isCurrent?: () => boolean;
+}) {
+  let toolCalls = 0;
+  let active = true;
+  const assertCurrent = () => {
+    params.signal.throwIfAborted();
+    try {
+      if (!active || params.isCurrent?.() === false) {
+        throw new Error("Agent tool execution scope is no longer active");
+      }
+    } catch (error) {
+      if (error instanceof Error) {
+        params.abort(error);
+      }
+      throw error;
     }
+  };
+  const admit = () => {
+    assertCurrent();
+    if (params.maxToolCalls !== undefined && toolCalls >= params.maxToolCalls) {
+      const error = new Error("Agent tool-call budget exhausted");
+      params.abort(error);
+      throw error;
+    }
+    toolCalls += 1;
+  };
+  return {
+    get toolCalls() {
+      return toolCalls;
+    },
+    async run<T>(run: () => Promise<T>): Promise<T> {
+      try {
+        return await executionBudgetContext.run({ admit }, run);
+      } finally {
+        active = false;
+      }
+    },
   };
 }
 
-const sourceExecutionGuards = new WeakMap<AnyAgentTool, () => void>();
+export function captureAgentToolExecutionBudget(): (() => void) | undefined {
+  return executionBudgetContext.getStore()?.admit;
+}
 
-/** Bind a host-owned guard without mutating a tool that another attempt may reuse. */
+export function runWithAgentToolSourceExecutionScope<T>(
+  source: SessionSourceAssertion | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runWithSessionSourceScope(source, run, { checkAfter: false });
+}
+
+const SOURCE_EXECUTION_GUARD = Symbol.for("openclaw.agentToolSourceExecutionGuard");
+type GuardedAgentTool = AnyAgentTool & { [SOURCE_EXECUTION_GUARD]?: SessionSourceAssertion };
+
+function appendSourceExecutionGuard(tool: GuardedAgentTool, guard: SessionSourceAssertion): void {
+  const inherited = tool[SOURCE_EXECUTION_GUARD];
+  if (inherited === guard) {
+    return;
+  }
+  Object.defineProperty(tool, SOURCE_EXECUTION_GUARD, {
+    value: inherited ? composeSessionSourceAssertion([inherited, guard]) : guard,
+    configurable: true,
+    enumerable: false,
+  });
+}
+
 export function bindAgentToolSourceExecutionGuard(
   tool: AnyAgentTool,
-  guard: () => void,
+  guard: SessionSourceAssertion,
 ): AnyAgentTool {
   const bound = copyAgentToolMetadata(tool, { ...tool });
-  sourceExecutionGuards.set(bound, guard);
+  copyAgentToolSourceExecutionGuard(tool, bound);
+  appendSourceExecutionGuard(bound, guard);
   return bound;
 }
 
 export function copyAgentToolSourceExecutionGuard(
-  source: AnyAgentTool,
-  target: AnyAgentTool,
+  source: GuardedAgentTool,
+  target: GuardedAgentTool,
 ): void {
-  const guard = sourceExecutionGuards.get(source);
+  const guard = source[SOURCE_EXECUTION_GUARD];
   if (guard) {
-    sourceExecutionGuards.set(target, guard);
+    appendSourceExecutionGuard(target, guard);
   }
 }
 
-export function runAgentToolSourceExecutionGuard(tool: AnyAgentTool): void {
-  sourceExecutionGuards.get(tool)?.();
+export function runAgentToolSourceExecutionGuard(tool: GuardedAgentTool): void {
+  tool[SOURCE_EXECUTION_GUARD]?.();
+}
+
+export function runWithBoundAgentToolSourceExecutionScope<T>(
+  tool: GuardedAgentTool,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runWithAgentToolSourceExecutionScope(tool[SOURCE_EXECUTION_GUARD], async () => {
+    runAgentToolSourceExecutionGuard(tool);
+    return run();
+  });
 }

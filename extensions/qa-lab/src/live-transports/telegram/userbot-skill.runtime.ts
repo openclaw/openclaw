@@ -4,29 +4,35 @@ import { pathToFileURL } from "node:url";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 
-export type TelegramTestCredential = {
+type TelegramUserCredential = {
+  testerUserId: string;
+  tdlibArchiveBase64: string;
+  tdlibArchiveSha256: string;
+  tdlibVersion: string;
+};
+
+export type TelegramTestCredential = TelegramUserCredential & {
   environment: "test";
   groupId: string;
   schemaVersion: 1;
   sutBotId: string;
   sutToken: string;
   sutUsername: string;
-  tdlibArchiveBase64: string;
-  tdlibArchiveSha256: string;
-  tdlibVersion: string;
-  testerUserId: string;
+  forumGroupId?: string;
+  forumTopicId?: number;
+  participants?: Array<TelegramUserCredential & { alias: string }>;
 };
 
 type RestoredTelegramTestCredential = TelegramTestCredential & {
   driverEnv: Record<string, string>;
   stateRoot: string;
-  userDriverDir: string;
 };
 
 type TelegramTestApiProxy = {
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
+  messageWriteStatuses(): string[];
 };
 
 type TelegramUserbotSkillRuntime = {
@@ -82,22 +88,17 @@ function parseRestoredCredential(value: unknown): RestoredTelegramTestCredential
       return [key, entry];
     }),
   );
-  return {
-    ...credential,
-    driverEnv,
-    stateRoot: requireString(value, "stateRoot"),
-    userDriverDir: requireString(value, "userDriverDir"),
-  };
+  const stateRoot = requireString(value, "stateRoot");
+  requireString(value, "userDriverDir");
+  return { ...credential, driverEnv, stateRoot };
 }
 
 export async function loadTelegramUserbotSkillRuntime(params?: {
-  env?: NodeJS.ProcessEnv;
   repoRoot?: string;
 }): Promise<TelegramUserbotSkillRuntime> {
-  const env = params?.env ?? process.env;
   const repoRoot = params?.repoRoot ?? process.cwd();
   const skillDir = path.resolve(
-    env.TELEGRAM_E2E_SKILL_DIR?.trim() ||
+    process.env.TELEGRAM_E2E_SKILL_DIR?.trim() ||
       path.join(repoRoot, ".agents", "skills", "telegram-e2e-userbot"),
   );
   const credentialPath = path.join(skillDir, "scripts", "telegram-test-credential.mjs");
@@ -132,7 +133,31 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
     createStateRoot: () =>
       fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-qa-telegram-")),
     parseCredential(value) {
-      return parseCredentialResult(Reflect.apply(parseCredential, undefined, [value]));
+      const normalized: unknown = Reflect.apply(parseCredential, undefined, [value]);
+      const credential = parseCredentialResult(normalized);
+      if (isRecord(normalized)) {
+        if (typeof normalized.forumGroupId === "string") {
+          credential.forumGroupId = normalized.forumGroupId;
+        }
+        if (typeof normalized.forumTopicId === "number") {
+          credential.forumTopicId = normalized.forumTopicId;
+        }
+        if (Array.isArray(normalized.participants)) {
+          credential.participants = normalized.participants.map((participant: unknown) => {
+            if (!isRecord(participant)) {
+              throw new Error("Telegram userbot parser returned an invalid participant.");
+            }
+            return {
+              alias: requireString(participant, "alias"),
+              testerUserId: requireString(participant, "testerUserId"),
+              tdlibArchiveBase64: requireString(participant, "tdlibArchiveBase64"),
+              tdlibArchiveSha256: requireString(participant, "tdlibArchiveSha256"),
+              tdlibVersion: requireString(participant, "tdlibVersion"),
+            };
+          });
+        }
+      }
+      return credential;
     },
     restoreCredential(value, stateRoot) {
       return parseRestoredCredential(
@@ -145,12 +170,14 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         !isRecord(value) ||
         typeof value.apiRoot !== "string" ||
         typeof value.close !== "function" ||
-        typeof value.drainUpdates !== "function"
+        typeof value.drainUpdates !== "function" ||
+        typeof value.getRequestLog !== "function"
       ) {
         throw new Error("Telegram userbot Test Bot API proxy returned an invalid runtime.");
       }
       const close = value.close;
       const drainUpdates = value.drainUpdates;
+      const getRequestLog = value.getRequestLog;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -158,6 +185,28 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        messageWriteStatuses() {
+          const rows: unknown = Reflect.apply(getRequestLog, value, []);
+          return Array.isArray(rows)
+            ? rows.flatMap((row: unknown) => {
+                if (!isRecord(row)) {
+                  return [];
+                }
+                const { method, status } = row;
+                switch (method) {
+                  case "sendMessage":
+                  case "sendRichMessage":
+                  case "editMessageText":
+                  case "editMessageRichMessage":
+                    return [
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "no response"}`,
+                    ];
+                  default:
+                    return [];
+                }
+              })
+            : [];
         },
       };
     },

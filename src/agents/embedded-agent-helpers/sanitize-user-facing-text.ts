@@ -1,54 +1,120 @@
-/** Strips internal scaffolding from text before user-facing delivery. */
-import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
-import { CURRENT_MESSAGE_MARKER, HISTORY_CONTEXT_MARKER } from "../../auto-reply/reply/history.js";
-import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
+import {
+  CURRENT_MESSAGE_MARKER,
+  HISTORY_CONTEXT_MARKER,
+  RECENT_HISTORY_CONTEXT_MARKER,
+} from "../../auto-reply/reply/history.js";
+import {
+  createInboundMetadataProbe,
+  stripInboundMetadata,
+} from "../../auto-reply/reply/strip-inbound-meta.js";
+import { RUNTIME_CONTEXT_HEADER } from "../../llm/types.js";
 import { coerceChatContentText } from "../../shared/chat-content.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import {
-  stripAssistantInternalTraceLines,
-  stripLegacyBracketToolCallBlocks,
-  stripMinimaxToolCallXml,
-  stripToolCallXmlTags,
+  assistantTraceTextFilter,
+  legacyBracketToolCallTextFilter,
+  minimaxToolCallTextFilter,
+  plainToolCallTextFilter,
+  toolCallXmlTextFilter,
 } from "../../shared/text/assistant-visible-text.js";
-import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
-import { stripFinalTags } from "../../shared/text/final-tags.js";
+import {
+  findCodeRegions,
+  isInsideCode,
+  projectLinesOutsideCode,
+  stripLinesOutsideCode,
+} from "../../shared/text/code-regions.js";
+import { finalTagTextFilter } from "../../shared/text/final-tags.js";
+import {
+  applyTextFilters,
+  createConditionalTextProjector,
+  duplicateParagraphTextFilter,
+  leadingEmptyLinesTextFilter,
+  type TextFilter,
+  type TextProjector,
+} from "../../shared/text/text-projection.js";
 import { EXEC_NO_OUTPUT_PLACEHOLDER } from "../bash-tools.exec-output.js";
-import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
+import {
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+  stripInternalRuntimeContext,
+} from "../internal-runtime-context.js";
 
+const TOOL_CALLS_OMITTED_TOKEN = "[tool calls omitted]";
 const TOOL_CALLS_OMITTED_PLACEHOLDER_LINE_RE = /^[ \t]*\[tool calls omitted\][ \t]*$/i;
 
-function stripFinalTagsFromText(text: unknown): string {
-  const normalized = coerceChatContentText(text);
-  return normalized ? stripFinalTags(normalized) : normalized;
+function isInternalPlaceholderLine(line: string): boolean {
+  return (
+    TOOL_CALLS_OMITTED_PLACEHOLDER_LINE_RE.test(line) || line.trim() === EXEC_NO_OUTPUT_PLACEHOLDER
+  );
 }
 
 function stripInternalPlaceholderLines(text: string): string {
   if (
-    !text.toLowerCase().includes("[tool calls omitted]") &&
+    !text.toLowerCase().includes(TOOL_CALLS_OMITTED_TOKEN) &&
     !text.includes(EXEC_NO_OUTPUT_PLACEHOLDER)
   ) {
     return text;
   }
-  let protectedRegions: ReturnType<typeof findCodeRegions> | undefined;
-  let result = "";
-  let start = 0;
-  while (start < text.length) {
-    const newlineIndex = text.indexOf("\n", start);
-    const end = newlineIndex === -1 ? text.length : newlineIndex + 1;
-    const chunk = text.slice(start, end);
-    const line = chunk.endsWith("\n") ? chunk.slice(0, -1).replace(/\r$/, "") : chunk;
-    const isInternalPlaceholder =
-      TOOL_CALLS_OMITTED_PLACEHOLDER_LINE_RE.test(line) ||
-      line.trim() === EXEC_NO_OUTPUT_PLACEHOLDER;
-    if (
-      !isInternalPlaceholder ||
-      isInsideCode(start, (protectedRegions ??= findCodeRegions(text)))
-    ) {
-      result += chunk;
+  return stripLinesOutsideCode(text, isInternalPlaceholderLine);
+}
+
+const internalPlaceholderLinesTextFilter: TextFilter = {
+  transform: stripInternalPlaceholderLines,
+  create: createInternalPlaceholderLinesProjector,
+};
+
+function createInternalPlaceholderLinesProjector(): TextProjector {
+  let matched = false;
+  let lineTail: string | null = "";
+  let allowToolCallsOmitted = true;
+  const scanAppendedLines = (appended: string): boolean => {
+    let start = 0;
+    while (true) {
+      const newline = appended.indexOf("\n", start);
+      if (lineTail !== null) {
+        const line = lineTail + appended.slice(start, newline === -1 ? undefined : newline);
+        const candidate = line.trimStart();
+        allowToolCallsOmitted &&= /^[ \t]*$/u.test(line.slice(0, line.length - candidate.length));
+        const normalized = candidate.replace(/\r$/u, "");
+        if (
+          isInternalPlaceholderLine(normalized) &&
+          (allowToolCallsOmitted || normalized.trim() === EXEC_NO_OUTPUT_PLACEHOLDER)
+        ) {
+          return true;
+        }
+        lineTail =
+          EXEC_NO_OUTPUT_PLACEHOLDER.startsWith(normalized) ||
+          (allowToolCallsOmitted && TOOL_CALLS_OMITTED_TOKEN.startsWith(normalized.toLowerCase()))
+            ? candidate
+            : null;
+      }
+      if (newline === -1) {
+        return false;
+      }
+      start = newline + 1;
+      lineTail = "";
+      allowToolCallsOmitted = true;
     }
-    start = end;
-  }
-  return result;
+  };
+  return createConditionalTextProjector(
+    stripInternalPlaceholderLines,
+    (input) => {
+      if (matched) {
+        return true;
+      }
+      if (input.delta === null) {
+        matched = false;
+        lineTail = "";
+        allowToolCallsOmitted = true;
+        matched = scanAppendedLines(input.text);
+        return matched;
+      }
+      matched = scanAppendedLines(input.delta);
+      return matched;
+    },
+    (text, settledBoundary) =>
+      projectLinesOutsideCode(text, isInternalPlaceholderLine, settledBoundary),
+  );
 }
 
 const MARKDOWN_LINE_PREFIX =
@@ -63,8 +129,14 @@ type VerifiedConversationContext = {
   incompleteMarkdownWrapper?: RegExp;
 };
 
+const CONVERSATION_CONTEXT_MARKERS = [
+  HISTORY_CONTEXT_MARKER,
+  RECENT_HISTORY_CONTEXT_MARKER,
+  CURRENT_MESSAGE_MARKER,
+];
+
 function hasConversationContextMarker(text: string): boolean {
-  return text.includes(HISTORY_CONTEXT_MARKER) || text.includes(CURRENT_MESSAGE_MARKER);
+  return CONVERSATION_CONTEXT_MARKERS.some((marker) => text.includes(marker));
 }
 
 function prepareVerifiedConversationContext(
@@ -74,22 +146,20 @@ function prepareVerifiedConversationContext(
     return undefined;
   }
   const sourceCodeRegions = findCodeRegions(source);
-  const ownsConversationContext = [HISTORY_CONTEXT_MARKER, CURRENT_MESSAGE_MARKER].some(
-    (marker) => {
-      let markerOffset = source.indexOf(marker);
-      while (markerOffset !== -1) {
-        const markerEnd = markerOffset + marker.length;
-        const startsLine = markerOffset === 0 || source[markerOffset - 1] === "\n";
-        const endsLine =
-          markerEnd === source.length || source[markerEnd] === "\n" || source[markerEnd] === "\r";
-        if (startsLine && endsLine && !isInsideCode(markerOffset, sourceCodeRegions)) {
-          return true;
-        }
-        markerOffset = source.indexOf(marker, markerEnd);
+  const ownsConversationContext = CONVERSATION_CONTEXT_MARKERS.some((marker) => {
+    let markerOffset = source.indexOf(marker);
+    while (markerOffset !== -1) {
+      const markerEnd = markerOffset + marker.length;
+      const startsLine = markerOffset === 0 || source[markerOffset - 1] === "\n";
+      const endsLine =
+        markerEnd === source.length || source[markerEnd] === "\n" || source[markerEnd] === "\r";
+      if (startsLine && endsLine && !isInsideCode(markerOffset, sourceCodeRegions)) {
+        return true;
       }
-      return false;
-    },
-  );
+      markerOffset = source.indexOf(marker, markerEnd);
+    }
+    return false;
+  });
   if (!ownsConversationContext) {
     return undefined;
   }
@@ -114,7 +184,6 @@ function stripVerifiedConversationContext(
         .join(`(?:\\r\\n?|\\n)${MARKDOWN_LINE_PREFIX}`);
       context.copiedPrompt = new RegExp(`(?:^${MARKDOWN_LINE_PREFIX})?${promptPattern}`, "gmu");
     }
-    // Markdown formatting does not make an exact owner-bound private prompt safe to disclose.
     result = text.replace(context.copiedPrompt, "");
   }
   if (!streaming) {
@@ -125,7 +194,6 @@ function stripVerifiedConversationContext(
   const firstSourceLine = (context.firstSourceLine ??=
     normalizedSource.split("\n", 1)[0] ?? normalizedSource);
   const completedSourceStart = result.indexOf(firstSourceLine);
-  // Anchor every completed prompt start; wrappers can be arbitrarily wide and markers can repeat.
   const searchStart =
     completedSourceStart === -1
       ? Math.max(0, result.length - normalizedSource.length * 2)
@@ -150,7 +218,6 @@ function stripVerifiedConversationContext(
       candidateStart = result.indexOf(sourceStart, candidateStart + 1);
       continue;
     }
-    // Bound attacker-controlled full-marker floods without releasing an ambiguous private suffix.
     if (++completedCandidates > 16) {
       return result.slice(0, searchStart);
     }
@@ -181,7 +248,6 @@ function stripVerifiedConversationContext(
       (unwrappedSuffix.length < normalizedSource.length &&
         normalizedSource.startsWith(unwrappedSuffix))
     ) {
-      // A later stream update can complete private prompt bytes that cannot be retracted once sent.
       return result.slice(0, candidateStart);
     }
     candidateStart = result.indexOf(sourceStart, candidateStart + 1);
@@ -209,7 +275,6 @@ export function createVerifiedConversationContextStreamFilter(
       preparedConversationContext,
       true,
     );
-    // An unchanged unowned source keeps the known prefix; changing ownership must recheck it.
     if (
       releasedText === null ||
       ((sourceChanged || preparedConversationContext) && !safeText.startsWith(releasedText))
@@ -223,31 +288,182 @@ export function createVerifiedConversationContextStreamFilter(
   };
 }
 
-function collapseConsecutiveDuplicateBlocks(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return text;
+const RUNTIME_CONTEXT_STREAM_DELIMITERS = [
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+  RUNTIME_CONTEXT_HEADER,
+] as const;
+const RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER = RUNTIME_CONTEXT_STREAM_DELIMITERS.map((token) =>
+  token.toLowerCase(),
+);
+const RUNTIME_CONTEXT_STREAM_CARRIER =
+  /openclaw\s+runtime\s+(?:context|event)\b|this\s+context\s+is\s+runtime-generated\b/u;
+const RUNTIME_CONTEXT_STREAM_SCAN_LENGTH = 64;
+
+function isWhitespaceOnly(value: string): boolean {
+  return /^[ \t\r]*$/u.test(value);
+}
+
+function normalizeRuntimeContextScan(text: string): string {
+  return text.replace(/\s+/gu, " ").toLowerCase();
+}
+
+function advanceLineStart(atLineStart: boolean, appended: string): boolean {
+  if (appended === "") {
+    return atLineStart;
   }
-  const blocks = trimmed.split(/\n{2,}/);
-  if (blocks.length < 2) {
-    return text;
+  const lastNewline = appended.lastIndexOf("\n");
+  return lastNewline >= 0
+    ? isWhitespaceOnly(appended.slice(lastNewline + 1))
+    : atLineStart && isWhitespaceOnly(appended);
+}
+
+function hasRuntimeContextStreamTrigger(lowerText: string): boolean {
+  if (RUNTIME_CONTEXT_STREAM_DELIMITERS_LOWER.some((token) => lowerText.includes(token))) {
+    return true;
   }
-  const result: string[] = [];
-  let lastNormalized: string | null = null;
-  for (const block of blocks) {
-    const normalized = block.trim().replace(/\s+/g, " ");
-    if (lastNormalized && normalized === lastNormalized) {
-      continue;
+  return (
+    (lowerText.includes("openclaw") || lowerText.includes("runtime-generated")) &&
+    RUNTIME_CONTEXT_STREAM_CARRIER.test(lowerText)
+  );
+}
+
+function isPartialRuntimeContextDelimiter(line: string): boolean {
+  const tail = line.trim();
+  return (
+    tail.length > 0 &&
+    RUNTIME_CONTEXT_STREAM_DELIMITERS.some(
+      (delimiter) => tail.length < delimiter.length && delimiter.startsWith(tail),
+    )
+  );
+}
+
+function createRuntimeContextStreamProjector(): TextProjector {
+  let active = false;
+  let published = "";
+  let atLineStart = true;
+  let withheld = "";
+  let scanTail = "";
+  let prefixOnly = true;
+  const result = (
+    input: Parameters<TextProjector>[0],
+    text: string,
+    delta: string | null,
+    previousPrefixOnly = prefixOnly,
+  ): ReturnType<TextProjector> => {
+    const retained = input.retained;
+    const mapped =
+      prefixOnly &&
+      previousPrefixOnly &&
+      retained &&
+      retained.prefix.length <= text.length &&
+      (delta !== null || retained.prefix.length <= published.length)
+        ? {
+            prefix: retained.prefix,
+            tail: retained.tail.slice(0, text.length - retained.prefix.length),
+          }
+        : undefined;
+    published = text;
+    return mapped
+      ? { text, delta, retained: mapped }
+      : text === input.text && delta === input.delta
+        ? input
+        : { text, delta };
+  };
+  const projector: TextProjector = (input) => {
+    if (input.delta === null) {
+      const text = stripInternalRuntimeContext(input.text, { streaming: true });
+      const scan = normalizeRuntimeContextScan(input.text);
+      const previousPrefixOnly = prefixOnly;
+      prefixOnly = !hasRuntimeContextStreamTrigger(scan);
+      active = !prefixOnly || text !== input.text;
+      scanTail = scan.slice(-RUNTIME_CONTEXT_STREAM_SCAN_LENGTH);
+      atLineStart = isWhitespaceOnly(text.slice(text.lastIndexOf("\n") + 1));
+      withheld = "";
+      return result(input, text, null, previousPrefixOnly);
     }
-    result.push(block.trim());
-    lastNormalized = normalized;
-  }
-  return result.length === blocks.length ? text : result.join("\n\n");
+    const scan = normalizeRuntimeContextScan(scanTail + input.delta);
+    scanTail = scan.slice(-RUNTIME_CONTEXT_STREAM_SCAN_LENGTH);
+    if (hasRuntimeContextStreamTrigger(scan)) {
+      active = true;
+      prefixOnly = false;
+    }
+    if (active) {
+      const text = stripInternalRuntimeContext(input.text, { streaming: true });
+      const delta = text.startsWith(published) ? text.slice(published.length) : null;
+      atLineStart = text.length === 0 || text.endsWith("\n");
+      withheld = "";
+      return result(input, text, delta);
+    }
+    const complete = withheld + input.delta;
+    const lastNewline = complete.lastIndexOf("\n");
+    const candidate =
+      lastNewline >= 0
+        ? complete.slice(lastNewline + 1)
+        : withheld || atLineStart
+          ? complete
+          : undefined;
+    if (candidate !== undefined && isPartialRuntimeContextDelimiter(candidate)) {
+      const prefix = complete.slice(0, complete.length - candidate.length);
+      withheld = candidate;
+      return result(input, prefix ? published + prefix : published, prefix);
+    }
+    if (withheld) {
+      withheld = "";
+      atLineStart = advanceLineStart(true, complete);
+      return result(input, input.text, complete);
+    }
+    atLineStart = advanceLineStart(atLineStart, input.delta);
+    return result(input, input.text, input.delta);
+  };
+  projector.canReplaceFrom = () => true;
+  return projector;
+}
+
+const userFacingFilters: Partial<
+  Record<`${"normal" | "error"}${"" | "-stream"}`, readonly TextFilter[]>
+> = {};
+
+export function userFacingTextFilters(
+  errorContext = false,
+  streaming = false,
+): readonly TextFilter[] {
+  const key = `${errorContext ? "error" : "normal"}${streaming ? "-stream" : ""}` as const;
+  return (userFacingFilters[key] ??= [
+    finalTagTextFilter,
+    streaming
+      ? {
+          transform: (text) => stripInternalRuntimeContext(text, { streaming: true }),
+          create: createRuntimeContextStreamProjector,
+        }
+      : {
+          transform: stripInternalRuntimeContext,
+          activationTokens: [...RUNTIME_CONTEXT_STREAM_DELIMITERS, "runtime-generated,"],
+        },
+    {
+      transform: stripInboundMetadata,
+      create: () =>
+        createConditionalTextProjector(stripInboundMetadata, createInboundMetadataProbe()),
+    },
+    minimaxToolCallTextFilter(streaming),
+    toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }),
+    internalPlaceholderLinesTextFilter,
+    ...(errorContext ? [assistantTraceTextFilter] : []),
+    legacyBracketToolCallTextFilter,
+    plainToolCallTextFilter,
+    leadingEmptyLinesTextFilter,
+    duplicateParagraphTextFilter,
+  ]);
 }
 
 export function sanitizeUserFacingText(
   text: unknown,
-  opts?: { errorContext?: boolean; conversationContext?: string; streaming?: boolean },
+  opts?: {
+    errorContext?: boolean;
+    conversationContext?: string;
+    streaming?: boolean;
+    preserveLeadingSourceBoundary?: boolean;
+  },
 ): string {
   const raw = coerceChatContentText(text);
   if (!raw) {
@@ -262,24 +478,11 @@ export function sanitizeUserFacingText(
           opts?.streaming,
         )
       : raw;
-  const stripped = stripInboundMetadata(
-    stripInternalRuntimeContext(stripFinalTagsFromText(withoutConversationContext)),
+  const filters = userFacingTextFilters(opts?.errorContext, opts?.streaming);
+  return applyTextFilters(
+    withoutConversationContext,
+    opts?.preserveLeadingSourceBoundary && withoutConversationContext.startsWith("\n")
+      ? filters.filter((filter) => filter !== leadingEmptyLinesTextFilter)
+      : filters,
   );
-  const withoutToolCallXml = stripToolCallXmlTags(stripMinimaxToolCallXml(stripped), {
-    stripFunctionCallsXmlPayloads: true,
-  });
-  // Replay repair and empty exec output produce placeholders that never belong in visible replies.
-  const withoutPlaceholder = stripInternalPlaceholderLines(withoutToolCallXml);
-  const withoutInternalTraceLines = opts?.errorContext
-    ? stripAssistantInternalTraceLines(withoutPlaceholder)
-    : withoutPlaceholder;
-  const withoutToolCallBlocks = stripPlainTextToolCallBlocks(
-    stripLegacyBracketToolCallBlocks(withoutInternalTraceLines),
-    { resolveProtectedRanges: findCodeRegions },
-  );
-  if (!withoutToolCallBlocks.trim()) {
-    return "";
-  }
-  const withoutLeadingEmptyLines = withoutToolCallBlocks.replace(/^(?:[ \t]*\r?\n)+/, "");
-  return collapseConsecutiveDuplicateBlocks(withoutLeadingEmptyLines);
 }

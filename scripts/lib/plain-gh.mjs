@@ -1,6 +1,7 @@
-import { execFile, execFileSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
-import { promisify } from "node:util";
+import path from "node:path";
 
 /** @typedef {import("node:child_process").ExecFileSyncOptions} ExecFileSyncOptions */
 /** @typedef {import("node:child_process").ExecFileSyncOptionsWithBufferEncoding} ExecFileSyncOptionsWithBufferEncoding */
@@ -13,8 +14,169 @@ import { promisify } from "node:util";
  * ) => string | Uint8Array<ArrayBuffer>} ExecGhReadImpl
  */
 
+/** @type {AsyncLocalStorage<{limit: number, used: number}>} */
+const requestBudget = new AsyncLocalStorage();
+
+/**
+ * @template T
+ * @param {number} limit
+ * @param {(budget: {limit: number, used: number}) => T} operation
+ * @returns {T}
+ */
+export function withGithubRequestBudget(limit, operation) {
+  const budget = { limit, used: 0 };
+  return requestBudget.run(budget, () => operation(budget));
+}
+
+/** @param {readonly string[]} [args] */
+export function accountGithubRequest(args) {
+  const budget = requestBudget.getStore();
+  if (!budget) {
+    return;
+  }
+  if (args && (args[0] !== "api" || args.includes("--paginate"))) {
+    throw new Error("GitHub publication request budget requires explicit REST requests");
+  }
+  if (budget.used >= budget.limit) {
+    throw new Error(
+      `GitHub publication request budget exhausted (${budget.limit}); resume a smaller selection with fresh authority after the quota reset.`,
+    );
+  }
+  budget.used += 1;
+}
+
 const PLAIN_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
-const execFileAsync = promisify(execFile);
+const ASYNC_GH_DRAIN_GRACE_MS = 1_000;
+let activeAsyncGh = 0;
+const pendingAsyncGh = [];
+let asyncGhRefusal;
+
+function refuseFurtherAsyncGh(cause) {
+  asyncGhRefusal ??= Object.assign(
+    new Error("Earlier GitHub child output did not drain; refusing further asynchronous reads", {
+      cause,
+    }),
+    { code: "OPENCLAW_GH_UNJOINED" },
+  );
+  for (const pending of pendingAsyncGh.splice(0)) {
+    pending.reject(asyncGhRefusal);
+  }
+}
+
+async function runGhAsync(file, args, options) {
+  accountGithubRequest(args);
+  if (asyncGhRefusal) {
+    throw asyncGhRefusal;
+  }
+  if (activeAsyncGh >= 4) {
+    await new Promise((resolve, reject) => {
+      pendingAsyncGh.push({ resolve, reject });
+    });
+  } else {
+    activeAsyncGh += 1;
+  }
+  try {
+    if (asyncGhRefusal) {
+      throw asyncGhRefusal;
+    }
+    return await new Promise((resolve, reject) => {
+      const child = spawn(file, args, {
+        ...options,
+        stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
+      });
+      const output = { stdout: [], stderr: [] };
+      const lengths = { stdout: 0, stderr: 0 };
+      const maxBuffer = options.maxBuffer ?? PLAIN_GH_MAX_BUFFER_BYTES;
+      /** @type {Error | undefined} */
+      let failure;
+      let timeout;
+      let drainTimeout;
+      let stopping = false;
+      const stop = () => {
+        if (stopping) {
+          return;
+        }
+        stopping = true;
+        clearTimeout(timeout);
+        drainTimeout = setTimeout(() => {
+          const outputs = [child.stdout, child.stderr].filter(Boolean);
+          if (outputs.some((pipe) => !pipe.readableEnded && !pipe.destroyed)) {
+            Object.assign(failure, { processTreeState: "indeterminate" });
+            refuseFurtherAsyncGh(failure);
+          }
+          for (const pipe of outputs) {
+            pipe.destroy();
+          }
+        }, ASYNC_GH_DRAIN_GRACE_MS);
+        child.kill(options.killSignal ?? "SIGTERM");
+      };
+      for (const stream of ["stdout", "stderr"]) {
+        child[stream]?.on("data", (bytes) => {
+          const chunk = Buffer.from(bytes);
+          lengths[stream] += chunk.length;
+          if (lengths[stream] > maxBuffer && !failure) {
+            failure = Object.assign(new Error(`${stream} maxBuffer length exceeded`), {
+              code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+            });
+            stop();
+          }
+          if (lengths[stream] <= maxBuffer) {
+            output[stream].push(chunk);
+          }
+        });
+      }
+      child.on("error", (error) => {
+        failure ??= error;
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timeout);
+        clearTimeout(drainTimeout);
+        const decode = (chunks) => {
+          const bytes = Buffer.concat(chunks);
+          return options.encoding && options.encoding !== "buffer"
+            ? bytes.toString(options.encoding)
+            : bytes;
+        };
+        const stdout = decode(output.stdout),
+          stderr = decode(output.stderr);
+        if (failure || code !== 0) {
+          const error = failure ?? new Error(`Command failed: ${file}\n${String(stderr)}`);
+          Object.assign(error, {
+            ...(failure ? {} : { code }),
+            status: typeof code === "number" ? code : 1,
+            signal,
+            killed: child.killed ?? false,
+            stdout,
+            stderr,
+            output: [null, stdout, stderr],
+          });
+          reject(error);
+        } else {
+          resolve(stdout);
+        }
+      });
+      if (options.timeout > 0) {
+        timeout = setTimeout(() => {
+          failure ??= Object.assign(
+            new Error(`GitHub child timed out after ${options.timeout}ms`),
+            {
+              code: "ETIMEDOUT",
+            },
+          );
+          stop();
+        }, options.timeout);
+      }
+      child.stdin?.end(options.input);
+    });
+  } finally {
+    const next = pendingAsyncGh.shift();
+    if (next) {
+      next.resolve();
+    } else {
+      activeAsyncGh -= 1;
+    }
+  }
+}
 
 /**
  * @param {string} filePath
@@ -69,9 +231,7 @@ export function plainGhAuthenticatedEnv(env) {
         next.GH_TOKEN = token;
       }
     }
-  } catch {
-    // The selected CLI may have usable credentials in its own config.
-  }
+  } catch {}
   return next;
 }
 
@@ -94,9 +254,10 @@ export function plainGhEnv(env = process.env) {
 
 /**
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [cwd]
  * @returns {string}
  */
-export function resolvePlainGhBin(env = process.env) {
+export function resolvePlainGhBin(env = process.env, cwd = process.cwd()) {
   if (env.OPENCLAW_GH_BIN) {
     if (isExecutable(env.OPENCLAW_GH_BIN)) {
       return env.OPENCLAW_GH_BIN;
@@ -104,7 +265,24 @@ export function resolvePlainGhBin(env = process.env) {
     throw new Error(`OPENCLAW_GH_BIN is not executable: ${env.OPENCLAW_GH_BIN}`);
   }
 
-  // child_process resolves PATH in the child cwd, including relative and empty entries.
+  if (process.versions.bun) {
+    const names =
+      process.platform === "win32"
+        ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+            .split(";")
+            .filter(Boolean)
+            .map((extension) => `gh${extension.toLowerCase()}`)
+        : ["gh"];
+    for (const entry of (env.PATH ?? "").split(path.delimiter)) {
+      for (const name of names) {
+        const candidate = path.resolve(cwd, entry || ".", name);
+        if (isExecutable(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+
   return "gh";
 }
 
@@ -132,8 +310,9 @@ export function resolvePlainGhBin(env = process.env) {
  * @returns {string | Uint8Array<ArrayBuffer>}
  */
 export function execPlainGh(args, options = {}) {
+  accountGithubRequest(args);
   const env = plainGhAuthenticatedEnv(options.env ?? process.env);
-  const ghBin = resolvePlainGhBin(env);
+  const ghBin = resolvePlainGhBin(env, options.cwd ?? process.cwd());
   return execFileSync(ghBin, args, {
     ...options,
     env,
@@ -169,6 +348,7 @@ export function execPlainGh(args, options = {}) {
  * @returns {string | Uint8Array<ArrayBuffer>}
  */
 export function execGhRead(args, options = {}, params = {}) {
+  accountGithubRequest(args);
   const execFileSyncImpl = params.execFileSyncImpl ?? execFileSync;
   return execFileSyncImpl("gh", args, {
     ...options,
@@ -180,7 +360,6 @@ export function execGhRead(args, options = {}, params = {}) {
 /** @param {NodeJS.ProcessEnv} [env] */
 function ghReadEnv(env) {
   const next = plainGhEnv(env);
-  // Cache-aware reads stay on PATH even when another caller selects an explicit binary.
   delete next.OPENCLAW_GH_BIN;
   return next;
 }
@@ -191,13 +370,20 @@ function ghReadEnv(env) {
  * @returns {Promise<string>}
  */
 export async function execGhReadAsync(args, options = {}) {
-  const { stdout } = await execFileAsync("gh", args, {
+  return runGhAsync("gh", args, {
     ...options,
     encoding: "utf8",
     env: ghReadEnv(options.env),
-    maxBuffer: options.maxBuffer ?? PLAIN_GH_MAX_BUFFER_BYTES,
   });
-  return stdout;
+}
+
+export async function execPlainGhAsync(args, options = {}) {
+  const env = plainGhAuthenticatedEnv(options.env ?? process.env);
+  return runGhAsync(resolvePlainGhBin(env, options.cwd ?? process.cwd()), args, {
+    ...options,
+    encoding: "utf8",
+    env,
+  });
 }
 
 /**

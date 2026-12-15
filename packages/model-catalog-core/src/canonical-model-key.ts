@@ -1,0 +1,108 @@
+const BEDROCK_REGION_PREFIX = /^(us|eu|apac|global|jp|au|ca|us-gov)\./;
+const BEDROCK_VENDOR_PREFIX = /^([a-z][a-z0-9-]*)\.(?=[a-z])/;
+const BEDROCK_VERSION_SUFFIX = /(-v\d+)?(:\d+)?$|-\d+:\d+$/;
+const SIZE_TAG = /^e?\d+(\.\d+)?[bm](-a\d+(\.\d+)?[bm])?(?![a-z])/;
+const VENDOR_PREFIX =
+  /^(zai-org|z-ai|zai|x-ai|xai|openai|anthropic|google|moonshotai|deepseek-ai|mistralai)-(?=[a-z])/;
+const DATE_SUFFIX =
+  /[-@](\d{4}-?\d{2}-?\d{2}|\d{6}|(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])|[23]\d(0[1-9]|1[0-2]))$/;
+const SERVING_SUFFIX = /-(tee|fp8|fp4|free|batch|fast-api|fast|highspeed|contributor|it)$/;
+const VERSION_TOKEN = /^([a-z]*)(\d+(?:\.\d+)*)$/;
+const MAX_KEY_INPUT_LENGTH = 256;
+
+export function canonicalModelKey(modelId: string, displayName?: string): string {
+  const key = keyOf(modelId);
+  if (displayName === undefined) {
+    return key;
+  }
+  const named = keyOf(displayName);
+  const family = canonicalModelFamily(key);
+  const namedFamily = canonicalModelFamily(named);
+  return family.version.length === 0 &&
+    namedFamily.version.length > 0 &&
+    family.name === namedFamily.name
+    ? named
+    : key;
+}
+
+function keyOf(text: string): string {
+  if (text.length > MAX_KEY_INPUT_LENGTH) {
+    return "";
+  }
+  let key = text
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)/g, "")
+    .replace(/^~+/, "")
+    .replace(BEDROCK_REGION_PREFIX, "");
+  const bedrock = key.includes("/") ? null : BEDROCK_VENDOR_PREFIX.exec(key);
+  if (bedrock) {
+    key = key.slice(bedrock[0].length).replace(BEDROCK_VERSION_SUFFIX, "");
+    if (/^[a-z]\d/.test(key)) {
+      key = `${bedrock[1]}-${key}`;
+    }
+  }
+  key = key.slice(key.lastIndexOf("/") + 1);
+  const colon = key.indexOf(":");
+  if (colon >= 0) {
+    const size = SIZE_TAG.exec(key.slice(colon + 1));
+    key = key.slice(0, colon) + (size ? `-${size[0]}` : "");
+  }
+  key = key
+    .replace(/[\s_]+/g, "-")
+    .replace(/(\d)p(\d)/g, "$1.$2")
+    .replace(VENDOR_PREFIX, "");
+  for (let previous = ""; previous !== key;) {
+    previous = key;
+    key = key.replace(DATE_SUFFIX, "").replace(SERVING_SUFFIX, "");
+  }
+  return key
+    .replace(/^claude-([\d.-]+)-(opus|sonnet|haiku|fable|mythos)/, "claude-$2-$1")
+    .replace(/^(gpt-|minimax-m)(\d)(\d)(?=-|$)/, "$1$2.$3")
+    .replace(/(?<=\d)-(?=\d{1,2}(-|$))/g, ".")
+    .replace(/(?<=\d)(\.0)+(?=-|$)/g, "")
+    .replace(/^solar-(pro|mini)-(?=\d)/, "solar-$1")
+    .replace(/^qwen-(?=\d)/, "qwen")
+    .replace(/^(gemma|llama)(?=\d)/, "$1-");
+}
+
+export type CanonicalModelFamily = {
+  name: string;
+  version: number[];
+};
+
+export function canonicalModelFamily(key: string): CanonicalModelFamily {
+  const name: string[] = [];
+  const version: number[] = [];
+  for (const token of key.split("-")) {
+    const [, word = token, digits] = VERSION_TOKEN.exec(token) ?? [];
+    if (digits) {
+      version.push(...digits.split(".").map(Number));
+    }
+    if (word) {
+      name.push(word);
+    }
+  }
+  return { name: name.join("-"), version };
+}
+
+export function compareModelRecency(
+  a: string,
+  b: string,
+  releasedAt: ReadonlyMap<string, number>,
+): number {
+  const releasedA = releasedAt.get(a);
+  const releasedB = releasedAt.get(b);
+  if (releasedA !== undefined && releasedB !== undefined) {
+    return releasedA - releasedB;
+  }
+  const versionA = canonicalModelFamily(a).version;
+  const versionB = canonicalModelFamily(b).version;
+  for (let index = 0; index < Math.max(versionA.length, versionB.length); index += 1) {
+    const difference = (versionA[index] ?? -1) - (versionB[index] ?? -1);
+    if (difference !== 0) {
+      return difference;
+    }
+  }
+  return 0;
+}

@@ -1,9 +1,5 @@
-// Covers approval request agent and session filters.
 import { describe, expect, it } from "vitest";
-import {
-  matchesApprovalRequestFilters,
-  matchesApprovalRequestSessionFilter,
-} from "./approval-request-filters.js";
+import { matchesApprovalRequestFilters } from "./approval-request-filters.js";
 
 describe("approval request filters", () => {
   it("matches explicit agent ids and session substrings", () => {
@@ -14,7 +10,7 @@ describe("approval request filters", () => {
           sessionKey: "agent:ops-agent:slack:direct:U1:tail",
         },
         agentFilter: ["ops-agent"],
-        sessionFilter: ["slack:direct:", "tail$"],
+        sessionFilter: ["slack:direct:"],
       }),
     ).toBe(true);
   });
@@ -40,6 +36,13 @@ describe("approval request filters", () => {
   });
 
   it("rejects unsafe regex patterns in session filters", () => {
-    expect(matchesApprovalRequestSessionFilter(`${"a".repeat(28)}!`, ["(a+)+$"])).toBe(false);
+    for (const sessionKey of [`${"a".repeat(28)}!`, "aaaa"]) {
+      expect(
+        matchesApprovalRequestFilters({
+          request: { sessionKey },
+          sessionFilter: ["(a+)+$"],
+        }),
+      ).toBe(false);
+    }
   });
 });

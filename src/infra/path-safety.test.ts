@@ -1,6 +1,5 @@
-// Covers safe base-dir and containment checks.
+import { isWithinDir } from "@openclaw/fs-safe/path";
 import { describe, expect, it } from "vitest";
-import { isWithinDir } from "./path-safety.js";
 
 describe("path-safety", () => {
   it.each([

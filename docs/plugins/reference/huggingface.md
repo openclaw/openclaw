@@ -1,13 +1,16 @@
 ---
-summary: "Adds Hugging Face model provider support to OpenClaw."
+summary: "Inference Providers and optional Hub tools for models, datasets, Spaces, and papers."
 read_when:
   - You are installing, configuring, or auditing the huggingface plugin
-title: "Hugging Face plugin"
+title: "Hugging Face plugin reference"
 ---
 
-# Hugging Face plugin
+<!-- Generated file. Do not edit by hand.
+Run `pnpm plugins:inventory:gen` to rebuild it. Hand-written text survives only
+between the openclaw-plugin-reference:manual-start and
+openclaw-plugin-reference:manual-end comment markers. -->
 
-Adds Hugging Face model provider support to OpenClaw.
+Inference Providers and optional Hub tools for models, datasets, Spaces, and papers.
 
 ## Distribution
 
@@ -16,7 +19,7 @@ Adds Hugging Face model provider support to OpenClaw.
 
 ## Surface
 
-providers: `huggingface`
+- Providers: `huggingface`
 
 ## Related docs
 

@@ -1,6 +1,3 @@
-/**
- * Runtime-config-backed provider auth that does not require plugin activation.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   getRuntimeConfigSnapshot,
@@ -16,7 +13,6 @@ import { mintSecretSentinel } from "../secrets/sentinel.js";
 import * as authConfig from "./model-auth-provider-config.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
-/** Reads a runtime-resolved credential for a SecretRef-backed provider entry. */
 export function resolveManagedSecretRefRuntimeProviderAuth(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
@@ -24,26 +20,22 @@ export function resolveManagedSecretRefRuntimeProviderAuth(params: {
 }): ResolvedProviderAuth | undefined {
   const runtimeConfig = getRuntimeConfigSnapshot();
   const runtimeSourceConfig = getRuntimeConfigSourceSnapshot();
-  if (params.cfg && params.cfg !== runtimeConfig && !runtimeSourceConfig) {
+  const sourceConfig = runtimeSourceConfig ?? undefined;
+  if (!runtimeConfig || !authConfig.hasSecretRefProviderApiKey(sourceConfig, params.provider)) {
     return undefined;
   }
-  const applicableConfig = selectApplicableRuntimeConfig({
-    inputConfig: params.cfg,
-    runtimeConfig,
-    runtimeSourceConfig,
-  });
   const usesRuntimeProvider =
-    applicableConfig === runtimeConfig ||
     authConfig.providerConfigMatchesRuntimeSnapshot({
       inputConfig: params.cfg,
       runtimeConfig,
       provider: params.provider,
-    });
-  const sourceConfig = usesRuntimeProvider ? (runtimeSourceConfig ?? undefined) : params.cfg;
-  if (!authConfig.hasSecretRefProviderApiKey(sourceConfig, params.provider)) {
-    return undefined;
-  }
-  if (!runtimeConfig || !usesRuntimeProvider) {
+    }) ||
+    selectApplicableRuntimeConfig({
+      inputConfig: params.cfg,
+      runtimeConfig,
+      runtimeSourceConfig,
+    }) === runtimeConfig;
+  if (!usesRuntimeProvider) {
     return undefined;
   }
   const resolved = authConfig.resolveRuntimeProviderConfigApiKeyAuth({

@@ -1,5 +1,3 @@
-// Teams web selectors validated against live guest surfaces.
-// Prefer product-owned ids/data-tids; text remains a fallback for localized drift.
 export const TEAMS_MEETING_SELECTORS = {
   continueInBrowser: [
     '[data-tid="joinOnWeb"]',
@@ -46,6 +44,7 @@ export const TEAMS_MEETING_SELECTORS = {
     'select[data-tid="microphone-select"]',
   ],
   microphoneDeviceMenu: ['[data-tid="microphone-settings"][role="listbox"]'],
+  microphoneDeviceScope: '[data-tid="device-settings-microphone"]',
   selectedMicrophoneDevice: ["option:checked", '[role="option"][aria-selected="true"]'],
   audioDeviceOptions: ["option", '[role="option"]'],
   leave: [

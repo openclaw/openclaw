@@ -6,8 +6,6 @@ export type PluginToolMatcherScope = {
   toolNames: readonly string[];
 };
 
-// Reject known non-canonical spellings here without translating them.
-// Provider adapters own alias projection in both directions.
 const NON_CANONICAL_TOOL_MATCHER_NAMES = new Set([
   "bash",
   "exec_command",
@@ -17,7 +15,6 @@ const NON_CANONICAL_TOOL_MATCHER_NAMES = new Set([
   "agent",
 ]);
 
-/** Omission is the only match-all form; explicit matcher values must stay bounded. */
 export function normalizePluginToolMatcher(matcher: unknown): PluginToolMatcher | undefined {
   if (matcher === undefined) {
     return undefined;
@@ -50,12 +47,9 @@ export function normalizePluginToolMatcher(matcher: unknown): PluginToolMatcher 
     ) {
       throw new TypeError("tool hook matcher entries must use canonical OpenClaw tool ids");
     }
-    normalized.add(canonicalToolName);
+    normalized.add(canonicalToolName === "tool_call" ? "dispatch_action" : canonicalToolName);
   }
   const toolNames = Array.from(normalized).toSorted();
-  if (toolNames.length === 0) {
-    throw new TypeError("tool hook matcher entries must be non-empty strings");
-  }
   const [firstToolName, ...remainingToolNames] = toolNames;
   if (!firstToolName) {
     throw new TypeError("tool hook matcher entries must be non-empty strings");

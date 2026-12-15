@@ -10,7 +10,6 @@ type ApprovalLease = {
   close: (reason?: AgentRunApprovalClosureReason) => void;
 };
 
-/** Owns subordinate claims and signal listeners; the registry validates their admitted parent. */
 export class AgentRunApprovalLeases {
   private readonly leases = new Map<string, ApprovalLease>();
 
@@ -22,10 +21,18 @@ export class AgentRunApprovalLeases {
   ) {}
 
   claim(
-    parent: AgentRunDelegatedAuthority,
+    root: AgentRunDelegatedAuthority,
+    requestedParent: AgentRunDelegatedAuthority,
     inputSignals: readonly AbortSignal[],
   ): AgentRunDelegatedAuthority {
-    const signals = Object.freeze([...new Set(inputSignals)]);
+    const parent =
+      requestedParent.claimId === root.claimId
+        ? root
+        : this.leases.get(requestedParent.claimId)?.authority;
+    if (!parent) {
+      throw new Error("The approval scope ended. Start a new turn to retry.");
+    }
+    const signals = [...new Set(inputSignals)];
     for (const signal of signals) {
       signal.throwIfAborted();
     }
@@ -46,7 +53,11 @@ export class AgentRunApprovalLeases {
       for (const signal of signals) {
         signal.removeEventListener("abort", onAbort);
       }
-      // Approval closure must not revoke whole-run resources such as secret egress.
+      for (const child of this.leases.values()) {
+        if (child.parent === authority) {
+          child.close(reason);
+        }
+      }
       this.onClose(authority, reason);
     };
     const onAbort = () => close();
@@ -58,8 +69,21 @@ export class AgentRunApprovalLeases {
   }
 
   isActive(parent: AgentRunDelegatedAuthority, claimId: string): boolean {
-    const lease = this.leases.get(claimId);
-    return lease?.parent === parent && lease.signals.every((signal) => !signal.aborted);
+    let lease = this.leases.get(claimId);
+    while (lease) {
+      if (lease.signals.some((signal) => signal.aborted)) {
+        return false;
+      }
+      if (lease.parent === parent) {
+        return true;
+      }
+      lease = this.leases.get(lease.parent.claimId);
+    }
+    return false;
+  }
+
+  getAuthority(claimId: string): AgentRunDelegatedAuthority | undefined {
+    return this.leases.get(claimId)?.authority;
   }
 
   release(claimId: string): boolean {
@@ -75,4 +99,36 @@ export class AgentRunApprovalLeases {
       }
     }
   }
+}
+
+export function isCurrentAgentRunApprovalAuthority(
+  root: AgentRunDelegatedAuthority,
+  leases: AgentRunApprovalLeases | undefined,
+  authority: AgentRunDelegatedAuthority,
+  ancestor?: AgentRunDelegatedAuthority,
+): boolean {
+  const matchesRun = (candidate: AgentRunDelegatedAuthority) =>
+    candidate.operationalRunInstance.instanceId === root.operationalRunInstance.instanceId &&
+    candidate.operationalRunInstance.runId === root.operationalRunInstance.runId &&
+    candidate.lifecycleGeneration === root.lifecycleGeneration;
+  if (!matchesRun(authority)) {
+    return false;
+  }
+  const current =
+    root.claimId === authority.claimId || leases?.isActive(root, authority.claimId) === true;
+  if (!current || !ancestor) {
+    return current;
+  }
+  if (!matchesRun(ancestor)) {
+    return false;
+  }
+  if (ancestor.claimId === root.claimId) {
+    return true;
+  }
+  const parent = leases?.getAuthority(ancestor.claimId);
+  return Boolean(
+    parent &&
+    leases?.isActive(root, parent.claimId) &&
+    (authority.claimId === parent.claimId || leases.isActive(parent, authority.claimId)),
+  );
 }

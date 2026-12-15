@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
+  exec /bin/bash "$0" "$@"
+fi
 set -euo pipefail
 
 profile_path="${1:-$HOME/.openclaw-testbox-live.profile}"

@@ -1,0 +1,107 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type {
+  ResponsesContinuationRequest,
+  ResponsesSteeringContinuationMode,
+} from "./openai-responses-continuation.js";
+
+export type ResponsesConfigurationUpdate = {
+  type: "configuration_update";
+  reasoning: { effort: string };
+};
+
+export function isConfigurationUpdate(value: unknown): value is ResponsesConfigurationUpdate {
+  return (
+    isRecord(value) &&
+    value.type === "configuration_update" &&
+    isRecord(value.reasoning) &&
+    typeof value.reasoning.effort === "string"
+  );
+}
+
+function isResponsesReasoningUpdateCompatible(request: ResponsesContinuationRequest): boolean {
+  const mode = isRecord(request.reasoning) ? request.reasoning.mode : undefined;
+  return (
+    request.model === "gpt-6-astra" &&
+    (mode === undefined || mode === "standard") &&
+    (!isRecord(request.multi_agent) || request.multi_agent.enabled !== true) &&
+    request.truncation !== "auto"
+  );
+}
+
+export function supportsResponsesReasoningUpdate(request: ResponsesContinuationRequest): boolean {
+  return (
+    isResponsesReasoningUpdateCompatible(request) &&
+    isRecord(request.reasoning) &&
+    typeof request.reasoning.effort === "string"
+  );
+}
+
+export function canReferenceResponsesReasoningHistory(
+  previous: ResponsesContinuationRequest,
+  request: ResponsesContinuationRequest,
+): boolean {
+  return (
+    !previous.input?.some(isConfigurationUpdate) || isResponsesReasoningUpdateCompatible(request)
+  );
+}
+
+export function replayResponsesReasoningUpdates(
+  previous: ResponsesContinuationRequest,
+  request: ResponsesContinuationRequest,
+  previousOutputLength: number,
+  steering?: ResponsesSteeringContinuationMode,
+): ResponsesContinuationRequest {
+  if (
+    (steering !== "required-input" &&
+      (!supportsResponsesReasoningUpdate(previous) ||
+        !supportsResponsesReasoningUpdate(request))) ||
+    !Array.isArray(previous.input) ||
+    !Array.isArray(request.input) ||
+    request.input.some(isConfigurationUpdate)
+  ) {
+    return request;
+  }
+  let input: ResponsesContinuationRequest["input"];
+  let activeEffort = isRecord(previous.reasoning) ? previous.reasoning.effort : undefined;
+  for (const [index, item] of previous.input.entries()) {
+    if (isConfigurationUpdate(item)) {
+      (input ??= [...request.input]).splice(index, 0, item);
+      activeEffort = item.reasoning.effort;
+    }
+  }
+  if (steering === "required-input") {
+    return input ? { ...request, input } : request;
+  }
+  if (
+    !isRecord(previous.reasoning) ||
+    !isRecord(request.reasoning) ||
+    typeof request.reasoning.effort !== "string"
+  ) {
+    return request;
+  }
+  if (activeEffort !== request.reasoning.effort && steering !== "automatic") {
+    const baselineLength = previous.input.length + previousOutputLength;
+    const nextUser = (input ?? request.input).findIndex(
+      (item, index) => index >= baselineLength && "role" in item && item.role === "user",
+    );
+    if (nextUser === -1) {
+      return request;
+    }
+    (input ??= [...request.input]).splice(
+      nextUser,
+      0,
+      Object.freeze({
+        type: "configuration_update",
+        reasoning: Object.freeze({ effort: request.reasoning.effort }),
+      }),
+    );
+  }
+  if (!input && activeEffort === request.reasoning.effort) {
+    return request;
+  }
+  return {
+    ...request,
+    reasoning: { ...request.reasoning, effort: previous.reasoning.effort },
+    input: input ?? [...request.input],
+  };
+}

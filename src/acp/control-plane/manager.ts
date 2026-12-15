@@ -1,5 +1,6 @@
-/** Public singleton facade for the ACP session manager control plane. */
+import { forgetAcpTurnApprovalGrants } from "../turn-approvals.js";
 import { AcpSessionManager } from "./manager.core.js";
+import { disposeAcpSessionManagerInstance } from "./manager.lifecycle.js";
 
 export { AcpSessionManager } from "./manager.core.js";
 export type {
@@ -16,12 +17,26 @@ export type {
 
 let ACP_SESSION_MANAGER_SINGLETON: AcpSessionManager | null = null;
 
-/** Returns the process-wide ACP session manager singleton. */
 export function getAcpSessionManager(): AcpSessionManager {
   if (!ACP_SESSION_MANAGER_SINGLETON) {
     ACP_SESSION_MANAGER_SINGLETON = new AcpSessionManager();
   }
   return ACP_SESSION_MANAGER_SINGLETON;
+}
+
+export async function disposeAcpSessionManager(reason: string): Promise<void> {
+  forgetAcpTurnApprovalGrants();
+  const manager = ACP_SESSION_MANAGER_SINGLETON;
+  if (!manager) {
+    return;
+  }
+  try {
+    await disposeAcpSessionManagerInstance(manager, reason);
+  } finally {
+    if (ACP_SESSION_MANAGER_SINGLETON === manager) {
+      ACP_SESSION_MANAGER_SINGLETON = null;
+    }
+  }
 }
 
 export const testing = {

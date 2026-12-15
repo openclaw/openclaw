@@ -25,7 +25,10 @@ OpenClaw pairs with **1Password** in four independent ways:
 
 ## Resolve config secrets with the plugin
 
-Enable the bundled plugin and create its service-account token file:
+Enable the bundled plugin and create its service-account token file. Export the
+service account's token as `OP_SERVICE_ACCOUNT_TOKEN` in the shell you run this
+in first — the block writes that value to disk and then clears it from the
+environment, so without it you get an empty token file:
 
 ```bash
 openclaw plugins enable onepassword
@@ -100,7 +103,7 @@ references on startup or reload.
 What this requires, beyond the backend itself:
 
 - A macOS gateway host with Chrome, the [Claude in Chrome extension](https://code.claude.com/docs/en/chrome) connected, the 1Password desktop app, and the 1Password browser extension (both 8.12.28 or later).
-- Claude Code signed in to a direct Anthropic plan (Pro, Max, Team, or Enterprise). Chrome integration is not available through Amazon Bedrock, Google Cloud, or other third-party providers.
+- Claude Code signed in to a direct Anthropic plan. Chrome integration is not available through Amazon Bedrock, Google Cloud, or other third-party providers.
 - The one-time 1Password connection on the Anthropic side: 1Password for Claude is set up through the Claude desktop app or extension flow described in [1Password's guide](https://support.1password.com/1password-claude/), and it is currently a macOS beta. On 1Password Business, an administrator must first enable "Allow AI agents to autofill for users" under Policies; Anthropic Team/Enterprise plans also ship with the integration off until an Owner enables it.
 - A [CLI backend plugin](/plugins/cli-backend-plugins) that adds `--chrome` to the Claude launch args; the bundled backend does not enable Chrome.
 - A person at the gateway host: every credential use shows a 1Password prompt confirmed there (for example with Touch ID). Under a restrictive exec policy the browser tool calls themselves are also relayed to your channel as OpenClaw approvals first.
@@ -129,7 +132,7 @@ One-time passcodes are filled by 1Password on the same page; never relay verific
 
 ## Troubleshooting
 
-- `op` is missing: install the CLI on the Gateway host, ensure it is on `PATH`,
+- `op` is missing: install the CLI on the Gateway host, check that it is on `PATH`,
   or set `CLAW_1PASSWORD_OP` to its absolute path.
 - `op` is not trusted: use an executable owned by the current user or root and
   remove group/other write access from the executable and its parent chain.

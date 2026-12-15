@@ -1,6 +1,4 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Low-level CLI argv helpers for root options, help/version detection, and command paths.
-import { isExperimentalClawsEnabled } from "../claws/experimental.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import {
   consumeRootOptionToken,
@@ -8,75 +6,12 @@ import {
   getRootOptionAwareCommandPath,
   isValueToken,
 } from "../infra/cli-root-options.js";
-import { CORE_CLI_COMMAND_DESCRIPTORS } from "./program/core-command-descriptors.js";
-import { SUB_CLI_DESCRIPTORS } from "./program/subcli-descriptors.js";
+
+export { rewriteUpdateFlagArgv } from "../infra/cli-root-options.js";
 
 const HELP_FLAGS = new Set(["-h", "--help"]);
-const VERSION_FLAGS = new Set(["-V", "--version"]);
-const ROOT_VERSION_ALIAS_FLAG = "-v";
-const ROOT_COMMAND_DESCRIPTORS = [
-  ...CORE_CLI_COMMAND_DESCRIPTORS.filter(
-    (descriptor) => descriptor.name !== "claws" || isExperimentalClawsEnabled(),
-  ),
-  ...SUB_CLI_DESCRIPTORS,
-];
-const KNOWN_ROOT_COMMANDS: ReadonlySet<string> = new Set(
-  ROOT_COMMAND_DESCRIPTORS.map((descriptor) => descriptor.name),
-);
-const ROOT_COMMANDS_WITH_SUBCOMMANDS: ReadonlySet<string> = new Set(
-  ROOT_COMMAND_DESCRIPTORS.filter((descriptor) => descriptor.hasSubcommands).map(
-    (descriptor) => descriptor.name,
-  ),
-);
-
-export function isHelpOrVersionInvocation(argv: string[]): boolean {
-  if (isRootVersionInvocation(argv)) {
-    return true;
-  }
-
-  const args = argv.slice(2);
-  let sawCommandOption = false;
-  const positionals: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg || arg === FLAG_TERMINATOR) {
-      break;
-    }
-    const rootConsumed = consumeRootOptionToken(args, i);
-    if (rootConsumed > 0) {
-      i += rootConsumed - 1;
-      continue;
-    }
-    if (HELP_FLAGS.has(arg)) {
-      return true;
-    }
-    if (arg.startsWith("-")) {
-      sawCommandOption = true;
-      continue;
-    }
-    positionals.push(arg);
-    if (arg !== "help") {
-      continue;
-    }
-    if (sawCommandOption) {
-      return false;
-    }
-    if (positionals.length === 1) {
-      return true;
-    }
-    const [primary] = positionals;
-    // Positional `help` may be a command argument for known leaf commands.
-    // Unknown roots stay help-compatible because plugins may register namespaces later.
-    if (!primary || !KNOWN_ROOT_COMMANDS.has(primary)) {
-      return true;
-    }
-    if (positionals.length === 2 && ROOT_COMMANDS_WITH_SUBCOMMANDS.has(primary)) {
-      return true;
-    }
-    return false;
-  }
-  return false;
-}
+const ROOT_VERSION_ALIAS_FLAGS = new Set(["-v"]);
+const VERSION_FLAGS = new Set(["-V", "--version", ...ROOT_VERSION_ALIAS_FLAGS]);
 
 export function hasFlag(argv: string[], name: string): boolean {
   const args = argv.slice(2);
@@ -92,42 +27,14 @@ export function hasFlag(argv: string[], name: string): boolean {
 }
 
 export function hasRootVersionAlias(argv: string[]): boolean {
-  const args = argv.slice(2);
-  let hasAlias = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg) {
-      continue;
-    }
-    if (arg === FLAG_TERMINATOR) {
-      break;
-    }
-    if (arg === ROOT_VERSION_ALIAS_FLAG) {
-      hasAlias = true;
-      continue;
-    }
-    const consumed = consumeRootOptionToken(args, i);
-    if (consumed > 0) {
-      i += consumed - 1;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      return false;
-    }
-    return false;
-  }
-  return hasAlias;
+  return isRootInvocationForFlags(argv, ROOT_VERSION_ALIAS_FLAGS);
 }
 
 export function isRootVersionInvocation(argv: string[]): boolean {
-  return isRootInvocationForFlags(argv, VERSION_FLAGS, { includeVersionAlias: true });
+  return isRootInvocationForFlags(argv, VERSION_FLAGS);
 }
 
-function isRootInvocationForFlags(
-  argv: string[],
-  targetFlags: Set<string>,
-  options?: { includeVersionAlias?: boolean },
-): boolean {
+function isRootInvocationForFlags(argv: string[], targetFlags: ReadonlySet<string>): boolean {
   const args = argv.slice(2);
   let hasTarget = false;
   for (let i = 0; i < args.length; i += 1) {
@@ -138,10 +45,7 @@ function isRootInvocationForFlags(
     if (arg === FLAG_TERMINATOR) {
       break;
     }
-    if (
-      targetFlags.has(arg) ||
-      (options?.includeVersionAlias === true && arg === ROOT_VERSION_ALIAS_FLAG)
-    ) {
+    if (targetFlags.has(arg)) {
       hasTarget = true;
       continue;
     }
@@ -150,7 +54,6 @@ function isRootInvocationForFlags(
       i += consumed - 1;
       continue;
     }
-    // Unknown flags and subcommand-scoped help/version should fall back to Commander.
     return false;
   }
   return hasTarget;
@@ -160,7 +63,6 @@ export function isRootHelpInvocation(argv: string[]): boolean {
   return isRootInvocationForFlags(argv, HELP_FLAGS);
 }
 
-/** Match fast-path command help only when no command option can own the help token as a value. */
 export function isSimpleCommandHelpInvocation(
   argv: string[],
   commandNames: ReadonlySet<string>,
@@ -196,123 +98,6 @@ export function isSimpleCommandHelpInvocation(
   return commandSeen && helpSeen;
 }
 
-type HelpNormalizationPositional = { value: string; index: number };
-
-type HelpNormalizationScanResult =
-  | {
-      ok: true;
-      positionals: HelpNormalizationPositional[];
-      rootOptions: string[];
-      helpFlagIndex: number | null;
-    }
-  | { ok: false };
-
-function scanHelpNormalizationArgv(argv: string[]): HelpNormalizationScanResult {
-  const positionals: HelpNormalizationPositional[] = [];
-  const rootOptions: string[] = [];
-  let helpFlagIndex: number | null = null;
-
-  for (let index = 2; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (!arg || arg === FLAG_TERMINATOR) {
-      break;
-    }
-    const consumed = consumeRootOptionToken(argv, index);
-    if (consumed > 0) {
-      rootOptions.push(...argv.slice(index, index + consumed));
-      index += consumed - 1;
-      continue;
-    }
-    if (HELP_FLAGS.has(arg)) {
-      helpFlagIndex = index;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      return { ok: false };
-    }
-    positionals.push({ value: arg, index });
-  }
-
-  return { ok: true, positionals, rootOptions, helpFlagIndex };
-}
-
-export function normalizeGeneratedHelpCommandArgv(argv: string[]): string[] {
-  const scan = scanHelpNormalizationArgv(argv);
-  if (!scan.ok) {
-    return argv;
-  }
-  const { positionals, rootOptions, helpFlagIndex } = scan;
-  const [primary, secondary, target] = positionals;
-  if (
-    !primary ||
-    secondary?.value !== "help" ||
-    (KNOWN_ROOT_COMMANDS.has(primary.value) && !ROOT_COMMANDS_WITH_SUBCOMMANDS.has(primary.value))
-  ) {
-    return argv;
-  }
-
-  if (positionals.length === 2 && helpFlagIndex === secondary.index + 1) {
-    return argv.toSpliced(helpFlagIndex, 1);
-  }
-
-  if (
-    !target ||
-    positionals.length !== 3 ||
-    (helpFlagIndex !== null && helpFlagIndex !== target.index + 1)
-  ) {
-    return argv;
-  }
-  const [runtimePath, entryPath] = argv;
-  if (runtimePath === undefined || entryPath === undefined) {
-    return argv;
-  }
-
-  return [runtimePath, entryPath, ...rootOptions, primary.value, target.value, "--help"];
-}
-
-export function normalizeRootHelpTargetArgv(argv: string[]): string[] {
-  const scan = scanHelpNormalizationArgv(argv);
-  if (!scan.ok) {
-    return argv;
-  }
-  const { positionals, rootOptions, helpFlagIndex } = scan;
-
-  const [help, target] = positionals;
-  // The --help flag must trail the LAST positional so nested targets like
-  // `help plugins list --help` still normalize (target is only the first one).
-  const lastPositional = positionals.at(-1);
-  if (
-    help?.value !== "help" ||
-    !target ||
-    !lastPositional ||
-    (helpFlagIndex !== null && helpFlagIndex !== lastPositional.index + 1)
-  ) {
-    return argv;
-  }
-  const [runtimePath, entryPath] = argv;
-  if (runtimePath === undefined || entryPath === undefined) {
-    return argv;
-  }
-
-  const targetPath = positionals.slice(1).map((positional) => positional.value);
-  return [runtimePath, entryPath, ...rootOptions, ...targetPath, "--help"];
-}
-
-type NormalizeRootNoColorArgvOptions = {
-  shouldPreserveNoColor?: (params: {
-    remainingArgs: readonly string[];
-    noColorIndex: number;
-  }) => boolean;
-};
-
-type NormalizeRootLogLevelArgvOptions = {
-  shouldPreserveLogLevel?: (params: {
-    remainingArgs: readonly string[];
-    logLevelIndex: number;
-    consumed: number;
-  }) => boolean;
-};
-
 function isPossibleCommandOptionValue(
   remainingArgs: readonly string[],
   optionIndex: number,
@@ -338,11 +123,15 @@ function consumeRootLogLevelToken(args: readonly string[], index: number): numbe
   return 0;
 }
 
-function splitRootOptionPrefix(argv: string[]): {
-  prefix: string[];
-  rootPrefix: string[];
-  remainingArgs: string[];
-} {
+function normalizeRootOptionArgv(
+  argv: string[],
+  consumeOption: (args: readonly string[], index: number) => number,
+  shouldPreserve: (
+    remainingArgs: readonly string[],
+    index: number,
+    consumed: number,
+  ) => boolean | undefined,
+): string[] {
   const prefix = argv.slice(0, 2);
   const args = argv.slice(2);
   let rootPrefixEnd = 0;
@@ -358,19 +147,9 @@ function splitRootOptionPrefix(argv: string[]): {
     rootPrefixEnd = index + consumed;
     index += consumed - 1;
   }
-  return {
-    prefix,
-    rootPrefix: args.slice(0, rootPrefixEnd),
-    remainingArgs: args.slice(rootPrefixEnd),
-  };
-}
-
-export function normalizeRootNoColorArgv(
-  argv: string[],
-  options: NormalizeRootNoColorArgvOptions = {},
-): string[] {
-  const { prefix, rootPrefix, remainingArgs } = splitRootOptionPrefix(argv);
-  const movedNoColorArgs: string[] = [];
+  const rootPrefix = args.slice(0, rootPrefixEnd);
+  const remainingArgs = args.slice(rootPrefixEnd);
+  const movedArgs: string[] = [];
   const nextArgs: string[] = [];
   for (let index = 0; index < remainingArgs.length; index += 1) {
     const arg = remainingArgs.at(index);
@@ -381,57 +160,16 @@ export function normalizeRootNoColorArgv(
       nextArgs.push(...remainingArgs.slice(index));
       break;
     }
-    if (arg === "--no-color") {
-      // Commander can treat dash-prefixed tokens as command option values.
-      // Early callers stay conservative; final Commander parse can pass metadata.
-      const shouldPreserve =
-        options.shouldPreserveNoColor?.({ remainingArgs, noColorIndex: index }) ??
-        isPossibleCommandOptionValue(remainingArgs, index);
-      if (shouldPreserve) {
-        nextArgs.push(arg);
-        continue;
-      }
-      movedNoColorArgs.push(arg);
-      continue;
-    }
-    nextArgs.push(arg);
-  }
-
-  if (movedNoColorArgs.length === 0) {
-    return argv;
-  }
-  return [...prefix, ...rootPrefix, ...movedNoColorArgs, ...nextArgs];
-}
-
-export function normalizeRootLogLevelArgv(
-  argv: string[],
-  options: NormalizeRootLogLevelArgvOptions = {},
-): string[] {
-  const { prefix, rootPrefix, remainingArgs } = splitRootOptionPrefix(argv);
-  const movedLogLevelArgs: string[] = [];
-  const nextArgs: string[] = [];
-  for (let index = 0; index < remainingArgs.length; index += 1) {
-    const arg = remainingArgs.at(index);
-    if (arg === undefined) {
-      break;
-    }
-    if (arg === FLAG_TERMINATOR) {
-      nextArgs.push(...remainingArgs.slice(index));
-      break;
-    }
-    const consumed = consumeRootLogLevelToken(remainingArgs, index);
+    const consumed = consumeOption(remainingArgs, index);
     if (consumed > 0) {
-      const shouldPreserve =
-        options.shouldPreserveLogLevel?.({
-          remainingArgs,
-          logLevelIndex: index,
-          consumed,
-        }) ?? isPossibleCommandOptionValue(remainingArgs, index);
+      const preserve =
+        shouldPreserve(remainingArgs, index, consumed) ??
+        isPossibleCommandOptionValue(remainingArgs, index);
       const tokens = remainingArgs.slice(index, index + consumed);
-      if (shouldPreserve) {
+      if (preserve) {
         nextArgs.push(...tokens);
       } else {
-        movedLogLevelArgs.push(...tokens);
+        movedArgs.push(...tokens);
       }
       index += consumed - 1;
       continue;
@@ -439,10 +177,45 @@ export function normalizeRootLogLevelArgv(
     nextArgs.push(arg);
   }
 
-  if (movedLogLevelArgs.length === 0) {
+  if (movedArgs.length === 0) {
     return argv;
   }
-  return [...prefix, ...rootPrefix, ...movedLogLevelArgs, ...nextArgs];
+  return [...prefix, ...rootPrefix, ...movedArgs, ...nextArgs];
+}
+
+export function normalizeRootNoColorArgv(
+  argv: string[],
+  options: {
+    shouldPreserveNoColor?: (params: {
+      remainingArgs: readonly string[];
+      noColorIndex: number;
+    }) => boolean;
+  } = {},
+): string[] {
+  return normalizeRootOptionArgv(
+    argv,
+    (args, index) => (args[index] === "--no-color" ? 1 : 0),
+    (remainingArgs, noColorIndex) =>
+      options.shouldPreserveNoColor?.({ remainingArgs, noColorIndex }),
+  );
+}
+
+export function normalizeRootLogLevelArgv(
+  argv: string[],
+  options: {
+    shouldPreserveLogLevel?: (params: {
+      remainingArgs: readonly string[];
+      logLevelIndex: number;
+      consumed: number;
+    }) => boolean;
+  } = {},
+): string[] {
+  return normalizeRootOptionArgv(
+    argv,
+    consumeRootLogLevelToken,
+    (remainingArgs, logLevelIndex, consumed) =>
+      options.shouldPreserveLogLevel?.({ remainingArgs, logLevelIndex, consumed }),
+  );
 }
 
 export function getFlagValue(argv: string[], name: string): string | null | undefined {
@@ -476,14 +249,8 @@ export function getFlagValue(argv: string[], name: string): string | null | unde
   return value;
 }
 
-export function getVerboseFlag(argv: string[], options?: { includeDebug?: boolean }): boolean {
-  if (hasFlag(argv, "--verbose")) {
-    return true;
-  }
-  if (options?.includeDebug && hasFlag(argv, "--debug")) {
-    return true;
-  }
-  return false;
+export function getVerboseFlag(argv: string[]): boolean {
+  return hasFlag(argv, "--verbose") || hasFlag(argv, "--debug");
 }
 
 export function getPositiveIntFlagValue(argv: string[], name: string): number | null | undefined {
@@ -491,8 +258,6 @@ export function getPositiveIntFlagValue(argv: string[], name: string): number | 
   if (raw === null || raw === undefined) {
     return raw;
   }
-  // Keep absent distinct from present-but-invalid so route-first callers can
-  // defer invalid input to Commander instead of silently applying defaults.
   return parseStrictPositiveInteger(raw) ?? null;
 }
 
@@ -509,11 +274,7 @@ export { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.
 
 export function buildParseArgv(rawArgs: string[], programName = "openclaw"): string[] {
   const normalizedArgv =
-    rawArgs[0] === programName
-      ? rawArgs.slice(1)
-      : rawArgs[0]?.endsWith("openclaw")
-        ? rawArgs.slice(1)
-        : rawArgs;
+    rawArgs[0] === programName || rawArgs[0]?.endsWith("openclaw") ? rawArgs.slice(1) : rawArgs;
   const looksLikeNode =
     normalizedArgv.length >= 2 &&
     (isNodeRuntime(normalizedArgv[0] ?? "") || isBunRuntime(normalizedArgv[0] ?? ""));

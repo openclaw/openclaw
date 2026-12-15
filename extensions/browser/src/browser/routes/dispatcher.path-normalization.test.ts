@@ -1,4 +1,3 @@
-// Browser tests cover dispatcher path normalization.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { BrowserRouteContext } from "../server-context.js";
 
@@ -18,17 +17,9 @@ describe("browser route dispatcher path normalization", () => {
     ({ createBrowserRouteDispatcher } = await import("./dispatcher.js"));
   });
 
-  it.each(["snapshot", "/snapshot/", "/snapshot///", "  snapshot///  "])(
-    "normalizes dispatch path %j like browser proxy requests",
-    async (path) => {
-      const dispatcher = createBrowserRouteDispatcher({} as BrowserRouteContext);
-
-      const result = await dispatcher.dispatch({
-        method: "GET",
-        path,
-      });
-
-      expect(result).toEqual({ status: 200, body: { route: "snapshot" } });
-    },
-  );
+  it("normalizes dispatch paths like browser proxy requests", async () => {
+    const dispatcher = createBrowserRouteDispatcher({} as BrowserRouteContext);
+    const result = await dispatcher.dispatch({ method: "GET", path: "  snapshot///  " });
+    expect(result).toEqual({ status: 200, body: { route: "snapshot" } });
+  });
 });

@@ -1,4 +1,13 @@
-import crypto from "node:crypto";
+import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
+import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import {
+  currentMessagingToolText,
+  getProgressPost,
+  projectMessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
+import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
+import { visibleMessagingToolEvidence } from "../embedded-agent-messaging-evidence.js";
 import { extractMessagingToolSend } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingToolTargetEvidenceAction } from "../embedded-agent-messaging.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
@@ -6,22 +15,18 @@ import {
   collectMessagingMediaUrlsFromRecord,
   collectMessagingMediaUrlsFromToolResult,
 } from "../embedded-agent-tool-media.js";
-import { stripOpenClawMcpToolPrefix } from "./tool-policy.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { resolveSourceReplySinkDeliveryMode } from "../tools/message-tool-source-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 export const CLI_MESSAGING_EVIDENCE_MAX_CALLS = 64;
-
-// One canonical prefix-strip implementation: the loopback transport prefix is
-// a tool-policy concept shared with the embedded CLI-dispatch bridge, and
-// drifting copies would desync tool-name correlation across those surfaces.
-export const normalizeCliMessagingToolName = stripOpenClawMcpToolPrefix;
 
 export function extractCliMessagingTarget(
   context: PreparedCliRunContext,
   toolName: string,
   args: Record<string, unknown>,
 ): MessagingToolSend | undefined {
-  const normalizedToolName = normalizeCliMessagingToolName(toolName);
+  const normalizedToolName = stripOpenClawMcpToolPrefix(toolName);
   const currentProvider = context.params.messageChannel ?? context.params.messageProvider;
   const hasExplicitProvider =
     (typeof args.provider === "string" && args.provider.trim().length > 0) ||
@@ -41,23 +46,34 @@ export function extractCliMessagingTarget(
   });
 }
 
-export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): string {
-  return crypto
-    .createHash("sha256")
-    .update(
-      JSON.stringify([
-        send.tool,
-        send.provider,
-        send.accountId,
-        send.to,
-        send.threadId,
-        send.threadImplicit,
-        send.threadSuppressed,
-        send.text,
-        send.mediaUrls,
-      ]),
-    )
-    .digest("hex");
+export function recordCliMessagingTarget(
+  targets: Map<string, MessagingToolSend>,
+  send: MessagingToolSend,
+): void {
+  const key = sha256Hex(
+    JSON.stringify([
+      send.tool,
+      send.provider,
+      send.accountId,
+      send.to,
+      send.threadId,
+      send.threadImplicit,
+      send.threadSuppressed,
+      getProgressPost(send)?.messageIds,
+      currentMessagingToolText(send),
+      send.mediaUrls,
+    ]),
+  );
+  if (targets.has(key)) {
+    return;
+  }
+  if (targets.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
+    for (const oldest of targets.keys()) {
+      targets.delete(oldest);
+      break;
+    }
+  }
+  targets.set(key, send);
 }
 
 export function extractCliMessagingContent(
@@ -72,27 +88,82 @@ export function extractCliMessagingContent(
     ...collectMessagingMediaUrlsFromToolResult(result),
   ].filter((url, index, all) => all.indexOf(url) === index);
   return {
-    ...(text ? { text } : {}),
+    ...projectMessagingToolText(text, readDeliveredMessageText(result)),
     ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
   };
 }
 
 export function appendUniqueCliMessagingEvidence(
-  values: string[],
-  valueKeys: Set<string>,
+  values: Set<string>,
   additions: readonly string[],
 ): void {
   for (const addition of additions) {
-    if (!addition || valueKeys.has(addition)) {
+    if (!addition || values.has(addition)) {
       continue;
     }
-    if (values.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
-      const removed = values.shift();
-      if (removed) {
-        valueKeys.delete(removed);
+    if (values.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
+      for (const oldest of values) {
+        values.delete(oldest);
+        break;
       }
     }
-    values.push(addition);
-    valueKeys.add(addition);
+    values.add(addition);
   }
+}
+
+export function projectVisibleCliMessagingEvidence(
+  recordedTargets: Iterable<MessagingToolSend>,
+  recordedTexts: ReadonlySet<string>,
+  deliveredViaTool: boolean,
+) {
+  const { messagingToolSentTargets: targets } = visibleMessagingToolEvidence(
+    [...recordedTargets],
+    [],
+  );
+  const texts = new Set(recordedTexts);
+  for (const target of targets) {
+    if (getProgressPost(target) && target.text) {
+      appendUniqueCliMessagingEvidence(texts, [target.text]);
+    }
+  }
+  return {
+    didDeliverSourceReplyViaMessageTool:
+      deliveredViaTool ||
+      targets.some((target) => getProgressPost(target)?.text && target.sourceReplyFinal === false),
+    messagingToolSentTexts: [...texts],
+    messagingToolSentTargets: targets,
+  };
+}
+
+export async function isPreparedCliInternalSourceReply(
+  context: PreparedCliRunContext,
+  call: McpLoopbackToolCallStart,
+): Promise<boolean> {
+  if (
+    stripOpenClawMcpToolPrefix(call.toolName) !== "message" ||
+    call.args.action !== "send" ||
+    !context.params.config
+  ) {
+    return false;
+  }
+  const currentChannelProvider = context.params.messageChannel ?? context.params.messageProvider;
+  return await shouldUseInternalSourceReplySink(
+    {
+      cfg: context.params.config,
+      action: "send",
+      sessionKey: context.params.sessionKey,
+      sourceReplyDeliveryMode: resolveSourceReplySinkDeliveryMode(
+        currentChannelProvider,
+        context.params.sourceReplyDeliveryMode,
+      ),
+      toolContext: {
+        currentChannelProvider,
+        currentChannelId: context.params.currentChannelId,
+        currentThreadTs: context.params.currentThreadTs,
+        currentMessageId: context.params.currentMessageId,
+        replyToMode: context.params.replyToMode,
+      },
+    },
+    call.args,
+  );
 }

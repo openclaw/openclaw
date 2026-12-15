@@ -1,15 +1,14 @@
-/** Compatibility helper that auto-enables bundled plugins for legacy flows. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { readBundledDiscoveryModeMemoized } from "./bundled-discovery-state.js";
 import { normalizePluginId } from "./config-state.js";
 
-/** Returns config with selected bundled plugins explicitly enabled when compat rules require it. */
 export function withBundledPluginEnablementCompat(params: {
   config: OpenClawConfig | undefined;
   pluginIds: readonly string[];
   env?: NodeJS.ProcessEnv;
   activation?: "defaults" | "selected";
+  artifactPreservingReadOnly?: boolean;
 }): OpenClawConfig | undefined {
   if (params.pluginIds.length === 0) {
     return params.config;
@@ -18,7 +17,10 @@ export function withBundledPluginEnablementCompat(params: {
   const selectPlugins = params.activation !== "defaults";
   const forcePluginsEnabled = selectPlugins && params.config?.plugins?.enabled === false;
   const allow = params.config?.plugins?.allow;
-  const bypassAllowlist = readBundledDiscoveryModeMemoized(params.env) === "compat";
+  const bypassAllowlist =
+    readBundledDiscoveryModeMemoized(params.env, {
+      artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+    }) === "compat";
   const allowSet =
     !bypassAllowlist && Array.isArray(allow) && allow.length > 0
       ? new Set(allow.map((pluginId) => normalizePluginId(pluginId)).filter(Boolean))
@@ -45,10 +47,8 @@ export function withBundledPluginEnablementCompat(params: {
     changed = true;
   }
 
-  if (!changed) {
-    if (!forcePluginsEnabled || !hasEligiblePlugin) {
-      return params.config;
-    }
+  if (!changed && (!forcePluginsEnabled || !hasEligiblePlugin)) {
+    return params.config;
   }
 
   return {

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
+  exec /bin/bash "$0" "$@"
+fi
 # scripts/run-opengrep.sh
 #
 # Run the OpenClaw precise OpenGrep rulepack against the local working tree
@@ -24,14 +28,14 @@ BUCKET="precise"
 if [[ "${1:-}" == "precise" ]]; then
   shift
 elif [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,22p' "$0"
+  sed -n '/^# scripts\/run-opengrep\.sh$/,/^# Exit code:/p' "$0"
   exit 0
 elif [[ "${1:-}" == "broad" ]]; then
   echo "error: broad OpenGrep rulepacks are not supported in this repo workflow" >&2
   exit 64
 fi
 
-# Resolve repo root from this script's location so the command works from any cwd.
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="$REPO_ROOT/security/opengrep/precise.yml"
 
@@ -46,14 +50,13 @@ if ! command -v opengrep >/dev/null 2>&1; then
 error: 'opengrep' not found on PATH.
 
 Install with:
-  curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/v1.27.1/install.sh | bash -s -- -v v1.27.1
+  curl -fsSL https://raw.githubusercontent.com/opengrep/opengrep/v1.32.0/install.sh | bash -s -- -v v1.32.0
 
 (See https://opengrep.dev for other options.)
 EOF
   exit 127
 fi
 
-# Pull off our own flags from the remaining args; pass everything else through to opengrep.
 EXTRA_ARGS=()
 PATHS_PASSED=0
 SAW_DOUBLE_DASH=0
@@ -87,16 +90,9 @@ while (( $# > 0 )); do
       ;;
     *)
       if (( SAW_DOUBLE_DASH )); then
-        # Treat anything after `--` as a path-positional override
-        if (( PATHS_PASSED == 0 )); then
-          PATHS_PASSED=1
-          EXTRA_ARGS+=( "$1" )
-        else
-          EXTRA_ARGS+=( "$1" )
-        fi
-      else
-        EXTRA_ARGS+=( "$1" )
+        PATHS_PASSED=1
       fi
+      EXTRA_ARGS+=( "$1" )
       shift
       ;;
   esac
@@ -116,7 +112,7 @@ write_empty_sarif() {
         "driver": {
           "name": "Opengrep OSS",
           "informationUri": "https://opengrep.dev",
-          "semanticVersion": "1.27.1",
+          "semanticVersion": "1.32.0",
           "rules": []
         }
       },
@@ -151,8 +147,8 @@ resolve_changed_diff_ref() {
 
   base_ref="${diff_ref%%...*}"
   head_ref="${diff_ref#*...}"
-  # First-parent resolution is shared with the Node CI routers so PR diff
-  # scope cannot drift between changed-lanes, changed-scope, and OpenGrep.
+
+
   resolved_base="$(
     node "$REPO_ROOT/scripts/lib/merge-head-diff-base.mjs" \
       --base "$base_ref" \
@@ -167,7 +163,7 @@ resolve_changed_diff_ref() {
   printf '%s...%s\n' "$resolved_base" "$head_ref"
 }
 
-# Default scan paths match CI. Override by passing `-- <paths...>`.
+
 if (( PATHS_PASSED == 0 )); then
   if (( CHANGED_ONLY )); then
     CHANGED_DIFF_REF="$(resolve_changed_diff_ref)"
@@ -185,8 +181,8 @@ if (( PATHS_PASSED == 0 )); then
     while IFS= read -r -d '' path; do
       case "$path" in
         src/*|extensions/*|apps/*|packages/*|scripts/*)
-          # OpenGrep errors when an explicit changed path is a symlink; scan the
-          # real target content, not duplicate guide aliases such as CLAUDE.md.
+
+
           if [[ ! -L "$path" && ( -f "$path" || -d "$path" ) ]]; then
             SCAN_PATHS+=( "$path" )
           fi
@@ -200,8 +196,8 @@ if (( PATHS_PASSED == 0 )); then
     done < "$CHANGED_PATHS_DIR/sorted"
     rm -rf -- "$CHANGED_PATHS_DIR"
     if (( ${#SCAN_PATHS[@]} == 0 && RULEPACK_CHANGED )); then
-      # Exercise rulepack loading without scanning the compiled YAML, which contains
-      # rule pattern literals that can match themselves.
+
+
       SCAN_PATHS=( "scripts/run-opengrep.sh" )
     fi
     if (( ${#SCAN_PATHS[@]} == 0 )); then

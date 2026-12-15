@@ -1,21 +1,16 @@
-// Shared legacy model allowlist detection for runtime, doctor, and config writes.
 import { isRecord } from "../utils.js";
 import { createModelPolicyRefValidator } from "./model-policy-ref.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 export function hasModelPolicyAllowlistMigrationMarker(value: unknown): boolean {
-  if (
+  return (
     isRecord(value) &&
     isRecord(value.meta) &&
     isRecord(value.meta.migrations) &&
     value.meta.migrations.modelPolicyAllowlist === true
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
-/** A per-agent policy replaces inherited defaults only when it owns `allow`. */
 export function hasExplicitModelPolicyAllow(value: unknown): boolean {
   return isRecord(value) && Object.hasOwn(value, "allow");
 }
@@ -24,8 +19,6 @@ export function computeModelPolicyAllowlist(params: {
   root: unknown;
   defaults: unknown;
 }): string[] | null {
-  // Unmarked persisted configs are indistinguishable from shipped legacy configs.
-  // Preserve their restrictions until doctor or a config write stamps the marker.
   if (hasModelPolicyAllowlistMigrationMarker(params.root)) {
     return null;
   }
@@ -36,9 +29,6 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
   if (!isRecord(defaults)) {
     return null;
   }
-  // An explicit modelPolicy object (even `{}`, which means allow-any) opts into the
-  // new semantics, so a sibling models map stays metadata-only and is never read as
-  // a legacy allowlist.
   if (isRecord(defaults.modelPolicy)) {
     return null;
   }
@@ -49,7 +39,6 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
   return refs.length > 0 ? refs : null;
 }
 
-/** Materialize a whole legacy restriction, or retain its shipped dynamic-map semantics. */
 export function materializeModelPolicyAllowlist(
   cfg: OpenClawConfig,
   previousConfig: unknown = cfg,
@@ -62,8 +51,6 @@ export function materializeModelPolicyAllowlist(
         defaults: isRecord(previousAgents) ? previousAgents.defaults : undefined,
       });
   if (allow && !allow.every(createModelPolicyRefValidator(cfg.agents?.defaults?.models))) {
-    // Bare refs depend on the effective agent/provider catalog. Without that context,
-    // keep the entire legacy map active; a partial/empty explicit policy can widen access.
     const migrations = { ...cfg.meta?.migrations };
     delete migrations.modelPolicyAllowlist;
     return {
@@ -88,4 +75,49 @@ export function materializeModelPolicyAllowlist(
       meta: { ...cfg.meta, migrations: { ...cfg.meta?.migrations, modelPolicyAllowlist: true } },
     },
   };
+}
+
+export function projectIncludeModelPolicyWrite(params: {
+  config: OpenClawConfig;
+  previousConfig: OpenClawConfig;
+  explicitSetPaths?: readonly (readonly string[])[];
+}): OpenClawConfig {
+  const previous = params.previousConfig;
+  if (hasModelPolicyAllowlistMigrationMarker(previous)) {
+    return params.config;
+  }
+  let config = params.config;
+  const defaults = config.agents?.defaults;
+  if (
+    isRecord(config.agents) &&
+    (defaults === undefined || isRecord(defaults)) &&
+    defaults?.modelPolicy === undefined &&
+    isRecord(previous.agents?.defaults?.modelPolicy)
+  ) {
+    config = {
+      ...config,
+      agents: { ...config.agents, defaults: { ...defaults, modelPolicy: {} } },
+    };
+  }
+  const markerPath = ["meta", "migrations", "modelPolicyAllowlist"];
+  if (
+    params.explicitSetPaths?.some(
+      (segments) =>
+        segments.length <= markerPath.length && segments.every((part, i) => part === markerPath[i]),
+    ) ||
+    !hasModelPolicyAllowlistMigrationMarker(config) ||
+    !isRecord(config.agents?.defaults?.modelPolicy)
+  ) {
+    return config;
+  }
+  const { modelPolicyAllowlist: _marker, ...migrations } = config.meta?.migrations ?? {};
+  const { migrations: _migrations, ...meta } = config.meta ?? {};
+  const retainedMeta =
+    Object.keys(migrations).length > 0 || previous.meta?.migrations
+      ? { ...meta, migrations }
+      : meta;
+  const { meta: _meta, ...rest } = config;
+  return Object.keys(retainedMeta).length > 0 || previous.meta
+    ? { ...rest, meta: retainedMeta }
+    : rest;
 }

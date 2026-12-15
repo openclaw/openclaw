@@ -1,12 +1,6 @@
-// Classifies sensitive config paths for redaction and validation.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-/**
- * Non-sensitive field names that happen to match sensitive patterns.
- * These are explicitly excluded from redaction (plugin config) and
- * warnings about not being marked sensitive (base config).
- */
-const SENSITIVE_KEY_WHITELIST_SUFFIXES = [
+const TOKEN_COUNT_FIELDS = [
   "maxtokens",
   "maxoutputtokens",
   "maxinputtokens",
@@ -16,12 +10,14 @@ const SENSITIVE_KEY_WHITELIST_SUFFIXES = [
   "tokencount",
   "tokenlimit",
   "tokenbudget",
-  "passwordFile",
 ] as const;
 
-const NORMALIZED_SENSITIVE_KEY_WHITELIST_SUFFIXES = SENSITIVE_KEY_WHITELIST_SUFFIXES.map((suffix) =>
-  normalizeLowercaseStringOrEmpty(suffix),
-);
+const SENSITIVE_KEY_WHITELIST_SUFFIXES = [...TOKEN_COUNT_FIELDS, "passwordfile"];
+
+export function isConfigTokenCountField(key: string): boolean {
+  const lowerKey = normalizeLowercaseStringOrEmpty(key);
+  return TOKEN_COUNT_FIELDS.some((field) => field === lowerKey);
+}
 
 const SENSITIVE_PATTERNS = [
   /token$/i,
@@ -33,30 +29,11 @@ const SENSITIVE_PATTERNS = [
   /serviceaccount(?:ref)?$/i,
 ];
 
-function isWhitelistedSensitivePath(path: string): boolean {
-  const lowerPath = normalizeLowercaseStringOrEmpty(path);
-  return NORMALIZED_SENSITIVE_KEY_WHITELIST_SUFFIXES.some((suffix) => lowerPath.endsWith(suffix));
-}
-
-function matchesSensitivePattern(path: string): boolean {
-  return SENSITIVE_PATTERNS.some((pattern) => pattern.test(path));
-}
-
-function isLocalServiceEnvValuePath(path: string): boolean {
-  const lowerPath = normalizeLowercaseStringOrEmpty(path);
-  return lowerPath.includes("localservice.env.");
-}
-
-/**
- * Classifies config paths whose values should be redacted from UI/API output.
- *
- * This intentionally works from path labels, not schema nodes, so plugin-owned
- * fields and raw local-service env vars get the same conservative treatment.
- */
 export function isSensitiveConfigPath(path: string): boolean {
+  const lowerPath = normalizeLowercaseStringOrEmpty(path);
   return (
-    // Every local service env value is sensitive, even innocuous-looking names.
-    isLocalServiceEnvValuePath(path) ||
-    (!isWhitelistedSensitivePath(path) && matchesSensitivePattern(path))
+    lowerPath.includes("localservice.env.") ||
+    (!SENSITIVE_KEY_WHITELIST_SUFFIXES.some((suffix) => lowerPath.endsWith(suffix)) &&
+      SENSITIVE_PATTERNS.some((pattern) => pattern.test(path)))
   );
 }

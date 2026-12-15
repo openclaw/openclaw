@@ -1,5 +1,6 @@
 {
   "id": "featherless",
+  "categories": ["models"],
   "name": "Featherless AI",
   "description": "OpenClaw Featherless AI provider plugin.",
   "activation": {
@@ -7,6 +8,9 @@
   },
   "enabledByDefault": true,
   "providers": ["featherless"],
+  "providerNames": {
+    "featherless": "Featherless AI"
+  },
   "providerRequest": {
     "providers": {
       "featherless": {

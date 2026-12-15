@@ -1,6 +1,14 @@
-// Channel id tests cover identifier normalization and validation helpers.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as bundledChannelCatalog from "./bundled-channel-catalog-read.js";
 import { findChatChannelLabel, normalizeChatChannelId } from "./ids.js";
+
+vi.hoisted(() => {
+  vi.resetModules();
+});
+
+vi.mock("../config/bundled-channel-config-metadata.generated.js", () => {
+  throw new Error("Channel ID normalization must not load channel configuration schemas");
+});
 
 describe("channel ids", () => {
   it("normalizes built-in aliases + trims whitespace", () => {
@@ -15,16 +23,21 @@ describe("channel ids", () => {
 
   it.each([
     ["whatsapp", "WhatsApp"],
-    ["imessage", "iMessage"],
-    ["googlechat", "Google Chat"],
-    [" imsg ", "iMessage"],
     ["GOOGLE-CHAT", "Google Chat"],
   ])("finds the exact generated label for %s", (channel, label) => {
     expect(findChatChannelLabel(channel)).toBe(label);
   });
 
-  it("does not fall back to runtime metadata for unknown channels", () => {
-    expect(findChatChannelLabel("external-chat")).toBeUndefined();
-    expect(findChatChannelLabel(" ")).toBeUndefined();
+  it("normalizes runtime channel IDs without using runtime labels", () => {
+    const catalog = vi
+      .spyOn(bundledChannelCatalog, "findBundledChannelCatalogMetadata")
+      .mockReturnValue({ id: "external-chat", label: "External Chat" });
+    try {
+      expect(normalizeChatChannelId("external-chat")).toBe("external-chat");
+      expect(findChatChannelLabel("external-chat")).toBeUndefined();
+      expect(findChatChannelLabel(" ")).toBeUndefined();
+    } finally {
+      catalog.mockRestore();
+    }
   });
 });

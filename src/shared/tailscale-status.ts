@@ -1,4 +1,3 @@
-// Tailscale status helpers parse and validate status payloads from Tailscale.
 import { z } from "zod";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 
@@ -45,28 +44,16 @@ const TailscaleServeConfigSchema = z.object({
   AllowFunnel: z.record(z.string(), z.boolean()).optional(),
 });
 
-function parsePossiblyNoisyStatus(raw: string): z.infer<typeof TailscaleStatusSchema> | null {
+function parsePossiblyNoisyStatus<T>(schema: z.ZodType<T>, raw: string): T | null {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start === -1 || end <= start) {
     return null;
   }
-  return safeParseJsonWithSchema(TailscaleStatusSchema, raw.slice(start, end + 1));
-}
-
-function extractTailnetHostFromStatusJson(raw: string): string | null {
-  const parsed = parsePossiblyNoisyStatus(raw);
-  const dns = parsed?.Self?.DNSName;
-  if (dns && dns.length > 0) {
-    return dns.replace(/\.$/, "");
-  }
-  const ips = parsed?.Self?.TailscaleIPs ?? [];
-  return ips.length > 0 ? (ips[0] ?? null) : null;
+  return safeParseJsonWithSchema(schema, raw.slice(start, end + 1));
 }
 
 function parseLoopbackProxyPort(proxy: string, forAdoption: boolean): number | null {
-  // SDK discovery accepts the shipped proxy forms; ownership requires the exact
-  // HTTP loopback root written by previous managed releases.
   if (forAdoption) {
     const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/?$/.exec(proxy);
     return match ? Number(match[1]) : null;
@@ -76,17 +63,16 @@ function parseLoopbackProxyPort(proxy: string, forAdoption: boolean): number | n
     return Number.parseInt(trimmed, 10);
   }
   const normalized = trimmed.includes("://") ? trimmed : `http://${trimmed}`;
-  try {
-    const parsed = new URL(normalized);
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    if (!(host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host))) {
-      return null;
-    }
-    const port = Number.parseInt(parsed.port, 10);
-    return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
-  } catch {
+  const parsed = URL.parse(normalized);
+  if (!parsed) {
     return null;
   }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!(host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host))) {
+    return null;
+  }
+  const port = Number.parseInt(parsed.port, 10);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
 export function extractTailscaleServeGatewayUrls(
@@ -94,18 +80,10 @@ export function extractTailscaleServeGatewayUrls(
   gatewayPort: number,
   forAdoption = false,
 ): string[] | null {
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
-  const config =
-    end > start && start >= 0
-      ? safeParseJsonWithSchema(TailscaleServeConfigSchema, raw.slice(start, end + 1))
-      : null;
+  const config = parsePossiblyNoisyStatus(TailscaleServeConfigSchema, raw);
   if (!config) {
     return null;
   }
-  // Services are not device routes; Funnel is excluded only from discovery.
-  // Renames can leave other hostnames on a port, but the CLI clears the current
-  // hostname. Adoption therefore requires the port's sole root handler.
   const web = Object.entries(config.Web ?? {});
   const urls = new Set<string>();
   for (const [hostPort, webServer] of web) {
@@ -118,32 +96,47 @@ export function extractTailscaleServeGatewayUrls(
     ) {
       continue;
     }
-    try {
-      const endpoint = new URL(`https://${hostPort}`);
-      const exclusive =
-        !forAdoption ||
-        web.filter(([other]) => URL.parse(`https://${other}`)?.port === endpoint.port).length === 1;
-      if (config.TCP?.[endpoint.port || "443"]?.HTTPS === true && exclusive) {
-        urls.add(`wss://${endpoint.host}`);
-      }
-    } catch {
+    const endpoint = URL.parse(`https://${hostPort}`);
+    if (!endpoint) {
       continue;
+    }
+    const exclusive =
+      !forAdoption ||
+      web.filter(([other]) => URL.parse(`https://${other}`)?.port === endpoint.port).length === 1;
+    if (config.TCP?.[endpoint.port || "443"]?.HTTPS === true && exclusive) {
+      urls.add(`wss://${endpoint.host}`);
     }
   }
   return [...urls].toSorted();
 }
 
-type TailscaleServeGatewayInspection =
-  | { status: "ok"; urls: string[] }
-  | { status: "unavailable" }
-  | { status: "invalid" };
+export async function inspectTailscaleBackendStateWithRunner(
+  runCommandWithTimeout: TailscaleStatusCommandRunner,
+): Promise<{ status: "ok"; state: string } | { status: "unavailable" | "invalid" }> {
+  let invalid = false;
+  const schema = z.object({ BackendState: z.string().min(1) });
+  for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
+    try {
+      const result = await runCommandWithTimeout([candidate, "status", "--json"], {
+        timeoutMs: 5000,
+      });
+      const parsed = parsePossiblyNoisyStatus(schema, result.stdout);
+      if (parsed) {
+        return { status: "ok", state: parsed.BackendState };
+      }
+      invalid ||= result.code === 0;
+    } catch {
+      continue;
+    }
+  }
+  return { status: invalid ? "invalid" : "unavailable" };
+}
 
-/** Inspects persistent Serve routes without collapsing malformed output into route absence. */
 export async function inspectTailscaleServeGatewayUrlsWithRunner(
   gatewayPort: number,
   runCommandWithTimeout?: TailscaleStatusCommandRunner,
   forAdoption = false,
-): Promise<TailscaleServeGatewayInspection> {
+): Promise<{ status: "ok"; urls: string[] } | { status: "unavailable" } | { status: "invalid" }> {
   if (!runCommandWithTimeout) {
     return { status: "unavailable" };
   }
@@ -176,7 +169,6 @@ export async function inspectTailscaleServeGatewayUrlsWithRunner(
   return { status: sawInvalidStatus ? "invalid" : "unavailable" };
 }
 
-/** Resolves the host published to clients for tailnet or Tailscale Serve gateway modes. */
 export function resolveTailscalePublishedHost(params: {
   tailscaleMode: string;
   tailnetHost: string | null;
@@ -192,7 +184,6 @@ export function resolveTailscalePublishedHost(params: {
   if (!serviceName) {
     return tailnetHost;
   }
-  // Preserve the shipped plugin SDK formatter while managed Gateway routes reject Services.
   if (/^[\d.:]+$/.test(tailnetHost)) {
     return null;
   }
@@ -201,7 +192,6 @@ export function resolveTailscalePublishedHost(params: {
   return tailnetSuffix ? `${bareServiceName}.${tailnetSuffix}` : null;
 }
 
-/** Runs known Tailscale status commands and returns the first DNS name or tailnet IP found. */
 export async function resolveTailnetHostWithRunner(
   runCommandWithTimeout?: TailscaleStatusCommandRunner,
 ): Promise<string | null> {
@@ -220,7 +210,9 @@ export async function resolveTailnetHostWithRunner(
       if (!raw) {
         continue;
       }
-      const host = extractTailnetHostFromStatusJson(raw);
+      const parsed = parsePossiblyNoisyStatus(TailscaleStatusSchema, raw);
+      const dns = parsed?.Self?.DNSName;
+      const host = dns && dns.length > 0 ? dns.replace(/\.$/, "") : parsed?.Self?.TailscaleIPs?.[0];
       if (host) {
         return host;
       }
@@ -231,7 +223,6 @@ export async function resolveTailnetHostWithRunner(
   return null;
 }
 
-/** Finds persistent HTTPS Serve routes whose root proxy targets this gateway port. */
 export async function resolveTailscaleServeGatewayUrlsWithRunner(
   gatewayPort: number,
   runCommandWithTimeout?: TailscaleStatusCommandRunner,

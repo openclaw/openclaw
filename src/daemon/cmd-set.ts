@@ -1,7 +1,5 @@
-/** Windows cmd `set` assignment renderer/parser for managed service scripts. */
 type CmdSetAssignment = { key: string; value: string };
 
-/** Rejects line breaks before rendering values into Windows cmd scripts. */
 export function assertNoCmdLineBreak(value: string, field: string): void {
   if (/[\r\n]/.test(value)) {
     throw new Error(`${field} cannot contain CR or LF in Windows task scripts.`);
@@ -9,34 +7,19 @@ export function assertNoCmdLineBreak(value: string, field: string): void {
 }
 
 function escapeCmdSetAssignmentComponent(value: string, delayedExpansion: boolean): string {
-  // Keep the service-script encoding/readback contract by default. A launcher
-  // that disables delayed expansion must not insert literal carets into paths.
   const escaped = delayedExpansion ? value.replace(/\^/g, "^^").replace(/!/g, "^!") : value;
   return escaped.replace(/%/g, "%%").replace(/"/g, '^"');
 }
 
 function unescapeCmdSetAssignmentComponent(value: string): string {
-  let out = "";
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i];
-    const next = value[i + 1];
-    if (ch === "^" && (next === "^" || next === '"' || next === "!")) {
-      out += next;
-      i += 1;
-      continue;
-    }
-    if (ch === "%" && next === "%") {
-      out += "%";
-      i += 1;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
+  return value.replace(/\^([\^"!])|%%/g, (_match, escaped: string | undefined) => escaped ?? "%");
 }
 
-export function parseCmdSetAssignment(line: string): CmdSetAssignment | null {
-  const raw = line.trim();
+export function parseCmdSetAssignment(
+  line: string,
+  requireLiteral = false,
+): CmdSetAssignment | null {
+  const raw = requireLiteral ? line.trimStart() : line.trim();
   if (!raw) {
     return null;
   }
@@ -47,17 +30,23 @@ export function parseCmdSetAssignment(line: string): CmdSetAssignment | null {
     return null;
   }
   const key = assignment.slice(0, index).trim();
-  const value = assignment.slice(index + 1).trim();
+  const value = requireLiteral ? assignment.slice(index + 1) : assignment.slice(index + 1).trim();
   if (!key) {
     return null;
   }
-  if (!quoted) {
+  if (
+    requireLiteral &&
+    (key !== assignment.slice(0, index) ||
+      /[%!^"]/.test(assignment.replace(/%%/g, "")) ||
+      (!quoted && (assignment.startsWith("/") || /[&|<>()]/.test(assignment))))
+  ) {
+    return null;
+  }
+  if (!quoted && !requireLiteral) {
     return { key, value };
   }
-  // Quoted cmd set lines were produced by renderCmdSetAssignment, so undo only
-  // the expansion escapes that renderer emits.
   return {
-    key: unescapeCmdSetAssignmentComponent(key),
+    key: unescapeCmdSetAssignmentComponent(requireLiteral ? key.toUpperCase() : key),
     value: unescapeCmdSetAssignmentComponent(value),
   };
 }

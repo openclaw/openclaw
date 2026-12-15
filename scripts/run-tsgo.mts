@@ -1,27 +1,43 @@
-// Runs tsgo through local resource policy and sparse-checkout guards.
+import type { ChildProcess, StdioOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
+import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import { readFlagValue } from "./lib/arg-utils.mts";
+import { parseStaticDiagnostics } from "./lib/ci-static-check-evidence.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import {
   applyLocalTsgoPolicy,
-  ensureRepoToolNodeModulesLink,
   resolveLocalCheckEnv,
   resolveRepoToolBinPath,
+  resolveTypeCheckTool,
 } from "./lib/local-check-runtime.mts";
-import { createManagedCommandInvocation, runManagedCommand } from "./lib/managed-child-process.mts";
+import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { findRepoRoot } from "./lib/repo-root.mjs";
+import {
+  TSGO_CI_ADDITIONAL_GRAPHS,
+  TSGO_CORE_TEST_SHARDS,
+  TSGO_ROOT_TEST_SHARDS,
+} from "./lib/tsgo-core-test-shards.mts";
 import {
   getSparseTsgoGuardError,
+  isMetadataOnlyCommand,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
+import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
-// Declared locally, as sibling scripts do, rather than imported from packages/:
-// a static import there resolves before the sparse-checkout guard can report a
-// missing project, turning a clean skip into ERR_MODULE_NOT_FOUND. Mirrors
-// normalization-core's MAX_TIMER_TIMEOUT_MS.
+const SERIAL_TEST_CONFIGS = [
+  ...TSGO_CI_ADDITIONAL_GRAPHS.filter(({ name }) => name === "extensions-test").map(
+    ({ config }) => config,
+  ),
+  ...TSGO_CORE_TEST_SHARDS.map(({ config }) => config),
+  ...TSGO_ROOT_TEST_SHARDS.map(({ config }) => config),
+];
+
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
 export function resolveTsgoTimeoutMs(env: NodeJS.ProcessEnv): number | undefined {
@@ -34,31 +50,15 @@ export function resolveTsgoTimeoutMs(env: NodeJS.ProcessEnv): number | undefined
   );
 }
 
-/** Prepare one compiler invocation; the caller owns its process group and deadline. */
-export function prepareTsgoCommand(
+export async function prepareTsgoCommand(
   args: string[],
   baseEnv: NodeJS.ProcessEnv = process.env,
   cwd = process.cwd(),
+  graphConcurrency = 1,
 ) {
-  const hostResources = {
-    logicalCpuCount:
-      typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
-    totalMemoryBytes: os.totalmem(),
-  };
-  const { args: finalArgs, env } = applyLocalTsgoPolicy(
-    args,
-    resolveLocalCheckEnv(baseEnv),
-    hostResources,
-  );
-
-  const tsgoPath = resolveRepoToolBinPath("tsgo", { cwd });
-  const tsBuildInfoFile = readFlagValue(finalArgs, "--tsBuildInfoFile");
-  if (tsBuildInfoFile) {
-    fs.mkdirSync(path.dirname(path.resolve(cwd, tsBuildInfoFile)), { recursive: true });
-  }
-  const sparseGuardError = getSparseTsgoGuardError(finalArgs, { cwd });
+  const sparseGuardError = getSparseTsgoGuardError(args, { cwd });
   if (sparseGuardError) {
-    if (shouldSkipSparseTsgoGuardError(env)) {
+    if (shouldSkipSparseTsgoGuardError(baseEnv)) {
       console.error(sparseGuardError);
       console.error("[tsgo] skipping sparse-missing project because OPENCLAW_TSGO_SPARSE_SKIP=1");
       return null;
@@ -66,7 +66,39 @@ export function prepareTsgoCommand(
     throw new Error(sparseGuardError);
   }
 
-  ensureRepoToolNodeModulesLink(tsgoPath, { cwd });
+  const root = findRepoRoot(cwd) ?? cwd;
+  const project = readFlagValue(args, "-p") ?? readFlagValue(args, "--project");
+  const projectPath =
+    project === undefined || isMetadataOnlyCommand(args) ? undefined : path.resolve(cwd, project);
+  const productionProject = (["core", "extensions"] as const).find(
+    (name) => projectPath === path.join(root, `tsconfig.${name}.json`),
+  );
+  // The serial budget assumes only one test compiler graph in this runner.
+  const serialTestProject =
+    projectPath !== undefined &&
+    graphConcurrency === 1 &&
+    SERIAL_TEST_CONFIGS.some((config) => projectPath === path.join(root, config));
+  const boundedProject = productionProject ?? (serialTestProject ? "test" : undefined);
+  const memoryCapacityBytes = boundedProject
+    ? (await import("./lib/process-memory.mts")).readProcessMemoryCapacity({}).capacityBytes
+    : undefined;
+  const hostResources = {
+    logicalCpuCount:
+      typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length,
+    totalMemoryBytes: os.totalmem(),
+    memoryCapacityBytes,
+  };
+  const { args: finalArgs, env } = applyLocalTsgoPolicy(
+    args,
+    resolveLocalCheckEnv(baseEnv),
+    hostResources,
+    boundedProject,
+  );
+
+  const compilerPath = resolveRepoToolBinPath(
+    resolveTypeCheckTool(process.platform, process.arch, env, finalArgs),
+    { cwd: root },
+  );
   let timeoutMs: number | undefined;
   try {
     timeoutMs = resolveTsgoTimeoutMs(env);
@@ -75,18 +107,114 @@ export function prepareTsgoCommand(
       `[tsgo] OPENCLAW_TSGO_TIMEOUT_MS must be plain decimal digits with no leading zero, sign, exponent, or decimal point, between 1 and ${Number.MAX_SAFE_INTEGER}; got ${env.OPENCLAW_TSGO_TIMEOUT_MS}. Unset it to disable the watchdog.`,
     );
   }
-  const { command: bin, ...invocation } = createManagedCommandInvocation({
-    bin: tsgoPath,
+  return {
     args: finalArgs,
+    bin: compilerPath,
+    cwd,
     env,
-  });
-  return { ...invocation, bin, cwd, env, timeoutMs };
+    shell: process.platform === "win32",
+    timeoutMs,
+  };
+}
+
+export async function runPreparedTsgoCommand(
+  command: NonNullable<Awaited<ReturnType<typeof prepareTsgoCommand>>>,
+  evidence: { evidenceId?: string; onEvidence?: () => void } = {},
+): Promise<number> {
+  try {
+    const root = findRepoRoot(command.cwd) ?? command.cwd;
+    prepareProtocolValidators("available", root);
+    await ensureKyselyTypes(root);
+    const tsBuildInfoFile = readFlagValue(command.args, "--tsBuildInfoFile");
+    if (tsBuildInfoFile) {
+      fs.mkdirSync(path.dirname(path.resolve(command.cwd, tsBuildInfoFile)), { recursive: true });
+    }
+    const config = readFlagValue(command.args, "-p") ?? readFlagValue(command.args, "--project");
+    const capture =
+      command.env.OPENCLAW_CI_STATIC_EVIDENCE === "1" &&
+      process.platform !== "win32" &&
+      evidence.evidenceId !== undefined &&
+      config !== undefined;
+    const outputs: Buffer[][] = [[], []];
+    const forwarding: Promise<void>[] = [];
+    let capturedBytes = 0;
+    let overflow = false;
+    let interrupted = false;
+    const managedCommand = {
+      ...command,
+      args: capture ? [...command.args, "--pretty", "false"] : command.args,
+      requireProcessTreeExit: process.platform !== "win32",
+      ...(capture
+        ? {
+            stdio: ["inherit", "pipe", "pipe"] satisfies StdioOptions,
+            onSignal: () => {
+              interrupted = true;
+            },
+            onReady: (child: ChildProcess) => {
+              for (const [index, source] of [child.stdout, child.stderr].entries()) {
+                if (!source) {
+                  throw new Error("Missing compiler output pipe");
+                }
+                const target = index === 0 ? process.stdout : process.stderr;
+                const output = new Writable({
+                  write(chunk: Buffer, encoding, callback) {
+                    capturedBytes += chunk.byteLength;
+                    if (capturedBytes <= 1024 * 1024) {
+                      outputs[index]!.push(chunk);
+                    } else {
+                      overflow = true;
+                    }
+                    target.write(chunk, encoding, callback);
+                  },
+                });
+                const joined = finished(output);
+                void joined.catch(() => {});
+                forwarding.push(joined);
+                source.pipe(output);
+              }
+            },
+          }
+        : {}),
+    };
+    const metricsDir = command.env.OPENCLAW_TSGO_METRICS_DIR?.trim();
+    const code = metricsDir
+      ? await (
+          await import("./lib/tsgo-performance.mts")
+        ).runMeasuredTsgoCommand(managedCommand, metricsDir)
+      : await runManagedCommand(managedCommand);
+    await Promise.all(forwarding);
+    const stdout = Buffer.concat(outputs[0]!).toString("utf8");
+    const stderr = Buffer.concat(outputs[1]!).toString("utf8");
+    const diagnostics = capture && !overflow && parseStaticDiagnostics(stdout, "tsgo");
+    if (
+      capture &&
+      !interrupted &&
+      !overflow &&
+      stderr === "" &&
+      ((code === 0 && stdout.trim() === "") ||
+        (code === 2 && diagnostics && diagnostics.length > 0))
+    ) {
+      console.log(
+        `[ci-static:tsgo:leaf] ${JSON.stringify({ version: 1, id: evidence.evidenceId, config, exitCode: code, stdout, stderr })}`,
+      );
+      evidence.onEvidence?.();
+    }
+    return code;
+  } catch (error) {
+    if ((error as { code?: string } | undefined)?.code !== "ETIMEDOUT") {
+      throw error;
+    }
+    console.error(
+      `[tsgo] no completion after ${command.timeoutMs}ms; killed the tsgo process tree. Raise OPENCLAW_TSGO_TIMEOUT_MS for intentionally longer builds, or unset it to disable the watchdog.`,
+    );
+    return 124;
+  }
 }
 
 async function main(): Promise<void> {
-  let command: ReturnType<typeof prepareTsgoCommand>;
+  let command: Awaited<ReturnType<typeof prepareTsgoCommand>>;
   try {
-    command = prepareTsgoCommand(process.argv.slice(2));
+    command = await prepareTsgoCommand(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
@@ -95,26 +223,25 @@ async function main(): Promise<void> {
   if (!command) {
     return;
   }
-  try {
-    // Managed cleanup forwards SIGTERM before bounded SIGKILL escalation, then
-    // joins the compiler group and output before reporting a timeout.
-    process.exitCode = await runManagedCommand({
-      ...command,
-      // Standalone execution owns the compiler group through verified completion.
-      requireProcessTreeExit: process.platform !== "win32",
-    });
-  } catch (error) {
-    if ((error as { code?: string } | undefined)?.code !== "ETIMEDOUT") {
-      throw error;
-    }
-    console.error(
-      `[tsgo] no completion after ${command.timeoutMs}ms; killed the tsgo process tree. Raise OPENCLAW_TSGO_TIMEOUT_MS for intentionally longer builds, or unset it to disable the watchdog.`,
+  const { withDistArtifactOwnership } = await import("./lib/dist-artifact-ownership.mts");
+  const id = randomUUID();
+  const evidenceId = `${id}:0`;
+  let verified = false;
+  process.exitCode = await withDistArtifactOwnership(command.cwd, () =>
+    runPreparedTsgoCommand(command, {
+      evidenceId,
+      onEvidence: () => {
+        verified = true;
+      },
+    }),
+  );
+  if (verified) {
+    console.log(
+      `[ci-static:tsgo:completion] ${JSON.stringify({ version: 1, id, planned: 1, completed: 1, leaves: [evidenceId] })}`,
     );
-    process.exitCode = 1;
   }
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  // Standalone checks serialize with dist consumers; inherited entries reuse their owner.
-  await withDistArtifactOwnership(process.cwd(), () => main());
+  await main();
 }
