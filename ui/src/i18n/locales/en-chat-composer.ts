@@ -258,10 +258,6 @@ const catalog = {
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
       unavailable: "Couldn’t load people. Try again.",
-      accessDenied:
-        "You don’t have access to search for people here. Sign in or ask an admin for help.",
-      profileUnavailable:
-        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
       rejected: "People search rejected. Remove the @.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",

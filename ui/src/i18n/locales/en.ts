@@ -1466,8 +1466,6 @@ const startupEnglish = {
     },
     mentions: {},
     errorDetails: "Error details",
-    errorSummary: "Couldn’t complete this action. Try again.",
-    errorReplyTitle: "Couldn’t finish this reply",
     historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
@@ -1791,7 +1789,6 @@ const startupEnglish = {
         "Used when anyone opens this dashboard. Personal layout choices still apply.",
       savingDefault: "Saving default…",
       defaultSaved: "Dashboard default saved for future opens.",
-      defaultSaveFailed: "Couldn’t save the dashboard default. Check the connection and try again.",
       defaultSaveError: "OpenClaw couldn’t confirm the dashboard default was saved.",
       swap: "Swap {main} and {side}",
       panelPosition: "Panel position",

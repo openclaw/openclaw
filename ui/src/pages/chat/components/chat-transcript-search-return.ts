@@ -13,17 +13,12 @@ export class TranscriptSearchReturn {
   tablePans?: SearchTablePans;
   firstMessageKey: string | undefined;
   #source?: TranscriptProjectionSource;
-  #firstSourceMessage: unknown;
-  readonly #messageElements: ReadonlyMap<string, HTMLElement>;
-  readonly #returnTo: (place: ReaderPlace & { rowKey: string | null }) => void;
+  private firstSourceMessage: unknown;
 
   constructor(
-    messageElements: ReadonlyMap<string, HTMLElement>,
-    returnTo: (place: ReaderPlace & { rowKey: string | null }) => void,
-  ) {
-    this.#messageElements = messageElements;
-    this.#returnTo = returnTo;
-  }
+    private readonly messageElements: ReadonlyMap<string, HTMLElement>,
+    private readonly returnTo: (place: ReaderPlace & { rowKey: string | null }) => void,
+  ) {}
 
   get returningReader(): boolean {
     return this.#searchPlacement === "reader";
@@ -32,7 +27,7 @@ export class TranscriptSearchReturn {
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
     if (this.#searchPlacement) {
-      this.tablePans?.restore(this.#messageElements);
+      this.tablePans?.restore(this.messageElements);
       this.tablePans = undefined;
     }
     this.#searchPlacement = null;
@@ -68,7 +63,7 @@ export class TranscriptSearchReturn {
     }
     if (position) {
       this.tablePans?.capture(
-        this.#messageElements.values(),
+        this.messageElements.values(),
         projection?.query ? messageKeys : undefined,
       );
     }
@@ -78,12 +73,9 @@ export class TranscriptSearchReturn {
     if (previous?.query && !projection?.query) {
       if (position === searchEnd) {
         this.#searchPlacement = "end";
-      } else if (position) {
-        const rowKey = this.messageKeys.get(position.messageKey);
-        if (rowKey !== undefined) {
-          this.#returnTo({ ...position, rowKey });
-          this.#searchPlacement = "reader";
-        }
+      } else if (position && this.messageKeys.has(position.messageKey)) {
+        this.returnTo({ ...position, rowKey: this.messageKeys.get(position.messageKey) ?? null });
+        this.#searchPlacement = "reader";
       }
     }
   }
@@ -93,15 +85,15 @@ export class TranscriptSearchReturn {
       this.firstMessageKey &&
       this.firstMessageKey !== this.messageKeys.keys().next().value &&
       (this.messageKeys.has(this.firstMessageKey) ||
-        (this.#firstSourceMessage !== undefined &&
-          (this.#source?.messages.indexOf(this.#firstSourceMessage) ?? -1) > 0)),
+        (this.firstSourceMessage !== undefined &&
+          (this.#source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
     );
   }
 
   commit(rows: ReadonlyMap<string, string>): void {
     this.#committedMessageRows = rows;
     this.firstMessageKey = this.messageKeys.keys().next().value;
-    this.#firstSourceMessage = this.#source?.messages[0];
+    this.firstSourceMessage = this.#source?.messages[0];
   }
 
   setSearchReturn(entryId?: string): void {
@@ -127,7 +119,7 @@ export class TranscriptSearchReturn {
     this.tablePans = undefined;
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
-    this.#firstSourceMessage = undefined;
+    this.firstSourceMessage = undefined;
     this.#source = undefined;
     this.messageKeys = new Map();
     this.#committedMessageRows = new Map();
@@ -144,7 +136,7 @@ export class TranscriptSearchReturn {
     const viewport = scrollElement.getBoundingClientRect();
     let first: HTMLElement | undefined;
     let anchor: ReaderPlace | null = null;
-    for (const bubble of this.#messageElements.values()) {
+    for (const bubble of this.messageElements.values()) {
       const messageKey = bubble.dataset.messageId;
       if (
         !messageKey ||
