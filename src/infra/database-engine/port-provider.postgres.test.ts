@@ -69,29 +69,51 @@ describe.skipIf(!connection).each([
               )
             ).rows,
           ).toEqual([]);
-          const reads = queries.mock.calls
-            .flatMap(([query]: readonly unknown[]) => {
-              if (typeof query === "string") {
-                return [query];
-              }
-              if (
-                query &&
-                typeof query === "object" &&
-                "text" in query &&
-                typeof query.text === "string"
-              ) {
-                return [query.text];
-              }
-              return [];
-            })
-            .filter(
-              (sql) =>
-                /^(?:SELECT|WITH|DECLARE)\b/.test(sql.trimStart()) &&
-                sql.includes(`FROM "${fixture.namespace}"."port_items"`),
-            );
+          const statements = queries.mock.calls.flatMap(([query]: readonly unknown[]) => {
+            if (typeof query === "string") {
+              return [query];
+            }
+            if (
+              query &&
+              typeof query === "object" &&
+              "text" in query &&
+              typeof query.text === "string"
+            ) {
+              return [query.text];
+            }
+            return [];
+          });
+          const reads = statements.filter(
+            (sql) =>
+              /^(?:SELECT|WITH|DECLARE)\b/.test(sql.trimStart()) &&
+              sql.includes(`FROM "${fixture.namespace}"."port_items"`),
+          );
           expect(reads).toHaveLength(verificationReads);
           if (verificationReads === 1) {
-            expect(reads[0]).toMatch(/^DECLARE .* NO SCROLL CURSOR FOR SELECT /);
+            expect(reads[0]).toMatch(/^SELECT .* LIMIT 1000$/);
+            const emptyReads = statements.filter(
+              (sql) =>
+                /^(?:SELECT|DECLARE)\b/.test(sql) &&
+                sql.includes(`FROM "${fixture.namespace}"."port_notes"`),
+            );
+            expect(emptyReads).toHaveLength(1);
+            expect(emptyReads[0]).toMatch(/^SELECT .* LIMIT 1000$/);
+            const declarations = statements.filter(
+              (sql) =>
+                sql.startsWith("DECLARE ") &&
+                sql.includes(`FROM "${fixture.namespace}"."port_labels"`),
+            );
+            expect(declarations).toHaveLength(1);
+            const cursor = /^DECLARE ("port_read_[^"]+") NO SCROLL CURSOR FOR SELECT /.exec(
+              declarations[0]!,
+            )?.[1];
+            expect(cursor).toBeDefined();
+            expect(
+              statements.filter(
+                (sql) => sql.startsWith("FETCH ") && sql.endsWith(` FROM ${cursor}`),
+              ),
+            ).toEqual([`FETCH FORWARD 1000 FROM ${cursor}`, `FETCH FORWARD 1000 FROM ${cursor}`]);
+            expect(statements.filter((sql) => sql === `CLOSE ${cursor}`)).toHaveLength(1);
           }
         } finally {
           queries.mockRestore();
