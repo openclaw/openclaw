@@ -46,14 +46,14 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
 }
 
 export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
-  if (!entry.usage) {
+  if (!entry.usage && entry.costTotal === undefined) {
     return undefined;
   }
   const usageTotals: CostUsageTotals = {
     ...emptyTotals(),
-    ...computeUsageTokenTotals(entry.usage),
+    ...(entry.usage ? computeUsageTokenTotals(entry.usage) : {}),
   };
-  if (entry.usage.cacheTelemetry?.state === "unavailable") {
+  if (entry.usage?.cacheTelemetry?.state === "unavailable") {
     usageTotals.cacheUnmeasuredInput = usageTotals.input + usageTotals.cacheWrite;
   }
   const cost = entry.costBreakdown;

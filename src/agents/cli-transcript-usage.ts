@@ -2,7 +2,14 @@ import type { NormalizedUsage } from "./usage.js";
 
 export type CliTranscriptUsage = Pick<
   NormalizedUsage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "total" | "contextUsage"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheWrite1h"
+  | "total"
+  | "contextUsage"
+  | "usageReport"
 >;
 
 const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {

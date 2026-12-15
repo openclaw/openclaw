@@ -85,6 +85,9 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.total,
   });
+  if (usage.usageReport) {
+    resolved.usageReport = usage.usageReport;
+  }
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
