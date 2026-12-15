@@ -90,7 +90,7 @@ export function createSharedWorkspaceMigrationInventory() {
             "--all",
             "--no-trunc",
             "--format",
-            `{{.ID}}\t{{.Names}}\t${engine.id === "podman" ? `{{index .Labels "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}` : `{{.Label "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}`}`,
+            `{{.ID}}\t{{.Names}}\t${engine.id === "podman" ? `{{index .ListContainer.Labels "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}` : `{{.Label "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}`}`,
             "--filter",
             "label=openclaw.sandbox=1",
           ],
