@@ -8,6 +8,7 @@ import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
+import { isWSL2Sync, isWSLEnv } from "../infra/wsl.js";
 
 const CLAUDE_CLI_CREDENTIALS_FILE = ".credentials.json";
 const CLAUDE_CLI_USER_SETTINGS_FILE = "settings.json";
@@ -29,8 +30,21 @@ const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+  "CLAUDE_CODE_USE_MANTLE",
   "ANTHROPIC_UNIX_SOCKET",
 ] as const;
+// A proxy or gateway behind these can answer with its own credential, so the launch check, unlike
+// history attestation, does not attribute such a launch to the native login.
+const CLAUDE_LAUNCH_ROUTE_ENV_KEYS = [
+  ...CLAUDE_NON_NATIVE_AUTH_ENV_KEYS,
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+] as const;
+// Claude Code's cache of server-managed settings, which can set credentials and are refetched at
+// every start, so OpenClaw cannot know what applies to the next launch.
+const CLAUDE_CLI_REMOTE_SETTINGS_FILE = "remote-settings.json";
 const SAFE_KEYCHAIN_ACCOUNT_PATTERN = /^[a-zA-Z0-9._-]+$/u;
 
 type ClaudeCliCredential =
@@ -281,8 +295,9 @@ function readSettingsStrict(file: string): unknown {
 function usesClaudeNativeLogin(options: ClaudeNativeLoginOptions, strict = false): boolean {
   const { homeDir } = options;
   const env = options.env ?? process.env;
+  const keys = strict ? CLAUDE_LAUNCH_ROUTE_ENV_KEYS : CLAUDE_NON_NATIVE_AUTH_ENV_KEYS;
   return !(
-    CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => Boolean(env[key]?.trim())) ||
+    keys.some((key) => Boolean(env[key]?.trim())) ||
     [env.CLAUDE_CONFIG_DIR, env.CLAUDE_SECURESTORAGE_CONFIG_DIR].some(
       (dir) => dir && !path.isAbsolute(dir),
     ) ||
@@ -290,7 +305,8 @@ function usesClaudeNativeLogin(options: ClaudeNativeLoginOptions, strict = false
       resolveClaudeCliConfigDir(homeDir, env) ||
     readClaudeApiKeyHelper(homeDir, env, strict) ||
     userSettingsSelectNonNativeAuth(homeDir, env, strict) ||
-    managedSettingsSelectNonNativeAuth(options.platform ?? process.platform, strict)
+    managedSettingsSelectNonNativeAuth(options.platform ?? process.platform, strict) ||
+    (strict && hasServerManagedSettings(homeDir, env))
   );
 }
 
@@ -316,7 +332,7 @@ function argSettingsKeepNativeLogin(value: string): boolean {
       settings !== null &&
       !Array.isArray(settings) &&
       !("apiKeyHelper" in settings) &&
-      !settingsEnvSelectsNonNativeAuth(settings)
+      !settingsEnvSelectsNonNativeAuth(settings, CLAUDE_LAUNCH_ROUTE_ENV_KEYS)
     );
   } catch {
     return false;
@@ -327,12 +343,16 @@ function argSettingsKeepNativeLogin(value: string): boolean {
  * The file holding the native login a Claude launch with these arguments uses, or undefined when
  * that cannot be established: only on Linux, where no Keychain entry or registry policy can take
  * precedence, and only when every local settings file was read and none selects another credential.
+ * WSL is excluded because Claude Code there can inherit Windows managed policy OpenClaw cannot read.
  */
 export function resolveClaudeNativeLoginFile(
   options: ClaudeNativeLoginOptions & { args: () => readonly string[] },
 ): string | undefined {
   try {
     return (options.platform ?? process.platform) === "linux" &&
+      !isWSLEnv(options.env ?? process.env) &&
+      !isWSLEnv(process.env) &&
+      !isWSL2Sync() &&
       usesClaudeNativeLogin(options, true) &&
       readClaudeArgSettings(options.args()).every(argSettingsKeepNativeLogin)
       ? resolveClaudeCliCredentialsPath(options.homeDir, options.env)
@@ -400,17 +420,30 @@ function userSettingsSelectNonNativeAuth(
   strict = false,
 ) {
   const file = resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env);
-  return settingsEnvSelectsNonNativeAuth(
-    strict ? readSettingsStrict(file) : loadJsonFileThroughSymlink(file),
-  );
+  return strict
+    ? settingsEnvSelectsNonNativeAuth(readSettingsStrict(file), CLAUDE_LAUNCH_ROUTE_ENV_KEYS)
+    : settingsEnvSelectsNonNativeAuth(loadJsonFileThroughSymlink(file));
 }
 
-function settingsEnvSelectsNonNativeAuth(settings: unknown): boolean {
+function settingsEnvSelectsNonNativeAuth(
+  settings: unknown,
+  keys: readonly string[] = CLAUDE_NON_NATIVE_AUTH_ENV_KEYS,
+): boolean {
   const settingsEnv = asNonArrayRecord(asNonArrayRecord(settings).env);
-  return CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => {
+  return keys.some((key) => {
     const value = settingsEnv[key];
     return typeof value === "string" && value.trim() !== "";
   });
+}
+
+/** Whether Claude Code has cached server-managed settings, or the cache's presence is unknown. */
+function hasServerManagedSettings(homeDir: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  try {
+    fs.lstatSync(resolveClaudeCliPath(homeDir, CLAUDE_CLI_REMOTE_SETTINGS_FILE, env));
+    return true;
+  } catch (error) {
+    return !["ENOENT", "ENOTDIR"].some((code) => hasNodeErrorCode(error, code));
+  }
 }
 
 function resolveClaudeManagedSettingsDir(platform: NodeJS.Platform): string {
@@ -454,7 +487,10 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform, strict = 
       // A policy helper computes managed settings, possibly a credential, when Claude Code starts.
       // Its output is unknown without running it, which OpenClaw must not do.
       (strict && settings.policyHelper != null) ||
-      settingsEnvSelectsNonNativeAuth(settings)
+      settingsEnvSelectsNonNativeAuth(
+        settings,
+        strict ? CLAUDE_LAUNCH_ROUTE_ENV_KEYS : CLAUDE_NON_NATIVE_AUTH_ENV_KEYS,
+      )
     );
   });
 }

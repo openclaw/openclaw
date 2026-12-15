@@ -382,6 +382,10 @@ describe("resolveClaudeNativeLoginFile", () => {
         }),
     ],
     [
+      "cached server-managed settings, which can change the credential at launch",
+      (configDir) => writeJson(path.join(configDir, "remote-settings.json"), {}),
+    ],
+    [
       "a malformed user settings file",
       (configDir) => fs.writeFileSync(path.join(configDir, "settings.json"), "{", "utf8"),
     ],
@@ -393,6 +397,30 @@ describe("resolveClaudeNativeLoginFile", () => {
     } finally {
       restore?.();
     }
+  });
+
+  it.each([
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+  ])("leaves the sign-in unidentified when %s can route to another credential", (key) => {
+    const { configDir, env } = login();
+    expect(resolve({ ...env, [key]: "1" })).toBeUndefined();
+    const inline = JSON.stringify({ env: { [key]: "1" } });
+    expect(
+      resolveClaudeNativeLoginFile({ platform: "linux", env, args: () => ["--settings", inline] }),
+    ).toBeUndefined();
+    writeJson(path.join(managedSettingsDir, "managed-settings.json"), { env: { [key]: "1" } });
+    expect(resolve(env)).toBeUndefined();
+    fs.rmSync(path.join(managedSettingsDir, "managed-settings.json"));
+    writeJson(path.join(configDir, "settings.json"), { env: { [key]: "1" } });
+    expect(resolve(env)).toBeUndefined();
+  });
+
+  it("leaves the sign-in unidentified on WSL, where Windows policy can select another credential", () => {
+    expect(resolve({ ...login().env, WSL_DISTRO_NAME: "Ubuntu" })).toBeUndefined();
   });
 
   it.each<NodeJS.Platform>(["darwin", "win32"])(
