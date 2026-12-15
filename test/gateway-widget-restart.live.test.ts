@@ -257,14 +257,14 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
           "widget restart: resumed task completed without an inline client; opening persisted dashboard",
         );
 
-        const handoff = await instance.cli(["dashboard", "--json"]);
-        expect(handoff.code, JSON.stringify(handoff)).toBe(0);
+        const handoff = await instance.cli(["dashboard", "--json", "--browser-only"]);
+        expect(handoff.code).toBe(0);
         const issued = JSON.parse(handoff.stdout) as { browserUrl: string };
-        const url = new URL(
-          controlUiSessionUrl(`http://127.0.0.1:${instance.port}/`, SESSION_KEY, "dashboard"),
-        );
-        const handoffUrl = new URL("/", url);
-        handoffUrl.hash = new URL(issued.browserUrl).hash;
+        const handoffUrl = new URL(issued.browserUrl);
+        expect(handoffUrl.origin).toBe(`http://127.0.0.1:${instance.port}`);
+        const url = new URL(controlUiSessionUrl(handoffUrl.href, SESSION_KEY, "dashboard"));
+        // Warm the authoritative roster without also booting an unrelated Main chat.
+        handoffUrl.pathname = `${handoffUrl.pathname.replace(/\/$/u, "")}/sessions`;
         browser = await chromium.launch({ headless: true });
         const page = await browser.newPage({
           viewport: { width: 1440, height: 900 },
@@ -285,24 +285,62 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
             widgetRequests.add(`${kind}:request-failed`);
           }
         });
-        // Resolve the dashboard only after this browser has its own authoritative roster.
-        // A cold link can settle on Main before the resumed session is discoverable.
-        expect((await page.goto(handoffUrl.toString()))?.status()).toBe(200);
-        await page.waitForFunction(() => {
-          const state = window.openclawControlUi?.snapshot();
-          return state?.gatewayPhase === "connected" && state.ready && state.rosterReady;
-        });
-        await page.evaluate((pathname) => {
-          window.openclawControlUi!.navigate("dashboard", { pathname });
-        }, url.pathname);
         const widget = page.frameLocator(".board-widget__frame").frameLocator("iframe");
         try {
+          // Playwright navigation errors can include the one-time handoff fragment.
+          const response = await page.goto(handoffUrl.href).catch(() => null);
+          expect(response?.status()).toBe(200);
+          await page.waitForFunction(() => {
+            const state = window.openclawControlUi?.snapshot();
+            return (
+              state?.gatewayPhase === "connected" &&
+              state.ready &&
+              state.rosterReady &&
+              state.route?.matches.some(({ routeId }) => routeId === "sessions")
+            );
+          });
+          await page.evaluate((pathname) => {
+            window.openclawControlUi!.navigate("dashboard", { pathname });
+          }, url.pathname);
           await widget.getByRole("heading", { name: "Restart chart", exact: true }).waitFor();
+          expect(
+            await page.evaluate(() =>
+              window.openclawControlUi
+                ?.snapshot()
+                .route?.matches.some(({ routeId }) => routeId === "dashboard"),
+            ),
+          ).toBe(true);
+          expect(await page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey)).toBe(
+            SESSION_KEY,
+          );
         } catch (error) {
+          const readiness = await page
+            .evaluate(
+              ({ key, pathname, buildId }) => {
+                const state = window.openclawControlUi?.snapshot();
+                return {
+                  hook: Boolean(state),
+                  gatewayPhase: state?.gatewayPhase,
+                  ready: state?.ready,
+                  rosterReady: state?.rosterReady,
+                  routeReady: state?.routeReady,
+                  sessions: state?.route?.matches.some(({ routeId }) => routeId === "sessions"),
+                  dashboard: state?.route?.matches.some(({ routeId }) => routeId === "dashboard"),
+                  requestedPath: location.pathname === pathname,
+                  requestedSession: state?.sessionKey === key,
+                  matchingBuild: document.documentElement
+                    .getAttribute("data-openclaw-control-ui-build-id")
+                    ?.startsWith(`${buildId}-`),
+                };
+              },
+              { key: SESSION_KEY, pathname: url.pathname, buildId },
+            )
+            .catch(() => null);
           const persisted = board.widgets[0];
           const frames = page.frames();
           logLiveProgress(
             `widget restart: browser render failed ${JSON.stringify({
+              readiness,
               observerHasViewTicket: Boolean(persisted?.viewTicket),
               observerHasSandboxPort: Boolean(persisted?.sandboxPort),
               widgetRequests: [...widgetRequests],
@@ -312,9 +350,6 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
           );
           throw error;
         }
-        expect(await page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey)).toBe(
-          SESSION_KEY,
-        );
         expect(await widget.getByRole("img", { name: "LOC by day" }).textContent()).toContain(
           "200",
         );
