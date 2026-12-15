@@ -38,7 +38,24 @@ async function disconnectedWorker() {
   const environmentId = harness.ready.environmentId;
   const build = createDispatchEnvironmentFixtures().attached.bootstrapReceipt;
   support.testState.prepareInstallation = async () => ({ ...support.BUNDLE_ARTIFACT, ...build });
-  await support.seedBootstrapping(environmentId);
+  const intent = await store.createIntent({
+    environmentId,
+    providerId: "fake",
+    profileId: "development",
+    profileSnapshot: { settings: { region: "test" }, executionMode: "remote-exec" },
+    provisionOperationId: `provision:${environmentId}`,
+  });
+  await store.transition({ environmentId, from: intent.state, to: "provisioning" });
+  await store.transition({
+    environmentId,
+    from: "provisioning",
+    to: "bootstrapping",
+    patch: {
+      leaseId: `lease:${environmentId}`,
+      sshEndpoint: support.SSH_ENDPOINT,
+      sharedHost: false,
+    },
+  });
   await store.transition({
     environmentId,
     from: "bootstrapping",
