@@ -236,8 +236,8 @@ export function createChatComposerContext(
     questionPanelProps.model.requestedBySession !== undefined ||
     questionPanelProps.model.collapsed;
 
+  const recalling = () => state.pendingRecallRevision === state.editRevision;
   const canSubmitDraft = (draft: string) =>
-    state.pendingRecallRevision !== state.editRevision &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
@@ -288,7 +288,7 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
+    if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
     }
     state.composerComposing = false;
@@ -548,6 +548,7 @@ export function createChatComposerContext(
     canAbort: showAbortableUi,
     canStop: showAbortableUi || Boolean(onStop),
     canSend: canSubmitDraft(visibleDraft),
+    recalling: recalling(),
     submitDisabledReason: props.submitDisabledReason,
     submitPending: props.submitPending,
     connected: props.connected,

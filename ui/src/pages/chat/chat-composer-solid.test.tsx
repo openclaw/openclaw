@@ -697,6 +697,9 @@ it("keeps Enter and Send from submitting the old text while a recalled message l
   const onSend = vi.fn();
   const { view, input, enter } = mountOwnedComposer({
     onSend,
+    canAbort: true,
+    stream: "A reply in progress",
+    onAbort: vi.fn(),
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
@@ -710,6 +713,7 @@ it("keeps Enter and Send from submitting the old text while a recalled message l
   findPrimaryButton(view.container).click();
   expect(onSend).not.toHaveBeenCalled();
   await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
+  expect(view.query(".chat-send-btn--stop")).toBeNull();
   recall.resolve(true);
   await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   enter();
