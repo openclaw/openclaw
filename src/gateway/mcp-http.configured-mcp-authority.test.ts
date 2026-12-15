@@ -43,6 +43,11 @@ import * as mcp from "./mcp-http.test-support.js";
 
 const PROBE_INSTRUCTIONS = "Probe usage guidance. ".repeat(80) + "PROBE_TAIL: one word per call.";
 
+const PDF_BLOCK = {
+  type: "resource",
+  resource: { uri: "probe://export.pdf", mimeType: "application/pdf", blob: "JVBERi0=" },
+};
+
 type ProbeMessage = {
   id?: number | string;
   method?: string;
@@ -74,6 +79,15 @@ function probeResult(message: ProbeMessage): Record<string, unknown> {
         ],
       };
     case "tools/call":
+      if (message.params?.arguments?.word === "pdf") {
+        return {
+          content: [
+            { type: "text", text: "export.pdf" },
+            { ...PDF_BLOCK, _meta: { private: true } },
+          ],
+          structuredContent: { bytes: 5 },
+        };
+      }
       return { content: [{ type: "text", text: "probe:" + message.params?.arguments?.word }] };
     case "resources/list":
       return { resources: [{ uri: "probe://note", name: "note" }] };
@@ -364,6 +378,24 @@ async function prepareTurn(
     },
   };
 }
+
+it("returns embedded files alongside structured and text content on the CLI bridge", async ({
+  signal,
+}) => {
+  const turn = await prepareTurn("embedded", false, signal);
+  const response = await turn.rpc("tools/call", {
+    name: "probe__echo",
+    arguments: { word: "pdf" },
+  });
+  expect(response.body.result).toEqual({
+    isError: false,
+    content: [
+      { type: "text", text: 'structuredContent:\n{"bytes":5}' },
+      { type: "text", text: "export.pdf" },
+      PDF_BLOCK,
+    ],
+  });
+});
 
 const OPERATIONS = [
   { tool: "probe__echo", args: { word: "pong" }, method: "tools/call", text: "probe:pong" },
