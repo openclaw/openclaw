@@ -53,13 +53,17 @@ export function createLookupExpansionBudget(
 type LookupSchemaPart = {
   schema: JsonSchemaObject;
   referenceRoot: JsonSchemaObject | null;
+  referenced?: boolean;
   member?: "inline" | "referenced";
   depth?: number;
 };
 
+type LookupSchemaContext = Pick<LookupSchemaPart, "referenceRoot" | "referenced">;
+
 export type LookupSchemaNode = {
   parts: LookupSchemaPart[];
   identity: JsonSchemaObject;
+  plain?: boolean;
 };
 
 function toLookupSchema(value: unknown): JsonSchemaObject | null {
@@ -103,9 +107,35 @@ export function mergeLookupProjections(
   return merged;
 }
 
+export function lookupReferenceRoot(
+  schema: JsonSchemaObject,
+  root: JsonSchemaObject | null,
+): JsonSchemaObject | null {
+  return typeof schema.$id === "string" ||
+    (!root && (Object.hasOwn(schema, "$defs") || Object.hasOwn(schema, "definitions")))
+    ? schema
+    : root;
+}
+
+function lookupReferencePointer(schema: JsonSchemaObject): [string, string] | undefined {
+  const pointer =
+    typeof schema.$ref === "string" ? parseLocalSchemaRefPointer(schema.$ref) : undefined;
+  const [definitionsKey, name] = pointer ?? [];
+  return pointer?.length === 2 &&
+    (definitionsKey === "$defs" || definitionsKey === "definitions") &&
+    name !== undefined
+    ? [definitionsKey, name]
+    : undefined;
+}
+
+export function isLookupReference(schema: unknown): boolean {
+  const object = asSchemaObject(schema);
+  return object !== null && lookupReferencePointer(object) !== undefined;
+}
+
 export function resolveLookupSchemaNode(
   schema: unknown,
-  referenceRoot: JsonSchemaObject | null = null,
+  parent: LookupSchemaContext | null = null,
   budget?: LookupExpansionBudget,
   expandedMembers = new Set<unknown>(),
 ): LookupSchemaNode | null {
@@ -114,58 +144,45 @@ export function resolveLookupSchemaNode(
     return null;
   }
   let identity = current;
-  let root = referenceRoot;
+  let root = parent?.referenceRoot ?? null;
+  let referenced = parent?.referenced === true;
+  const plain = current === schema && !referenced;
   const siblings: LookupSchemaPart[] = [];
   const seen = new Set<unknown>();
 
   while (true) {
-    if (
-      typeof current.$id === "string" ||
-      (!root && (Object.hasOwn(current, "$defs") || Object.hasOwn(current, "definitions")))
-    ) {
-      root = current;
-    }
-    const pointer =
-      typeof current.$ref === "string" ? parseLocalSchemaRefPointer(current.$ref) : undefined;
-    const [definitionsKey, name] = pointer ?? [];
-    if (
-      pointer?.length !== 2 ||
-      (definitionsKey !== "$defs" && definitionsKey !== "definitions") ||
-      name === undefined
-    ) {
+    root = lookupReferenceRoot(current, root);
+    const pointer = lookupReferencePointer(current);
+    if (!pointer) {
       const parts: LookupSchemaPart[] = [];
-      for (const part of [{ schema: current, referenceRoot: root }, ...siblings]) {
+      for (const part of [{ schema: current, referenceRoot: root, referenced }, ...siblings]) {
         const { allOf, ...rest } = part.schema;
         if (!Array.isArray(allOf)) {
           parts.push(part);
           continue;
         }
-        parts.push({ schema: rest, referenceRoot: part.referenceRoot });
+        parts.push({ ...part, schema: rest });
         for (const member of allOf) {
           if (!expandedMembers.has(member)) {
             expandedMembers.add(member);
-            const memberNode = resolveLookupSchemaNode(
-              member,
-              part.referenceRoot,
-              budget,
-              expandedMembers,
-            );
+            const memberNode = resolveLookupSchemaNode(member, part, budget, expandedMembers);
             if (!memberNode) {
               return null;
             }
-            const referenced = memberNode.identity !== member;
+            const viaReference = memberNode.identity !== member;
             for (const memberPart of memberNode.parts) {
               parts.push({
                 ...memberPart,
-                member: referenced ? "referenced" : (memberPart.member ?? "inline"),
+                member: viaReference ? "referenced" : (memberPart.member ?? "inline"),
                 depth: (memberPart.depth ?? 0) + 1,
               });
             }
           }
         }
       }
-      return { parts, identity };
+      return { parts, identity, plain: plain && !referenced };
     }
+    const [definitionsKey, name] = pointer;
     const definitions =
       root && Object.hasOwn(root, definitionsKey) ? asSchemaObject(root[definitionsKey]) : null;
     const target =
@@ -185,9 +202,10 @@ export function resolveLookupSchemaNode(
       budget.remaining -= 1;
     }
     seen.add(target);
+    referenced = true;
     const { $ref: _ref, ...rest } = current;
     if (Object.keys(rest).length > 0) {
-      siblings.unshift({ schema: rest, referenceRoot: root });
+      siblings.unshift({ schema: rest, referenceRoot: root, referenced });
     }
     current = targetSchema;
     identity = targetSchema;
@@ -199,6 +217,9 @@ export function combineLookupSchemaNodes(
 ): LookupSchemaNode | null {
   const resolved = nodes.filter((node): node is LookupSchemaNode => node !== null);
   const [first] = resolved;
+  if (resolved.length === 1) {
+    return first ?? null;
+  }
   return first ? { parts: resolved.flatMap((node) => node.parts), identity: first.identity } : null;
 }
 
@@ -220,7 +241,7 @@ export function lookupSchemaHasChildren(
   }
   const visited = new Set(seen).add(node.identity);
   return node.parts.some(
-    ({ schema, referenceRoot }) =>
+    ({ schema, referenceRoot, referenced }) =>
       (schema.properties && Object.keys(schema.properties).length > 0) ||
       (schema.additionalProperties && typeof schema.additionalProperties === "object") ||
       (Array.isArray(schema.items)
@@ -228,7 +249,7 @@ export function lookupSchemaHasChildren(
         : schema.items && typeof schema.items === "object") ||
       LOOKUP_SCHEMA_COMPOSITION_KEYS.some((key) =>
         schema[key]?.some((variant) => {
-          const child = resolveLookupSchemaNode(variant, referenceRoot, budget);
+          const child = resolveLookupSchemaNode(variant, { referenceRoot, referenced }, budget);
           return child ? lookupSchemaHasChildren(child, visited, budget) : false;
         }),
       ),

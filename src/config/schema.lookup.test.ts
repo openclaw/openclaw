@@ -707,7 +707,7 @@ describe("plugin config schema lookup", () => {
       additionalProperties: false,
       allOf: [minName()],
     });
-    for (const path of ["plain", "member", "sibling"]) {
+    for (const path of ["member", "sibling"]) {
       expect(lookupConfigSchema(response, path)?.children).toEqual([
         expect.objectContaining({ key: "name", type: "string" }),
       ]);
@@ -716,6 +716,8 @@ describe("plugin config schema lookup", () => {
         minLength: 1,
       });
     }
+    expect(lookupConfigSchema(response, "plain")?.children).toEqual([]);
+    expect(lookupConfigSchema(response, "plain.name")?.schema).toEqual({ type: "string" });
   });
 
   it("charges references inside allOf members to the projection budget", () => {
@@ -790,15 +792,15 @@ describe("plugin config schema lookup", () => {
     for (const path of ["closed", "record", "pattern", "referenced"]) {
       expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual({ type: "string" });
       expect(lookupConfigSchema(response, `${path}.*`)?.schema).toEqual({ type: "string" });
-      expect(lookupConfigSchema(response, path)?.children).toEqual([
-        expect.objectContaining({ key: "*", type: "string" }),
-      ]);
+      expect(lookupConfigSchema(response, path)?.children).toEqual(
+        path === "referenced" ? [expect.objectContaining({ key: "*", type: "string" })] : [],
+      );
     }
     for (const path of ["nested", "nestedRef"]) {
       expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual({ type: "string" });
       expect(lookupConfigSchema(response, `${path}.*`)?.schema).toEqual({ type: "string" });
     }
-    expect(lookupConfigSchema(response, "keys.0")?.schema).toEqual({ type: "string", not: {} });
+    expect(lookupConfigSchema(response, "keys.0")?.schema).toEqual({ type: "string" });
     expect(lookupConfigSchema(response, "keys")?.children).toEqual([]);
     expect(lookupConfigSchema(response, "typed.0")?.schema).toEqual({ type: "number" });
   });
@@ -934,5 +936,61 @@ describe("plugin config schema lookup", () => {
       type: "array",
       items: { not: {} },
     });
+  });
+
+  it("skips union branches whose type rules out the segment's reading", () => {
+    const list = () => ({
+      allOf: [
+        { type: "array", items: { type: "string" } },
+        {
+          anyOf: [
+            { type: "object", items: { minLength: 10 } },
+            { type: "array", items: { minLength: 1 } },
+          ],
+        },
+      ],
+    });
+    const record = () => ({
+      allOf: [
+        { type: "object", additionalProperties: { type: "string" } },
+        {
+          anyOf: [
+            { type: "array", additionalProperties: { minLength: 10 } },
+            { type: "object", additionalProperties: { minLength: 1 } },
+          ],
+        },
+      ],
+    });
+    const response = schemaResponse({
+      $defs: { list: list(), record: record() },
+      properties: {
+        inlineList: list(),
+        list: { $ref: "#/$defs/list" },
+        record: { $ref: "#/$defs/record" },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "inlineList.0")?.schema).toEqual({ type: "string" });
+    for (const path of ["list.0", "record.key"]) {
+      expect(lookupConfigSchema(response, path)?.schema).toEqual({ type: "string", minLength: 1 });
+    }
+  });
+
+  it("keeps main's answers for schemas whose lookup reads no reference", () => {
+    const counts = () => ({ type: "object", additionalProperties: { type: "integer" } });
+    const named = () => ({ type: "object", properties: { name: { type: "string" } } });
+    const response = schemaResponse({
+      $defs: { counts: counts(), union: { anyOf: [counts(), named()] } },
+      properties: {
+        inline: { anyOf: [counts(), named()] },
+        referenced: { $ref: "#/$defs/union" },
+        laterReference: { anyOf: [counts(), named(), { $ref: "#/$defs/counts" }] },
+      },
+    });
+
+    for (const path of ["inline", "referenced", "laterReference"]) {
+      expect(lookupConfigSchema(response, `${path}.name`)?.schema).toEqual({ type: "integer" });
+      expect(classifyConfigSchemaPathSegment(response, [path], "name")).toBe("record-key");
+    }
   });
 });
