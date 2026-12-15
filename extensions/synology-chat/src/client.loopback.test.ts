@@ -22,7 +22,6 @@ vi.mock("./outbound-media.js", () => ({
 
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
-  // client.test.ts covers send-slot timing; keep retry and deadline timers real.
   sleep: async () => undefined,
 }));
 
@@ -51,7 +50,6 @@ function readPayload(req: http.IncomingMessage, done: (payload: Record<string, u
 }
 
 function drip(res: http.ServerResponse) {
-  // Keep bytes flowing so the socket-idle timeout cannot end the response.
   const timer = setInterval(() => {
     if (!res.writableEnded && !res.destroyed) {
       res.write("x");

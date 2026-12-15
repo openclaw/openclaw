@@ -46,7 +46,6 @@ import type { ChatSessionSharingContentProps } from "./chat-session-sharing.soli
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
-// Loaded only once a public link is shown, so the encoder stays out of the menu chunk.
 const ChatSessionPublicQr = lazy(() => import("./chat-session-public-qr.tsx"), {
   export: "ChatSessionPublicQr",
 });
@@ -79,7 +78,6 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
   const presentation = createChatSessionSharingPresentation(() => props);
   const busy = () => presentation.busy() || props.state?.loading === true;
   const completion = presentation.completion;
-  // Preserve the empty-roster status shown after a command failure.
   const commandFailed = createMemo(async () => Boolean(await completion()?.catch(() => true)), {
     loadingValue: false,
   });
@@ -340,7 +338,6 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
       (!presentation.busy() && latest(commandFailed)) ||
       people().length > 0);
   const permissionItems = () => (showPermissions() ? rosterItems()() : []);
-  // The observer and its ref share the mounted permissions subtree's lifetime.
   const SharingPermissions = (view: { children: JSX.Element }) => {
     const scroll = useScrollState();
     return (
@@ -557,7 +554,6 @@ function useDesktopSharing(props: ChatSessionSharingProps, controls: MenuControl
                 </ChatSessionSharingError>
                 <Show when={result()?.publicShare && props.state?.publicUrl}>
                   {(url) => (
-                    // A failed load or an unencodable URL drops the code; copy still works.
                     <Errored fallback={null}>
                       <Loading>
                         <ChatSessionPublicQr url={url()} />

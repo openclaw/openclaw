@@ -1,4 +1,3 @@
-// Emits missing-plugin warnings without changing declared plugin identities.
 import type { PluginDiscoveryResult } from "./discovery.types.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadPluginManifest } from "./manifest.js";
@@ -21,8 +20,6 @@ export function addMissingRequiredPluginDiagnostics(
       }
       if (!configuredFileManifestPolicyIds) {
         configuredFileManifestPolicyIds = new Set();
-        // Explicit files keep filename hints; only a validated root manifest
-        // can establish their canonical identity for a missing dependency.
         for (const configuredCandidate of result.candidates) {
           if (configuredCandidate.origin !== "config" || configuredCandidate.packageDir) {
             continue;

@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
 
 async function withHistoryFixture(
   run: (fixture: Awaited<ReturnType<typeof historyFixture>>) => Promise<void>,
@@ -40,16 +40,11 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
-    env,
-    encoding: "utf8",
-  });
-  expect(installed.status, installed.stderr).toBe(0);
+  await installAgentGitShim(root, process.env.PATH ?? "");
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
   if (options.rename) {
-    // A former use of the final name is outside the active file's ancestry.
     const old = "folder/second renamed.txt";
     input += `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999998 +0000\ndata 7\nhistory\nM 100644 inline ${old}\ndata 9\nold file\n\ncommit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1699999999 +0000\ndata 7\nhistory\nD ${old}\n\n`;
   }
@@ -133,7 +128,6 @@ async function historyFixture(
     "-am",
     "origin advanced",
   ]);
-  // Keep the oracle at the reader's revision while origin advertises a newer main.
   const oracle = path.join(root, "oracle");
   git(origin, ["worktree", "add", "--detach", oracle, seedHead]);
   let sequence = 0;
@@ -172,6 +166,52 @@ async function historyFixture(
   };
   return { root, origin: oracle, file, git, reader };
 }
+
+it.skipIf(process.platform === "win32").each([
+  { verb: "switch", order: "legacy origin last" },
+  { verb: "checkout", order: "legacy origin last" },
+  { verb: "switch", order: "origin first" },
+  { verb: "checkout", order: "origin enrolled after alternate" },
+])("fetches only from origin for cold $verb --detach ($order)", ({ verb, order }) =>
+  withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    const { base, linked, invoke, requests } = await reader();
+    const target = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+    const blob = git(origin, ["rev-parse", `${target}:${file}`]).trim();
+    if (order === "legacy origin last") {
+      git(base, ["config", "extensions.partialClone", "origin"]);
+    }
+    if (order === "origin enrolled after alternate") {
+      git(base, ["config", "--unset", "remote.origin.partialCloneFilter"]);
+      git(base, ["config", "remote.origin.promisor", "false"]);
+    }
+    git(base, ["config", "remote../retired.bundle.partialclonefilter", "blob:none"]);
+    if (order === "origin enrolled after alternate") {
+      await fs.appendFile(
+        path.join(base, ".git", "config"),
+        '\n[remote "origin"]\n  partialCloneFilter = blob:none\n',
+      );
+    }
+    const trace = path.join(root, "detach.trace");
+    const result = await invoke([verb, "--detach", target], linked, { GIT_TRACE2_EVENT: trace });
+    expect(result.code, result.stderr).toBe(0);
+    expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(target);
+    expect(await fs.readFile(path.join(linked, file), "utf8")).toBe(
+      git(origin, ["show", `${target}:${file}`]),
+    );
+    expect(await requests()).toEqual([target, blob]);
+    const starts = (await fs.readFile(trace, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+      .filter((event) => event.event === "start");
+    const fetches = starts.filter(({ argv }) => argv?.includes("fetch"));
+    expect(fetches).toHaveLength(2);
+    expect(fetches.filter(({ argv }) => argv?.includes("--refetch"))).toHaveLength(
+      order === "origin first" ? 0 : 1,
+    );
+    expect(starts.filter(({ argv }) => argv?.includes("--exclude-promisor-objects"))).toEqual([]);
+  }),
+);
 
 it.skipIf(process.platform === "win32")(
   "batches historical blobs while preserving native command output and path scope",
@@ -253,7 +293,6 @@ it.skipIf(process.platform === "win32")(
         const wanted = await requests();
         expect(new Set(wanted).size).toBe(wanted.length);
       }
-      // A failed explicit batch must not fall through to per-object lazy fetches.
       const bin = path.join(root, "failed-batch");
       await fs.mkdir(bin);
       const fetchLog = path.join(root, "failed-fetch.log");
@@ -329,7 +368,6 @@ it.skipIf(process.platform === "win32")(
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(origin, args));
       }
-      // A closure beyond the discovery budget is still usable when already local.
       const hydrated = await reader();
       const objects = git(hydrated.base, [
         "rev-list",

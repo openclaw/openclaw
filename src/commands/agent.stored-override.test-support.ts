@@ -11,7 +11,6 @@ import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { readSessionStore, writeSessionStoreSeed } from "./agent-session.test-support.js";
 import { agentCommand } from "./agent.js";
 
-/** Registers agent-command cases for model overrides already saved on a session. */
 export function registerAgentStoredOverrideTests({
   withTempHome,
   mockConfig,
@@ -259,7 +258,6 @@ export function registerAgentStoredOverrideTests({
       await writeSessionStoreSeed(store, {
         [sessionKey]: { sessionId: "replace-mode-override", ...userPick },
       });
-      // Replace mode supplies no plugin catalog; both routes exist only as configured models.
       const cfg = mockConfig(home, store, {
         model: { primary: "clawrouter/anthropic/claude-opus-5-5" },
       });
@@ -295,7 +293,6 @@ export function registerAgentStoredOverrideTests({
           modelOverrideSource: "user",
           modelOverrideRouteResolution: "resolved",
         },
-        // No selection of its own: user turns resolve the parent's pick.
         [sessionKey]: { sessionId: "inherit-child", parentSessionKey: parentKey },
       });
       mockConfig(home, store, {
@@ -337,7 +334,6 @@ export function registerAgentStoredOverrideTests({
     await withTempHome(async (home) => {
       const store = path.join(home, "sessions.json");
       const sessionKey = "agent:main:subagent:pre-upgrade-override";
-      // Entry shape written by v2026.10.6 for a user pick next to a wrapped default.
       await writeSessionStoreSeed(store, {
         [sessionKey]: {
           sessionId: "pre-upgrade-override",

@@ -51,7 +51,6 @@ async function initializeLeaseDatabase() {
   lease.release();
   closeOpenClawStateDatabaseForTest();
   const pathname = resolveOpenClawStateSqlitePath(env);
-  // Integrity hooks exercise first admission, before this physical file has a receipt.
   const seedPath = `${pathname}.seed`;
   renameSync(pathname, seedPath);
   copyFileSync(seedPath, pathname);
@@ -75,7 +74,6 @@ it.each(["stale", "corrupt", "writer", "timeout"])("%s WAL interference", async 
       if (phase === "stale") {
         const prepare = db.prepare.bind(db);
         vi.spyOn(db, "prepare").mockImplementation((sql) => {
-          // Commit after integrity_check establishes its snapshot, before foreign_key_check.
           if (sql === "PRAGMA foreign_key_check;" && !interfered) {
             expect(db.isTransaction).toBe(true);
             peer.exec(

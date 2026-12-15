@@ -33,7 +33,6 @@ it.each([
       env: { ...process.env, OPENCLAW_STATE_DIR: tempDir },
     });
     const deliver = vi.fn(async () => {
-      // A real trigger is visible to the worker's existing connection.
       db.exec(`CREATE TRIGGER main.reject_session_delivery_${phase}
     BEFORE UPDATE ON delivery_queue_entries
     WHEN OLD.queue_name = 'session' AND OLD.id = '${id.replaceAll("'", "''")}'

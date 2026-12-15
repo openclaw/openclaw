@@ -54,7 +54,6 @@ function extraRuns(provider: string): number {
   return count;
 }
 
-/** The worker applies provider allowances after accounting for receipts that move to default slots. */
 export function captureCronProviderBackoff(
   nowMs = Date.now(),
 ): CronProviderBackoffSnapshot | undefined {
@@ -75,7 +74,6 @@ export function releaseCronExtraRunCharge(receiptId: string): void {
   backoff.charges.delete(receiptId);
 }
 
-/** A charge follows the receipt's current slot through preflight and runtime fallback. */
 export function createCronExtraRunCharge(receiptId: string, extra: boolean) {
   const onGranted = (isExtra: boolean) => {
     if (isExtra) {
@@ -130,7 +128,6 @@ function reduceCronRuns(provider: string, reason: "rate_limit" | "overloaded"): 
   );
 }
 
-/** Retries can hide a failed attempt from the final outcome of a conversation or automation. */
 export function watchCronProviderPushback(): () => void {
   return onAgentEvent((event) => {
     if (event.stream !== "lifecycle") {

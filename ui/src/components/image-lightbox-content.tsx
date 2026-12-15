@@ -60,7 +60,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   let stageElement: HTMLDivElement | undefined;
   let slideElement: HTMLDivElement | undefined;
   let videoElement: HTMLVideoElement | undefined;
-  // Show can retain a detached branch; media callbacks only consume its mounted nodes.
   const image = () => (imageElement?.isConnected ? imageElement : undefined);
   const stage = () => (stageElement?.isConnected ? stageElement : undefined);
   const slide = () => (slideElement?.isConnected ? slideElement : undefined);
@@ -110,7 +109,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     ) {
       return;
     }
-    // A decoded resolution upgrade keeps the current image, pan, and zoom.
     if (target === panzoomImage && currentStage === panzoomStage) {
       return;
     }
@@ -351,20 +349,11 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     originalBlobUrl = "";
   }
 
-  async function resolveOriginalUrl(fallbackSrc: string, fallbackOriginalSrc: string) {
+  async function resolveOriginalUrl(source: string) {
     const request = ++originalUrlRequest;
     revokeOriginalBlobUrl();
-    if (gallery.peek().current?.kind !== "video" || gallery.peek().current?.loadDisplayImage) {
-      return "";
-    }
-    const current = gallery.peek().current;
-    const source = (
-      current?.connectVideo
-        ? (video()?.getAttribute("src") ?? "")
-        : current?.originalSrc || current?.src || fallbackOriginalSrc || fallbackSrc
-    ).trim();
     const prepared = await resolveLightboxOriginalUrl(
-      source,
+      source.trim(),
       () => host.isConnected && !disposed && request === originalUrlRequest,
     );
     if (prepared && request === originalUrlRequest && !disposed) {
@@ -449,7 +438,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       ] as const,
     { equals: (previous, next) => previous.every((value, index) => Object.is(value, next[index])) },
   );
-  // Source identity owns decoded-image leases and the native player, not just display state.
   createEffect(
     () => ({ inputs: galleryInputs(), selected: galleryState(), title: props.imageTitle }),
     ({ inputs, title }, previous) => {
@@ -475,7 +463,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
           connectVideo,
           src,
           originalSrc,
-          // Renaming the image updates the header without restarting its resource owner.
           title,
           width: imageWidth,
           height: imageHeight,
@@ -495,10 +482,17 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
         }
       }
       gallery.connectPlayer(video());
-      const source = video()?.getAttribute("src") ?? gallery.peek().current?.src ?? src;
+      const item = gallery.peek().current;
+      const source = item?.connectVideo ? (video()?.getAttribute("src") ?? "") : (item?.src ?? src);
       if (selectionChanged || displayedSource !== source) {
         displayedSource = source;
-        setOriginalRead({ result: resolveOriginalUrl(src, originalSrc) });
+        const original =
+          item?.kind !== "video" || item.loadDisplayImage
+            ? ""
+            : item.connectVideo
+              ? source
+              : item.originalSrc || item.src || originalSrc || src;
+        setOriginalRead({ result: resolveOriginalUrl(original) });
         const current = image();
         if (current?.complete && current.naturalWidth > 0) {
           initializePanzoom(current);

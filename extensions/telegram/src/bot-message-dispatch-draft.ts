@@ -129,9 +129,6 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
           successfulSendThread: params.context.threadSpec,
         });
       },
-      // Draft delivery failures must stay operator-visible: verbose-only
-      // logging hid preview send/edit/cleanup errors, so a dead progress
-      // stream looked like the bot silently ignoring the user.
       warn: (message) =>
         draftLogger.warn(message, {
           lane: laneName,
@@ -158,8 +155,7 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
       : typeof resolvedBlockStreamingEnabled === "boolean"
         ? !resolvedBlockStreamingEnabled
         : !params.allowProviderPreview && !params.context.ctxPayload.GroupThread
-          ? // Hooked blocks replace gated drafts, but preserve an explicit global opt-out.
-            params.cfg.agents?.defaults?.blockStreamingDefault === "off"
+          ? params.cfg.agents?.defaults?.blockStreamingDefault === "off"
           : canStreamAnswerDraft
             ? true
             : undefined;
@@ -168,7 +164,6 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
     answerLane: lanes.answer,
     reasoningLane: lanes.reasoning,
     lanes,
-    // A queued turn needs its own answer stream after an earlier turn handed its draft off.
     createAnswerStream: () => createLaneStream("answer"),
     streamDeliveryEnabled,
     streamReasoningInProgressDraft,
@@ -200,16 +195,12 @@ export function resetLaneState(turn: Turn, lane: DraftLaneState): void {
 }
 
 export function repositionLaneForNewMessage(turn: Turn, lane: DraftLaneState): void {
-  // Reposition instead of delete-then-repost: the replacement must land
-  // before deferred cleanup or Telegram can jump and retain a stale preview.
   lane.stream?.rotateToNewMessageDeferringDelete();
   resetLaneState(turn, lane);
 }
 
 export async function rotateLaneForNewMessage(turn: Turn, lane: DraftLaneState): Promise<void> {
   if (lane.hasStreamedMessage || typeof lane.stream?.messageId() === "number") {
-    // Settle pending edits before changing stream identity; reset only after the
-    // new Telegram message is selected or delivery state can describe the old one.
     await lane.stream?.stop();
     lane.stream?.forceNewMessage();
   }
@@ -222,12 +213,10 @@ export async function retireAnswerLane(
 ): Promise<void> {
   const lane = turn.answerLane;
   if (lane.finalized) {
-    // Accepted messages outlive the progress window that originally carried them.
     await rotateLaneForNewMessage(turn, lane);
   } else if (previewCleanup === "defer") {
     repositionLaneForNewMessage(turn, lane);
   } else {
-    // Clear settles in-flight sends and stops the stream before it can reopen.
     await lane.stream?.clear();
     lane.stream?.forceNewMessage();
     resetLaneState(turn, lane);
@@ -235,8 +224,6 @@ export async function retireAnswerLane(
 }
 
 export async function rotateAnswerLaneForNewMessage(turn: Turn) {
-  // An accepted block must become durable before rotation; otherwise cleanup
-  // can discard its only visible preview.
   await turn.materializeAnswerLaneBeforeRotation();
   await retireAnswerLane(turn);
 }
@@ -369,8 +356,6 @@ export async function ingestDraftLaneSegments(
     stream.updateLazy(() => {
       if (!didMaterialize) {
         const text = update.text;
-        // Partial text is cumulative, so the newest snapshot remains authoritative when
-        // intermediate delta-bearing payloads are coalesced before this flush.
         materialized = text
           ? updateTelegramDraftFromPartial(turn, turn.answerLane, text, false)
           : undefined;
@@ -393,9 +378,6 @@ export function enqueueDraftEvent<T>(
   task: () => Promise<T>,
   kind: "progress" | "delivery" = "progress",
 ): Promise<T | void> {
-  // Ownership can change while this serialized mutation waits. Re-check at
-  // execution time so superseded work cannot update or rotate visible drafts.
-  // Delivery still settles buffered replies after supersession; its owner gates sends.
   const next = turn.draftEventQueue.then(() =>
     kind === "progress" && turn.isSuperseded() ? undefined : task(),
   );

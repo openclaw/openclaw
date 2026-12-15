@@ -16,7 +16,6 @@ import { normalizeCopilotUsage } from "./usage-bridge.js";
 type AgentHarnessIsolatedCompletion = NonNullable<AgentHarness["runIsolatedCompletionV2"]>;
 type AgentHarnessIsolatedCompletionParams = Parameters<AgentHarnessIsolatedCompletion>[0];
 type AgentHarnessIsolatedCompletionResult = Awaited<ReturnType<AgentHarnessIsolatedCompletion>>;
-/** The side-question turn Copilot sends; the host's request policy may rewrite it. */
 export type CopilotSideQuestionRequest = {
   prompt: string;
   prependContext?: string;
@@ -36,9 +35,7 @@ type CompletionBoundary = {
 function startBestEffortCleanup(cleanup: () => Promise<void>): void {
   try {
     void cleanup().catch(() => undefined);
-  } catch {
-    // Completion outcome wins over best-effort SDK teardown.
-  }
+  } catch {}
 }
 
 function resolveReasoningEffort(
@@ -87,8 +84,6 @@ async function awaitWithinCompletionBoundary<T>(params: {
     }
     params.boundary.assertCurrent?.();
   };
-  // Start only after the abort listener exists. Pool/session factories may
-  // synchronously trip cancellation before returning their promise.
   const operation = () =>
     Promise.resolve()
       .then(() => {
@@ -100,7 +95,6 @@ async function awaitWithinCompletionBoundary<T>(params: {
           assertCurrent();
           return value;
         } catch (error) {
-          // Retirement can reject an acquired resource before its caller owns cleanup.
           startBestEffortCleanup(async () => await params.cleanupLate?.(value));
           throw error;
         }
@@ -168,8 +162,6 @@ export async function runCopilotIsolatedCompletion(
     resolvedApiKey: apiKey,
     authProfileId: auth.profileId,
   });
-  // Sampling controls are best-effort completion hints. Native Copilot does
-  // not expose equivalent SDK fields, while BYOK applies maxTokens above.
   const pool = await awaitWithinCompletionBoundary({
     boundary,
     start: getPool,
@@ -285,8 +277,6 @@ export async function runCopilotIsolatedCompletion(
     };
   } finally {
     unsubscribeUsage?.();
-    // Teardown starts independently and remains strongly referenced, but never
-    // extends the operation deadline when an SDK cleanup call wedges.
     if (session) {
       const sessionToClose = session;
       startBestEffortCleanup(() => sessionToClose.disconnect());

@@ -35,7 +35,6 @@ export const deepinfraEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
       id: "deepinfra",
       client,
       errorPrefix: "DeepInfra embeddings API error",
-      // DeepInfra query and document payloads are identical, so arrays stay one provider batch.
       batchQueryInputs: true,
     });
     const headers = sanitizeEmbeddingCacheHeaders(client.headers, EXCLUDED_EMBEDDING_HEADERS);

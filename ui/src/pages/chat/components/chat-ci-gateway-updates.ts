@@ -8,7 +8,6 @@ type CiGatewayUpdates = {
 };
 const owners = new WeakMap<ApplicationGateway, CiGatewayUpdates>();
 
-/** Filter shared facts once; CI owners retain synchronous request and write retirement. */
 export function subscribeCiGatewayUpdates(
   gateway: ApplicationGateway,
   kind: CiGatewayKind,
@@ -49,7 +48,6 @@ export function subscribeCiGatewayUpdates(
           continue;
         }
         for (const callback of Array.from(listeners[target])) {
-          // Match Gateway publication ordering, including a nested replacement.
           if (gateway.snapshot !== snapshot) {
             return;
           }

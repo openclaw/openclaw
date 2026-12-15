@@ -60,7 +60,6 @@ it("keeps the command's databases open until detached work it admitted settles",
   const release = createDeferredCore();
   let detached: Promise<void> | undefined;
   let ownerSettled = false;
-  // Subagent completion and announcements run as detached root work after the command returns.
   const owner = runWithLocalStateOwner({
     method: "backup.recordOutcome",
     params: {},
@@ -86,10 +85,6 @@ it("keeps the command's databases open until detached work it admitted settles",
   await expect(owner).resolves.toBe("returned");
 });
 
-// A Gateway request waits on a config write lock the command holds (models.authLogout vs a
-// registered `config set`). A process that holds Gateway custody runs the command as the hosted
-// owner, which never waits; a regression would deadlock, so the lock is released when the owner
-// starts waiting and the test fails fast instead of timing out.
 it.each(["before", "after"] as const)(
   "never waits for Gateway work admitted %s a hosted command starts",
   async (order) => {

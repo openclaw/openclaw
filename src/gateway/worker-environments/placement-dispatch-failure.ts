@@ -97,6 +97,7 @@ export type WorkerDispatchEnvironmentService = Pick<
   | "createWithRequest"
   | "destroy"
   | "reclaim"
+  | "recoverDisconnectedNode"
   | "get"
   | "fenceWorkerTurnForRecovery"
   | "reconcileEnvironment"
@@ -132,8 +133,6 @@ export function canRetryDeviceDispatch(params: {
   environments: Pick<WorkerEnvironmentServiceContract, "get"> | undefined;
 }): boolean {
   const { error, attempted, current } = params;
-  // Startup alone attests that workspace work never began. Cleanup must settle
-  // for that exact failed generation before Auto selects another host.
   return (
     error instanceof DevicePlacementUnavailableError &&
     error.deviceId === params.deviceId &&
@@ -208,8 +207,6 @@ export async function reportPendingWorkspaceResultFailure(params: {
     await recovery.reportFailure(boundedError(failure));
   } finally {
     if (reject) {
-      // Keep the staged Git ref for inspection, but retire this unaccepted
-      // result instead of retrying it on every pass.
       await placements.failWorkspaceResultAndReleaseTurn(pending, failure, recovery.assertCurrent);
     }
   }
@@ -261,7 +258,6 @@ export function createPlacementFailureActions(deps: {
     const teardownErrors: string[] = [];
     params.authorize?.();
     try {
-      // Reclaim retains destruction custody after the provider accepts startup cleanup.
       await (params.startupFailed
         ? environments.reclaim(params.environmentId)
         : environments.destroy(params.environmentId));
@@ -299,8 +295,6 @@ export function createPlacementFailureActions(deps: {
     expected: WorkerDispatchPlacement | undefined,
     assertCurrent?: () => void,
   ): Promise<WorkerDispatchPlacement> => {
-    // Idle recovery has no admission to interrupt. Its Stop must claim only the captured
-    // provisioning tuple before using the ordinary failed-environment cleanup path.
     if (expected?.state !== "provisioning" || !matchesWorkerPlacementTarget(placement, expected)) {
       throw new Error("Provisioning cloud worker placement changed during reclaim");
     }
@@ -327,11 +321,7 @@ export function createPlacementFailureActions(deps: {
       environmentId: placement.environmentId,
       ...(authorize ? { authorize } : {}),
     });
-    // Forced abandonment is a committed decision used by Continue on Gateway. Retrying
-    // physical cleanup must not replace that decision or advance its placement generation.
     if (teardownErrors.length > 0 && placement.recoveryError !== FORCED_WORKER_ABANDONMENT_ERROR) {
-      // The terminal cause is immutable; composing from retry output grows a new
-      // cleanup suffix on every sweep and eventually hides the latest diagnosis.
       const originalError = placement.terminalReason ?? placement.recoveryError;
       const recoveryError = boundedError(
         [originalError, ...teardownErrors.filter((detail) => !originalError.includes(detail))]
@@ -340,7 +330,6 @@ export function createPlacementFailureActions(deps: {
         RECOVERY_ERROR_LIMIT,
       );
       if (recoveryError !== placement.recoveryError) {
-        // Settle the admitted teardown even if caller authority closed during destroy.
         await placements.fail({
           sessionId: placement.sessionId,
           expectedGeneration: placement.generation,
@@ -348,7 +337,6 @@ export function createPlacementFailureActions(deps: {
         });
       }
     }
-    // The persisted failure may intentionally retain an earlier terminal cause.
     return teardownErrors.length > 0 ? boundedError(teardownErrors.join("; ")) : undefined;
   };
 
@@ -388,8 +376,6 @@ export function createPlacementFailureActions(deps: {
     options: { forceClaimFence?: boolean } = {},
   ): Promise<void> => {
     if (placement.turnClaim && !options.forceClaimFence) {
-      // Draining closes new admission. The admitted turn still owns result
-      // reconciliation; startup recovery explicitly fences stale claims.
       return;
     }
     const current = await placements.getAsync(placement.sessionId);
@@ -426,8 +412,6 @@ export function createPlacementFailureActions(deps: {
         (result) => result.sessionId === placement.sessionId,
       )
     ) {
-      // Retained conflict reports and staged refs survive redispatch; only pending results
-      // block idle retirement. Reclaim and publication still consult retained conflicts.
       await placements.transition({
         sessionId: reconciling.sessionId,
         from: "reconciling",
@@ -443,8 +427,6 @@ export function createPlacementFailureActions(deps: {
       await updateFailure(reconciling, claimedTurnError, []);
       return;
     }
-    // Draining and destroying close execution authority, not the provider lease.
-    // Reclaim is complete only after the pending teardown succeeds.
     const teardownErrors = await cleanupEnvironment({
       environmentId: placement.environmentId,
     });

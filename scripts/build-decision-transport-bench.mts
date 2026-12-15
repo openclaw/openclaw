@@ -12,10 +12,6 @@ await runBenchmarkEntrypoint("build-decision-transport-bench", async () => {
   const root = process.cwd();
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  // Overlay the same committed benchmark on each revision. An owner-qualified
-  // physical graph may serve them serially when all frozen inputs match; the
-  // caller must have exclusive use and restore candidate source before gates.
-  // Refuse production edits: a revision label must identify the measured code.
   const sourceRevision = git("rev-parse", "--verify", `${process.argv[2] ?? "HEAD"}^{commit}`);
   const workload = process.argv[3] ?? "http";
   if (!["http", "conversion", "runtime-v1"].includes(workload)) {
@@ -80,18 +76,14 @@ await runBenchmarkEntrypoint("build-decision-transport-bench", async () => {
     clean: false,
     outExtensions: () => ({ js: ".mjs" }),
     outputOptions: { codeSplitting: true },
-    // Match native builds so imports retain canonical schemas and lazy catalogs.
     plugins: [createStateSchemaInlinePlugin(root), createSqliteSchemaAssetsPlugin(root)],
     deps: {
-      // Match native runtime builds: workspace source is bundled; native package
-      // bindings stay with the frozen installation for this exact revision.
       alwaysBundle: (id) =>
         (id.startsWith("@openclaw/") || id.startsWith("openclaw/")) &&
         !/^@openclaw\/(?:fs-safe|proc-safe)(?:\/|$)/u.test(id),
     },
     logLevel: "warn",
   });
-  // The finite runtime-v1 protocol owns every evaluation; building must not spend samples.
   if (workload !== "runtime-v1") {
     const smoke = spawnSync(
       process.execPath,

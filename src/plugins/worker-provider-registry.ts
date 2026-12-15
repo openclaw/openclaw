@@ -5,7 +5,6 @@ import type { WorkerProvider } from "./types.js";
 type WorkerProviderRegistryView = Pick<PluginRegistry, "workerProviders">;
 type WorkerProviderValidation = { ok: true; id: string } | { ok: false; message: string };
 
-/** Validates the provider methods, normalized id, and manifest ownership contract. */
 export function validateWorkerProviderContract(
   provider: WorkerProvider,
   declaredIds: readonly string[],
@@ -84,7 +83,6 @@ export function validateWorkerProviderContract(
     ? { ok: true, id }
     : { ok: false, message: `plugin must declare contracts.workerProviders for provider: ${id}` };
 }
-/** Resolves one provider by its normalized manifest capability id. */
 export function resolveWorkerProvider(
   registry: WorkerProviderRegistryView,
   providerId: string,

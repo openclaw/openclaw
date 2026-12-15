@@ -47,7 +47,6 @@ const TEAM_SCALE_LIVE_RUN_ID = "team-scale-live-run";
 type TeamScaleCatalogEvent = { event: "sessions.catalog.host"; payload: SessionsCatalogHostEvent };
 type TeamScaleEvent = TeamScaleCatalogEvent | { event: "presence"; payload: PresencePayload };
 
-/** One deterministic inventory shared by browser benchmarks and focused UI proofs. */
 export function createControlUiTeamScaleFixture(input: FixtureOptions = {}) {
   const options = input.lateRowFacts
     ? { ...input, rowFacts: true, transcriptAvatars: true }
@@ -112,7 +111,6 @@ export function createControlUiTeamScaleFixture(input: FixtureOptions = {}) {
     ? createTeamScaleDuplicateReadFixture(selectedSessionKey, now)
     : undefined;
   if (options.richTranscript) {
-    // Keep the short comparison transcript in the always-visible pinned roster.
     pinnedRows[0]!.boardFace = "chat";
     pinnedRows[1]!.boardFace = "chat";
   }
@@ -481,7 +479,6 @@ export function createControlUiTeamScaleFixture(input: FixtureOptions = {}) {
       },
     },
   });
-  // 125 frames over 20 seconds: streaming is mixed with unrelated Team activity.
   const liveKinds = [
     ...Array<string>(5).fill("presence.offscreen"),
     ...Array<string>(2).fill("presence.visible"),
@@ -596,7 +593,6 @@ export function createControlUiTeamScaleFixture(input: FixtureOptions = {}) {
     prepareTeamScaleSidebarListChurn({ sessions, people, liveEvents, selectedSessionKey, now });
   }
   if (options.sidebarLiveChurn) {
-    // Changes stop at 14 seconds; allow a second to settle before the quiet window.
     liveEvents.splice(0);
     for (let index = 0; index < 125; index++) {
       const atMs = (index + 1) * 160;

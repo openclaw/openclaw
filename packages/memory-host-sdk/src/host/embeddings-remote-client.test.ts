@@ -7,8 +7,6 @@ import { reserveTestPortListener } from "../../../../src/test-utils/port-claims.
 import { resolveRemoteEmbeddingBearerClient } from "./embeddings-remote-client.js";
 import { createRemoteEmbeddingProvider } from "./embeddings-remote-provider.js";
 
-// Unit tests run in worker threads, where shared auth state requires the Gateway host broker.
-// An empty store keeps the real credential precedence and falls through to configured keys.
 vi.mock("../../../../src/agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../../../src/agents/auth-profiles/store-runtime.js")

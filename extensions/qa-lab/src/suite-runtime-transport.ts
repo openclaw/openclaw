@@ -38,8 +38,6 @@ async function waitForCompletedQaReply(
   timeoutMs = 15_000,
 ) {
   await waitForQaInboundCompletion(state, inbound, timeoutMs);
-  // Snapshots are clones. Read again after the channel has drained preview edits
-  // and final delivery, rather than retaining the first streamed fragment.
   const replies = state
     .getSnapshot()
     .messages.filter(

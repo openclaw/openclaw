@@ -1,4 +1,3 @@
-// Disposable navigation scratch belongs to the archive worker, never canonical session state.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +11,7 @@ import {
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   getTranscriptControlParent,
@@ -39,13 +38,11 @@ export async function withTranscriptSelectionScratch<T>(
     os.tmpdir(),
     "openclaw-archive-selection-",
   );
+  const filename = path.join(directory, "navigation.sqlite");
   let database: DatabaseSync | undefined;
   try {
-    const filename = path.join(directory, "navigation.sqlite");
     fs.closeSync(fs.openSync(filename, "wx", 0o600));
-    database = openNodeSqliteDatabase(filename);
-    // This private, disposable spool has no durability contract. Bound the page cache
-    // and spill sort work to disk instead of moving unbounded JS objects to native heap.
+    database = openPrivateNodeSqliteDatabase(filename);
     // sqlite-allow-raw: fixed scratch schema and connection pragmas; ordinary queries use Kysely.
     database.exec(`
       PRAGMA cache_size = -2048;
@@ -55,15 +52,11 @@ export async function withTranscriptSelectionScratch<T>(
     `);
     return await run(database);
   } finally {
-    try {
-      database?.close();
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    database?.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
-/** Scratch writes have no durable commit, writer admission, or publication effects. */
 export function runTranscriptSelectionScratchTransaction<T>(
   database: DatabaseSync,
   run: () => T,
@@ -247,7 +240,6 @@ class TranscriptArchiveSelection {
           return;
         }
         this.pendingMemberships.set(key, { kind, id });
-        // One retained lookup per handle; every addition invalidates all handles.
         this.membershipRevision += 1;
         this.pendingMembershipBytes += Buffer.byteLength(key);
         if (this.pendingMemberships.size >= 1024 || this.pendingMembershipBytes >= 1024 * 1024) {

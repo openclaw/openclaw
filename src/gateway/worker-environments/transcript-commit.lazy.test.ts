@@ -17,7 +17,6 @@ function createRequest(): WorkerTranscriptCommitParams {
 }
 
 async function createFixture() {
-  // Every stateful fixture API must share the freshly imported owner's module generation.
   const [sessions, fixtures, config] = await Promise.all([
     import("../../agents/sessions/session-manager.js"),
     import("./transcript-commit.fixture.test-support.js"),

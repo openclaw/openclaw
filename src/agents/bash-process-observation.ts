@@ -6,6 +6,7 @@ import {
   SESSION_PROCESSES_MAX_ROWS,
   type SessionProcessSummary,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
+import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import {
   cancelBackgroundExecSession,
   isBackgroundExecCancellable,
@@ -14,13 +15,18 @@ import {
 import {
   compareProcessSessionStartOrder,
   getSession,
+  hasDeliveredExit,
+  listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
   processSessionInstanceId,
   tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
-import { deriveSessionName } from "./bash-tools.shared.js";
+import { renderExecExitLabel } from "./bash-tools.exec-output.js";
+import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.js";
+
+const MAX_ENDED_TASK_COMMANDS = 5;
 
 export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
 
@@ -39,7 +45,6 @@ function isAwaited(session: ProcessSession): boolean {
   return session.resumesYieldedRun === true;
 }
 
-/** Live row metadata must not inherit the process panel's output and row limits. */
 export function readBackgroundProcessActivity(
   scope: ProcessObservationScope,
 ): BackgroundProcessActivity {
@@ -49,7 +54,6 @@ export function readBackgroundProcessActivity(
   return { count: sessions.length, waiting: sessions.some(isAwaited) };
 }
 
-/** One synchronous presentation shares a snapshot; recreate after yielding. */
 export function prepareBackgroundProcessActivity() {
   const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
   for (const session of listRunningSessions()) {
@@ -85,7 +89,6 @@ export function prepareBackgroundProcessActivity() {
   };
 }
 
-/** Non-consuming observation: never drains poll output or acknowledges an exit notification. */
 export function readBackgroundProcesses(scope: ProcessObservationScope): {
   processes: SessionProcessSummary[];
   truncated: boolean;
@@ -125,7 +128,74 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
   return { processes, truncated: processes.length < sessions.length };
 }
 
-/** The session authority is checked by the caller; this owner checks the exact process object. */
+export function describeEndedTaskCommands(
+  matches: (session: ProcessSession) => boolean,
+  endedAt: number,
+): string | undefined {
+  const sessions = listExecSessionsForCancellation()
+    .filter(matches)
+    .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
+  const stopped = sessions.filter(
+    (session) =>
+      !session.exited ||
+      ((session.endedAt ?? 0) >= endedAt &&
+        (session.startedAt <= endedAt ||
+          session.requestCancelled ||
+          session.cancellationRequested)),
+  );
+  const results = sessions.filter(
+    (session) =>
+      !stopped.includes(session) &&
+      session.backgrounded &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !hasDeliveredExit(session),
+  );
+  const section = (
+    heading: string,
+    rows: ProcessSession[],
+    detail: (s: ProcessSession) => string,
+  ) =>
+    rows.length === 0
+      ? undefined
+      : [
+          heading,
+          ...rows
+            .slice(0, MAX_ENDED_TASK_COMMANDS)
+            .map((session) => `- ${formatProcessListLabel(session.command)} (${detail(session)})`),
+          ...(rows.length > MAX_ENDED_TASK_COMMANDS
+            ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
+            : []),
+        ].join("\n");
+  const sections = [
+    section("Command status:", stopped, (session) => {
+      const ranUntil = session.endedAt ?? Date.now();
+      return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
+        session.cleanupUncertain || session.finalizationFailed
+          ? "stop not confirmed"
+          : session.exited
+            ? isConfirmedRequestedStop(session)
+              ? "stopped"
+              : `exited, ${renderExecExitLabel(session)}`
+            : session.cancellationRequested
+              ? "stopping"
+              : "still running"
+      }`;
+    }),
+    section(
+      "Commands that exited; the worker never received the result:",
+      results.filter((session) => !session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+    section(
+      "Commands that exited:",
+      results.filter((session) => session.durable?.restoredResult),
+      renderExecExitLabel,
+    ),
+  ].filter(Boolean);
+  return sections.length > 0 ? sections.join("\n\n") : undefined;
+}
+
 export function stopBackgroundProcess(
   scope: ProcessObservationScope,
   target: { processId: string; instanceId: string },

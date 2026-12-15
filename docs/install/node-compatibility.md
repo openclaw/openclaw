@@ -30,6 +30,11 @@ defaults; Node 26 remains recommended and Node 24 remains the CI runtime.
 
 The Bun opt-in runtime requires **Bun 1.4.4+** or the pinned OpenClaw fork; see [Bun compatibility](/install/bun-compatibility).
 
+The foreground Gateway enables V8's global external-memory accounting on Node
+with V8 13.6 or 14.6. V8 then considers external allocations such as Buffers
+alongside the JavaScript heap when scheduling major collections. Explicit V8
+startup options can override this behavior.
+
 ## How the gate decides
 
 Startup, doctor, Gateway runtime selection, update preflight, and installer runtime validation check the actual `node:sqlite` binding: it must be present, load a WAL-safe SQLite library, and preserve embedded and trailing NULs through TEXT, BLOB, and JSON round trips. The check uses an in-memory database and caches the current process result; checks of another executable run the same check in that executable with a bounded timeout. A build within the supported version table is refused if the check fails.
@@ -101,7 +106,7 @@ Rows identify the first effective release, including a beta when applicable. Rec
 
 | Release                              | Node requirement                                 | What changed and why                                                                                                                                                                                                                                             |
 | ------------------------------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unreleased (main)                    | `>=24.16.0 <25 \|\| >=26.1.0`                    | Restores the pre-security compatibility floors. Node 24.22.1/26.12.1 remain strongly recommended; update and security audit warn instead of refusing compatible older Node. SQLite safety checks and Bun 1.4.4 remain unchanged.                                 |
+| v2026.10.10                          | `>=24.16.0 <25 \|\| >=26.1.0`                    | Restores the pre-security compatibility floors. Node 24.22.1/26.12.1 remain strongly recommended; update and security audit warn instead of refusing compatible older Node. SQLite safety checks and Bun 1.4.4 remain unchanged.                                 |
 | v2026.10.6 and v2026.9.34            | `>=24.22.1 <25 \|\| >=26.12.1`                   | Requires the eMudhra compromised-key rejection releases, including for builds whose SQLite capability check passes. Preserves diagnostics/update recovery, SQLite safety checks, and well-formed future-major development labels. Node 22/23/25 remain excluded. |
 | v2026.9.3                            | `>=24.16.0 <25 \|\| >=26.1.0`                    | Raises the Node 24 floor and drops Node 22 and 25 to prevent embedded-NUL TEXT truncation; Node 23 remains excluded. Official Node-based support for macOS 11–13.4 and Linux ARMv7 provisioning ends. #140672                                                    |
 | v2026.8.2                            | `>=22.22.3 <23 \|\| >=24.15.0 <25 \|\| >=25.9.0` | Preserves supported RPM-owned Node packages with unsafe system SQLite and provisions a separate user-space runtime. The numeric range and loaded-library safety requirement stay unchanged. #134166                                                              |

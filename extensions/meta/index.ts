@@ -55,8 +55,6 @@ export default defineSingleProviderPluginEntry({
     wrapSimpleCompletionStreamFn: wrapMetaProviderStream,
     wrapStreamFn: wrapMetaProviderStream,
     resolveThinkingProfile: (context) => {
-      // Some control-plane callers have no runtime catalog. Fall back to the
-      // process-stable manifest so those paths retain the same model policy.
       const catalogModel = META_REASONING_MODELS.get(context.modelId.toLowerCase());
       if (!(context.reasoning ?? catalogModel?.reasoning)) {
         return undefined;
@@ -71,7 +69,6 @@ export default defineSingleProviderPluginEntry({
         context.agentRuntime === "muse" && context.modelProfileDefaultThinkingLevel !== undefined
           ? profile.levels.find(({ id }) => id === context.modelProfileDefaultThinkingLevel)?.id
           : undefined;
-      // The legacy High fallback still owns requests such as explicit Adaptive.
       return requestedDefaultLevel !== undefined &&
         context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
         efforts?.some((effort) => effort === requestedDefaultLevel)

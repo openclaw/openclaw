@@ -41,7 +41,6 @@ function publicFailureKey(event: ExporterHealthUpdate): string {
   return `${event.reason ?? "unspecified"}\u0000${event.errorCategory ?? "unknown"}`;
 }
 
-/** Owns route transitions so one producer cannot recover another producer's failure. */
 export function createExporterHealthEventEmitter(publish: (event: ExporterHealthUpdate) => void) {
   const failures = new Map<string, Map<FailureReason, ExporterHealthUpdate>>();
   return (event: ExporterHealthUpdate) => {
@@ -79,7 +78,6 @@ export function createExporterHealthEventEmitter(publish: (event: ExporterHealth
   };
 }
 
-/** Coalesces private transport transitions into the shipped signal-level public stream. */
 export function createPublicExporterHealthEventEmitter(
   publish: (event: PublicExporterHealthUpdate) => void,
 ) {
@@ -140,10 +138,6 @@ export function createPublicExporterHealthEventEmitter(
   };
 }
 
-/**
- * Observes the exporter result callback, which runs only after the OTLP
- * transport has exhausted dependency-owned retries.
- */
 export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExporter>(
   exporter: TExporter,
   params: {
@@ -182,8 +176,6 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
         resultCallback(result);
       });
     } catch (error) {
-      // The delegate serializes before creating its transport promise, so that
-      // path can throw without invoking the result callback.
       if (!dependencyCallbackInvoked) {
         emit("failure", "export_failed", error);
       }

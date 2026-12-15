@@ -1,4 +1,3 @@
-// Bounded media inspection and writes share the Doctor migration owner's row reader.
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -55,7 +54,6 @@ function* mediaEventBatches(params: {
     .orderBy("session_id", "asc")
     .orderBy("seq", "asc");
   if (params.table === "transcript_events" && !params.legacyTextStorage) {
-    // Archived sessions were absent from this hot-row repair before navigation retention.
     query = query.where((eb) =>
       eb.not(
         eb.exists(
@@ -70,8 +68,6 @@ function* mediaEventBatches(params: {
   let rows: Array<{ event_json: string; seq: number; session_id: string }> = [];
   let bytes = 0;
   let renewedAt = performance.now();
-  // Rewrites preserve the scan's primary key. Retain at most a byte-bounded
-  // batch plus one incoming row; a giant historical row is processed alone.
   for (const row of iterateSqliteQuerySync(params.database, query)) {
     if (performance.now() - renewedAt >= 1_000) {
       renewAgentDatabaseMaintenanceAuthorityIfPresent();
@@ -137,7 +133,6 @@ export async function mediaRowsNeedMigration(
         if (changed) {
           return true;
         }
-        // Inspection yields between bounded batches; native mutations stay in their transaction.
         await nextTurn();
         options.signal?.throwIfAborted();
       }

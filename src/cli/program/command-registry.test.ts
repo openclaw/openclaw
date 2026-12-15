@@ -2,7 +2,6 @@ import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import type { ProgramContext } from "./context.js";
 
-// Keep lazy imports focused on registry wiring, not the heavy registrars.
 function registerNames(program: Command, ...names: string[]) {
   for (const name of names) {
     program.command(name);

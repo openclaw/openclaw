@@ -1,5 +1,3 @@
-// Synthetic owner retention, not Gateway traffic or provider latency.
-// Run with node --import ./scripts/tsx.mjs; no operator state or external services.
 import assert from "node:assert/strict";
 import childProcess, { ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -90,7 +88,6 @@ if (site === "voice") {
     };
     return child;
   };
-  // Exercise the actual capture callback and public pull/stop commands with synthetic I/O.
   let spawns = 0;
   const spawn = mock.method(childProcess, "spawn", () => createProcess(++spawns === 2));
   syncBuiltinESMExports();

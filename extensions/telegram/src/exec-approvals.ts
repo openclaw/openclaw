@@ -113,7 +113,6 @@ const telegramExecApprovalProfile = createChannelExecApprovalProfileAsync({
   resolveApprovers: getTelegramExecApprovalApprovers,
   isTargetRecipient: isTelegramExecApprovalTargetRecipient,
   matchesRequestAccount: matchesTelegramRequestAccount,
-  // Telegram session keys often carry the only stable agent ID for approval routing.
   fallbackAgentIdFromSessionKey: true,
   requireClientEnabledForLocalPromptSuppression: false,
 });

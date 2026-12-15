@@ -23,7 +23,6 @@ it("fades only overflowing names and updates fixed-width rename tooltips", async
       />
     </div>
   ));
-  // Keep rename width fixed so tooltip updates cannot rely on a resize.
   view.container.style.fontFamily = "monospace";
   const label = view.container.querySelector<HTMLElement>(".chat-details-people__name")!;
   await document.fonts.ready;

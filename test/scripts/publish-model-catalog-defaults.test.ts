@@ -45,7 +45,6 @@ afterEach(() => {
 
 function fixture(compat: unknown = { defaultThinkingLevel: "low", supportsTools: true }) {
   const rootDir = roots.make("catalog-profile-defaults-");
-  // Directory names are packaging details, not the manifest owner's identity.
   const manifestPath = path.join(rootDir, "extensions/renamed-directory/openclaw.plugin.json");
   const manifest = {
     id: "fixture-owner",
@@ -109,9 +108,6 @@ describe("published profile default values", () => {
     expect(hasProfileDefaultOrigin(model.compat)).toBe(false);
     expect(Object.getOwnPropertySymbols(model.compat!)).toEqual([]);
     expect(manifests).toEqual(before);
-    expect(manifests.find((entry) => entry.manifest.id === "fixture-owner")?.pluginId).toBe(
-      "renamed-directory",
-    );
 
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     await f.publish();

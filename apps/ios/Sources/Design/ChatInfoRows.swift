@@ -45,15 +45,9 @@ struct ChatInfoSection<Trailing: View, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // The link rides on the title's baseline without changing the header's height.
-            Text(self.title).font(OpenClawType.footnoteSemiBold).foregroundStyle(OpenClawBrand.textSecondary)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay(alignment: Alignment(horizontal: .trailing, vertical: .firstTextBaseline)) { self.trailing() }
-                .padding(.horizontal, 16)
+        ChatSection(self.title, trailing: self.trailing) {
             self.content().frame(maxWidth: .infinity, alignment: .leading)
-                .background(OpenClawBrand.surfaceRaised, in: .rect(cornerRadius: 24))
+                .chatSectionSurface(OpenClawBrand.surfaceRaised)
         }
     }
 }
@@ -102,7 +96,10 @@ struct ChatInfoDiscoveryRow: View {
     }
 
     private var row: some View {
-        ChatInfoIconRow(symbol: self.symbol, tint: OpenClawBrand.textTertiary) {
+        ChatInfoIconRow(
+            symbol: self.state == .failed ? "exclamationmark.circle" : self.symbol,
+            tint: OpenClawBrand.textTertiary)
+        {
             // Both text assemblies participate in measurement; a slow/failed read never moves the next heading.
             ZStack(alignment: .leading) {
                 let empty = VStack(alignment: .leading, spacing: 2) {
@@ -163,36 +160,17 @@ struct ChatInfoContext: View {
     let usage: OpenClawChatContextUsage
     let canCompact: Bool
     let compact: () -> Void
+    let open: () -> Void
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let layout = self.type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) :
             AnyLayout(HStackLayout(alignment: .center, spacing: 14))
         layout {
-            HStack(spacing: 14) {
-                if let fraction = self.usage.fractionUsed {
-                    ZStack {
-                        Circle().stroke(OpenClawBrand.selection, lineWidth: 5)
-                        Circle().trim(from: 0, to: fraction).stroke(OpenClawBrand.textStrong, lineWidth: 5)
-                            .rotationEffect(.degrees(-90))
-                    }.frame(width: 25, height: 25).padding(2.5).accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    let count = ChatCompactTokenCountFormatter.string(Double(self.usage.usedTokens))
-                    if let percent = self.usage.percentUsed {
-                        Text(verbatim: String(format: String(localized: "%lld%% used"), percent))
-                            .font(OpenClawType.body)
-                    }
-                    if let total = self.usage.contextWindowTokens {
-                        let window = ChatCompactTokenCountFormatter.string(Double(total))
-                        Text(verbatim: String(format: String(localized: "%@ of %@ tokens"), count, window))
-                            .font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
-                    } else {
-                        Text(verbatim: String(format: String(localized: "%@ tokens used"), count))
-                            .font(OpenClawType.body)
-                    }
-                }.fixedSize(horizontal: false, vertical: true)
-            }.accessibilityElement(children: .combine)
+            Button(action: self.open) { self.summary.contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("Shows what fills the context"))
+                .accessibilityIdentifier("chat-info-context-open")
             if !self.type.isAccessibilitySize { Spacer(minLength: 0) }
             Button(action: self.compact) {
                 Text("Compact").font(OpenClawType.subheadMedium).padding(.horizontal, 15).padding(.vertical, 7)
@@ -201,5 +179,32 @@ struct ChatInfoContext: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+    }
+
+    private var summary: some View {
+        HStack(spacing: 14) {
+            if let fraction = self.usage.fractionUsed {
+                ZStack {
+                    Circle().stroke(OpenClawBrand.selection, lineWidth: 5)
+                    Circle().trim(from: 0, to: fraction).stroke(OpenClawBrand.textStrong, lineWidth: 5)
+                        .rotationEffect(.degrees(-90))
+                }.frame(width: 25, height: 25).padding(2.5).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                let count = ChatCompactTokenCountFormatter.string(Double(self.usage.usedTokens))
+                if let percent = self.usage.percentUsed {
+                    Text(verbatim: String(format: String(localized: "%lld%% used"), percent))
+                        .font(OpenClawType.body)
+                }
+                if let total = self.usage.contextWindowTokens {
+                    let window = ChatCompactTokenCountFormatter.string(Double(total))
+                    Text(verbatim: String(format: String(localized: "%@ of %@ tokens"), count, window))
+                        .font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
+                } else {
+                    Text(verbatim: String(format: String(localized: "%@ tokens used"), count))
+                        .font(OpenClawType.body)
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
     }
 }

@@ -28,8 +28,6 @@ function formatErrorStack(error) {
   return String(error);
 }
 
-// The exec supervisor or runCommandBuffered owns descendant-tree cancellation.
-// This SDK bridge must stay alive for close; exiting the launcher is not that join.
 export function forwardSignals(spawned, options = {}) {
   let exitTimer;
   let forcedExitCode;
@@ -38,20 +36,15 @@ export function forwardSignals(spawned, options = {}) {
     const listener = () => {
       try {
         spawned.kill(signal);
-      } catch {
-        // The sandbox may already be closing.
-      }
+      } catch {}
       if (exitTimer) {
         return;
       }
       exitTimer = (options.setTimeout ?? setTimeout)(() => {
         forcedExitCode = signalExitCode(signal);
-        // Reap the owned sandbox, not this launcher or its pending output.
         try {
           spawned.kill("SIGKILL");
-        } catch {
-          // Completion still belongs to the sandbox's close notification.
-        }
+        } catch {}
       }, options.exitGraceMs ?? FORWARDED_SIGNAL_EXIT_GRACE_MS);
       exitTimer?.unref?.();
     };
@@ -87,7 +80,6 @@ function bridgeStdio(pty) {
 }
 
 function bridgeChildProcess(child) {
-  // pipe owns backpressure; leave process output open for natural final draining.
   child.stdout?.pipe(process.stdout, { end: false });
   child.stderr?.pipe(process.stderr, { end: false });
   if (child.stdin) {
@@ -109,7 +101,6 @@ async function attachPtyProcess(spawned) {
   const signals = forwardSignals(spawned);
   let exitSubscription;
   try {
-    // node-pty emits onExit after its terminal output socket closes.
     const { exitCode, signal } = await new Promise((resolve) => {
       exitSubscription = spawned.onExit(resolve);
     });
@@ -131,7 +122,6 @@ async function attachChildProcess(spawned) {
     failure = error;
   };
   spawned.on("error", onError);
-  // EPIPE is normal when a sandbox finishes before the invoking input producer.
   const onInputError = (error) => {
     if (error.code !== "EPIPE") {
       failure = error;

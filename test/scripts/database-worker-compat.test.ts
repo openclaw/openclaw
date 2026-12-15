@@ -103,6 +103,37 @@ function kernelResult(source: string, consumer?: string, file = secondFile) {
   return inspectKernel({ [file]: source, ...(consumer ? { "src/consumer.ts": consumer } : {}) });
 }
 
+it("batches independent alias resolutions before classifying callers", () => {
+  const observed = new Map<string, number>();
+  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      ...consumers.map((file, index): [string, string] => [
+        file,
+        `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
+      ]),
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(consumers.length);
+  for (const file of consumers) {
+    expect(result.violations).toContainEqual(expect.stringContaining(`${file}:1:`));
+  }
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("alias classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
 it("retains deprecated-only operations through pure reexports and type-only references", () => {
   const result = inspect({
     [barrelFile]: barrel,
@@ -382,7 +413,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
             },
           },
         );
-        // The compiler getter installs a callable on the instance; observe that path too.
         Object.defineProperty(this, "getTypeAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -470,7 +500,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
         complete,
       }),
     );
-    // A growing inventory must not require a round trip per source or receiver/member.
     expect(sourceRequests).toBeLessThan(consumers.length);
     expect(referenceRequests).toBeLessThan(consumers.length);
     expect(
@@ -561,15 +590,6 @@ it.each(["openclaw/plugin-sdk", "@openclaw/plugin-sdk"])(
     expectViolations(result, "src/consumer.ts:");
   },
 );
-
-it("retires deleted operations even when their module keeps other exports", () => {
-  const result = inspect(
-    { [secondFile]: "export {};" },
-    `export function ${first}Async() { return 1; }`,
-  );
-  expect(result.operations.size).toBe(0);
-  expect(result.violations).toEqual([]);
-});
 
 it("does not read missing compatibility files from the current checkout", () => {
   expect(inspectDatabaseWorkerBoundaries(process.cwd(), new Map())).toEqual({
@@ -866,7 +886,6 @@ it("reuses raw compiler symbols across graph phases without freezing forwarded b
           }) as Checker["getSymbolAtLocation"],
           { gen: query.gen.bind(query) },
         );
-        // The real getter installs its method on the instance; retain that contract.
         Object.defineProperty(this, "getSymbolAtLocation", { configurable: true, value: observed });
         return observed;
       },

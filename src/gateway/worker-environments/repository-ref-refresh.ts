@@ -9,7 +9,6 @@ import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js
 import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 
-/** Refresh only an origin tracking ref; activation and editing never wait for the fetch. */
 export async function refreshRepositoryRefs(params: {
   identity: WorkerSessionPlacementIdentity & { readNativeCredential?: GitHubCredentialReader };
   placements: WorkerSessionPlacementStore;

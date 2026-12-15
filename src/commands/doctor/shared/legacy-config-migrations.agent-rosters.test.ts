@@ -14,7 +14,6 @@ const params = (temperature: number, legacy = true) => ({
 });
 const compat = { thinkingFormat: "qwen-chat-template" };
 
-// Default params must not create the inherited-agent case's model row.
 it.each([true, false])("creates Qwen provider ancestors (default params=%s)", (fromDefaults) => {
   const defaults = {
     model: "vllm/Qwen/selected@local",

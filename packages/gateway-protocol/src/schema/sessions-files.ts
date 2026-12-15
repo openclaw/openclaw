@@ -11,10 +11,8 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Session file grouping used by the Control UI session workspace rail. */
 export const SessionFileKindSchema = stringLiteralUnion(["modified", "read"]);
 
-/** Session relevance marker for browser entries. */
 export const SessionFileRelevanceSchema = stringLiteralUnion(["modified", "read", "mixed"]);
 
 export const SessionFileContentEncodingSchema = stringLiteralUnion(["utf8", "base64"]);
@@ -27,7 +25,6 @@ const SessionFileHashSchema = Type.String({
   pattern: "^[a-f0-9]{64}$",
 });
 
-/** One file path referenced by a session transcript. */
 export const SessionFileEntrySchema = closedObject({
   path: NonEmptyString,
   workspacePath: Type.Optional(NonEmptyString),
@@ -52,7 +49,6 @@ export const SessionFileBrowserEntrySchema = closedObject({
   updatedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
-/** Folder listing or search result rooted at the session workspace. */
 export const SessionFileBrowserResultSchema = closedObject({
   path: Type.String(),
   parentPath: Type.Optional(Type.String()),
@@ -61,7 +57,6 @@ export const SessionFileBrowserResultSchema = closedObject({
   truncated: Type.Optional(Type.Boolean()),
 });
 
-/** Lists files touched by a session transcript. */
 export const SessionsFilesListParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -69,17 +64,14 @@ export const SessionsFilesListParamsSchema = closedObject({
   search: Type.Optional(Type.String()),
 });
 
-/** File references visible in one session workspace. */
 export const SessionsFilesListResultSchema = closedObject({
   sessionKey: NonEmptyString,
   root: Type.Optional(NonEmptyString),
-  /** Whether the session workspace directory is inside a git checkout; absent when the workspace root is unknown or the gateway predates the field. */
   gitCheckout: Type.Optional(Type.Boolean()),
   files: Type.Array(SessionFileEntrySchema),
   browser: Type.Optional(SessionFileBrowserResultSchema),
 });
 
-/** Reads one session-referenced file by path. */
 const sessionFilePathProperties = {
   sessionKey: NonEmptyString,
   path: NonEmptyString,
@@ -108,13 +100,11 @@ const sessionFileStatPathSchema = Type.String({
   maxLength: SESSIONS_FILES_STAT_PATH_MAX_CHARS,
 });
 
-/** One transcript file reference; messageEntryId selects that message's historical workspace. */
 const SessionFileStatReferenceSchema = closedObject({
   path: sessionFileStatPathSchema,
   messageEntryId: Type.Optional(NonEmptyString),
 });
 
-/** Checks which transcript file references `sessions.files.get` would open, using at most a one-byte admission read. */
 export const SessionsFilesStatParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -124,10 +114,6 @@ export const SessionsFilesStatParamsSchema = closedObject({
   }),
 });
 
-/**
- * Index-aligned with the request. `unknown` means the Gateway cannot answer without reading
- * the file; clients keep the link.
- */
 export const SessionsFilesStatResultSchema = closedObject({
   sessionKey: NonEmptyString,
   files: Type.Array(
@@ -139,7 +125,6 @@ export const SessionsFilesStatResultSchema = closedObject({
   ),
 });
 
-/** Original bytes use a connection-bound HTTP grant, independent of preview limits. */
 export const SessionsFilesDownloadParamsSchema = closedObject(
   SessionsFilesGetParamsSchema.properties,
 );
@@ -159,7 +144,6 @@ const sessionFileAssetRefSchema = Type.String({
   maxLength: SESSIONS_FILES_ASSET_REF_MAX_CHARS,
 });
 
-/** Reads relative HTML resources under the session's current file-read authority. */
 export const SessionsFilesAssetsParamsSchema = closedObject({
   ...SessionsFilesGetParamsSchema.properties,
   refs: Type.Array(sessionFileAssetRefSchema, { maxItems: SESSIONS_FILES_ASSETS_MAX_REFS }),
@@ -187,7 +171,6 @@ export const SessionsFilesAssetsResultSchema = closedObject({
   ),
 });
 
-/** A bounded authored-CSP preview; resources retain the issuing reader's authority. */
 export const SessionsFilesPreviewParamsSchema = closedObject({
   ...SessionsFilesGetParamsSchema.properties,
   html: Type.String({ maxLength: CANVAS_DOCUMENT_PREVIEW_MAX_BYTES }),
@@ -209,7 +192,6 @@ export const SessionsFilesPreviewReleaseResultSchema = closedObject({
   released: Type.Boolean(),
 });
 
-/** Overwrites an existing file with content and optional managed-source preconditions. */
 export const SessionsFilesSetParamsSchema = closedObject({
   ...sessionFilePathProperties,
   expectedSource: Type.Optional(SessionFileSourceSchema),
@@ -219,7 +201,6 @@ export const SessionsFilesSetParamsSchema = closedObject({
 
 export const SessionsFilesSetResultSchema = closedObject(SessionsFilesGetResultSchema.properties);
 
-/** Opens a session workspace on the Gateway host without accepting a client path. */
 export const SessionsFilesRevealParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),

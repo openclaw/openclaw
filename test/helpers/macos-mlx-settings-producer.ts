@@ -1,4 +1,3 @@
-// Identical test overlay runs with each revision's own loader and dependencies.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

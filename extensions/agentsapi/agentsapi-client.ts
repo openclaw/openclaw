@@ -70,7 +70,6 @@ const artifactSchema = z.looseObject({
   size_bytes: z.number().int().nonnegative().safe(),
 });
 const textPartSchema = z.looseObject({ type: z.string(), text: z.string().optional() });
-// Validate native correlation and projection fields while retaining complete payloads.
 const itemSchema = z.looseObject({
   id: z.string(),
   type: z.string(),
@@ -151,7 +150,6 @@ export type AgentsApiFunctionResult =
   | { success: true; output: string }
   | { success: false; error: string };
 
-/** The SDK owns the wire protocol; OpenClaw retains native session authority. */
 export class AgentsApiClient {
   private readonly sessions: OpenAI["beta"]["agents"]["sessions"];
   private readonly environments: OpenAI["beta"]["agents"]["environments"];
@@ -163,9 +161,7 @@ export class AgentsApiClient {
   ) {
     const agents = new OpenAI({
       apiKey,
-      // Ignore OPENAI_BASE_URL while retaining the SDK's official endpoint default.
       baseURL: null,
-      // SDK retry backoff ignores aborts; preserve the harness's operation deadlines.
       maxRetries: 0,
       defaultHeaders: {
         Authorization: `Bearer ${apiKey}`,
@@ -231,7 +227,6 @@ export class AgentsApiClient {
     const session = await this.sessions.create(body, {
       signal,
       headers: { "Idempotency-Key": randomUUID() },
-      // The SDK body override forwards new tool types/options before its types catch up.
       body: { ...body, agent: { ...body.agent, tools } },
     });
     this.assertCurrent();
@@ -277,7 +272,6 @@ export class AgentsApiClient {
       {
         signal,
         headers: { "Idempotency-Key": randomUUID() },
-        // The API supports agent updates; this SDK version types only metadata.
         body: { agent: { reasoning: { effort: effort ?? null } } },
       },
     );
@@ -326,7 +320,6 @@ export class AgentsApiClient {
         session.environment.type === "self_hosted" &&
         action.environment_id === session.environment.id
       ) {
-        // The operator owns connecting the external executor.
         continue;
       }
       if (action.type !== "function_call") {
@@ -561,7 +554,6 @@ export class AgentsApiClient {
 
   async cancel(sessionId: string, signal: AbortSignal): Promise<void> {
     await this.submitEvents(sessionId, [{ type: "agent.session.input.cancel" }], signal);
-    // The input acknowledgement is not a settlement barrier for hosted work.
     while (true) {
       const session = await this.session(sessionId, signal);
       if (session.status === "idle" || session.status === "failed") {
@@ -597,7 +589,6 @@ export class AgentsApiClient {
     events: EventCreateParams["events"],
     signal: AbortSignal,
   ): Promise<void> {
-    // Retry this submission, not a new turn: its payload and key must stay together.
     const params: EventCreateParams = { events, "Idempotency-Key": randomUUID() };
     await retryAsync(
       async () => {

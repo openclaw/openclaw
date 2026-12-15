@@ -26,7 +26,6 @@ export async function createLegacyAuditStateSnapshotPlan(params: {
   onProgress?: ReportBackupProgress;
 }): Promise<BackupStateSnapshotPlan> {
   const stateDir = params.stateDir;
-  // Legacy audit reconciliation takes a source write lease, unlike private-image capture.
   if (params.preserveSourceArtifacts) {
     throw new Error(
       "Source-artifact-preserving backup requires legacy audit migration to finish before capture; no source write lease was acquired.",

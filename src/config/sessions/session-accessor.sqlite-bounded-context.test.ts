@@ -209,7 +209,6 @@ it("keeps bounded hydration identical with complete, partial and absent active f
     type: "leaf",
     id: "switch",
     parentId: "newest",
-    // Leaf selection cannot cross the latest reset boundary.
     targetId: "fresh",
   });
   await compare(["reset", "fresh"]);
@@ -370,7 +369,6 @@ it.for([false, true])(
       (database) => {
         clearHistoryNavigation(database, scope.sessionId);
         if (unindexedHeader) {
-          // Imported headers can lack identity ownership while later messages are indexed.
           database.db
             .prepare(
               "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
@@ -399,7 +397,6 @@ it.for([false, true])(
       );
       expect(eventIds(context.events)).toEqual([scope.sessionId, "tail"]);
       expect(context).toMatchObject({ totalEvents: 17, truncated: true });
-      // The imported-prefix path needs the immediate predecessor's logical parent ID.
       expect(unrelatedParses).toBeLessThanOrEqual(unindexedHeader ? 1 : 0);
     } finally {
       database.database.close();
@@ -638,7 +635,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
     eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
   );
   const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
-  // Charging every checkpoint fills this budget before the summary or the restart marker.
   const context = readContext(
     scope,
     budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
@@ -658,7 +654,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(context.serializedBytes).toBe(serializedBytes(context.events));
   expect(context.truncated).toBe(false);
 
-  // Rows after the summary alone exceed this budget; the summary still outranks them.
   const tight = readContext(
     scope,
     budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
@@ -862,7 +857,6 @@ it.for(["json", "sql", "compressed", "consumer"] as const)(
       parseFailure = error;
     }
     if (failureKind !== "consumer") {
-      // The connection-local view corrupts reads without changing canonical rows or projections.
       database.db.exec(`CREATE TEMP VIEW transcript_events AS
         SELECT event.session_id, event.seq, event.created_at,
           CASE WHEN identity.event_id = 'middle' AND ${failureKind === "compressed" ? 1 : 0}

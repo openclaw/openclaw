@@ -5,7 +5,6 @@ import type { SessionEntryReadScope, SessionEntrySummary } from "./session-acces
 import { captureSessionEntryReadScope } from "./session-entry-read-request.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 
-/** Lists direct child rows without cloning or rebuilding the complete session store. */
 export async function listSessionChildEntriesReadOnly(
   scope: SessionEntryReadScope,
   parentSessionKeys: readonly string[] = [scope.sessionKey],

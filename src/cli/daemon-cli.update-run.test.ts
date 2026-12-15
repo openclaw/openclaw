@@ -54,8 +54,6 @@ async function finishFromPublishedDriver(
   options: { env: NodeJS.ProcessEnv },
 ): Promise<void> {
   const entry = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.daemon);
-  // Published managed drivers call this stable export without awaiting it.
-  // Their child exits naturally after the finalizer settles the ledger.
   const result = await runCliProcessChild({
     nodeArgs: [
       ...resolveRuntimeWorkerArgv(entry).slice(0, -1),

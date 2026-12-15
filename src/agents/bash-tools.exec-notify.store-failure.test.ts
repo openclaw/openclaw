@@ -44,6 +44,7 @@ it("delivers a finished command's result when its owed row cannot be stored", as
       notifyOnExit: true,
       notifyOnExitEmptySuccess: true,
       exitCode: 0,
+      startedByRunId: "launch-A",
     });
     try {
       await prepareExecExitNotification(process, false, false);
@@ -51,13 +52,14 @@ it("delivers a finished command's result when its owed row cannot be stored", as
 
       await maybeNotifyOnExit(process, "completed", false);
 
-      // The store failure is not the user's loss: the result still wakes its chat, once.
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(enqueue.mock.calls[0]?.[0]).toContain("Exec completed");
       expect(enqueue.mock.calls[0]?.[1]).toMatchObject({
         agentId: "main",
         sessionKey,
         source: "exec",
+        sourceRunId: "launch-A",
+        execResultStored: false,
       });
     } finally {
       resetProcessRegistryForTests();

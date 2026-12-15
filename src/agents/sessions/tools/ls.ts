@@ -15,10 +15,6 @@ import { DEFAULT_MAX_BYTES } from "./truncate.js";
 
 const DEFAULT_LIMIT = 500;
 
-/**
- * Pluggable operations for the ls tool.
- * Override these to delegate directory listing to remote systems (for example SSH).
- */
 export interface LsOperations {
   readDirectory: (
     absolutePath: string,
@@ -41,7 +37,6 @@ function formatLsContinuation(after: string): string {
 export function createLsTool(
   cwd: string,
   options?: {
-    /** Custom operations for directory listing. Default: local filesystem */
     operations?: LsOperations;
     modelBudget?: ToolResultBudget;
   },
@@ -89,8 +84,6 @@ export function createLsTool(
             lines.push(line);
             content = candidate;
           }
-          // Complete final pages need no footer. Reserve continuation only after
-          // selection, and advance past only the entries that remain visible.
           while (lines.length > 0) {
             const nextAfter =
               lines.length < entries.length ? entries[lines.length - 1]!.name : undefined;

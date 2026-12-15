@@ -1,14 +1,14 @@
-/**
- * Plans root and plugin-owned model catalog writes. Setup and doctor flows use
- * this module to merge implicit provider discovery, explicit config, and
- * preserved secrets before touching models.json.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import {
+  capturedServingLimits,
+  getProviderCatalogRefresh,
+} from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
 import {
@@ -20,17 +20,31 @@ import { isRecord } from "../utils.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
+  type ConfiguredModelSources,
+  type InheritedRoutes,
+  restorePluginModelSources,
+} from "./model-catalog-json.js";
+import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
+import {
   buildSourceModelFields,
   findUnwritableProviderReason,
+  mergeProviderModels,
   mergeProviders,
   mergeWithExistingProviderSecrets,
+  normalizeProviderMapKeys,
   type ExistingProviderConfig,
+  type SourceModelFields,
 } from "./models-config.merge.js";
 import {
   materializeConfiguredProviderCatalogModels,
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
-import { resolveImplicitProviders } from "./models-config.providers.implicit.js";
+import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
+import {
+  type DiscoveredCatalogs,
+  resolveImplicitProviders,
+} from "./models-config.providers.implicit.js";
 import { resolveProviderPluginLookupKey } from "./models-config.providers.policy.lookup.js";
 import type { SecretDefaults } from "./models-config.providers.secret-helpers.js";
 import {
@@ -95,7 +109,6 @@ async function normalizeProviders(params: {
     if (normalizedKey !== key) {
       mutated = true;
     }
-    // Only authored fields inherit loader facts; plugin-discovered inputs keep their own syntax.
     const sourceProvider = sourceProviders.get(normalizeProviderId(normalizedKey));
     const source =
       sourceProvider && params.sourceConfigForSecrets
@@ -130,10 +143,6 @@ async function normalizeProviders(params: {
       secretRefManagedProviders: params.secretRefManagedProviders,
     });
 
-    // Reverse-lookup: if apiKey looks like a resolved secret value (not an env
-    // var name), check whether it matches the canonical env var for this provider.
-    // This prevents resolveConfigEnvVars()-resolved secrets from being persisted
-    // to models.json as plaintext.
     normalizedProvider = normalizeResolvedEnvApiKey({
       providerKey: normalizedKey,
       provider: normalizedProvider,
@@ -176,8 +185,6 @@ async function normalizeProviders(params: {
 
     const existing = next[normalizedKey];
     if (existing) {
-      // Keep deterministic behavior if users accidentally define duplicate
-      // provider keys that only differ by surrounding whitespace.
       mutated = true;
       next[normalizedKey] = {
         ...existing,
@@ -214,31 +221,24 @@ export type PreparedModelsConfigContext = Readonly<{
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
 }>;
 
-/**
- * Planned models.json result. When present, pluginCatalogWrites is the complete
- * replacement set; omission means the plan is non-authoritative for plugin catalogs.
- */
 type ModelsJsonPlan =
   | {
       action: "skip" | "noop";
       pluginCatalogWrites?: Record<string, string>;
-      /** Registry rejection reasons for providers omitted from this plan. */
       skippedProviders?: string[];
     }
   | {
       action: "write";
       contents: string;
       pluginCatalogWrites?: Record<string, string>;
-      /** Registry rejection reasons for providers omitted from this plan. */
       skippedProviders?: string[];
     };
 
-/** Resolves providers for models.json. */
 async function resolveProvidersForModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
-  discoveredProviderPluginIds: Map<string, string>;
-}): Promise<Record<string, ProviderConfig>> {
+  discoveredCatalogs: DiscoveredCatalogs;
+}) {
   const { context } = params;
   const { agentDir, env } = context;
   const explicitProviders = stripBlankProviderBaseUrls(
@@ -251,11 +251,9 @@ async function resolveProvidersForModelsJson(params: {
     ? { ...context.cfg, models: { ...context.cfg.models, providers: explicitProviders } }
     : context.cfg;
   const sourceModelFields = buildSourceModelFields(explicitProviders);
-  // When models.mode is "replace" the user opts out of provider discovery, so
-  // skip the (potentially slow) implicit-provider resolver entirely and return
-  // only the explicit providers.
+  const declarations = normalizeProviderMapKeys(explicitProviders);
   if (cfg.models?.mode === "replace") {
-    return mergeProviders({ implicit: {}, explicit: explicitProviders });
+    return { providers: declarations, declarations, sourceModelFields };
   }
   const implicitProviders = await resolveImplicitProviders({
     agentDir,
@@ -274,13 +272,14 @@ async function resolveProvidersForModelsJson(params: {
     providerDiscoveryTimeoutMs: context.providerDiscoveryTimeoutMs,
     providerDiscoveryEntriesOnly: context.providerDiscoveryEntriesOnly === true,
     onProviderCatalogOutcome: context.onProviderCatalogOutcome,
-    discoveredProviderPluginIds: params.discoveredProviderPluginIds,
+    discoveredCatalogs: params.discoveredCatalogs,
   });
-  return mergeProviders({
+  const providers = mergeProviders({
     implicit: implicitProviders,
-    explicit: explicitProviders,
+    explicit: declarations,
     sourceModelFields,
   });
+  return { providers, declarations, sourceModelFields };
 }
 
 function stripBlankProviderBaseUrls(
@@ -300,27 +299,113 @@ function stripBlankProviderBaseUrls(
   return mutated ? next : providers;
 }
 
-function resolveProvidersForMode(params: {
-  mode: NonNullable<ModelsConfig["mode"]>;
-  existingParsed: unknown;
-  providers: Record<string, ProviderConfig>;
-  secretRefManagedProviders: ReadonlySet<string>;
-}): Record<string, ProviderConfig> {
-  if (params.mode !== "merge") {
-    return params.providers;
+function withCustomContextWindows(id: string, provider: ProviderConfig): ProviderConfig {
+  const limits = capturedServingLimits(id);
+  if (!limits?.length) {
+    return provider;
   }
-  const existing = params.existingParsed;
-  if (!isRecord(existing) || !isRecord(existing.providers)) {
-    return params.providers;
+  const route = { api: "openai-completions", baseUrl: provider.baseUrl };
+  const windows = new Map<string, number>();
+  for (const limit of limits) {
+    if (!windows.has(limit.id) && modelTransportRoutesPhysicallyMatch(route, limit)) {
+      windows.set(limit.id, limit.tokens);
+    }
   }
-  return mergeWithExistingProviderSecrets({
-    nextProviders: params.providers,
-    existingProviders: existing.providers as Record<string, ExistingProviderConfig>,
-    secretRefManagedProviders: params.secretRefManagedProviders,
-  });
+  if (!windows.size) {
+    return provider;
+  }
+  const targets = new Set(servingContextDiscoveryModels(provider));
+  return {
+    ...provider,
+    models: provider.models.map((model) => {
+      const contextWindow = targets.has(model) && windows.get(model.id);
+      return contextWindow ? { ...model, contextWindow } : model;
+    }),
+  };
 }
 
-/** Plans root and plugin-owned model catalog writes for the current runtime. */
+function readExistingProviders(parsed: unknown): Record<string, ExistingProviderConfig> {
+  return isRecord(parsed) && isRecord(parsed.providers)
+    ? (parsed.providers as Record<string, ExistingProviderConfig>)
+    : {};
+}
+
+function reconcilePluginModels(
+  id: string,
+  saved: ProviderConfig,
+  current: ProviderConfig,
+  sources: ConfiguredModelSources,
+  inheritedRoutes: InheritedRoutes,
+  fresh?: { config: ProviderConfig; sourceModelFields: SourceModelFields },
+) {
+  const configured = new Map((fresh?.config ?? current).models?.map((model) => [model.id, model]));
+  const originals = sources.get(id);
+  const retained = saved.models.flatMap((row) => {
+    if (!isRecord(row) || typeof row.id !== "string") {
+      return [];
+    }
+    const inherited = inheritedRoutes.get(row);
+    const route = { api: row.api ?? saved.api, baseUrl: row.baseUrl ?? saved.baseUrl };
+    if (inherited?.api) {
+      delete row.api;
+    }
+    if (inherited?.baseUrl) {
+      delete row.baseUrl;
+    }
+    const matches = (target: ProviderConfig["models"][number], provider = current) =>
+      modelTransportRoutesPhysicallyMatch(route, {
+        api: target.api ?? provider.api,
+        baseUrl: target.baseUrl ?? provider.baseUrl,
+      });
+    let model = configured.get(row.id);
+    const originalMatches = matches(row);
+    if (model && (row.api || row.baseUrl)) {
+      model = { ...model, api: model.api ?? row.api, baseUrl: model.baseUrl ?? row.baseUrl };
+    }
+    const modelMatches = model ? matches(model) : originalMatches;
+    if (!originalMatches && !modelMatches) {
+      if (!fresh || !matches(row, fresh.config)) {
+        return [];
+      }
+      const { contextWindow: _window, contextTokens: _tokens, ...inventory } = row;
+      if (model) {
+        originals?.set(row.id, inventory);
+        return [];
+      }
+      return [inventory];
+    }
+    if (!model) {
+      return [row];
+    }
+    configured.set(row.id, model);
+    if (originals?.get(row.id) === null) {
+      originals.set(
+        row.id,
+        originalMatches
+          ? row
+          : {
+              ...row,
+              ...route,
+              inheritedRoute: { api: !row.api, baseUrl: !row.baseUrl },
+            },
+      );
+    }
+    return modelMatches ? [row] : [];
+  });
+  const { models } = mergeProviderModels(
+    { ...saved, models: retained },
+    { ...current, models: [...configured.values()] },
+    { providerId: id, modelIdMatching: "exact", sourceModelFields: fresh?.sourceModelFields },
+  );
+  if (fresh) {
+    return models;
+  }
+  const positions = new Map(saved.models.map((row, index) => [row?.id, index]));
+  return models.toSorted(
+    (a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity),
+  );
+}
+
 export async function planOpenClawModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
@@ -330,11 +415,11 @@ export async function planOpenClawModelsJson(params: {
 }): Promise<ModelsJsonPlan> {
   const { context } = params;
   const { cfg, agentDir, env } = context;
-  const discoveredProviderPluginIds = new Map<string, string>();
-  const providers = await resolveProvidersForModelsJson({
+  const discoveredCatalogs: DiscoveredCatalogs = new Map();
+  const { providers, declarations, sourceModelFields } = await resolveProvidersForModelsJson({
     context,
     ...(params.authStore ? { authStore: params.authStore } : {}),
-    discoveredProviderPluginIds,
+    discoveredCatalogs,
   });
 
   if (Object.keys(providers).length === 0) {
@@ -366,37 +451,63 @@ export async function planOpenClawModelsJson(params: {
         ? { manifestRegistry: providerPolicyManifestRegistry }
         : {}),
     });
-  // Configless auth-marker readers share the captured process metadata as well as policy hooks.
-  // A scoped inventory cannot supply their complete provider namespace.
   const normalizedProviders =
     (await (context.pluginMetadataSnapshot && providerPolicyManifestRegistry
       ? withPluginMetadataSnapshotScope(context.pluginMetadataSnapshot, normalize)
       : normalize())) ?? providers;
-  /** Recovers only generated providers; manual root declarations never enter this source. */
-  const existingPluginCatalogs = params.pluginCatalogs ?? [];
-  const generatedCatalogProviders: Record<string, unknown> = {};
-  for (const { pluginId, contents } of existingPluginCatalogs) {
+  const selected = mode === "merge" ? getProviderCatalogRefresh()?.providerIds : undefined;
+  const inheritedRoutes: InheritedRoutes = new WeakMap();
+  const generatedCatalogProviders: Record<string, ExistingProviderConfig> = {};
+  for (const { pluginId, contents } of params.pluginCatalogs ?? []) {
     const catalog = safeParseJsonRecord(contents);
     if (!catalog || !isRecord(catalog.providers)) {
       continue;
     }
-    Object.assign(
-      generatedCatalogProviders,
-      filterGeneratedPluginModelCatalogProviders({
-        catalogPluginId: pluginId,
-        config: context.cfg,
-        parsedCatalog: catalog,
-        pluginMetadataSnapshot: context.pluginMetadataSnapshot,
-        providers: catalog.providers,
-      }),
-    );
+    restorePluginModelSources(catalog, declarations, inheritedRoutes);
+    const accepted = filterGeneratedPluginModelCatalogProviders({
+      catalogPluginId: pluginId,
+      config: context.cfg,
+      parsedCatalog: catalog,
+      pluginMetadataSnapshot: context.pluginMetadataSnapshot,
+      providers: readExistingProviders(catalog),
+    });
+    Object.assign(generatedCatalogProviders, normalizeProviderMapKeys(accepted));
   }
-  const mergedProviders = resolveProvidersForMode({
-    mode,
-    existingParsed: { providers: generatedCatalogProviders },
-    providers: normalizedProviders,
-    secretRefManagedProviders,
-  });
+  const mergedProviders =
+    mode === "merge"
+      ? mergeWithExistingProviderSecrets({
+          nextProviders: normalizedProviders,
+          existingProviders: generatedCatalogProviders,
+          secretRefManagedProviders,
+        })
+      : normalizedProviders;
+  const configuredModelSources: ConfiguredModelSources = new Map();
+  if (mode === "merge") {
+    for (const [id, config] of Object.entries(declarations)) {
+      const current = mergedProviders[id];
+      if (!current) {
+        continue;
+      }
+      if (config.models?.length) {
+        configuredModelSources.set(id, new Map(config.models.map((model) => [model.id, null])));
+      }
+      const fresh = discoveredCatalogs.get(id)?.provider;
+      const saved =
+        fresh ?? (selected && !selected.includes(id) ? generatedCatalogProviders[id] : undefined);
+      if (!Array.isArray(saved?.models)) {
+        continue;
+      }
+      const models = reconcilePluginModels(
+        id,
+        saved,
+        current,
+        configuredModelSources,
+        inheritedRoutes,
+        fresh ? { config, sourceModelFields } : undefined,
+      );
+      mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
+    }
+  }
   const finalizeProviders = (candidateProviders: Record<string, ProviderConfig>) => {
     const normalized =
       normalizeProviderCatalogModelsForConfig(candidateProviders) ?? candidateProviders;
@@ -412,7 +523,6 @@ export async function planOpenClawModelsJson(params: {
     Object.keys(cfg.models?.providers ?? {}).map((providerId) => normalizeProviderId(providerId)),
   );
   const providersByOwner = finalizeProviders(mergedProviders);
-  // The model registry rejects a whole models.json for one invalid provider, so omit those.
   const skippedProviders = new Set<string>();
   const skippedRootProviderIds: string[] = [];
   const partitionMetadataSnapshot = context.pluginMetadataSnapshot;
@@ -420,8 +530,6 @@ export async function planOpenClawModelsJson(params: {
   const pluginProviders: Record<string, Record<string, ProviderConfig>> = {};
   for (const [providerId, provider] of Object.entries(providersByOwner)) {
     const normalizedId = normalizeProviderId(providerId);
-    // Discovery output belongs to the plugin that produced it even when the owner lookup fails
-    // (a scoped snapshot, or a hook alias no manifest claims); only config reaches the root file.
     const pluginId =
       resolvePluginModelCatalogOwnerPluginId({
         providerId,
@@ -429,8 +537,7 @@ export async function planOpenClawModelsJson(params: {
       }) ??
       (explicitProviderIds.has(normalizedId)
         ? undefined
-        : (discoveredProviderPluginIds.get(normalizedId) ??
-          // A generated CLI backend catalog stays with its plugin even when discovery skipped it.
+        : (discoveredCatalogs.get(normalizedId)?.pluginId ??
           resolvePluginModelCatalogOwnerPluginId({
             providerId,
             pluginMetadataSnapshot: partitionMetadataSnapshot,
@@ -452,20 +559,59 @@ export async function planOpenClawModelsJson(params: {
     pluginCatalog[providerId] = provider;
   }
   const pluginCatalogWrites = Object.fromEntries(
-    Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => [
-      encodePluginModelCatalogRelativePath(pluginId),
-      `${JSON.stringify({ generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers: catalogProviders }, null, 2)}\n`,
-    ]),
+    Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
+      const configuredOnlyModelIds: Record<string, string[]> = {};
+      const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
+      for (const id of Object.keys(catalogProviders)) {
+        const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
+        for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
+          if (source === null) {
+            (configuredOnlyModelIds[id] ??= []).push(modelId);
+          } else {
+            const { headers: _headers, ...metadata } = source;
+            defaults.set(
+              modelId,
+              normalizeModelCostForCatalog({
+                ...metadata,
+                name: metadata.name || undefined,
+                contextWindow: asPositiveFiniteNumber(metadata.contextWindow),
+                maxTokens: asPositiveFiniteNumber(metadata.maxTokens),
+              }),
+            );
+          }
+        }
+        if (defaults.size) {
+          pluginModelDefaults[id] = Object.fromEntries(defaults);
+        }
+      }
+      const catalog = {
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: catalogProviders,
+        ...(Object.keys(configuredOnlyModelIds).length ? { configuredOnlyModelIds } : {}),
+        ...(Object.keys(pluginModelDefaults).length ? { pluginModelDefaults } : {}),
+      };
+      return [
+        encodePluginModelCatalogRelativePath(pluginId),
+        `${JSON.stringify(catalog, null, 2)}\n`,
+      ];
+    }),
   );
-  // Root models.json is author-owned even when a plugin also owns that provider id.
-  const rootProviders = resolveProvidersForMode({
-    mode,
-    existingParsed: params.existingParsed,
-    providers: splitRootProviders,
-    secretRefManagedProviders,
-  });
-  // A skipped root entry replaces its stale file row, as a valid entry would. Entries only in
-  // the existing file are the user's data: a rewrite keeps them.
+  const rootProviders =
+    mode === "merge"
+      ? mergeWithExistingProviderSecrets({
+          nextProviders: splitRootProviders,
+          existingProviders: readExistingProviders(params.existingParsed),
+          secretRefManagedProviders,
+        })
+      : splitRootProviders;
+  if (mode === "merge") {
+    for (const [id, declared] of Object.entries(splitRootProviders)) {
+      const provider = rootProviders[id];
+      if (provider && modelTransportRoutesPhysicallyMatch(declared, provider)) {
+        rootProviders[id] = withCustomContextWindows(id, provider);
+      }
+    }
+  }
   for (const providerId of skippedRootProviderIds) {
     delete rootProviders[providerId];
   }

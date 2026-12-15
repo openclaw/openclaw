@@ -23,7 +23,6 @@ export function parseOpenAIResponsesTextSignature(
           parsed.phase === "commentary" || parsed.phase === "final_answer"
             ? parsed.phase
             : undefined;
-        // A reasoning-dropped replay keeps the phase but omits the paired id.
         if (id !== undefined || phase !== undefined) {
           return {
             id,
@@ -33,9 +32,7 @@ export function parseOpenAIResponsesTextSignature(
         }
         return undefined;
       }
-    } catch {
-      // Keep legacy plain-string behavior below.
-    }
+    } catch {}
   }
   return { id: signature };
 }

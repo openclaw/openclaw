@@ -8,7 +8,6 @@ type ControllerState = {
   rpcSourcesByRunId: typeof storage.rpcSourcesByRunId;
 };
 
-/** Reset storage only; file teardown first joins its original Stop owner. */
 export function resetSessionControllerStorageForTest(): void {
   const state = readGlobalSingleton(Symbol.for("openclaw.sessionControllers")) as
     | ControllerState

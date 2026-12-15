@@ -69,7 +69,6 @@ export function readPendingRepositoryGitHubPublicationInDatabase(
     return undefined;
   }
   let latest: RepositoryGitHubPublicationRow | undefined;
-  // Older corrupt receipts must still fail the read; only the selected status crosses threads.
   for (const row of iterateSqliteQuerySync(
     db,
     selectRepositoryGitHubPublications(db, { ...input, pending: true }),

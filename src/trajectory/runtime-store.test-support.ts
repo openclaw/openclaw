@@ -25,14 +25,15 @@ import type { TrajectoryEvent } from "./types.js";
 
 const log = createSubsystemLogger("trajectory");
 
-/** Synchronous fixture writer; runtime sinks use their worker or actor owner. */
 export function appendSqliteTrajectoryRuntimeEvents(
-  scope: SqliteTrajectoryRuntimeScope & Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious">,
+  scope: SqliteTrajectoryRuntimeScope &
+    Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious" | "trajectoryArchiveGuard">,
   events: readonly TrajectoryEvent[],
 ): void {
   const serialized = events.map((event) => ({
     runId: event.runId,
     ts: event.ts,
+    type: event.type,
     line: JSON.stringify(event),
   }));
   if (events.length === 0) {
@@ -54,7 +55,6 @@ export function appendSqliteTrajectoryRuntimeEvents(
   const { database } = appendWithWriter(input, openOpenClawAgentDatabase(options), write);
   const state = retentionState(database);
   const now = Date.now();
-  // A nested append cannot commit maintenance independently of its caller.
   if (!database.db.isTransaction && retentionDue(state, now)) {
     const lease = new Int32Array(new SharedArrayBuffer(4));
     Atomics.store(lease, 0, 1);

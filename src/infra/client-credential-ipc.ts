@@ -52,7 +52,6 @@ const responseSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
 
-/** AppProfile's control endpoint follows the OS home, independently of the client root. */
 function controlDirectory(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
   if (
@@ -144,7 +143,6 @@ export async function requestClientCredentialsFromApp(
   if (!outcome) {
     return undefined;
   }
-  // Dispatch is terminal: a lost response must never become an offline replay.
   if (outcome.kind === "lost") {
     throw new Error(
       "The client credential owner did not reply; retry through the matching OpenClaw app.",
@@ -152,9 +150,6 @@ export async function requestClientCredentialsFromApp(
   }
   const { response } = outcome;
   if (!response.ok) {
-    // Both refusals occur before the app acquires a root or executes an operation.
-    // Released apps that predate the credential route send the frozen unknown-operation
-    // refusal; they cannot own any root, exactly like an app that is not running.
     const { code, message } = response.error;
     if (
       code === "credential_root_unowned" ||

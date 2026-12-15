@@ -386,7 +386,6 @@ export type ClawHubTemplatesOverviewOptions = ClawHubFetchOptions & {
   includeCategoryEntries?: boolean;
 };
 
-/** An older registry can decline the bounded overview without hiding upstream failures. */
 export async function fetchClawHubTemplatesOverview(
   params: ClawHubTemplatesOverviewOptions,
 ): Promise<unknown> {

@@ -16,6 +16,7 @@ import {
   getChatSessionProjection,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
@@ -26,7 +27,6 @@ type SessionMessageApplySource =
   | { kind: "history-delta" }
   | { kind: "live"; activeRunId: string | null };
 
-/** Apply one durable session.message payload through the pane-owned transcript reducer. */
 export function applySessionMessagePayload(
   state: ChatState,
   payload: unknown,
@@ -43,13 +43,11 @@ export function applySessionMessagePayload(
   }
   const isAssistant = incoming.role === "assistant";
   const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
-  // Producer ownership cannot come from a client correlation key or override a conflict.
   const producerRunId =
     incoming.runId === normalizeSessionProjectionRunId(event.runId ?? sourceMetadata.runId)
       ? incoming.runId
       : null;
   let assistantOwnerRunId: string | null = null;
-  // A plugin notice is an independent transcript row, never the active turn's reply.
   const isLiveNotice = incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord);
   if (source.kind === "live" && incoming.role !== "user" && !isLiveNotice) {
     const isPreviousRunAssistant =
@@ -61,8 +59,6 @@ export function applySessionMessagePayload(
     if (!isPreviousRunAssistant) {
       const ownedMessage = incoming.id && !incoming.isImported;
       const ownedProducer = ownedMessage && incoming.sequence !== null && producerRunId;
-      // Code Mode commits each creation result before emitting optional tool progress.
-      // Apply that receipt now instead of waiting for the terminal history refresh.
       const nestedAutomationCreation =
         ownedProducer &&
         incoming.role === "custom" &&
@@ -73,20 +69,8 @@ export function applySessionMessagePayload(
         (isAssistant
           ? producerRunId || (!incoming.runId && runActive !== true)
           : nestedAutomationCreation ||
-            (ownedProducer &&
-              normalizeRoleForGrouping(incoming.role) === "tool" &&
-              Array.isArray(sourceRecord.content) &&
-              sourceRecord.content.some((part) => {
-                const block = asNonArrayRecord(part);
-                return (
-                  block.type === "image" &&
-                  typeof block.artifactId === "string" &&
-                  block.artifactId.trim()
-                );
-              })))
+            (ownedProducer && normalizeRoleForGrouping(incoming.role) === "tool"))
       ) {
-        // Persisted replies can follow terminal delivery. Only an exact producer
-        // or the matching legacy reply may reuse the pane's terminal tombstone.
         const recent = state.lastLocalTerminalReconcile;
         ownerRunId =
           source.activeRunId || (recent?.sessionKey === state.sessionKey ? recent.runId : null);
@@ -106,7 +90,6 @@ export function applySessionMessagePayload(
       assistantOwnerRunId = isAssistant ? ownerRunId : null;
       if (!ownerRunId) {
         const deliveryMirror = asNonArrayRecord(sourceRecord.openclawDeliveryMirror);
-        // Unadopted setup replies own display, never an unrelated assistant stream.
         if (
           !isAssistant ||
           source.activeRunId ||
@@ -119,8 +102,6 @@ export function applySessionMessagePayload(
       }
     }
   }
-  // Partial import provenance cannot turn an envelope position into durable
-  // transcript identity; only the persisted row can prove its source order.
   if (
     incoming.isImported &&
     !incoming.externalSource &&
@@ -152,9 +133,6 @@ export function applySessionMessagePayload(
   );
   if (isAssistant && projection.messages.includes(message)) {
     prunePersistedAssistantStreamSegments(state, message);
-    // A native assistant tool-use row carries its own preamble before the Gateway
-    // sends the empty replacement delta. A replay or another call must not take
-    // a later tail just because it contains the same words.
     const committedPreamble =
       assistantOwnerRunId &&
       state.chatStream &&
@@ -182,7 +160,6 @@ export function applySessionMessagePayload(
         }
         return bound >= 0 || !call.resultReceived;
       });
-    // Terminal rows replace the live tail; keyed commentary replaces only its segment.
     if (
       assistantOwnerRunId &&
       (runActive === false ||
@@ -207,6 +184,6 @@ export function applySessionMessagePayload(
     steerTargetRunId &&
     (!currentRunId || currentRunId === steerTargetRunId || currentRunId === incoming.runId)
   ) {
-    state.chatRunId = steerTargetRunId;
+    setActiveChatRun(state, steerTargetRunId);
   }
 }

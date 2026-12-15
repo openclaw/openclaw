@@ -1,16 +1,3 @@
-// Real watch owner on a synthetic workspace; bundle owner + helper siblings first.
-// node --expose-gc directory-watch-main-thread-measure.mjs --root /fixture --seed
-// node --expose-gc directory-watch-main-thread-measure.mjs --root /fixture \
-//   --owner /candidate/directory-watch-host.mjs --hosted [--counts | --allocations]
-// Bundle all three src/infra/directory-watch-{host,host.worker,parent.worker}.ts
-// entrypoints with esbuild --bundle --platform=node --format=esm and
-// --out-extension:.js=.mjs --outdir=<owner-directory> on each pinned revision.
-// --interval-ms 1000 gives a 60-second event window; default 0 measures a burst.
-// Run counts, timing (default), and sampled allocation in separate processes.
-// Only counts mode patches fs; timing and allocation restore spawn after warmup.
-// Warm helper admission and 60 actual file edits. Counts are JS fs API calls,
-// including Node's Linux recursive fallback, not direct-native system calls.
-// The fixture has 62,000 files / 1.116 GB; 1,350 are under 135 skill directories.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -106,7 +93,7 @@ const readChildCpu = async () => {
       .split(" ");
     ticks += Number(fields[11]) + Number(fields[12]);
   }
-  return ticks * 10; // Linux fixture CLK_TCK is 100, verified with getconf.
+  return ticks * 10;
 };
 const counters = {};
 const restoreFs = values.counts

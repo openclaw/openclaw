@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements monitor inbox harness behavior.
 import { EventEmitter } from "node:events";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -7,6 +6,8 @@ import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-i
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
+import { closeOpenClawStateDatabaseByPathAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import {
@@ -16,7 +17,6 @@ import {
 } from "./pairing-security.test-harness.js";
 import { setWhatsAppRuntime } from "./runtime.js";
 
-// Avoid exporting vitest mock types (TS2742 under pnpm + d.ts emit).
 type AnyMockFn = any;
 
 export const DEFAULT_ACCOUNT_ID = "default";
@@ -24,7 +24,6 @@ export const DEFAULT_ACCOUNT_ID = "default";
 const DEFAULT_WEB_INBOX_CONFIG = {
   channels: {
     whatsapp: {
-      // Allow all in tests by default.
       allowFrom: ["*"] as string[],
     },
   },
@@ -68,7 +67,6 @@ const channelActivityMocks = vi.hoisted(() => ({
 const pluginRuntimeMocks = vi.hoisted(() => {
   type StoreEntry = { key: string; value: unknown; createdAt: number };
   const stores = new Map<string, Map<string, StoreEntry>>();
-  let stateDir = `/tmp/openclaw-whatsapp-ingress-${Date.now()}-${Math.random()}`;
 
   const openKeyedStore = vi.fn((options: { namespace: string }) => {
     let store = stores.get(options.namespace);
@@ -103,11 +101,9 @@ const pluginRuntimeMocks = vi.hoisted(() => {
 
   return {
     openKeyedStore,
-    stateDir: () => stateDir,
     reset: () => {
       stores.clear();
       openKeyedStore.mockClear();
-      stateDir = `/tmp/openclaw-whatsapp-ingress-${Date.now()}-${Math.random()}`;
     },
   };
 });
@@ -251,10 +247,6 @@ export type InboxMonitorOptions = Parameters<MonitorWebInbox>[0];
 let monitorWebInbox: MonitorWebInbox;
 let resetWebInboundDedupe: ResetWebInboundDedupe;
 
-// Yields two macrotask ticks so already-scheduled inbound continuations run.
-// This deliberately does NOT wait for pending inbound work to finish — tests
-// observing intermediate states (held handlers, parked debounce batches) rely
-// on that. For final-state assertions use waitForInboundWorkDrained().
 export async function settleInboundWork() {
   await new Promise((resolve) => {
     setImmediate(resolve);
@@ -282,7 +274,6 @@ export async function waitForMessageCalls(onMessage: ReturnType<typeof vi.fn>, c
     () => {
       expect(onMessage).toHaveBeenCalledTimes(count);
     },
-    // Channel-suite workers can be saturated under no-isolate CI runs.
     { timeout: 5_000, interval: 5 },
   );
 }
@@ -340,17 +331,14 @@ export function buildNotifyMessageUpsert(params: {
   };
 }
 
-// The pairing reply is sent before the inbound handler completes, so a full
-// drain guarantees the prompt is observable — and makes the callers' negative
-// assertions (onMessage/readMessages never called) non-vacuous.
 export async function waitForPairingPromptSent(sock: MockSock, jid: string, senderE164: string) {
   await waitForInboundWorkDrained();
   expect(sock.sendMessage).toHaveBeenCalledTimes(1);
   const sendCall = sock.sendMessage.mock.calls.at(0);
   expect(sendCall?.[0]).toBe(jid);
-  // The mocked pairing upsert always issues PAIRCODE.
   const text = (sendCall?.[1] as { text?: string } | undefined)?.text ?? "";
-  expect(text).toContain("OpenClaw: access not configured.");
+  expect(text).toContain("OpenClaw: You need approval to continue.");
+  expect(text).toContain("Share this pairing code privately with the bot owner.");
   expect(text).toContain(`Your WhatsApp phone number: ${senderE164}`);
   expect(text).toContain("Pairing code:");
   expect(text).toContain("\n```\nPAIRCODE\n```\n");
@@ -367,16 +355,58 @@ export function getAuthDir(): string {
 }
 
 export function installWebMonitorInboxUnitTestHooks() {
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      const errors: unknown[] = [];
+      try {
+        resetLogger();
+        setLoggerOverride(null);
+        vi.useRealTimers();
+        if (authDir) {
+          fsSync.rmSync(authDir, { recursive: true, force: true });
+          authDir = undefined;
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+      // Listener drain does not close the database resources. Join every owned
+      // database before unlinking its root, including after a failed test.
+      const closed = await Promise.allSettled(
+        [...tempDirs.dirs].map((root) =>
+          closeOpenClawStateDatabaseByPathAsync(path.join(root, "state", "openclaw.sqlite")),
+        ),
+      );
+      const closeErrors = closed.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      errors.push(...closeErrors);
+      if (closeErrors.length === 0) {
+        try {
+          cleanup();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1 && errors[0] instanceof Error) {
+        throw errors[0];
+      }
+      if (errors.length > 0) {
+        throw new AggregateError(errors, "WhatsApp inbox test cleanup failed");
+      }
+    }),
+  );
+
   beforeEach(async () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     inboundWork.reset();
     channelActivityMocks.recordChannelActivity.mockClear();
     pluginRuntimeMocks.reset();
+    const stateDir = tempDirs.make("openclaw-whatsapp-ingress-");
     setWhatsAppRuntime({
       channel: createPluginRuntimeMock().channel,
       state: {
-        resolveStateDir: pluginRuntimeMocks.stateDir,
+        resolveStateDir: () => stateDir,
         openKeyedStore: pluginRuntimeMocks.openKeyedStore,
         openKeyedStoreV2: pluginRuntimeMocks.openKeyedStore,
         openChannelIngressQueue: (
@@ -392,15 +422,5 @@ export function installWebMonitorInboxUnitTestHooks() {
     }
     resetWebInboundDedupe();
     authDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "openclaw-auth-"));
-  });
-
-  afterEach(() => {
-    resetLogger();
-    setLoggerOverride(null);
-    vi.useRealTimers();
-    if (authDir) {
-      fsSync.rmSync(authDir, { recursive: true, force: true });
-      authDir = undefined;
-    }
   });
 }

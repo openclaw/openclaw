@@ -40,7 +40,6 @@ import { isDirectCronOwnerClient, isHumanCronMutation } from "./cron-human-owner
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./shared-types.js";
 
-/** Resolve the grant's dispatch ceiling without rechecking source or role liveness. */
 function authorizeGatewayMethodScopes(
   method: string,
   scopes: readonly string[],
@@ -104,8 +103,6 @@ export function authorizeGatewayMethod(
         : errorShape(ErrorCodes.FORBIDDEN, "publication transport method denied"),
     };
   }
-  // Pre-connect and health requests are allowed through; role/scope checks require the
-  // authenticated connect metadata established by the gateway handshake.
   if (!client?.connect || method === "health") {
     return { error: null };
   }
@@ -139,8 +136,6 @@ export function authorizeGatewayMethod(
     }
   }
   if (method === "device.scopes.requestUpgrade" || method === "device.scopes.waitUpgrade") {
-    // Scope recovery must remain reachable from a paired operator whose grant is empty;
-    // the handlers bind both calls to the connection's exact device identity.
     return { error: null };
   }
   const participationApproval = authorizeParticipationExecApprovalMethod({
@@ -148,6 +143,7 @@ export function authorizeGatewayMethod(
     params,
     client,
     manager: context.execApprovalManager,
+    pluginManager: context.pluginApprovalManager,
   });
   if (participationApproval !== undefined) {
     return {
@@ -184,12 +180,9 @@ export function authorizeGatewayMethod(
     ) {
       return { error: null, participationRequired: true };
     }
-    // Handlers recheck the stored human owner at the mutation commit boundary.
     if (isHumanCronMutation(method) && isDirectCronOwnerClient(client)) {
       return { error: null };
     }
-    // A configured channel owner's automation management runs without operator.admin; its
-    // one-use grant, bound to this method and run, is the admitted authority instead.
     const runtimeIdentity = client.internal?.agentRuntimeIdentity;
     if (
       runtimeIdentity?.cronManagementGrant &&
@@ -197,8 +190,6 @@ export function authorizeGatewayMethod(
     ) {
       return { error: null };
     }
-    // Only an authenticated agent runtime supplies the conversation/account boundary
-    // enforced by the cron handlers. Other global scheduler mutations remain admin-only.
     const cronScope = runtimeIdentity && resolveAgentRuntimeCronScope(method);
     if (cronScope && operatorScopeSatisfied(cronScope, scopes)) {
       return { error: null };

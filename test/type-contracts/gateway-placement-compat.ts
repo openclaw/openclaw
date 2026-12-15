@@ -7,7 +7,6 @@ import type {
 import type { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { expectTypeOf } from "vitest";
 
-// Preserve synchronous placement and publication contracts from the released Gateway context.
 type Context = CoreHandler["context"];
 expectTypeOf<RuntimeHandler["context"]>().toEqualTypeOf<Context>();
 expectTypeOf<
@@ -119,7 +118,6 @@ expectTypeOf<
 expectTypeOf<ReturnType<Publications["deferOrphanedRequestsAsync"]>>().toEqualTypeOf<
   Promise<void>
 >();
-// v2026.9.8 exposed these opaque callbacks through all three Gateway context entry points.
 type ReleasedRequesterData = {
   version: 1;
   actor: { kind: "operator"; profileId: string } | { kind: "system" };
@@ -155,7 +153,6 @@ type ReleasedPersonalAction = ReleasedPersonalConnectionAction & {
 type ClaimRequester = Parameters<Publications["requestForClaim"]>[0]["requester"];
 type SessionRequester = Parameters<Publications["requestForSession"]>[0]["requester"];
 expectTypeOf<ClaimRequester>().toEqualTypeOf<SessionRequester>();
-// Additive optional metadata must preserve released requester inputs and outputs.
 expectTypeOf<ReleasedRequester>().toExtend<SessionRequester>();
 expectTypeOf<SessionRequester>().toExtend<ReleasedRequester>();
 expectTypeOf<

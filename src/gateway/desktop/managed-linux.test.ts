@@ -81,7 +81,6 @@ function audioResult(
   return { ready: Promise.resolve({ ...result, stop }), stop };
 }
 const noAudio: typeof createManagedLinuxAudio = (params) => {
-  // Factories may consult admission before the asynchronous desktop pair exists.
   params.assertCurrent();
   return audioResult({ unavailableReason: "parec is not installed" });
 };
@@ -357,7 +356,6 @@ describe("managed Linux desktop", () => {
     await expect(original.start(signal())).rejects.toThrow();
     await expect(lastSource.start(signal())).rejects.toThrow();
     expect((await desktop.acquire()).resolveAudio!()).toBeUndefined();
-    // All three *desktop* retries remain, across VNC, D-Bus and XFCE exits.
     for (const [index, nextCount] of [
       [0, 12],
       [10, 16],
@@ -410,7 +408,6 @@ describe("managed Linux desktop", () => {
     await releaseDesktopObserverToken(first.wsPath, requester);
     fake.exit(0);
     await entered.promise;
-    // VNC is already serving; the private route and XFCE pair are still starting.
     expect(desktop.status().state).toBe("starting");
     await expect(service.observe({ control: true, requester })).rejects.toThrow(
       "is restarting; retry when it is ready",

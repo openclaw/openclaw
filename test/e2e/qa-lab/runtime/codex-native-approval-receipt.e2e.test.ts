@@ -1,4 +1,3 @@
-// QA Lab proves a Codex-native approval decision through Gateway receipt restart.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -203,7 +202,6 @@ describe("Codex native approval receipt", () => {
           OPENCLAW_AGENT_HARNESS_FALLBACK: "none",
           OPENCLAW_QA_CODEX_APP_SERVER_VERSION: CODEX_APP_SERVER_VERSION,
           OPENCLAW_SKIP_PROVIDERS: undefined,
-          // Native task admission needs the configured owner published by full Gateway startup.
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         },
         config: {
@@ -302,7 +300,6 @@ describe("Codex native approval receipt", () => {
             signal,
           ),
         ).resolves.toMatchObject({ status: "ok" });
-        // The fixture records the decision before sending turn/completed, which agent.wait joins.
         const response = readJsonLines(appServerLogPath).find(
           (entry) => entry.id === "approval-private-native-approval" && entry.result !== undefined,
         );

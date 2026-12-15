@@ -1,13 +1,3 @@
-// Real followup queue admission/drain/settlement with synthetic run contexts and payloads.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/queued-input-retention.ts \
-//   --state-dir "$PWD/.local/queued-input-retention" --turns 1000 --mode timing
-// Repeat with --mode allocation in a separate process; alternate base/candidate processes.
-// Add --expect-bounded to the command above for the retained-context regression assertion.
-// Each process measures N then 2N completed turns across four sessions while the five-minute
-// dedupe window remains open. Each mailbox's idle-expiry timer still inherits an AsyncWorkScope
-// retaining its latest turn; --expect-bounded allows that four-turn residual, not historical turns.
-// Clearing the mailbox timers and dedupe registry must release every tracked object.
-// Forced GC and optional --snapshot captures are outside the timing/allocation windows.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { Session } from "node:inspector/promises";

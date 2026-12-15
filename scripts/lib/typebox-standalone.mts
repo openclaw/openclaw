@@ -29,13 +29,9 @@ export type StandaloneValidatorEntry = {
 
 export type StandaloneValidatorOptions = {
   resolveDir?: string;
-  /** Authored source imports used by explicitly bound external values. */
   imports?: readonly string[];
-  /** Captures must have an explicit static owner; arbitrary closures are never serialized. */
   externals?: ReadonlyMap<unknown, string>;
-  /** Share repeated schema shapes within one authored module's validation scope. */
   shareSchemaFunctions?: boolean;
-  /** Keep a shared predicate pool tree-shakeable across its consuming modules. */
   hoistSchemaFunctions?: boolean;
 };
 
@@ -83,9 +79,6 @@ function onlyStringUniqueItems(value: unknown): boolean {
   return Object.values(value).every(onlyStringUniqueItems);
 }
 
-// TypeBox's emitted and bundled counting reducers return `++result` from the callback.
-// Writing the callback parameter is a dead store; the equivalent sum keeps each count.
-// esbuild renames nested accumulators (`result2`), so match the name it assigned.
 function countWithoutReducerParameterWrites(runtime: string): string {
   const rewritten = runtime.replace(/\?\+\+(result\d*):\1,0\)/g, "?$1+1:$1,0)");
   if (/\+\+result\d*\b/.test(rewritten)) {
@@ -187,7 +180,6 @@ function builtInFormats(): Map<unknown, { name: string; module: string }> {
   );
 }
 
-/** Bind compiler output to explicit static captures and the compiler's exact helpers. */
 export function emitStandaloneValidatorSource(
   binding: string,
   functions: string,
@@ -256,7 +248,6 @@ export function emitStandaloneValidatorSource(
           if (typeof key !== "string") {
             return unsupported(owner);
           }
-          // Computed keys preserve __proto__ as data instead of changing the prototype.
           return `[${JSON.stringify(key)}]: ${property(value, key, owner)}`;
         });
         const literal = `({ ${entries.join(",")} })`;
@@ -310,7 +301,6 @@ export function emitStandaloneValidatorSource(
   };
 }
 
-/** Emit standalone checks from canonical schemas without runtime source compilation. */
 export async function compileStandaloneValidators(
   entries: readonly StandaloneValidatorEntry[],
   options: StandaloneValidatorOptions = {},
@@ -329,8 +319,6 @@ export async function compileStandaloneValidators(
     }
     return emitted.source;
   };
-  // Finite string enums have the same equality under Set and TypeBox hashing.
-  // Explicit reference contexts can introduce other uniqueness rules.
   const stringEnumsOnly = entries.every(
     ({ schema, context }) => context === undefined && onlyStringUniqueItems(schema),
   );
@@ -425,13 +413,11 @@ export async function compileStandaloneValidators(
   return runtime;
 }
 
-/** Retain TypeBox's license alongside bundled generated helper code. */
 function standaloneValidatorLicense(): string {
   const license = readFileSync(path.resolve(typeboxBuildRoot, "../license"), "utf8").trim();
   return `/*!\n${license}\n*/\n`;
 }
 
-/** Generated compiler output is checked through schema parity, not source style rules. */
 export function standaloneValidatorHeader(
   command: string,
   options: {

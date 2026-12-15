@@ -8,6 +8,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   buildLlamaCppModel,
+  resolveLlamaCppModelSource,
 } from "./defaults.js";
 import { formatLlamaCppMemory, type LlamaCppHardware } from "./hardware.js";
 
@@ -20,6 +21,19 @@ type CatalogArtifact = {
   expectedSha256: string;
 };
 
+export type LlamaCppDraftRecipe = {
+  source: string;
+  artifact: CatalogArtifact;
+  memoryBytes: number;
+  platform: NodeJS.Platform;
+  arch: string;
+  backend: "cuda";
+  devices: readonly string[];
+  contextSize: number;
+  type: "draft-dflash2";
+  maxTokens: number;
+};
+
 export type LlamaCppModelRecipe = {
   model: ModelDefinitionConfig;
   sizeBytes: number;
@@ -27,6 +41,7 @@ export type LlamaCppModelRecipe = {
   minimumSystemMemoryBytes: number;
   requiresAcceleration: boolean;
   artifact: CatalogArtifact;
+  draft?: LlamaCppDraftRecipe;
 };
 
 function modelRecipe(params: {
@@ -44,6 +59,7 @@ function modelRecipe(params: {
   maxTokens?: number;
   source?: string;
   cacheFile?: string;
+  draft?: LlamaCppDraftRecipe;
 }): LlamaCppModelRecipe {
   const source = params.source ?? `hf:${params.repository}/${params.file}#${params.revision}`;
   return {
@@ -52,6 +68,7 @@ function modelRecipe(params: {
     memoryBytes: params.memoryGiB * GIB,
     minimumSystemMemoryBytes: params.minimumSystemGiB * GIB,
     requiresAcceleration: params.requiresAcceleration ?? false,
+    ...(params.draft ? { draft: params.draft } : {}),
     artifact: {
       fileName:
         params.cacheFile ??
@@ -63,9 +80,6 @@ function modelRecipe(params: {
   };
 }
 
-// Ordered by recommendation tier, not a benchmark score. These text-only recipes use
-// native tool templates and 64K context; no unverified vision projector is enabled.
-// Budgets include weights, KV cache, compute buffers, and the concurrent embedding model.
 export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
   modelRecipe({
     id: "qwen3.8-27b-ud-q4_k_m",
@@ -94,6 +108,25 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     requiresAcceleration: true,
     reasoning: true,
     maxTokens: 16384,
+    draft: {
+      source:
+        "hf:z-lab/Muse-Glimmer-30B-DFlash2-GGUF/Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf#880882627431093d99d3b2368efb4a6fcf12d4cb",
+      artifact: {
+        fileName:
+          "hf_z-lab_Muse-Glimmer-30B-DFlash2-GGUF_880882627431093d99d3b2368efb4a6fcf12d4cb_Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf",
+        url: "https://huggingface.co/z-lab/Muse-Glimmer-30B-DFlash2-GGUF/resolve/880882627431093d99d3b2368efb4a6fcf12d4cb/Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf?download=true",
+        expectedSize: 1_645_657_280,
+        expectedSha256: "93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
+      },
+      memoryBytes: 3 * GIB,
+      platform: "linux",
+      arch: "x64",
+      backend: "cuda",
+      devices: ["NVIDIA L40S"],
+      contextSize: 65536,
+      type: "draft-dflash2",
+      maxTokens: 15,
+    },
   }),
   modelRecipe({
     id: "gemma-4-26b-a4b-it-ud-q4_k_m",
@@ -174,8 +207,38 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
 ];
 
 export function resolveLlamaCppCatalogArtifact(source: string): CatalogArtifact | undefined {
-  return LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.model.params?.modelPath === source)
-    ?.artifact;
+  return (
+    findLlamaCppModelRecipe(source)?.artifact ??
+    LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft?.source === source)?.draft?.artifact
+  );
+}
+
+export function findLlamaCppModelRecipe(source: string): LlamaCppModelRecipe | undefined {
+  return LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.model.params?.modelPath === source);
+}
+
+export function resolveLlamaCppDraftRecipe(
+  model: Pick<ModelDefinitionConfig, "id" | "params" | "contextTokens">,
+  hardware: LlamaCppHardware,
+): LlamaCppDraftRecipe | undefined {
+  const recipe = findLlamaCppModelRecipe(resolveLlamaCppModelSource(model));
+  const draft = recipe?.draft;
+  const contextSize = model.params?.contextSize ?? model.contextTokens;
+  if (
+    !recipe ||
+    !draft ||
+    hardware.platform !== draft.platform ||
+    hardware.arch !== draft.arch ||
+    hardware.accelerator.kind !== "cuda" ||
+    hardware.accelerator.devices.length !== 1 ||
+    !draft.devices.includes(hardware.accelerator.devices[0]!.name) ||
+    typeof contextSize !== "number" ||
+    contextSize > draft.contextSize ||
+    hardware.totalMemoryBytes < recipe.minimumSystemMemoryBytes
+  ) {
+    return undefined;
+  }
+  return draft;
 }
 
 type LlamaCppRecommendation =
@@ -190,8 +253,6 @@ export function resolveLlamaCppMemoryBudget(
   hardware: LlamaCppHardware,
   backend: "cpu" | "metal" | "cuda",
 ): number {
-  // Leave host headroom even on an idle machine. Available memory also limits upgrades
-  // on busy hosts; unified memory must not be added to system RAM a second time.
   const systemBudget = Math.min(
     hardware.availableMemoryBytes,
     hardware.totalMemoryBytes - Math.max(2 * GIB, hardware.totalMemoryBytes * 0.25),
@@ -208,8 +269,6 @@ export function resolveLlamaCppMemoryBudget(
           ),
         )
       : 0;
-  // Require one device to hold the model; summing cards would assume a topology and
-  // tensor-split configuration that setup has not measured or configured.
   return Math.max(0, backend === "cuda" ? Math.min(systemBudget, gpuBudget) : systemBudget);
 }
 
@@ -244,8 +303,6 @@ export function resolveLlamaCppDiskBudget(
         "Cannot measure free space in the model cache or runtime directory. Check their permissions and retry setup.",
     };
   }
-  // A custom model cache may be on another volume. Charge each destination only
-  // for its own artifacts; shared volumes must fit both allocations together.
   const runtimeDiskBytes = runtimeCached ? 0 : (backend === "cuda" ? 3 : 2) * GIB;
   if (!hardware.sharedDisk && hardware.availableRuntimeDiskBytes < runtimeDiskBytes) {
     return {
@@ -260,7 +317,6 @@ export function resolveLlamaCppDiskBudget(
   return { kind: "available", modelDiskBudget, runtimeDiskBytes };
 }
 
-// Keep measured values readable without rounding a refusal up to a whole-GiB threshold.
 function formatMeasuredMemory(bytes: number): string {
   const gib = bytes / GIB;
   const rounded = Number(gib.toFixed(2));
@@ -285,7 +341,6 @@ export function recommendLlamaCppModel(
     backend,
   );
   for (const recipe of candidates) {
-    // The archive, extracted runtime and interrupted downloads need working space too.
     const modelDiskBytes =
       (cached.modelIds?.has(recipe.model.id) ? 0 : recipe.sizeBytes) +
       (cached.embedding ? 0 : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES);

@@ -11,7 +11,6 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import type { ScheduledSessionAutomation } from "./session-event-contract.js";
 
-/** Resolve scheduled policy after session initialization, including queued config readmission. */
 export async function resolveScheduledSessionModelSelection(params: {
   automation: ScheduledSessionAutomation;
   cfg: OpenClawConfig;

@@ -9,7 +9,6 @@ import {
 } from "./session-row-serialization.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-// Selection and presentation have separate keys: 512 slots cover 256 complete queries.
 const MAX_VIEWS = 512;
 const MAX_ESTIMATED_BYTES = 32 * 1024 * 1024;
 const ROW_HISTORY_LIMIT = 32;
@@ -44,52 +43,125 @@ function selectionRefs(value: SessionEntrySelection | SessionListFilteredEntries
     value.ownerFacet.length +
     (value.ownerSessionCounts?.length ?? 0) +
     (value.ownerSessionProfiles?.size ?? 0) +
-    (value.people?.length ?? 0)
+    (value.people?.length ?? 0) +
+    ("peopleCandidates" in value ? (value.peopleCandidates?.size ?? 0) : 0)
   );
 }
 
-class SelectionPartitions extends Map<object, SessionListFilteredEntries> {
+export type SessionListPartitionStore = {
+  get(key: object): SessionListFilteredEntries | undefined;
+  set(key: object, value: SessionListFilteredEntries): unknown;
+  delete(key: object): boolean;
+  keys(): Iterable<object>;
+};
+
+type TrackedSelectionPartition = {
+  ref: WeakRef<object>;
+  refs: number;
+  entryRefs: number;
+};
+
+class SelectionPartitions implements SessionListPartitionStore {
+  private readonly entries = new WeakMap<object, SessionListFilteredEntries>();
+  private readonly accounting = new WeakMap<object, TrackedSelectionPartition>();
+  private readonly tracked = new Set<TrackedSelectionPartition>();
   refs = 0;
   entryRefs = 0;
 
-  override set(key: object, value: SessionListFilteredEntries) {
-    const previous = this.get(key);
-    this.refs += selectionRefs(value) - (previous ? selectionRefs(previous) : 0);
-    this.entryRefs += selectionEntryRefs(value) - (previous ? selectionEntryRefs(previous) : 0);
-    return super.set(key, value);
+  get size() {
+    return this.tracked.size;
   }
 
-  override delete(key: object) {
-    const previous = this.get(key);
-    if (previous) {
-      this.refs -= selectionRefs(previous);
-      this.entryRefs -= selectionEntryRefs(previous);
+  private untrack(entry: TrackedSelectionPartition) {
+    this.tracked.delete(entry);
+    this.refs -= entry.refs;
+    this.entryRefs -= entry.entryRefs;
+  }
+
+  prune() {
+    for (const entry of this.tracked) {
+      if (entry.ref.deref() === undefined) {
+        this.untrack(entry);
+      }
     }
-    return super.delete(key);
+  }
+
+  has(key: object) {
+    return this.entries.has(key);
+  }
+
+  get(key: object) {
+    return this.entries.get(key);
+  }
+
+  set(key: object, value: SessionListFilteredEntries) {
+    const refs = selectionRefs(value);
+    const entryRefs = selectionEntryRefs(value);
+    const previous = this.accounting.get(key);
+    if (previous) {
+      this.refs += refs - previous.refs;
+      this.entryRefs += entryRefs - previous.entryRefs;
+      previous.refs = refs;
+      previous.entryRefs = entryRefs;
+    } else {
+      const entry: TrackedSelectionPartition = { ref: new WeakRef(key), refs, entryRefs };
+      this.accounting.set(key, entry);
+      this.tracked.add(entry);
+      this.refs += refs;
+      this.entryRefs += entryRefs;
+    }
+    this.entries.set(key, value);
+    return this;
+  }
+
+  delete(key: object) {
+    const previous = this.accounting.get(key);
+    if (previous) {
+      this.accounting.delete(key);
+      this.untrack(previous);
+    }
+    return this.entries.delete(key);
+  }
+
+  *keys(): IterableIterator<object> {
+    for (const entry of this.tracked) {
+      const key = entry.ref.deref();
+      if (key) {
+        yield key;
+      } else {
+        this.untrack(entry);
+      }
+    }
+  }
+
+  *values(): IterableIterator<SessionListFilteredEntries> {
+    for (const key of this.keys()) {
+      const value = this.entries.get(key);
+      if (value) {
+        yield value;
+      }
+    }
   }
 }
 
-export function retainCurrentSessionListPartitions(
-  retained: Map<object, SessionListFilteredEntries>,
-  partitions: Iterable<{ revision: object; invitedRevision?: object; entries: { size: number } }>,
-  invited?: boolean,
+export function retainCurrentSessionListPartitions<T extends { entries: { size: number } }>(
+  retained: SessionListPartitionStore,
+  partitions: Iterable<T>,
+  revisionFor: (partition: T) => object,
 ) {
-  // Only current nonempty partitions can be reused. Retire obsolete values and
-  // their charges together, without waiting for revision tokens to be collected.
-  const revisions = new Set<object>();
+  const current = new Set<object>();
   for (const partition of partitions) {
     if (partition.entries.size) {
-      revisions.add((invited && partition.invitedRevision) || partition.revision);
+      current.add(revisionFor(partition));
     }
   }
   for (const revision of retained.keys()) {
-    if (!revisions.has(revision)) {
+    if (!current.has(revision)) {
       retained.delete(revision);
     }
   }
 }
 
-/** Aggregate count and runtime-membership facts from admitted partitions. */
 export function mergeSessionListOwnerCounts(parts: SessionListFilteredEntries[]) {
   const counts = new Map<
     string,
@@ -127,6 +199,7 @@ export type SessionListView = {
   rowHistory?: SessionRowGeneration[];
   conditional?: boolean;
   selection?: SessionEntrySelection;
+  activityFacetRevision?: object;
   rowKeys?: Set<string>;
   selectedAt?: number;
   activityExpiresAt?: number;
@@ -138,7 +211,6 @@ function hasRowBaseline(view: SessionListView): boolean {
   return view.conditional === true && (view.rows !== undefined || Boolean(view.rowHistory?.length));
 }
 
-/** The publication owns admission, recency, accounting and retirement of every list view. */
 export class SessionListViewCache {
   private readonly lists = new Map<string, SessionListView>();
   private readonly selections = new Set<SessionListView>();
@@ -154,10 +226,13 @@ export class SessionListViewCache {
     return this.lists.values();
   }
 
-  invalidateSelections(invitedOnly = false) {
-    // Release obsolete entries even without another read; each populated view retires once.
+  accountsForRowEncoding(row: GatewaySessionRow) {
+    return this.rowEncodings.has(row);
+  }
+
+  invalidateSelections(invitedOnly = false, residentRowsChanged = false) {
     for (const view of this.selections) {
-      if (invitedOnly && !view.invited) {
+      if ((invitedOnly && !view.invited) || (residentRowsChanged && view.activityFacetRevision)) {
         continue;
       }
       view.selection = undefined;
@@ -244,8 +319,6 @@ export class SessionListViewCache {
   }
 
   private releaseRowKeys(view: SessionListView) {
-    // Membership must retire with rows, including replacement and eviction;
-    // otherwise the reverse index retains dead views and repeats invalidation.
     for (const key of view.rowKeys ?? []) {
       const views = this.rowViews.get(key);
       views?.delete(view);
@@ -267,15 +340,12 @@ export class SessionListViewCache {
       let encoding = this.rowEncodings.get(row);
       if (encoding) {
         encoding.refs++;
-        // Each view reports its full cost; the cache charges shared row strings once.
         this.bytes -= encoding.bytes;
         retainedBytes -= encoding.bytes;
       } else {
         encoding = { refs: 1, bytes: sessionRowEncodingBytes(row), extraBytes: 0, factBytes: 0 };
         this.rowEncodings.set(row, encoding);
       }
-      // Keep the per-view charge fixed. Later row/fact encodings belong to the
-      // shared lifetime, including after the view that prepared them retires.
       encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
       const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
       const added = extra - encoding.extraBytes;
@@ -324,8 +394,6 @@ export class SessionListViewCache {
   }
 
   update(view: SessionListView) {
-    // A single oversized response is served but not retained, including later work
-    // on its ephemeral view. This also covers admission evicting the view itself.
     if (this.lists.get(view.key) !== view) {
       return;
     }
@@ -334,20 +402,17 @@ export class SessionListViewCache {
     } else {
       this.selections.delete(view);
     }
+    view.partitions?.prune();
     const rowRefs = (view.rows?.length ?? 0) + view.historyRefs;
     const entryRefs =
       (view.selection ? selectionRefs(view.selection) : 0) + (view.partitions?.refs ?? 0);
     const pairRefs =
       (view.selection ? selectionEntryRefs(view.selection) : 0) + (view.partitions?.entryRefs ?? 0);
     const refs = rowRefs + entryRefs;
-    // Selection vectors reference pairs owned by the selection index; charge their
-    // slots, not another pair per view. Facet/map records retain the larger estimate.
-    // Shared current row strings are discounted separately.
     const bytes =
       1024 +
       view.key.length * 2 +
       rowRefs * 8 +
-      // Charge both membership directions, conservatively including shared key buckets.
       (view.rowKeys?.size ?? 0) * 96 +
       pairRefs * 8 +
       (entryRefs - pairRefs) * 48 +
@@ -365,7 +430,6 @@ export class SessionListViewCache {
       view.selection?.ownerSessionCounts &&
       view.partitions?.size
     ) {
-      // Retire count acceleration before displacing conditional sidebar baselines.
       view.partitions = undefined;
       this.update(view);
       return;
@@ -382,8 +446,6 @@ export class SessionListViewCache {
       this.remove(view);
     }
     while (this.lists.size > MAX_VIEWS || this.bytes > MAX_ESTIMATED_BYTES) {
-      // Retire optional count partitions, then old comparison witnesses, before whole views.
-      // Keep its newest generation even while current rows await reconstruction.
       let history: SessionListView | undefined;
       if (this.lists.size <= MAX_VIEWS) {
         for (const candidate of this.lists.values()) {
@@ -442,9 +504,7 @@ export class SessionListViewCache {
   }
 }
 
-/** Immutable row identities own field preparation; fact indexes stay response-local. */
 function createSessionRowFactSharing<T extends GatewaySessionRow>() {
-  // Negative numbers encode a leading run [0, -rows); nonnegative numbers are singletons.
   type Fact = { encoded: string; fact: Partial<T>; rows: number | number[] };
   const prepared = new WeakMap<
     T,
@@ -460,7 +520,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
     }
   >();
   const share = (sessions: T[]) => {
-    // Empty and single-row deltas cannot share facts; keep their prepared wire rows.
     if (sessions.length < 2) {
       return { sessions, sharedFacts: [] };
     }
@@ -475,7 +534,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       const { key, kind, updatedAt, sessionId, rowMode } = row;
       return { key, kind, updatedAt, sessionId, rowMode };
     };
-    // Capture aliases before any occurrence publishes a new packing layout.
     const previousRows = sessions.map((row, index) => {
       let retained = prepared.get(row);
       rows[index] = retained?.packed?.row ?? required(row);
@@ -485,7 +543,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
         let bytes = 0;
         for (const field in row) {
           const value = row[field];
-          // Keep required fields and the projection marker readable without expanding the table.
           if (
             value === undefined ||
             ["key", "kind", "updatedAt", "sessionId", "rowMode"].includes(field)
@@ -498,8 +555,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
           facts.push({ encoded, fact, rows: 0 });
           bytes += encoded.length * 2;
         }
-        // Reserve a possible singleton delta without retaining its unused raw JSON.
-        // Each optional one-field object contributes its property and one comma.
         const rawBytes = JSON.stringify(rows[index]).length * 2 + bytes - facts.length * 2;
         retained = { facts, bytes, rawBytes };
         prepared.set(row, retained);
@@ -529,8 +584,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       }
       return retained?.packed;
     });
-    // Compare each response-local layout against the immutable source's last packed row.
-    // Copy only the matching singleton prefix when that layout actually changes.
     const writable = (index: number, complete = false) => {
       const previous = previousRows[index];
       let row = rows[index]!;
@@ -548,11 +601,9 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
       }
       return row;
     };
-    // Facts with the same recipients share one reference, including common scalar defaults.
     const groups = new Map<number | string, SharedFact>();
     for (const candidate of candidates.values()) {
       let recipients = candidate.rows;
-      // Recipient scratch belongs to this response, never to the retained row facts.
       candidate.rows = 0;
       if (typeof recipients === "number" && recipients >= -1) {
         recipients = Math.max(0, recipients);
@@ -568,7 +619,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
         fieldCounts[recipients]!++;
         continue;
       }
-      // Sparse recipients cannot cover a leading run without a gap.
       const key = typeof recipients === "number" ? recipients : recipients.join(",");
       const group = groups.get(key);
       if (group) {
@@ -620,8 +670,6 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
           Boolean(row.sharedFacts) === Boolean(previous.row.sharedFacts);
         let prefix: NonNullable<typeof previous>["prefix"];
         if (sameKeys && row.sharedFacts) {
-          // Packing appends numeric fact indexes last. All preceding fields and their
-          // order still belong to the same immutable source; only replace that array.
           if (previous.prefix === undefined) {
             const encoded = serializeSessionRow(previous.row);
             const json = encoded.slice(0, encoded.lastIndexOf("["));
@@ -644,20 +692,18 @@ function createSessionRowFactSharing<T extends GatewaySessionRow>() {
     }
     return { sessions: rows, sharedFacts };
   };
-  return {
-    share,
-    encodingBytes: (row: T) => {
-      const retained = prepared.get(row);
-      return retained
-        ? retained.bytes +
-            Math.max(0, retained.rawBytes - sessionRowEncodingBytes(row)) +
-            (retained.packed
-              ? sessionRowEncodingBytes(retained.packed.row) +
-                (retained.packed.prefix?.retainedBytes ?? 0)
-              : 0)
-        : 0;
-    },
-  };
+  function encodingBytes(row: T, reserveRaw = true) {
+    const retained = prepared.get(row);
+    return retained
+      ? retained.bytes +
+          (reserveRaw ? Math.max(0, retained.rawBytes - sessionRowEncodingBytes(row)) : 0) +
+          (retained.packed
+            ? sessionRowEncodingBytes(retained.packed.row) +
+              (retained.packed.prefix?.retainedBytes ?? 0)
+            : 0)
+      : 0;
+  }
+  return { share, encodingBytes };
 }
 
 export const { share: shareSessionRowFacts, encodingBytes: sessionRowFactEncodingBytes } =

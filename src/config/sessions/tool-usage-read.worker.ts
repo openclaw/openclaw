@@ -34,7 +34,6 @@ function scanAgentToolUsageInDatabase(
     return accumulator.result();
   }
   const sql = getNodeSqliteKysely<DB>(db);
-  // The durable database never receives incognito windows; also honor explicit imported markers.
   let afterSession = "";
   while (true) {
     const sessions = executeSqliteQuerySync(
@@ -79,7 +78,6 @@ function scanAgentToolUsageInDatabase(
       }
       let afterSeq = archive?.last_seq ?? -1;
       while (true) {
-        // Keep call declarations and fork headers even when their timestamps are outside the interval.
         const events = executeSqliteQuerySync(
           db,
           sql

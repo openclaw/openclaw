@@ -1,4 +1,3 @@
-// The pairing transaction owns both the per-listing receipt and the node-role grant.
 import { createHash } from "node:crypto";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state-row.js";
 import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
@@ -20,14 +19,11 @@ import type { EngineConnection } from "./sql-connection.js";
 
 type NodeListing = Pick<OpenClawIdNodePairingProvenance, "peerKey" | "authority">;
 
-// One receipt per owner-approved listing: removal and re-approval list W under a new seq, while
-// re-approving a still-listed W keeps its seq. Peer-only receipts from unreleased builds are not read.
 const receiptKey = ({ peerKey, authority }: NodeListing) =>
   `devicePairing.openclawIdNode.${peerKey}.${createHash("sha256")
     .update(JSON.stringify([authority.clawId, authority.rootPub, authority.listedSeq]))
     .digest("hex")}`;
 
-/** A node grant under this listing consumes its automatic pairing, even when approved manually. */
 export function consumeOpenClawIdNodePairingInWorker(
   db: EngineConnection,
   listing: NodeListing,
@@ -54,14 +50,12 @@ type OpenClawIdNodePairingInput = {
   nowMs: number;
 };
 
-/** Consume this listing's automatic approval and install its bounded surface in one transaction. */
 export function approveOpenClawIdNodeInWorker(
   db: EngineConnection,
   input: OpenClawIdNodePairingInput,
 ): ApproveDevicePairingResult {
   const state = loadDevicePairingStateForMutation(input.nowMs);
   const pending = state.pendingById[input.requestId];
-  // Never consume a pending operator request, repair, or previously granted role.
   if (
     !pending ||
     pending.deviceId !== input.deviceId ||
@@ -106,11 +100,9 @@ export function approveOpenClawIdNodeInWorker(
   const approvedState = loadDevicePairingStateForMutation(input.nowMs);
   approvedState.pairedByDeviceId[input.deviceId] = result.device;
   persistDevicePairingStoreState(approvedState, undefined, "paired");
-  // The receipt survives manual removal under this listing; token provenance identifies live grants.
   return result;
 }
 
-/** Remove every peer-bound node role, including manual re-pairings; suppression receipts stay. */
 export function removeOpenClawIdNodePairingsInWorker(input: {
   peerKeys: readonly string[];
   sources?: readonly OpenClawIdNodePairingProvenance[];
@@ -148,10 +140,6 @@ export function removeOpenClawIdNodePairingsInWorker(input: {
   return removed;
 }
 
-/**
- * Sets an OpenClaw ID member device's operator grant to exactly its role's scopes. An active
- * token is replaced; a revoked one keeps its revocation, so the member lane still reissues it.
- */
 export function setOpenClawIdMemberOperatorGrantInWorker(input: {
   deviceId: string;
   publicKey: string;
@@ -176,6 +164,9 @@ export function setOpenClawIdMemberOperatorGrantInWorker(input: {
           ? createDeviceAuthToken({
               role: "operator",
               scopes: change.tokenScopes,
+              person: token.person
+                ? { ...token.person, deviceScopes: change.tokenScopes }
+                : undefined,
               existing: token,
               preserveExistingIssuer: true,
               now: input.nowMs,

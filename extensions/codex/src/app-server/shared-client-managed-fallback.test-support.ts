@@ -19,7 +19,6 @@ import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 type ClientHarness = ReturnType<typeof createClientHarness>;
 
-/** Registers version-driven fallback between managed start candidates. */
 export function registerSharedClientManagedFallbackTests(params: {
   configureManagedDesktopFallback: () => CodexAppServerStartOptions;
   resolveManagedStart: Mock;
@@ -59,7 +58,6 @@ export function registerSharedClientManagedFallbackTests(params: {
   describe("selected installed Codex", () => {
     const installedCommand = "/usr/local/lib/node_modules/@openai/codex/bin/codex.js";
     const installedVersion = new SemVer(CODEX_APP_SERVER_VERSION).inc("minor").version;
-    // Same slot test/setup.shared.ts seeds; managed-binary.ts captured this object.
     const installedState = (globalThis as Record<PropertyKey, unknown>)[
       Symbol.for("openclaw.codexInstalledAppServer")
     ] as {
@@ -101,11 +99,8 @@ export function registerSharedClientManagedFallbackTests(params: {
       { failure: "spawn EACCES", installed: "spawn" },
       { failure: "initialize refused", installed: "initialize" },
       { failure: `app-server reported ${CODEX_APP_SERVER_VERSION}`, installed: "version" },
-      // The generic version fallback must not skip dropping the installed selection.
       { failure: "Codex app-server 0.149.0 or newer is required", installed: "unsupported" },
-      // Never answers initialize: a deadline-bound start keeps half for the bundled binary,
       { failure: "codex app-server initialize timed out", installed: "deadline hang" },
-      // and a shared startup, which has no deadline of its own, stops waiting after a cap.
       { failure: "codex app-server initialize timed out", installed: "hang" },
       { failure: "another start failed", installed: "rejected hang" },
     ] as const)("falls back to the bundled package on $installed failure", async (scenario) => {
@@ -151,11 +146,9 @@ export function registerSharedClientManagedFallbackTests(params: {
         "/cache/openclaw/codex",
       ]);
       expect(params.warn).toHaveBeenCalledWith(expect.stringContaining("failed to start"));
-      // Later managed starts and model discovery in this process use the bundled package.
       await expect(installedState.selection).resolves.toBeUndefined();
       expect(installedState.selected).toBeUndefined();
       if (!isolated) {
-        // Fresh acquisitions now resolve to the bundled package and share this client.
         selectCommand("/cache/openclaw/codex");
         await expect(
           getSharedCodexAppServerClient({ startOptions: requested, timeoutMs: 1_000 }),

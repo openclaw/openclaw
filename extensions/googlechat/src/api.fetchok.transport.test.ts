@@ -1,4 +1,3 @@
-// Exercise Google Chat requests through a real guarded HTTP transport.
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
@@ -37,8 +36,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       });
 
       if (loopback.cloneResponse) {
-        // Debug-proxy capture tees a response and can leave its clone reading.
-        // Awaiting cancellation of the other branch would deadlock release.
         void guarded.response
           .clone()
           .arrayBuffer()
@@ -91,7 +88,6 @@ async function closeServer(server: Server): Promise<void> {
   if (!server.listening) {
     return;
   }
-  // A stalled response is an active connection, which server.close() cannot close.
   const closed = new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });

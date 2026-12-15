@@ -8,7 +8,6 @@ import {
 } from "../worker/node-workspace-protocol.js";
 import type { NodeWorkerManagedWorkspaceRequest } from "./node-worker-workspace-identity.js";
 
-/** Node-local consent is checked afresh, including symlink resolution, at each use. */
 function validateNodeWorkerDeviceFolder(
   folder: string,
   options: { folders?: readonly string[]; privateRoots: readonly string[]; env: NodeJS.ProcessEnv },
@@ -44,9 +43,7 @@ function validateNodeWorkerDeviceFolder(
     let root = privateRoot;
     try {
       root = fs.realpathSync.native(root);
-    } catch {
-      // A private root not yet created is still reserved; no directory is created here.
-    }
+    } catch {}
     if (isPathInside(root, resolved) || isPathInside(resolved, root)) {
       throw new Error("INVALID_REQUEST: device folder overlaps private worker storage");
     }
@@ -59,9 +56,7 @@ function validateNodeWorkerDeviceFolder(
       if (isPathInside(resolveDirectory(allowed), resolved)) {
         return resolved;
       }
-    } catch {
-      // A missing/revoked consent root grants no access; another root may still match.
-    }
+    } catch {}
   }
   throw new Error("INVALID_REQUEST: device folder is not allowed by nodeHost.workerRuns.folders");
 }

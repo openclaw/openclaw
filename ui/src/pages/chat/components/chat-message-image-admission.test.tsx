@@ -8,6 +8,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
@@ -44,35 +45,9 @@ beforeEach(() => {
   container = document.body.appendChild(document.createElement("div"));
   onMediaChange = vi.fn();
   disconnectMedia = new Set();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class implements IntersectionObserver {
-      readonly root = null;
-      readonly rootMargin = "240px 0px";
-      readonly scrollMargin = "0px";
-      readonly thresholds = [0];
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.targets.add(target);
-        intersections.push(() => {
-          if (this.targets.has(target)) {
-            // SAFETY: The viewport owner reads only target and isIntersecting.
-            this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
-          }
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-      takeRecords() {
-        return [];
-      }
-    },
-  );
+  stubManualIntersectionObserver((_, notify) => {
+    intersections.push(() => notify(true));
+  });
   stubObjectUrls();
 });
 
@@ -232,7 +207,6 @@ it.each(["render", "click"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(1);
     if (trigger === "render") {
-      // Claim the elapsed retry before its queued timer runs.
       vi.setSystemTime(Date.now() + 5_000);
       onMediaChange();
     } else {
@@ -454,8 +428,6 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   expect(signal.aborted).toBe(false);
 
   draw([{ ...image }], { ...options });
-  // Reopening reacquires the inline rendition with the same pane subscriber
-  // while the earlier viewer request is still pending.
   imageButton().click();
   await vi.advanceTimersByTimeAsync(0);
   expect(signal.aborted).toBe(false);
@@ -767,8 +739,6 @@ describe("message attachment availability", () => {
       "mediaTicket=original",
     );
 
-    // A background tab resumes after its scheduled refresh, then a second pane
-    // mounts after expiry while that late renewal is still in flight.
     vi.setSystemTime(startedAt + 59_000);
     first.draw();
     expect(fetchMock).toHaveBeenCalledTimes(2);

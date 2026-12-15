@@ -685,6 +685,23 @@ test("a confirmed silent retry finishes the reply and unlocks the next draft", a
   expectState(harness, { sendDisabled: false });
 });
 
+test("a stopped replay clears the draft and unlocks the composer without another event", async () => {
+  const harness = readyHarness("Stopped draft");
+  const retry = harness.send(false);
+  harness.resolveSend({
+    ...chatTarget("stopped-run"),
+    status: "timeout",
+    recoveredMessages: [
+      { role: "assistant", content: [], openclawAbort: { aborted: true, runId: "stopped-run" } },
+    ],
+  });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyState: "Stopped", replyError: "", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
@@ -1092,7 +1109,6 @@ async function createSlowWidgetHarness() {
 for (const kind of ["geometry", "structure"] as const) {
   test(`widget sync coalesces six ${kind} frames into initial and latest state`, async () => {
     const harness = await createSlowWidgetHarness();
-    // Six distinct RAF batches including the initial in-flight state.
     for (let frame = 1; frame <= 5; frame += 1) {
       if (kind === "structure") {
         updateWidgetKeys(harness, frame === 2 ? [] : [`widget-${frame}`]);

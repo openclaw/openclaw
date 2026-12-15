@@ -28,7 +28,6 @@ function buildGatewayTokenSecretRefUnavailableMessage(params: {
   return "Gateway token is managed via SecretRef and is currently unavailable.";
 }
 
-/** Shared auth diagnostics keep doctor's read-only and repair paths on the same policy. */
 export async function detectGatewayAuthHealth(
   ctx: Pick<HealthCheckContext, "cfg" | "env" | "allowExecSecretRefs">,
 ): Promise<HealthFinding[]> {

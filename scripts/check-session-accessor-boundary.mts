@@ -503,7 +503,6 @@ export function findSessionAccessorWriteBoundaryViolations(
   facts: SessionAccessorSyntaxFacts,
 ) {
   return findNamedBoundaryViolations(facts, legacyWriterNames, "legacy session store writer", {
-    // These owners forward released SDK callbacks; internal calls remain forbidden.
     import: (declaration, specifier) =>
       ts.isStringLiteral(declaration.moduleSpecifier) &&
       declaration.moduleSpecifier.text === "../../plugin-sdk/session-store-runtime.js" &&
@@ -548,8 +547,6 @@ export const findSessionLifecycleCleanupBoundaryViolations = namedBoundaryRule(
   "legacy session store lifecycle cleanup",
 );
 
-// Source roots shared by the enforced boundary checks in main() and the debt
-// ratchet below; keeping one list prevents the two scans from drifting apart.
 const readSourceRootPaths = [
   "packages/memory-host-sdk/src/host",
   "extensions/discord/src/monitor",
@@ -659,14 +656,9 @@ export function findMemoryHostSessionCorpusBoundaryViolations(
   return violations;
 }
 
-// Debt ratchet: the boundary checks above only scan files already on the
-// migrated lists, so unmigrated files could quietly gain new legacy call
-// sites. The checked-in baseline locks each unmigrated file's current legacy
-// call-site count per concern; any drift from the baseline fails the guard.
 const sessionAccessorDebtBaselineRelativePath = "scripts/lib/session-accessor-debt-baseline.json";
 const debtBaselineRegenCommand = "pnpm lint:tmp:session-accessor-boundary:gen";
 
-// Keys sorted alphabetically so the generated baseline JSON stays deterministic.
 const sessionAccessorDebtConcerns = {
   embeddedAgentSessionTarget: {
     sourceRootPaths: ["extensions/voice-call/src"],
@@ -747,8 +739,6 @@ export async function collectSessionAccessorFindings(repoRoot: string) {
       ...enforcementConcerns.flatMap((concern) => [...concern.migratedFiles]),
     ]),
   ];
-  // Broad roots subsume narrow roots and explicit migrated files. The shared
-  // collector keeps only a batch of trees; facts live for one file, not the corpus.
   const sourceRoots = roots.filter(
     (root) => !roots.some((other) => other !== root && root.startsWith(`${other}/`)),
   );
@@ -830,9 +820,6 @@ export function compareSessionAccessorDebt(
 }
 type DebtComparison = ReturnType<typeof compareSessionAccessorDebt>;
 
-// Improvements fail the guard too: passing silently would leave the baseline
-// stale, letting a later change reintroduce legacy call sites up to the old
-// count without tripping the ratchet.
 export function formatSessionAccessorDebtImprovements(
   improvements: DebtComparison["improvements"],
 ) {
@@ -879,7 +866,6 @@ function compareMigratedFilePaths(left: string, right: string, sourceRootPaths: 
   if (rootOrder !== 0) {
     return rootOrder;
   }
-  // Recursive directory walks visit nested files before same-prefix sibling files.
   const leftTraversalPath = left.replaceAll("/", "\0");
   const rightTraversalPath = right.replaceAll("/", "\0");
   return leftTraversalPath < rightTraversalPath

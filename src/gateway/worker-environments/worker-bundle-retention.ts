@@ -21,7 +21,6 @@ export function listRetainedWorkerBundleHashes(params: {
       if (isTerminalWorkerEnvironmentState(record.state)) {
         return [];
       }
-      // Provisioning owns the admitted archive before readiness publishes its receipt.
       const bundleHash =
         record.bootstrapReceipt?.bundleHash ??
         (record.state === "provisioning"

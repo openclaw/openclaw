@@ -39,7 +39,6 @@ async function verifyApprovalDeliveryWithCleanup(
     try {
       await cleanup();
     } catch (cleanupError) {
-      // A failing deny/drain must not replace the original acceptance or delivery failure.
       throw new AggregateError([error, cleanupError], "Approval verification and cleanup failed", {
         cause: cleanupError,
       });
@@ -120,7 +119,6 @@ async function checkApprovalForwarding(signal: AbortSignal) {
     await gateway.server.startupSettled;
     const ws = await gateway.openWs();
     await connectOk(ws, { scopes: ["operator.admin"] });
-    // Minimal Gateways skip account autostart; use the registered lifecycle owner.
     for (const accountId of ["default", "ops"]) {
       const started = await rpcReq(ws, "channels.start", { channel: "telegram", accountId });
       expect(started.ok).toBe(true);
@@ -170,7 +168,6 @@ async function checkApprovalForwarding(signal: AbortSignal) {
           expect(status).toBe("accepted");
           if (forwarded) {
             await vi.waitFor(() => expect(prompts()).not.toHaveLength(0), { timeout: 5_000 });
-            // Destination-history writes can change access while cleanup resolves the approval.
             await withinTest(
               Promise.all(forwardingSends.mock.results.map(({ value }) => value)),
               signal,

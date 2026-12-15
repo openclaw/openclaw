@@ -1,3 +1,4 @@
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import type {
   CompactionAccountingFact,
   CompactionAccountingTarget,
@@ -24,7 +25,6 @@ export type CompletedAgentAuthSelection = Pick<
   "authProfileId" | "authProfileIdSource"
 >;
 
-/** One attempted runtime fallback candidate and its failure reason. */
 export type RuntimeFallbackAttempt = {
   provider: string;
   model: string;
@@ -34,7 +34,6 @@ export type RuntimeFallbackAttempt = {
   code?: string;
 };
 
-/** Presentation counts include target-less events; only captured durable facts may be persisted. */
 export type AgentTurnCompaction = {
   count: number;
   durable: Array<Extract<CompactionAccountingFact, { kind: "durable" }>>;
@@ -47,23 +46,22 @@ type AbortedAgentTurn = {
   compaction?: AgentTurnCompaction;
 };
 
-/** Internal execution may reject before producing a settled turn. */
 export type AgentTurnInternalResult =
   | AbortedAgentTurn
   | SettledAgentTurn
   | {
       kind: "final";
+      goalUsageUnavailable?: true;
+      goalTokens?: number;
       sessionWriter?: CompactionAccountingTarget;
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
       postCompactionModelFailure?: true;
     };
 
-export type SettledAgentTurn = {
+export type SettledAgentTurn = RunEntryGoalUsage & {
   kind: "settled";
-  /** Captured before terminal event settlement consumes the invocation. */
   automation?: { result?: AutomationResult; includeReasoning: boolean };
-  /** The runtime's claimed writer, independent of whether it compacted. */
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
@@ -71,24 +69,21 @@ export type SettledAgentTurn = {
   fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
-  /** Captured before cleanup; late settlements remain in the live receipts below. */
   hasDirectlySentBlockReply?: true;
-  /** Delivery receipts for direct tool-flush payloads, including retry custody. */
   directBlockDeliveries?: DirectBlockDelivery[];
 } & (
-  | {
-      status: "ok";
-      terminalFailurePayload?: never;
-      postCompactionModelFailure?: never;
-    }
-  | {
-      status: "failed";
-      terminalFailurePayload?: ReplyPayload;
-      postCompactionModelFailure?: true;
-    }
-);
+    | {
+        status: "ok";
+        terminalFailurePayload?: never;
+        postCompactionModelFailure?: never;
+      }
+    | {
+        status: "failed";
+        terminalFailurePayload?: ReplyPayload;
+        postCompactionModelFailure?: true;
+      }
+  );
 
-/** Closed result shared by foreground and queued agent-turn callers. */
 export type AgentTurnExecutionResult = {
   runId: string;
   outcome:
@@ -96,6 +91,8 @@ export type AgentTurnExecutionResult = {
     | AbortedAgentTurn
     | {
         kind: "rejected";
+        goalUsageUnavailable?: true;
+        goalTokens?: number;
         sessionWriter?: CompactionAccountingTarget;
         compaction?: AgentTurnCompaction;
         payload: ReplyPayload;
@@ -104,7 +101,6 @@ export type AgentTurnExecutionResult = {
       };
 };
 
-/** Reply inputs shared by admission and runtime execution. */
 export type ReplyAgentTurnContext = {
   commandBody: string;
   transcriptCommandBody?: string;
@@ -122,13 +118,11 @@ export type ReplyAgentTurnContext = {
   toolProgressDetail?: "explain" | "raw";
 };
 
-/** Inputs shared by direct and queued agent-turn execution. */
 export type AgentTurnParams = ReplyAgentTurnContext & {
-  /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
+  goalUsage?: RunEntryGoalUsage;
+  resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
   recoveryMemoryFlushAttempted?: boolean;
-  /** Queued delivery has no waiting-status outbox to release children after this turn. */
   implicitChildSettlement?: "turn-end";
-  /** The admitted queued delivery owner settles every terminal outcome. */
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];
   resolveVisibleReplyDelivery?: () => Promise<boolean>;

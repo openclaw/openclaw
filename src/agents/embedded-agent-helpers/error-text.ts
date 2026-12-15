@@ -3,6 +3,7 @@ import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -28,10 +29,12 @@ import {
 import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  appendProviderErrorDetail,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
+  renderSpecificProviderAccessFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
 import {
   failoverReasonFromClassification,
@@ -44,11 +47,12 @@ import {
 } from "../failover/classify.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
-  OAUTH_REFRESH_CONTENTION_USER_TEXT,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
   formatBillingErrorMessage,
   formatDiskSpaceErrorCopy,
@@ -78,7 +82,7 @@ const RUNTIME_FAILURE_COPY: Partial<
 > = {
   auth_refresh:
     "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
-  refresh_contention: OAUTH_REFRESH_CONTENTION_USER_TEXT,
+  ...TEMPORARY_AUTHORIZATION_COPY,
   refresh_timeout:
     "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
   callback_timeout:
@@ -106,7 +110,6 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language. */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
@@ -116,11 +119,11 @@ function classifyAssistantErrorFacts(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ) {
+  const nowMs = Date.now();
   const signal = buildAssistantFailoverSignal(msg, {
     provider: opts?.providerOwner?.id ?? opts?.provider,
+    nowMs,
   });
-  // Both projections share the complete signal and explicit owner. Raw schema
-  // evidence stays distinct from the full classification used for safe copy.
   const providerPlugin = opts?.providerOwner ?? null;
   const classification = classifyFailoverSignal(signal, { providerPlugin });
   return {
@@ -133,7 +136,9 @@ function classifyAssistantErrorFacts(
     storageFailure: classifyGatewayStorageFailure(msg),
     code: signal.code,
     rateLimitResetAt:
-      signal.retryAfterMs === undefined ? undefined : Date.now() + signal.retryAfterMs,
+      signal.retryAfterMs === undefined
+        ? undefined
+        : asDateTimestampMs(nowMs + signal.retryAfterMs),
   };
 }
 export function formatAssistantErrorText(
@@ -141,7 +146,6 @@ export function formatAssistantErrorText(
   opts?: AssistantErrorTextOptions,
   facts?: ClassifiedAssistantErrorFacts,
 ): string | undefined {
-  // Also format errors if errorMessage is present, even if stopReason isn't "error"
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
@@ -163,13 +167,21 @@ export function formatAssistantErrorText(
     status: formatStatus,
     providerRuntimeFailureKind,
   } = classifiedFacts;
-  if (formatStatus === 403 && (msg.errorType ?? parseApiErrorInfo(raw)?.type) === "FreeTierError") {
-    return "This model's free tier is limited to the provider's own client. Choose another model or use a paid plan.";
+  const specificAccessCopy = renderSpecificProviderAccessFailureCopy(
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      body: msg.errorBody,
+      errorType: msg.errorType,
+      code: msg.errorCode,
+      status: formatStatus,
+    }),
+  );
+  if (specificAccessCopy) {
+    return specificAccessCopy;
   }
   const unknownTool =
     raw.match(/unknown tool[:\s]+["']?([a-z0-9_-]+)["']?/i) ??
     raw.match(/tool\s+["']?([a-z0-9_-]+)["']?\s+(?:not found|is not available)/i);
-  // Error formatting uses prepared policy only; missing facts preserve the provider error.
   if (unknownTool?.[1] && opts?.sandboxRuntime) {
     const audit = !sandboxToolPolicyAuditMessages.has(msg);
     const rewritten = formatSandboxToolPolicyBlockedMessage({
@@ -278,8 +290,6 @@ export function formatAssistantErrorText(
     return transportCopy;
   }
 
-  // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal.
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }
@@ -288,7 +298,6 @@ export function formatAssistantErrorText(
     return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
   }
 
-  // Full assistant metadata can establish format rejection beyond the raw-text diagnostic.
   if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
     return formatCopy;
   }
@@ -307,7 +316,6 @@ export function formatAssistantErrorText(
     return "LLM streaming response contained a malformed fragment. Please try again.";
   }
 
-  // Never return raw unhandled errors - log for debugging but return safe message
   if (raw.length > 600) {
     log.warn(`Long error truncated: ${truncateUtf16Safe(raw, 200)}`);
   }
@@ -343,7 +351,6 @@ export function formatUserFacingAssistantError(
 ): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
-    // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
   }
   if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
@@ -353,7 +360,6 @@ export function formatUserFacingAssistantError(
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
   if (msg.errorCode === TOOL_REPEAT_LIMIT_CODE) {
-    // Show only the agent-core template; never arbitrary text carried under this code.
     return {
       text:
         msg.errorMessage &&
@@ -377,7 +383,6 @@ export function formatUserFacingAssistantError(
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  // Name the daemon, not the operator's display alias or raw transport error.
   const names: Readonly<Record<string, string>> = bundledProviderNames;
   if (
     !facts.storageFailure &&
@@ -423,11 +428,13 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
-  const text = safeFriendlyError
+  const copy = safeFriendlyError
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
-  // The provider rejected an item from earlier history: the same history fails every turn.
-  // Recovery already compacted once to the minimum tail (or could not), so /reset is what remains.
+  const text =
+    facts.storageFailure || (safeFriendlyError && !facts.reason)
+      ? copy
+      : appendProviderErrorDetail(copy, rawError, facts.reason, facts.code);
   return {
     text: msg.rejectedEarlierItem
       ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`

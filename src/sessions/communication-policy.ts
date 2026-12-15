@@ -9,7 +9,6 @@ export type {
   SessionCommunicationPolicy,
 } from "../../packages/gateway-protocol/src/session-communication.js";
 
-/** Resolve preferences only; existing access and live authority remain separate ceilings. */
 export function resolveSessionCommunicationPolicy(params: {
   config: Pick<OpenClawConfig, "session">;
   entry?: { communication?: SessionCommunicationPolicy };
