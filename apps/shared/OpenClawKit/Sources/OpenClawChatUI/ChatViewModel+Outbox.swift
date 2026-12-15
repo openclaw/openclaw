@@ -1646,6 +1646,7 @@ extension OpenClawChatViewModel {
 
     func removeCanceledOutboxMessage(_ messageID: UUID) {
         // A retained reader prefix must not restore an authoritatively canceled row.
+        self.fullMessageRevision &+= 1
         self.readerHistoryDeletionRevision &+= 1
         self.replaceMessages(self.messages.filter { $0.id != messageID })
     }

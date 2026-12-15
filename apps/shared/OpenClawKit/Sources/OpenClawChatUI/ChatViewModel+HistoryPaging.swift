@@ -195,7 +195,12 @@ extension OpenClawChatViewModel {
         let updated = canonical + remaining
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
-            if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
+            if !ids.isSubset(of: canonicalIDs) {
+                self.readerHistoryDeletionRevision &+= 1
+                self.fullMessageRevision &+= 1
+            } else if canonical.filter({ ids.contains($0.id) }) != provisional {
+                self.fullMessageRevision &+= 1
+            }
             self.replaceMessages(updated)
         } else {
             self.seedInputHistory(from: updated)
@@ -277,7 +282,10 @@ extension OpenClawChatViewModel {
     {
         guard !isDelta else { return }
         if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
-        if replacingCanonicalHistory { self.resetOlderHistory() }
+        if replacingCanonicalHistory {
+            self.fullMessageRevision &+= 1
+            self.resetOlderHistory()
+        }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
             return
         }

@@ -9,10 +9,6 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
     init(viewModel: OpenClawChatViewModel, messageID: String) {
         self.target = viewModel.currentSessionTarget
         self.messageID = messageID
-        // Correction/deletion revisions re-key the reader's load task (see `id`), so displayed
-        // text cannot outlive the history that supplied it. This mirrors the webchat
-        // full-message contract: reset or replacement invalidates cached reads.
-        self.historyRevision = viewModel.readerHistoryDeletionRevision
         let transport = viewModel.transport
         self.transport = if viewModel.explicitSessionAgentID == nil, let agentID = self.target.agentID {
             transport.scoped(toAgentID: agentID) ?? transport
@@ -21,10 +17,8 @@ struct ChatFullMessageReaderRequest: Identifiable, Sendable {
         }
     }
 
-    let historyRevision: UInt64
-
     var id: String {
-        "\(self.target.agentID ?? "")\u{0}\(self.target.sessionKey)\u{0}\(self.messageID)\u{0}\(self.historyRevision)"
+        "\(self.target.agentID ?? "")\u{0}\(self.target.sessionKey)\u{0}\(self.messageID)"
     }
 
     func load() async throws -> OpenClawChatMessage? {
@@ -41,15 +35,18 @@ struct ChatFullMessageReader: View {
     }
 
     let request: ChatFullMessageReaderRequest
+    let viewModel: OpenClawChatViewModel
     let markdownVariant: ChatMarkdownVariant
 
     @Environment(\.dismiss) private var dismiss
+    @State private var loadedRevision: UInt64?
     @State private var phase: Phase = .loading
 
     var body: some View {
+        let revision = self.viewModel.fullMessageRevision
         NavigationStack {
             Group {
-                switch self.phase {
+                switch self.loadedRevision == revision ? self.phase : .loading {
                 case .loading:
                     VStack(spacing: 10) {
                         ProgressView()
@@ -93,15 +90,19 @@ struct ChatFullMessageReader: View {
         #elseif os(macOS)
             .frame(minWidth: 560, minHeight: 420)
         #endif
-        .task(id: self.request.id) {
-            await self.loadMessage()
+        .task(id: revision) {
+            await self.loadMessage(revision: revision)
         }
     }
 
-    private func loadMessage() async {
+    private func loadMessage(revision: UInt64) async {
+        guard self.request.target == self.viewModel.currentSessionTarget else { return }
         self.phase = .loading
         do {
-            guard let message = try await self.request.load() else {
+            let message = try await self.request.load()
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
+            guard let message else {
                 self.phase = .failed(String(localized: "The full message is no longer available."))
                 return
             }
@@ -114,8 +115,15 @@ struct ChatFullMessageReader: View {
         } catch is CancellationError {
             return
         } catch {
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
             self.phase = .failed(String(localized: "The full message could not be loaded."))
         }
+    }
+
+    private func isCurrent(_ revision: UInt64) -> Bool {
+        !Task.isCancelled && revision == self.viewModel.fullMessageRevision &&
+            self.request.target == self.viewModel.currentSessionTarget
     }
 }
 

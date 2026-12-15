@@ -400,34 +400,37 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
             [b.id])
     }
 
-    func testFullMessageReaderRequestRekeysOnHistoryCorrection() {
+    func testFullMessageReloadsWithoutReplacingSheetOnCanonicalHistoryChanges() {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
         defer { model.detachTransport() }
+        func reply(_ text: String) -> OpenClawChatMessage {
+            OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: text)], timestamp: 1, transcriptMessageID: "m1")
+        }
+        func apply(_ page: [OpenClawChatMessage], replacing: Bool, hasMore: Bool) {
+            if replacing { model.invalidateHistoryCursor(replacingCanonicalHistory: true) }
+            let payload = OpenClawChatHistoryPayload(
+                sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: hasMore)
+            XCTAssertTrue(model.applyHistoryPayload(
+                payload,
+                for: model.beginHistoryRequest(),
+                preservingOptimisticLocalMessages: false,
+                decodedMessages: page))
+        }
+
+        let old = reply("Old")
+        model.replaceMessages([old])
         let request = ChatFullMessageReaderRequest(viewModel: model, messageID: "m1")
-
-        // An older-page refresh that keeps every loaded row is not a correction: the open
-        // reader keeps its identity and must not reload.
-        let kept = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Kept")], timestamp: 1)
-        var next = [kept]
-        let partial = OpenClawChatHistoryPayload(
-            sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: true)
-        model.applyOlderHistoryBoundary(
-            partial, page: [kept], isDelta: false, replacingCanonicalHistory: true, to: &next)
-        model.replaceMessages(next)
-        XCTAssertEqual(
-            ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id,
-            request.id)
-
-        // A correction/deletion bumps the reader history revision. The refreshed request
-        // identity re-keys the reader's load task, so it reloads the corrected text or
-        // reports the message as no longer available instead of displaying stale content.
-        let corrected = OpenClawChatMessage(
-            role: "user", content: [.init(type: "text", text: "Corrected")], timestamp: 2)
-        model.replaceMessages([corrected])
-        model.removeCanceledOutboxMessage(corrected.id)
-        XCTAssertNotEqual(
-            ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id,
-            request.id)
+        let initial = model.fullMessageRevision
+        apply([old], replacing: false, hasMore: true)
+        XCTAssertEqual(model.fullMessageRevision, initial)
+        apply([reply("Corrected")], replacing: true, hasMore: true)
+        XCTAssertNotEqual(model.fullMessageRevision, initial)
+        XCTAssertEqual(ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id, request.id)
+        let corrected = model.fullMessageRevision
+        apply([], replacing: true, hasMore: false)
+        XCTAssertNotEqual(model.fullMessageRevision, corrected)
+        XCTAssertTrue(model.messages.isEmpty)
     }
 }

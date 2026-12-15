@@ -220,16 +220,8 @@ public struct OpenClawChatView: View {
         .sheet(item: self.$fullMessageRequest) { request in
             ChatFullMessageReader(
                 request: request,
-                markdownVariant: self.markdownVariant)
-        }
-        // A history correction, replacement, or deletion re-keys the open reader's load task
-        // through the request identity, so it reloads the corrected text or reports the
-        // message as no longer available instead of displaying stale content.
-        .onChange(of: self.viewModel.readerHistoryDeletionRevision) { _, _ in
-            guard let request = self.fullMessageRequest else { return }
-            self.fullMessageRequest = ChatFullMessageReaderRequest(
                 viewModel: self.viewModel,
-                messageID: request.messageID)
+                markdownVariant: self.markdownVariant)
         }
         #if os(iOS)
         .sheet(item: self.$selectedWork) { selection in
@@ -783,6 +775,7 @@ extension OpenClawChatView {
     }
 
     private func resetTranscriptSession() {
+        self.fullMessageRequest = nil
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()
