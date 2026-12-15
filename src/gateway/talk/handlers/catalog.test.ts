@@ -96,15 +96,17 @@ describe("talk.catalog handler", () => {
   function unavailableDictation() {
     let available = false;
     const config: OpenClawConfig = {
-      talk: { transcription: { provider: "stream" } },
+      talk: { transcription: { provider: "mistral" } },
       models: {
-        providers: { stream: { baseUrl: "https://example.test", apiKey: "test", models: [] } },
+        providers: {
+          mistral: { baseUrl: "https://api.mistral.ai/v1", apiKey: "test", models: [] },
+        },
       },
     };
     const context = { getRuntimeConfig: () => config };
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {
-        id: "stream",
+        id: "mistral",
         label: "Stream",
         isConfigured: () => false,
         isConfiguredAsync: async () => available,

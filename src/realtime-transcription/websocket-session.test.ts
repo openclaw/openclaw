@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
+  bindTranscriptionWebSocketAuth,
   createRealtimeTranscriptionWebSocketSession,
   type RealtimeTranscriptionWebSocketSessionOptions as WebSocketOptions,
   type RealtimeTranscriptionWebSocketTransport as Transport,
@@ -100,6 +101,58 @@ async function setup(
     },
   };
 }
+
+it("checks the actual WebSocket destination before resolving host credentials", async () => {
+  const resolveKey = vi.fn(async () => "synthetic");
+  const session = createSession({ url: () => "wss://proxy.example/transcribe" });
+  bindTranscriptionWebSocketAuth(
+    session,
+    { endpoint: "wss://provider.example/transcribe", resolveKey },
+    () => {},
+  );
+  await expect(session.connect()).rejects.toThrow("Unexpected transcription WebSocket endpoint");
+  expect(resolveKey).not.toHaveBeenCalled();
+});
+
+it("uses host authentication only while the relay is current", async () => {
+  const headers = vi.fn(() => ({ Authorization: "Bearer ambient" }));
+  const { session, url, authHeaders } = await setup({ headers });
+  const resolveKey = vi.fn(async () => "synthetic");
+  let active = true;
+  bindTranscriptionWebSocketAuth(session, { endpoint: url, resolveKey }, () => {
+    if (!active) {
+      throw new Error("expired relay");
+    }
+  });
+  await session.connect();
+  expect(authHeaders).toEqual(["Bearer synthetic"]);
+  expect(headers).not.toHaveBeenCalled();
+  active = false;
+  await expect(session.connect()).rejects.toThrow("expired relay");
+  expect(resolveKey).toHaveBeenCalledTimes(1);
+});
+
+it("does not open a socket if the relay expires during key resolution", async () => {
+  const { session, url, connections } = await setup();
+  let active = true;
+  bindTranscriptionWebSocketAuth(
+    session,
+    {
+      endpoint: url,
+      resolveKey: async () => {
+        active = false;
+        return "synthetic";
+      },
+    },
+    () => {
+      if (!active) {
+        throw new Error("expired relay");
+      }
+    },
+  );
+  await expect(session.connect()).rejects.toThrow("expired relay");
+  expect(connections).toHaveLength(0);
+});
 
 function handleProviderEvent(event: ProviderEvent, transport: Transport) {
   if (event.type === "session.created") {

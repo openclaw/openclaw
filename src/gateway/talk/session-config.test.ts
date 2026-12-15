@@ -27,10 +27,18 @@ const mocks = vi.hoisted(() => {
   });
   return {
     warming: false,
-    providers: [provider("saved-only", 35, false), provider("keyed", 40, true)],
+    providers: [
+      provider("saved-only", 35, false),
+      provider("keyed", 40, true),
+      {
+        ...provider("mistral", 45, false),
+        isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
+        isConfiguredAsync: async () => false,
+      },
+    ],
   };
 });
-// mock-isolation: Two fixture providers stand in for the plugin registry.
+// mock-isolation: Fixture providers stand in for the plugin registry.
 vi.mock("../../realtime-transcription/provider-registry.js", () => ({
   listRealtimeTranscriptionProviders: () => [...mocks.providers],
   getRealtimeTranscriptionProvider: (id?: string) =>
@@ -62,10 +70,10 @@ vi.mock("../server-model-catalog.js", () => ({
             version: 1,
             profiles:
               agentId === "voice"
-                ? { "saved-only:work": { provider: "saved-only", type: "api_key" } }
+                ? { "mistral:work": { provider: "mistral", type: "api_key" } }
                 : {
-                    "saved-only:other": {
-                      provider: "saved-only",
+                    "mistral:other": {
+                      provider: "mistral",
                       type: "api_key",
                       key: "other-key",
                     },
@@ -81,133 +89,123 @@ vi.mock("../../agents/auth-profiles/store.js", async (importOriginal) => ({
       ? {
           version: 1,
           profiles: {
-            "saved-only:startup": { type: "api_key", provider: "saved-only", key: "startup-key" },
+            "mistral:startup": { type: "api_key", provider: "mistral", key: "startup-key" },
           },
         }
       : undefined,
 }));
 
-it("keeps the selected agent's saved profile usable before Models publication", async () => {
+it("does not grant a Models key lookup to an unrelated transcription provider", async () => {
   const provider = mocks.providers[0]!;
-  const lookup = vi
-    .spyOn(provider, "isConfiguredAsync")
-    .mockImplementation(async (ctx) => (await ctx.resolveModelApiKey?.()) === "startup-key");
-  mocks.warming = true;
+  const check = vi.spyOn(provider, "isConfiguredAsync").mockResolvedValue(false);
   try {
     await expect(
       resolveConfiguredRealtimeTranscriptionProvider({
         config: {
-          agents: { entries: { voice: {}, other: {} } },
-          talk: { agentId: "voice", transcription: { provider: provider.id } },
+          talk: { transcription: { provider: provider.id } },
           models: {
             providers: {
-              [provider.id]: {
-                baseUrl: "https://provider.example",
-                apiKey: "models-key",
-                models: [],
-              },
+              [provider.id]: { baseUrl: "https://provider.example", apiKey: "test", models: [] },
             },
           },
         },
         configuredProviderId: provider.id,
         providerConfigs: {},
       }),
-    ).resolves.toMatchObject({ provider: { id: provider.id } });
+    ).rejects.toThrow("not configured");
+    expect(check.mock.calls[0]![0]).not.toHaveProperty("resolveModelApiKey");
+  } finally {
+    check.mockRestore();
+  }
+});
+
+function hostedConfig(apiKey: ModelProviderConfig["apiKey"], auth?: ModelProviderConfig["auth"]) {
+  return {
+    agents: { entries: { voice: {}, other: {} } },
+    talk: { agentId: "voice", transcription: { provider: "mistral" } },
+    models: {
+      providers: { mistral: { baseUrl: "https://api.mistral.ai/v1", apiKey, auth, models: [] } },
+    },
+  };
+}
+
+function selectHosted(config: OpenClawConfig, agentId?: string, baseUrl = "wss://api.mistral.ai") {
+  return resolveConfiguredRealtimeTranscriptionProvider({
+    config,
+    agentId,
+    configuredProviderId: "mistral",
+    providerConfigs: { mistral: { baseUrl } },
+  });
+}
+
+it("keeps the selected agent's saved profile usable before Models publication", async () => {
+  mocks.warming = true;
+  try {
+    const selection = await selectHosted(hostedConfig("models-key"));
+    await expect(selection.auth?.resolveKey()).resolves.toBe("startup-key");
   } finally {
     mocks.warming = false;
-    lookup.mockRestore();
   }
+});
+
+it("keeps a direct streaming key ahead of the hosted fallback", async () => {
+  const selection = await resolveConfiguredRealtimeTranscriptionProvider({
+    config: hostedConfig("model-key"),
+    configuredProviderId: "mistral",
+    providerConfigs: { mistral: { baseUrl: "wss://api.mistral.ai", apiKey: "direct" } },
+  });
+  expect(selection.auth).toBeUndefined();
+});
+
+it("limits Models credentials to explicitly configured hosted Mistral dictation", async () => {
+  const config = hostedConfig("model-key");
+  await expect(selectHosted({ models: config.models })).rejects.toThrow("not configured");
+  await expect(selectHosted(config, "voice", "wss://proxy.example")).rejects.toThrow(
+    "not configured",
+  );
+  await expect(selectHosted(config, "voice", "ws://api.mistral.ai")).rejects.toThrow(
+    "not configured",
+  );
+  config.models.providers.mistral.baseUrl = "https://proxy.example/v1";
+  await expect(selectHosted(config)).rejects.toThrow("not configured");
 });
 
 it.each(["token", "oauth"] as const)(
   "does not use %s credentials as dictation API keys",
   async (auth) => {
-    const provider = mocks.providers[0]!;
-    const lookup = vi
-      .spyOn(provider, "isConfiguredAsync")
-      .mockImplementation(async (ctx) => Boolean(await ctx.resolveModelApiKey?.()));
-    const configFor = (apiKey: ModelProviderConfig["apiKey"]) => ({
-      talk: { agentId: "voice", transcription: { provider: provider.id } },
-      models: {
-        providers: {
-          [provider.id]: { baseUrl: "https://provider.example", apiKey, auth, models: [] },
-        },
-      },
-    });
-    const config = configFor("not-an-api-key");
+    const config = hostedConfig("not-an-api-key", auth);
     try {
       for (const source of [
-        configFor({ source: "file", provider: "default", id: "/key" }),
+        hostedConfig({ source: "file", provider: "default", id: "/key" }, auth),
         config,
       ]) {
         setRuntimeConfigSnapshot(config, source);
-        await expect(
-          resolveConfiguredRealtimeTranscriptionProvider({
-            config,
-            agentId: "voice",
-            configuredProviderId: provider.id,
-            providerConfigs: {},
-          }),
-        ).rejects.toThrow("not configured");
+        await expect(selectHosted(config)).rejects.toThrow("not configured");
       }
     } finally {
       resetConfigRuntimeState();
-      lookup.mockRestore();
     }
   },
 );
 
 it("distinguishes a resolved file key from an unavailable profile with the same name", async () => {
-  const provider = mocks.providers[0]!;
-  const lookup = vi
-    .spyOn(provider, "isConfiguredAsync")
-    .mockImplementation(async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:work");
-  const configFor = (apiKey: ModelProviderConfig["apiKey"]) => ({
-    agents: { entries: { voice: {}, other: {} } },
-    talk: { agentId: "voice", transcription: { provider: provider.id } },
-    models: {
-      providers: { [provider.id]: { baseUrl: "https://provider.example", apiKey, models: [] } },
-    },
-  });
-  const config = configFor("saved-only:work");
-  const select = (input: OpenClawConfig = config) =>
-    resolveConfiguredRealtimeTranscriptionProvider({
-      config: input,
-      configuredProviderId: provider.id,
-      providerConfigs: {},
-    });
+  const config = hostedConfig("mistral:work");
   try {
-    const literal = configFor("saved-only:literal");
+    const literal = hostedConfig("mistral:literal");
     setRuntimeConfigSnapshot(literal, literal);
-    lookup.mockImplementationOnce(
-      async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:literal",
-    );
-    await expect(select(literal)).resolves.toMatchObject({ provider: { id: provider.id } });
-    await expect(lookup.mock.calls[0]![0].resolveModelApiKey?.()).rejects.toThrow(
-      "no longer active",
-    );
+    await expect((await selectHosted(literal)).auth?.resolveKey()).resolves.toBe("mistral:literal");
     setRuntimeConfigSnapshot(config, config);
-    await expect(select()).rejects.toThrow("not configured");
-    const source = configFor({ source: "file", provider: "default", id: "/key" });
+    await expect(selectHosted(config)).rejects.toThrow("not configured");
+    const source = hostedConfig({ source: "file", provider: "default", id: "/key" });
     setRuntimeConfigSnapshot(source, source);
-    await expect(select(source)).rejects.toThrow("not configured");
+    await expect(selectHosted(source)).rejects.toThrow("not configured");
     setRuntimeConfigSnapshot(config, source);
-    await expect(select({ models: config.models })).rejects.toThrow("not configured");
-    await expect(select()).resolves.toMatchObject({ provider: { id: provider.id } });
-    lookup.mockImplementationOnce(
-      async (ctx) => (await ctx.resolveModelApiKey?.()) === "other-key",
+    await expect((await selectHosted(config)).auth?.resolveKey()).resolves.toBe("mistral:work");
+    await expect((await selectHosted(config, "other")).auth?.resolveKey()).resolves.toBe(
+      "other-key",
     );
-    await expect(
-      resolveConfiguredRealtimeTranscriptionProvider({
-        config,
-        agentId: "other",
-        configuredProviderId: provider.id,
-        providerConfigs: {},
-      }),
-    ).resolves.toMatchObject({ provider: { id: provider.id } });
   } finally {
     resetConfigRuntimeState();
-    lookup.mockRestore();
   }
 });
 

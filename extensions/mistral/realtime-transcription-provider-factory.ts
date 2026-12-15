@@ -1,4 +1,3 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   measureTranscriptDeltaBytes,
@@ -115,24 +114,6 @@ function normalizeMistralApiKey(value: unknown): string | undefined {
   return normalizeSecretInput(resolved) || undefined;
 }
 
-function hostedKeyLookup(
-  {
-    cfg,
-    resolveModelApiKey,
-  }: { cfg?: OpenClawConfig; resolveModelApiKey?: () => Promise<string | undefined> },
-  baseUrl: string,
-) {
-  const modelBaseUrl = cfg?.models?.providers?.mistral?.baseUrl;
-  if (
-    baseUrl === MISTRAL_REALTIME_DEFAULT_BASE_URL &&
-    modelBaseUrl &&
-    /^https:\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(modelBaseUrl)
-  ) {
-    return resolveModelApiKey;
-  }
-  return undefined;
-}
-
 function readErrorDetail(event: MistralRealtimeTranscriptionEvent): string {
   const message = event.error?.message;
   if (typeof message === "string") {
@@ -170,32 +151,23 @@ export function buildMistralRealtimeTranscriptionProvider({
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    isConfigured,
-    isConfiguredAsync: async (ctx) => {
-      if (isConfigured(ctx)) {
-        return true;
-      }
-      if (!ctx.selectedExplicitly) {
-        return false;
-      }
-      const lookup = hostedKeyLookup(
-        ctx,
-        normalizeMistralRealtimeBaseUrl(normalizeProviderConfig(ctx.providerConfig).baseUrl),
-      );
-      return lookup
-        ? Boolean(await lookup())
-        : isProviderAuthProfileConfiguredAsync({
-            provider: "mistral",
-            cfg: ctx.cfg,
-            profileTypes: ["api_key"],
-          });
+    resolveConfig: ({ rawConfig }) => {
+      const config = normalizeProviderConfig(rawConfig);
+      return { ...config, baseUrl: normalizeMistralRealtimeBaseUrl(config.baseUrl) };
     },
+    isConfigured,
+    isConfiguredAsync: async (ctx) =>
+      isConfigured(ctx) ||
+      (ctx.selectedExplicitly === true &&
+        (await isProviderAuthProfileConfiguredAsync({
+          provider: "mistral",
+          cfg: ctx.cfg,
+          profileTypes: ["api_key"],
+        }))),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
       const directApiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
       const baseUrl = normalizeMistralRealtimeBaseUrl(config.baseUrl);
-      const lookup = hostedKeyLookup(req, baseUrl);
       let partialText = "";
       let partialBytes = 0;
       let hasFinalSegment = false;
@@ -241,13 +213,11 @@ export function buildMistralRealtimeTranscriptionProvider({
           const apiKey =
             directApiKey ||
             normalizeMistralApiKey(
-              await (lookup
-                ? lookup()
-                : resolveProviderAuthProfileApiKey({
-                    provider: "mistral",
-                    cfg: req.cfg,
-                    profileTypes: ["api_key"],
-                  })),
+              await resolveProviderAuthProfileApiKey({
+                provider: "mistral",
+                cfg: req.cfg,
+                profileTypes: ["api_key"],
+              }),
             );
           if (!apiKey) {
             throw new Error("Mistral API key missing");

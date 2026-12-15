@@ -63,6 +63,7 @@ import { getSessionRowProjection } from "../../session-row-projection-access.js"
 import { withPreparedSessionResolve } from "../../sessions-resolve.js";
 import { formatForLog } from "../../ws-log.js";
 import { buildTalkRealtimeConfig } from "../session-config.js";
+import { usesTranscriptionModelKey } from "../transcription-auth.js";
 import {
   buildTalkTranscriptionCatalog,
   resolveCatalogProviderSelection,
@@ -82,11 +83,6 @@ type TalkCatalogEntry = {
 const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
 const CATALOG_REFRESH_MS = 30_000;
 const CATALOG_REFRESH_DEADLINE_MS = 5_000;
-
-function usesTranscriptionModelKey(config: OpenClawConfig): boolean {
-  const provider = config.talk?.transcription?.provider?.trim().toLowerCase();
-  return Boolean(provider && config.models?.providers?.[provider]?.apiKey);
-}
 
 function readTalkCatalog(
   context: GatewayRequestContext,

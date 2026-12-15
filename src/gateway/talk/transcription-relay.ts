@@ -4,6 +4,7 @@ import type { TalkDictationRecoveryResult } from "../../../packages/gateway-prot
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
+import { bindTranscriptionWebSocketAuth } from "../../realtime-transcription/websocket-session.js";
 import { recordTalkObservabilityEvent } from "../../talk/observability.js";
 import {
   type TalkEvent,
@@ -24,7 +25,7 @@ import {
   requireActiveTalkRelaySession,
 } from "./relay-session-lifecycle.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "./session-registry.js";
-import { talkTranscriptionAuth } from "./transcription-auth.js";
+import type { talkTranscriptionAuth } from "./transcription-auth.js";
 
 const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
@@ -79,7 +80,7 @@ type CreateTalkTranscriptionRelaySessionParams = {
   releaseAuthority?: () => void;
 } & (
   | {
-      agentId?: string;
+      auth?: ReturnType<typeof talkTranscriptionAuth>;
       provider: RealtimeTranscriptionProviderPlugin;
       providerConfig: RealtimeTranscriptionProviderConfig;
     }
@@ -392,19 +393,19 @@ export function createTalkTranscriptionRelaySession(
       failTranscriptionSession(relay, error.message);
     },
   };
-  const sttSession =
-    "file" in params
-      ? createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent)
-      : params.provider.createSession({
-          ...talkTranscriptionAuth(
-            params.context.getRuntimeConfig(),
-            params.provider.id,
-            params.agentId,
-            assertCurrent,
-          ),
-          providerConfig: params.providerConfig,
-          ...callbacks,
-        });
+  let sttSession: TranscriptionRelaySession["sttSession"];
+  if ("file" in params) {
+    sttSession = createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent);
+  } else {
+    sttSession = params.provider.createSession({
+      cfg: params.context.getRuntimeConfig(),
+      providerConfig: params.providerConfig,
+      ...callbacks,
+    });
+    if (params.auth) {
+      bindTranscriptionWebSocketAuth(sttSession, params.auth, assertCurrent);
+    }
+  }
   const onAbort = () => {
     try {
       closeTranscriptionSession(relay, "error");

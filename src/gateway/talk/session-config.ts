@@ -289,28 +289,27 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
     const providerConfig =
       provider.resolveConfig?.({ cfg: params.config, rawConfig: rawConfigWithModel }) ??
       rawConfigWithModel;
-    if (
-      await configuredOrFalseAsync(async () => {
-        if (!provider.isConfiguredAsync) {
-          return provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false;
-        }
-        let active = true;
-        try {
-          return await provider.isConfiguredAsync({
-            ...talkTranscriptionAuth(params.config, provider.id, params.agentId, () => {
-              if (!active) {
-                throw new Error("Transcription readiness check is no longer active");
-              }
-            }),
-            providerConfig,
-            selectedExplicitly: normalizedConfigured !== undefined,
-          });
-        } finally {
-          active = false;
-        }
-      })
+    const auth = normalizedConfigured
+      ? talkTranscriptionAuth(params.config, provider.id, providerConfig, params.agentId)
+      : undefined;
+    const ctx = {
+      cfg: params.config,
+      providerConfig,
+      selectedExplicitly: normalizedConfigured !== undefined,
+    };
+    if (auth) {
+      if (provider.isConfigured?.(ctx)) {
+        return { provider, providerConfig };
+      }
+      if (await configuredOrFalseAsync(async () => Boolean(await auth.resolveKey()))) {
+        return { provider, providerConfig, auth };
+      }
+    } else if (
+      await configuredOrFalseAsync(
+        () => provider.isConfiguredAsync?.(ctx) ?? provider.isConfigured?.(ctx) ?? false,
+      )
     ) {
-      return { provider, providerConfig, agentId: params.agentId };
+      return { provider, providerConfig };
     }
   }
   if (normalizedConfigured) {

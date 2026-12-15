@@ -69,6 +69,26 @@ function defaultParseMessage(payload: Buffer): unknown {
   }
 }
 
+type HostAuth = {
+  endpoint: string;
+  resolveKey: () => Promise<string | undefined>;
+};
+const hostAuth = new WeakMap<
+  RealtimeTranscriptionSession,
+  HostAuth & { assertCurrent: () => void }
+>();
+
+export function bindTranscriptionWebSocketAuth(
+  session: RealtimeTranscriptionSession,
+  auth: HostAuth,
+  assertCurrent: () => void,
+) {
+  if (!(session instanceof WebSocketRealtimeTranscriptionSession) || hostAuth.has(session)) {
+    throw new Error("Expected a new host transcription WebSocket session");
+  }
+  hostAuth.set(session, { ...auth, assertCurrent });
+}
+
 class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscriptionSession {
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
@@ -310,7 +330,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
       void (async () => {
         try {
           const [connection, NpmWebSocket] = await Promise.all([
-            this.resolveConnection(),
+            this.#resolveConnection(),
             loadWebSocket(),
           ]);
           if (settled) {
@@ -422,13 +442,26 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     });
   }
 
-  private async resolveConnection(): Promise<{
+  async #resolveConnection(): Promise<{
     headers?: Record<string, string>;
     url: string;
   }> {
     const url = await (typeof this.options.url === "function"
       ? this.options.url()
       : this.options.url);
+    const auth = hostAuth.get(this);
+    if (auth) {
+      if (typeof url !== "string" || url.split("?", 1)[0] !== auth.endpoint) {
+        throw new Error("Unexpected transcription WebSocket endpoint");
+      }
+      auth.assertCurrent();
+      const key = await auth.resolveKey();
+      auth.assertCurrent();
+      if (!key) {
+        throw new Error("Transcription API key unavailable");
+      }
+      return { url, headers: { Authorization: "Bearer " + key } };
+    }
     const headers = await (typeof this.options.headers === "function"
       ? this.options.headers()
       : this.options.headers);

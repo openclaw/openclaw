@@ -153,7 +153,7 @@ describe("talk transcription gateway relay", () => {
     vi.useRealTimers();
   });
 
-  it("rejects a retained Models key lookup after dictation stops", async () => {
+  it("does not pass the Models key lookup to a transcription session", async () => {
     const { context } = createBroadcastContext({
       talk: { transcription: { provider: "stt-test" } },
       models: {
@@ -164,7 +164,8 @@ describe("talk transcription gateway relay", () => {
     });
     const { session, request } = createRelay(context, createSttSessionMock());
     stop(session, { discard: true });
-    await expect(request.resolveModelApiKey?.()).rejects.toThrow("no longer active");
+    expect(request).not.toHaveProperty("resolveModelApiKey");
+    expect(() => request.assertCurrent?.()).toThrow("no longer active");
   });
 
   it("bridges browser audio into a transcription-only Talk event stream", async () => {
