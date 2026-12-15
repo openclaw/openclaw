@@ -6,10 +6,6 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import {
-  parseWorkerLaunchDescriptor,
-  type WorkerLaunchPlan,
-} from "../../worker/launch-descriptor.js";
 import { projectPlacementTurnClaim, type WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -19,7 +15,6 @@ import {
   sessionTarget,
   turn,
   openSessionManager,
-  acknowledgeCompletedWorkerTurn,
   createWorkerSessionTurnPlacementProvider,
   placements,
   unusedEnvironments,
@@ -39,12 +34,6 @@ export function installLauncherTest() {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 }
 
-export const completedWorkerMessage = () =>
-  makeAgentAssistantMessage({
-    content: [{ type: "text", text: "Remote work completed" }],
-    timestamp: 21,
-  });
-
 export function createLauncher(
   options: Partial<Parameters<typeof createWorkerSessionTurnPlacementProvider>[0]> = {},
 ) {
@@ -56,24 +45,6 @@ export function expectUncalled(...mocks: unknown[]) {
   for (const mock of mocks) {
     expect(mock).not.toHaveBeenCalled();
   }
-}
-
-export async function completeTurn(
-  request: { plan: WorkerLaunchPlan; turnClaim: WorkerSessionTurnClaim },
-  text: string,
-  timestamp: number,
-) {
-  const leaf = await (
-    await openSessionManager()
-  ).appendMessageAsync(makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp }));
-  return acknowledgeCompletedWorkerTurn(request.turnClaim, leaf);
-}
-
-export function launchDescriptor(plan: WorkerLaunchPlan) {
-  return parseWorkerLaunchDescriptor({
-    ...structuredClone(plan),
-    connectionEndpoint: { kind: "unix", socketPath: "/worker/gateway.sock" },
-  });
 }
 
 export async function revocableTurn(
