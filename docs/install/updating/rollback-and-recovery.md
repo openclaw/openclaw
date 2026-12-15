@@ -52,6 +52,35 @@ Neither a generic Doctor pass nor `openclaw update repair` is established recove
 for an inconsistent v2 release trial. The legacy interrupted-prefix link-rename
 recipe below addresses a different installation layout and does not apply here.
 
+## Selected service bypasses the launcher
+
+A `service-pins-release` refusal means the selected service starts a release runtime
+directly instead of the resident launcher. Stopping that service does not change
+its command: a stop/retry/start sequence still cannot activate a new release
+trial. The updater refuses a release change even while that service is stopped.
+This differs from a genuine sibling, which can stop using the shared installation
+before an update. A verified already-current target needs no release activation.
+
+Keep the service definition, release directories, launcher, trial receipt, state,
+and update report intact. Do not delete a trial or retarget a release junction to
+work around this refusal. From an existing reachable CLI under the same service
+account, profile and state/configuration paths, inspect:
+
+```bash
+openclaw gateway status --deep --json
+openclaw update status --json
+```
+
+These commands do not rebind the service. If the CLI cannot start, retain the
+exact launch error rather than replacing files to obtain diagnostics. Ask
+[OpenClaw support](https://community.openclaw.ai/) to review the named service,
+its launch command, installed version and redacted status/update reports before
+changing its definition. Support must establish the installation-specific service
+recovery; no generic Doctor or update-repair command is promised to rebind it.
+Keep a stopped, unverified service stopped. Verify its launcher-backed command
+and installation ownership after that separate repair before retrying the update.
+Changing the service definition is not something stopping or retrying performs.
+
 ## Protected release rollback
 
 Prepared-release updates of Git, npm, pnpm, and Bun installs migrate private

@@ -205,7 +205,8 @@ export async function previewUpdateCommand(params: {
         throw error;
       }
       const conditional =
-        error.reason === "runtime-artifact-publication" &&
+        (error.reason === "runtime-artifact-publication" ||
+          error.reason === "service-pins-release") &&
         (target.updateInstallKind === "git"
           ? !preflight.gitTargetSha && !target.switchToGit
           : !target.switchToPackage &&
@@ -217,7 +218,7 @@ export async function previewUpdateCommand(params: {
             ? error.message.slice(0, -error.nextAction.length).trimEnd()
             : error.message;
         preflight.preflightNotes.push(
-          `${description} If the target changes the serving release, the update will refuse until that Gateway is stopped. Dry-run does not prepare the target to establish its identity.`,
+          `${description} If the target changes the serving release, the update will refuse.${error.nextAction ? ` ${error.nextAction}` : ""} Dry-run does not prepare the target to establish its identity.`,
         );
       } else {
         const { reason, message, failureFacts } = error;

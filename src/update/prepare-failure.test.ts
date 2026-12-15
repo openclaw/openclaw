@@ -733,6 +733,7 @@ it.each([
     await fs.writeFile(path.join(separateRoot, "dist", "index.js"), "");
     const current = scenario === "registry-current" || scenario === "artifact-current";
     let selectedDirect = scenario === "selected-direct" || current;
+    let selectedLive = true;
     const version =
       scenario === "late-plugin"
         ? "2026.11.19"
@@ -893,7 +894,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
           env,
           installed: true,
           loadState: { status: "loaded" },
-          running: !sibling || siblingLive,
+          running: sibling ? siblingLive : selectedLive,
           command: {
             programArguments: [
               node,
@@ -913,9 +914,9 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
             ),
           },
           runtime: {
-            status: sibling && !siblingLive ? "stopped" : "running",
+            status: (sibling ? siblingLive : selectedLive) ? "running" : "stopped",
             ...(platform === "win32"
-              ? sibling && !siblingLive
+              ? !(sibling ? siblingLive : selectedLive)
                 ? {}
                 : { pid: sibling ? 102 : 101 }
               : {
@@ -1030,13 +1031,24 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         return;
       }
       const outcome = await update();
+      if (scenario === "selected-direct") {
+        selectedLive = false;
+        expect(await update()).toMatchObject({
+          status: "failed",
+          reason: "service-pins-release",
+          message: expect.stringContaining("Stopping this service and retrying is not sufficient."),
+        });
+      }
       if (scenario === "late-plugin" || scenario === "selected-direct") {
         if (scenario === "late-plugin") {
           expect(startDuringPlugins).toBe(false);
         }
         expect(outcome, String(outcome.message)).toMatchObject({
           status: "failed",
-          reason: "runtime-artifact-publication",
+          reason:
+            scenario === "selected-direct"
+              ? "service-pins-release"
+              : "runtime-artifact-publication",
         });
         for (const method of [
           "stage",
@@ -1079,7 +1091,10 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
       } else {
         expect(outcome).toMatchObject({
           status: "failed",
-          reason: "runtime-artifact-publication",
+          reason:
+            scenario === "selected-direct"
+              ? "service-pins-release"
+              : "runtime-artifact-publication",
           message: expect.stringContaining(
             platform === "win32"
               ? scenario === "selected-direct"

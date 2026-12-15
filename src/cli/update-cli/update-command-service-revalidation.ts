@@ -286,9 +286,6 @@ async function findLiveManagedGatewayConsumer(params: {
 > {
   const bindings = await discoverManagedGatewayBindings(params.env);
   params.assertCurrent?.();
-  if (bindings.length === 0) {
-    return undefined;
-  }
   let before = "before" in params.selection ? params.selection.before : undefined;
   let selectedState: GatewayServiceState | undefined;
   if ("root" in params.selection) {
@@ -299,12 +296,21 @@ async function findLiveManagedGatewayConsumer(params: {
     );
     if (
       selectedState?.command &&
-      isGatewayServiceStateLive(selectedState) &&
-      !(await findPinnedGatewayReleaseEntry(
+      (await findPinnedGatewayReleaseEntry(
         selectedState.command,
         path.join(params.selection.root, "..", "releases"),
       ))
     ) {
+      params.assertCurrent?.();
+      const description = describeManagedGatewayBinding({ env: params.env }, selectedState);
+      const nextAction = `Stopping this service and retrying is not sufficient. Preserve its definition and release/trial files. Inspect with \`${formatCliCommand("openclaw gateway status --deep --json", params.env)}\`; follow https://docs.openclaw.ai/install/updating/rollback-and-recovery#selected-service-bypasses-the-launcher for support-assisted recovery before retrying.`;
+      throw new UpdatePreMutationError(
+        "service-pins-release",
+        `${description} starts a release runtime directly and cannot activate a new release trial. ${nextAction}`,
+        { nextAction },
+      );
+    }
+    if (selectedState && isGatewayServiceStateLive(selectedState)) {
       before = {
         serviceEnv: selectedState.env,
         servicePid: selectedState.runtime?.pid,

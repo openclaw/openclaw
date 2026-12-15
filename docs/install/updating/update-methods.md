@@ -108,10 +108,11 @@ at publication. For a prepared release, checks run before attaching the resident
 launcher and again before recording a new trial. A sibling first observed at the
 second check leaves the slot and existing trial unchanged, but the launcher may
 already have been refreshed. A slot restored to a source checkout
-after rollback uses the same consumer checks. A live selected service pinned directly
-to a release entrypoint remains a blocker: it bypasses the resident launcher that
-activates the trial. Its managed launch path must use the launcher before retrying
-a release change. An already-current registry version,
+after rollback uses the same consumer checks. A selected service pinned directly
+to a release entrypoint blocks a release change even when stopped: stopping does
+not make its command use the resident launcher that activates the trial. Follow
+[the selected-service recovery guidance](/install/updating/rollback-and-recovery#selected-service-bypasses-the-launcher)
+instead of a stop/retry/start sequence. An already-current registry version,
 Git revision, or identical package build does not require stopping a sibling;
 explicit package artifacts may need private preparation to establish their build identity.
 Dry-run leaves those artifacts and development replays unprepared, so a live sibling

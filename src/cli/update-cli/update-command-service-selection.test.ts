@@ -285,6 +285,8 @@ it.each([
       const prefix = resolvePrefix();
       const nodeOnly = target === "node-only";
       const current = target.startsWith("current-");
+      const selectedDirect = target === "selected-direct" || target === "artifact";
+      let selectedLive = true;
       const phase =
         target === "current-trial"
           ? "trial"
@@ -373,9 +375,7 @@ it.each([
       };
       const discover = vi
         .spyOn(managedGatewayBindings, "discoverManagedGatewayBindings")
-        .mockResolvedValue(
-          target === "selected-direct" ? [selectedBinding] : [selectedBinding, siblingBinding],
-        );
+        .mockResolvedValue(selectedDirect ? [selectedBinding] : [selectedBinding, siblingBinding]);
       const siblingEntrypoint =
         target === "resolved"
           ? path.join(resolvedServing, "dist", "index.js")
@@ -385,17 +385,18 @@ it.each([
           const isSibling =
             Boolean(binding.windowsStartupEntry) || binding.env.OPENCLAW_PROFILE === "sibling";
           const env = isSibling && !startupCase ? siblingBinding.env : selectedBinding.env;
+          const live = isSibling ? running : selectedLive;
           return {
             env,
             installed: true,
             loadState: { status: "loaded" },
-            running: isSibling ? running : true,
+            running: live,
             command: {
               programArguments: [
                 process.execPath,
                 isSibling
                   ? siblingEntrypoint
-                  : target === "selected-direct" || current
+                  : selectedDirect || current
                     ? path.join(slot, "dist", "index.js")
                     : launcher,
                 "gateway",
@@ -407,10 +408,8 @@ it.each([
               startupEntryPaths: [startup],
             },
             runtime: {
-              status: isSibling ? (running ? "running" : "stopped") : "running",
-              ...(isSibling && !running
-                ? {}
-                : { pid: isSibling && target !== "startup-selected" ? 102 : 101 }),
+              status: live ? "running" : "stopped",
+              ...(!live ? {} : { pid: isSibling && target !== "startup-selected" ? 102 : 101 }),
             },
           };
         },
@@ -418,44 +417,59 @@ it.each([
       const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const staging = vi.spyOn(updateStore, "allocateStaging");
 
-      await previewUpdateCommand({
-        runId: "preview-sibling-test",
-        opts: { dryRun: true, json: true },
-        updateStepTimeoutMs: 10_000,
-        target: {
-          root: nodeOnly ? servingRoot : slot,
-          mode: "npm",
-          updateInstallKind: "package",
-          switchToGit: false,
-          switchToPackage: false,
-          channel: "beta",
-          storedChannel: "beta",
-          tag: artifact ? "./candidate.tgz" : "beta",
-          explicitTag: artifact ? "./candidate.tgz" : null,
-          currentVersion: "2026.11.20",
-          targetVersion: artifact ? null : current ? "2026.11.20" : "2026.11.21",
-          packageAlreadyCurrent: current,
-          downgradeRisk: false,
-          previewFrontend: nodeOnly ? undefined : path.join(home, "npm", "openclaw"),
-        } as unknown as Parameters<typeof previewUpdateCommand>[0]["target"],
-        prepared: {
-          shouldRestart: true,
-          installKind: "package",
-          requestedChannel: null,
-          controlPlaneUpdateSentinelMeta: null,
-          packageActivationNotes: [],
-          nodeSecurityWarning: undefined,
-        },
-        preflight: {
-          packageSchemaPreflight: { incompatible: [], indeterminate: [] },
-          preflightNotes: [],
-          preflightFailures: [],
-          service: undefined,
-          gitPin: undefined,
-          releaseVersion: undefined,
-        },
-      });
+      const runPreview = () =>
+        previewUpdateCommand({
+          runId: "preview-sibling-test",
+          opts: { dryRun: true, json: true },
+          updateStepTimeoutMs: 10_000,
+          target: {
+            root: nodeOnly ? servingRoot : slot,
+            mode: "npm",
+            updateInstallKind: "package",
+            switchToGit: false,
+            switchToPackage: false,
+            channel: "beta",
+            storedChannel: "beta",
+            tag: artifact ? "./candidate.tgz" : "beta",
+            explicitTag: artifact ? "./candidate.tgz" : null,
+            currentVersion: "2026.11.20",
+            targetVersion: artifact ? null : current ? "2026.11.20" : "2026.11.21",
+            packageAlreadyCurrent: current,
+            downgradeRisk: false,
+            previewFrontend: nodeOnly ? undefined : path.join(home, "npm", "openclaw"),
+          } as unknown as Parameters<typeof previewUpdateCommand>[0]["target"],
+          prepared: {
+            shouldRestart: true,
+            installKind: "package",
+            requestedChannel: null,
+            controlPlaneUpdateSentinelMeta: null,
+            packageActivationNotes: [],
+            nodeSecurityWarning: undefined,
+          },
+          preflight: {
+            packageSchemaPreflight: { incompatible: [], indeterminate: [] },
+            preflightNotes: [],
+            preflightFailures: [],
+            service: undefined,
+            gitPin: undefined,
+            releaseVersion: undefined,
+          },
+        });
 
+      await runPreview();
+      if (target === "selected-direct") {
+        const livePreview = writeJson.mock.calls[0]?.[0];
+        selectedLive = false;
+        discover.mockResolvedValue([]);
+        writeJson.mockClear();
+        await runPreview();
+        expect(writeJson.mock.calls[0]?.[0]).toMatchObject({
+          failures: [expect.objectContaining({ reason: "service-pins-release" })],
+        });
+        expect(livePreview).toMatchObject({
+          failures: [expect.objectContaining({ reason: "service-pins-release" })],
+        });
+      }
       expect(writeJson).toHaveBeenCalledOnce();
       expect(staging).not.toHaveBeenCalled();
       if (nodeOnly) {
@@ -493,7 +507,7 @@ it.each([
       };
       const description = startupCase
         ? `Startup entry ${JSON.stringify(startup)}`
-        : target === "selected-direct"
+        : selectedDirect
           ? 'Scheduled Task "OpenClaw Gateway"'
           : 'Scheduled Task "OpenClaw Gateway (sibling)"';
       if (phase) {
@@ -504,6 +518,16 @@ it.each([
               "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
           }),
         ]);
+      } else if (target === "selected-direct") {
+        expect(preview.failures).toEqual([
+          expect.objectContaining({
+            reason: "service-pins-release",
+            message: expect.stringContaining(description),
+          }),
+        ]);
+        expect(preview.notes).toContainEqual(
+          expect.stringContaining("Stopping this service and retrying is not sufficient."),
+        );
       } else if (blocked) {
         expect(preview.failures).toEqual([
           expect.objectContaining({
@@ -536,6 +560,13 @@ it.each([
             expect.stringContaining("If the target changes the serving release"),
           );
           expect(preview.notes.some((note) => note.startsWith("Would refuse update:"))).toBe(false);
+          expect(preview.notes).toContainEqual(
+            expect.stringContaining(
+              selectedDirect
+                ? "Stopping this service and retrying is not sufficient."
+                : "Stop that Gateway, retry the update, then start it again.",
+            ),
+          );
         }
       }
     }),
