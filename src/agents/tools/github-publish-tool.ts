@@ -27,6 +27,7 @@ import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
 import {
   canPrepareGitHubPullRequest,
@@ -320,12 +321,15 @@ export function createGitHubPublishTool(
         return guidedResult(
           githubActionGuidance.readiness,
           readiness.custody.kind === "unbound_workspace" &&
+            readiness.request.kind === "none" &&
             !input.publishingSessionKey &&
             publicationAvailable &&
             workspacePreparationAvailable
             ? {
                 ...readiness,
-                next: "No checkout is bound yet. Commit the work, then publish with workspacePath set to the checkout. Running background exec, unfinished children, open terminals or another active run refuse preparation; finish or kill them first.",
+                next: isCronRunSessionKey(caller.sessionKey)
+                  ? "This automation run cannot publish a local checkout by path. Ask for publication in a chat session and include the absolute path of the committed checkout."
+                  : "No checkout is bound yet. Commit the work, then publish with workspacePath set to the checkout. Running background exec, unfinished children, open terminals or another active run refuse preparation; finish or kill them first.",
               }
             : readiness,
         );

@@ -529,8 +529,8 @@ it("names placeholder fields instead of blaming the host", async () => {
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-it("tells an unbound conversation how to publish, but not when reading a child", async () => {
-  const { callGateway, execute } = setup();
+it("only recommends checkout publication where the result can return", async () => {
+  const { callGateway, execute, tool } = setup();
   const unbound = {
     policy: { read: "admitted", write: "unknown" },
     custody: { kind: "unbound_workspace" },
@@ -544,4 +544,29 @@ it("tells an unbound conversation how to publish, but not when reading a child",
   const child = (await execute({ action: "readiness", publishingSessionKey: "agent:main:child" }))
     .details;
   expect(child).toEqual(unbound);
+
+  const scheduled = { ...caller, sessionKey: "agent:main:cron:job:run:occurrence" };
+  await withGatewayToolCallerIdentity(scheduled, async () => {
+    const status = await tool.execute("observe", { action: "readiness" });
+    expect(status.details).toMatchObject({ next: expect.stringContaining("chat session") });
+    await expect(
+      tool.execute("publish", { workspacePath: "/task/checkout", draft: true }),
+    ).rejects.toThrow("GitHub publication did not start");
+  });
+  const requestId = "a1111111-1111-4111-8111-111111111111";
+  for (const request of [
+    { kind: "observed", selection: "exact", receipt: { status: "requested", requestId } },
+    { kind: "unknown", reason: "not-observable", selectedRequestId: requestId },
+  ]) {
+    const observation = { ...unbound, request };
+    callGateway.mockResolvedValue(observation);
+    const result = await execute({ action: "readiness", requestId });
+    expect(result.details).toEqual(observation);
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("never resubmit") }),
+    );
+  }
+  expect(callGateway.mock.calls.every(([method]) => method === "sessions.github.readiness")).toBe(
+    true,
+  );
 });
