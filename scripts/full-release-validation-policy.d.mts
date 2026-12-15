@@ -119,6 +119,7 @@ export function releaseGhRateLimitRetryAt(
   error: unknown,
   now?: number,
   failures?: number,
+  resetGraceMs?: number,
 ): number | undefined;
 export function isReleaseGhArtifactMissingError(error: unknown): boolean;
 export function releaseChildSpec(key: string): ReleaseChildSpec;

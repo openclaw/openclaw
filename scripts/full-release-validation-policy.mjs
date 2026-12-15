@@ -441,7 +441,7 @@ function releaseGhTransportErrorText(error) {
   return parts.join("\n");
 }
 
-export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0) {
+export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0, resetGraceMs = 0) {
   const output = String(error?.stdout ?? "");
   const response = parseGithubResponse(
     output.split(/(?=^HTTP\/\d+(?:\.\d+)? [1-5]\d{2}\b)/mu).at(-1),
@@ -457,8 +457,8 @@ export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0)
     return undefined;
   }
   const reset = response.remaining === 0 ? Date.parse(response.resetUtc) : Number.NaN;
-  if (reset > now && response.retryAfter === undefined) {
-    return reset;
+  if (reset > now - resetGraceMs && response.retryAfter === undefined) {
+    return Math.max(reset, now + 1000);
   }
   const delay =
     response.retryAfter === undefined
@@ -478,15 +478,16 @@ export function classifyReleaseGhTransportError(error) {
   return TRANSIENT_GH_TRANSPORT_PATTERN.test(text) ? "transient" : "ambiguous";
 }
 
-// Only immutable Contents GETs may wait for quota. Never replay a mutation,
-// mutable lookup, or an entire verification after a partial read.
 export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
   const pinned =
     args.length === 2 &&
     args[0] === "api" &&
     /^repos\/[^/]+\/[^/]+\/contents\/[\w./-]+\?ref=[a-f0-9]{40}$/u.test(args[1]);
+  let quotaFailures = 0;
   return {
-    args: pinned ? [...args, "--include"] : args,
+    get args() {
+      return quotaFailures ? [...args, "--include"] : args;
+    },
     body(output) {
       return pinned && output.startsWith("HTTP/")
         ? output.replace(/^HTTP\/\d+(?:\.\d+)? 200\b[^]*?\r?\n\r?\n/u, "")
@@ -497,7 +498,7 @@ export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
         return undefined;
       }
       const now = Date.now();
-      const retryAt = releaseGhRateLimitRetryAt(error, now, attempt);
+      const retryAt = releaseGhRateLimitRetryAt(error, now, quotaFailures, 5000);
       if (retryAt === undefined) {
         return undefined;
       }
@@ -505,6 +506,7 @@ export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
       if (attempt >= 3 || retryAt >= deadlineMs) {
         throw new Error(`${timing} (evidence read budget exhausted)`);
       }
+      quotaFailures += 1;
       console.error(timing);
       return retryAt - now;
     },

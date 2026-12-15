@@ -59,7 +59,10 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
-  it("uses a reset-only primary limit after an earlier transient failure", () => {
+  it.each([
+    [1800000005, 5000],
+    [1799999999, 1000],
+  ])("uses primary reset %i after an earlier transient failure", (reset, delay) => {
     const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
     vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     const args = [
@@ -72,14 +75,36 @@ describe("release evidence API reads", () => {
       })
       .mockImplementationOnce(() => {
         throw Object.assign(new Error("HTTP 429"), {
-          stdout:
-            "HTTP/2.0 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000005\r\n\r\n{}",
+          stdout: `HTTP/2.0 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: ${reset}\r\n\r\n{}`,
         });
       })
       .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n{}");
     expect(runReleaseCiGh(args)).toBe("{}");
-    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, 5000]);
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, delay]);
     expect(transport.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the ordinary route through a 502 and opts into headers only after a quota refusal", () => {
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    const args = [
+      "api",
+      `repos/openclaw/openclaw/contents/.github/workflows/ci.yml?ref=${"a".repeat(40)}`,
+    ];
+    transport.read
+      .mockImplementationOnce(() => {
+        throw new Error("HTTP 502");
+      })
+      .mockImplementationOnce(() => {
+        throw new Error("HTTP 429");
+      })
+      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n{}");
+    expect(runReleaseCiGh(args)).toBe("{}");
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, 60000]);
+    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([
+      args,
+      args,
+      [...args, "--include"],
+    ]);
   });
 
   it("resumes only the pinned workflow GET after quota reset and verifies the blob", () => {
@@ -106,8 +131,11 @@ describe("release evidence API reads", () => {
       .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n" + JSON.stringify(response));
     expect(client.getWorkflowSource(sha, path)).toBe("hello");
     expect(wait.mock.calls.map((call) => call[3])).toEqual([7000]);
-    const args = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`, "--include"];
-    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([args, args]);
+    const args = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`];
+    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([
+      args,
+      [...args, "--include"],
+    ]);
     transport.read.mockReturnValueOnce(JSON.stringify({ ...response, sha }));
     expect(() => client.getWorkflowSource(sha, path)).toThrow("blob mismatch");
   });
