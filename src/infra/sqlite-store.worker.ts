@@ -3,7 +3,7 @@ import { deserialize, serialize } from "node:v8";
 import { parentPort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
-import { routeLogsToStderr } from "../logging/console.js";
+import { routeLogsToStderr, setConsoleTimestampPrefix } from "../logging/console.js";
 import { flushLogger } from "../logging/logger.js";
 import { drainProcessOutput } from "../process/output-drain.js";
 import {
@@ -88,6 +88,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   }
   // Results use the host port; diagnostics must preserve the caller's structured stdout.
   routeLogsToStderr();
+  setConsoleTimestampPrefix(true);
   type PreparedPostgresBridge = ReturnType<
     typeof import("./database-engine/bridge-prestart.js").prepareAdmittedPostgresBridge
   >;
