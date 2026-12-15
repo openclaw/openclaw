@@ -85,7 +85,15 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
   if (!/^(?:npm|pnpm|yarn|bun)\s/u.test(command)) {
     return undefined;
   }
-  const words = splitShellArgs(command, { rejectShellSyntax: true });
+  // A glob can expand into extra arguments before the task, but a test file
+  // pattern after the runner cannot change which task was requested.
+  let firstGlob = Infinity;
+  const words = splitShellArgs(command, {
+    rejectShellSyntax: true,
+    onUnquotedGlob: (index) => {
+      firstGlob = Math.min(firstGlob, index);
+    },
+  });
   if (!words) {
     return undefined;
   }
@@ -99,8 +107,9 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
     }
   }
   const sub = words[index];
-  const task = sub === "run" || sub === "exec" ? words[index + 1] : sub;
-  if (!task) {
+  const taskIndex = sub === "run" || sub === "exec" ? index + 1 : index;
+  const task = words[taskIndex];
+  if (!task || firstGlob <= taskIndex) {
     return undefined;
   }
   if (/^(?:vitest|jest|pytest)$/u.test(task)) {

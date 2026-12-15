@@ -219,6 +219,8 @@ describe("summarizeToolGroup", () => {
     expect(group(failed, retry)).toBe("Ran tests");
     const filtered = { ...failed, args: { command: "pnpm --filter=@app/ui run test" } };
     expect(group(filtered, retry)).toBe("Ran tests");
+    const glob = { ...failed, args: { command: "pnpm exec vitest run src/*.test.ts" } };
+    expect(group(glob, retry)).toBe("Ran tests");
     const deploy = { ...failed, args: { command: 'pnpm -C "my test project" run deploy' } };
     expect(group(deploy, retry)).toBe("pnpm failed");
     expect(group({ ...failed, activity: { ...failed.activity, status: "blocked" } }, retry)).toBe(
