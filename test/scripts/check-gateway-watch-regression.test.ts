@@ -317,6 +317,29 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
+it("reports a directory removed after its metadata was collected", () => {
+  const root = tempDirs.make("openclaw-watch-removed-directory-");
+  const nested = path.join(root, "dist/nested");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "file.txt"), "data");
+  let measured = false;
+  const lstat = fs.lstatSync;
+  const readdir = fs.readdirSync;
+  vi.spyOn(process, "cwd").mockReturnValue(root);
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    const result = lstat(...args);
+    if (String(args[0]) === nested) measured = true;
+    return result;
+  });
+  vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
+    if (String(args[0]) === nested && measured) fs.rmSync(nested, { recursive: true });
+    return readdir(...args);
+  });
+  const output = path.join(root, "evidence");
+  expect(() => writeSnapshot(output)).toThrow(/ENOENT/);
+  expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toContain("dist/nested\n");
+});
+
 it("routes numeric flags through strict non-negative parsing", () => {
   expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });
   expect(() => parseArgs(["--window-ms", "-1"])).toThrow(

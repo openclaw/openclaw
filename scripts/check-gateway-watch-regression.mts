@@ -305,6 +305,9 @@ function snapshotTree(rootName: string): {
       dirents = fs.readdirSync(current.filePath, { withFileTypes: true });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+        if (current.collectStats) {
+          failure ??= { error };
+        }
         continue;
       }
       throw error;
