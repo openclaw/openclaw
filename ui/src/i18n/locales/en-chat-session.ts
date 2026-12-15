@@ -217,9 +217,8 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steering: "Steering…",
-      steerBlocked: "Steering — sends when the current step finishes.",
-      steerUnavailable: "Steering — sends on the next model turn.",
+      steerBlocked: "Waiting for the current step to finish",
+      steerUnavailable: "The agent will see this before its next reply.",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },
