@@ -59,6 +59,7 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
         sessionId: "b",
         updatedAt: 2,
         parentSessionKey: first,
+        sidebarRoot: true,
         forkSource: { sessionKey: first, sessionId: "a" },
         $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
       },
@@ -67,6 +68,8 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
     await projection.ensureMaterialized();
     const view = prepareProjectedSessionPresentation(projection);
     expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
+      parentSessionKey: first,
+      sidebarRoot: true,
       movedRunId: "incoming",
       backgroundRunId: "outgoing",
     });
@@ -129,17 +132,17 @@ it.each(["done", "stopped", "transcript-only"] as const)(
         throw new Error("Missing workflow destination");
       }
       expect(route.key).toBe(key);
-      const settle = (id: string, text: string) =>
+      const settle = (id: string, text: string, endedAt = 200) =>
         persistGatewaySessionLifecycleEvent({
           sessionKey,
           agentId,
           event: {
-            ts: 200,
+            ts: endedAt,
             sessionId: source.sessionId,
             runId: id,
             data: {
               phase: "end",
-              endedAt: 200,
+              endedAt,
               ...(status === "stopped"
                 ? { aborted: true, stopReason: "aborted" }
                 : status === "transcript-only"
@@ -155,6 +158,8 @@ it.each(["done", "stopped", "transcript-only"] as const)(
       await settle("another-run", "other");
       expect(await messages()).toEqual([]);
       if (status === "transcript-only") {
+        await settle(runId, "complete", 150);
+        expect(await messages()).toEqual([]);
         await persistSessionTranscriptTurn(
           { ...scope, sessionId: source.sessionId },
           {
@@ -171,7 +176,7 @@ it.each(["done", "stopped", "transcript-only"] as const)(
         );
       }
       await settle(runId, "complete");
-      expect(read()?.$backgroundTurn?.endedAt).toBe(200);
+      expect(read()?.$backgroundTurn?.endedAt).toBe(status === "transcript-only" ? 150 : 200);
       const expected = status === "stopped" ? "workflow" : "complete";
       const result = await messages();
       const replay = (outcome: string | { interrupted: string }) =>

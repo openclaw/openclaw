@@ -291,10 +291,9 @@ export function derivePersistedSessionLifecyclePatch(params: {
     ...snapshot,
     ...(settled &&
     moved &&
-    moved.endedAt === undefined &&
     snapshot.endedAt !== undefined &&
     ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
-      ? { $backgroundTurn: { ...moved, endedAt: snapshot.endedAt } }
+      ? { $backgroundTurn: { ...moved, endedAt: moved.endedAt ?? snapshot.endedAt } }
       : {}),
     ...(phase === "start"
       ? {

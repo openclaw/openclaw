@@ -49,6 +49,7 @@ import { openSessionWorkspacePreview } from "./components/chat-session-workspace
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
 import { openSlot } from "./sidebar-layout.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 vi.mock("../../lib/toast.ts", () => ({ showToast: vi.fn() }));
 
@@ -169,14 +170,23 @@ describe("chat pane header state", () => {
     });
     state.currentSessionId = row.sessionId;
     state.chatRunId = "workflow";
-    state.workflowSkillRun = { sessionKey: row.key, runId: "workflow" };
+    for (const runId of ["workflow", "stale"]) {
+      handleAgentEvent(state, {
+        sessionKey: row.key,
+        runId,
+        seq: 1,
+        ts: 1,
+        stream: "skill",
+        data: { kind: "workflow" },
+      });
+    }
     const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
     state.sessionsResult = sessionsResult([row]);
     expect(move()).toBeTypeOf("function");
-    state.sessionsResult = sessionsResult([
-      { ...row, movedRunId: "previous", backgroundRunId: "workflow" },
-    ]);
-    expect(move()).toBeUndefined();
+    for (const backgroundRunId of ["workflow", "another"]) {
+      state.sessionsResult = sessionsResult([{ ...row, movedRunId: "previous", backgroundRunId }]);
+      expect(move()).toBeUndefined();
+    }
     state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
     expect(move()).toBeUndefined();
     state.sessionsResult = sessionsResult([row]);

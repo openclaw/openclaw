@@ -127,15 +127,17 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           backgroundRunId: workflowRun.runId,
         },
       }).allowed &&
-      selectedSession.backgroundRunId !== workflowRun.runId &&
+      !selectedSession.backgroundRunId &&
       !selectedSession.spawnedBy &&
       !selectedSession.channel &&
       selectedSession.createdVia !== "channel" &&
       !resolveChannelSessionInfo(selectedSession.key).channelSession &&
       canArchiveSessionRow(selectedSession, mainKey) &&
       areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
-      (workflowRun.runId === state.chatRunId ||
-        selectedSession.activeRunIds?.includes(workflowRun.runId))
+      (state.chatRunId
+        ? workflowRun.runId === state.chatRunId
+        : selectedSession.activeRunIds?.length === 1 &&
+          selectedSession.activeRunIds[0] === workflowRun.runId)
         ? () => void this.forkConversation(undefined, workflowRun.runId)
         : undefined;
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());

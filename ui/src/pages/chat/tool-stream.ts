@@ -406,6 +406,9 @@ export function handleAgentEvent(
     return false;
   }
   if (payload.stream === "skill" && payload.data?.kind === "workflow" && sessionKey) {
+    if (host.chatRunId && host.chatRunId !== payload.runId) {
+      return false;
+    }
     host.workflowSkillRun = { runId: payload.runId, sessionKey };
     return true;
   }
