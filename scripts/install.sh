@@ -502,7 +502,6 @@ INSTALL_STAGE_CURRENT=0
 
 configure_install_stage_total() {
     INSTALL_STAGE_TOTAL=3
-    INSTALL_STAGE_CURRENT=0
     if [[ "${VERIFY_INSTALL:-0}" == "1" ]]; then
         INSTALL_STAGE_TOTAL=4
     fi
@@ -4258,7 +4257,7 @@ git_gateway_status_error() {
 
 prepare_stopped_git_gateway() {
     local node="$1" checkout="$2" current changes revision selection invocation_dir="$PWD"
-    [[ -n "${gateway_status_before:-}" ]] || return 0
+    [[ -n "${gateway_status_before:-}" || "${git_gateway_release_seen:-false}" == true ]] || return 0
     if [[ "${git_gateway_release_seen:-false}" != true && ! -f "$checkout/.git/openclaw-launcher" && ! -f "$checkout/.openclaw-launcher" ]] &&
         ! grep -Fq '/git-install/openclaw-launcher.mjs "$@"' "$HOME/.local/bin/openclaw"; then return 0; fi
 
@@ -4270,12 +4269,16 @@ prepare_stopped_git_gateway() {
         git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"
         return 1
     fi
+    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git "${gateway_status_before:-/dev/null}" < "$current")"
+    if [[ ! -s "${gateway_status_before:-}" ]]; then
+        gateway_install_root="$checkout"
+        gateway_before_install="$selection"
+    fi
     changes="$(git_install_checkout_status "$checkout" --untracked-files=normal)" || return 1
     revision="$(git -C "$checkout" rev-parse --verify HEAD)" || return 1
     if [[ -n "$changes" ]]; then changes=dirty; fi
     ui_info "Checking the saved Gateway for the next start"
     local owner source_root="$checkout" entry="src/update/git-reinstall.ts"
-    selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git "${gateway_status_before:-}" < "$current")"
     case "$selection" in
         "stopped "*) owner="${selection#stopped }" ;;
         unverified) git_gateway_status_error "Could not check which release the saved Gateway will start." "$node" "$checkout" "gateway status --deep"; return 1 ;;
@@ -4795,6 +4798,7 @@ main() {
         is_upgrade=true
         VERIFY_INSTALL=1
     fi
+    INSTALL_STAGE_CURRENT=0
     configure_install_stage_total
     local should_open_dashboard=false
 
@@ -4843,6 +4847,13 @@ main() {
         retire_git_wrapper_after_npm_install || return $?
     fi
 
+    if [[ -z "$gateway_before_install" && -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
+        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+    fi
+    case "${gateway_before_install%% *}" in
+        running|stopped) is_upgrade=true; VERIFY_INSTALL=1 ;;
+    esac
+    configure_install_stage_total
     ui_stage "Finalizing setup"
 
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
@@ -4853,14 +4864,7 @@ main() {
         finish_install true true "$final_git_dir" false
         return $?
     fi
-    if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
-        if [[ -z "$gateway_before_install" ]]; then
-            gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
-        fi
-        case "${gateway_before_install%% *}" in
-            running|stopped) is_upgrade=true; VERIFY_INSTALL=1 ;;
-        esac
-    fi
+
     local config_present=false defer_success=false
     if [[ "$verify_mode" == stopped ]]; then
         config_present=true
