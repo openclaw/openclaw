@@ -8,7 +8,6 @@ import {
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { OpenClawIdScheduleLineage } from "../../cron/service/openclaw-id-impact.js";
 import type { GatewayCronServiceContract } from "../server-cron-contract.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
@@ -16,6 +15,7 @@ import {
   prepareClientRecovery,
   type RecoveryAuthority,
 } from "./client-recovery.js";
+import type { GenerationLineage } from "./schedule-lineage.js";
 
 type Binding = RecoveryAuthority["binding"];
 type Registration = NonNullable<RecoveryAuthority["registration"]>;
@@ -32,7 +32,6 @@ export type ClientRecoveryTrustSource = {
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
   approvedReset(): Reset | null;
-  verifiedScheduleRoot(binding: Binding): string | null;
   resetInventory?(
     binding: Binding,
     nowMs: number,
@@ -49,11 +48,8 @@ export type ClientRecoveryTrustSource = {
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
 
-export function verifiedScheduleLineage(binding: Binding, source?: ClientRecoveryTrustSource) {
-  const rootPub = source?.verifiedScheduleRoot(binding);
-  return rootPub?.trim() && rootPub.length <= 256 && rootPub !== binding.rootPin
-    ? { clawId: binding.clawId, rootPub }
-    : null;
+export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
+  return { v: 2, clawId, generation };
 }
 
 export type ResetScheduler = Pick<
@@ -62,7 +58,7 @@ export type ResetScheduler = Pick<
 >;
 type Suspension = Awaited<ReturnType<NonNullable<ResetScheduler["suspendOpenClawIdJobs"]>>>;
 type PendingReset = Omit<Reset, "successor"> & {
-  lineage: OpenClawIdScheduleLineage;
+  lineage: GenerationLineage;
   storeKey: string;
   suspension?: Suspension;
 };
@@ -431,10 +427,7 @@ export function createClientRecoveryOperations(owner: {
         ) {
           return false;
         }
-        const lineage = verifiedScheduleLineage(trust.binding, source);
-        if (!lineage) {
-          throw new Error("Verified retiring OpenClaw ID scheduler root unavailable");
-        }
+        const lineage = scheduleLineageOfBinding(trust.binding);
         const cron = owner.scheduler?.();
         const inventory = cron?.openClawIdResetImpact?.(lineage);
         if (
@@ -461,7 +454,6 @@ export function createClientRecoveryOperations(owner: {
           assertOwner(cron, storeKey);
           assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
           assertSame(source?.approvedReset(), reset);
-          assertSame(verifiedScheduleLineage(trust.binding, source), lineage);
         });
         const committed = owner.current();
         if (!committed || committed.client_trust?.pendingReset !== next.pendingReset) {

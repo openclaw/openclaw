@@ -5,19 +5,31 @@ import type {
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
+import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
 
-export type OpenClawIdTunnelPrincipal = (
-  | { kind: "owner"; peerKey: string }
-  | { kind: "node"; peerKey: string }
-  | { kind: "member"; peerKey: string; accountId: string; role: MemberRole }
-) & {
-  authority?: {
-    clawId: string;
-    rootPub: string;
-    listedSeq: number;
-    ownerDevice?: string;
-  };
-};
+type Listing = { clawId: string; rootPub: string; listedSeq: number; ownerDevice?: string };
+type ClientAuthority = Listing | (GenerationLineage & { grantId: string });
+
+export type OpenClawIdTunnelPrincipal =
+  | { kind: "owner"; peerKey: string; authority?: ClientAuthority }
+  | { kind: "node"; peerKey: string; authority?: Listing }
+  | {
+      kind: "member";
+      peerKey: string;
+      accountId: string;
+      role: MemberRole;
+      authority?: ClientAuthority;
+    };
+
+function sameAuthority(a: ClientAuthority, b: ClientAuthority) {
+  if (!sameScheduleLineage(a, b)) {
+    return false;
+  }
+  if ("v" in a || "v" in b) {
+    return "v" in a && "v" in b && a.grantId === b.grantId;
+  }
+  return a.listedSeq === b.listedSeq && a.ownerDevice === b.ownerDevice;
+}
 
 export type OpenClawIdTunnelPrincipalResolver = (
   peerKey: string,
@@ -107,14 +119,10 @@ export function isOpenClawIdTunnelPrincipalCurrent(principal: OpenClawIdTunnelPr
   }
   const original = principal.authority;
   const live = current.authority;
-  if (
-    original &&
-    (!live ||
-      live.clawId !== original.clawId ||
-      live.rootPub !== original.rootPub ||
-      live.listedSeq !== original.listedSeq ||
-      live.ownerDevice !== original.ownerDevice)
-  ) {
+  if (live && "v" in live && (!original || current.peerKey !== principal.peerKey)) {
+    return false;
+  }
+  if (original && (!live || !sameAuthority(original, live))) {
     return false;
   }
   return (
@@ -136,12 +144,7 @@ export function isSameOpenClawIdTunnelPrincipal(
   if (!a || !b || left.peerKey !== right.peerKey || left.kind !== right.kind) {
     return false;
   }
-  if (
-    a.clawId !== b.clawId ||
-    a.rootPub !== b.rootPub ||
-    a.listedSeq !== b.listedSeq ||
-    a.ownerDevice !== b.ownerDevice
-  ) {
+  if (!sameAuthority(a, b)) {
     return false;
   }
   if (left.kind === "member" && right.kind === "member") {

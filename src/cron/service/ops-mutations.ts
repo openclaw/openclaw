@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
+import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
@@ -71,10 +73,7 @@ export async function suspendOpenClawIdJobs(
   input: OpenClawIdScheduleLineage,
   assertCurrent: () => void,
 ) {
-  const lineage = { clawId: input.clawId, rootPub: input.rootPub };
-  if (!lineage.clawId || !lineage.rootPub) {
-    throw new Error("Reset requires the retiring claw and root.");
-  }
+  const lineage = scheduleLineageSchema.parse(input);
   assertCurrent();
   const preparation = prepareCronServiceStore(state);
   if (preparation) {
@@ -105,7 +104,7 @@ export async function suspendOpenClawIdJobs(
       afterCommit() {
         for (const job of state.store!.jobs) {
           const suspended = job.openClawIdSuspension;
-          if (suspended?.clawId !== lineage.clawId || suspended.rootPub !== lineage.rootPub) {
+          if (!suspended || !sameScheduleLineage(suspended, lineage)) {
             continue;
           }
           affected.push(job);

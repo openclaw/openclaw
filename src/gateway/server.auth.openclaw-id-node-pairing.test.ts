@@ -40,7 +40,7 @@ vi.mock("./node-pairing-ssh-verify.js", async (importOriginal) => ({
 installGatewayTestHooks({ scope: "suite" });
 const identityPath = useAuthIdentityFixture();
 const header = "x-test-node-peer";
-const peers = new Map<string, OpenClawIdTunnelPrincipal>();
+const peers = new Map<string, Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>>();
 const description = {
   display_name: "Reviewed node",
   platform: "linux",

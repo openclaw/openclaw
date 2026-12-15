@@ -3,7 +3,7 @@ import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
 import {
-  verifiedScheduleLineage,
+  scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
   type ClientTrust,
   type ResetScheduler,
@@ -66,7 +66,7 @@ export function clientResetImpact(
   }
   const nowMs = Date.now();
   const inventory = source?.resetInventory?.(trust.binding, nowMs);
-  const lineage = verifiedScheduleLineage(trust.binding, source);
+  const lineage = scheduleLineageOfBinding(trust.binding);
   return {
     claw_id: trust.binding.clawId,
     hostname: inventory?.hostname ?? null,
@@ -77,7 +77,7 @@ export function clientResetImpact(
     openInvites: inventory?.openInvites ?? null,
     pendingApprovals: inventory?.pendingApprovals ?? null,
     recovery: source ? recoveryCounts(trust, source, nowMs) : null,
-    scheduledWork: lineage ? (scheduler?.openClawIdResetImpact?.(lineage) ?? null) : null,
+    scheduledWork: scheduler?.openClawIdResetImpact?.(lineage) ?? null,
   };
 }
 

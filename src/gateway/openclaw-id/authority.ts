@@ -696,7 +696,7 @@ export function createOpenClawIdAuthority(
 
     isCurrentNodeListing(source: {
       peerKey: string;
-      authority: NonNullable<OpenClawIdTunnelPrincipal["authority"]>;
+      authority: NonNullable<Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>["authority"]>;
     }): boolean {
       const current = currentPeer(source.peerKey);
       return (
