@@ -1,7 +1,16 @@
 import { expect, it } from "vitest";
 import { confirmationPages, revealInvisibleConfirmChars } from "./mcp-app-confirm-text.ts";
 it("distinguishes controls from literal escape text and preserves JSON round trips", () => {
-  for (const char of ["\u200b", "\u202e", "\ufeff", "\u2066", "\u{e0067}"]) {
+  for (const char of [
+    "\u061c",
+    "\u200e",
+    "\u200f",
+    "\u200b",
+    "\u202e",
+    "\ufeff",
+    "\u2066",
+    "\u{e0067}",
+  ]) {
     const shown = revealInvisibleConfirmChars(JSON.stringify(char));
     expect(shown).not.toContain(char);
     expect(JSON.parse(shown)).toBe(char);
