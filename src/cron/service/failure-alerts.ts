@@ -8,6 +8,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveUserTimezone } from "../../agents/date-time.js";
+import { classifySpecificProviderAccessFailure } from "../../agents/failover/assistant-request-failure-copy.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
@@ -18,6 +19,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
@@ -282,6 +284,16 @@ function resolveFailureAlertLoginRecovery(error?: string) {
   });
 }
 
+function resolveRejectedApiKeyHint(error?: string): string | undefined {
+  if (!error) {
+    return undefined;
+  }
+  const status = extractErrorHttpStatus(error)?.code;
+  return classifySpecificProviderAccessFailure({ message: error, status }) === "api_key_rejected"
+    ? "Check or replace the provider’s API key under Models in the OpenClaw app."
+    : undefined;
+}
+
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
   const resolved = delivery?.resolved;
   const channel = findChatChannelLabel(
@@ -374,8 +386,7 @@ function buildFailureAlertPayload(params: {
   const providerLoginRecovery = signInFailure
     ? resolveFailureAlertLoginRecovery(params.error)
     : undefined;
-  // Permanent auth errors can also mean the automation lost its Gateway access.
-  const signInHint =
+  const accessHint =
     signInFailure &&
     (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
       ? [
@@ -387,9 +398,11 @@ function buildFailureAlertPayload(params: {
             ? ["OpenClaw will check again on a later scheduled run."]
             : []),
         ].join("\n")
-      : undefined;
+      : errorReason === "auth_permanent"
+        ? resolveRejectedApiKeyHint(params.error)
+        : undefined;
   const payload: ReplyPayload = {
-    text: signInHint ? `${text}\n${signInHint}` : text,
+    text: accessHint ? `${text}\n${accessHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
   };
 
@@ -530,9 +543,10 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
-      const loginHint =
+      const accessHint =
         params.errorReason === "auth_permanent"
-          ? resolveFailureAlertLoginRecovery(params.error)?.hint
+          ? (resolveFailureAlertLoginRecovery(params.error)?.hint ??
+            resolveRejectedApiKeyHint(params.error))
           : undefined;
       params.deferredNotifications.push({
         kind: "auto-disabled",
@@ -542,7 +556,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines(params.errorReason),
-              ...(loginHint ? [loginHint] : []),
+              ...(accessHint ? [accessHint] : []),
             ]
           : [
               `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,

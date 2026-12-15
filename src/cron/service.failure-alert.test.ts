@@ -232,6 +232,85 @@ describe("CronService failure alerts", () => {
   );
 
   it.each([
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ])(
+    "gives Models guidance for a rejected provider API key (routed=%s, one-shot=%s)",
+    (routed, oneShot) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, enqueueSessionEvent, sendCronFailureAlert }) => {
+          const job = await addJob("Private report", {
+            delivery: { mode: "none" },
+            ...(routed ? { failureAlert: telegramRoute } : {}),
+            ...(oneShot
+              ? {
+                  schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+                  deleteAfterRun: false,
+                }
+              : {}),
+          });
+          await runJob(job, routed ? 1 : 0, {
+            status: "error",
+            error: "401: authentication failed (status=503): api key revoked",
+            provider: "openai",
+            errorClassification: { kind: "reason", reason: "auth_permanent" },
+          });
+          const saved = cron.getJob(job.id);
+          expect(saved?.state.lastErrorReason).toBe("auth_permanent");
+          expect(saved?.enabled).toBe(!oneShot);
+          if (oneShot) {
+            expect(saved?.state.nextRunAtMs).toBeUndefined();
+          } else {
+            expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+          }
+          const text = [
+            routed
+              ? 'Automation "Private report" failed'
+              : '⚠️ Automation "Private report" failed.',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+            "Check or replace the provider’s API key under Models in the OpenClaw app.",
+          ].join("\n");
+          if (routed) {
+            expect(enqueueSessionEvent).not.toHaveBeenCalled();
+            expect(alertCallArg(sendCronFailureAlert).payload).toEqual({ text });
+          } else {
+            expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+              text,
+              expect.objectContaining({ skipRepairAfterPost: true }),
+            );
+          }
+        },
+        { failureAlert: undefined },
+      ),
+  );
+
+  it.each(["401 Unauthorized", "api key revoked"])(
+    "keeps permanent access wording neutral without a confirmed provider rejection: %s",
+    (error) =>
+      withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Private report", {
+          delivery: { mode: "none" },
+          failureAlert: telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+        });
+        expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+          text: [
+            'Automation "Private report" failed',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+          ].join("\n"),
+        });
+      }),
+  );
+
+  it.each([
     [
       "model_not_found",
       "OpenClaw couldn’t find the model this automation uses.",
