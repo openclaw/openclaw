@@ -474,6 +474,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       const lifecycle = {
         onAdopted: vi.fn(async () => {}),
         onAbandoned: vi.fn(),
+        onSettled: vi.fn(),
         onDeferred: () => deferred.resolve(),
         onDeferredHeartbeat: vi.fn(),
         deferredHeartbeatIntervalMs: 1,
@@ -522,6 +523,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       await withinTest(settled, signal);
       expect(lifecycle.onAdopted).toHaveBeenCalledTimes(adopted);
       expect(lifecycle.onAbandoned).toHaveBeenCalledTimes(abandoned);
+      expect(lifecycle.onSettled).toHaveBeenCalledOnce();
       expect(harness.started).toEqual(["busy"]);
     },
   );

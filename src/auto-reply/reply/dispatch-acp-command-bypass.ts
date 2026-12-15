@@ -16,13 +16,19 @@ function allowsTextCommands(ctx: FinalizedRuntimeMsgContext, cfg: OpenClawConfig
   });
 }
 
+export function isAcpForwardedCommandText(
+  ctx: FinalizedRuntimeMsgContext,
+  cfg: OpenClawConfig,
+): boolean {
+  return ACP_FORWARDED_COMMAND.test(resolveCommandContextText(ctx)) && allowsTextCommands(ctx, cfg);
+}
+
 export async function isAcpForwardedCommand(
   ctx: FinalizedRuntimeMsgContext,
   cfg: OpenClawConfig,
 ): Promise<boolean> {
   return (
-    ACP_FORWARDED_COMMAND.test(resolveCommandContextText(ctx)) &&
-    allowsTextCommands(ctx, cfg) &&
+    isAcpForwardedCommandText(ctx, cfg) &&
     (
       await resolveCommandAuthorizationAsync({
         ctx,

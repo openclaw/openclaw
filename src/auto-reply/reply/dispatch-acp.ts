@@ -76,7 +76,7 @@ import {
   resolveInlineAgentImageAttachments,
 } from "./agent-turn-attachments.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
-import { isAcpForwardedCommand } from "./dispatch-acp-command-bypass.js";
+import { isAcpForwardedCommandText } from "./dispatch-acp-command-bypass.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import type {
   AcpDispatchAttemptParams,
@@ -225,7 +225,7 @@ export async function tryDispatchAcpReplyCore(
     suppressBlockUserDelivery: shouldDeferVisibleTextForTts,
   });
   const pendingAnswerText = params.ctx.agentText.trim();
-  const forwardedCommand = await isAcpForwardedCommand(params.ctx, params.cfg);
+  const forwardedCommand = isAcpForwardedCommandText(params.ctx, params.cfg);
   const persistInput = inputRecorder
     ? async () => {
         await input.withCurrent(() => {});

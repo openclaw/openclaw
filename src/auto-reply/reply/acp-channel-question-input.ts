@@ -11,7 +11,7 @@ import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-c
 import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import {
-  isAcpForwardedCommand,
+  isAcpForwardedCommandText,
   shouldBypassAcpDispatchForCommand,
 } from "./dispatch-acp-command-bypass.js";
 import type { PrepareDispatchOperationReadyState } from "./dispatch-from-config.prepare-operation.js";
@@ -38,7 +38,7 @@ export async function tryAnswerBoundAcpQuestion(
     replyOptions?.images?.length ||
     hasInboundMedia(ctx) ||
     isNativeCommandTurn(resolveCommandTurnContext(ctx)) ||
-    (await isAcpForwardedCommand(ctx, cfg)) ||
+    isAcpForwardedCommandText(ctx, cfg) ||
     (await shouldBypassAcpDispatchForCommand(ctx, cfg)) ||
     resolveAcpDispatchPolicyError(cfg)
   ) {

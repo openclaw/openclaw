@@ -1013,9 +1013,14 @@ describe("tryDispatchAcpReplyCore", () => {
     { body: "/compact keep the API notes", reply: "", finals: ["⚙️ The agent finished /compact."] },
     { body: "/compact", reply: "Compacted.", finals: ["Compacted."] },
     { body: "run the tests", reply: "", finals: [] },
-    { body: "/compact", reply: "", authorized: false, finals: [] },
+    {
+      body: "/compact",
+      reply: "",
+      authorized: false,
+      finals: ["⚙️ The agent finished /compact."],
+    },
   ])(
-    "adds a finished notice only to a silent, authorized /compact ($body, $authorized)",
+    "adds a finished notice only to a silent /compact, without checking its sender again ($body, $authorized)",
     async ({ body, reply, authorized = true, finals }) => {
       if (reply) {
         mockVisibleTextTurn(reply);

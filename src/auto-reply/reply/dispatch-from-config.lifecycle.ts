@@ -229,6 +229,7 @@ export function createDispatchReplyOperationCoordinator(
       throw error;
     } finally {
       stopDeferredHeartbeat?.();
+      await deferredSource?.onSettled?.();
     }
   };
 
