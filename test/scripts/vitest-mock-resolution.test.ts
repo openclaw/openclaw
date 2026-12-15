@@ -237,6 +237,9 @@ it.each([
   "retains the original $specifier error until unmocked by target",
   async ({ specifier, target, literal, mapped }) => {
     const mocker = __vitest_mocker__;
+    const stale = vi.fn(() => ({ stale: true }));
+    vi.doMock(target, stale);
+    await mocker.resolveMocks();
     const failure = new Error("mock registration failed");
     using resolver = vi.spyOn(mocker, "resolveId");
     resolver
@@ -245,6 +248,8 @@ it.each([
     vi.doMock(specifier);
     try {
       await expect(mocker.resolveMocks()).rejects.toBe(failure);
+      await expect.soft(vi.importMock(target)).rejects.toBe(failure);
+      expect(stale).not.toHaveBeenCalled();
       await expect.soft(literal()).rejects.toThrow(failure.message);
       await expect.soft(mapped()).rejects.toThrow(failure.message);
       await expect.soft(import(specifier)).rejects.toThrow(failure.message);

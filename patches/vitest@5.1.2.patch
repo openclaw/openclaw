@@ -539,7 +539,7 @@ index 9d3cebdca220b524b371f1d1674f69647f8eccf0..8388327020e8abea6a57d39ad059b93e
  		// but the server still belongs to the declaring config
  		project._sharedViteServer = !!entry.sharedServer;
 diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
-index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..108da9795db5e2a150ef896a11a47168aa132235 100644
+index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..cb0034dfb3c28d0dbd3ceab7fd4472c10dc5db88 100644
 --- a/dist/chunks/index.C7Nn66Gy.js
 +++ b/dist/chunks/index.C7Nn66Gy.js
 @@ -108,24 +108,27 @@ class BareModuleMocker {
@@ -672,7 +672,16 @@ index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..108da9795db5e2a150ef896a11a47168
  function groupByConsecutiveAction(mocks) {
  	const groups = [];
  	for (const mock of mocks) {
-@@ -868,9 +917,11 @@ function startVitestModuleRunner(options) {
+@@ -477,6 +526,8 @@ If you need to partially mock a module, you can use "importOriginal" helper insi
+ 		return await this.moduleRunner.cachedRequest(node.url, node, callstack || [importer], void 0, true);
+ 	}
+ 	async importMock(rawId, importer) {
++		const failures = this.getMockerRegistry().failures;
++		if (failures?.size) await this.checkMockFailures(failures, rawId, importer);
+ 		const { id, url, external } = await this.resolveId(rawId, importer);
+ 		let mock = this.getDependencyMock(id);
+ 		if (!mock) {
+@@ -868,9 +919,11 @@ function startVitestModuleRunner(options) {
  				const rawId = unwrapId(id);
  				resolvingModules.add(rawId);
  				try {
