@@ -52,7 +52,10 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync as readAccessorTranscriptStatsAsync } from "../config/sessions/session-transcript-stats.js";
-import { normalizeResolvedMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
+import {
+  normalizeResolvedMaintenanceConfigInput,
+  resolveMaintenanceConfigFromInput,
+} from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -73,6 +76,7 @@ export {
   getSessionEntryByIdAsync,
 } from "./session-store-runtime-internal.js";
 export { SessionStoreAgentIdRequiredError } from "../config/sessions/paths.js";
+export { resolveMaintenanceConfigFromInput as resolveSessionMaintenanceConfig };
 export { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
 
 export {

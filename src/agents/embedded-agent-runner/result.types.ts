@@ -224,6 +224,7 @@ export type EmbeddedAgentRunPayload = {
   mediaUrls?: string[];
   replyToId?: string;
   isError?: boolean;
+  failure?: ReplyPayload["failure"];
   isStatusNotice?: boolean;
   isReasoning?: boolean;
   isCommentary?: boolean;

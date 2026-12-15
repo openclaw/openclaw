@@ -97,6 +97,7 @@ describe("isRetryableAssistantError", () => {
     "tool_repeat_limit",
     "openclaw_repetitive_output",
     "reasoning_disabled",
+    "cyber_policy",
   ])("does not retry terminal outcome %s", (errorCode) => {
     expectRetry("The WebSocket closed after dispatch", false, { errorCode }, true);
   });

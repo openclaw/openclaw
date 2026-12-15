@@ -65,6 +65,10 @@ that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
 
+When Codex uses fallback metadata because it has no metadata for the selected
+model, OpenClaw logs that diagnostic instead of posting it to chat. This does
+not change model routing.
+
 Codex uses the shared native harness projection owners for bounded tool output,
 attributed assistant and tool messages, and presentation callback settlement.
 The shared settlement owner preserves callback order and joins pending
@@ -74,6 +78,11 @@ attempt cancellation and settlement deadline.
 Growing final-answer text uses the assistant stream. Answer-candidate telemetry
 publishes snapshots when a candidate starts, completes with authoritative text,
 is superseded, or is selected; it does not repeat the full answer for every delta.
+
+When Codex automatically switches its Responses connection from WebSockets to
+HTTPS, OpenClaw logs the switch without the provider's error details. Chat still
+shows **Retrying** when Codex reports a retry, and a terminal failure is still
+shown if recovery fails.
 
 After a transient provider retry, final-answer recovery uses the original
 persisted user prompt and the completed tool results. It can produce a summary
