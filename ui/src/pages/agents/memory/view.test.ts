@@ -26,12 +26,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const openReviewPanel = (panel: DreamingViewState["openReviewPanel"]) =>
-  (viewState.openReviewPanel = panel);
-
-const setDreamAdvancedWaitingSort = (sort: DreamingViewState["advancedWaitingSort"]) =>
-  (viewState.advancedWaitingSort = sort);
-
 const baseEntry = {
   path: "memory/2026-04-05.md",
   startLine: 1,
@@ -253,6 +247,14 @@ function renderInto(props: DreamingProps): HTMLDivElement {
   return container;
 }
 
+function renderView(...args: Parameters<typeof buildProps>) {
+  return renderInto(buildProps(...args));
+}
+
+function renderDiary(...paragraphs: string[]) {
+  return renderView({ dreamDiaryContent: ["# Dream Diary", ...paragraphs].join("\n\n") });
+}
+
 function expectElement(container: Element, selector: string): Element {
   const element = container.querySelector(selector);
   expect(element).toBeInstanceOf(Element);
@@ -322,7 +324,7 @@ describe("dreaming view", () => {
     viewState.dreamIndex = 0;
     const onSetEnabled = vi.fn();
     const onRefresh = vi.fn();
-    const container = renderInto(buildProps({ onSetEnabled, onRefresh }));
+    const container = renderView({ onSetEnabled, onRefresh });
 
     expectElement(container, ".dreams__lobster svg");
 
@@ -369,43 +371,41 @@ describe("dreaming view", () => {
   });
 
   it("renders idle, engine-off, and failed scene states", () => {
-    const idleContainer = renderInto(buildProps({ active: false }));
+    const idleContainer = renderView({ active: false });
     expect(idleContainer.querySelector(".dreams__bubble")).toBeNull();
     expectElement(idleContainer, ".dreams--idle");
     expect(compactText(idleContainer.querySelector(".dreams-controls__status"))).toBe(
       "Dreaming applies to all agents.",
     );
 
-    const engineOff = renderInto(
-      buildProps({
-        active: false,
-        header: {
-          configuredDreaming: {
-            pluginId: "memory-core",
-            enabled: false,
-            overridden: false,
-            engineOff: true,
-          },
-          dreamingOn: false,
-          loading: false,
-          canUpdateConfig: true,
-          refreshLoading: false,
+    const engineOff = renderView({
+      active: false,
+      header: {
+        configuredDreaming: {
+          pluginId: "memory-core",
+          enabled: false,
+          overridden: false,
+          engineOff: true,
         },
-      }),
-    );
+        dreamingOn: false,
+        loading: false,
+        canUpdateConfig: true,
+        refreshLoading: false,
+      },
+    });
     expect(compactText(engineOff.querySelector(".dreams-controls__status"))).toBe(
       "Memory engine is off. Choose an engine in Settings to turn on Dreaming.",
     );
     expect(engineOff.querySelector<HTMLInputElement>('input[role="switch"]')?.disabled).toBe(true);
 
-    const unknownPhases = renderInto(buildProps(undefined, { phases: undefined }));
+    const unknownPhases = renderView(undefined, { phases: undefined });
     expect(
       [...unknownPhases.querySelectorAll(".dreams-controls__phase")].map((phase) =>
         phase.classList.contains("dreams-controls__phase--off"),
       ),
     ).toEqual([false, false, false]);
 
-    const errorContainer = renderInto(buildProps({ statusError: "patch failed" }));
+    const errorContainer = renderView({ statusError: "patch failed" });
     expect(errorContainer.querySelector(".dreams__controls-error")?.textContent?.trim()).toBe(
       "patch failed",
     );
@@ -413,10 +413,8 @@ describe("dreaming view", () => {
 
   it("opens one review list at a time from its row", () => {
     const onViewStateChange = vi.fn();
-    const container = renderInto(buildProps({ onViewStateChange }));
-    const titles = [...container.querySelectorAll(".dreams-review__row .settings-row__title")].map(
-      (node) => node.textContent?.trim(),
-    );
+    const container = renderView({ onViewStateChange });
+    const titles = textItems(container, ".dreams-review__row .settings-row__title");
     expect(titles).toEqual([
       "Waiting for promotion",
       "Recent promotions",
@@ -434,8 +432,8 @@ describe("dreaming view", () => {
   });
 
   it("lists every imported topic with its rows and what needs a look", () => {
-    openReviewPanel("insights");
-    const container = renderInto(buildProps());
+    viewState.openReviewPanel = "insights";
+    const container = renderView();
     expect(textItems(container, ".dreams-review__cluster-heading")).toEqual([
       "Travel · 1 conversation · 1 signal",
       "Health · 1 conversation · 1 sensitive",
@@ -454,10 +452,10 @@ describe("dreaming view", () => {
   });
 
   it("expands an imported chat into its signals and page action", () => {
-    openReviewPanel("insights");
+    viewState.openReviewPanel = "insights";
     viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
     const onOpenWikiPage = vi.fn(async () => {});
-    const container = renderInto(buildProps({ onOpenWikiPage }));
+    const container = renderView({ onOpenWikiPage });
     const detail = expectElement(container, ".dreams-review__wiki-detail");
     expect(detail.textContent).toContain("Potentially useful signals");
     expect(detail.textContent).toContain("prefers direct airline receipts");
@@ -467,7 +465,7 @@ describe("dreaming view", () => {
   });
 
   it("shows a truncation hint when the wiki preview only contains the first chunk", () => {
-    openReviewPanel("insights");
+    viewState.openReviewPanel = "insights";
     viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
     const props = buildProps({
       wikiPreview: loadedPreview({
@@ -498,8 +496,8 @@ describe("dreaming view", () => {
   });
 
   it("renders the wiki overview as one vault line and section rows", () => {
-    openReviewPanel("wiki");
-    const container = renderInto(buildProps());
+    viewState.openReviewPanel = "wiki";
+    const container = renderView();
     expect(compactText(container.querySelector(".dreams-review__bounded"))).toBe(
       "2 pages · 2 claim rows · 1 open question · 1 contradiction",
     );
@@ -514,7 +512,7 @@ describe("dreaming view", () => {
   });
 
   it("offers native Knowledge navigation even without curated Wiki cards", () => {
-    openReviewPanel("wiki");
+    viewState.openReviewPanel = "wiki";
     const onOpenKnowledge = vi.fn();
     const props = buildProps({ onOpenKnowledge });
     const populated = {
@@ -547,7 +545,7 @@ describe("dreaming view", () => {
   });
 
   it("keeps non-report wiki overview rows on details", () => {
-    openReviewPanel("wiki");
+    viewState.openReviewPanel = "wiki";
     const container = document.createElement("div");
     const rerender = () => renderDreamingView(props, container);
     const props: DreamingProps = buildProps({ onViewStateChange: rerender });
@@ -562,7 +560,7 @@ describe("dreaming view", () => {
   });
 
   it("opens report wiki overview rows on primary click", () => {
-    openReviewPanel("wiki");
+    viewState.openReviewPanel = "wiki";
     const onOpenWikiPage = vi.fn(async () => {});
     const container = document.createElement("div");
     const rerender = () => renderDreamingView(props, container);
@@ -637,12 +635,7 @@ describe("dreaming view", () => {
 
   it("shows one memory-wiki enablement row when the plugin is disabled", () => {
     const onOpenConfig = vi.fn();
-    const container = renderInto(
-      buildProps({
-        memoryWikiEnabled: false,
-        onOpenConfig,
-      }),
-    );
+    const container = renderView({ memoryWikiEnabled: false, onOpenConfig });
     const row = [...container.querySelectorAll(".settings-row")].find((node) =>
       node.textContent?.includes("Memory wiki is not enabled"),
     );
@@ -655,7 +648,7 @@ describe("dreaming view", () => {
   });
 
   it("renders the newest diary entry under the scene", () => {
-    const container = renderInto(buildProps());
+    const container = renderView();
     expect(compactText(container.querySelector(".dreams-diary .settings-section__heading"))).toBe(
       "Dream diary",
     );
@@ -669,19 +662,7 @@ describe("dreaming view", () => {
   });
 
   it("renders dream diary markdown through the sanitized markdown pipeline", () => {
-    const container = renderInto(
-      buildProps({
-        dreamDiaryContent: [
-          "# Dream Diary",
-          "",
-          "---",
-          "",
-          "*April 8, 2026*",
-          "",
-          "**Bold** and *italic*",
-        ].join("\n"),
-      }),
-    );
+    const container = renderDiary("---", "*April 8, 2026*", "**Bold** and *italic*");
 
     const body = container.querySelector(".dreams-diary__para");
     expect(body?.querySelector("strong")?.textContent).toBe("Bold");
@@ -689,38 +670,18 @@ describe("dreaming view", () => {
   });
 
   it("flattens structured backfill diary entries into plain prose", () => {
-    const container = renderInto(
-      buildProps({
-        dreamDiaryContent: [
-          "# Dream Diary",
-          "",
-          "<!-- openclaw:dreaming:diary:start -->",
-          "",
-          "---",
-          "",
-          "*January 1, 2026*",
-          "",
-          "<!-- openclaw:dreaming:backfill-entry day=2026-01-01 source=memory/2026-01-01.md -->",
-          "",
-          "What Happened",
-          "1. Always use Happy Together for flights.",
-          "",
-          "Reflections",
-          "1. Stable preferences were made explicit.",
-          "",
-          "Candidates",
-          "- likely_durable: Happy Together rule",
-          "",
-          "Possible Lasting Updates",
-          "- Use Happy Together for flights.",
-          "",
-          "<!-- openclaw:dreaming:diary:end -->",
-        ].join("\n"),
-      }),
+    const container = renderDiary(
+      "<!-- openclaw:dreaming:diary:start -->",
+      "---",
+      "*January 1, 2026*",
+      "<!-- openclaw:dreaming:backfill-entry day=2026-01-01 source=memory/2026-01-01.md -->",
+      "What Happened\n1. Always use Happy Together for flights.",
+      "Reflections\n1. Stable preferences were made explicit.",
+      "Candidates\n- likely_durable: Happy Together rule",
+      "Possible Lasting Updates\n- Use Happy Together for flights.",
+      "<!-- openclaw:dreaming:diary:end -->",
     );
-    const prose = [...container.querySelectorAll(".dreams-diary__para")].map((node) =>
-      node.textContent?.trim(),
-    );
+    const prose = textItems(container, ".dreams-diary__para");
     expect(prose).toEqual([
       "Always use Happy Together for flights.",
       "Stable preferences were made explicit.",
@@ -780,7 +741,7 @@ describe("dreaming view", () => {
   });
 
   it("renders diary empty and error states", () => {
-    const emptyContainer = renderInto(buildProps({ dreamDiaryContent: null }));
+    const emptyContainer = renderView({ dreamDiaryContent: null });
     expect(emptyContainer.querySelectorAll(".dreams-diary__empty")).toHaveLength(1);
     expect(emptyContainer.querySelector(".dreams-diary__empty-text")?.textContent).toBe(
       "No dreams yet",
@@ -789,20 +750,18 @@ describe("dreaming view", () => {
       "Dreams will appear here after the first dreaming cycle runs.",
     );
 
-    const errorContainer = renderInto(
-      buildProps({
-        readDiary: () => {
-          throw new Error("read failed");
-        },
-      }),
-    );
+    const errorContainer = renderView({
+      readDiary: () => {
+        throw new Error("read failed");
+      },
+    });
     expect(errorContainer.querySelector(".dreams-diary__error")?.textContent).toBe("read failed");
   });
 
   it("keeps maintenance in one menu and the list action with its list", () => {
-    openReviewPanel("dailyLog");
+    viewState.openReviewPanel = "dailyLog";
     const onResetGroundedShortTerm = vi.fn();
-    const container = renderInto(buildProps({ onResetGroundedShortTerm }));
+    const container = renderView({ onResetGroundedShortTerm });
     expect(container.querySelectorAll(".settings-section__actions button")).toHaveLength(1);
     expect(
       container.querySelector(".dreams-review__entry .dreams-review__snippet")?.textContent,
@@ -814,15 +773,13 @@ describe("dreaming view", () => {
   });
 
   it("offers the sort only for the waiting list", () => {
-    openReviewPanel("waiting");
-    const container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries: [
-          { ...baseEntry, key: "a", snippet: "First" },
-          { ...baseEntry, key: "b", snippet: "Second" },
-        ],
-      }),
-    );
+    viewState.openReviewPanel = "waiting";
+    const container = renderView(undefined, {
+      shortTermEntries: [
+        { ...baseEntry, key: "a", snippet: "First" },
+        { ...baseEntry, key: "b", snippet: "Second" },
+      ],
+    });
     expect(textItems(container, ".dreams-review__tools .settings-segmented__btn")).toEqual([
       "Most recent",
       "Strongest support",
@@ -883,12 +840,10 @@ describe("dreaming view", () => {
       signals: ["memory:valid-recent", "memory:malformed-time"],
     },
   ])("$name", ({ entries: shortTermEntries, recent, signals }) => {
-    openReviewPanel("waiting");
+    viewState.openReviewPanel = "waiting";
     const order = (sort: DreamingViewState["advancedWaitingSort"]) => {
-      setDreamAdvancedWaitingSort(sort);
-      const container = renderInto(
-        buildProps(undefined, { shortTermEntries, promotedEntries: [] }),
-      );
+      viewState.advancedWaitingSort = sort;
+      const container = renderView(undefined, { shortTermEntries, promotedEntries: [] });
       return [...container.querySelectorAll("[data-entry-key]")].map((node) =>
         node.getAttribute("data-entry-key"),
       );
@@ -898,6 +853,6 @@ describe("dreaming view", () => {
     const signalOrder = order("signals");
     expect(signalOrder).toEqual(signals);
     expect(new Set(signalOrder)).toEqual(new Set(recentOrder));
-    setDreamAdvancedWaitingSort("recent");
+    viewState.advancedWaitingSort = "recent";
   });
 });

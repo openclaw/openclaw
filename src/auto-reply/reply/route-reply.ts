@@ -397,7 +397,10 @@ async function routeReplyOperation(
     const caption = outcome.captionRemainder ?? (outcome.route ? "" : source);
     if (
       (files.length || caption) &&
-      (outcome.status === "confirmed" || files.length < evidence.files.length || caption !== source)
+      (outcome.status === "confirmed" ||
+        files.length < evidence.files.length ||
+        caption !== source ||
+        placements?.some((place, i) => place === undefined && Boolean(evidence?.media?.[i])))
     ) {
       remaining = {
         text: caption,
@@ -631,10 +634,15 @@ async function routeReplyOperation(
       const { createUnmodifiedPreparedOutboundBatch } =
         await import("../../infra/outbound/prepared-batch.js");
       const payloads = [remaining];
+      let retryRoute: typeof intended | undefined;
       const retry = await sendDurableMessageBatchCore(
         {
           ...sendParams,
-          onPayloadDeliveryOutcome: undefined,
+          onPayloadDeliveryOutcome: (outcome) => {
+            if (outcome.status === "sent" && outcome.reportedPlacement) {
+              retryRoute = placed(outcome.reportedPlacement);
+            }
+          },
           payloads,
           preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
         },
@@ -647,21 +655,26 @@ async function routeReplyOperation(
         summarizeVisibleRouteReplyDelivery(retry.results).delivered &&
         !retry.payloadOutcomes?.some((item) => item.status !== "sent" || item.incompleteReason)
       ) {
-        const route = receiptRoute(retry.receipt);
-        if (route) {
-          params.onFinalDelivery?.({ status: "confirmed", route });
+        if (retryRoute) {
+          params.onFinalDelivery?.({ status: "confirmed", route: retryRoute });
+          return { ok: true, delivered: true };
         }
-        return { ok: true, delivered: true };
       }
       if (retry.status === "failed" || retry.status === "partial_failed") {
         return {
           ok: false,
-          delivered: result.delivered,
+          delivered: false,
           error: formatErrorMessage(retry.error),
           cause: retry.error,
+          ...(durableMessageBatchMayHaveReachedRecipient(retry) ? { ambiguous: true } : {}),
         };
       }
-      return result;
+      return {
+        ok: false,
+        delivered: false,
+        ambiguous: true,
+        error: "Could not confirm delivery to the original conversation.",
+      };
     };
     if (send.status === "failed" || send.status === "partial_failed") {
       const delivery = summarizeVisibleRouteReplyDelivery(
