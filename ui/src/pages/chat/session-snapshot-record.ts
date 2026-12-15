@@ -29,7 +29,32 @@ import {
 } from "./chat-snapshot-prewarm.ts";
 import { detailsSnapshotSchema } from "./session-details-snapshot-schema.ts";
 import type { ChatSessionSnapshot } from "./session-message-cache.ts";
-import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
+import {
+  readLiveTerminalDisposition,
+  readLiveTerminalRunId,
+  rememberLiveTerminalRun,
+} from "./terminal-message-identity.ts";
+
+function restoreLiveTerminalDispositions(messages: unknown[]): unknown[] {
+  let restored: unknown[] | undefined;
+  messages.forEach((message, index) => {
+    const record = asOptionalRecord(message);
+    const terminal = asOptionalRecord(record?.openclawLiveTerminal);
+    const disposition = terminal?.disposition;
+    if (
+      !record ||
+      typeof terminal?.runId !== "string" ||
+      !terminal.runId ||
+      (disposition !== "aborted" && disposition !== "error" && disposition !== "timeout")
+    ) {
+      return;
+    }
+    restored ??= [...messages];
+    const { openclawLiveTerminal: _terminal, ...rest } = record;
+    restored[index] = rememberLiveTerminalRun(rest, terminal.runId, disposition);
+  });
+  return restored ?? messages;
+}
 
 const completePaginationSchema = json.object(
   {
@@ -185,7 +210,14 @@ export async function parseSnapshotRecord(
       return null;
     }
   }
-  return { ...parsed, snapshot: { ...parsed.snapshot, historyState } };
+  return {
+    ...parsed,
+    snapshot: {
+      ...parsed.snapshot,
+      historyState,
+      messages: restoreLiveTerminalDispositions(parsed.snapshot.messages),
+    },
+  };
 }
 
 export const CHAT_SNAPSHOT_PROJECTION_VERSION = 19;
@@ -246,11 +278,18 @@ export async function createSnapshotRecord(
       if (value === projected.messages) {
         return projected.messages.map((message) => {
           const record = asOptionalRecord(message);
-          if (!record || !Object.hasOwn(record, "openclawResponsesInputReplay")) {
+          if (!record) {
+            return message;
+          }
+          const disposition = readLiveTerminalDisposition(record);
+          const runId = disposition ? readLiveTerminalRunId(record) : null;
+          if (!runId && !Object.hasOwn(record, "openclawResponsesInputReplay")) {
             return message;
           }
           const { openclawResponsesInputReplay: _replay, ...display } = record;
-          return display;
+          return runId && disposition
+            ? { ...display, openclawLiveTerminal: { runId, disposition } }
+            : display;
         });
       }
       const sanitized = removePrivateChatDisplay(value);

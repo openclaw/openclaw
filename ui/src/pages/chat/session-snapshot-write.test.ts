@@ -2,6 +2,9 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
+import { assistantMessageIsInterrupted } from "./chat-assistant-reply.ts";
+import { createState } from "./chat-gateway.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME,
@@ -14,6 +17,11 @@ import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 /* @vitest-environment jsdom */
 import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
+import {
+  readLiveTerminalDisposition,
+  readLiveTerminalRunId,
+  rememberLiveTerminalRun,
+} from "./terminal-message-identity.ts";
 
 const sessionKey = 'scope:["wss://cache.example","account-a"]\u0000agent:main:escaped-"\\🦞';
 function snapshot(): ChatSessionSnapshot {
@@ -112,6 +120,62 @@ describe("snapshot write serialization and scheduling", () => {
     expect(restored?.transcriptMetadata?.contextTokens).toBe(200_000);
     expect(value.messages).toHaveLength(1_100);
     expect(JSON.stringify(restored).length).toBeLessThan(220_000);
+  });
+
+  it.each(["aborted", "error", "timeout"] as const)(
+    "keeps a live %s reply interrupted across snapshot reload without leaking cache fields",
+    async (disposition) => {
+      const live = rememberLiveTerminalRun(
+        { role: "assistant", content: [{ type: "text", text: "Unsaved partial reply" }] },
+        "run-1",
+        disposition,
+      );
+      writeSnapshotFixture(store, sessionKey, {
+        ...snapshot(),
+        messages: [live],
+      });
+      await store.flush();
+
+      const stored = await readStoredChatSnapshotRecord(sessionKey);
+      expect(JSON.stringify(stored)).toContain("openclawLiveTerminal");
+      const restored = await store.read(sessionKey);
+      expect(JSON.stringify(restored)).not.toContain("openclawLiveTerminal");
+      expect(restored?.messages).toHaveLength(1);
+      expect(restored?.messages[0]).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: "Unsaved partial reply" }],
+      });
+      expect(readLiveTerminalRunId(restored?.messages[0])).toBe("run-1");
+      expect(readLiveTerminalDisposition(restored?.messages[0])).toBe(disposition);
+      expect(assistantMessageIsInterrupted(restored?.messages[0])).toBe(true);
+    },
+  );
+
+  it("keeps an unsaved reply interrupted when a message-less chat error is reloaded", async () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Partial answer before provider failure",
+      chatStreamStartedAt: 100,
+      chatStreamSegments: [],
+    });
+    handleChatGatewayEvent(state, {
+      sessionKey: "main",
+      runId: "run-1",
+      state: "error",
+      errorMessage: "provider stream failed",
+    });
+    writeSnapshotFixture(store, sessionKey, {
+      ...snapshot(),
+      messages: state.chatMessages,
+    });
+    await store.flush();
+
+    const restored = await store.read(sessionKey);
+    expect(restored?.messages).toHaveLength(1);
+    expect(readLiveTerminalRunId(restored?.messages[0])).toBe("run-1");
+    expect(readLiveTerminalDisposition(restored?.messages[0])).toBe("error");
+    expect(assistantMessageIsInterrupted(restored?.messages[0])).toBe(true);
   });
 
   it("keeps projected siblings at the tail boundary together", async () => {
