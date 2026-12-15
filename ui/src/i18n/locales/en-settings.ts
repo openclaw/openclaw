@@ -532,7 +532,7 @@ const enSettings = {
       default: "Provider default",
       unsupported: "unsupported",
       unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+        "The saved voice name doesn’t exactly match an available voice in this list.",
     },
     gptLive: {
       title: "GPT-Live",

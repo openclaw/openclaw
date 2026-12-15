@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
@@ -158,4 +159,35 @@ describe("update command admission with fresh state", () => {
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "previews the refusal for a live sibling Gateway that runs from the release slot",
+    async () => {
+      const prefix = resolvePrefix();
+      const selected = path.join(prefix, "releases", "selected", "openclaw");
+      fs.mkdirSync(path.join(selected, "dist"), { recursive: true });
+      writeFreshJson(path.join(selected, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.3",
+      });
+      fs.writeFileSync(path.join(selected, "dist", "index.js"), "");
+      fixture.root = selected;
+      const slot = path.join(prefix, "openclaw");
+      fs.symlinkSync(selected, slot, "junction");
+      mockSiblingSystemdGateway({ prefix, unitDir: path.dirname(prefix) });
+
+      await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
+
+      const refusal = 'Gateway "sibling" still uses this installation.';
+      expectJson({
+        dryRun: true,
+        notes: expect.arrayContaining([expect.stringContaining(`Would refuse update: ${refusal}`)]),
+        failures: expect.arrayContaining([
+          expect.objectContaining({ reason: "runtime-artifact-publication" }),
+        ]),
+      });
+      expect(fs.readlinkSync(slot)).toBe(selected);
+      expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    },
+  );
 });
