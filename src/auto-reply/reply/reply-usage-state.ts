@@ -74,8 +74,6 @@ function prune(now: number): void {
       store.delete(key);
     }
   }
-  // This handoff is best-effort metadata for an optional hook. Bound bursts so
-  // completed runs cannot retain one full snapshot each for the whole TTL.
   pruneMapToMaxSize(store, MAX_REPLY_USAGE_STATE_ENTRIES);
 }
 

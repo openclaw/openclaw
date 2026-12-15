@@ -9,7 +9,7 @@ import type { AcpSessionStoreEntry } from "../acp/runtime/session-meta-store.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export { getAcpSessionManager };
-export { AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
+export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export {
   IncognitoSessionEndedError,
   IncognitoSessionSyncAccessError,
@@ -17,6 +17,7 @@ export {
 } from "../state/incognito-session-error.js";
 export type { AcpRuntimeErrorCode } from "../acp/runtime/errors.js";
 export { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
+export { createLazyAcpElicitationHandler } from "../auto-reply/reply/acp-elicitation-handler-lazy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 export type {
@@ -40,7 +41,6 @@ export type {
 } from "../acp/runtime/session-meta-read.js";
 export { tryDispatchAcpReplyHook } from "./acpx.js";
 
-/** Keep internal actor authority outside the released one-argument SDK contract. */
 export const readAcpSessionEntryAsync: (
   params: AcpSessionEntryReadInput,
 ) => Promise<AcpSessionStoreEntry | null> = readAcpSessionEntryFromStore;
@@ -67,10 +67,6 @@ export function resolveAcpSessionAvailability(params: {
   }
 }
 
-// Keep test helpers off the hot init path. Eagerly merging them here can
-// create a back-edge through the bundled ACP runtime chunk before the imported
-// testing bindings finish initialization.
-/** Lazy ACP test helper facade combining control-plane and runtime registry helpers. */
 export const testing = new Proxy({} as typeof managerTesting & typeof registryTesting, {
   get(_target, prop, receiver) {
     if (Reflect.has(managerTesting, prop)) {

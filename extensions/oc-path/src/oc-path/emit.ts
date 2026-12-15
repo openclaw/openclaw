@@ -10,8 +10,6 @@ export function replaceMdSource(
   replacement: string,
   update: (shifted: MdAst) => MdAst,
 ): MdAst {
-  // A CR followed by an LF reads as one break. Keep the replacement's edge
-  // breaks apart from adjacent source breaks so recorded lines match the output.
   const text =
     (ast.raw[start - 1] === "\r" && replacement.startsWith("\n") ? "\r" : "") +
     replacement +
@@ -22,8 +20,6 @@ export function replaceMdSource(
   const delta = text.split(/\r\n?|\n/).length - ast.raw.slice(start, end).split(/\r\n?|\n/).length;
   const shift = (line: number) =>
     line > endLine || (atLineStart && line === endLine) ? line + delta : line;
-  // Keep explicit multiline values as one addressed item; reparsing would turn
-  // literal Markdown inside a value into additional addressable nodes.
   const edited = update({
     ...ast,
     raw: ast.raw.slice(0, start) + text + ast.raw.slice(end),
@@ -83,7 +79,6 @@ export function insertMdSource(
   );
 }
 
-/** Emit new object entries with the same key guard regardless of JSON format. */
 export function emitJsoncObjectEntries<T>(
   entries: readonly JsoncEntry[],
   parentPath: string,

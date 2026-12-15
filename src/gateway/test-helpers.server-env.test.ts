@@ -102,7 +102,6 @@ describe("Gateway test environment lifecycle", () => {
         }),
       ]);
       const collision = await tryListen(competitor, port);
-      // The old helper lets this bind succeed; release it before resuming real startup.
       await closeListener(competitor);
       expect(collision?.code).toBe("EADDRINUSE");
       release.resolve();
@@ -245,7 +244,6 @@ describe("Gateway test environment lifecycle", () => {
         const stopSpy = vi
           .spyOn(GatewayClient.prototype, "stopAndWait")
           .mockImplementation(function (this: GatewayClient, options) {
-            // Observe the actual client completion without holding its socket.
             stopping = stopAndWait.call(this, options).then(() => {
               stopSettled = true;
             });
@@ -276,7 +274,6 @@ describe("Gateway test environment lifecycle", () => {
             expect(stopSettled).toBe(true);
           },
           async () => {
-            // The pre-fix helper can reject without owning a stop at all.
             await stopAcquiredClient?.();
             await stopping;
           },
@@ -306,7 +303,6 @@ describe("Gateway test environment lifecycle", () => {
       testState.agentConfig = { systemAgent: { agentId: "ops" } };
       testState.sessionConfig = { scope, mainKey: "work" };
       resetConfigRuntimeState();
-      // Publish fixture overrides before the SDK's real config reader observes them.
       createGatewayConfigOverrides(actual).getRuntimeConfig();
       enqueueRoutedSystemEvent("fixture system event", { sessionKey, agentId: "ops" });
       try {
@@ -339,8 +335,6 @@ describe("Gateway test environment lifecycle", () => {
       expect(readIdleMinutes()).toBe(30);
       const writeFile = fs.writeFile.bind(fs);
       const writeSpy = vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
-        // Schedule the background reader after open: a direct path write has
-        // already truncated the live config; a staged descriptor has not.
         const handle = file === configPath ? await fs.open(file, "w") : undefined;
         try {
           expect([30, 60]).toContain(readIdleMinutes());

@@ -141,7 +141,6 @@ describe("resolveMatrixRoomId", () => {
       expect(lookupCounts()).toEqual([1024, 1024]);
 
       await expect(resolve(1024)).resolves.toBe("!room-1024:example.org");
-      // Check the survivor before refetching the victim causes another eviction.
       await expect(resolve(1)).resolves.toBe("!room-1:example.org");
       expect(lookupCounts()).toEqual([1025, 1025]);
       await expect(resolve(0)).resolves.toBe("!room-0:example.org");

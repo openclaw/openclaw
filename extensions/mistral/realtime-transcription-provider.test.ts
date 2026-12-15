@@ -10,7 +10,6 @@ import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { buildMistralRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildMistralRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -146,12 +145,10 @@ it.each([
   vi.stubEnv("MISTRAL_API_KEY", envKey);
   savedKey.mockResolvedValue("saved-key");
   const readiness = { cfg: {}, providerConfig: { apiKey } };
-  // Unnamed, as a candidate of automatic selection, the saved key does not count.
   expect(await provider.isConfiguredAsync?.(readiness)).toBe(authorization !== "Bearer saved-key");
   expect(await provider.isConfiguredAsync?.({ ...readiness, selectedExplicitly: true })).toBe(true);
   const { authorizations } = await createRealtimeServer([], { apiKey });
   expect(authorizations).toEqual([authorization]);
-  // Only a provider with no other key asks the store, and only for its own API key.
   const lookup = expect.objectContaining({ provider: "mistral", profileTypes: ["api_key"] });
   expect(savedKey.mock.calls).toEqual(
     authorization === "Bearer saved-key" ? [[lookup], [lookup]] : [],
@@ -203,10 +200,8 @@ it.each<[string, string[], string[]]>([
   });
   vi.useFakeTimers();
   sockets.forEach((socket) => socket.terminate());
-  // The real close must arm the retry before its backoff clock advances.
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
   await vi.advanceTimersByTimeAsync(1_000);
-  // The replacement socket can close before its final transcript is delivered.
   await vi.waitFor(
     () => {
       expect(requests).toHaveLength(2);
@@ -253,7 +248,6 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
     },
   );
 
-  // Start the teardown deadline after overflow is reported, preserving the processing budget.
   await errorReceived;
   await waitClosed();
   expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message }));

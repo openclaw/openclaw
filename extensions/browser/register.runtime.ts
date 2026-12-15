@@ -1,7 +1,3 @@
-/**
- * Browser runtime registration barrel. Node host commands and plugin
- * registration lazy-load these exports when browser runtime behavior is needed.
- */
 export { createBrowserTool } from "./src/browser-tool.js";
 export { handleBrowserGatewayRequest } from "./src/gateway/browser-request.js";
 export { handleSessionBrowserGatewayRequest } from "./src/gateway/session-browser-request.js";

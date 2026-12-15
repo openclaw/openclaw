@@ -36,7 +36,6 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
-import { isMarkdownCapableMessageChannel } from "../../utils/message-channel.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
@@ -53,13 +52,15 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
 import {
-  PreparedModelRuntimeInitialRunAdmissionError,
   PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError,
 } from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "../prepared-model-runtime.js";
+import { getPreparedPluginGenerationConfiguredBase } from "../prepared-model-runtime.plugin-generation.js";
+import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
@@ -100,6 +101,7 @@ import {
   resolveInitialEmbeddedRunModel,
 } from "./run/runtime-resolution.js";
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
+import { resolveEmbeddedToolResultFormat } from "./tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
@@ -112,14 +114,11 @@ export function runEmbeddedAgent(
   const lifecycleGeneration =
     internalParamsInput.lifecycleGeneration ??
     captureAgentRunLifecycleGeneration(internalParamsInput.runId);
-  // Isolated probes acquire their own read-only runtime snapshot. Carrying the caller's
-  // ambient generation makes the admission guard reject that independent snapshot.
   const pluginGeneration =
     internalParamsInput.pluginGeneration ??
     (internalParamsInput.preparedModelRuntimeMode === "isolated-read-only"
       ? undefined
       : getPreparedModelRuntimePluginGeneration());
-  // Capture host-selected facts before session preparation can retain a generation.
   return withPluginRetentionOwner(
     {
       agentId: internalParamsInput.agentId,
@@ -141,7 +140,11 @@ export function runEmbeddedAgent(
             assertCurrent: prepared.params.preparedRunAdmission?.assertSourceCurrent,
             signal: prepared.params.abortSignal,
           },
-          () => runEmbeddedAgentForSession(prepared),
+          () =>
+            runEmbeddedAgentForSession(
+              prepared,
+              internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+            ),
         );
       }),
   );
@@ -149,6 +152,7 @@ export function runEmbeddedAgent(
 
 async function runEmbeddedAgentForSession(
   prepared: Awaited<ReturnType<typeof prepareEmbeddedRunSession>>,
+  inheritedPluginGeneration: PreparedModelRuntimePluginGeneration | undefined,
 ): Promise<EmbeddedAgentRunResult> {
   const {
     params: paramsBase,
@@ -161,7 +165,6 @@ async function runEmbeddedAgentForSession(
   let lifecycleGeneration = paramsBase.lifecycleGeneration!;
   let params: RunEmbeddedAgentParamsWithSessionFile = withExecutionPhaseDiagnostics({
     ...paramsBase,
-    // Establish one detached transcript owner for CLI dispatch and every retry.
     sessionManager:
       paramsBase.sessionManager ??
       (paramsBase.sessionPersistence === "detached"
@@ -169,15 +172,11 @@ async function runEmbeddedAgentForSession(
         : undefined),
   });
   const globalLane = resolveGlobalLane(params.lane, params);
-  // Outer fallback attempts defer session suspension only while another
-  // candidate remains. Direct and final-candidate runs suspend normally.
-  // Detached runs neither write durable metadata nor claim the outer deferral.
   const failureSuspension =
     params.sessionPersistence === "detached" ? undefined : captureSessionSuspension();
   const suspendForFailure = (suspensionParams: SessionSuspensionParams) =>
     failureSuspension?.({
       ...suspensionParams,
-      // A caller-supplied id wins; the run owns unregistered agent directories.
       agentId: suspensionParams.agentId ?? params.agentId,
     });
   const laneController = createEmbeddedRunLaneController({
@@ -193,39 +192,28 @@ async function runEmbeddedAgentForSession(
     },
     onSessionWriterClaimed: (entry) => {
       if (sessionAdmission) {
-        // Native preparation must consume the claim's postimage, not the pre-queue row.
         sessionAdmission = { ...sessionAdmission, entry };
       }
       publishClaimedSessionWriter(params.onCompactionAccounting, runSessionTarget, entry);
     },
   });
   const { enqueueGlobal, enqueueSession, noteLaneTaskProgress, throwIfAborted } = laneController;
-  const channelHint = params.messageChannel ?? params.messageProvider;
-  const resolvedToolResultFormat =
-    params.toolResultFormat ??
-    (!channelHint || isMarkdownCapableMessageChannel(channelHint) ? "markdown" : "plain");
+  const resolvedToolResultFormat = resolveEmbeddedToolResultFormat(params);
   const isProbeSession = params.sessionId?.startsWith("probe-") ?? false;
   throwIfAborted();
 
   const recoveryMessageActionTurnCapability = createRecoveryMessageActionTurnCapability(params);
   if (recoveryMessageActionTurnCapability) {
-    // A recovered run reconstructs this capability from the exact durable
-    // source claim; revocation below keeps it scoped to this run lifetime.
     params = { ...params, messageActionTurnCapability: recoveryMessageActionTurnCapability };
   }
 
   const requestOwners = captureExecRequestOwners(params);
   const runSession = async () => {
     throwIfAborted();
-    // Same-session reads below must see any prior deferred transcript rewrite.
-    // Checkpoint before the global lane so unrelated sessions can still start
-    // while this session waits on its own maintenance lane.
     if (!params.sessionManager || params.sessionManager.getSessionTarget()) {
       params.replyOperation?.markWaitingForDeferredMaintenance();
       try {
         await waitForSessionMaintenance(params.sessionKey);
-        // Maintenance can finish while its transcript projection is still rebuilding.
-        // Settle that projection before the next attempt reads the bounded history.
         await waitForSessionTranscriptProjection(runSessionTarget, laneController.abortSignal);
       } finally {
         params.replyOperation?.markDeferredMaintenanceWaitEnded();
@@ -249,12 +237,8 @@ async function runEmbeddedAgentForSession(
       const runGeneration = async (): Promise<EmbeddedAgentRunResult> => {
         throwIfAborted();
         assertInitialOperatorModelPolicy(params, sessionAdmission?.entry);
-        // Subscription-scoped claude-cli auth executes via the CLI backend;
-        // resolved post-admission so dispatched runs obey the same lifecycle,
-        // placement, and concurrency gates as native embedded runs.
         const cliDispatched = await runEmbeddedAgentViaCliBackendIfEligible({
           ...params,
-          // Preserve the admitted writer claim alongside the already resolved storage identity.
           sessionTarget: { ...params.sessionTarget, ...runSessionTarget },
         });
         if (cliDispatched) {
@@ -306,8 +290,6 @@ async function runEmbeddedAgentForSession(
           config,
           agentId: requestedWorkspaceResolution.agentId,
           agentDir: requestedAgentDir,
-          // Shared credential inheritance stays anchored to its compatibility owner;
-          // the selected session agent already owns this prepared runtime.
           inheritedAuthDir: resolveLegacyInheritedAuthDir(config),
           workspaceDir: runtimeWorkspaceResolution.workspaceDir,
           preserveWorkspaceDirOnRefresh: !runtimeWorkspaceResolution.isCanonicalWorkspace,
@@ -318,7 +300,6 @@ async function runEmbeddedAgentForSession(
         startupStages.mark("harness-selection");
         const callerResult = createDeferredCore<EmbeddedAgentRunResult>();
         const generationCleanupSettlement = createDeferredCore();
-        // Cleanup can outlive every attachment consumer; observe its late failure here.
         void generationCleanupSettlement.promise.catch(() => {});
         const trackOwner = captureAsyncWorkTracker();
         const parentSignal = getAsyncWorkSignal();
@@ -328,37 +309,42 @@ async function runEmbeddedAgentForSession(
         let initialWriterResource: AsyncDisposable | undefined;
         let initialWriterCleanup = Promise.resolve();
         const runPreparedCandidate = async () => {
-          // Configless direct hosts reuse one idle generation. The prepared-runtime lifecycle keeps
-          // gateway run generations in its own bounded cache so one-off paths cannot accumulate.
-          // Runtime acquisition owns its build bound before the attempt budget starts.
-          // Suspend lane-idle inference without inventing progress; Stop still cancels admission.
           laneController.setLaneTaskDeadline({ kind: "unlimited" });
-          // Probe homes outlive only the attempt client, not independent live catalog clients.
           const isolatedReadOnly = params.preparedModelRuntimeMode === "isolated-read-only";
           const acquireRuntime = isolatedReadOnly
             ? acquireReadOnlyPreparedModelRuntime
             : acquireAgentRunPreparedModelRuntime;
-          const preparedModelRuntimeLease = await acquireRuntime(preparedInput, {
-            abortSignal: laneController.abortSignal,
-            // Turns need only configured admission facts; inventory remains a lazy snapshot load.
-            catalogMode: "static",
-            ...(!isolatedReadOnly
-              ? {
-                  retainIdleRunOwner,
-                  ...(refreshed ? { waitForReplacementPublication: true } : {}),
-                  ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
-                }
-              : {}),
-          })
+          const admitRuntime = (pluginGeneration = params.pluginGeneration) =>
+            acquireRuntime(preparedInput, {
+              abortSignal: laneController.abortSignal,
+              catalogMode: "static",
+              ...(!isolatedReadOnly
+                ? {
+                    retainIdleRunOwner,
+                    ...(refreshed ? { waitForReplacementPublication: true } : {}),
+                    ...(pluginGeneration ? { pluginGeneration } : {}),
+                  }
+                : {}),
+            });
+          const preparedModelRuntimeLease = await admitRuntime()
             .catch((error: unknown) => {
-              // A refreshed generation may already have executed tools. Only the first
-              // acquisition can prove that this candidate never entered execution.
-              if (
-                !refreshed &&
-                error instanceof PreparedModelRuntimeOwnerNotPublishedError &&
-                error.admissionBlocked
-              ) {
-                throw new PreparedModelRuntimeInitialRunAdmissionError(error);
+              const configuredGeneration =
+                error instanceof PreparedModelRuntimePublicationSupersededError &&
+                inheritedPluginGeneration &&
+                params.pluginGeneration === inheritedPluginGeneration
+                  ? getPreparedPluginGenerationConfiguredBase(inheritedPluginGeneration)
+                  : undefined;
+              if (!configuredGeneration || configuredGeneration === inheritedPluginGeneration) {
+                throw error;
+              }
+              throwIfAborted();
+              return admitRuntime(configuredGeneration);
+            })
+            .catch((error: unknown) => {
+              if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
+                if (error.admissionBlocked) {
+                  params.releaseUnstartedProbe?.();
+                }
               }
               throw error;
             })
@@ -386,8 +372,6 @@ async function runEmbeddedAgentForSession(
             ) {
               throw new Error("prepared model runtime replaced the admitted plugin generation");
             }
-            // Admission follows committed config, directories, model selection, hooks, and fallbacks.
-            // Connection recovery may refresh transport while retaining this admitted run policy.
             const rebound = bindRunToPreparedModelRuntime({
               runParams: params,
               requestedWorkspaceResolution,
@@ -488,6 +472,8 @@ async function runEmbeddedAgentForSession(
                   notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
                 onDeclined: () =>
                   notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
+                onProgress: noteLaneTaskProgress,
+                watchdog: params.replyOperation?.watchdog,
               });
               if (hookResult?.handled) {
                 return {
@@ -584,7 +570,7 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            if (!params.pluginGeneration) {
+            if (!params.pluginGeneration && isolatedReadOnly) {
               return await runWithPreparedRuntime();
             }
             preparedSnapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(
@@ -606,7 +592,6 @@ async function runEmbeddedAgentForSession(
             preparedSnapshotBorrow?.close();
           }
         };
-        // The lane reports its existing result while this owner retains actual cleanup work.
         generationCleanup = trackOwner(async () => {
           const closeWork = () => context(() => work.beginClose(parentSignal?.reason));
           parentSignal?.addEventListener("abort", closeWork, { once: true });
@@ -681,18 +666,12 @@ async function runEmbeddedAgentForSession(
               failed = Boolean(result.meta.error) || result.meta.stopReason === "error";
               break;
             }
-            // A refresh must join the old generation's tracked cleanup before reacquisition.
             await generationCleanup;
-            // The logical turn's engine came from the old generation; release it so a reload
-            // can drain it. The next attempt's begin rebinds it from the published generation.
             await continuation.contextEngineLogicalTurnLease?.handOver();
-            // The old attempt has persisted results and released its tools. Reuse admission,
-            // but acquire fresh plugin owners before continuing the same task from its transcript.
             params = continuation;
             refreshed = true;
           }
         } finally {
-          // Error transcript and terminal publication belong to the logical run, not each generation.
           if (ownsAssistantErrorTranscript) {
             assistantErrorTranscript?.settle(failed && !callerAbortSignal?.aborted);
           }
@@ -716,15 +695,11 @@ async function runEmbeddedAgentForSession(
         });
         return result;
       } catch (error) {
-        // A fallback candidate is not the terminal owner, even if every later
-        // candidate is skipped. The outer entry releases its children in that case.
         const failure =
           params.isFinalFallbackAttempt === undefined
             ? await settleFailedRequesterRun(
                 { ...params, abortSignal: callerAbortSignal },
                 error,
-                // Internal loop stops end inference, not the parent's authority to
-                // release its children. Parent cancellation and placement closure still fence it.
                 resolveSessionPlacementTurnSettlementAssertion(),
               )
             : error;
@@ -743,6 +718,7 @@ async function runEmbeddedAgentForSession(
           sessionKey: params.sessionKey,
           sessionId: params.sessionId,
           agentId: params.agentId,
+          storePath: params.sessionTarget?.storePath,
         },
         owners: requestOwners,
         abortSignal: params.abortSignal,

@@ -15,9 +15,7 @@ describe("Claude CLI cron creator authority", () => {
     ]);
     expect(project?.(["Read", "Grep"])).toEqual(["read"]);
     expect(project?.(["Write"])).toEqual(["write"]);
-    // General file edits do not imply the distinct apply_patch capability.
     expect(project?.(["Edit"])).toEqual(["edit"]);
-    // Background Bash is disallowed at launch, so Bash never yields process.
     expect(project?.(["Bash", "Bash(git:*)"])).toEqual(["exec"]);
     expect(project?.(["WebSearch", "WebFetch"])).toEqual(["web_fetch", "web_search"]);
     expect(project?.(["AskUserQuestion"])).toEqual(["ask_user"]);

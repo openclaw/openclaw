@@ -5,7 +5,6 @@ import {
   serializeWorkerProcessInput,
 } from "./worker-process-protocol.js";
 
-/** Exercise the production JSONL handoff, including whole-descriptor admission. */
 export function roundTripWorkerLaunchDescriptor(descriptor: WorkerLaunchDescriptor) {
   const encoded = serializeWorkerProcessInput(buildWorkerProcessTurn(descriptor));
   const request = parseWorkerProcessRequest(JSON.parse(encoded));

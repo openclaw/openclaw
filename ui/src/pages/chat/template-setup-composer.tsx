@@ -8,7 +8,6 @@ const SetupCreationComposer = lazy(() => import("../new-session/creation-compose
   export: "CreationComposer",
 });
 
-/** Retain setup input custody even when the live session is docked off-route. */
 export function TemplateSetupComposer(props: {
   chat: Pick<ChatProps, "sessionKey" | "ownsComposer" | "mobileComposer" | "onOpenImage">;
   children: Element;

@@ -6,7 +6,6 @@ type NodeFilesystemPolicy = {
 
 let nodeFilesystemPolicy: NodeFilesystemPolicy | undefined;
 
-/** Only node admission activates operator policy; generic temp-root imports stay strict. */
 export function captureNodeTrustedWritableAncestors(): readonly string[] | undefined {
   if (nodeFilesystemPolicy) {
     return nodeFilesystemPolicy.trustedWritableAncestors;
@@ -41,7 +40,6 @@ export function captureNodeTrustedWritableAncestors(): readonly string[] | undef
   return trustedWritableAncestors;
 }
 
-/** Shared consumers cannot activate or change the node's captured policy. */
 export function getNodeTrustedWritableAncestors(): readonly string[] | undefined {
   return nodeFilesystemPolicy?.trustedWritableAncestors;
 }

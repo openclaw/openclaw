@@ -47,7 +47,6 @@ export async function waitForReliabilityWorkerMessage<Message = unknown>(params:
     params.child.on("message", onMessage);
     params.child.on("error", onError);
     params.child.on("exit", onExit);
-    // Sending can synchronously produce a reply or throw; both paths own the same cleanup.
     try {
       params.action?.();
     } catch (error) {
@@ -60,7 +59,6 @@ export async function waitForReliabilityWorkerExit(
   child: ChildProcess,
   timeoutMessage: string,
 ): Promise<ReliabilityWorkerExit> {
-  // A crash probe can reach this wait after exit was recorded; do not wait for a second event.
   if (child.exitCode !== null || child.signalCode !== null) {
     return { code: child.exitCode, signal: child.signalCode };
   }
@@ -94,7 +92,6 @@ export function assertReliabilityForcedExit(
   if (exit.code === 0) {
     throw new Error(`${workerLabel} exited cleanly before forced termination.`);
   }
-  // Windows can record a forced termination as an exit code instead of a POSIX signal.
   if (process.platform === "win32") {
     if (exit.code === null && exit.signal === null) {
       throw new Error(`${workerLabel} reported no forced Windows exit.`);

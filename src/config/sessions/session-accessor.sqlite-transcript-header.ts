@@ -38,7 +38,6 @@ export function ensureTranscriptHeader(
     createSessionTranscriptHeader({ cwd, sessionId: scope.sessionId }),
     projection,
   );
-  // A newly inserted header changes sequence, generation, and projection facts.
   if (cursor) {
     cursor.initialState = undefined;
   }

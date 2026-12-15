@@ -1,4 +1,3 @@
-// Slack tests cover thread ts plugin behavior.
 import { describe, expect, it } from "vitest";
 import { resolveSlackReplyThreadTs, resolveSlackThreadTsValue } from "./thread-ts.js";
 

@@ -1,12 +1,3 @@
-/**
- * Measures real cron/config owners against 10,000 jobs and 40 agent/channel inputs.
- * node --import ./scripts/tsx.mjs scripts/perf/core-object-copy-measure.ts \
- *   --workload cron --iterations 5000 --mode timing --owner-dir .local/base
- * Repeat for config/migration; omit --owner-dir for candidate source. The base
- * directory holds row-codec.ts, run-config.ts and channel-compat-normalization.ts.
- * Run five alternating AB/BA pairs, timing separately from sampled allocation.
- * No Gateway or production data is used; these are owner costs, not RPC latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -1,4 +1,11 @@
+import {
+  constants,
+  performance,
+  PerformanceObserver,
+  type PerformanceEntry,
+} from "node:perf_hooks";
 import { GCProfiler } from "node:v8";
+import { isMainThread } from "node:worker_threads";
 
 export type GcSample = {
   kind: "scavenge" | "mark_sweep_compact" | "incremental" | "weak_processing";
@@ -12,12 +19,9 @@ export type GcSample = {
     | "construct_retained"
     | "other";
   durationMs: number;
-  /** Positive native before/after heap drop, not total allocated bytes. */
   reclaimedBytes?: number;
   heapUsedBeforeBytes?: number;
-  /** Native full-heap epilogue, never a later JavaScript heap read. */
   heapUsedAfterMajorGcBytes?: number;
-  /** Unix observation time: GCProfiler has no per-collection timestamp. */
   heapUsedAfterMajorGcTimestampSeconds?: number;
 };
 
@@ -29,19 +33,74 @@ const kinds: Readonly<Record<string, GcSample["kind"]>> = {
   ProcessWeakCallbacks: "weak_processing",
 };
 
-const subscribers = new Set<(samples: GcSample[]) => void>();
+const subscribers = new Map<(samples: GcSample[]) => void, boolean>();
+type MainReasons = {
+  observer: PerformanceObserver;
+  entries: { startTime: number; externalMemory: boolean }[];
+};
+
 let profiler: GCProfiler | undefined;
 let timer: NodeJS.Timeout | undefined;
 let oldGenerationAfterGcBytes: number | undefined;
+let mainReasons: MainReasons | undefined;
+let profileStartedAt = 0;
 
-/** Last native major-GC epilogue, not memory sampled when JavaScript drains the profile. */
 export function getOldGenerationAfterGcBytes(): number | undefined {
   return oldGenerationAfterGcBytes;
 }
 
+function recordMajorEntries(reasons: MainReasons, entries: readonly PerformanceEntry[]): void {
+  for (const entry of entries) {
+    const detail = "detail" in entry ? entry.detail : undefined;
+    if (
+      detail &&
+      typeof detail === "object" &&
+      "kind" in detail &&
+      detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR &&
+      "flags" in detail &&
+      typeof detail.flags === "number"
+    ) {
+      reasons.entries.push({
+        startTime: entry.startTime,
+        externalMemory:
+          (detail.flags & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) !== 0,
+      });
+    }
+  }
+}
+
+function withMainReasons(
+  reasons: MainReasons,
+  samples: GcSample[],
+  start: number,
+  end: number,
+): GcSample[] {
+  recordMajorEntries(reasons, reasons.observer.takeRecords());
+  const windowEntries = reasons.entries.filter(
+    (entry) => entry.startTime >= start && entry.startTime < end,
+  );
+  reasons.entries = reasons.entries.filter((entry) => entry.startTime >= end);
+  if (
+    !windowEntries.some((entry) => entry.externalMemory) ||
+    windowEntries.length !== samples.filter((sample) => sample.kind === "mark_sweep_compact").length
+  ) {
+    return samples;
+  }
+  let index = 0;
+  return samples.map((sample) =>
+    sample.kind === "mark_sweep_compact" && windowEntries[index++]?.externalMemory
+      ? { ...sample, reason: "all_external_memory" }
+      : sample,
+  );
+}
+
 function drain(restart: boolean): void {
+  const reasons = mainReasons;
+  const start = profileStartedAt;
+  const end = reasons ? performance.now() : 0;
   const result = profiler?.stop();
   if (restart) {
+    profileStartedAt = reasons ? performance.now() : 0;
     profiler?.start();
   }
   const samples: GcSample[] = [];
@@ -50,7 +109,6 @@ function drain(restart: boolean): void {
     if (!kind) {
       continue;
     }
-    // GCProfiler reports microseconds but does not expose callback flags.
     const before = entry.beforeGC.heapStatistics.usedHeapSize;
     const sample: GcSample = {
       kind,
@@ -71,37 +129,57 @@ function drain(restart: boolean): void {
     }
     samples.push(sample);
   }
-  if (samples.length) {
-    for (const publish of subscribers) {
+  if (!samples.length) {
+    return;
+  }
+  if (reasons) {
+    const diagnosticSubscribers = [...subscribers].filter(([, observeReasons]) => observeReasons);
+    setImmediate(() => {
+      const attributed = withMainReasons(reasons, samples, start, end);
+      for (const [publish] of diagnosticSubscribers) {
+        publish(attributed);
+      }
+    }).unref();
+  }
+  for (const [publish, observeReasons] of subscribers) {
+    if (!observeReasons) {
       publish(samples);
     }
   }
 }
 
-/** Include collections from short tasks before their worker can be terminated. */
 export function flushGcSamples(): void {
   if (profiler) {
     drain(true);
   }
 }
 
-/** One native sampler per isolate; never enqueue JavaScript in response to a GC. */
-export function observeGcSamples(publish: (samples: GcSample[]) => void): (() => void) | undefined {
+export function observeGcSamples(
+  publish: (samples: GcSample[]) => void,
+  options?: { includeExternalMemoryReason?: boolean },
+): (() => void) | undefined {
   if (process.versions.bun) {
     return undefined;
   }
   if (profiler) {
-    // Joining consumers must not receive collections preceding their activation.
     drain(true);
-  } else {
+  }
+  const observeReasons = isMainThread && options?.includeExternalMemoryReason === true;
+  if (observeReasons && !mainReasons) {
+    const observer = new PerformanceObserver((list) =>
+      recordMajorEntries(reasons, list.getEntries()),
+    );
+    const reasons: MainReasons = { observer, entries: [] };
+    mainReasons = reasons;
+    observer.observe({ entryTypes: ["gc"] });
+    profileStartedAt = performance.now();
+  }
+  if (!profiler) {
     profiler = new GCProfiler();
     profiler.start();
-    // A per-GC PerformanceObserver wakes idle workers after every collection and
-    // can sustain a collection loop. Native profiling only wakes JS on this cadence.
-    // Each restart replaces Node's native profiler; keep idle-worker churn to one per second.
     timer = setInterval(() => drain(true), 1000).unref();
   }
-  subscribers.add(publish);
+  subscribers.set(publish, observeReasons);
   return () => {
     if (!subscribers.has(publish)) {
       return;
@@ -109,6 +187,11 @@ export function observeGcSamples(publish: (samples: GcSample[]) => void): (() =>
     const last = subscribers.size === 1;
     drain(!last);
     subscribers.delete(publish);
+    if (mainReasons && !Array.from(subscribers.values()).includes(true)) {
+      const { observer } = mainReasons;
+      mainReasons = undefined;
+      setImmediate(() => observer.disconnect()).unref();
+    }
     if (last) {
       clearInterval(timer);
       timer = undefined;

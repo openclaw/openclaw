@@ -9,7 +9,6 @@ import { parseTelegramTopicConversation } from "./topic-conversation.js";
 
 type PrepareFork = NonNullable<NonNullable<ChannelPlugin["conversationBindings"]>["prepareFork"]>;
 
-/** Topic links do not grant membership in the source supergroup. */
 function topicUrl(chatId: string, topicId: number): string | undefined {
   const internalId = /^-100([1-9]\d*)$/.exec(chatId)?.[1];
   return internalId ? "https://t.me/c/" + internalId + "/" + topicId : undefined;
@@ -66,7 +65,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     ok: true,
     assertCurrent,
     formatRecap: (text) => {
-      // A longer fence keeps copied Markdown, mentions, links, and image syntax inside native code.
       const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
       const fence = "`".repeat(Math.max(3, longest + 1));
       return {
@@ -103,7 +101,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
         });
         return { binding, url };
       } catch (error) {
-        // Retain the observed native identity when persistence fails; never create another topic here.
         throw new Error(
           "Telegram topic " +
             (url ?? conversationId) +

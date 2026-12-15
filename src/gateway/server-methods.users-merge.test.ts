@@ -242,7 +242,6 @@ it("rejects invalid pairs and both direct and redirected shared-owner identities
     const owner = ensureGatewayOwnerProfile(null);
     const source = ensureProfileForEmail("duplicate@example.test");
     const ownerAlias = ensureProfileForEmail("legacy-owner-alias@example.test");
-    // Imported legacy state can contain a tombstone to the owner, even though new merges forbid it.
     runOpenClawStateWriteTransaction(({ db }) => {
       executeSqliteQuerySync(
         db,

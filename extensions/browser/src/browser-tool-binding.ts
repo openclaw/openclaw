@@ -9,7 +9,6 @@ type BrowserTabToolBinding = {
   targetId: string;
 };
 
-/** Validate the plugin-owned run binding before any browser route is resolved. */
 export function parseBrowserTabToolBinding(value: unknown): BrowserTabToolBinding {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("invalid browser run binding: browser tool binding must be an object");
@@ -60,7 +59,6 @@ function bindTargetId(record: Record<string, unknown>, targetId: string): Record
   return { ...record, targetId, ...(actions ? { actions } : {}) };
 }
 
-/** Pin model-supplied browser arguments to the trusted tab route for this run. */
 export function applyBrowserTabToolBinding(
   input: Record<string, unknown>,
   binding: BrowserTabToolBinding,

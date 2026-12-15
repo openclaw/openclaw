@@ -27,7 +27,6 @@ export type TlonResolvedAccount = {
   dmAllowlist: string[];
   clubPolicy: TlonClubPolicy | null;
   clubRules: TlonClubRules;
-  /** Ships allowed to invite us to groups (security: prevent malicious group invites) */
   groupInviteAllowlist: string[];
   autoDiscoverChannels: boolean | null;
   crossChannelCitations: boolean | null;
@@ -35,7 +34,6 @@ export type TlonResolvedAccount = {
   autoAcceptDmInvites: boolean | null;
   autoAcceptGroupInvites: boolean | null;
   defaultAuthorizedShips: string[];
-  /** Ship that receives approval requests for DMs, channel mentions, and group invites */
   ownerShip: string | null;
 };
 

@@ -62,7 +62,6 @@ suite.define(() => {
           current.locator(".chat-pane__branch-copy"),
           current.locator(".chat-pane__branch-active svg"),
         ]);
-        // Measure one DOM generation so a rerender cannot detach an icon between reads.
         const geometry = await menuSurface.evaluate((surface) => {
           const active = '.chat-pane__branch-item[data-active="true"]';
           const measure = (selector: string) => {
@@ -90,7 +89,6 @@ suite.define(() => {
         });
         expect(geometry.textGap).toBeGreaterThanOrEqual(0);
         expect(geometry.verticalOffset).toBeLessThanOrEqual(1);
-        // Long histories scroll inside a bounded submenu instead of filling the viewport.
         const bounds = await menuSurface.evaluate((surface) => ({
           height: surface.getBoundingClientRect().height,
           scrolls: surface.scrollHeight > surface.clientHeight,
@@ -98,7 +96,6 @@ suite.define(() => {
         expect(bounds.height).toBeLessThanOrEqual(360);
         expect(bounds.scrolls).toBe(true);
 
-        // Browser Back changes presentation without an outside pointer dismissal.
         expect(await gateway.getRequests("sessions.branches.switch")).toHaveLength(0);
         await page.goBack();
         await expect

@@ -53,11 +53,6 @@ export function isIMessageEmailChatIdentifier(raw: string): boolean {
   return Boolean(identity && EMAIL_HANDLE_PATTERN.test(identity.identifier));
 }
 
-/**
- * Strip the `iMessage;-;` / `SMS;-;` / `any;-;` service prefix that Messages
- * uses for direct chats. Different layers report direct DMs in different
- * forms, so raw comparison would falsely treat one DM as different chats.
- */
 export function normalizeDirectChatIdentifier(raw: string): string {
   const trimmed = raw.trim();
   return parseDirectChatIdentity(trimmed)?.identifier ?? trimmed;

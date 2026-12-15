@@ -223,7 +223,6 @@ it.each(["begin", "flush"] as const)(
       expect(readAgentToolUsageInDatabase(f.database.db, now)).toEqual(before.usage);
       expect(readAgentToolUsageLiveRunsInDatabase(f.database.db, now)).toEqual(before.runs);
       const after = f.read();
-      // A refused transaction retires the hot generation; rehydrated data stays exact.
       expect(after.version.epoch).not.toBe(before.actor.version.epoch);
       expect(after).toEqual({
         ...before.actor,

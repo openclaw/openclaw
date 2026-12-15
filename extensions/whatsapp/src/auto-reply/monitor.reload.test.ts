@@ -21,6 +21,7 @@ import { createAcceptedWhatsAppSendResult } from "../inbound/send-result.test-he
 import { createTestWebInboundMessage } from "../inbound/test-message.test-helper.js";
 import type { ActiveWebListener } from "../inbound/types.js";
 import { setWhatsAppRuntime } from "../runtime.js";
+import { createWhatsAppTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { monitorWebChannel } from "./monitor.js";
 
 vi.mock("../session.js", async (importOriginal) => ({
@@ -117,6 +118,7 @@ async function checkReload(root: string, accountId: string, changeChannel: boole
   });
   const run = withPluginRuntimeRegistryScope(old, () =>
     monitorWebChannel(false, listenerFactory, true, resolver, undefined, abort.signal, {
+      channelRuntime: createWhatsAppTestChannelRuntime(),
       accountId,
       statusSink: (status) => {
         if (status.connected) {

@@ -33,13 +33,13 @@
   .model-picker .picker-select__label {
     min-width: 0;
     overflow: hidden;
-    white-space: nowrap;
     text-overflow: ellipsis;
   }
 
   .picker-select__split-label {
     display: flex;
     min-width: 0;
+    white-space: nowrap;
   }
 
   .picker-select__split-label > :first-child {

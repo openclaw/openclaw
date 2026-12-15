@@ -120,7 +120,6 @@ async function settle(page: Page, enumerationId: number, rejectEnumeration = fal
           null,
         appearancePickerCount: document.querySelectorAll(".settings-select--media-device").length,
       };
-      // Record the rendered owner in the same browser task that releases the held API.
       window.settingsMediaProof.settle(id, reject);
       return surface;
     },
@@ -129,7 +128,6 @@ async function settle(page: Page, enumerationId: number, rejectEnumeration = fal
 }
 
 function renderedAfterMediaSettlement(page: Page) {
-  // Cross a rendered frame after the finite API microtask chain without changing state.
   return page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -177,7 +175,6 @@ suite.define(() => {
           } else if (transition !== "stay") {
             await sidebar.locator('a[href="/settings/advanced"]').click();
             await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/advanced");
-            // Wait for view retirement, not just history, before releasing enumeration.
             const pageTitle = page.locator(
               "openclaw-config-page .content-header--settings .page-title",
             );

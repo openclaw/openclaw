@@ -1,6 +1,3 @@
-// `openclaw id`: OpenClaw ID remote access of the Gateway on this machine. `rebind`
-// moves the claw to new machine keys with its recovery kit and `unlink` ends its link for
-// good; the Gateway accepts both only from a direct-loopback client, never over the tunnel.
 import { setTimeout as sleep } from "node:timers/promises";
 import { password } from "@clack/prompts";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
@@ -32,7 +29,6 @@ type RebindOpts = IdCliOpts & {
 };
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-// How long `rebind` waits to see Discovery accept the new keys before it reports progress.
 const PUBLICATION_WAIT_MS = 30_000;
 const KIT_MAX_BYTES = 1024;
 
@@ -48,7 +44,12 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
   callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
 
 type KeysStatus = {
-  status?: { state?: string; key?: string; reason?: string };
+  status?: {
+    state?: string;
+    key?: string;
+    reason?: string;
+    tunnel?: { relayOnline?: boolean; relayError?: string | null };
+  };
   link?: {
     linked?: boolean;
     hostname?: string;
@@ -89,8 +90,10 @@ async function readPeopleLink(
   return result.link;
 }
 
-/** One line for the remote-access state, with the fix for refused keys. */
 export function describeKeysState(status: KeysStatus["status"]): string {
+  if (status?.state === "on" && status.tunnel?.relayOnline === false && status.tunnel.relayError) {
+    return `Remote access: relay offline. ${sanitizeTerminalText(status.tunnel.relayError)}`;
+  }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
   }
@@ -110,7 +113,6 @@ function parseBindingSeq(value: string | undefined): number | undefined {
   return seq;
 }
 
-// The owner account's one-time link code: it reads Discovery's binding and publishes the move.
 async function readLinkCode(opts: RebindOpts): Promise<string> {
   if (opts.code?.trim()) {
     return opts.code.trim();
@@ -128,7 +130,6 @@ async function readLinkCode(opts: RebindOpts): Promise<string> {
   return code.trim();
 }
 
-/** Why nothing was signed, and what to do. */
 export function describeSignRefusal(refusal: RebindSignRefusal, hostname: string): string {
   switch (refusal.code) {
     case "wrong_kit":
@@ -294,7 +295,7 @@ async function runRebind(opts: RebindOpts) {
       published
         ? "Discovery has the new keys."
         : "Discovery doesn't have the new keys yet; the Gateway keeps publishing them (openclaw id status).",
-      "If you did this because you think a key leaked, also check Your devices and People.",
+      "If you did this because you think a key leaked, also check Signed-in devices and People.",
     ].join("\n"),
   );
 }

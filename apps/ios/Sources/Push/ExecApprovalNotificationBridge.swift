@@ -71,13 +71,22 @@ enum ApprovalNotificationBridge {
     private static let configurations = [ApprovalNotificationBridge.exec, ApprovalNotificationBridge.plugin]
 
     static func registerCategories(center: UNUserNotificationCenter = .current()) {
+        self.registerCategories(
+            getCategories: { center.getNotificationCategories(completionHandler: $0) },
+            setCategories: { center.setNotificationCategories($0) })
+    }
+
+    static func registerCategories(
+        getCategories: (@escaping @Sendable (Set<UNNotificationCategory>) -> Void) -> Void,
+        setCategories: @escaping @Sendable (Set<UNNotificationCategory>) -> Void)
+    {
         let categories = self.configurations.map(self.category(for:))
-        center.getNotificationCategories { existingCategories in
-            var updated = existingCategories
-            for category in categories {
-                updated.update(with: category)
-            }
-            center.setNotificationCategories(updated)
+        getCategories { existingCategories in
+            let updated = existingCategories.filter { existing in
+                !categories.contains { $0.identifier == existing.identifier }
+            }.union(categories)
+            guard updated != existingCategories else { return }
+            setCategories(updated)
         }
     }
 

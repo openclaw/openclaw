@@ -40,7 +40,6 @@ export function normalizeBoardLayout(layout: BoardLayout): BoardLayout {
   return normalizeOwnedBoardLayout(structuredClone(layout));
 }
 
-// Public operations take ownership once; successive operations only reorder that copy.
 /* oxlint-disable unicorn/no-array-sort -- Owned layouts and fresh filtered arrays are safe to sort. */
 export function normalizeOwnedBoardLayout(layout: BoardLayout): BoardLayout {
   const tabs = layout.tabs.sort(comparePosition);
@@ -214,8 +213,6 @@ function applyBoardOp(layout: BoardLayout, op: BoardOp): void {
       const widget = requireWidget(layout, op.name);
       widget.sizeW = clampInteger(op.sizeW, 1, 12);
       widget.sizeH = clampInteger(op.sizeH, 1, 20);
-      // A resize is always explicit user intent: legacy clients omit heightMode
-      // and must still pin, or the next content report undoes their resize.
       widget.heightMode = op.heightMode ?? "fixed";
       return;
     }
@@ -247,9 +244,6 @@ export function insertBoardWidget(
   const next = structuredClone(layout);
   const index = next.widgets.findIndex((candidate) => candidate.name === widget.name);
   const existing = next.widgets[index];
-  // The producer fully materializes the replacement widget. Preserve position
-  // only because layout movement is explicit below; omitted optional metadata
-  // must not survive from the previous revision.
   const inserted: BoardWidget = { ...structuredClone(widget), tabId: placement.tabId };
   if (existing) {
     inserted.position = existing.position;

@@ -28,9 +28,10 @@ export async function prepareInterruptedManagedServiceFixture(params: {
   updaterStopped?: "native" | "legacy";
   operatorRestart?: "before-recovery" | "service-inspection";
   cut: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
-  /** An earlier run carries a false mark that post-core repair verifies. */
   olderMark?: true;
   finalizeFailure?: true;
+  candidateWorker?: "killed" | "exits";
+  finalizerTimeout?: true;
 }) {
   const olderMarkRunId = params.olderMark
     ? seedFalseDataAtRiskMark({
@@ -183,8 +184,30 @@ export async function prepareInterruptedManagedServiceFixture(params: {
       `
       }
       ${operatorRestart}
-      process.kill(process.pid,"SIGKILL");
+      ${
+        params.candidateWorker
+          ? `
+      const { withUpdateCommandExecutorChild } = await import(${runtimeUrl});
+      await withUpdateCommandExecutorChild(fence, ${JSON.stringify(installRoot)}, async (_grant, bindChild) => {
+        const worker = require("node:child_process").spawn(process.execPath,
+          ["-e", "setTimeout(() => {}, ${params.candidateWorker === "exits" ? 1500 : 60000})"], {detached:true, stdio:"ignore"});
+        await new Promise((resolve, reject) => worker.once("spawn", resolve).once("error", reject));
+        bindChild(worker.pid, worker.spawnargs);
+        ${params.candidateWorker === "killed" ? 'process.kill(-worker.pid, "SIGKILL"); await new Promise((resolve) => worker.once("exit", resolve));' : ""}
+        process.kill(process.pid,"SIGKILL");
+      });`
+          : ""
+      }
+      ${params.finalizerTimeout ? "" : 'process.kill(process.pid,"SIGKILL");'}
     });
+    ${
+      params.finalizerTimeout
+        ? `process.stdout.write(JSON.stringify({status:"error", mode:"npm", root:${JSON.stringify(installRoot)},
+      reason:"update-activation-timeout", before:{version:"1.0.0"}, after:{version:"2.0.0"}, steps:[],
+      recovery:{serviceRestartSafe:false, reason:"update-activation-timeout"}}), () => process.exit(1));
+    return;`
+        : ""
+    }
     `
     }
     ${operatorRestart}
@@ -197,7 +220,6 @@ export async function prepareInterruptedManagedServiceFixture(params: {
       if (!params.finalizeFailure) {
         return;
       }
-      // The sealed old writer and installed candidate enforce different schema contracts.
       const runtime = path.join(directory, "runtime/managed-handoff-runtime.mjs");
       const previous = "managed-handoff-runtime-previous.mjs";
       await fs.rename(runtime, path.join(path.dirname(runtime), previous));
@@ -243,7 +265,6 @@ export async function prepareInterruptedManagedServiceFixture(params: {
   };
 }
 
-/** An earlier update with a false mark, dated before the interrupted run. */
 function seedFalseDataAtRiskMark(env: NodeJS.ProcessEnv): string {
   const { runId } = createUpdateRun(
     { trigger: "cli", accepted: { startedAtMs: Date.now() - 60_000 } },

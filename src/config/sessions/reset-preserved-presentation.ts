@@ -1,6 +1,5 @@
 import type { SessionEntry } from "./types.js";
 
-/** A logical conversation keeps its organization and display choices across reset. */
 export function preserveResetSessionPresentation(entry: SessionEntry | undefined) {
   return {
     label: entry?.label,

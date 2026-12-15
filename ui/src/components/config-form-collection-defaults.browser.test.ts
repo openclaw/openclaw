@@ -56,6 +56,34 @@ const entry = (name: string, label: string, note: string) => ({
 });
 
 describe("config form collection defaults", () => {
+  it.each(["exec", "plugin"])("shows saved %s approval targets only in target modes", (kind) => {
+    const targets = [{ channel: "irc", to: "#approval-review" }];
+    const { container, update, onPatch } = fixture(
+      object({
+        mode: string,
+        targets: { type: "array", items: object({ channel: string, to: string }) },
+      }),
+      { targets },
+      { path: ["approvals", kind], showLabel: false },
+    );
+    for (const [mode, visible] of [
+      [undefined, false],
+      ["targets", true],
+      ["session", false],
+      ["both", true],
+    ] as const) {
+      update({ mode, targets });
+      const editor = container.querySelector(".cfg-array");
+      expect(Boolean(editor)).toBe(visible);
+      if (editor) {
+        expect(Array.from(editor.querySelectorAll("input"), (field) => field.value)).toContain(
+          "#approval-review",
+        );
+      }
+    }
+    expect(onPatch).not.toHaveBeenCalled();
+  });
+
   it("shows and clears optional JSON defaults without authoring the inherited value", () => {
     const { container, update, onPatch } = fixture(
       { anyOf: [{ type: "object" }, { type: "array" }], default: { mode: "balanced" } },

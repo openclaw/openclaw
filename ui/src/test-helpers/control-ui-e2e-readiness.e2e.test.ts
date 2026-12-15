@@ -29,8 +29,6 @@ suite.define(() => {
     "waits for delayed %s confirmation content rather than an unrelated open modal",
     async (contentClass) => {
       await suite.withPage({}, async ({ page }) => {
-        // Exercise the helper's rendered-host contract without booting an unrelated page.
-        // DOM order is not modal ownership: an existing detail dialog may follow the confirm host.
         await page.setContent(
           '<div id="pending-confirm"></div>' +
             '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
@@ -110,7 +108,6 @@ suite.define(() => {
             : pane.locator(".sidebar-region__panels-toggle");
         expect(await target.count()).toBe(0);
         const opened = openChatPanels(page, mode);
-        // The caller owns the intended presentation; an old control can remain visible until commit.
         await page.getByRole("button", { name: "Render panel controls", exact: true }).click();
         const trigger = await opened;
         expect(await trigger.getAttribute("aria-expanded")).toBe("true");
@@ -232,7 +229,6 @@ suite.define(() => {
         await page.getByText("Ready before diagnostics.", { exact: true }).waitFor();
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator("openclaw-terminal-panel");
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         if (offline) {
           await gateway.setOnline(false);
