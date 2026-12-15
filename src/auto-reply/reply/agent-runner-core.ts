@@ -113,26 +113,16 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  if (
+  const receivedUnusableResponse =
     selectedAttempts.length > 0 &&
     selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
-    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim())
-  ) {
-    if (
-      selectedAttempts.every(({ reason }) =>
-        ["timeout", "server_error", "overloaded", "tls_certificate"].includes(reason),
-      )
-    ) {
-      primary = `⚠️ OpenClaw did not get a usable reply from the configured model backend ${selected}. `;
-    } else if (
-      selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
-    ) {
-      primary = `⚠️ The configured model backend ${selected} responded but produced no usable reply. `;
-    }
-  }
+    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim()) &&
+    selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response");
+  const primary = receivedUnusableResponse
+    ? `${selected} responded without a usable reply.`
+    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
   return markReplyPayloadForSourceSuppressionDelivery({
-    text: `${primary}Fallback used ${active}, but it produced no visible reply.`,
+    text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,
   });
 }

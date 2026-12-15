@@ -1274,7 +1274,7 @@ describe("runPreparedReply media-only handling", () => {
     });
 
     expect(result).toEqual({
-      text: "No message text was received. Please resend the message or add a caption.",
+      text: "OpenClaw received no text. Send the message again or add a caption.",
     });
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });

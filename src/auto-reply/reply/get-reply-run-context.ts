@@ -415,7 +415,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       await typing.onReplyStart();
     }
     return finishReplyPreparation(typing, () => ({
-      text: "No message text was received. Please resend the message or add a caption.",
+      text: "OpenClaw received no text. Send the message again or add a caption.",
     }));
   }
 

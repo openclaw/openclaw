@@ -3494,8 +3494,8 @@ describe("runReplyAgent typing", () => {
         expect(onAgentRunTerminalOutcome).not.toHaveBeenCalledWith("failed");
       } else {
         expect(payload?.isError).toBe(true);
-        expect(payload?.text).toContain("configured model backend lmstudio/gemma-4-e4b-it");
-        expect(payload?.text).toContain("Fallback used openai/gpt-5.5");
+        expect(payload?.text).toContain("a usable reply from lmstudio/gemma-4-e4b-it");
+        expect(payload?.text).toContain("The backup model openai/gpt-5.5");
         expect(payload?.text).toContain("no visible reply");
         expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("failed");
       }
@@ -3636,8 +3636,8 @@ describe("runReplyAgent typing", () => {
 
       expect(payload).toMatchObject({ isError: true, text: expect.any(String) });
       expect(payload?.text).not.toContain("NO_REPLY");
-      expect(payload?.text).toContain("configured model backend lmstudio/gemma-4-e4b-it");
-      expect(payload?.text).toContain("Fallback used openai/gpt-5.5");
+      expect(payload?.text).toContain("a usable reply from lmstudio/gemma-4-e4b-it");
+      expect(payload?.text).toContain("The backup model openai/gpt-5.5");
     } finally {
       fallbackSpy.mockRestore();
     }

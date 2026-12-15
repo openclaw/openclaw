@@ -54,7 +54,7 @@ it.each([
 
   assert(result.kind === "final");
   expect(result.payload.text).toBe(
-    "⚠️ Auto-compaction could not recover this turn. This conversation is still using the same session.\n\nSwitch to a model with a larger context window before sending another message.",
+    "⚠️ OpenClaw couldn’t shorten this chat enough to continue. The chat is still in the same session.\n\nSwitch to a model that can handle more chat history before sending another message.",
   );
   expectRecordFields(requireRecord(getReplyPayloadMetadata(result.payload), "reply metadata"), {
     deliverDespiteSourceReplySuppression: true,
@@ -141,5 +141,5 @@ it("uses the built-in compaction failure hint when the fallback candidate throws
   const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
 
   assert(result.kind === "final");
-  expect(result.payload.text).toContain("Switch to a model with a larger context window");
+  expect(result.payload.text).toContain("Switch to a model that can handle more chat history");
 });

@@ -299,7 +299,7 @@ describe("executeAgentTurn: authentication failures", () => {
     if (result.kind === "final") {
       expect(result.payload.isError).toBe(true);
       expect(result.payload.text).toBe(
-        "Claude CLI is limiting requests right now. Please wait a moment before trying again.",
+        "Claude CLI is limiting requests. Wait a moment and try again.",
       );
       expect(result.payload.presentation).toBeUndefined();
     }

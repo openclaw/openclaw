@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
@@ -105,44 +106,52 @@ const transition = resolveFallbackTransition({
   activeModel: "fallback-model",
   attempts: [],
 });
-function fallbackPayload(fallbackFailureKnown: boolean) {
+function fallbackPayload(
+  fallbackFailureKnown: boolean,
+  fallbackAttempts: Parameters<
+    typeof buildSilentFallbackFailurePayload
+  >[0]["fallbackAttempts"] = [],
+) {
   return buildSilentFallbackFailurePayload({
     fallbackTransition: transition,
     fallbackFailureKnown,
-    fallbackAttempts: [],
+    fallbackAttempts,
     cfg: fallbackFailureKnown ? { agents: { defaults: { silentReply: { group: "allow" } } } } : {},
     completion: resolveReplyCompletion("required", "empty"),
   });
 }
 
-it("surfaces both model identities when a required fallback reply is missing", () => {
-  const payload = fallbackPayload(true);
-
-  expect(payload?.isError).toBe(true);
-  expect(payload?.text).toContain(transition.selectedModelRef);
-  expect(payload?.text).toContain(transition.activeModelRef);
-  expect(getReplyPayloadMetadata(payload ?? {})?.deliverDespiteSourceReplySuppression).toBe(true);
-});
-
-it("reports no usable reply without assuming the selected backend was unreachable", () => {
-  const payload = buildSilentFallbackFailurePayload({
-    fallbackTransition: transition,
-    fallbackFailureKnown: true,
-    fallbackAttempts: [
+const selected = { provider: "openai", model: "primary-model" };
+const unconfirmed = "OpenClaw couldn’t confirm a usable reply from openai/primary-model.";
+it.each([
+  { label: "no attempt recorded", attempts: [], summary: unconfirmed },
+  {
+    label: "overload",
+    attempts: [{ ...selected, reason: "overloaded", error: "Provider reported overload" }],
+    summary: unconfirmed,
+  },
+  {
+    label: "skipped model",
+    attempts: [
       {
-        provider: "openai",
-        model: "primary-model",
-        error: "Provider reported overload",
-        reason: "overloaded",
+        ...selected,
+        reason: "rate_limit",
+        error: "In cooldown",
+        code: MODEL_FALLBACK_SKIPPED_CODE,
       },
     ],
-    cfg: {},
-    completion: resolveReplyCompletion("required", "empty"),
-  });
-
+    summary: unconfirmed,
+  },
+  {
+    label: "unusable response",
+    attempts: [{ ...selected, reason: "empty_response", error: "Provider returned no content" }],
+    summary: "openai/primary-model responded without a usable reply.",
+  },
+] as const)("reports missing backup output after $label", ({ attempts, summary }) => {
+  const payload = fallbackPayload(true, attempts);
   expect(payload?.isError).toBe(true);
   expect(payload?.text).toBe(
-    "⚠️ OpenClaw did not get a usable reply from the configured model backend openai/primary-model. Fallback used anthropic/fallback-model, but it produced no visible reply.",
+    `⚠️ ${summary} The backup model anthropic/fallback-model returned no visible reply.`,
   );
   expect(getReplyPayloadMetadata(payload ?? {})?.deliverDespiteSourceReplySuppression).toBe(true);
 });
