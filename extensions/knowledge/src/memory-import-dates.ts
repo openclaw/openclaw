@@ -125,26 +125,30 @@ export function memoryImportDates(
     const unique = sentences.filter((sentence) => sentence === text).length === 1;
     if (valid_from != null || expires_at != null) {
       const bounds = [valid_from, expires_at].filter((bound) => bound != null);
-      const timestamps = dates.filter((date) => date?.includes("T"));
+      const instants = new Set<number>();
+      for (const date of dates) {
+        if (date?.includes("T") && validSourceDate(date)) {
+          instants.add(Date.parse(date));
+        }
+      }
       const last = matches.at(-1);
       const day = dates.at(-1);
       if (
-        timestamps.length === 0 &&
+        instants.size === 0 &&
         last &&
         day?.length === 10 &&
+        validSourceDate(day) &&
         /^[.!?]?$/u.test(text.slice(last.index + last[0].length)) &&
         text.match(/\d+/gu)?.length === (last[0].length === 4 ? 2 : 3)
       ) {
-        timestamps.push(day + "T00:00:00Z");
+        instants.add(Date.parse(day));
       }
       if (
         unique &&
-        timestamps.length === bounds.length &&
+        instants.size === bounds.length &&
         bounds.every(
           (bound) =>
-            bound.endsWith("Z") &&
-            validSourceDate(bound) &&
-            timestamps.some((date) => matchesDate(date, bound)),
+            bound.endsWith("Z") && validSourceDate(bound) && instants.has(Date.parse(bound)),
         ) &&
         (valid_from == null ||
           expires_at == null ||

@@ -160,7 +160,7 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const start = "2025-04-01T00:00:00Z";
   const end = "2025-05-01T00:00:00Z";
   const text = "The gallery pass is valid from " + start + " until it expires on " + end;
-  const annual = "The 2025 gallery pass expires on " + end + ".";
+  const annual = "The 2025 pass expires on " + end + " (2025-05-01T00:00:00.000Z).";
   const day = "The gallery pass expires on May 1, 2025.";
   const permit = "The permit was issued on 2025-04-01 and expires on " + end + ".";
   const timed = "The pass expires on 2025-05-01 17:00 UTC.";
