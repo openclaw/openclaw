@@ -91,6 +91,15 @@ function createTools(expectScope: () => void) {
   return { names, payloads, tools: names.map((_, index) => new Tool(index)) };
 }
 
+it("reads normalized tool names without invoking a closed factory", () => {
+  const { builder, api, instance } = createOwner();
+  api.registerTool(() => null, { names: [" factory_tool ", "factory_tool"] });
+  const entry = builder.registry.tools[0]!;
+  instance.quiesce();
+  expect([...entry.names]).toEqual(["factory_tool"]);
+  expect(() => entry.factory({})).toThrow(/reloaded or disabled/);
+});
+
 it("allows billing fallback after a registered browser snapshot", async () => {
   const { builder, api } = createOwner(false, "browser");
   const record = builder.registry.plugins[0]!;
