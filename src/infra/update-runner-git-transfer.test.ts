@@ -242,6 +242,16 @@ it
       expect(options.input).toBeUndefined();
       expect(options.stdinFile).toBeDefined();
       packBytes = fs.fstatSync(options.stdinFile!.fd).size;
+      if (largePack) {
+        // Git reports bytes received on stderr with -v. Bound stalls separately
+        // from an actively progressing import on a loaded hosted runner.
+        return runCommandWithTimeout([...argv, "-v"], {
+          ...options,
+          env,
+          noOutputTimeoutMs: options.timeoutMs,
+          timeoutMs: 60_000,
+        });
+      }
     }
     const result = await runCommandWithTimeout(argv, { ...options, env });
     if (missingPack && argv.includes("pack-objects") && result.code === 0) {
@@ -282,7 +292,19 @@ it
   // The pinned descriptor must outlive the staging pathname in every successful transfer.
   const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
   fs.unlinkSync(path.join(source, packName));
-  expect(await admitted.importInto(step(install))).toBe(true);
+  const imported = await admitted.importInto(step(install));
+  assert(
+    imported,
+    JSON.stringify(
+      results.slice(-1).map(({ exitCode, termination, signal, durationMs, stderrTail }) => ({
+        exitCode,
+        termination,
+        signal,
+        durationMs,
+        stderrTail,
+      })),
+    ),
+  );
   if (largePack) {
     expect(packBytes).toBeGreaterThan(256 * 1024 * 1024);
     expectStep(results, {
