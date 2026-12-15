@@ -1506,7 +1506,9 @@ final class NodeAppModel {
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
         self.talkMode.newChatDraftProjectPreparation = { [weak self] sessionKey in
-            guard let self, let viewModel = self.chatPresentation.viewModel else { return true }
+            guard let viewModel = self?.chatPresentation.viewModel, viewModel.sessionKey == sessionKey else {
+                return !OpenClawChatViewModel.isProjectDraftKey(sessionKey)
+            }
             return await viewModel.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
         }
         // Apply committed registry changes before another UI action can resolve chat ownership.

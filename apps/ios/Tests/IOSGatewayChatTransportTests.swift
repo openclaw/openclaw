@@ -1375,6 +1375,49 @@ struct IOSGatewayChatTransportTests {
         #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
     }
 
+    @Test(.testWaitLimit) @MainActor
+    func `destination changes wait for saved text and attachments after bootstrap`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "project-draft-read")
+        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
+        let text = "Save both"
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        try #require(await store.insertComposerDraftAttachment(
+            key: key,
+            attachment: .init(type: "image", mimeType: "image/png", fileName: "draft.png", data: data),
+            revision: 1) == .inserted(position: 0))
+        let release = AsyncTestGate()
+        defer { release.open() }
+        databases.composerDraftWrites.append { await release.wait() }
+        try await self.withSessionTransport { transport, _ in
+            await transport.gateway.disconnect()
+            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
+            defer { model.detachTransport() }
+            model.load()
+            await model.bootstrapTask?.value
+            try #require(!model.isLoading && model.composerDraftKey == nil)
+            #expect(!model.canSelectNewChatDraftProject)
+            model.selectNewChatDraftProject(nil, for: key)
+            release.open()
+            try #require(model.sessionKey == key)
+            await model.composerDraftSync.load?.value
+            try #require(model.canSelectNewChatDraftProject)
+            model.selectNewChatDraftProject(nil, for: key)
+            await model.composerDraftWrites?.value
+            try #require(model.sessionKey != key)
+            let moved = try #require(await store.loadComposerDraft(key: model.sessionKey))
+            #expect(moved.text == text)
+            #expect(moved.attachments.map(\.attachment.data) == [data])
+            #expect(await store.loadComposerDraft(key: key)?.attachments.isEmpty == true)
+        }
+    }
+
     enum RestoredDestination: CaseIterable {
         case project, emptyProject, workspace, existingChat, emptyExistingChat, boundWithoutHistory,
              missingWithoutHistory, unresolved

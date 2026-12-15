@@ -2933,6 +2933,7 @@ final class TalkModeManager {
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
         guard self.gatewayConnected,
+              !OpenClawChatViewModel.isProjectDraftKey(self.mainSessionKey),
               self.realtimeSession == nil,
               self.realtimeRelaySession == nil,
               !self.isEnabled
@@ -4702,6 +4703,10 @@ extension TalkModeManager {
 
     func _test_activeRealtimeVoiceSessionId() -> String? {
         self.activeRealtimeVoiceSessionId
+    }
+
+    func _test_waitForRealtimePrefetch() async {
+        await self.realtimePrefetchTask?.value
     }
 
     func _test_hasPrefetchedRealtimeSession() -> Bool {

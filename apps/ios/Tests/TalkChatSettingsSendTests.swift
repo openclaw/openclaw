@@ -445,6 +445,45 @@ struct TalkChatSettingsSendTests {
             talkMode: talkMode, gateway: gateway, model: model, wire: wire, turnOutcomes: turnOutcomes)
     }
 
+    @Test(.testWaitLimit)
+    func `a project voice turn needs a matching chat presentation`() async throws {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let app = NodeAppModel(talkMode: manager)
+        defer { manager.stop() }
+        let key = "agent:main:ios-project-\(UUID().uuidString.lowercased())"
+        app.synchronizeTalkSessionKey(key)
+        try #require(app.chatPresentation.viewModel == nil)
+        let prepare = try #require(manager.newChatDraftProjectPreparation)
+        #expect(await !prepare(key))
+        #expect(await prepare("agent:main:main"))
+    }
+
+    @Test(.testWaitLimit)
+    func `reconnect only prefetches WebRTC on ordinary chat addresses`() async throws {
+        let fixture = try await Self.setupDraftProjectTurn(
+            worktree: true, createFails: false, realtimeTransport: "webrtc")
+        let manager = fixture.talkMode
+        defer { manager.stop() }
+        manager.updateGatewayConnected(false)
+        manager.updateMainSessionKey("agent:main:ios-project-\(UUID().uuidString.lowercased())")
+        manager.updateGatewayConnected(true)
+        await manager.reloadConfig(gateway: fixture.gateway)
+        manager.gatewayTalkPermissionState = .ready
+        await manager.prefetchRealtimeSessionIfReady()
+        await manager._test_waitForRealtimePrefetch()
+        #expect(await fixture.wire.all().allSatisfy {
+            !["sessions.create", "talk.client.create", "talk.session.create", "chat.send"].contains($0.method)
+        })
+
+        let ordinary = "agent:main:ios-\(UUID().uuidString.lowercased())"
+        manager.updateMainSessionKey(ordinary)
+        await manager.prefetchRealtimeSessionIfReady()
+        await manager._test_waitForRealtimePrefetch()
+        let clients = await fixture.wire.all().filter { $0.method == "talk.client.create" }
+        #expect(clients.map(\.sessionKey) == [ordinary])
+        await fixture.gateway.disconnect()
+    }
+
     @Test(.testWaitLimit, arguments: ["webrtc", "gateway-relay"], [false, true])
     func `Live Voice binds the selected project before starting a realtime transport`(
         transport: String,

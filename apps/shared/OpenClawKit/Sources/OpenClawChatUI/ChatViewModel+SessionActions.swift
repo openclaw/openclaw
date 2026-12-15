@@ -1245,13 +1245,18 @@ extension OpenClawChatViewModel {
         }
     }
 
+    public static func isProjectDraftKey(_ key: String) -> Bool {
+        guard let local = key.split(separator: ":").last,
+              local.hasPrefix(Self.projectDraftKeyPrefix)
+        else { return false }
+        return UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
+    }
+
     public var requiresNewChatDestination: Bool {
         #if os(iOS)
         guard self.newChatDraft?.key != self.sessionKey,
               self.sessionId == nil, self.restoredProjectSessionExists != true,
-              let local = self.sessionKey.split(separator: ":").last,
-              local.hasPrefix(Self.projectDraftKeyPrefix),
-              UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
+              Self.isProjectDraftKey(self.sessionKey)
         else { return false }
         return self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
         #else
@@ -1295,8 +1300,10 @@ extension OpenClawChatViewModel {
     }
 
     public var canSelectNewChatDraftProject: Bool {
-        !self.isSubmittingDraft && ((self.requiresNewChatDestination && !self.isLoading) ||
-            (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
+        guard !self.isSubmittingDraft, self.composerDraftStore == nil || self.composerDraftKey != nil
+        else { return false }
+        return (self.requiresNewChatDestination && !self.isLoading) ||
+            (self.isNewChatDraft && self.newChatDraft?.projectApplied == false)
     }
 
     public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
