@@ -25,7 +25,10 @@ const mocks = vi.hoisted(() => {
       throw new Error("not used");
     },
   });
-  return { providers: [provider("saved-only", 35, false), provider("keyed", 40, true)] };
+  return {
+    warming: false,
+    providers: [provider("saved-only", 35, false), provider("keyed", 40, true)],
+  };
 });
 // mock-isolation: Two fixture providers stand in for the plugin registry.
 vi.mock("../../realtime-transcription/provider-registry.js", () => ({
@@ -48,19 +51,73 @@ it("tells a transcription provider it is named, and not during automatic selecti
 });
 
 vi.mock("../server-model-catalog.js", () => ({
-  readPreparedGatewayModelCatalogOwnerSnapshot: async ({ agentId }: { agentId: string }) => ({
-    agentId,
-    agentDir: "/test/" + agentId,
-    isCurrent: () => true,
-    authStore: {
-      version: 1,
-      profiles:
-        agentId === "voice"
-          ? { "saved-only:work": { provider: "saved-only", type: "api_key" } }
-          : { "saved-only:other": { provider: "saved-only", type: "api_key", key: "other-key" } },
-    },
-  }),
+  readPreparedGatewayModelCatalogOwnerSnapshot: async ({ agentId }: { agentId: string }) =>
+    mocks.warming
+      ? undefined
+      : {
+          agentId,
+          agentDir: "/test/" + agentId,
+          isCurrent: () => true,
+          authStore: {
+            version: 1,
+            profiles:
+              agentId === "voice"
+                ? { "saved-only:work": { provider: "saved-only", type: "api_key" } }
+                : {
+                    "saved-only:other": {
+                      provider: "saved-only",
+                      type: "api_key",
+                      key: "other-key",
+                    },
+                  },
+          },
+        },
 }));
+
+vi.mock("../../agents/auth-profiles/store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/store.js")>()),
+  getPreparedRuntimeAuthProfileStoreSnapshot: (dir: string) =>
+    dir.endsWith("/voice/agent")
+      ? {
+          version: 1,
+          profiles: {
+            "saved-only:startup": { type: "api_key", provider: "saved-only", key: "startup-key" },
+          },
+        }
+      : undefined,
+}));
+
+it("keeps the selected agent's saved profile usable before Models publication", async () => {
+  const provider = mocks.providers[0]!;
+  const lookup = vi
+    .spyOn(provider, "isConfiguredAsync")
+    .mockImplementation(async (ctx) => (await ctx.resolveModelApiKey?.()) === "startup-key");
+  mocks.warming = true;
+  try {
+    await expect(
+      resolveConfiguredRealtimeTranscriptionProvider({
+        config: {
+          agents: { entries: { voice: {}, other: {} } },
+          talk: { agentId: "voice", transcription: { provider: provider.id } },
+          models: {
+            providers: {
+              [provider.id]: {
+                baseUrl: "https://provider.example",
+                apiKey: "models-key",
+                models: [],
+              },
+            },
+          },
+        },
+        configuredProviderId: provider.id,
+        providerConfigs: {},
+      }),
+    ).resolves.toMatchObject({ provider: { id: provider.id } });
+  } finally {
+    mocks.warming = false;
+    lookup.mockRestore();
+  }
+});
 
 it("distinguishes a resolved file key from an unavailable profile with the same name", async () => {
   const provider = mocks.providers[0]!;
@@ -88,6 +145,9 @@ it("distinguishes a resolved file key from an unavailable profile with the same 
       async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:literal",
     );
     await expect(select(literal)).resolves.toMatchObject({ provider: { id: provider.id } });
+    await expect(lookup.mock.calls[0]![0].resolveModelApiKey?.()).rejects.toThrow(
+      "no longer active",
+    );
     setRuntimeConfigSnapshot(config, config);
     await expect(select()).rejects.toThrow("not configured");
     const source = configFor({ source: "file", provider: "default", id: "/key" });

@@ -3,8 +3,8 @@ import type { OpenClawConfig } from "../../config/types.js";
 export function talkTranscriptionAuth(
   cfg: OpenClawConfig,
   provider: string,
-  agentId?: string,
-  assertCurrent?: () => void,
+  agentId: string | undefined,
+  assertCurrent: () => void,
 ) {
   if (
     cfg.talk?.transcription?.provider?.trim().toLowerCase() !== provider ||
@@ -15,10 +15,10 @@ export function talkTranscriptionAuth(
   return {
     cfg,
     resolveModelApiKey: async () => {
-      assertCurrent?.();
+      assertCurrent();
       const { resolveTalkModelApiKey } = await import("./transcription-auth.runtime.js");
       const key = await resolveTalkModelApiKey(cfg, provider, agentId);
-      assertCurrent?.();
+      assertCurrent();
       return key;
     },
   };

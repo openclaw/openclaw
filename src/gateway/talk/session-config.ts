@@ -290,15 +290,25 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
       provider.resolveConfig?.({ cfg: params.config, rawConfig: rawConfigWithModel }) ??
       rawConfigWithModel;
     if (
-      await configuredOrFalseAsync(() =>
-        provider.isConfiguredAsync
-          ? provider.isConfiguredAsync({
-              ...talkTranscriptionAuth(params.config, provider.id, params.agentId),
-              providerConfig,
-              selectedExplicitly: normalizedConfigured !== undefined,
-            })
-          : (provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false),
-      )
+      await configuredOrFalseAsync(async () => {
+        if (!provider.isConfiguredAsync) {
+          return provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false;
+        }
+        let active = true;
+        try {
+          return await provider.isConfiguredAsync({
+            ...talkTranscriptionAuth(params.config, provider.id, params.agentId, () => {
+              if (!active) {
+                throw new Error("Transcription readiness check is no longer active");
+              }
+            }),
+            providerConfig,
+            selectedExplicitly: normalizedConfigured !== undefined,
+          });
+        } finally {
+          active = false;
+        }
+      })
     ) {
       return { provider, providerConfig, agentId: params.agentId };
     }

@@ -1,5 +1,10 @@
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProfile } from "../../agents/auth-profiles/oauth.js";
 import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
+import {
+  getPreparedRuntimeAuthProfileStoreSnapshot,
+  getRuntimeAuthProfileStoreSnapshotRevision,
+} from "../../agents/auth-profiles/store.js";
 import { resolveProviderEntryApiKeyProfileReference } from "../../agents/model-auth-provider-config.js";
 import {
   assertRuntimeProviderSecretOwnerAvailable,
@@ -19,10 +24,15 @@ export async function resolveTalkModelApiKey(
     agentId: ownerId,
     getConfig: () => cfg,
   });
-  if (!owner || owner.agentId !== ownerId || !owner.isCurrent()) {
+  if (owner && (owner.agentId !== ownerId || !owner.isCurrent())) {
     return undefined;
   }
-  const { authStore: store, agentDir } = owner;
+  const agentDir = owner?.agentDir ?? resolveAgentDir(cfg, ownerId);
+  const store = owner ? owner.authStore : getPreparedRuntimeAuthProfileStoreSnapshot(agentDir);
+  if (!store) {
+    return undefined;
+  }
+  const revision = owner ? undefined : getRuntimeAuthProfileStoreSnapshotRevision(agentDir);
   for (const profileId of resolveAuthProfileOrder({
     cfg,
     provider,
@@ -33,12 +43,17 @@ export async function resolveTalkModelApiKey(
       continue;
     }
     const saved = await resolveApiKeyForProfile({ cfg, store, agentDir, profileId });
-    if (!owner.isCurrent()) {
+    if (
+      owner ? !owner.isCurrent() : revision !== getRuntimeAuthProfileStoreSnapshotRevision(agentDir)
+    ) {
       return undefined;
     }
     if (saved?.apiKey) {
       return saved.apiKey;
     }
+  }
+  if (!owner) {
+    return undefined;
   }
   assertRuntimeProviderSecretOwnerAvailable({ cfg, provider });
   const managed = resolveManagedSecretRefRuntimeProviderAuth({ cfg, provider });
