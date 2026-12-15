@@ -124,18 +124,17 @@ async function formatDefaultTable(path, moduleSource) {
   return formatted.code;
 }
 
+const audioContracts = {
+  "speech-synthesis": "speechProviders",
+  transcription: "realtimeTranscriptionProviders",
+  realtime: "realtimeVoiceProviders",
+};
+
 /** @param {AudioDefaultsAssociation} association */
 function audioContract(association) {
-  switch (association.task) {
-    case "speech-synthesis":
-      return "speechProviders";
-    case "realtime":
-      return "realtimeVoiceProviders";
-    case "transcription":
-      return association.mode === "batch"
-        ? "mediaUnderstandingProviders"
-        : "realtimeTranscriptionProviders";
-  }
+  return association.task === "transcription" && association.mode === "batch"
+    ? "mediaUnderstandingProviders"
+    : audioContracts[association.task];
 }
 
 /** @param {import("agentprofiles").AgentProfileV2Realtime["turnDetection"]} vad */
