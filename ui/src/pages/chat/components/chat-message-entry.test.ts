@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -142,7 +142,7 @@ describe("chat transcript entry lifecycle", () => {
       expect(bubbles(view.container)[1]).toBe(submitted);
       expect(entering(view.container)).toHaveLength(0);
       view.remount();
-      expect(bubbles(view.container)).toHaveLength(2);
+      await waitForSolid(() => expect(bubbles(view.container)).toHaveLength(2));
       expect(entering(view.container)).toHaveLength(0);
       view.transcript.dispose();
     },
@@ -277,6 +277,9 @@ describe("chat transcript entry lifecycle", () => {
       bubbles(view.container).at(-1),
     );
     view.remount();
+    await waitForSolid(() =>
+      expect(view.container.querySelector('[data-entry-id="answer"]')).not.toBeNull(),
+    );
     expect(entering(view.container)).toHaveLength(0);
   });
 
