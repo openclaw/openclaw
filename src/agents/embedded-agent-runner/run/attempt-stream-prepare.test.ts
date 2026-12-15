@@ -944,18 +944,14 @@ describe("prepareEmbeddedAttemptStream", () => {
 
   it("distinguishes an accepted abort from normal steering closure and sessions_yield", () => {
     const runAbortController = new AbortController();
-    let aborted = false;
-    const prepared = prepareCatalogExecutor({
-      runAbortController,
-      getRunState: () => ({
-        aborted,
-        promptError: undefined,
-        timedOut: false,
-        yieldDetected: false,
-      }),
-    });
+    const state = { aborted: false, promptError: undefined, timedOut: false, yieldDetected: false };
+    const prepared = prepareCatalogExecutor({ runAbortController, getRunState: () => state });
 
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
+    state.yieldDetected = true;
+    expect(prepared.queueHandle.messageInjectionV2?.isAvailable()).toBe(false);
+    expect(prepared.queueHandle.isStopped?.()).toBe(false);
+
     prepared.stopAcceptingSteerMessages();
     expect(prepared.queueHandle.isStopped?.()).toBe(true);
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
@@ -963,7 +959,7 @@ describe("prepareEmbeddedAttemptStream", () => {
     runAbortController.abort(SESSIONS_YIELD_ABORT_REASON);
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
 
-    aborted = true;
+    state.aborted = true;
     expect(prepared.queueHandle.isAborted?.()).toBe(true);
   });
 

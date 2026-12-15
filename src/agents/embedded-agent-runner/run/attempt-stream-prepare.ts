@@ -89,11 +89,10 @@ function prepareStream(
     | { assistant: AssistantMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
-  const isSteeringAdmissionOpen = () => {
-    const { aborted, yieldDetected } = input.getRunState();
-    const { signal } = input.runAbortController;
-    return admission.accepting && !aborted && !yieldDetected && !signal.aborted;
-  };
+  const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
+    !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
+  const isSteeringAdmissionOpen = (state = input.getRunState()) =>
+    !isRunStoppedState(state) && !state.yieldDetected;
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const settlingChildren =
@@ -646,7 +645,7 @@ function prepareStream(
       };
     },
     isAborted: () => input.getRunState().aborted,
-    isStopped: () => !isSteeringAdmissionOpen(),
+    isStopped: () => isRunStoppedState(input.getRunState()),
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,

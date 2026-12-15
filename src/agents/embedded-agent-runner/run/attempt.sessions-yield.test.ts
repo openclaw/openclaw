@@ -37,6 +37,7 @@ import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixt
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { jsonResult } from "../../tools/common.js";
 import { createSessionsYieldTool } from "../../tools/sessions-yield-tool.js";
+import { getActiveNativeAttempt } from "../run-state.js";
 import {
   attemptToolCall,
   createAgentBackedAttemptSession,
@@ -378,6 +379,7 @@ describe("embedded yield tool batch", () => {
     const stopError = new Error("operator stopped the turn");
     const yielded = createDeferred();
     const sideEffects: string[] = [];
+    const handleStates: Array<{ name: string; canSteer?: boolean; isStopped?: boolean }> = [];
     const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
     let requests = 0;
     hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => {
@@ -386,6 +388,12 @@ describe("embedded yield tool batch", () => {
         ...createStubTool(name),
         execute: async (_id: string, _args: unknown, signal?: AbortSignal) => {
           await yielded.promise;
+          const activeHandle = getActiveNativeAttempt("embedded-session");
+          handleStates.push({
+            name,
+            canSteer: activeHandle?.messageInjectionV2?.isAvailable(),
+            isStopped: activeHandle?.isStopped?.(),
+          });
           signal?.throwIfAborted();
           sideEffects.push(name);
           return jsonResult({ exitCode: 0, sibling: name });
@@ -456,6 +464,10 @@ describe("embedded yield tool batch", () => {
     });
 
     expect(requests).toBe(1);
+    expect(handleStates).toEqual([
+      { name: "before", canSteer: false, isStopped: stop },
+      { name: "after", canSteer: false, isStopped: stop },
+    ]);
     expect(sideEffects).toEqual(stop ? [] : ["before", "after"]);
     expect(outcomes).toHaveLength(3);
     const outcomesByCallId = Object.fromEntries(
