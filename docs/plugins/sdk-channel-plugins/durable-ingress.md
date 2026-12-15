@@ -82,6 +82,11 @@ integrity and preparation checks. This bounds active in-memory work; disk backlo
 retention remains owned by the transport's existing retention policy, and pending
 messages are not discarded to enforce the active limit.
 
+If the transport provides a sequence number, the drain can use
+`receiveOrder(payload)` to break ties between pending events received in
+the same millisecond. The drain applies this ordering before checking retry delays.
+It does not change the stored receipt time or the queue’s default ordering.
+
 The dispatch lifecycle optionally exposes
 `readLaneBacklog(options?: { includeRetryBackoff?: boolean }): Promise<readonly ChannelIngressQueueRecord<unknown, unknown>[]>`.
 It reads same-lane durable rows that have not yet been handed off, excluding the
