@@ -12,10 +12,13 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   isCodexAppServerIndeterminateRequestCancellationError,
   isCodexAppServerIndeterminateTransportError,
+  isCodexAppServerOverloadError,
+  isCodexAppServerPrewriteRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
@@ -109,6 +112,7 @@ export type CodexSteeringQueueOptions = Pick<
   currentInboundContext?: AgentHarnessQueueMessageOptions["currentInboundContext"] & {
     refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
   };
+  onExecResultConsumed?: () => void;
 };
 
 type CodexSteeringCommitItem = Pick<
@@ -157,10 +161,13 @@ export function createCodexSteeringQueue(params: {
     prepared: Awaited<ReturnType<typeof params.prepareMessage>>;
     submittedInput?: CodexUserInput[];
   };
+  const requiresAnswer = (item: PendingSteerMessage) => !item.onExecResultConsumed;
+  let acceptedInputRequiresAnswer = false;
   const acceptedMessages: AgentMessage[] = [];
   let batchedMessages: PendingSteerMessage[] = [];
   const dispatchedBatches = new Map<string, PreparedSteerMessage[]>();
   const pendingMessages = new Set<PendingSteerMessage>();
+  const awaitingInference = new Set<PreparedSteerMessage>();
   const confirmationTimers = new Map<string, NodeJS.Timeout>();
   let batchTimer: NodeJS.Timeout | undefined;
   let batchSequence = 0;
@@ -200,6 +207,7 @@ export function createCodexSteeringQueue(params: {
 
   const acceptItem = (item: PreparedSteerMessage) => {
     if (item.acceptance === "open") {
+      acceptedInputRequiresAnswer ||= requiresAnswer(item);
       acceptedMessages.push(item.prepared.message);
     }
     reportItemAcceptance(item, true);
@@ -211,6 +219,7 @@ export function createCodexSteeringQueue(params: {
     }
     acceptItem(item);
     pendingMessages.delete(item);
+    item.onExecResultConsumed?.();
     item.onQueueSettled?.();
     item.resolve();
   };
@@ -246,6 +255,7 @@ export function createCodexSteeringQueue(params: {
       }
     }
     dispatchedBatches.clear();
+    awaitingInference.clear();
     for (const timer of confirmationTimers.values()) {
       clearTimeout(timer);
     }
@@ -262,7 +272,10 @@ export function createCodexSteeringQueue(params: {
     sealedError = new Error("codex app-server steering queue admission sealed");
     clearBatchTimer();
     batchedMessages = [];
-    const dispatchedItems = new Set<PendingSteerMessage>([...dispatchedBatches.values()].flat());
+    const dispatchedItems = new Set<PendingSteerMessage>([
+      ...awaitingInference,
+      ...[...dispatchedBatches.values()].flat(),
+    ]);
     for (const item of pendingMessages) {
       if (!dispatchedItems.has(item)) {
         rejectItem(item, sealedError);
@@ -284,6 +297,7 @@ export function createCodexSteeringQueue(params: {
     }
     let clientUserMessageId: string | undefined;
     let skippedRevokedBatch = false;
+    let requested = false;
     try {
       assertActive();
       const prepared: PreparedSteerMessage[] = [];
@@ -358,7 +372,11 @@ export function createCodexSteeringQueue(params: {
                 ),
               )
           : params.withCurrent;
-      clientUserMessageId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      const execId =
+        liveItems.length === 1 && liveItems[0]?.onExecResultConsumed
+          ? liveItems[0].userTurnTranscriptRecorder?.message?.idempotencyKey
+          : undefined;
+      clientUserMessageId = execId ?? `openclaw:${params.turnId}:steer:${++batchSequence}`;
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
@@ -369,6 +387,7 @@ export function createCodexSteeringQueue(params: {
         input: [],
         clientUserMessageId,
       };
+      requested = true;
       await params.client.request("turn/steer", request, {
         timeoutMs: params.requestTimeoutMs,
         signal: params.signal,
@@ -453,6 +472,17 @@ export function createCodexSteeringQueue(params: {
       for (const item of items) {
         rejectItem(item, error);
       }
+      if (
+        items.length === 1 &&
+        items[0]?.onExecResultConsumed &&
+        (!requested ||
+          acceptedUnconfirmed ||
+          error instanceof CodexAppServerScopedRequestRejectedError ||
+          isCodexAppServerPrewriteRequestCancellationError(error) ||
+          isCodexAppServerOverloadError(error))
+      ) {
+        return;
+      }
       throw error;
     }
   };
@@ -506,10 +536,13 @@ export function createCodexSteeringQueue(params: {
         reject,
       };
       pendingMessages.add(item);
+      if (item.onExecResultConsumed && batchedMessages.length) {
+        void flushBatch();
+      }
       batchedMessages.push(item);
       clearBatchTimer();
       const debounceMs = normalizeCodexSteerDebounceMs(options?.debounceMs);
-      if (debounceMs === 0) {
+      if (item.onExecResultConsumed || debounceMs === 0) {
         void flushBatch();
       } else {
         batchTimer = setTimeout(() => {
@@ -519,7 +552,7 @@ export function createCodexSteeringQueue(params: {
       }
       return await delivery;
     },
-    confirmConsumed(clientUserMessageId: string) {
+    confirmConsumed(clientUserMessageId: string, onNewInput?: () => void) {
       const batch = dispatchedBatches.get(clientUserMessageId);
       if (!batch) {
         return false;
@@ -527,13 +560,29 @@ export function createCodexSteeringQueue(params: {
       removeDispatchedBatch(clientUserMessageId);
       clearTimeout(confirmationTimers.get(clientUserMessageId));
       confirmationTimers.delete(clientUserMessageId);
+      if (batch.some(requiresAnswer)) {
+        onNewInput?.();
+      }
       params.onConsumed?.(batch);
       for (const item of batch) {
-        resolveItem(item);
+        if (requiresAnswer(item)) {
+          resolveItem(item);
+        } else {
+          acceptItem(item);
+          awaitingInference.add(item);
+        }
       }
       return true;
     },
-    hasSubmittedMessages: () => dispatchedBatches.size > 0 || acceptedMessages.length > 0,
+    confirmInference() {
+      for (const item of awaitingInference) {
+        resolveItem(item);
+      }
+      awaitingInference.clear();
+    },
+    hasSubmittedInputRequiringAnswer: () =>
+      acceptedInputRequiresAnswer ||
+      [...dispatchedBatches.values()].some((batch) => batch.some(requiresAnswer)),
     getAcceptedMessages: () => acceptedMessages.slice(),
     sealAdmission: sealQueueAdmission,
     drainBeforeCancel() {

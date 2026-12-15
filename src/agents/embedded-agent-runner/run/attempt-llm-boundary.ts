@@ -11,7 +11,11 @@ import {
   RUNTIME_CONTEXT_BEGIN_MARKER,
   RUNTIME_CONTEXT_END_MARKER,
 } from "../../../llm/types.js";
-import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../../../sessions/input-provenance.js";
+import {
+  INTER_SESSION_PROMPT_PREFIX_BASE,
+  isExecCompletionInputProvenance,
+  readExecResults,
+} from "../../../sessions/input-provenance.js";
 import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
 import { buildLateMediaAttachedProjection } from "../../../sessions/user-turn-transcript.js";
 import {
@@ -257,6 +261,39 @@ export function normalizeMessagesForLlmBoundary(
   return createLlmBoundaryMessageNormalizer(options ?? {})(messages, options);
 }
 
+function omitReplayedExecSteers(
+  rendered: AgentMessage[],
+  transcripts: Map<number, UserTranscriptContext> | undefined,
+) {
+  let replayed: Set<string> | undefined;
+  for (let index = rendered.length - 1; index >= 0; index--) {
+    const message = transcripts?.get(index)?.transcriptMessage ?? rendered[index];
+    if (message?.role !== "user") {
+      continue;
+    }
+    const key = asOptionalObjectRecord(message)?.idempotencyKey;
+    if (typeof key !== "string" || !key.startsWith("exec:")) {
+      continue;
+    }
+    const provenance = Reflect.get(message, "provenance");
+    if (!isExecCompletionInputProvenance(provenance)) {
+      continue;
+    }
+    if (replayed?.has(key)) {
+      rendered.splice(index, 1);
+      continue;
+    }
+    const occurrences = readExecResults(provenance);
+    if (occurrences?.[0]?.id === key) {
+      for (const { id, unsteered } of occurrences) {
+        if (!unsteered) {
+          (replayed ??= new Set()).add(id + ":starting-run");
+        }
+      }
+    }
+  }
+}
+
 function normalizeBoundaryMessages(
   messages: AgentMessage[],
   options: LlmBoundaryOptions | undefined,
@@ -299,6 +336,7 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
+  omitReplayedExecSteers(rendered, userTranscriptMessages);
   for (let index = 1; index < rendered.length; index++) {
     const context = rendered[index];
     const user = rendered[index - 1];

@@ -33,7 +33,7 @@ import {
   getInternalSteeringQueueObserver,
   type InternalBeforeRequestHook,
 } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
+import { isInterruptingInput, isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import {
@@ -215,7 +215,9 @@ async function runLoop(
         firstTurn = false;
       }
 
-      const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
+      const injectedMessage =
+        pendingMessages.length > 0 ? await commitPendingMessages() : undefined;
+      const injectedSteer = injectedMessage === "interrupting";
       if (await stopIfAborted()) {
         return newMessages;
       }
@@ -247,7 +249,7 @@ async function runLoop(
         }
       }
 
-      if (!injectedMessage) {
+      if (!injectedSteer) {
         const steering = getSteeringAtCheckpoint(config);
         pendingMessages = Array.isArray(steering) ? steering : await steering;
         await commitPendingMessages();
@@ -542,6 +544,9 @@ async function executeToolCallGroups(
   toolCalls: AgentToolCall[],
   sequential: boolean,
 ): Promise<ExecutedToolCallBatch> {
+  const inputQueue = getInternalSteeringQueueObserver(batch.config.getSteeringMessages);
+  const checkInterruption = () =>
+    inputQueue?.hasInterruptingInput?.() === false ? [] : getSteeringAtCheckpoint(batch.config);
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
   let steeringMessages: AgentMessage[] = [];
@@ -550,7 +555,7 @@ async function executeToolCallGroups(
 
   while (cursor < toolCalls.length) {
     if (sequential && batch.toolPlan.executionStarted && !batch.signal?.aborted) {
-      const steering = getSteeringAtCheckpoint(batch.config);
+      const steering = checkInterruption();
       steeringMessages = Array.isArray(steering) ? steering : await steering;
     }
     if (steeringMessages.length > 0) {
@@ -593,7 +598,7 @@ async function executeToolCallGroups(
 
       const hasReady = entries.some((entry) => "kind" in entry);
       if (sequential && batch.toolPlan.executionStarted && hasReady && !batch.signal?.aborted) {
-        const steering = getSteeringAtCheckpoint(batch.config);
+        const steering = checkInterruption();
         steeringMessages = Array.isArray(steering) ? steering : await steering;
       }
       for (const [index, entry] of entries.entries()) {
@@ -743,7 +748,7 @@ async function prepareToolCallEntry(
               hasPending: (kind) =>
                 kind === "wait" && inputQueue.hasPendingInput
                   ? inputQueue.hasPendingInput()
-                  : inputQueue.peek().length > 0,
+                  : inputQueue.peek().some(isInterruptingInput),
               subscribe: subscribeInput,
             }
           : undefined,

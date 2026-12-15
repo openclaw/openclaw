@@ -29,7 +29,7 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
-import type { InputProvenance } from "../../sessions/input-provenance.js";
+import type { ExecResultOccurrence, InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
@@ -123,6 +123,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
+  execResults?: readonly ExecResultOccurrence[];
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */

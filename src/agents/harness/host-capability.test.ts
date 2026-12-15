@@ -67,7 +67,10 @@ import {
   workspaceDefaults,
 } from "./host-capability.shard.test-support.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
-import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
+import {
+  execResultReceiptInjections,
+  retainBeforeToolCallForNativeHookRelay,
+} from "./host-private-capabilities.js";
 
 vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-tools.before-tool-call.js")>()),
@@ -271,6 +274,81 @@ describe("agent harness host capability", () => {
       }
     },
   );
+
+  it("omits private exec controls from external harnesses", async () => {
+    const { attempt } = await admittedAttempt("external");
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "external" });
+    try {
+      expect(host.capabilities).not.toHaveProperty("registerExecResultReceipts");
+      expect(host).not.toHaveProperty("execResults");
+    } finally {
+      host.close();
+    }
+  });
+
+  it("binds exec receipts only to the registered injection during the attempt", async () => {
+    const { attempt } = await admittedAttempt("exec-receipts");
+    const host = createAgentHarnessHostCapabilities({
+      attempt,
+      pluginId: "codex",
+      execResultReceipts: true,
+    });
+    const injection = {
+      version: 2 as const,
+      isAvailable: () => true,
+      queueMessage: async () => {},
+    };
+    const { registerReceipts: register, readOccurrences } = expectDefined(
+      host.execResults,
+      "bundled exec results",
+    );
+    try {
+      register(injection);
+      expect(execResultReceiptInjections.has(injection)).toBe(true);
+      expect(execResultReceiptInjections.has({ ...injection })).toBe(false);
+    } finally {
+      host.close();
+    }
+    expect(() => readOccurrences(undefined)).toThrow("no longer active");
+    expect(() => register({ ...injection })).toThrow("no longer active");
+  });
+
+  it("provides ordered host-decoded occurrences only for valid exec batches", async () => {
+    const { attempt } = await admittedAttempt("exec-occurrences");
+    const host = createAgentHarnessHostCapabilities({
+      attempt,
+      pluginId: "codex",
+      execResultReceipts: true,
+    });
+    try {
+      const { readOccurrences } = expectDefined(host.execResults, "bundled exec results");
+      const first = { id: "exec:a", length: 5 };
+      const second = { id: "exec:b", length: 8 };
+      const occurrences = (execResults?: unknown, sourceTool = "exec") => {
+        const provenance = { kind: "internal_system" as const, sourceTool, execResults };
+        return readOccurrences(provenance);
+      };
+      expect(occurrences([first, second])).toEqual([first, second]);
+      const yielded = { ...second, unsteered: true };
+      expect(occurrences([first, yielded])).toEqual([first, yielded]);
+      expect(occurrences([{ ...first, unsteered: "true" }])).toEqual([first]);
+      expect(occurrences()).toBeUndefined();
+      expect(occurrences([first, second], "other")).toBeUndefined();
+      for (const invalid of [
+        null,
+        first,
+        { ...second, id: "other" },
+        ...[0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1, "8"].map((length) => ({
+          id: second.id,
+          length,
+        })),
+      ]) {
+        expect(occurrences([first, invalid])).toBeUndefined();
+      }
+    } finally {
+      host.close();
+    }
+  });
 
   it("preserves trajectory flush failures", async () => {
     const failure = new Error("trajectory storage unavailable");

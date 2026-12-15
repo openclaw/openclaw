@@ -129,6 +129,7 @@ export type ReplyRunInterruptTarget = {
 };
 
 export type ReplyMessageInjectionAttempt = {
+  passiveExec?: boolean;
   targetRunId: string | undefined;
   acceptance: Promise<boolean>;
   outcome: Promise<ReplyMessageInjectionOutcome>;

@@ -76,6 +76,51 @@ describe("normalizeMessagesForLlmBoundary", () => {
     expect(captureUserMessageExcerptResolver([literal])(stamped(text))).toBe(stamped(text));
   });
 
+  it("projects a committed exec steer only once when FIFO retries after a refresh stop", () => {
+    const text = "Exec completed (code 7)";
+    const provenance = { kind: "internal_system", sourceTool: "exec" };
+    const steer = (id: string) => ({
+      ...user(text),
+      idempotencyKey: id + ":starting-run",
+      provenance,
+    });
+    const first = steer("exec:a");
+    const second = steer("exec:b");
+    const yielded = steer("exec:c");
+    const other = steer("exec:d");
+    const correction = user(text);
+    const history = [first, correction, second, yielded, other];
+    const retry = {
+      ...user([text, text, text].join("\n")),
+      idempotencyKey: "exec:a",
+      provenance: {
+        ...provenance,
+        execResults: [
+          { id: "exec:a", length: text.length },
+          { id: "exec:b", length: text.length },
+          { id: "exec:c", length: text.length, unsteered: true },
+        ],
+      },
+    };
+    const messages = [...history, retry];
+    expect(normalizeMessagesForLlmBoundary(messages)).toEqual([correction, yielded, other, retry]);
+    expect(messages).toEqual([...history, retry]);
+    expect(normalizeMessagesForLlmBoundary(history)).toEqual(history);
+    const runtimeSteer = user(text);
+    expect(
+      normalizeMessagesForLlmBoundary([runtimeSteer, retry], {
+        userTranscriptContexts: [{ runtimeMessage: runtimeSteer, transcriptMessage: first }],
+      }),
+    ).toEqual([retry]);
+    for (const unmatched of [
+      { ...retry, provenance },
+      { ...retry, idempotencyKey: "exec:unrelated" },
+      { ...retry, provenance: { ...retry.provenance, sourceTool: "other" } },
+    ]) {
+      expect(normalizeMessagesForLlmBoundary([first, unmatched])).toEqual([first, unmatched]);
+    }
+  });
+
   it.each(["text", "blocks"] as const)(
     "preserves completion provenance after context-engine reconstruction (%s)",
     (shape) => {

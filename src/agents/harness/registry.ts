@@ -117,6 +117,13 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementa
 export function resolveAgentHarnessQueueInputAdapter(
   harness: AgentHarnessImplementation,
 ): ReplyQueueInputAdapter {
+  return resolveAgentHarnessInputPolicy(harness).queueInputAdapter;
+}
+
+export function resolveAgentHarnessInputPolicy(harness: AgentHarnessImplementation): {
+  queueInputAdapter: ReplyQueueInputAdapter;
+  execResultReceipts: boolean;
+} {
   const registry = getPluginRegistryForContext();
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
   if (registration?.harness !== harness) {
@@ -131,7 +138,11 @@ export function resolveAgentHarnessQueueInputAdapter(
             plugin.rootDir === registration.rootDir,
         )
       : undefined;
-  return owner?.origin === "bundled" ? "human-and-question-permission" : "legacy-question-category";
+  const bundled = owner?.origin === "bundled";
+  return {
+    queueInputAdapter: bundled ? "human-and-question-permission" : "legacy-question-category",
+    execResultReceipts: bundled && owner.id === "codex" && harness.id === "codex",
+  };
 }
 
 export function resolveCodexAgentHarnessNativeCompaction(

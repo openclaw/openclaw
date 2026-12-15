@@ -4,6 +4,7 @@ import {
   hasInternalSteeringPreparation,
   prepareInternalSteeringMessage,
 } from "./internal-hooks.js";
+import { isInterruptingInput } from "./operator-messages.js";
 import type { AgentLoopConfig } from "./types.js";
 
 export function createStreamSteering(
@@ -41,7 +42,7 @@ export function createStreamSteering(
         return;
       }
       const messages = observer.peek();
-      if (messages.length === 0) {
+      if (!messages.some(isInterruptingInput)) {
         return;
       }
       submitted = true;

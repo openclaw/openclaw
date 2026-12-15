@@ -208,6 +208,7 @@ export function canInjectReplyMessageTarget(
       inboundAudio,
       canAdmit: _canAdmit,
       allowCollaborativeSteering: _allowCollaborativeSteering,
+      onExecResultConsumed: _onExecResultConsumed,
       ...backendOptions
     } = options ?? {};
     toolAuthorityPreparation?.compatAssertCurrent();

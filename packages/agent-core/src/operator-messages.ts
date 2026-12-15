@@ -78,6 +78,20 @@ export function isOpenClawSystemUpdateMessage(message: {
   return message.role === "custom" && message.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE;
 }
 
+export function isExecCompletionInputProvenance(value: unknown): boolean {
+  const provenance = asOptionalRecord(value);
+  return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
+}
+
+export function isInterruptingInput(message: { role: string; customType?: string }): boolean {
+  if (isOpenClawSystemUpdateMessage(message)) {
+    return false;
+  }
+  return (
+    message.role !== "user" || !isExecCompletionInputProvenance(Reflect.get(message, "provenance"))
+  );
+}
+
 export function orderSystemUpdateMessages<T extends { role: string; customType?: string }>(
   messages: T[],
 ): T[] {

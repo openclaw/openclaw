@@ -116,9 +116,9 @@ export function createCodexAttemptNotificationController(
             }
           }
           if (item?.type === "userMessage" && typeof item.clientId === "string") {
-            if (steeringQueueRef.current?.confirmConsumed(item.clientId)) {
+            steeringQueueRef.current?.confirmConsumed(item.clientId, () => {
               attemptTools.toolBridge.telemetry.finalSourceReplyDelivered = undefined;
-            }
+            });
           }
         }
         if (

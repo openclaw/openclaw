@@ -7,6 +7,9 @@ import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../test-support/message-fixtures.test-support.js";
 import {
   buildCodexContinuityCalibration,
+  codexCurrentInput,
+  formatExecSteer,
+  projectResumedExecPrompt,
   fitCodexProjectedContextForTurnStart,
   projectContextEngineAssemblyForCodex,
   resolveCodexContextEngineProjectionMaxChars,
@@ -95,6 +98,154 @@ describe("projectContextEngineAssemblyForCodex", () => {
       expect(renderedChars + groups.length * IMAGE_BLOCK_TOKENS * 4).toBeLessThanOrEqual(budget);
     },
   );
+
+  it("projects one interrupted exit while preserving identical commands and user text", async () => {
+    const prompt = "Exec completed (job, code 7)";
+    const notice = {
+      ...textMessage("user", prompt),
+      idempotencyKey: "exec:first:starting-run",
+      provenance: { kind: "internal_system", sourceTool: "exec", runId: "run" },
+    } as const;
+    const assembledMessages = [
+      notice,
+      { ...notice, idempotencyKey: "exec:second:starting-run" },
+      textMessage("user", prompt),
+      { ...notice, idempotencyKey: "exec:first" },
+    ];
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages,
+      prompt,
+      currentUserTurnIdempotencyKey: "exec:first",
+      execResultOccurrences: [{ id: "exec:first", length: prompt.length }],
+    });
+    expect(result.promptText.match(/Exec completed/g)).toHaveLength(3);
+    const otherTurn = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [notice],
+      prompt,
+      currentUserTurnIdempotencyKey: "exec:second",
+    });
+    expect(otherTurn.promptText.match(/Exec completed/g)).toHaveLength(2);
+    expect(assembledMessages).toHaveLength(4);
+  });
+
+  it("matches only the queued input for a legacy exec wake without occurrences", () => {
+    const current = codexCurrentInput({ currentUserTurnIdempotencyKey: "exec:legacy" });
+    const notice = (idempotencyKey: string) => ({ ...textMessage("user", "same"), idempotencyKey });
+    expect(current.steers).toEqual([]);
+    expect(current.includes(notice("exec:legacy"))).toBe(true);
+    expect(current.includes(notice("exec:legacy:starting-run"))).toBe(false);
+  });
+
+  it("keeps a yielded result in place when its identical sibling was steered", () => {
+    const current = codexCurrentInput({
+      currentUserTurnIdempotencyKey: "exec:a",
+      execResultOccurrences: [
+        { id: "exec:a", length: 4, unsteered: true },
+        { id: "exec:b", length: 4 },
+      ],
+    });
+    expect(current.steers).toEqual([{ length: 4 }, { clientId: "exec:b:starting-run", length: 4 }]);
+    const input = "same\nsame";
+    expect(
+      projectResumedExecPrompt(
+        input,
+        input,
+        current.steers,
+        ["a", "b"].map((id) => ({
+          type: "userMessage",
+          clientId: "exec:" + id + ":starting-run",
+          content: [
+            { type: "text", text: formatExecSteer("same", "exec:" + id + ":starting-run") },
+          ],
+        })),
+      ),
+    ).toBe("same\nUse background command result exec:b:starting-run.");
+  });
+
+  it("leaves the first result intact when it prints the second native notice", () => {
+    const b = "Exec completed (B, code 7)";
+    const a = "Exec completed (A, code 1)\n🦞\n" + b + "\nend";
+    const current = "[OpenClaw exec completion]\n" + a + "\n" + b + "\n\nContinue.";
+    const { steers } = codexCurrentInput({
+      currentUserTurnIdempotencyKey: "exec:a",
+      execResultOccurrences: [
+        { id: "exec:a", length: a.length },
+        { id: "exec:b", length: b.length },
+      ],
+    });
+    expect(
+      projectResumedExecPrompt(current, current, steers, [
+        {
+          type: "userMessage",
+          clientId: "exec:b:starting-run",
+          content: [{ type: "text", text: formatExecSteer(b, "exec:b:starting-run") }],
+        },
+      ]),
+    ).toBe(
+      "[OpenClaw exec completion]\n" +
+        a +
+        "\nUse background command result exec:b:starting-run.\n\nContinue.",
+    );
+  });
+
+  it("recognizes a later interrupted batch member and keeps unrelated identical text", async () => {
+    const text = "Exec completed (job, code 7)";
+    const prompt = [text, text].join("\n");
+    const current = {
+      currentUserTurnIdempotencyKey: "exec:a",
+      execResultOccurrences: [
+        { id: "exec:a", length: text.length },
+        { id: "exec:b", length: text.length },
+      ],
+    };
+    expect([
+      ...codexCurrentInput({ ...current, currentUserTurnIdempotencyKey: "exec:b" }).steers,
+    ]).toEqual([]);
+    const notice = (idempotencyKey: string) => ({ ...textMessage("user", text), idempotencyKey });
+    const second = notice("exec:b:starting-run");
+    const { steers } = codexCurrentInput(current);
+    const input = text + "\n" + prompt;
+    const native = (clientId: string) => ({
+      type: "userMessage",
+      clientId,
+      content: [{ type: "text", text: formatExecSteer(text, clientId) }],
+    });
+    expect(
+      projectResumedExecPrompt(input, prompt, steers, [
+        native("exec:b:starting-run"),
+        native("exec:a:starting-run"),
+      ]),
+    ).toBe(
+      text +
+        "\nUse background command result exec:a:starting-run.\nUse background command result exec:b:starting-run.",
+    );
+    const history = [native("exec:other:starting-run"), native(second.idempotencyKey)];
+    expect(projectResumedExecPrompt(input, prompt, steers, [])).toBe(input);
+    expect(
+      projectResumedExecPrompt(input, prompt, steers, [...history, ...history]).match(
+        /Exec completed/g,
+      ),
+    ).toHaveLength(2);
+    expect(
+      projectResumedExecPrompt(input, prompt, steers, [
+        ...history,
+        native("exec:a:starting-run"),
+      ]).match(/Exec completed/g),
+    ).toHaveLength(1);
+    const result = await projectContextEngineAssemblyForCodex({
+      ...current,
+      prompt,
+      assembledMessages: [
+        notice("exec:a:starting-run"),
+        second,
+        notice("exec:b"),
+        notice("exec:other:starting-run"),
+        textMessage("user", text),
+      ],
+    });
+    expect(result.promptText.match(/Exec completed/g)).toHaveLength(4);
+    expect(result.promptText).toContain(`Current user request:\n${prompt}`);
+  });
 
   it("drops a duplicate trailing current prompt from assembled history", async () => {
     const currentUserMessage = {

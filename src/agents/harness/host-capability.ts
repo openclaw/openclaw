@@ -20,6 +20,11 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import {
+  isExecCompletionInputProvenance,
+  readExecResults,
+} from "../../sessions/input-provenance.js";
+import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.backend-contracts.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -87,6 +92,7 @@ import {
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
+  execResultReceiptInjections,
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
   registerAgentHarnessTtsProvenanceTransferCapability,
@@ -788,6 +794,22 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   });
   return {
     capabilities,
+    ...(params.execResultReceipts
+      ? {
+          execResults: Object.freeze({
+            registerReceipts(injection: ReplyBackendMessageInjectionV2) {
+              assertActive();
+              execResultReceiptInjections.add(injection);
+            },
+            readOccurrences(provenance: unknown) {
+              assertActive();
+              return isExecCompletionInputProvenance(provenance)
+                ? readExecResults(provenance)
+                : undefined;
+            },
+          }),
+        }
+      : {}),
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
     setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
       toolPolicyScope = scope;

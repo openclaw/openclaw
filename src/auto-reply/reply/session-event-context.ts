@@ -230,6 +230,7 @@ export function buildSessionEventContext(params: {
     SessionEventOptions,
     | "source"
     | "sourceTurnId"
+    | "execResults"
     | "internalPluginId"
     | "sourceRunId"
     | "completedToolCall"
@@ -271,6 +272,9 @@ export function buildSessionEventContext(params: {
     InputProvenance: {
       kind: "internal_system",
       sourceTool: automation ? CRON_EXECUTION_SOURCE_TOOL : options.source,
+      ...(options.source === "exec" && options.execResults
+        ? { execResults: options.execResults }
+        : {}),
       ...(options.source === "plugin" && options.internalPluginId
         ? { internalPluginId: options.internalPluginId }
         : {}),

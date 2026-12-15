@@ -73,7 +73,11 @@ export function queueDetachedEmbeddedAgentMessage(
     ) {
       return false;
     }
-    const { toolAuthorityOverlay, ...preparedOptions } = options ?? { steeringMode: "all" };
+    const {
+      toolAuthorityOverlay,
+      onExecResultConsumed: _onExecResultConsumed,
+      ...preparedOptions
+    } = options ?? { steeringMode: "all" };
     backendOptions = preparedOptions;
     if (toolAuthorityOverlay) {
       backendOptions.toolAuthorityFingerprint =
