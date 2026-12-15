@@ -492,7 +492,9 @@ function* projectSessionPatchSteps(
         : previousModel &&
           createAgentPatchedSessionModelFallback({
             ...previousModel,
-            entry: { ...next, fastMode: existing?.fastMode },
+            entry: existing?.subscriptionOnly
+              ? existing
+              : { ...next, fastMode: existing?.fastMode },
             ts: now,
           })
       : undefined;

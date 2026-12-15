@@ -176,6 +176,14 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
             const failed = resolveSessionModelRef(cfg, entry, agentId);
             note = `System note: model ${failed ? `${failed.provider}/${failed.model}` : "selection"} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;
             return {
+              ...(marker.prevSubscription
+                ? {
+                    subscriptionOnly: true,
+                    agentRuntimeOverride: marker.prevSubscription.agentRuntimeOverride,
+                    agentRuntimeOverrideSource: marker.prevSubscription.agentRuntimeOverrideSource,
+                    nativeRuntimeConsent: marker.prevSubscription.nativeRuntimeConsent,
+                  }
+                : {}),
               model: marker.prevModel,
               modelProvider: marker.prevProvider,
               modelOverride: marker.prevModelOverride,
