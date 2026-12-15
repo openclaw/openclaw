@@ -1001,29 +1001,29 @@ describe("preparing the selected Git release", () => {
       const retry = invoker === "nested receipt";
       const pin = { runningRoot, sha: fixture.targetSha, restart: retry, yes: unknownVersion };
       if (invoker === "nested retry") {
-        const rename = fs.rename;
-        const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
-        for (const file of [canonicalSlot, launcher]) {
-          const failure = vi
-            .spyOn(fs, "rename")
-            .mockImplementation((source, destination) =>
-              destination === file
-                ? Promise.reject(new Error("Cannot rename"))
-                : rename(source, destination),
-            );
-          const result = await prepare().finally(() => failure.mockRestore());
-          expect(result.status).toBe("failed");
-          if (file === launcher) {
-            expect(result).toMatchObject({ message: expect.stringContaining("was not queued") });
-            previousOnRetry = await fs.realpath(canonicalSlot);
+        const symlink = fs.symlink;
+        const competing = vi.spyOn(fs, "symlink").mockImplementation(async (target, file, type) => {
+          if (path.dirname(String(file)) === fixture.prefix) {
+            await symlink(fixture.updater, canonicalSlot, "junction");
           }
-          expect(await readTrial()).toBeNull();
-          expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
-          expect(await checkoutVersion()).toBe("source-checkout");
-        }
-        expect(await fs.readdir(fixture.prefix)).not.toEqual(
-          expect.arrayContaining([expect.stringMatching(/^.openclaw.release-link-/u)]),
-        );
+          return symlink(target, file, type);
+        });
+        expect((await prepare().finally(() => competing.mockRestore())).status).toBe("failed");
+        expect(await fs.realpath(canonicalSlot)).toBe(fixture.updater);
+        expect(await readTrial()).toBeNull();
+        await fs.unlink(canonicalSlot);
+        const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+        await fs.mkdir(launcher);
+        const result = await prepare();
+        await fs.rmdir(launcher);
+        expect(result).toMatchObject({
+          status: "failed",
+          message: expect.stringContaining("was not queued"),
+        });
+        previousOnRetry = await fs.realpath(canonicalSlot);
+        expect(await readTrial()).toBeNull();
+        expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
+        expect(await checkoutVersion()).toBe("source-checkout");
       }
       if (retry) {
         vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(new Error("No receipt"));

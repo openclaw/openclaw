@@ -231,16 +231,20 @@ async function selectNestedGitRelease() {
   return release;
 }
 
-it.each(["canonical", "nested", "historical"])(
+it("does not prepare a symbolic revision as a local nested pin", async () => {
+  await selectNestedGitRelease();
+  const { resolveLocalGitPin } = await import("./target.js");
+  await expect(resolveLocalGitPin({ sha: "HEAD~1", restart: true })).resolves.toBeUndefined();
+});
+
+it.each(["canonical", "nested"])(
   "keeps the %s Gateway in charge of nonlocal SHA requests and their timeout",
   async (layout) => {
-    const sha = layout === "historical" ? "HEAD~1" : "a".repeat(40);
+    const sha = "a".repeat(40);
     if (layout === "nested") {
       const selected = await selectNestedGitRelease();
       await fs.mkdir(path.join(selected, "src", "update"), { recursive: true });
       await fs.writeFile(path.join(selected, "src", "update", "check-release.ts"), "");
-    } else if (layout === "historical") {
-      await selectNestedGitRelease();
     }
     const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
     const request = { json: true, restart: true, runningRoot: root, sha, timeoutMs: 5_000 };
@@ -255,7 +259,7 @@ it.each(["canonical", "nested", "historical"])(
     const { timeoutMs } = sent[0] as { timeoutMs: number };
     expect(timeoutMs).toBeGreaterThan(0);
     expect(timeoutMs).toBeLessThanOrEqual(5_000);
-    expect(validateUpdateRunParams(sent[0])).toBe(layout !== "historical");
+    expect(validateUpdateRunParams(sent[0])).toBe(true);
   },
 );
 

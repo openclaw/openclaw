@@ -263,12 +263,7 @@ export async function switchLink(target: string, prefix = resolvePrefix(), expec
   const slot = path.join(prefix, "openclaw");
   const current = await fs.lstat(slot).catch(ignoreMissingPath);
   if (!current) {
-    const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
-    await fs.symlink(path.resolve(prefix, target), temporary, "junction");
-    await fs.rename(temporary, slot).catch(async (error: unknown) => {
-      await fs.unlink(temporary).catch(() => undefined);
-      throw error;
-    });
+    await fs.symlink(path.resolve(prefix, target), slot, "junction");
     await syncDirectoryIfSupported(prefix);
     return;
   }
