@@ -527,7 +527,8 @@ async function runGuidedOnboardingFlow(
         ),
       );
       applyProgress.stop();
-      if (applied.lines.length > 0) {
+      // The service failure is also present in the notes. Render it once, redacted, below.
+      if (applied.lines.length > 0 && !(opts.skipUi && applied.gateway.status === "failed")) {
         await prompter.note(applied.lines.join("\n"), t("wizard.guided.localSetupTitle"));
       }
       if (!applied.workspaceReady) {

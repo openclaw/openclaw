@@ -723,6 +723,7 @@ describe("runGuidedOnboarding", () => {
     {
       name: "Gateway",
       result: {
+        lines: [`Gateway service: Authorization: Bearer ${fixtureToken}`],
         gateway: {
           status: "failed" as const,
           error: `Gateway service install failed. Authorization: Bearer ${fixtureToken}`,
@@ -763,6 +764,7 @@ describe("runGuidedOnboarding", () => {
     expect(output).toContain("openclaw onboard --skip-ui` with your other setup options");
     expect(output).toContain("Omit --reset and --reset-scope to resume setup");
     expect(output).not.toContain(fixtureToken);
+    expect(JSON.stringify(vi.mocked(prompter.note).mock.calls)).not.toContain(fixtureToken);
     expect(deps.activate).toHaveBeenCalledOnce();
     expect(applySetup).toHaveBeenCalledOnce();
     expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
