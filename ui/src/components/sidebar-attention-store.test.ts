@@ -294,21 +294,26 @@ describe("sidebar attention source publication", () => {
       true,
     );
     const attention = activate(harness);
-    const select = async (profileId: string, rejected: boolean) => {
-      status.personalAccounts = [{ profileId, reconnect: rejected ? reconnect : undefined }];
+    const select = async (
+      account: NonNullable<ModelAuthStatusResult["personalAccounts"]>[number],
+    ) => {
+      status.personalAccounts = [account];
       invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
       harness.emitEvent("chat.metadata.changed", { authChanged: true });
       await settleRefresh();
     };
     await waitLabels("OpenAI");
     attention.dismiss(attention.entries[0]!.dismissal!);
-    await select("second", false);
-    await select("first", true);
+    await select({ profileId: "second" });
+    await select(failed);
     expectLabels();
-    await select("second", true);
+    await select({ profileId: "first", reconnectUnavailable: true });
+    await select(failed);
+    expectLabels();
+    await select({ profileId: "second", reconnect });
     expectLabels("OpenAI");
-    await select("first", false);
-    await select("first", true);
+    await select({ profileId: "first" });
+    await select(failed);
     expectLabels("OpenAI");
   });
 

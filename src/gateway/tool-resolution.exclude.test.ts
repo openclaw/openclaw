@@ -186,6 +186,22 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     },
   );
 
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's prompt narrowing (%s) to mediated exec construction",
+    async (sessionEventSteerNarrowed) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerNarrowed?.()).toBe(sessionEventSteerNarrowed);
+      }
+    },
+  );
+
   it("keeps owner-only core tools visible only for owner loopback callers", async () => {
     const names = ["read", "sessions_spawn", "automations", "gateway", "plugins", "nodes"];
     createTools.mockReturnValueOnce(names.map(makeTool)).mockReturnValueOnce(names.map(makeTool));

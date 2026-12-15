@@ -482,7 +482,7 @@ describe("models.authStatus", () => {
         role: null,
         githubLogin: null,
         isCurrent: () => true,
-        readSource: () => ({ path: "/tmp/unused", env: process.env }),
+        readSource: () => ({ path: "/tmp/unused", env: { OPENCLAW_STATE_DIR: "/tmp" } }),
       });
       vi.spyOn(profileReads, "readPersonalCatalogProfiles").mockResolvedValue({
         links,
@@ -495,7 +495,7 @@ describe("models.authStatus", () => {
       expect(firstRespondCall(opts)?.[1]?.personalAccounts).toEqual([
         available
           ? { ...account, reconnect: { provider: "openai", displayName: "OpenAI", type: "oauth" } }
-          : account,
+          : { ...account, reconnectUnavailable: true },
       ]);
     },
   );

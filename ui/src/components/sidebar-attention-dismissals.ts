@@ -210,8 +210,9 @@ export function reconcileSidebarAttentionDismissals(params: {
       return !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
     }
     if (signature.startsWith("personal:")) {
-      return !scope.modelAuthStatus?.personalAccounts?.some(({ profileId }) =>
-        signature.startsWith(accountScope("personal", profileId)),
+      return !scope.modelAuthStatus?.personalAccounts?.some(
+        ({ profileId, reconnectUnavailable }) =>
+          !reconnectUnavailable && signature.startsWith(accountScope("personal", profileId)),
       );
     }
     return (

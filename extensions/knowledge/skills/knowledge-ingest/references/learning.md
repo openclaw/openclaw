@@ -142,5 +142,9 @@ completed path with the same hash is already covered. Leave all originals intact
    `end_line`. For previously retained files, use `evidence.source` as `source`
    in place of `filePath`.
    In both cases, complete with the original path and hash and the final page’s `readReceipt`.
-5. Follow each `nextAction`. Finish the other files if a source cannot be read
+5. Follow each `nextAction`. When it requests a saved-memory import, call
+   `knowledge_memory_import_progress` with `{"operation":"import_lancedb"}`.
+   Knowledge copies the selected agent’s saved rows directly. Do not supply claims,
+   excerpts or workspace files in that call. Keep any recovery instructions in the final report.
+   Finish the other files if a source cannot be read
    and report the gap. End with `done` only when all selected files are accounted for.

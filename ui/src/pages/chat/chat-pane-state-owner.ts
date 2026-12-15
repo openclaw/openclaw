@@ -699,7 +699,12 @@ export abstract class ChatPaneStateOwner {
   protected abstract reconcileWaitingApprovalSnapshot(
     approvalQueue?: ApplicationContext["overlays"]["snapshot"]["approvalQueue"],
   ): boolean;
-  protected abstract publishHeaderError(error: unknown, owner?: string, expected?: boolean): void;
+  protected abstract publishHeaderError(
+    error: unknown,
+    owner?: string,
+    expected?: boolean,
+    dashboardDefault?: string,
+  ): void;
   protected abstract probeSessionDiscussion(sessionKey: string): Promise<void>;
   protected abstract initialProgressCardTarget():
     | ReturnType<typeof resolveUiConversationIdentity>

@@ -159,7 +159,8 @@ and the picker waits for your next choice. Cancellation stops the attempt withou
 trying another provider.
 
 The provider picker includes installed and installable official providers.
-Choose **More…** for additional provider groups; regions, plans, and auth methods
+Choose **More…** to search every available provider group, including the ones
+on the first screen; regions, plans, and auth methods
 then appear in a second menu. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a

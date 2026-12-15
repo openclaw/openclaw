@@ -75,6 +75,7 @@ import {
   sendAcpCompact,
 } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 import {
   denyPermissionOnce,
@@ -82,6 +83,7 @@ import {
   resolveAcpPermissionRequest,
 } from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { resolveVibeMistralModelId } from "./vibe-model.js";
 
 type ToolLoopback = NonNullable<
   Awaited<
@@ -497,6 +499,7 @@ export async function runAcpHarnessAttempt(params: {
   if (!agentId || !sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
+  const ownerAgentId: string = agentId;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
   const fullAccess =
@@ -817,13 +820,34 @@ export async function runAcpHarnessAttempt(params: {
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
   ) {
     let mcpServers = expected?.mcpServers;
-    const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+    async function attachTools() {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+    }
+    const toolsAtCreation = params.agent === "vibe" && !expected;
+    if (toolsAtCreation) {
+      await attachTools();
+    }
+    const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
       },
       agentId,
-      sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
+      sessionKey: contained ? `${harnessKey}:contained` : harnessKey,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
@@ -847,6 +871,11 @@ export async function runAcpHarnessAttempt(params: {
     if (expected && supportsToolAttachment !== (mcpServers !== undefined)) {
       throw sessionChanged();
     }
+    if (toolsAtCreation && !supportsToolAttachment) {
+      await closeLoopback();
+      mcpServers = undefined;
+      assertActive();
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const lastRequestId = lastRecordedRequestId(status.lastRequestId);
@@ -856,9 +885,21 @@ export async function runAcpHarnessAttempt(params: {
     if (contained) {
       await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
     }
-    const modelChanged = status.models?.currentModelId !== input.modelId;
+    const nativeModelId =
+      params.agent === "vibe" && input.provider === "mistral"
+        ? resolveVibeMistralModelId(
+            input.modelId,
+            status.models?.availableModels?.map(({ modelId }) => modelId) ?? [],
+          )
+        : input.modelId;
+    if (!nativeModelId) {
+      throw new Error(
+        `${params.label} does not advertise mistral/${input.modelId}. Refresh models and choose an advertised model.`,
+      );
+    }
+    const modelChanged = status.models?.currentModelId !== nativeModelId;
     if (modelChanged) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+      await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
     }
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
@@ -874,7 +915,7 @@ export async function runAcpHarnessAttempt(params: {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      const levels = selected.models?.currentModelId === input.modelId ? option?.values : undefined;
+      const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
       if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
         const hint = levels?.length
           ? `Choose one of: ${levels.join(", ")}.`
@@ -900,22 +941,10 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    if (supportsToolAttachment && !expected) {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
+    if (supportsToolAttachment && !expected && (!toolsAtCreation || lastRequestId)) {
+      if (!toolsAtCreation) {
+        await attachTools();
+      }
       await runtime.close({
         handle,
         reason: "native-tools-reattach",
@@ -995,6 +1024,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     assertActive();
     const { lastRequestId } = prepared;
+    const resumed = !lastRequestId && prepared.status.sessionOrigin === "resume";
     let previousIndex = -1;
     let interrupted = false;
     if (lastRequestId) {
@@ -1033,10 +1063,11 @@ export async function runAcpHarnessAttempt(params: {
     const bootstrapAppended =
       systemPromptAppend !== undefined &&
       !lastRequestId &&
+      !resumed &&
       (await runtime.advertisesSystemPromptAppend({ handle: prepared.handle }));
     assertActive();
     const bootstrap =
-      !lastRequestId && !bootstrapAppended
+      !lastRequestId && !resumed && !bootstrapAppended
         ? (sessionBootstrap ?? (await resolveBootstrap()))
         : undefined;
     const toolNames = loopback?.toolNames ?? [];
@@ -1132,6 +1163,7 @@ export async function runAcpHarnessAttempt(params: {
     // context and the missed-history budget.
     const switched =
       lastRequestId ||
+      resumed ||
       handoffRoute ||
       (input.contextEngine && input.contextEngine.info.id !== "legacy")
         ? undefined
@@ -1156,18 +1188,23 @@ export async function runAcpHarnessAttempt(params: {
       promptTokenRoom - estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const previous =
       switched?.messages ??
-      (!lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
-          ? []
-          : await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
-        : buildReplayMessages(
-            entries,
-            previousIndex,
-            admission?.entryId,
-            lastRequestId && interrupted
-              ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
-              : undefined,
-          )
+      (resumed
+        ? []
+        : !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+          ? !handoffRoute && (textAllowanceBytes <= 0 || textAllowanceTokens <= 0)
+            ? []
+            : await input.hostCapabilities.prepareBoundedSeed({
+                assertCurrent: assertActive,
+                signal,
+              })
+          : buildReplayMessages(
+              entries,
+              previousIndex,
+              admission?.entryId,
+              lastRequestId && interrupted
+                ? collectSteersReceivedByRequest(entries, previousIndex, lastRequestId)
+                : undefined,
+            )
       ).filter(excludeCurrent);
     const handoffContext = handoffRoute
       ? await assembleHandoffContext({
