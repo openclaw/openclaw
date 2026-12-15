@@ -47,11 +47,18 @@ export function describeSnapshotFields(
       if (!(element instanceof Element)) {
         return null;
       }
-      if (
-        policy.visibleOnly &&
-        !Element.prototype.checkVisibility.call(element, { visibilityProperty: true })
-      ) {
-        return undefined;
+      if (policy.visibleOnly) {
+        let visible: boolean;
+        try {
+          visible = Element.prototype.checkVisibility.call(element, { visibilityProperty: true });
+        } catch {
+          visible =
+            element.getClientRects().length > 0 &&
+            getComputedStyle(element).visibility === "visible";
+        }
+        if (!visible) {
+          return undefined;
+        }
       }
       const type = Element.prototype.getAttribute.call(element, "type");
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);

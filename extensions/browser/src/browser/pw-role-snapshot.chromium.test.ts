@@ -617,12 +617,29 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const revealed = await capture();
           expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
           expect(revealed.snapshot).toContain('button "Email us"');
-          await page.evaluate(() => {
+          await page.setContent(
+            '<input type=password style="pointer-events:none" value="SECRET-PIN"><button>Copy SECRET-PIN</button><input type=password hidden><input autocomplete="one-time-code" style="pointer-events:none" value="654321"><button>Copy 654321</button>',
+          );
+          const restoreVisibility = await page.evaluateHandle(() => {
+            const original = Object.getOwnPropertyDescriptors(Element.prototype).checkVisibility;
             Element.prototype.checkVisibility = () => {
               throw new Error("Visibility unavailable");
             };
+            return () => {
+              Object.defineProperty(Element.prototype, "checkVisibility", original);
+            };
           });
-          expect(JSON.stringify(await capture())).not.toContain("654321");
+          expect(JSON.stringify(await capture())).not.toMatch(/654321|SECRET-PIN/);
+          await restoreVisibility.evaluate((restore) => restore());
+          await restoreVisibility.dispose();
+          await page
+            .locator("input")
+            .first()
+            .evaluate((input) => input.setAttribute("type", "text"));
+          expect(JSON.stringify(await capture())).not.toMatch(/654321|SECRET-PIN/);
+          expect(
+            await page.locator("input[hidden]").getAttribute("data-openclaw-password"),
+          ).toBeNull();
         },
       );
     }, 30_000);

@@ -563,6 +563,7 @@ describe("chrome MCP page parsing", () => {
     const controller = new AbortController();
     let calls = 0;
     let cancel = false;
+    let allStale = false;
     const { targets } = await setupSnapshotSession({
       take_snapshot: () =>
         snapshotResult(
@@ -584,7 +585,7 @@ describe("chrome MCP page parsing", () => {
           return textResult("cancelled", true);
         }
         const args = call.arguments?.args;
-        if (!Array.isArray(args) || args.includes("0")) {
+        if (allStale || !Array.isArray(args) || args.includes("0")) {
           return textResult("element no longer exists", true);
         }
         return textResult(
@@ -606,6 +607,18 @@ describe("chrome MCP page parsing", () => {
       /Cancelled snapshot/,
     );
     expect(calls).toBe(14);
+
+    calls = 0;
+    allStale = true;
+    cancel = false;
+    const recovered = await takeChromeMcpSnapshot(target);
+    expect(calls).toBe(33);
+    expect(
+      recovered.children?.slice(0, 64).every((node) => node.value === REDACTED_FIELD_VALUE),
+    ).toBe(true);
+    expect(recovered.children?.at(-1)?.name).toBe("Continue");
+    expect(recovered.children?.[63]?.id).toMatch(/^mcp-ref:/);
+    expect(JSON.stringify(recovered)).not.toContain("Email");
   });
 
   it("wraps deeply nested snapshot refs without recursive traversal", async () => {

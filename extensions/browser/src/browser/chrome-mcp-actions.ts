@@ -106,11 +106,8 @@ async function redactChromeMcpSensitiveFieldValues(
           throw error;
         }
       }
-      if (uids.length === 1) {
-        return [null];
-      }
-      if (retries < 2) {
-        throw new Error("Browser controls changed during inspection. Retry the snapshot.");
+      if (uids.length === 1 || retries < 2) {
+        return uids.map(() => null);
       }
       retries -= 2;
       const mid = Math.floor(uids.length / 2);
