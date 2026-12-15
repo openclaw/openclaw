@@ -88,7 +88,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "signInNoticeTarget"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -188,6 +191,15 @@ export function applyJobResult(
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  const resolveRetry = () =>
+    resolveTransientCronRetryDecision({
+      error: result.error,
+      errorClassification: result.errorClassification,
+      lastErrorReason: job.state.lastErrorReason,
+      executionStarted: result.executionStarted,
+      hadPotentialSideEffects: result.hadPotentialSideEffects,
+      consecutiveErrors: job.state.consecutiveErrors,
+    });
   const computeNaturalNext = (
     restartInterval: boolean,
     fromMs = Math.max(result.endedAt, retryFloorMs - 1),
@@ -386,13 +398,7 @@ export function applyJobResult(
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
       } else if (result.status === "error") {
-        const retryDecision = resolveTransientCronRetryDecision({
-          error: result.error,
-          errorClassification: result.errorClassification,
-          lastErrorReason: job.state.lastErrorReason,
-          executionStarted: result.executionStarted,
-          consecutiveErrors: job.state.consecutiveErrors,
-        });
+        const retryDecision = resolveRetry();
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
@@ -467,13 +473,7 @@ export function applyJobResult(
         job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
-      const retryDecision = resolveTransientCronRetryDecision({
-        error: result.error,
-        errorClassification: result.errorClassification,
-        lastErrorReason: job.state.lastErrorReason,
-        executionStarted: result.executionStarted,
-        consecutiveErrors: job.state.consecutiveErrors,
-      });
+      const retryDecision = resolveRetry();
       const holdsForRetry =
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
@@ -487,7 +487,11 @@ export function applyJobResult(
           normalNext =
             paced !== undefined && paced >= retryFloorMs
               ? paced
-              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+              : computeNaturalNext(
+                  retryDecision.retryable ||
+                    result.hadPotentialSideEffects === true ||
+                    previousConsecutiveErrors > 0,
+                );
           normalNextComputed = true;
         }
         return normalNext;

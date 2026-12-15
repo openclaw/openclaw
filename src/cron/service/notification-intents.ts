@@ -27,6 +27,8 @@ export type CronNotificationJob = Pick<
   | "wakeMode"
   | "owner"
 > & {
+  noticeSessionKey?: string;
+  noticeRetry?: { destinationHash?: string };
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
@@ -72,6 +74,28 @@ export function resolveCronNotificationQueueOwner(
   return { agentId, sessionKey };
 }
 
+export function resolveCronOwnerNoticeTarget(
+  job: CronNotificationJob,
+  defaultAgentId: string | undefined,
+  resolveTarget?: (owner: { agentId?: string; sessionKey?: string }) => {
+    agentId?: string;
+    sessionKey?: string;
+  },
+) {
+  const owner = resolveCronNotificationQueueOwner(job, "auto-disabled");
+  owner.agentId ??= defaultAgentId;
+  const { agentId, sessionKey } = resolveTarget?.(owner) ?? owner;
+  if (
+    !agentId ||
+    !sessionKey ||
+    (owner.agentId && agentId !== owner.agentId) ||
+    (owner.sessionKey && sessionKey !== owner.sessionKey)
+  ) {
+    throw new Error("Automation notice destination is unavailable.");
+  }
+  return { agentId, sessionKey };
+}
+
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
   directPolicy?: CronDelivery["directPolicy"];
@@ -97,6 +121,15 @@ export function resolveCronFailureAlertSessionRoute(
   });
   if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
     return { sessionKey };
+  }
+  if (job.noticeSessionKey) {
+    const key = job.noticeSessionKey;
+    return {
+      sessionKey: key,
+      conversationKey: key,
+      sourceConversation:
+        job.sourceConversation?.sessionKey === key ? job.sourceConversation : undefined,
+    };
   }
   const source = job.sourceConversation;
   const sourceKey = source?.sessionKey.trim();
@@ -135,7 +168,7 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
-  plainOnly?: true;
+  plainOnly?: true | "owner";
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

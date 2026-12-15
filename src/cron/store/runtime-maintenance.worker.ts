@@ -185,6 +185,14 @@ export function recordCronFailureAlertOutcomeInWorker(
         job.state.lastFailureNotificationId === input.notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";
       if (job && row && ownsCycle) {
+        if (
+          job.state.failureAlertIncident &&
+          input.outcome.status === "not-delivered" &&
+          input.outcome.noticeDestinationHash
+        ) {
+          job.state.failureAlertIncident.noticeDestinationHash ??=
+            input.outcome.noticeDestinationHash;
+        }
         job.state.lastFailureNotificationDelivered = input.outcome.delivered;
         job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
         job.state.lastFailureNotificationDeliveryError = input.outcome.error;

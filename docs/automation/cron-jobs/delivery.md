@@ -235,7 +235,7 @@ A timed one-shot job that ends after a permanent failure or exhausted retries no
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
 
-If the last alert was confirmed **Not delivered**, the next qualifying failure of the same incident retries only the transport within the quiet period. It does not repeat the in-app fallback or restart owner repair. **Delivered** and **Unknown** outcomes keep the existing incident quieting.
+If the last alert was confirmed **Not delivered**, the next qualifying failure of the same incident retries only the transport within the quiet period. It does not repeat the in-app fallback or restart owner repair. A direct owner notice stays visible in the conversation even if the external channel refuses it. Its retry requires the same verified channel, account, recipient, and thread. If the original destination is missing or has changed, OpenClaw does not resend the notice. **Delivered** and **Unknown** outcomes keep the existing incident quieting.
 
 This retry does not replay historical alerts or reconstruct non-delivery facts that older runs already cleared. An intervening run that requests no alert can also clear the fact needed for this retry.
 

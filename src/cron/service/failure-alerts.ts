@@ -27,8 +27,10 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
+import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type {
   CronCompletionStatus,
   CronDeliveryTrace,
@@ -43,6 +45,7 @@ import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
+  type CronNotificationJob,
   type CronNotificationIntent,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
@@ -263,7 +266,7 @@ export function resolveFailureAlert(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-type FailureAlertSignal = Required<FailureAlertIncident>;
+type FailureAlertSignal = Required<Pick<FailureAlertIncident, "scope" | "signature">>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -408,13 +411,16 @@ function requestFailureNotification(
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
   previousAlertNotDelivered = false,
+  alternateSignature?: string,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
+  const previousSignature = job.state.failureAlertIncident?.signature?.split("~")[0];
   const sameFailure =
-    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+    previousSignature === incident.signature ||
+    (alternateSignature !== undefined && previousSignature === alternateSignature);
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
@@ -499,6 +505,8 @@ function maybeEmitFailureAlert(
     errorReason?: FailoverReason;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
+    hadPotentialSideEffects?: boolean;
+    signInNoticeTarget?: CronRunFinalizationOutcome["signInNoticeTarget"];
     consecutiveCount: number;
     streakCount?: number;
     delivery?: CronDeliveryTrace;
@@ -520,46 +528,27 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const alertConfig = params.alertConfig;
+  const sessionSignIn =
+    !params.alertConfig &&
+    params.status === "error" &&
+    isSignInFailure(params.errorReason) &&
+    (terminal || isJobEnabled(params.job)) &&
+    params.job.failureAlert !== false &&
+    resolveCronFailureAlertDefaults(
+      resolveCronDeliveryDefaultsScope(
+        state.deps.cronConfig,
+        params.job,
+        state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+      ),
+    )?.enabled !== false;
+  const alertConfig = params.alertConfig ?? (sessionSignIn ? AGENT_SESSION_NOTICE : null);
   if (!alertConfig) {
-    if (
-      params.status === "error" &&
-      isSignInFailure(params.errorReason) &&
-      (terminal || isJobEnabled(params.job)) &&
-      params.job.failureAlert !== false &&
-      resolveCronFailureAlertDefaults(
-        resolveCronDeliveryDefaultsScope(
-          state.deps.cronConfig,
-          params.job,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        ),
-      )?.enabled !== false
-    ) {
-      const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
-      if (terminal) {
-        startFailureAlertCycle(params.job, incident, state.deps.nowMs());
-      } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
-        return;
-      }
-      params.deferredNotifications.push({
-        kind: "auto-disabled",
-        skipRepairAfterPost: true,
-        job: cronNotificationJob(params.job),
-        text: [
-          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          terminal
-            ? "This one-time run has ended; sign in, then run it again."
-            : "It stays scheduled and runs again by itself once an account is signed in.",
-          AUTH_INVALID_TOKEN_USER_TEXT,
-        ].join("\n"),
-      });
-    }
     return;
   }
   if (!terminal && params.consecutiveCount < alertConfig.after) {
     return;
   }
-  if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
+  if (params.alertConfig && params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
   const hasJobFailureDestination = [
@@ -573,23 +562,47 @@ function maybeEmitFailureAlert(
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let plainOnly =
+    params.hadPotentialSideEffects === true ||
+    params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
-    !plainOnly &&
+    params.failureNotificationDetail?.kind !== "human-owner-unavailable" &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending =
-    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  const previousSignature = params.job.state.failureAlertIncident?.signature?.split("~")[0];
+  const repairPending = previousSignature === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
+    !plainOnly &&
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
-  const incident = repair
+  const routeIncident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
+  const noticeOwner = sessionSignIn
+    ? (params.signInNoticeTarget ?? {
+        agentId: params.job.agentId ?? state.deps.defaultAgentId,
+        sessionKey: params.job.sessionKey,
+      })
+    : ownerConversation &&
+        !repair &&
+        alertConfig.mode === "announce" &&
+        !hasExplicitCronDeliveryTarget(alertConfig)
+      ? params.job.owner
+      : undefined;
+  const ownerSignature = noticeOwner
+    ? sha256Hex(
+        JSON.stringify([routeIncident.signature, noticeOwner.agentId, noticeOwner.sessionKey]),
+      )
+    : undefined;
+  let ownerNotice =
+    sessionSignIn || (params.hadPotentialSideEffects === true && ownerSignature !== undefined);
+  let noticeRetry: CronNotificationJob["noticeRetry"];
+  const incident =
+    ownerNotice && ownerSignature ? { ...routeIncident, signature: ownerSignature } : routeIncident;
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -598,17 +611,49 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlertNotDelivered && (!sessionSignIn || previousSignature === ownerSignature),
+      ownerNotice ? routeIncident.signature : ownerSignature,
     );
     if (!notification) {
       return;
     }
-    plainOnly ||= notification === "retry";
+    if (notification === "retry") {
+      plainOnly = true;
+      ownerNotice =
+        sessionSignIn || (ownerSignature !== undefined && previousSignature === ownerSignature);
+      if (ownerNotice) {
+        noticeRetry = {
+          destinationHash: params.job.state.failureAlertIncident?.noticeDestinationHash,
+        };
+      }
+    }
   }
   const job = cronNotificationJob(params.job);
+  if (noticeRetry) {
+    job.noticeRetry = noticeRetry;
+  }
+  if (sessionSignIn && !plainOnly) {
+    params.deferredNotifications.push({
+      kind: "auto-disabled",
+      skipRepairAfterPost: true,
+      job,
+      text: [
+        `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+        terminal
+          ? "This one-time run has ended; sign in, then run it again."
+          : "It stays scheduled and runs again by itself once an account is signed in.",
+        AUTH_INVALID_TOKEN_USER_TEXT,
+      ].join("\n"),
+    });
+    return;
+  }
+  if (sessionSignIn && params.signInNoticeTarget) {
+    job.agentId = params.signInNoticeTarget.agentId;
+    job.sessionKey = params.signInNoticeTarget.sessionKey;
+  }
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly ? { plainOnly: true as const } : {}),
+    plainOnly: ownerNotice ? "owner" : plainOnly || undefined,
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -625,6 +670,9 @@ function maybeEmitFailureAlert(
     runAtMs: params.runAtMs,
     route: alertConfig,
   };
+  if (params.hadPotentialSideEffects) {
+    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+  }
   if (repair) {
     params.deferredNotifications.push({
       kind: "failure-repair",
@@ -672,6 +720,8 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      hadPotentialSideEffects?: boolean;
+      signInNoticeTarget?: CronRunFinalizationOutcome["signInNoticeTarget"];
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -708,6 +758,8 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      signInNoticeTarget: params.result.signInNoticeTarget,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

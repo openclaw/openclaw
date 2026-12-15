@@ -29,7 +29,7 @@ import type {
   CronTriggerEvaluationResult,
   CronAgentExecutionPhaseUpdate,
   CronAgentExecutionStarted,
-  CronFailureNotificationDelivery,
+  CronFailureAlertOutcome,
   CronFailureNotificationDetail,
   CronEvent,
   CronJob,
@@ -231,6 +231,7 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+    onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
@@ -253,6 +254,7 @@ export type CronServiceDeps = {
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+    onPotentialSideEffects?: () => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
@@ -319,7 +321,7 @@ export type CronServiceDeps = {
     accountId?: string;
     threadId?: string | number;
     inheritSessionThread?: false;
-    onDeliverySettled: (outcome: CronFailureNotificationDelivery) => Promise<void>;
+    onDeliverySettled: (outcome: CronFailureAlertOutcome) => Promise<void>;
   }) => Promise<void>;
   failureRepairTimeoutMs?: number;
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;

@@ -21,6 +21,7 @@ import {
   finalizeAlertOutcome,
   type SendCronFailureAlert,
 } from "./failure-alerts.test-support.js";
+import { resolveCronFailureAlertSessionRoute } from "./notification-intents.js";
 import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
 import { start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
 import { finishCronRun } from "./run-history.js";
@@ -185,6 +186,177 @@ describe("cron failure alert outcome write-back", () => {
   );
 
   it.each([
+    { reason: "overloaded", destination: "agent:main:owner" },
+    { reason: "auth", destination: "agent:main:main" },
+  ] as const)(
+    "keeps the notice destination after a write and $reason",
+    async ({ reason, destination }) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "main";
+      job.delivery = { mode: "none" };
+      job.schedule = { kind: "at", at: new Date(dueAt).toISOString() };
+      job.failureAlert = undefined;
+      job.sessionKey = undefined;
+      if (reason === "overloaded") {
+        job.sessionTarget = "session:agent:main:scheduled";
+        job.owner = { agentId: "main", sessionKey: destination };
+      }
+      const send = vi.fn<SendCronFailureAlert>(async () => {});
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => endedAt,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveSessionEventTarget = ({
+        agentId,
+        sessionKey,
+      }: { agentId?: string; sessionKey?: string } = {}) => ({
+        agentId,
+        sessionKey: sessionKey ?? "agent:main:main",
+      });
+      state.deps.runCronFailureRepair = vi.fn();
+      await applyJobResultAndDrainNotifications(state, job, {
+        status: "error",
+        error: "Request failed",
+        errorClassification: { kind: "reason", reason },
+        hadPotentialSideEffects: true,
+        startedAt: dueAt,
+        endedAt,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      const [alert] = send.mock.calls[0]!;
+      expect(resolveCronFailureAlertSessionRoute(alert.job, "main", alert).conversationKey).toBe(
+        destination,
+      );
+      expect(alert.payload.text).toContain("Check what changed");
+      if (reason === "auth") {
+        expect(alert.payload.text).toContain("sign in");
+      }
+      expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+      expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["unknown", "not-delivered"] as const)(
+    "keeps a v2026.12.12 sign-in incident quiet without authorizing a retry (%s)",
+    async (status) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "ops";
+      job.owner = undefined;
+      job.sessionKey = undefined;
+      job.failureAlert = undefined;
+      job.delivery = { mode: "none" };
+      job.state.lastFailureAlertAtMs = dueAt;
+      job.state.lastFailureNotificationDeliveryStatus = status;
+      job.state.failureAlertIncident = {
+        scope: "run",
+        signature: "e11d32190c9a7543eef517ef6543a3e60e022fa6f224c81acb05580bdad4477e",
+      };
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      const send = vi.fn<SendCronFailureAlert>(async () => {});
+      let now = dueAt;
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveSessionEventTarget = () => ({
+        agentId: "ops",
+        sessionKey: "agent:ops:main",
+      });
+      for (const hours of [2, 24]) {
+        now = dueAt + hours * 3_600_000;
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(current, {
+              status: "error",
+              error: "Sign in again",
+              errorClassification: { kind: "reason" as const, reason: "auth" as const },
+            }),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        expect(send).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(hours === 2 ? 0 : 1);
+        const saved = (await loadCronStore(store.storePath)).jobs[0]!;
+        expect(saved.state.lastFailureAlertAtMs).toBe(hours === 2 ? dueAt : now);
+      }
+    },
+  );
+
+  it.each(["agent", "main session"])(
+    "does not move a failed sign-in notice to a different %s",
+    async (change) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = undefined;
+      job.owner = undefined;
+      job.sessionKey = undefined;
+      job.failureAlert = undefined;
+      job.delivery = { mode: "none" };
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await onDeliverySettled({ status: "not-delivered", delivered: false });
+      });
+      let now = dueAt;
+      let agentId = "ops";
+      let sessionKey = "agent:ops:main";
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveDefaultAgentId = () => agentId;
+      state.deps.resolveSessionEventTarget = () => ({ agentId, sessionKey });
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      for (const first of [true, false]) {
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(current, {
+              status: "error",
+              error: "Request failed",
+              errorClassification: { kind: "reason" as const, reason: "auth" as const },
+              hadPotentialSideEffects: first,
+            }),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        await Promise.all(send.mock.results.map((result) => result.value));
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].job.noticeSessionKey).toBe("agent:ops:main");
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+        now += 1_000;
+        if (change === "agent") {
+          agentId = "support";
+        }
+        sessionKey = change === "agent" ? "agent:support:main" : "agent:ops:other";
+      }
+    },
+  );
+
+  it.each([
+    ["named", "not-delivered"],
+    ["named-write", "not-delivered"],
+    ["sign-in", "not-delivered"],
+    ["sign-in", "delivered"],
+    ["sign-in", "unknown"],
+    ["post-write", "not-delivered"],
+    ["post-write", "delivered"],
+    ["post-write", "unknown"],
     ["execution", "not-delivered"],
     ["execution", "delivered"],
     ["execution", "unknown"],
@@ -200,11 +372,22 @@ describe("cron failure alert outcome write-back", () => {
       const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
       job.agentId = "main";
       job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
-      job.delivery = {
-        mode: failure === "delivery" ? "webhook" : "none",
-        to: "https://primary.example.test",
-        failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
-      };
+      const named = failure === "named" || failure === "named-write";
+      const noticeOnly =
+        failure === "post-write" || failure === "sign-in" || failure === "named-write";
+      if (named) {
+        job.sessionTarget = "session:agent:main:scheduled";
+        job.sessionKey = undefined;
+        job.state.lastFailureAlertAtMs = dueAt - 25 * 60 * 60_000;
+      }
+      job.delivery =
+        noticeOnly || named
+          ? { mode: "none" }
+          : {
+              mode: failure === "delivery" ? "webhook" : "none",
+              to: "https://primary.example.test",
+              failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
+            };
       const send = vi.fn<SendCronFailureAlert>(async (params) => {
         await params.onDeliverySettled({
           status: deliveryStatus,
@@ -216,6 +399,16 @@ describe("cron failure alert outcome write-back", () => {
         nowMs: () => now,
         sendCronFailureAlert: send,
       });
+      if (failure === "sign-in") {
+        job.owner = undefined;
+        job.sessionKey = undefined;
+        job.failureAlert = undefined;
+        state.deps.cronConfig = undefined;
+        state.deps.resolveSessionEventTarget = () => ({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+        });
+      }
       state.deps.runCronFailureRepair = vi.fn();
       await saveCronStore(store.storePath, { version: 1, jobs: [job] });
       for (let run = 0; run < 4; run++) {
@@ -230,14 +423,24 @@ describe("cron failure alert outcome write-back", () => {
             activeJobMarker: markCronJobActive(job.id),
             ...authorCronRunCompletion(
               current,
-              failure === "execution"
-                ? { status: "error", error: "same execution failure" }
-                : {
-                    status: "ok",
-                    delivered: false,
-                    deliveryAttempted: true,
-                    deliveryError: "same delivery rejection",
-                  },
+              noticeOnly || named
+                ? {
+                    status: "error",
+                    error: "Request failed",
+                    errorClassification: {
+                      kind: "reason",
+                      reason: named ? "unknown" : failure === "sign-in" ? "auth" : "overloaded",
+                    },
+                    hadPotentialSideEffects: noticeOnly && (failure === "post-write" || run === 0),
+                  }
+                : failure === "execution"
+                  ? { status: "error", error: "same execution failure" }
+                  : {
+                      status: "ok",
+                      delivered: false,
+                      deliveryAttempted: true,
+                      deliveryError: "same delivery rejection",
+                    },
             ),
             startedAt: now,
             endedAt: now + 10,
@@ -246,8 +449,21 @@ describe("cron failure alert outcome write-back", () => {
         await Promise.all(send.mock.results.map((result) => result.value));
         const attempts = initialStatus === "not-delivered" ? Math.min(run + 1, 3) : 1;
         expect(send).toHaveBeenCalledTimes(attempts);
+        if (named) {
+          const [alert] = send.mock.calls[attempts - 1]!;
+          expect(resolveCronFailureAlertSessionRoute(alert.job, "main", alert).sessionKey).toBe(
+            failure === "named" ? "agent:main:scheduled" : "agent:main:owner",
+          );
+        }
+        if (failure === "sign-in") {
+          const [alert] = send.mock.calls[attempts - 1]!;
+          expect(
+            resolveCronFailureAlertSessionRoute(alert.job, "main", alert).conversationKey,
+          ).toBe("agent:main:main");
+          expect(alert.payload.text).toContain("sign in");
+        }
         expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
-          initialStatus === "not-delivered" ? 1 : 0,
+          initialStatus === "not-delivered" && !noticeOnly ? 1 : 0,
         );
         expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
         expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureAlertAtMs).toBe(

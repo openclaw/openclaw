@@ -316,6 +316,52 @@ it("routes required delivery failure outside the failed topic", async () => {
   );
 });
 
+it.each([
+  {
+    name: "configured group matching the primary route",
+    delivery: { ...primaryDelivery, to: "telegram:-100123" },
+    destination: { ...failureDestination, to: "telegram:-100123", threadId: 42 },
+    expected: { ...failureDestination, to: "telegram:-100123", threadId: 42 },
+  },
+  {
+    name: "inherited direct-message block",
+    delivery: { mode: "announce", channel: "last", directPolicy: "block" },
+    destination: undefined,
+    expected: { channel: "last", directPolicy: "block" },
+  },
+] as const)(
+  "preserves $name when a write forbids repair",
+  async ({ delivery, destination, expected }) => {
+    const wake = vi.fn(async () => ({ ok: true as const }));
+    const repair = vi.fn(async () => {});
+    const { apply, drain, send } = routingFixture(
+      {
+        agentId: "main",
+        owner: { agentId: "main", sessionKey: "agent:main:owner" },
+        schedule: { kind: "at", at: new Date(1000).toISOString() },
+        delivery,
+      },
+      {
+        cronConfig: { failureAlert: { enabled: true, after: 1, ...destination } },
+        enqueueSessionEvent: wake,
+        runCronFailureRepair: repair,
+      },
+    );
+    apply({
+      status: "error",
+      error: "Request failed",
+      errorClassification: { kind: "reason", reason: "overloaded" },
+      hadPotentialSideEffects: true,
+      startedAt: 1000,
+      endedAt: 2000,
+    });
+    await drain();
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected));
+    expect(wake).not.toHaveBeenCalled();
+    expect(repair).not.toHaveBeenCalled();
+  },
+);
+
 it("does not wake the owner's session when a plain refusal alert has no transport", async () => {
   const wake = vi.fn(async () => ({ ok: true as const }));
   const repair = vi.fn(async () => {});

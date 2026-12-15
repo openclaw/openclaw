@@ -168,6 +168,26 @@ describe("resolveTransientCronRetryDecision", () => {
   );
 
   it.each(["at", "every"] as const)(
+    "keeps the overload reason without repeating possible side effects for %s jobs",
+    async (scheduleKind) => {
+      const job = makeJob(scheduleKind);
+      await executeAndApply(job, {
+        runIsolatedAgentJob: async () => ({
+          status: "error",
+          error: "Request failed",
+          errorClassification: { kind: "reason", reason: "overloaded" },
+          hadPotentialSideEffects: true,
+        }),
+      });
+      expect(job.state.lastErrorReason).toBe("overloaded");
+      expect(job.enabled).toBe(scheduleKind === "every");
+      expect(job.state.nextRunAtMs).toBe(
+        scheduleKind === "every" ? startedAt + 60 * 60_000 : undefined,
+      );
+    },
+  );
+
+  it.each(["at", "every"] as const)(
     "retries provider-attributed overload for %s jobs",
     async (scheduleKind) => {
       const job = makeJob(scheduleKind);

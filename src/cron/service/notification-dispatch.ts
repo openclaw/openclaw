@@ -3,11 +3,12 @@ import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
-import type { CronFailureNotificationDelivery } from "../types.js";
+import type { CronFailureAlertOutcome } from "../types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
   resolveCronNotificationQueueOwner,
+  resolveCronOwnerNoticeTarget,
   type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
@@ -103,7 +104,7 @@ type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
+  outcome: CronFailureAlertOutcome,
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {
@@ -174,9 +175,31 @@ async function transportFailureAlert(
     await enqueueCronNotification(state, params, routing);
     return;
   }
+  let job = params.job;
+  if (params.plainOnly === "owner") {
+    try {
+      const target = resolveCronOwnerNoticeTarget(
+        job,
+        routing.defaultAgentId,
+        state.deps.resolveSessionEventTarget,
+      );
+      job = { ...job, agentId: target.agentId, noticeSessionKey: target.sessionKey };
+    } catch (error) {
+      await recordFailureAlertOutcome(
+        state,
+        { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
+        {
+          delivered: false,
+          status: "not-delivered",
+          error: formatErrorMessage(error),
+        },
+      );
+      return;
+    }
+  }
   void state.deps
     .sendCronFailureAlert({
-      job: params.job,
+      job,
       routing,
       payload: params.payload,
       runAtMs: params.runAtMs,
