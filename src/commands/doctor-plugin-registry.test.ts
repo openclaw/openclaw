@@ -81,7 +81,9 @@ function bundledParams(stateDir: string, rootDir: string, id: string, version: s
   };
 }
 
-function createBundledNpmFixture(options: { version?: string; packageLock?: boolean } = {}) {
+function createBundledNpmFixture(
+  options: { version?: string; packageLock?: boolean; json5Manifest?: boolean } = {},
+) {
   const stateDir = makeTempDir();
   const bundledDir = path.join(stateDir, "bundled", "bundled-demo");
   fs.mkdirSync(bundledDir, { recursive: true });
@@ -92,6 +94,12 @@ function createBundledNpmFixture(options: { version?: string; packageLock?: bool
     version: options.version ?? "2026.5.2",
     packageLock: options.packageLock,
   });
+  if (options.json5Manifest) {
+    fs.writeFileSync(
+      path.join(managed.packageDir, "openclaw.plugin.json"),
+      "// JSON5 manifest\n{\n  id: 'bundled-demo',\n  name: 'bundled-demo',\n  configSchema: { type: 'object' },\n}\n",
+    );
+  }
   return {
     stateDir,
     bundledDir,
@@ -264,6 +272,27 @@ describe("maybeRepairPluginRegistryState", () => {
       target: managed.packageDir,
       dryRunSafe: false,
     });
+  });
+
+  it("reports a stale managed npm package whose manifest uses JSON5", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest: true });
+    await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });
+
+    const issues = await detectPluginRegistryHealthIssues({
+      ...params,
+      prompter: { shouldRepair: false },
+    });
+
+    expect(issues.filter((issue) => issue.kind === "stale-managed-npm-bundled-plugin")).toEqual([
+      {
+        kind: "stale-managed-npm-bundled-plugin",
+        pluginId: "bundled-demo",
+        packageName: "@openclaw/bundled-demo",
+        packageDir: managed.packageDir,
+        npmRoot: managed.npmRoot,
+        version: "2026.5.2",
+      },
+    ]);
   });
 
   it("maps stale local bundled install records to structured findings", async () => {

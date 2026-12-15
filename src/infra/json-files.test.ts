@@ -7,6 +7,7 @@ import {
   createAsyncLock,
   readDurableJsonFile,
   readJsonFile,
+  tryReadJson5ObjectSync,
   tryReadJsonObjectSync,
   writeJsonAtomic,
   writeTextAtomic,
@@ -37,6 +38,26 @@ describe("json file helpers", () => {
         await fsPromises.writeFile(filePath, content);
       }
       expect(tryReadJsonObjectSync(filePath)).toEqual(expected);
+    });
+  });
+
+  it.each([
+    { content: '{"ok":true}', expected: { ok: true } },
+    {
+      content: "// comment\n{ id: 'demo', list: [1, 2,], }",
+      expected: { id: "demo", list: [1, 2] },
+    },
+    { content: "[]", expected: null },
+    { content: "null", expected: null },
+    { content: "{not: json5", expected: null },
+    { content: undefined, expected: null },
+  ])("reads only JSON5 objects synchronously from $content", async ({ content, expected }) => {
+    await withTestDir({ prefix: "openclaw-json-files-" }, async (base) => {
+      const filePath = path.join(base, "object.json5");
+      if (content !== undefined) {
+        await fsPromises.writeFile(filePath, content);
+      }
+      expect(tryReadJson5ObjectSync(filePath)).toEqual(expected);
     });
   });
 
