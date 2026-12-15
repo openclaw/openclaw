@@ -117,7 +117,14 @@ export function resolveInitialThinkLevel(params: {
   model: Partial<
     Pick<
       ProviderRuntimeModel,
-      "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap"
+      | "api"
+      | "baseUrl"
+      | "compat"
+      | "id"
+      | "parameterCount"
+      | "params"
+      | "reasoning"
+      | "thinkingLevelMap"
     >
   >;
   agentRuntime?: string;
@@ -155,6 +162,7 @@ export function resolveInitialThinkLevel(params: {
       api: params.model.api,
       baseUrl: params.model.baseUrl,
       compat: params.model.compat,
+      parameterCount: params.model.parameterCount,
       params: params.model.params,
       reasoning: params.model.reasoning,
       thinkingLevelMap: params.model.thinkingLevelMap,
