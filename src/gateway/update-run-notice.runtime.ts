@@ -16,7 +16,7 @@ import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
   type UpdateRunNoticeKind,
-} from "../infra/update-run-notice.js";
+} from "../infra/update-run-conversation-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
   recordUpdateRunPhaseAsync as recordUpdateRunPhase,

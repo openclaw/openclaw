@@ -11,7 +11,10 @@ import {
 } from "../../gateway/update-run-summary.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { renderUpdateRunConversationOutcome } from "../../infra/update-run-notice.js";
+import {
+  renderUpdateRequestRefusal,
+  renderUpdateRunConversationOutcome,
+} from "../../infra/update-run-conversation-notice.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { commandReply, defineGatewayControlCommand } from "./command-gates.js";
@@ -64,6 +67,15 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
       if (summary.ok && summary.handoff?.status === "started") {
         return commandReply("OpenClaw is updating.");
       }
+      if (
+        response.runId === null &&
+        response.ok === false &&
+        summary.status === "skipped" &&
+        summary.reason &&
+        summary.handoff?.status !== "started"
+      ) {
+        return commandReply(renderUpdateRequestRefusal(summary.reason));
+      }
       const run = summary.runId
         ? (
             await callInProcessGatewayTool<{ run: UpdateRunRecord | null }>(
@@ -72,9 +84,7 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
               gatewayOptions,
             )
           ).run
-        : summary.status === "skipped" && !summary.ok && summary.reason
-          ? { status: "skipped" as const, reason: summary.reason }
-          : undefined;
+        : undefined;
       if (!run) {
         throw new Error(
           summary.message ??

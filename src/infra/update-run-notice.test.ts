@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  createPluginMaintenanceRetry,
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
-  renderUpdateRunSummary,
-} from "./update-run-notice.js";
+} from "./update-run-conversation-notice.js";
+import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-run-notice.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 describe("update conversation notices", () => {

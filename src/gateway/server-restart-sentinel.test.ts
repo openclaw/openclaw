@@ -5,13 +5,13 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
-import { renderUpdateRunNotice } from "../infra/update-run-notice.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";

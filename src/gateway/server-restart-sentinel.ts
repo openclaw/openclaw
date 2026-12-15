@@ -25,7 +25,7 @@ import {
 } from "../infra/session-delivery-queue-recovery.js";
 import type { QueuedSessionDelivery } from "../infra/session-delivery-queue.records.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
-import { renderUpdateRunNotice } from "../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";

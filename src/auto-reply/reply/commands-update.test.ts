@@ -242,13 +242,66 @@ it.each([
   },
 );
 
-it("does not report a confirmed pre-run refusal as an unknown outcome", async () => {
+it.each([
+  [
+    "external-supervisor-update-required",
+    "The update didn’t start. Use your external supervisor’s update workflow to update OpenClaw and restart the Gateway.",
+  ],
+  [
+    "restart-unavailable",
+    "The Gateway can’t restart itself. Ask its operator to stop it, run `openclaw update` on the Gateway host, and start it again.",
+  ],
+  [
+    "container-image-install",
+    "This Gateway runs in a container. Update its image and redeploy it with the same state and configuration mounts.",
+  ],
+  [
+    "unmanaged-package-install",
+    "OpenClaw wasn’t updated. Use the installation’s original install method to update it.",
+  ],
+  [
+    "package-update-requires-cli",
+    "The update didn’t start from chat. Run `openclaw update` through this installation’s package-manager launcher on the Gateway host.",
+  ],
+  [
+    "owner_required",
+    "Only the OpenClaw owner can start an update from chat. Ask the owner to update OpenClaw.",
+  ],
+  [
+    "restart-disabled",
+    "Updates from chat are disabled. Ask the Gateway operator to update OpenClaw.",
+  ],
+  [
+    "update-target-campaign-mismatch",
+    "A scheduled update targets a different commit. Ask the Gateway operator to check the update target.",
+  ],
+  [
+    "update-campaign-applying",
+    "A scheduled update is already being applied. Wait for that update to finish.",
+  ],
+  ["new-refusal", "The update didn’t start. Ask the Gateway operator why the request was refused."],
+] as const)(
+  "explains the confirmed pre-run refusal %s without offering a report",
+  async (reason, reply) => {
+    params.cfg.gateway = { publicOrigin: "https://gateway.example.test" };
+    dispatch.mockResolvedValueOnce({
+      ok: false,
+      runId: null,
+      result: { status: "skipped", reason },
+      message: "Internal diagnostic, not conversational copy.",
+    });
+    await expectStopped(reply);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not infer a pre-run refusal from an ambiguous skipped response", async () => {
   dispatch.mockResolvedValueOnce({
-    ok: false,
+    ok: true,
     runId: null,
-    result: { status: "skipped", reason: "update-campaign-applying" },
+    result: { status: "skipped", reason: "external-supervisor-update-required" },
   });
-  await expectStopped("A scheduled update is already being applied. " + directions);
+  await expectStopped(unknownOutcome + " " + directions);
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
