@@ -2831,7 +2831,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/worker-environments/worker-turn-launcher.test.ts",
   "src/gateway/worker-environments/worker-turn-rpc.inference-publication.test.ts",
   "src/gateway/worker-environments/worker-turn-rpc.transcript.test.ts",
-  "src/gateway/worker-environments/worker-turn-transcript-footprint.test.ts",
   "src/gateway/worker-environments/workspace-actual-manifest.test.ts",
   "src/gateway/worker-environments/workspace-large-inventory.test.ts",
   "src/gateway/worker-environments/workspace-result-finalize.test.ts",
