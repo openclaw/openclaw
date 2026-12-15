@@ -62,7 +62,13 @@ class WearRealtimeTalkProgressTest {
       assertEquals(
         "$row: bookkeeping that is not shown",
         expected,
-        deriveWatchStatus(progress.copy(answeringConsults = progress.openConsults, callIdsAwaitingQuestion = setOf("call-1", "call-2"))),
+        deriveWatchStatus(
+          progress.copy(
+            answeringConsults = progress.openConsults,
+            callIdsAwaitingQuestion = setOf("call-1", "call-2"),
+            settledCallIdsAwaitingQuestion = setOf("call-1"),
+          ),
+        ),
       )
     }
   }
@@ -181,6 +187,32 @@ class WearRealtimeTalkProgressTest {
         .consultClosed(second)
 
     assertEquals(WearRealtimeTalkProgress(), secondFailed)
+  }
+
+  @Test
+  fun `an accepted result without an answer ends the wait for the transcript with the reply that follows`() {
+    val first = consult("call-1")
+    val second = consult("call-2")
+    val both = setOf("call-1", "call-2")
+    val settled =
+      WearRealtimeTalkProgress()
+        .consultOpened(first)
+        .consultCalled("call-1", forced = false)
+        .consultOpened(second)
+        .consultCalled("call-2", forced = false)
+        .consultResultDelivered("call-1")
+        .consultClosed(first)
+    val onlySecond = WearRealtimeTalkProgress(openConsults = setOf(second), callIdsAwaitingQuestion = setOf("call-2"))
+
+    assertEquals(both, settled.callIdsAwaitingQuestion)
+    assertEquals(both, settled.outputQueued().outputDrained().callIdsAwaitingQuestion)
+    assertEquals(onlySecond, settled.userTurnFinished())
+    assertEquals(onlySecond, settled.replyEnded())
+    assertEquals(onlySecond, settled.outputQueued().replyEnded().outputDrained())
+    assertEquals(onlySecond, settled.outputCleared(turnCancelled = false))
+    assertEquals(onlySecond, settled.consultCancelled("call-1"))
+    assertEquals(WearRealtimeTalkProgress(openConsults = setOf(second)), settled.relayReady())
+    assertEquals(WearRealtimeTalkProgress(), settled.outputCleared(turnCancelled = true))
   }
 
   @Test

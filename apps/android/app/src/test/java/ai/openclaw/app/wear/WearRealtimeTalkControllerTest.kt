@@ -1704,6 +1704,47 @@ class WearRealtimeTalkControllerTest {
         submitReturns("call-1", listening)
         relay(USER_TURN, thinking)
       }
+      row("failed consult that never got its transcript, then a new question") {
+        relay(consultToolCall("call-1"), thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", listening)
+        relay(relayAudio(), speaking)
+        relay(turnEnded, speaking)
+        playbackEnds(listening)
+        relay(USER_TURN, thinking)
+      }
+      row("barge-in on the reply to a failed consult that never got its transcript") {
+        relay(consultToolCall("call-1"), thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", listening)
+        relay(relayAudio(), speaking)
+        relay(bargeIn, listening)
+        relay(USER_TURN, thinking)
+      }
+      row("reply to a failed consult ends while another consult waits for its transcript") {
+        relay(consultToolCall("call-1"), thinking)
+        relay(consultToolCall("call-2"), thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", thinking)
+        relay(turnEnded, thinking)
+        relay(USER_TURN, thinking)
+        agentRunEnds("run-2", "error", null, thinking)
+        relay(consultResult("call-2"), thinking)
+        submitReturns("call-2", listening)
+        relay(USER_TURN, thinking)
+      }
+      row("late transcript of a failed consult before the reply to its result ends") {
+        relay(consultToolCall("call-1"), thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", listening)
+        relay(USER_TURN, listening)
+        relay(turnEnded, listening)
+        relay(USER_TURN, thinking)
+      }
       row("result submit ends while another consult or a question is waiting") {
         relay(USER_TURN, thinking)
         relay(consultToolCall("call-1"), thinking)
