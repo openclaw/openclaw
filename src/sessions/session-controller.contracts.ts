@@ -803,6 +803,7 @@ export type SessionStopChildrenResult = Readonly<{
   stopped: number;
   failed: number;
   execAborted?: boolean;
+  continuationRetired?: true;
 }>;
 
 export type CapturedSessionControllerEffect = Readonly<{

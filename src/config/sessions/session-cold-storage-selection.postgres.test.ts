@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission as admit } from "../../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
@@ -132,7 +132,11 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
       { maxTranscripts: 2, beforeMs: 100, needsProtection: true },
     ]) {
       using observation = observeStatementEvents();
-      const selected = admit(() => selectSessionColdBatch({ ...input, maxTranscripts, beforeMs }));
+      const checkProtection = vi.fn();
+      const selected = admit(() =>
+        selectSessionColdBatch({ ...input, maxTranscripts, beforeMs }, checkProtection),
+      );
+      expect(checkProtection).toHaveBeenCalledTimes(needsProtection ? 2 : 0);
       assert(selected.found);
       expect(selected.value.externalizations.map((archive) => archive.session_id)).toEqual([
         coldId,
