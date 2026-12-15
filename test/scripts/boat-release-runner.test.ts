@@ -220,7 +220,7 @@ linuxRunnerTest("reports inaccessible history without exposing provider output",
   expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
 });
 
-linuxRunnerTest("allows a retry when the earlier allocation step never ran", () => {
+linuxRunnerTest("allows a retry after App setup fails before allocation", () => {
   const f = fixture();
   const job = priorAllocationJob();
   job.steps[0] = {
@@ -228,6 +228,12 @@ linuxRunnerTest("allows a retry when the earlier allocation step never ran", () 
     conclusion: "skipped",
     started_at: null,
   };
+  job.steps.unshift({
+    name: "Recover earlier Boat allocations",
+    status: "completed",
+    conclusion: "failure",
+    started_at: "2026-01-01T00:00:00Z",
+  });
   f.history({ artifacts: [], jobs: { "1": [job] } });
   expect(f.run("recover", { GITHUB_RUN_ATTEMPT: "2" }).status).toBe(0);
   expect(f.calls().some((args) => args.includes("delete"))).toBe(false);

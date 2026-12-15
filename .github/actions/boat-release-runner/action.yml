@@ -23,6 +23,9 @@ inputs:
   app-private-key:
     description: Dedicated Boat runner GitHub App private key
     required: true
+  runner-token:
+    description: Scoped organization runner token from this job's recovery step
+    required: false
   vm:
     description: VM receipt from this workflow's provisioning job
     required: false
@@ -34,6 +37,9 @@ inputs:
     required: false
 
 outputs:
+  token:
+    description: Scoped organization runner token for reuse within this job
+    value: ${{ inputs.runner-token || steps.token.outputs.token }}
   vm:
     description: Public VM identity for cleanup
     value: ${{ steps.provision.outputs.vm }}
@@ -49,6 +55,7 @@ runs:
   steps:
     - name: Create organization runner token
       id: token
+      if: inputs.runner-token == ''
       continue-on-error: ${{ inputs.operation == 'cleanup' }}
       uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
       with:
@@ -65,7 +72,7 @@ runs:
         BOAT_ORG: ${{ inputs.boat-org }}
         BOAT_RUNNER_ROLE: ${{ inputs.role }}
         BOAT_WORKFLOW_TOKEN: ${{ github.token }}
-        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs recover "$BOAT_RUNNER_ROLE"
 
     - name: Provision Boat VM
@@ -109,7 +116,7 @@ runs:
         BOAT_RUNNER_ROLE: ${{ inputs.role }}
         BOAT_RUNNER_GROUP: ${{ inputs.runner-group }}
         BOAT_VM_RECEIPT: ${{ steps.provision.outputs.vm }}
-        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs register "$BOAT_RUNNER_ROLE"
 
     - name: Upload Actions runner cleanup receipt
@@ -131,5 +138,5 @@ runs:
         BOAT_VM_RECEIPT: ${{ inputs.vm }}
         BOAT_RUNNER_RECEIPT: ${{ inputs.runner }}
         BOAT_RUNNER_ATTEMPT: ${{ inputs.runner-attempt }}
-        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs cleanup "$BOAT_RUNNER_ROLE"

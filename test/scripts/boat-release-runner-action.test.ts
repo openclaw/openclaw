@@ -27,7 +27,7 @@ it("keeps recovery separate from allocation and uses each token for its owner", 
   const recover = step("Recover earlier Boat allocations");
   expect(recover.if).toBe("inputs.operation == 'recover'");
   expect(recover.env?.BOAT_WORKFLOW_TOKEN).toBe("${{ github.token }}");
-  expect(recover.env?.GH_TOKEN).toBe("${{ steps.token.outputs.token }}");
+  expect(recover.env?.GH_TOKEN).toBe("${{ inputs.runner-token || steps.token.outputs.token }}");
   expect(recover.run).toContain("scripts/boat-release-runner.mjs recover");
   for (const name of ["Provision Boat VM", "Register ephemeral runner"]) {
     expect(
@@ -37,6 +37,21 @@ it("keeps recovery separate from allocation and uses each token for its owner", 
       }),
     ).toBe(false);
   }
+});
+
+it("reuses the recovery token without another App request during allocation", () => {
+  const token = step("Create organization runner token");
+  expect(token.if).toBe("inputs.runner-token == ''");
+  expect(
+    workflow.evaluateWorkflow(`\${{ ${token.if} }}`, {
+      ...context,
+      inputs: { ...context.inputs, "runner-token": "scoped-token" },
+    }),
+  ).toBe(false);
+  expect(action.outputs.token.value).toBe(
+    "${{ inputs.runner-token || steps.token.outputs.token }}",
+  );
+  expect(step("Register ephemeral runner").env?.GH_TOKEN).toBe(action.outputs.token.value);
 });
 
 it.skipIf(process.platform === "win32")(
