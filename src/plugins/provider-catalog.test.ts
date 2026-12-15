@@ -46,8 +46,8 @@ describe("manifest model projection", () => {
       const id = "deepseek-v4-flash";
       const seed: ModelCatalogProvider = {
         ...catalog,
-        models: [id, `${id}-preview`, id.toUpperCase(), "sibling"].map((id) => ({
-          id,
+        models: [id, `${id}-preview`, id.toUpperCase(), "sibling"].map((modelId) => ({
+          id: modelId,
           contextWindow: 32_768,
           maxTokens: 8192,
           compat: { defaultThinkingLevel: "off", supportsTools: true },

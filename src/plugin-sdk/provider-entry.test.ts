@@ -200,10 +200,13 @@ function createProfileProvider(
     api: "openai-completions" as const,
     baseUrl: "https://catalog.example/v1",
     models: [
-      buildCatalogModel(id, {
+      {
+        id,
         reasoning: true,
+        contextWindow: 128_000,
+        maxTokens: 8192,
         compat: { defaultThinkingLevel: "off", supportsTools: true },
-      }),
+      },
     ],
   };
   const modelCatalog = { providers: { deepseek: seed } };
@@ -251,7 +254,7 @@ it.each(["bundled", "global"])(
     const baseUrl = "https://override.example/v1";
     const release = vi.fn(async () => {});
     fetchGuard.mockResolvedValue({
-      response: Response.json({ data: ids.map((id) => ({ id })) }),
+      response: Response.json({ data: ids.map((modelId) => ({ id: modelId })) }),
       finalUrl: `${baseUrl}/models`,
       release,
     });
@@ -281,7 +284,7 @@ it.each(["bundled", "global"])(
         captureProfileDefaultSources(defaults?.deepseek?.models.map((row) => row.compat) ?? [])[0],
       );
     }
-    for (const row of live.provider.models.filter((row) => row.id !== id)) {
+    for (const row of live.provider.models.filter((model) => model.id !== id)) {
       expect(row.compat).toStrictEqual({ defaultThinkingLevel: "off", supportsTools: true });
       expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
       expect(row.contextWindow).toBe(128_000);
@@ -332,12 +335,13 @@ it.each(["low", "off", "high", undefined] as const)(
   "preserves an account projection's exact default %s",
   async (defaultThinkingLevel) => {
     const { buildOpenAICompatibleLiveModels } = await import("./provider-catalog-live-runtime.js");
-    const { id, seed, provider } = createProfileProvider("bundled", true, (rows, fallback) =>
-      buildOpenAICompatibleLiveModels(rows, fallback).map((model) => ({
-        ...model,
-        compat: { ...model.compat, defaultThinkingLevel },
-      })),
-    );
+    const { id, seed, provider } = createProfileProvider("bundled", true, (rows, fallback) => {
+      const models = buildOpenAICompatibleLiveModels(rows, fallback);
+      expect(models).toHaveLength(1);
+      const model = models[0];
+      assert(model);
+      return [{ ...model, compat: { ...model.compat, defaultThinkingLevel } }];
+    });
     const before = structuredClone(seed);
     fetchGuard.mockResolvedValue({
       response: Response.json({ data: [{ id }] }),
