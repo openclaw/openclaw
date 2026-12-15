@@ -1030,8 +1030,9 @@ wall time and emitted registration counts on the PR and first main run.
 
 The collector reads the first page of job metadata for up to four runs at a time,
 bounded by the number of contributing samples still needed. Run selection,
-validation, and reporting remain in source order. Job logs are fetched only when
-that run is evaluated; later metadata failures wait for their position in that order.
+validation, and reporting remain in source order. A ready run can fetch its logs
+while later metadata requests are pending; later failures wait for their position
+in that order. All started reads finish before collection returns.
 
 Fewer than two independent main compact contributors fails the invocation.
 It also fails if neither a compact key nor a runtime-placement observation meets the existing independent-run sampling rules.

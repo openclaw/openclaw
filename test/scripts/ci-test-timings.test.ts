@@ -232,7 +232,7 @@ type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
   failedRequest?: { endpoint: string; message: string; attempts?: number };
-  inventoryWait?: { runId: number; waitForRunId: number };
+  inventoryWait?: { runId: number } & ({ waitForRunId: number } | { waitForLogJobId: number });
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -313,7 +313,9 @@ if (args[1] === "--help") {
   if (!match) process.exit(2);
   const key = match[1] + ":" + (match[2] || "all");
   if (Number(match[1]) === fixture.inventoryWait?.runId) {
-    const expected = "/runs/" + fixture.inventoryWait.waitForRunId + "/attempts/1/jobs?";
+    const expected = fixture.inventoryWait.waitForRunId === undefined
+      ? "/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"
+      : "/runs/" + fixture.inventoryWait.waitForRunId + "/attempts/1/jobs?";
     const deadline = performance.now() + 5000;
     const signal = new Int32Array(new SharedArrayBuffer(4));
     while (!fs.readFileSync(requests, "utf8").includes(expected)) {
@@ -654,6 +656,27 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
       "repos/fixture/repo/actions/jobs/11/logs",
     ]);
+  });
+
+  it("reads earlier logs without waiting for later inventory responses", () => {
+    const fixture = makeFixture({
+      inventoryWait: { runId: 2, waitForLogJobId: 11 },
+    });
+    invoke(fixture);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "core-unit-src-security-2": 20,
+    });
+  });
+
+  it("keeps an earlier provenance failure ahead of a later prefetch error", () => {
+    const fixture = makeFixture({
+      jobs: [samplerJob(11, 1, { head_sha: "b".repeat(40) }), samplerJob(21, 2)],
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/runs/2/attempts/1/jobs?per_page=100&page=1",
+        message: "error: github returned status 403",
+      },
+    });
+    reject(fixture, /does not match its cohort/u);
   });
 
   it.each([

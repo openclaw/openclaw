@@ -426,60 +426,69 @@ async function main() {
               .map((run) => run.id),
           ),
         ];
-        const responses = await Promise.allSettled(candidateIds.map((id) => readJobPage(id, 1, 1)));
-        const firstPages = new Map<number, PromiseSettledResult<JobPageResponse>>(
-          candidateIds.map((id, index) => [id, responses[index]!]),
+        const firstPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>(
+          candidateIds.map((id) => [
+            id,
+            readJobPage(id, 1, 1).then(
+              (value) => ({ status: "fulfilled", value }) as const,
+              (reason: unknown) => ({ status: "rejected", reason }) as const,
+            ),
+          ]),
         );
-        for (const run of batch) {
-          listed.add(run.id);
-          const identity = JSON.stringify(run);
-          if (seenRuns.has(run.id) && seenRuns.get(run.id) !== identity) {
-            throw new Error(`Run ${run.id} changed during pagination`);
-          }
-          if (seenRuns.has(run.id)) {
-            continue;
-          }
-          seenRuns.set(run.id, identity);
-          if (run.conclusion !== "success" && run.conclusion !== "failure") {
-            continue;
-          }
-          let timingRun: Awaited<ReturnType<typeof readRun>>;
-          try {
-            timingRun = await readRun(run, source, firstPages.get(run.id));
-          } catch (error) {
-            if (!(error instanceof UnavailableRunJobsError)) {
-              throw error;
+        try {
+          for (const run of batch) {
+            listed.add(run.id);
+            const identity = JSON.stringify(run);
+            if (seenRuns.has(run.id) && seenRuns.get(run.id) !== identity) {
+              throw new Error(`Run ${run.id} changed during pagination`);
             }
-            console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
-            continue;
-          }
-          if (timingRun === null) {
-            console.error(
-              `Skipped ${source} run ${run.id}: jobs completed after frozen UTC cutoff ${upper}.`,
+            if (seenRuns.has(run.id)) {
+              continue;
+            }
+            seenRuns.set(run.id, identity);
+            if (run.conclusion !== "success" && run.conclusion !== "failure") {
+              continue;
+            }
+            let timingRun: Awaited<ReturnType<typeof readRun>>;
+            try {
+              timingRun = await readRun(run, source, await firstPages.get(run.id));
+            } catch (error) {
+              if (!(error instanceof UnavailableRunJobsError)) {
+                throw error;
+              }
+              console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
+              continue;
+            }
+            if (timingRun === null) {
+              console.error(
+                `Skipped ${source} run ${run.id}: jobs completed after frozen UTC cutoff ${upper}.`,
+              );
+              continue;
+            }
+            const { contributingRunIds } = timingRun;
+            const compact = CI_TIMING_PROFILES.some(
+              (profile) => contributingRunIds[profile].length > 0,
             );
-            continue;
-          }
-          const { contributingRunIds } = timingRun;
-          const compact = CI_TIMING_PROFILES.some(
-            (profile) => contributingRunIds[profile].length > 0,
-          );
-          const contributes =
-            source === "main" || source === "packed-release"
-              ? compact
-              : source === "pull-request"
-                ? compact ||
-                  contributingRunIds.toolingBlacksmith.length +
-                    contributingRunIds.toolingGithub.length +
-                    contributingRunIds.toolingBoat.length >
-                    0
-                : contributingRunIds.repoE2e.length > 0;
-          if (contributes) {
-            runs.push(timingRun.run);
-            sampled += 1;
-            if (sampled === count) {
-              return;
+            const contributes =
+              source === "main" || source === "packed-release"
+                ? compact
+                : source === "pull-request"
+                  ? compact ||
+                    contributingRunIds.toolingBlacksmith.length +
+                      contributingRunIds.toolingGithub.length +
+                      contributingRunIds.toolingBoat.length >
+                      0
+                  : contributingRunIds.repoE2e.length > 0;
+            if (contributes) {
+              runs.push(timingRun.run);
+              sampled += 1;
+              if (sampled === count) {
+                return;
+              }
             }
           }
+        } finally {
+          await Promise.all(firstPages.values());
         }
       }
       if (listed.size >= expectedTotal) {
