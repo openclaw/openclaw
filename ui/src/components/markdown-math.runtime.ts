@@ -3,6 +3,7 @@ import { renderToString } from "katex";
 import { LruCache } from "../../../src/infra/lru-cache.ts";
 import {
   isTransparentMarkdownMathColor,
+  markdownMathRootSeparator,
   rememberRenderedMarkdownMathSource,
 } from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
@@ -108,6 +109,7 @@ const sanitizeOptions = {
     "title",
     "mathcolor",
     "lspace",
+    "separator",
     "stretchy",
     ...markdownMathSanitizer.attrs,
   ],
@@ -145,9 +147,11 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
 export function getMarkdownMathText(
   source: string,
   displayMode: boolean,
+  following = "",
   fragment?: ParentNode,
 ): string {
-  const key = `${Number(displayMode)}${source}`;
+  const followedByDigit = /^\p{N}/u.test(following);
+  const key = `${Number(displayMode)}${Number(followedByDigit)}${source}`;
   const cached = mathTexts.get(key);
   if (cached) {
     return cached.text;
@@ -159,12 +163,12 @@ export function getMarkdownMathText(
     ? katex?.firstElementChild
     : sanitizer.sanitize(renderMath(source, displayMode, "mathml"), sanitizeOptions)
         .firstElementChild;
-  const text = readMarkdownMathText(mathml) ?? source;
+  const text = readMarkdownMathText(mathml, followedByDigit) ?? source;
   mathTexts.set(key, { key, text });
   return text;
 }
 
-function readMarkdownMathText(mathml: Element | null | undefined) {
+function readMarkdownMathText(mathml: Element | null | undefined, followedByDigit: boolean) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
@@ -192,7 +196,8 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       const indexed = node.localName === "mroot";
       const degree = indexed ? `${separator}${parts[1]}${separator}` : "";
       const radicand = indexed ? parts[0] : parts.join("");
-      return `${degree}√${radicand}${node.nextElementSibling ? " " : ""}`;
+      const gap = markdownMathRootSeparator(node, radicand, followedByDigit);
+      return `${degree}√${radicand}${gap}`;
     }
     const text = parts.join(separator);
     if (hidden) {
@@ -213,14 +218,16 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     }
     if (text === "−") {
       let previous = node.previousElementSibling;
-      while (previous?.localName === "mspace") {
-        previous = previous.previousElementSibling;
-      }
-      while (
-        previous &&
-        /^(?:mover|munder|munderover|msub|msup|msubsup)$/u.test(previous.localName)
-      ) {
-        previous = previous.firstElementChild;
+      while (previous) {
+        if (previous.localName === "mspace") {
+          previous = previous.previousElementSibling;
+        } else if (previous.localName === "mstyle") {
+          previous = previous.lastElementChild;
+        } else if (/^(?:mover|munder|munderover|msub|msup|msubsup)$/u.test(previous.localName)) {
+          previous = previous.firstElementChild;
+        } else {
+          break;
+        }
       }
       if (!previous) {
         return text;
@@ -239,8 +246,10 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
         }
       }
     }
-    const tightComma = text === "," && Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
-    return `${tightComma ? "" : " "}${text} `;
+    const punctuation =
+      node.getAttribute("separator") === "true" &&
+      Number.parseFloat(node.getAttribute("lspace") ?? "0") <= 0;
+    return `${punctuation ? "" : " "}${text} `;
   };
   return read(mathml);
 }
@@ -280,8 +289,6 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   rememberRenderedMarkdownMathSource(element, {
     source,
     literal,
-    get text() {
-      return getMarkdownMathText(source, displayMode, element);
-    },
+    text: (following) => getMarkdownMathText(source, displayMode, following, element),
   });
 }

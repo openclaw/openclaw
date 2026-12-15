@@ -215,7 +215,7 @@ export function markdownVisibleTexts(
           }
           for (const [index, token] of math) {
             parts[index] =
-              runtime.getMarkdownMathText(token.content, token.markup !== "\\)") +
+              runtime.getMarkdownMathText(token.content, token.markup !== "\\)", parts[index + 1]) +
               (token.block ? "\n" : "");
           }
           rendered = projectParts(parts, trees, sessionLinks);

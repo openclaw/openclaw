@@ -1,6 +1,7 @@
 import {
   getRenderedMarkdownMathSource,
   isTransparentMarkdownMathColor,
+  markdownMathRootSeparator,
 } from "../../../components/markdown-math-element.ts";
 import type { InlineScrollTarget } from "../../../components/scroll-state.ts";
 import { phraseQueryPattern } from "../../../lib/text-match.ts";
@@ -153,12 +154,14 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       }
       append(IMAGE_BARRIER);
       continue;
+    } else if (node instanceof HTMLElement && node.parentElement?.matches(ROOT_LIST)) {
+      append(markdownMathRootSeparator(node.closest(".sqrt"), parts.at(-1)));
+      continue;
     } else {
       append(
         node instanceof Element && node.localName === "br"
           ? "\n"
-          : node instanceof HTMLElement &&
-              (node.classList.contains("mspace") || node.parentElement?.matches(ROOT_LIST))
+          : node instanceof HTMLElement && node.classList.contains("mspace")
             ? " "
             : IMAGE_BARRIER,
       );
@@ -184,7 +187,8 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
       rendered.text += content.text.slice(ends[index - 1] ?? 0, starts[index]);
       rendered.starts.push(rendered.text.length);
       rendered.text +=
-        getRenderedMarkdownMathSource(node)?.text ?? content.text.slice(starts[index], ends[index]);
+        getRenderedMarkdownMathSource(node)?.text(content.text[ends[index]!]) ??
+        content.text.slice(starts[index], ends[index]);
       rendered.ends.push(rendered.text.length);
     }
     content.rendered = rendered;

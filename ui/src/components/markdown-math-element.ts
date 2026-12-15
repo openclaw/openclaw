@@ -5,8 +5,37 @@ let loadedRuntime:
   | Pick<typeof import("./markdown-math.runtime.ts"), "getMarkdownMathText" | "typesetMarkdownMath">
   | undefined;
 const readyListeners = new Set<() => void>();
-const renderedSources = new WeakMap<Node, { source: string; literal: string; text: string }>();
+type RenderedMathSource = { source: string; literal: string; text: (following?: string) => string };
+const renderedSources = new WeakMap<Node, RenderedMathSource>();
 let colorStyle: CSSStyleDeclaration | undefined;
+
+export function markdownMathRootSeparator(
+  root: Element | null,
+  radicand = "",
+  followedByDigit = false,
+): string {
+  if (!/\p{N}$/u.test(radicand)) {
+    return "";
+  }
+  let node: Node | null = root;
+  while (node) {
+    const next: ChildNode | null = node.nextSibling;
+    if (!next) {
+      node = node.parentElement?.localName === "mstyle" ? node.parentElement : null;
+    } else if (
+      next instanceof Element &&
+      (next.localName === "mphantom" ||
+        isTransparentMarkdownMathColor(
+          next instanceof HTMLElement ? next.style.color : next.getAttribute("mathcolor"),
+        ))
+    ) {
+      node = next;
+    } else {
+      return /^\p{N}/u.test(next.textContent ?? "") ? " " : "";
+    }
+  }
+  return followedByDigit ? " " : "";
+}
 
 export function isTransparentMarkdownMathColor(color: string | null): boolean {
   if (!color) {
@@ -119,10 +148,7 @@ export function selectedRenderedMathParts(selection: Selection) {
   return parts;
 }
 
-export function rememberRenderedMarkdownMathSource(
-  node: Node,
-  source: { source: string; literal: string; text: string },
-): void {
+export function rememberRenderedMarkdownMathSource(node: Node, source: RenderedMathSource): void {
   renderedSources.set(node, source);
 }
 

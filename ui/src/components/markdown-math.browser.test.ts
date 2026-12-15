@@ -263,7 +263,7 @@ describe("Control UI lazy LaTeX rendering", () => {
 
   it("keeps radicals and function arguments distinct in Find", async () => {
     const label = "Long reference label ".repeat(12);
-    const content = String.raw`\(\text{${label}}3\sqrt{2}+\sqrt{2}3+\sin{30}\)`;
+    const content = String.raw`\(\text{${label}}3\sqrt{2}x+\sqrt{2}3+\sin{30}\)`;
     const host = mount(content);
     host.className = "chat-text";
     host.style.width = "180px";
@@ -275,7 +275,7 @@ describe("Control UI lazy LaTeX rendering", () => {
       expect(search.matches!(message)).toBe(false);
       expect(search.highlightMatcher!.firstMatch(host)).toBeNull();
     }
-    const radical = compileTranscriptSearch("3√2");
+    const radical = compileTranscriptSearch("3√2x");
     expect(radical.matches!(message)).toBe(true);
     const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;
     const viewport = host.querySelector(".markdown-math-inline-group")!;
@@ -328,6 +328,7 @@ describe("Control UI lazy LaTeX rendering", () => {
       ["(-1)", "−1"],
       ["x=-1", "−1"],
       [String.raw`x\approx-1`, "−1"],
+      [String.raw`x\textcolor{red}{\approx}-1`, "−1"],
       [String.raw`x=\quad-1`, "−1"],
       [String.raw`x\xrightarrow{t}-1`, "−1"],
       [String.raw`\left|-1\right|`, "−1"],
@@ -363,6 +364,10 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("8 3");
     const punctuated = compileTranscriptSearch("√8, then");
     expect(punctuated.matches!({ role: "assistant", content: `${equation}, then` })).toBe(true);
+    const adjacent = compileTranscriptSearch("83");
+    expect(adjacent.matches!({ role: "assistant", content: `${equation}3` })).toBe(false);
+    const hidden = String.raw`\(\sqrt[3]{8}\phantom{x}3\)`;
+    expect(adjacent.matches!({ role: "assistant", content: hidden })).toBe(false);
     const radical = compileTranscriptSearch("√8 elapsed");
     expect(radical.matches!({ role: "assistant", content: `${equation} elapsed` })).toBe(true);
     const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;
@@ -377,7 +382,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     );
   });
 
-  it("finds a comma adjacent to a displayed equation label", async () => {
+  it("keeps punctuation next to the preceding equation label or radical", async () => {
     const content = String.raw`\((25\text{ ms}, 40\text{ ms})\)`;
     const host = mount(content);
     await typeset(host);
@@ -390,14 +395,15 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(compileTranscriptSearch("A , B").matches!({ role: "assistant", content: binary })).toBe(
       true,
     );
-    const mixed = String.raw`\(a,\text{b}\)`;
-    const mixedSearch = compileTranscriptSearch("a, b");
-    expect(mixedSearch.matches!({ role: "assistant", content: mixed })).toBe(true);
-    const mixedHost = mount(mixed);
-    await typeset(mixedHost);
-    expect(
-      mixedSearch.highlightMatcher!.firstMatch(mixedHost)?.range.toString().replace(/\s/gu, ""),
-    ).toBe("a,b");
+    for (const mark of [",", ";"]) {
+      const mixed = String.raw`\(\sqrt[3]{8}${mark}\text{then}\)`;
+      const mixedSearch = compileTranscriptSearch(`√8${mark} then`);
+      expect(mixedSearch.matches!({ role: "assistant", content: mixed })).toBe(true);
+      const mixedHost = mount(mixed);
+      await typeset(mixedHost);
+      const match = mixedSearch.highlightMatcher!.firstMatch(mixedHost);
+      expect(match?.range.toString().replace(/[\s\u200b]/gu, "")).toBe(`8${mark}then`);
+    }
   });
 
   it.each([String.raw`\[\sum_{25}^{\text{ms}}\]`, String.raw`\(\sum\limits_{25}^{\text{ms}}\)`])(
