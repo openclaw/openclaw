@@ -14490,14 +14490,26 @@ describe("shared test-source check execution", () => {
   };
 
   it.each([
-    [
-      "extensions/codex/src/session-catalog-index.test.ts",
-      "extensions/codex/src/session-catalog-rollouts.test.ts",
-      "extensions/codex/src/session-catalog-index.test-support.ts",
-    ],
-    ["src/shared.test-support.ts", "src/runtime.ts"],
-  ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
-    const graphs = ["core", "extensions-test"];
+    {
+      changedPaths: [
+        "extensions/codex/src/session-catalog-index.test.ts",
+        "extensions/codex/src/session-catalog-rollouts.test.ts",
+        "extensions/codex/src/session-catalog-index.test-support.ts",
+      ],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: ["src/shared.test-support.ts", "src/runtime.ts"],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-inventory.mts",
+        "test/scripts/ci-node-test-volume.test.ts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
+  ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
@@ -14537,6 +14549,9 @@ describe("shared test-source check execution", () => {
     ["test/helpers/shared.ts"],
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
+    ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/planner.mts", "tsconfig.json"],
+    ["scripts/lib/planner.mjs"],
   ])("retains full execution for %j", (...changedPaths) => {
     const manifest = runManifest(changedPaths);
     expect(manifest.status, manifest.output).toBe(0);

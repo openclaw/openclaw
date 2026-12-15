@@ -1030,6 +1030,8 @@ if (runCheckPlan && proposedCheckScope?.types) {
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
+          (file.startsWith("scripts/") && /\.[cm]?tsx?$/u.test(file)) ||
+          (facts.isRootTestSource && isTestFileTarget(file)) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
