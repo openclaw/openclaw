@@ -230,28 +230,42 @@ describe("sendMediaFeishu msg_type routing", () => {
   });
 
   it.each([
-    ["report.mp4", "video/mp4", "report.pdf"],
-    ["report.mov", "video/quicktime", "demo.mp4"],
-    ["report.avi", "video/x-msvideo", undefined],
-    ["report.bin", "application/octet-stream", "demo.mp4"],
+    ["report.mp4", "report.pdf", "mp4", "media"],
+    ["report.mov", "demo.mp4", "mp4", "media"],
+    ["report.avi", undefined, "mp4", "media"],
+    ["report.bin", "demo.mp4", "stream", "file"],
+    ["report.bin", undefined, "stream", "file"],
   ] as const)(
-    "keeps verified PDF bytes staged as %s out of the video path",
-    async (sourceName, contentType, displayName) => {
+    "routes PDF bytes staged as %s by source name without an explicit filename",
+    async (sourceName, displayName, fileType, msgType) => {
       loadWebMediaMock.mockResolvedValueOnce(
-        webMedia(sourceName, contentType, "%PDF-1.7 document"),
+        webMedia(sourceName, "application/octet-stream", "%PDF-1.7 document"),
       );
       await sendMedia({
         mediaUrl: `https://example.com/${sourceName}`,
         ...(displayName ? { fileName: displayName } : {}),
       });
       expect(uploadData()).toMatchObject({
-        file_type: "pdf",
+        file_type: fileType,
         file_name: displayName ?? sourceName,
       });
-      expect(messageData()).toMatchObject({ msg_type: "file" });
-      expect(runFfmpegMock).not.toHaveBeenCalled();
+      expect(messageData()).toMatchObject({ msg_type: msgType });
     },
   );
+
+  it("routes staged PDF bytes by an explicit direct-send filename", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("report.mp4", "application/octet-stream", "%PDF-1.7 document"),
+    );
+    await sendMedia({
+      mediaUrl: "https://example.com/report.mp4",
+      fileName: "report.pdf",
+      routingFileName: "report.pdf",
+    });
+    expect(uploadData()).toMatchObject({ file_type: "pdf", file_name: "report.pdf" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+    expect(runFfmpegMock).not.toHaveBeenCalled();
+  });
 
   it.each([
     [
@@ -270,14 +284,30 @@ describe("sendMediaFeishu msg_type routing", () => {
       "ppt",
     ],
   ] as const)(
-    "preserves native upload type for staged Office document %s",
+    "preserves the existing classifier for staged Office document %s",
     async (base64, displayName, fileType) => {
+      const buffer = Buffer.from(base64, "base64");
       loadWebMediaMock.mockResolvedValueOnce({
-        buffer: Buffer.from(base64, "base64"),
+        buffer,
         fileName: "report.bin",
         contentType: "application/octet-stream",
       });
       await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: displayName });
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      vi.clearAllMocks();
+      fileCreateMock.mockResolvedValue({ code: 0, data: { file_key: "file_key_1" } });
+      messageCreateMock.mockResolvedValue({ code: 0, data: { message_id: "msg_1" } });
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: "report.bin",
+        contentType: "application/octet-stream",
+      });
+      await sendMedia({
+        mediaUrl: "/tmp/report.bin",
+        fileName: displayName,
+        routingFileName: displayName,
+      });
       expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
       expect(messageData()).toMatchObject({ msg_type: "file" });
     },
@@ -287,86 +317,77 @@ describe("sendMediaFeishu msg_type routing", () => {
     ["report.doc", "doc"],
     ["report.xls", "xls"],
     ["report.ppt", "ppt"],
-    ["demo.mp4", "stream"],
-  ] as const)("routes staged legacy Office CFB displayed as %s", async (displayName, fileType) => {
-    loadWebMediaMock.mockResolvedValueOnce({
-      buffer: Buffer.from("d0cf11e0a1b11ae1", "hex"),
-      fileName: "report.bin",
-      contentType: "application/octet-stream",
-    });
-    await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: displayName });
-    expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
-    expect(messageData()).toMatchObject({ msg_type: "file" });
-  });
+    ["demo.mp4", "mp4"],
+  ] as const)(
+    "routes staged legacy Office CFB displayed as %s only for explicit filenames",
+    async (displayName, explicitFileType) => {
+      const buffer = Buffer.from("d0cf11e0a1b11ae1", "hex");
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: "report.bin",
+        contentType: "application/octet-stream",
+      });
+      await sendMedia({ mediaUrl: "/tmp/report.bin", fileName: displayName });
+      expect(uploadData()).toMatchObject({ file_type: "stream", file_name: displayName });
+      expect(messageData()).toMatchObject({ msg_type: "file" });
+      vi.clearAllMocks();
+      fileCreateMock.mockResolvedValue({ code: 0, data: { file_key: "file_key_1" } });
+      messageCreateMock.mockResolvedValue({ code: 0, data: { message_id: "msg_1" } });
+      runFfprobeMock.mockResolvedValue("1.234\n");
+      runFfmpegMock.mockImplementation(async (args) => {
+        await fs.writeFile(args.at(-1)!, videoCover);
+        return "";
+      });
+      loadWebMediaMock.mockResolvedValueOnce({
+        buffer,
+        fileName: "report.bin",
+        contentType: "application/octet-stream",
+      });
+      await sendMedia({
+        mediaUrl: "/tmp/report.bin",
+        fileName: displayName,
+        routingFileName: displayName,
+      });
+      expect(uploadData()).toMatchObject({ file_type: explicitFileType, file_name: displayName });
+      expect(messageData()).toMatchObject({
+        msg_type: explicitFileType === "mp4" ? "media" : "file",
+      });
+    },
+  );
 
-  it("routes legacy CFB by source for display-only names and by display for direct sends", async () => {
-    const suffixes = ["doc", "xls", "ppt", "pdf", "mp4", "bin", "zip", "docx"] as const;
-    const sourceFileType = (suffix: string) =>
-      suffix === "docx" ? "doc" : ["doc", "xls", "ppt", "pdf"].includes(suffix) ? suffix : "stream";
-    for (const attachmentDisplayName of [true, false]) {
-      for (const sourceSuffix of suffixes) {
-        for (const displaySuffix of suffixes) {
-          vi.clearAllMocks();
-          fileCreateMock.mockResolvedValue({ code: 0, data: { file_key: "file_key_1" } });
-          messageCreateMock.mockResolvedValue({ code: 0, data: { message_id: "msg_1" } });
-          runFfprobeMock.mockResolvedValue("1.234\n");
-          runFfmpegMock.mockImplementation(async (args) => {
-            await fs.writeFile(args.at(-1)!, videoCover);
-            return "";
-          });
-          const sourceName = `report.${sourceSuffix}`;
-          const displayName = `archive.${displaySuffix}`;
-          loadWebMediaMock.mockResolvedValueOnce({
-            buffer: Buffer.from("d0cf11e0a1b11ae1", "hex"),
-            fileName: sourceName,
-            contentType: "application/octet-stream",
-          });
-          await sendMedia({
-            mediaUrl: `/tmp/${sourceName}`,
-            fileName: displayName,
-            attachmentDisplayName,
-          });
-          const displayLegacyType = sourceFileType(displaySuffix);
-          const expectedFileType = attachmentDisplayName
-            ? sourceSuffix === "mp4"
-              ? "mp4"
-              : sourceFileType(sourceSuffix)
-            : ["doc", "xls", "ppt"].includes(displayLegacyType)
-              ? displayLegacyType
-              : sourceSuffix === "mp4"
-                ? "mp4"
-                : sourceFileType(sourceSuffix);
-          expect(
-            uploadData(),
-            `${attachmentDisplayName} ${sourceName} ${displayName}`,
-          ).toMatchObject({
-            file_type: expectedFileType,
-            file_name: displayName,
-          });
-          expect(messageData().msg_type).toBe(expectedFileType === "mp4" ? "media" : "file");
-        }
-      }
-    }
-  });
-
-  it("keeps non-CFB routing independent of display suffix and name origin", async () => {
-    const suffixes = ["doc", "xls", "ppt", "pdf", "mp4", "bin", "zip", "docx"] as const;
-    const sourceFileType = (suffix: string) =>
-      suffix === "docx" ? "doc" : ["doc", "xls", "ppt", "pdf"].includes(suffix) ? suffix : "stream";
-    const cases = [
-      [Buffer.from("%PDF-1.7 document"), "pdf"],
-      [
-        Buffer.from(
-          "UEsDBBQAAAAAAGFIj13GEnoH8QAAAPEAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMEFAAAAAAAYUiPXSuEJhIEAAAABAAAABEAAAB3b3JkL2RvY3VtZW50LnhtbDx4Lz5QSwECFAMUAAAAAABhSI9dxhJ6B/EAAADxAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAAAGFIj10rhCYSBAAAAAQAAAARAAAAAAAAAAAAAACAASIBAAB3b3JkL2RvY3VtZW50LnhtbFBLBQYAAAAAAgACAIAAAABVAQAAAAA=",
-          "base64",
-        ),
-        "doc",
-      ],
-      [Buffer.from("generic bytes"), undefined],
-      [Buffer.from("PK\u0003\u0004 generic zip bytes"), undefined],
+  it("routes every byte kind by name origin across the source/display matrix", async () => {
+    const suffixes = [
+      "doc",
+      "xls",
+      "ppt",
+      "pdf",
+      "mp4",
+      "mov",
+      "avi",
+      "bin",
+      "zip",
+      "docx",
     ] as const;
-    for (const [buffer, verifiedFileType] of cases) {
-      for (const attachmentDisplayName of [true, false]) {
+    const routingFileType = (suffix: string) =>
+      ["mp4", "mov", "avi"].includes(suffix)
+        ? "mp4"
+        : suffix === "docx"
+          ? "doc"
+          : ["doc", "xls", "ppt", "pdf"].includes(suffix)
+            ? suffix
+            : "stream";
+    const byteCases = [
+      Buffer.from("d0cf11e0a1b11ae1", "hex"),
+      Buffer.from("%PDF-1.7 document"),
+      Buffer.from(
+        "UEsDBBQAAAAAAGFIj13GEnoH8QAAAPEAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCI/PjxUeXBlcyB4bWxucz0iaHR0cDovL3NjaGVtYXMub3BlbnhtbGZvcm1hdHMub3JnL3BhY2thZ2UvMjAwNi9jb250ZW50LXR5cGVzIj48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMEFAAAAAAAYUiPXSuEJhIEAAAABAAAABEAAAB3b3JkL2RvY3VtZW50LnhtbDx4Lz5QSwECFAMUAAAAAABhSI9dxhJ6B/EAAADxAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAAAGFIj10rhCYSBAAAAAQAAAARAAAAAAAAAAAAAACAASIBAAB3b3JkL2RvY3VtZW50LnhtbFBLBQYAAAAAAgACAIAAAABVAQAAAAA=",
+        "base64",
+      ),
+      Buffer.from("generic bytes"),
+      Buffer.from("PK\u0003\u0004 generic zip bytes"),
+    ];
+    for (const buffer of byteCases) {
+      for (const origin of ["none", "display", "explicit"] as const) {
         for (const sourceSuffix of suffixes) {
           for (const displaySuffix of suffixes) {
             vi.clearAllMocks();
@@ -386,15 +407,16 @@ describe("sendMediaFeishu msg_type routing", () => {
             });
             await sendMedia({
               mediaUrl: `/tmp/${sourceName}`,
-              fileName: displayName,
-              attachmentDisplayName,
+              ...(origin === "none" ? {} : { fileName: displayName }),
+              ...(origin === "explicit" ? { routingFileName: displayName } : {}),
             });
-            const expectedFileType =
-              verifiedFileType ?? (sourceSuffix === "mp4" ? "mp4" : sourceFileType(sourceSuffix));
-            expect(
-              uploadData(),
-              `${attachmentDisplayName} ${sourceName} ${displayName}`,
-            ).toMatchObject({ file_type: expectedFileType, file_name: displayName });
+            const expectedFileType = routingFileType(
+              origin === "explicit" ? displaySuffix : sourceSuffix,
+            );
+            expect(uploadData(), `${origin} ${sourceName} ${displayName}`).toMatchObject({
+              file_type: expectedFileType,
+              file_name: origin === "none" ? sourceName : displayName,
+            });
             expect(messageData().msg_type).toBe(expectedFileType === "mp4" ? "media" : "file");
           }
         }
@@ -403,11 +425,11 @@ describe("sendMediaFeishu msg_type routing", () => {
   });
 
   it.each([
-    ["report.mp4", "report.docx", "doc"],
-    ["report.xlsx", "report.docx", "doc"],
-    ["report.bin", "demo.mp4", "doc"],
+    ["report.mp4", "report.docx", "mp4"],
+    ["report.xlsx", "report.docx", "xls"],
+    ["report.bin", "demo.mp4", "stream"],
   ] as const)(
-    "keeps verified Word bytes staged as %s on the native path",
+    "routes Word bytes staged as %s by source name for display-only names",
     async (sourceName, displayName, fileType) => {
       loadWebMediaMock.mockResolvedValueOnce({
         buffer: Buffer.from(
@@ -419,10 +441,19 @@ describe("sendMediaFeishu msg_type routing", () => {
       });
       await sendMedia({ mediaUrl: `/tmp/${sourceName}`, fileName: displayName });
       expect(uploadData()).toMatchObject({ file_type: fileType, file_name: displayName });
-      expect(messageData()).toMatchObject({ msg_type: "file" });
+      expect(messageData()).toMatchObject({ msg_type: fileType === "mp4" ? "media" : "file" });
     },
   );
 
+  it("preserves the existing classifier for staged bytes without a rename", async () => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: Buffer.from("%PDF-1.7 document"),
+      fileName: "report.bin",
+      contentType: "application/octet-stream",
+    });
+    await sendMedia({ mediaUrl: "/tmp/report.bin" });
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "report.bin" });
+  });
   it("does not let an Office display name promote unknown bytes", async () => {
     loadWebMediaMock.mockResolvedValueOnce(
       webMedia("report.bin", "application/octet-stream", "generic"),
@@ -455,6 +486,20 @@ describe("sendMediaFeishu msg_type routing", () => {
     await sendMedia({ mediaUrl: "https://example.com/", fileName: "demo.mp4" });
 
     expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "demo.mp4" });
+    expect(messageData()).toMatchObject({ msg_type: "file" });
+  });
+
+  it("routes an unnamed download by an explicit direct-send filename", async () => {
+    loadWebMediaMock.mockResolvedValueOnce({
+      buffer: Buffer.from("generic bytes"),
+      contentType: "application/octet-stream",
+    });
+    await sendMedia({
+      mediaUrl: "https://example.com/",
+      fileName: "report.pdf",
+      routingFileName: "report.pdf",
+    });
+    expect(uploadData()).toMatchObject({ file_type: "pdf", file_name: "report.pdf" });
     expect(messageData()).toMatchObject({ msg_type: "file" });
   });
 
@@ -551,6 +596,56 @@ describe("sendMediaFeishu msg_type routing", () => {
         maxDurationSeconds: MEDIA_FFMPEG_MAX_AUDIO_DURATION_SECS,
       }),
     );
+  });
+
+  it("uses the explicit filename for voice transcode eligibility", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("voice.bin", "application/octet-stream", "audio-bytes"),
+    );
+    await sendMedia({
+      mediaUrl: "/tmp/voice.bin",
+      fileName: "voice.mp3",
+      routingFileName: "voice.mp3",
+      audioAsVoice: true,
+    });
+    expect(transcodeAudioMock).toHaveBeenCalledWith(
+      expect.objectContaining({ inputFileName: "voice.mp3" }),
+    );
+    expect(uploadData()).toMatchObject({ file_type: "opus", file_name: "voice.ogg" });
+    expect(messageData().msg_type).toBe("audio");
+  });
+
+  it("does not transcode voice media renamed away from audio by an explicit filename", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("voice.mp3", "application/octet-stream", "audio-bytes"),
+    );
+    await sendMedia({
+      mediaUrl: "/tmp/voice.mp3",
+      fileName: "report.pdf",
+      routingFileName: "report.pdf",
+      audioAsVoice: true,
+    });
+    expect(transcodeAudioMock).not.toHaveBeenCalled();
+    expect(uploadData()).toMatchObject({ file_type: "pdf", file_name: "report.pdf" });
+    expect(messageData().msg_type).toBe("file");
+  });
+
+  it("keeps display-only names out of voice transcode eligibility", async () => {
+    loadWebMediaMock.mockResolvedValueOnce(
+      webMedia("voice.bin", "application/octet-stream", "audio-bytes"),
+    );
+    await sendMedia({ mediaUrl: "/tmp/voice.bin", fileName: "voice.mp3", audioAsVoice: true });
+    expect(transcodeAudioMock).not.toHaveBeenCalled();
+    expect(uploadData()).toMatchObject({ file_type: "stream", file_name: "voice.mp3" });
+  });
+
+  it("routes buffer media by routingFileName over the display name", async () => {
+    await sendMedia({
+      mediaBuffer: Buffer.from("generic bytes"),
+      fileName: "archive.xls",
+      routingFileName: "report.doc",
+    });
+    expect(uploadData()).toMatchObject({ file_type: "doc", file_name: "archive.xls" });
   });
 
   it("routes video into a topic reply", async () => {

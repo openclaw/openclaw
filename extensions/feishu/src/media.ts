@@ -319,17 +319,9 @@ function detectFileType(fileName: string): "pdf" | "doc" | "xls" | "ppt" | "stre
   }
 }
 
-const FEISHU_VERIFIED_OFFICE_FILE_TYPES = new Map<string, "doc" | "xls" | "ppt">([
-  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "doc"],
-  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xls"],
-  ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "ppt"],
-]);
-
 type FeishuMedia = {
   buffer: Buffer;
   fileName: string;
-  displayFileName?: string;
-  attachmentDisplayName?: boolean;
   contentType?: string;
 };
 
@@ -346,26 +338,6 @@ async function resolveFeishuOutboundMediaKind(params: FeishuMedia): Promise<{
 
   if (isOggOpusAudio(buffer)) {
     return { fileType: "opus", msgType: "audio" };
-  }
-
-  if (detectedContentType === "application/pdf") {
-    return { fileType: "pdf", msgType: "file" };
-  }
-
-  const officeFileType = FEISHU_VERIFIED_OFFICE_FILE_TYPES.get(detectedContentType);
-  if (officeFileType) {
-    return { fileType: officeFileType, msgType: "file" };
-  }
-
-  if (
-    detectedContentType === "application/x-cfb" &&
-    !params.attachmentDisplayName &&
-    params.displayFileName
-  ) {
-    const legacyFileType = detectFileType(params.displayFileName);
-    if (legacyFileType === "doc" || legacyFileType === "xls" || legacyFileType === "ppt") {
-      return { fileType: legacyFileType, msgType: "file" };
-    }
   }
 
   if (
@@ -546,7 +518,7 @@ export async function sendMediaFeishu(
     mediaUrl?: string;
     mediaBuffer?: Buffer;
     fileName?: string;
-    attachmentDisplayName?: boolean;
+    routingFileName?: string;
     mediaAccess?: OutboundMediaAccess;
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: OutboundMediaAccess["readFile"];
@@ -558,7 +530,7 @@ export async function sendMediaFeishu(
     mediaUrl,
     mediaBuffer,
     fileName,
-    attachmentDisplayName,
+    routingFileName,
     accountId,
     mediaLocalRoots,
     audioAsVoice,
@@ -600,12 +572,12 @@ export async function sendMediaFeishu(
     }
     throw new Error("Either mediaUrl or mediaBuffer must be provided");
   });
+  const routingName = routingFileName?.trim() || loaded.sourceFileName;
   const loadedRouting = await runBeforeFeishuMessageDispatch(() =>
     resolveFeishuOutboundMediaKind({
-      ...loaded,
-      fileName: loaded.sourceFileName,
-      displayFileName: loaded.fileName,
-      attachmentDisplayName,
+      buffer: loaded.buffer,
+      fileName: routingName,
+      contentType: loaded.contentType,
     }),
   );
   await runBeforeFeishuMessageDispatch(() =>
@@ -620,7 +592,7 @@ export async function sendMediaFeishu(
     if (isOggOpusAudio(loaded.buffer) || audioAsVoice !== true) {
       return loaded;
     }
-    const ext = normalizeLowercaseStringOrEmpty(path.extname(loaded.sourceFileName));
+    const ext = normalizeLowercaseStringOrEmpty(path.extname(routingName));
     const contentType = normalizeLowercaseStringOrEmpty(loaded.contentType);
     if (!FEISHU_TRANSCODABLE_AUDIO_EXTS.has(ext) && mediaKindFromMime(contentType) !== "audio") {
       return loaded;
@@ -629,7 +601,7 @@ export async function sendMediaFeishu(
       return {
         buffer: await transcodeAudioBufferToOpus({
           audioBuffer: loaded.buffer,
-          inputFileName: loaded.sourceFileName,
+          inputFileName: routingName,
           tempPrefix: "feishu-voice-",
           outputFileName: FEISHU_VOICE_FILE_NAME,
           sampleRateHz: 48_000,
@@ -659,9 +631,7 @@ export async function sendMediaFeishu(
       : await runBeforeFeishuMessageDispatch(() =>
           resolveFeishuOutboundMediaKind({
             buffer,
-            fileName: sourceFileName,
-            displayFileName: name,
-            attachmentDisplayName,
+            fileName: prepared.buffer === loaded.buffer ? routingName : sourceFileName,
             contentType,
           }),
         );
@@ -675,7 +645,11 @@ export async function sendMediaFeishu(
 
   const durationMs =
     routing.msgType === "audio" || routing.msgType === "media"
-      ? await probeMediaDurationMs({ buffer, fileName: sourceFileName, contentType })
+      ? await probeMediaDurationMs({
+          buffer,
+          fileName: prepared.buffer === loaded.buffer ? routingName : sourceFileName,
+          contentType,
+        })
       : undefined;
   const upload = (uploadBuffer: Buffer, isImage: boolean, httpTimeoutMs?: number) =>
     runBeforeFeishuMessageDispatch(async () => {

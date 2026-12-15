@@ -647,7 +647,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
-            ...(fileName ? { fileName, attachmentDisplayName: true } : {}),
+            ...(fileName ? { fileName } : {}),
             mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
             ...(audioAsVoice === true ? { audioAsVoice } : {}),
           });

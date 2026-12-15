@@ -667,7 +667,6 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     expect(calls[1]).toMatchObject({
       mediaUrl: "/tmp/b.pdf",
       fileName: "B.pdf",
-      attachmentDisplayName: true,
     });
   });
 
