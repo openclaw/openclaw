@@ -216,13 +216,18 @@ export async function initializeGitBackupRepository(params: {
   return { repositoryPath };
 }
 
-async function prepareGitBackupPaths(repositoryPath: string, updates: GitBackupScopeUpdate[]) {
+async function prepareGitBackupPaths(
+  repositoryPath: string,
+  updates: GitBackupScopeUpdate[],
+  env: NodeJS.ProcessEnv,
+) {
   const paths = (key: "files" | "previousFiles") =>
     updates.flatMap((update) =>
       update[key].map((file) => path.join(update.relative, file).split(path.sep).join("/")),
     );
   const files = paths("files");
   const attributes = await requireGit(repositoryPath, ["check-attr", "-z", "--stdin", "filter"], {
+    env,
     input: files.join("\0") + "\0",
   });
   const fields = attributes.split("\0");
@@ -239,12 +244,9 @@ async function prepareGitBackupPaths(repositoryPath: string, updates: GitBackupS
 async function commitGitBackup(params: {
   repositoryPath: string;
   head?: string;
-  paths: string[];
+  stagingRoot: string;
+  updates: GitBackupScopeUpdate[];
 }): Promise<string | undefined> {
-  let bytes = 0;
-  for (const file of params.paths) {
-    bytes += (await lstatIfExists(path.join(params.repositoryPath, file)))?.size ?? 0;
-  }
   const indexWorkspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "openclaw-git-backup-index-",
@@ -263,12 +265,20 @@ async function commitGitBackup(params: {
     await requireGit(params.repositoryPath, ["read-tree", params.head ?? "--empty"], {
       env,
     });
+    const paths = await prepareGitBackupPaths(params.repositoryPath, params.updates, env);
+    for (const update of params.updates) {
+      await applyScopeUpdate(params.stagingRoot, params.repositoryPath, update);
+    }
+    let bytes = 0;
+    for (const file of paths) {
+      bytes += (await lstatIfExists(path.join(params.repositoryPath, file)))?.size ?? 0;
+    }
     await requireGit(
       params.repositoryPath,
       ["update-index", "--add", "--remove", "-z", "--stdin"],
       {
         env,
-        input: params.paths.join("\0") + "\0",
+        input: paths.join("\0") + "\0",
         timeoutMs: gitBackupContentTimeout(bytes),
       },
     );
@@ -303,7 +313,7 @@ async function commitGitBackup(params: {
     await requireGit(
       params.repositoryPath,
       ["reset", "--quiet", commit, "--pathspec-from-file=-", "--pathspec-file-nul"],
-      { input: params.paths.map((file) => `:(literal)${file}\0`).join("") },
+      { input: paths.map((file) => `:(literal)${file}\0`).join("") },
     );
     return commit;
   } finally {
@@ -377,7 +387,7 @@ export async function createGitBackup(params: {
   });
   const manifests: GitBackupManifest[] = [];
   const warnings: string[] = [];
-  let paths: string[];
+  let commit: string | undefined;
   try {
     const updates: GitBackupScopeUpdate[] = [];
     for (const [index, database] of databases.entries()) {
@@ -429,18 +439,15 @@ export async function createGitBackup(params: {
     if (params.all) {
       updates.push(...(await prepareStaleScopeUpdates(repositoryPath, scopes, repositoryState)));
     }
-    paths = await prepareGitBackupPaths(repositoryPath, updates);
-    for (const update of updates) {
-      await applyScopeUpdate(staging.dir, repositoryPath, update);
-    }
+    commit = await commitGitBackup({
+      repositoryPath,
+      head: repositoryState.head,
+      stagingRoot: staging.dir,
+      updates,
+    });
   } finally {
     await cleanupGitBackupWorkspace(staging);
   }
-  const commit = await commitGitBackup({
-    repositoryPath,
-    head: repositoryState.head,
-    paths,
-  });
   let pushed = false;
   let pushWarning: string | undefined;
   if (params.push) {

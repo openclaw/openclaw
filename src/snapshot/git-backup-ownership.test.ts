@@ -77,16 +77,21 @@ async function fixture(all = true) {
 }
 
 it("refuses Git LFS on a backup table before replacing the previous snapshot", async () => {
-  const { backup, git, repoFile, updateAgent, write } = await fixture(false);
+  const { backup, commit, git, repoFile, updateAgent, write } = await fixture(false);
   await write(".gitattributes", "*.mp4 filter=lfs\n");
-  const { commit } = await backup();
+  await backup();
   const table = "agents/main/tables/payload.jsonl";
   const previous = await fs.readFile(repoFile(table), "utf8");
   updateAgent();
-  await write("agents/main/.gitattributes", "tables/*.jsonl filter=lfs\n");
+  const rules = "agents/main/.gitattributes";
+  await write(rules, "tables/*.jsonl filter=lfs\n");
+  await commit("Track agent tables", rules);
+  await git("rm", rules);
+  const head = await git("rev-parse", "HEAD");
 
   await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
-  expect(await git("rev-parse", "HEAD")).toBe(commit);
+  expect(await git("rev-parse", "HEAD")).toBe(head);
+  expect(await git("diff", "--cached", "--name-only")).toBe(rules);
   await expectContents(repoFile(table), previous);
 });
 
