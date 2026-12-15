@@ -340,6 +340,63 @@ the same value. Full reset starts a fresh generation, pin and owner grant, not a
 or null. Recheck against live authority at commit. The Gateway recovery store's
 `predecessorDigest` covers its own binding, revision and records; it is **not** `grantDigest`.
 
+## Compact signed grant publication (local proposal)
+
+Keep the complete `prepareGrantSnapshot` inventory and its `text` local. Only the
+commitment travels in this evidence. It contains no account list, scope details,
+device or recovery keys, node identifiers, kit secrets or authentication codes. It
+cannot rebuild Discovery's account listings, per-member visibility or relay admission
+rows. Do not authorize access from it or substitute it for those checks. What to
+disclose, to whom and for how long for those functions remains undecided. No new
+endpoint, retention rule or active v1 behavior is implied.
+
+1. Supply `state = {binding, bindingDigest, previous}` from authenticated state, never
+   from the incoming publication. For setup or a key upgrade, first reconstruct the
+   binding from independent inputs and require `await plan.verify(receipt, verifier)`.
+   Recomputing its digest checks consistency, **not** approval. For ordinary updates
+   use the currently pinned binding. Load the latest accepted checkpoint as `previous`;
+   use null only for confirmed initial setup, never for a lost checkpoint or reset.
+2. On the Gateway call `signGrantPublication(state, {membershipRevision, grantDigest,
+   issuedAtMs}, sign)` with the live membership authority's nonnegative safe-integer
+   revision and matching snapshot digest from one consistent read. `sign` uses the
+   bound Gateway's pure ML-DSA-87 key. The output is exact JCS text.
+3. Discovery calls `verifyGrantPublication(state, text, verifier)` with the existing
+   ML-DSA-87 verifier. Reject null. On success, recheck the pinned binding and exact
+   predecessor under the writer and commit the checkpoint atomically with any approved
+   binding transition. An older concurrent writer must reload. Keep request authentication,
+   freshness policy, operation deduplication and local revocation checks separate.
+
+The Gateway signs UTF-8 `openclaw/grant-publication/v2`, one zero byte and UTF-8 JCS of
+`{v: 2, kind: "grant-publication", profile: "ML-DSA-87", bindingDigest, predecessorDigest,
+membershipRevision, grantDigest, issuedAtMs}`. Add `signature` (4627 bytes) for the wire
+record. Binary values use unpadded base64url. The returned `GrantCheckpoint` contains
+`bindingDigest`, `membershipRevision`, `grantDigest`, `issuedAtMs` and `publicationDigest`
+(SHA-256 of the exact signing bytes, independent of signature randomness). The next
+`predecessorDigest` is this publication digest, not the recovery-store or binding digest.
+
+- Initial evidence requires a revision-zero binding, null predecessor and its exact
+  grant digest. Membership revision is independent of binding revision.
+- On the same binding accept a higher membership revision or refresh the same revision
+  with the same grant digest and a strictly later timestamp. Reject forks and rollback.
+- For a jointly verified immediate successor, the successor Gateway signs the same
+  membership revision and grant digest as the prior checkpoint and the digest must match
+  the new binding. Do not restart the membership counter. Publish pending membership
+  changes before rotating. A full reset needs its own authorization and publication path.
+- `issuedAtMs` is a positive safe-integer Unix timestamp in milliseconds and cannot
+  decrease. It does not establish wall-clock freshness. Verify the exact prior state
+  even for a valid signature; never treat a replay as a new write.
+
+At 256 members with ten browser pairs each, 20 owner devices, 256 nodes and maximally
+escaped test IDs, the local snapshot exceeds 9 MiB. The largest signed record is 6497
+ASCII bytes, within Discovery's 80 KiB general and 1 MiB snapshot body budgets. The
+parser caps input at 8192 code units before decoding. Enforce route byte limits separately.
+
+`fixtures/v2/grant-publication.json` is public synthetic data for Node and workerd.
+Prepare `request`, verify `receipt`, then verify `publication` with the plan's binding
+and digest and null previous checkpoint. Compare to `checkpoint`. Independent sorted
+JSON, Node SHA-256 and ML-DSA-87 signatures generated the vector. Use the runtime's
+real verifier; a missing algorithm is not permission to skip verification.
+
 ## Client recovery kit codec (local proposal)
 
 For initial owner setup use `issueOwnerKit`, not a caller-selected pin. The lower-level
