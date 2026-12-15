@@ -105,19 +105,24 @@ function appendImportEdges(
   onStaticImport,
   onLiteralCall,
   onImportOccurrence,
+  onDependencyHints,
   controlUiImports,
 ) {
   const occurrences = onImportOccurrence ? [] : undefined;
   // A failed script probe can be retried as a module; do not publish it twice.
   const notifications = onStaticImport || onLiteralCall ? [] : undefined;
+  const dependencyHints = onDependencyHints ? new Set() : undefined;
   function visit(node) {
     if (node.type === "Identifier" || node.type === "Literal" || node.type === "TemplateElement") {
       return;
     }
-    if (onLiteralCall && node.type === "CallExpression") {
+    if ((onLiteralCall || dependencyHints) && node.type === "CallExpression") {
       const argument = literal(node.arguments[0]);
       if (argument?.startsWith(".")) {
-        notifications.push([onLiteralCall, argument]);
+        if (onLiteralCall) {
+          notifications.push([onLiteralCall, argument]);
+        }
+        dependencyHints?.add(argument);
       }
     }
     let kind;
@@ -138,12 +143,11 @@ function appendImportEdges(
               ? "static-import"
               : "static-export";
       }
-      if (
-        onStaticImport &&
-        node.source?.type === "Literal" &&
-        typeof node.source.value === "string"
-      ) {
-        notifications.push([onStaticImport, node.source.value]);
+      if (node.source?.type === "Literal" && typeof node.source.value === "string") {
+        if (onStaticImport) {
+          notifications.push([onStaticImport, node.source.value]);
+        }
+        dependencyHints?.add(node.source.value);
       }
     } else if (
       node.type === "CallExpression" &&
@@ -251,6 +255,7 @@ function appendImportEdges(
       if (notifications) {
         notifications.length = 0;
       }
+      dependencyHints?.clear();
       scan("module");
     }
   }
@@ -261,6 +266,9 @@ function appendImportEdges(
   }
   for (const occurrence of occurrences ?? []) {
     onImportOccurrence(occurrence);
+  }
+  if (dependencyHints) {
+    onDependencyHints(dependencyHints);
   }
 }
 
@@ -328,6 +336,7 @@ export function collectPackageDistImports(params) {
       params.onStaticImport,
       params.onLiteralCall,
       params.onImportOccurrence,
+      params.onDependencyHints,
       controlUiImports,
     );
   }
