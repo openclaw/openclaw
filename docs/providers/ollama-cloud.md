@@ -37,13 +37,14 @@ openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
 Onboarding sets the default model to the first model in OpenClaw's
-recommended Ollama Cloud list that Ollama Cloud currently serves. If none is
-served, the lookup fails, or `models.catalogRefresh` is disabled, it uses
-`ollama-cloud/minimax-m3`.
+recommended Ollama Cloud list that ships with this release and that Ollama
+Cloud currently serves. If none matches, the lookup fails, or
+`models.catalogRefresh` is disabled, it uses `ollama-cloud/minimax-m3`.
 
 Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and
 `nemotron-3-nano:30b` on 2026-11-09. Pickers hide them, and requests to
-`https://ollama.com` fail with a message naming a replacement. A saved config
+`https://ollama.com` fail with a message naming a replacement, including the
+`:cloud` and `-cloud` spellings a local Ollama server uses. A saved config
 that still uses one is not changed; switch it with `openclaw models set`. A
 custom `baseUrl` that still serves one keeps working.
 
@@ -57,8 +58,8 @@ it is not a hosted API key.
 - Base URL: `https://ollama.com`
 - Env var: `OLLAMA_API_KEY`
 - API style: Ollama native `/api/chat`
-- Onboarding default model: the first recommended model Ollama Cloud serves,
-  otherwise `ollama-cloud/minimax-m3`
+- Onboarding default model: the first recommended built-in model Ollama Cloud
+  serves, otherwise `ollama-cloud/minimax-m3`
 
 ## When to choose Ollama Cloud
 

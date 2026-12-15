@@ -53,6 +53,20 @@ it("returns no default rather than a model the key cannot use", async () => {
   await expect(resolve(["vendor/flagship"])).resolves.toBeUndefined();
 });
 
+it("picks only among the candidate models the caller can run", async () => {
+  await expect(
+    resolveRecommendedStarterModel({
+      providerId: "gateway",
+      config: {},
+      endpoint: "https://gateway.example.test/v1/models",
+      apiKey: "scoped-key",
+      auditContext: "test",
+      candidateModelIds: ["vendor/pass-model"],
+      fetchGuard: servedBy(["vendor/flagship", "vendor/pass-model"]),
+    }),
+  ).resolves.toBe("gateway/vendor/pass-model");
+});
+
 it("skips the provider listing when catalog refresh is disabled", async () => {
   const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>();
   await expect(

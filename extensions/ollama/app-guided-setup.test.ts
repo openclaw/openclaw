@@ -13,7 +13,8 @@ import { createModel } from "./model.test-support.js";
 import type { OllamaTagModel } from "./src/provider-models.js";
 
 const { recommendedStarter } = vi.hoisted(() => ({
-  recommendedStarter: vi.fn<() => Promise<string | undefined>>(),
+  recommendedStarter:
+    vi.fn<(params: { candidateModelIds?: readonly string[] }) => Promise<string | undefined>>(),
 }));
 vi.mock("openclaw/plugin-sdk/provider-catalog-live-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-catalog-live-runtime")>()),
@@ -264,7 +265,7 @@ describe("Ollama Cloud API key setup", () => {
   });
 
   it("preserves a hosted key and defaults to the first recommended model the key serves", async () => {
-    recommendedStarter.mockResolvedValue("ollama-cloud/glm-5.4");
+    recommendedStarter.mockResolvedValue("ollama-cloud/kimi-k3");
     const result = await cloudAuth.run(
       authContext({ opts: { ollamaCloudApiKey: "hosted-test-key" } }),
     );
@@ -275,7 +276,7 @@ describe("Ollama Cloud API key setup", () => {
           credential: { provider: "ollama-cloud", type: "api_key", key: "hosted-test-key" },
         },
       ],
-      defaultModel: "ollama-cloud/glm-5.4",
+      defaultModel: "ollama-cloud/kimi-k3",
     });
     expect(recommendedStarter).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -284,6 +285,10 @@ describe("Ollama Cloud API key setup", () => {
         apiKey: "hosted-test-key",
       }),
     );
+    const { candidateModelIds } = recommendedStarter.mock.calls[0]![0];
+    expect(candidateModelIds).toEqual(expect.arrayContaining(["minimax-m3", "kimi-k3"]));
+    expect(candidateModelIds).not.toContain("minimax-m2.7");
+    expect(candidateModelIds).not.toContain("deepseek-v4.1-flash");
   });
 
   it.each([

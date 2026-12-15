@@ -323,23 +323,26 @@ describe("manifest model suppression", () => {
     }
   });
 
-  it.each(["minimax-m2.7", "mistral-large-3:675b", "nemotron-3-nano:30b"])(
-    "blocks retired Ollama Cloud model %s on the hosted route only",
-    (id) => {
-      const manifestUrl = new URL("../../extensions/ollama/openclaw.plugin.json", import.meta.url);
-      const manifest = JSON.parse(fs.readFileSync(manifestUrl, "utf8"));
-      setPlugins(manifest);
-      const resolver = buildManifestBuiltInModelSuppressionResolver({ env: process.env });
-      const input = { provider: "ollama-cloud", id };
-      for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
-        expect(resolver({ ...input, baseUrl })).toMatchObject({
-          suppress: true,
-          errorMessage: expect.stringContaining("Use ollama-cloud/glm-5.3-flash."),
-        });
-      }
-      expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();
-    },
-  );
+  it.each(
+    ["minimax-m2.7", "mistral-large-3:675b", "nemotron-3-nano:30b"].flatMap((id) => [
+      id,
+      `${id}:cloud`,
+      `${id}-cloud`,
+    ]),
+  )("blocks retired Ollama Cloud model %s on the hosted route only", (id) => {
+    const manifestUrl = new URL("../../extensions/ollama/openclaw.plugin.json", import.meta.url);
+    const manifest = JSON.parse(fs.readFileSync(manifestUrl, "utf8"));
+    setPlugins(manifest);
+    const resolver = buildManifestBuiltInModelSuppressionResolver({ env: process.env });
+    const input = { provider: "ollama-cloud", id };
+    for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
+      expect(resolver({ ...input, baseUrl })).toMatchObject({
+        suppress: true,
+        errorMessage: expect.stringContaining("Use ollama-cloud/glm-5.3-flash."),
+      });
+    }
+    expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();
+  });
 
   it.each([
     "subscription.example",
