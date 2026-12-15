@@ -23,18 +23,6 @@ class AppendOnlyScopeNames extends Array {
 const ArtifactParser = Parser.extend(
   (BaseParser) =>
     class extends BaseParser {
-      /** @type {(() => void) | undefined} */
-      visitCompletedStatements;
-
-      parseStatement(context, topLevel, exports) {
-        // Only parseTopLevel sets topLevel. Drain its previous statement without
-        // requesting an allocated Token and callback for every token consumed.
-        if (topLevel) {
-          this.visitCompletedStatements();
-        }
-        return super.parseStatement(context, topLevel, exports);
-      }
-
       enterScope(flags) {
         super.enterScope(flags);
         const scope = this.currentScope();
@@ -60,13 +48,12 @@ export function visitJavaScriptStatements(source, options, visit) {
     sourceType: options.sourceType,
     body: [],
   };
-  const visitCompletedStatements = () => {
-    if (program.body.length > 0) {
-      visit(program.body.splice(0));
-    }
+  // Acorn appends each completed top-level statement here. Deliver the fresh
+  // batch without retaining its AST or requesting per-token callbacks.
+  // Visitors can run before a later parse error; failed scans must be discarded.
+  program.body.push = (...statements) => {
+    visit(statements);
+    return 0;
   };
-  const parser = new ArtifactParser({ ecmaVersion: "latest", ...options, program }, source);
-  parser.visitCompletedStatements = visitCompletedStatements;
-  parser.parse();
-  visitCompletedStatements();
+  ArtifactParser.parse(source, { ecmaVersion: "latest", ...options, program });
 }
