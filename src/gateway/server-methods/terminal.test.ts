@@ -642,6 +642,18 @@ describe("terminal gateway policy", () => {
     },
   );
 
+  it("reports a mismatched session owner when the terminal starts disabled", async () => {
+    const fixture = makeOpts(
+      { agentId: "main", sessionKey: "agent:ops:main", cols: 80, rows: 24 },
+      { enabled: false, agents: { entries: { main: {}, ops: {} } } },
+    );
+    fixture.opts.context.terminalSessions = undefined;
+    await expectOpenFailure(fixture, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: 'agent "main" does not match session key agent "ops"',
+    });
+  });
+
   it("closes a live session and rejects input after disablement", async () => {
     const { opts, sessions, respond } = makeOpts(
       { sessionId: "s1", data: "ls\n" },

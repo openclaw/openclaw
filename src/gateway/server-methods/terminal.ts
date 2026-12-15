@@ -203,10 +203,6 @@ async function openTerminalSessionWithSource(
       return;
     }
   }
-  if (!manager) {
-    unavailable(context.isTerminalEnabled() ? "terminal is not available" : "terminal is disabled");
-    return;
-  }
   const qualifiedSession = parseAgentSessionKey(request.sessionKey?.trim());
   let launch = context.resolveTerminalLaunchPolicy(request.agentId);
   if (request.sessionKey && (launch.ok || qualifiedSession)) {
@@ -223,6 +219,10 @@ async function openTerminalSessionWithSource(
   }
   if (!launch.ok) {
     respondLaunchBlocked(respond, launch.block, request.failureHint);
+    return;
+  }
+  if (!manager) {
+    unavailable("terminal is not available");
     return;
   }
   const deadline = createTerminalOpenDeadline();
