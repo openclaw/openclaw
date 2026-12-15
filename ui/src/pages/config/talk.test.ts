@@ -766,7 +766,9 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
-    expect(page.textContent).toContain("Provider default will be used.");
+    expect(page.textContent).toContain(
+      "The saved voice name doesn’t exactly match an available voice in this list.",
+    );
 
     setTalkRealtimeConfig(page, {
       provider: "openai",

@@ -224,7 +224,10 @@ describe("Systems workspace", () => {
 
   it.each([
     [[], "You need admin access to view a desktop."],
-    [["operator.admin"], "Desktop access isn’t available on this device."],
+    [
+      ["operator.admin"],
+      "The Gateway isn’t offering desktop access. You can still open Device details.",
+    ],
   ])("distinguishes desktop permissions from unavailable service %#", async (scopes, hint) => {
     const { controller, gateway } = harness(async () => [{ ...host, desktop: true }]);
     controller.select(host.id);
