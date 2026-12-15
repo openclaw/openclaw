@@ -554,6 +554,17 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     ...(result.status === "completed" ? { value: result.value } : {}),
     ...(result.status === "failed" ? { error: result.error } : {}),
   };
+  const warnings = storeWarning ? [storeWarning] : [];
+  if (
+    result.status === "completed" &&
+    params.bridgeDispatch.toolCallStarted &&
+    result.value.json === "null" &&
+    output.source.count === 0
+  ) {
+    warnings.push(
+      "The cell called tools but returned no result. Check for effects before retrying.",
+    );
+  }
   const metadata = {
     ...(result.status === "failed"
       ? {
@@ -563,7 +574,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           bridgeDispatchStarted: params.bridgeDispatch.started,
         }
       : { status: result.status }),
-    ...(storeWarning ? { warnings: [storeWarning] } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
   const delivered = output.takeResult(metadata, channels, networkContent, (source) => {

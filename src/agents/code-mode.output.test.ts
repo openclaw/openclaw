@@ -136,6 +136,21 @@ describe("Code Mode output provenance", () => {
     },
   );
 
+  it("requires reconciliation when a cell discards nested tool results", async () => {
+    const write = vi.fn(async () => jsonResult({ saved: true }));
+    const h = createCatalogCodeModeHarness([pluginToolWithExecute("save_row", "Save", write)]);
+    const response = await h.execute(`await save_row({});`, "discard");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(resultText(response)).toContain("Check for effects before retrying");
+    expect(resultDetails(response)).toMatchObject({
+      status: "completed",
+      warnings: [expect.stringContaining("Check for effects before retrying")],
+    });
+    expect(resultText(await h.execute(`return null;`, "empty"))).toBe("(no output)");
+    expect(resultText(await h.execute(`json(await save_row({}));`, "emit"))).toBe('{"saved":true}');
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders a returned tool value as that tool's own model text", async () => {
     const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
     const h = createCatalogCodeModeHarness([

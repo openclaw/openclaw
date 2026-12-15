@@ -51,6 +51,7 @@ type RunBridgeRequest = typeof import("./code-mode-bridge.js").runBridgeRequest;
 
 export type CodeModeBridgeDispatchState = {
   started: boolean;
+  toolCallStarted?: boolean;
   catalogCalls?: number;
   workerId?: string;
 };
@@ -573,6 +574,9 @@ export function createPendingBridgeStates(
           return runBridgeRequest({ ...bridgeParams, remainingMs });
         }),
       );
+    if (request.method === "callValue") {
+      params.bridgeDispatch.toolCallStarted = true;
+    }
     const isExec =
       request.method === "callValue" &&
       typeof request.args[0] === "string" &&
