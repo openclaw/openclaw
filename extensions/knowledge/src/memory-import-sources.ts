@@ -23,6 +23,7 @@ import { memoryVersion, publicationRequestId } from "./publication-request-id.js
 import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { StoreRuntime } from "./store-runtime.js";
+import { validSourceDate } from "./temporal.js";
 
 export function hasMemorySourceSelection(
   scope: unknown,
@@ -80,31 +81,36 @@ function statesNoteDay(text: string, day: string) {
   return false;
 }
 
-export function dailyNoteDates(
+export function dailyNoteClaims(
   sourcePath: string,
   learning: Pick<RememberInput, "excerpt" | "items">,
 ) {
   if (memoryImportSourceForPath(sourcePath) !== "daily-notes") {
-    return { learning, unresolved: false, pendingValidity: false };
+    return learning;
   }
   const day = path.basename(sourcePath).slice(0, 10);
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
-  let unresolved = false;
-  let pendingValidity = false;
-  const items = learning.items.map((item) => {
-    const fields = (["occurred_at", "due_at", "valid_from", "expires_at"] as const).filter(
-      (field) => item[field]?.slice(0, 10) === day,
-    );
-    if (!fields.length) {
-      return item;
-    }
+  const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
-    if (excerpt.includes(text) && statesNoteDay(text, day)) {
-      return item;
-    }
-    const result = { ...item };
-    for (const field of fields) {
-      if (
+    return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).every((field) => {
+      const value = item[field];
+      if (!value || value.slice(0, 10) !== day) {
+        return true;
+      }
+      if (excerpt.includes(text)) {
+        if (value.includes("T")) {
+          const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
+          if (instants) {
+            return instants.some(
+              (stamp) => validSourceDate(stamp) && Date.parse(stamp) === Date.parse(value),
+            );
+          }
+        }
+        if (statesNoteDay(text, day)) {
+          return true;
+        }
+      }
+      return (
         field === "occurred_at" &&
         learning.excerpt.split(/\r?\n/u).some((line) => {
           const entry = line.trim().replace(/\s+/gu, " ");
@@ -113,18 +119,10 @@ export function dailyNoteDates(
             entry.slice(0, -text.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day
           );
         })
-      ) {
-        continue;
-      }
-      if (field === "valid_from" || field === "expires_at") {
-        pendingValidity = true;
-      }
-      delete result[field];
-      unresolved = true;
-    }
-    return result;
+      );
+    });
   });
-  return { learning: { ...learning, items }, unresolved, pendingValidity };
+  return { ...learning, items };
 }
 
 export async function listDailyMemoryPaths(

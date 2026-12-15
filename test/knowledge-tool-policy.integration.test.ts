@@ -271,10 +271,16 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     { kind: "event", text: "The courier came on 27/04/2025.", occurred_at: "2025-04-27" },
     { kind: "event", text: "The studio opened in Sept 2025.", occurred_at: "2025-09" },
     { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
-    { kind: "fact", text: "The studio has a side entrance.", occurred_at: "2026-11-09" },
+    { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" },
   ];
   const excerpt = items
-    .map((item, i) => (i === 2 ? "2026-11-09: " + item.text : item.text))
+    .map((item, i) =>
+      i === 2
+        ? "2026-11-09: " + item.text
+        : i === 3
+          ? "The courier arrived on 2026-11-08."
+          : item.text,
+    )
     .join("\n");
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
@@ -289,17 +295,27 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
       work.observe({ completed: [], readPage: page }),
     );
   };
-  const read = start();
-  const [file] = (await f.tool(progress, check)).files;
-  const page = await read.execute("read-note", { path: note });
-  const readReceipt = expectDefined(
-    page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
-    "daily note receipt",
-  );
-  const result = { excerpt, items };
-  const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ completed: [], unresolvedDate: true });
+  const submit = async () => {
+    const read = start();
+    const inventory = await f.tool(progress, check);
+    expect(inventory.completed).toEqual([]);
+    const page = await read.execute("read-note", { path: note });
+    const readReceipt = expectDefined(
+      page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+      "daily note receipt",
+    );
+    return f.tool(progress, {
+      operation: "complete",
+      file: inventory.files[0],
+      readReceipt,
+      result: { excerpt, items },
+    });
+  };
+  expect(await submit()).toMatchObject({ saved: 3, completed: [], unresolvedDate: true });
+  items[3]!.occurred_at = "2026-11-08";
+  expect(await submit()).toMatchObject({ saved: 1, alreadyKnown: 3, completed: [note] });
   const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(hits).toHaveLength(4);
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   expect(
     Object.fromEntries(details.map(({ body, occurredAt }) => [body.trim(), occurredAt])),
@@ -307,10 +323,8 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
     [items[0]!.text]: "2025-04-27",
     [items[1]!.text]: "2025-09",
     [items[2]!.text]: "2026-11-09",
-    [items[3]!.text]: undefined,
+    [items[3]!.text]: "2026-11-08",
   });
-  start();
-  expect((await f.tool(progress, check)).completed).toEqual([]);
 });
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {

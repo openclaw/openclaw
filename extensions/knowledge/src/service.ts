@@ -23,7 +23,7 @@ import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
   assertMemoryImportPathsSelected,
-  dailyNoteDates,
+  dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
   listDailyMemoryPaths,
@@ -482,38 +482,34 @@ export function createKnowledgeService(
                 }
                 let counts;
                 if (learning) {
-                  const checked = dailyNoteDates(path, learning);
-                  if (checked.pendingValidity) {
-                    return {
-                      completed: [],
-                      unresolvedDate: true as const,
-                      nextAction:
-                        "Check the validity dates in the note before saving this batch. Leave the file pending.",
-                    };
-                  }
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, checked.learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...checked.learning, attribution: path, requestId },
-                  });
-                  if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
-                  ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                  const checked = dailyNoteClaims(path, learning);
+                  if (checked.items.length) {
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, checked]),
                     );
+                    const saved = await runtime.client.call("remember", access, {
+                      value: { ...checked, attribution: path, requestId },
+                    });
+                    if (
+                      saved.items.length !== checked.items.length ||
+                      (saved.receipt && saved.receipt.state !== "published")
+                    ) {
+                      throw new Error(
+                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    const inserted = saved.items.filter(
+                      (item) => item.status === "inserted",
+                    ).length;
+                    counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
-                  if (checked.unresolved) {
+                  if (checked.items.length !== learning.items.length) {
                     return {
                       completed: [],
                       ...counts,
                       unresolvedDate: true as const,
                       nextAction:
-                        "The note's filename is not evidence of an event date. Read the file again and submit only dates stated for each item.",
+                        "Some items are still pending. Read the file again and resubmit all items. Use dates stated in the text and omit dates based only on the filename.",
                     };
                   }
                 }
