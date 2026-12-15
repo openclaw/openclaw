@@ -132,4 +132,27 @@ describe("MatrixSendScheduler", () => {
       scheduler.getQueueForEvent(makeMessageEvent("probe", "!removed-mutated:example.test")),
     ).toBeNull();
   });
+
+  it("keeps a room queue alive when removing only one of two queued events sharing an ID", async () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    const roomId = "!duplicate-id:example.test";
+    const first = makeMessageEvent("dup-1", roomId);
+    const second = makeMessageEvent("dup-1", roomId);
+
+    expect(scheduler.queueEvent(first)).not.toBeNull();
+    const surviving = scheduler.queueEvent(second);
+    expect(surviving).not.toBeNull();
+    expect(scheduler.removeEventFromQueue(makeMessageEvent("dup-1", roomId))).toBe(true);
+    expect(scheduler.getQueueForEvent(second)).toEqual([second]);
+
+    const processed: MatrixEvent[] = [];
+    scheduler.setProcessFunction(async (event) => {
+      processed.push(event);
+      return { event_id: "$surviving" };
+    });
+
+    await expect(surviving).resolves.toEqual({ event_id: "$surviving" });
+    expect(processed).toEqual([second]);
+    expect(scheduler.getQueueForEvent(makeMessageEvent("probe", roomId))).toBeNull();
+  });
 });

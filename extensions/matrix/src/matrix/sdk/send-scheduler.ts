@@ -9,15 +9,11 @@ type SendOutcome =
 
 type PendingRecord = {
   event: MatrixEvent;
-  trackedId: string | undefined;
 };
 
 type RoomQueueEntry = {
   scheduler: MatrixScheduler<SendOutcome>;
-  pendingById: Map<string, Set<PendingRecord>>;
-  pendingWithoutId: Set<PendingRecord>;
-  pendingByEvent: Map<MatrixEvent, Set<PendingRecord>>;
-  pendingCount: number;
+  pendingRecords: Set<PendingRecord>;
 };
 
 function queueMessagesPerRoom(event: MatrixEvent): string | null {
@@ -37,89 +33,18 @@ export class MatrixSendScheduler extends MatrixScheduler {
     super();
   }
 
-  private trackPendingEvent(entry: RoomQueueEntry, event: MatrixEvent): PendingRecord {
-    const trackedId = event.getId();
-    const record: PendingRecord = { event, trackedId };
-    if (trackedId !== undefined) {
-      let bucket = entry.pendingById.get(trackedId);
-      if (!bucket) {
-        bucket = new Set();
-        entry.pendingById.set(trackedId, bucket);
-      }
-      bucket.add(record);
-    } else {
-      entry.pendingWithoutId.add(record);
-    }
-    let byEvent = entry.pendingByEvent.get(event);
-    if (!byEvent) {
-      byEvent = new Set();
-      entry.pendingByEvent.set(event, byEvent);
-    }
-    byEvent.add(record);
-    entry.pendingCount += 1;
-    return record;
-  }
-
-  private untrackRecord(entry: RoomQueueEntry, record: PendingRecord): boolean {
-    let removed = false;
-    if (record.trackedId !== undefined) {
-      const bucket = entry.pendingById.get(record.trackedId);
-      if (bucket?.delete(record)) {
-        removed = true;
-        if (bucket.size === 0) {
-          entry.pendingById.delete(record.trackedId);
-        }
-      }
-    } else if (entry.pendingWithoutId.delete(record)) {
-      removed = true;
-    }
-    if (!removed) {
-      return false;
-    }
-    const byEvent = entry.pendingByEvent.get(record.event);
-    if (byEvent) {
-      byEvent.delete(record);
-      if (byEvent.size === 0) {
-        entry.pendingByEvent.delete(record.event);
-      }
-    }
-    entry.pendingCount -= 1;
-    return true;
-  }
-
-  private untrackRemovedEvent(entry: RoomQueueEntry, event: MatrixEvent): void {
+  private untrackFirstRemovedEvent(entry: RoomQueueEntry, event: MatrixEvent): void {
     const currentId = event.getId();
-    let untracked = 0;
-    const byEvent = entry.pendingByEvent.get(event);
-    if (byEvent) {
-      for (const record of [...byEvent]) {
-        if (this.untrackRecord(entry, record)) {
-          untracked += 1;
-        }
-      }
-    }
-    const idCandidates =
-      currentId !== undefined ? entry.pendingById.get(currentId) : entry.pendingWithoutId;
-    if (idCandidates) {
-      for (const record of [...idCandidates]) {
-        if (record.event.getId() === currentId && this.untrackRecord(entry, record)) {
-          untracked += 1;
-        }
-      }
-    }
-    if (untracked === 0) {
-      for (const records of [...entry.pendingByEvent.values()]) {
-        for (const record of [...records]) {
-          if (record.event.getId() === currentId) {
-            this.untrackRecord(entry, record);
-          }
-        }
+    for (const record of entry.pendingRecords) {
+      if (record.event.getId() === currentId) {
+        entry.pendingRecords.delete(record);
+        return;
       }
     }
   }
 
   private pruneRoomQueueIfIdle(queueKey: string, entry: RoomQueueEntry): void {
-    if (entry.pendingCount === 0 && this.roomQueues.get(queueKey) === entry) {
+    if (entry.pendingRecords.size === 0 && this.roomQueues.get(queueKey) === entry) {
       this.roomQueues.delete(queueKey);
     }
   }
@@ -162,10 +87,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
       }
       entry = {
         scheduler,
-        pendingById: new Map(),
-        pendingWithoutId: new Set(),
-        pendingByEvent: new Map(),
-        pendingCount: 0,
+        pendingRecords: new Set(),
       };
       this.roomQueues.set(queueKey, entry);
     }
@@ -175,10 +97,11 @@ export class MatrixSendScheduler extends MatrixScheduler {
       return null;
     }
     const activeEntry = entry;
-    const record = this.trackPendingEvent(activeEntry, event);
+    const record: PendingRecord = { event };
+    activeEntry.pendingRecords.add(record);
     return queued.then(
       (outcome) => {
-        this.untrackRecord(activeEntry, record);
+        activeEntry.pendingRecords.delete(record);
         this.pruneRoomQueueIfIdle(queueKey, activeEntry);
         if (outcome.kind === "rejected") {
           throw outcome.error;
@@ -186,7 +109,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
         return outcome.result;
       },
       (error) => {
-        this.untrackRecord(activeEntry, record);
+        activeEntry.pendingRecords.delete(record);
         this.pruneRoomQueueIfIdle(queueKey, activeEntry);
         throw error;
       },
@@ -212,7 +135,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
     }
     const removed = entry.scheduler.removeEventFromQueue(event);
     if (removed) {
-      this.untrackRemovedEvent(entry, event);
+      this.untrackFirstRemovedEvent(entry, event);
       this.pruneRoomQueueIfIdle(queueKey, entry);
     }
     return removed;
