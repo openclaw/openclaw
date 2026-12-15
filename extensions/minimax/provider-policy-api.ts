@@ -8,10 +8,13 @@ export function resolveThinkingProfile(context: ProviderDefaultThinkingPolicyCon
     !profile ||
     context.provider !== "minimax" ||
     context.agentRuntime !== "openclaw" ||
-    context.modelId.trim().toLowerCase() !== MINIMAX_M31_MODEL_ID.toLowerCase() ||
     requestedDefaultLevel === undefined
   ) {
     return profile;
   }
-  return { ...profile, requestedDefaultLevel };
+  const acceptsDefault =
+    context.modelId.trim().toLowerCase() === MINIMAX_M31_MODEL_ID.toLowerCase() ||
+    (context.modelId === "MiniMax-M3" &&
+      profile.levels.some(({ id }) => id === requestedDefaultLevel));
+  return acceptsDefault ? { ...profile, requestedDefaultLevel } : profile;
 }
