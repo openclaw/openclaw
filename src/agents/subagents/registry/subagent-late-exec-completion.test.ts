@@ -219,7 +219,11 @@ describe("late command completion", () => {
         },
       },
       status: "ok" | "failed" = "ok",
-    ) => completions.get(runId)?.(settledResult(runId, result, status));
+    ) => {
+      if (status === "ok") {
+        await completions.get(runId)?.(result);
+      }
+    };
     const deliver = () => deliverLateExecCompletion(current(), () => context);
     const stop = async () => {
       const respond = await invokeChatAbortHandler({

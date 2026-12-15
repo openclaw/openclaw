@@ -1,4 +1,5 @@
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
@@ -132,7 +133,7 @@ export async function runAgentTurnWithOutcome(
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
-  let completeLateExec: ((result: AgentTurnExecutionResult) => Promise<void>) | undefined;
+  let completeLateExec: ((result: EmbeddedAgentRunResult) => Promise<void>) | undefined;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
@@ -198,7 +199,9 @@ export async function runAgentTurnWithOutcome(
           run,
         ),
     );
-    await completeLateExec?.(result);
+    if (result.outcome.kind === "settled" && result.outcome.status === "ok") {
+      await completeLateExec?.(result.outcome.result);
+    }
     const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)

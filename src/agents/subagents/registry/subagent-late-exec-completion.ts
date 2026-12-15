@@ -1,4 +1,3 @@
-import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { matchesSessionGeneration } from "../../../config/sessions/session-delivery-generation.types.js";
 import { readSessionSubmittedInput } from "../../../config/sessions/session-pending-input-source.js";
@@ -28,6 +27,7 @@ import { resolvePendingInputEndCause } from "../../../sessions/user-turn-transcr
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
+import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { reserveSubagentControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
@@ -103,7 +103,7 @@ export async function bindLateExecCompletion(params: {
   continuationRunId: string;
   child: ChatRef;
   assertCurrent: () => void;
-}): Promise<((result: AgentTurnExecutionResult) => Promise<void>) | undefined> {
+}): Promise<((result: EmbeddedAgentRunResult) => Promise<void>) | undefined> {
   const { child, continuationRunId, sourceRunId } = params;
   const sources = [...getSubagentRunsForChildSession(child.sessionKey, child.agentId)].filter(
     (entry) =>
@@ -235,14 +235,11 @@ export async function bindLateExecCompletion(params: {
     return undefined;
   }
   return async (result) => {
-    const { outcome } = result;
     if (
-      outcome.kind !== "settled" ||
-      outcome.status !== "ok" ||
-      outcome.result.meta?.yielded ||
-      outcome.result.meta?.continuationPending ||
-      outcome.result.unfinishedPlanSaved ||
-      outcome.result.meta?.terminalReply?.disposition !== "visible"
+      result.meta?.yielded ||
+      result.meta?.continuationPending ||
+      result.unfinishedPlanSaved ||
+      result.meta?.terminalReply?.disposition !== "visible"
     ) {
       return;
     }
