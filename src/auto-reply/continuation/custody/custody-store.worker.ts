@@ -30,8 +30,10 @@ import {
   releaseFoldPaymentInDatabase,
   settleFoldPaymentInDatabase,
 } from "./custody-fold-cohorts.kernel.js";
-import { continuationBracketDelegateRecordId } from "./custody-record-codec.js";
-import { CONTINUATION_SPAWN_FAILURE_PHASES } from "./custody-record-codec.js";
+import {
+  CONTINUATION_SPAWN_FAILURE_PHASES,
+  continuationBracketDelegateRecordId,
+} from "./custody-record-codec.js";
 import {
   CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,
   CONTINUATION_FOLD_COHORT_TARGETS_TABLE,
