@@ -55,7 +55,6 @@ it("keeps handoff status pills compact when session titles wrap and the viewport
         true,
       );
       const badge = status.getBoundingClientRect();
-      // Measure the same styled label outside flex layout, without disturbing the row.
       const intrinsic = status.cloneNode(true) as HTMLElement;
       intrinsic.style.cssText = "position:absolute;width:max-content;min-width:0;max-width:none";
       row.append(intrinsic);
