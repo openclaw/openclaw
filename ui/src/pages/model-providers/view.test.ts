@@ -935,7 +935,7 @@ describe("renderModelProviders", () => {
       status: "static",
       apiKey: { source: "config" },
       profiles: [
-        { profileId: "openai:studio", type: "api_key", status: "static", displayName: "Studio" },
+        { profileId: "openai:manual", type: "api_key", status: "static", displayName: "Studio" },
       ],
     };
     let viewProps = props({
@@ -972,6 +972,9 @@ describe("renderModelProviders", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       flush();
     };
+    expect(text(provider!.querySelector(".model-providers__inline-form select"))).toContain(
+      "Provider settings and Studio",
+    );
     choose("Studio");
     input.focus();
     for (const value of ["replacement-1", "replacement-12"]) {

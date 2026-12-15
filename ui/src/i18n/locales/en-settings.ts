@@ -1366,6 +1366,7 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       replaceFor: "Replace the API key for {account}",
+      configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
       outsideOrderHelp: "Learn more about including this key in Account priority",

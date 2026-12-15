@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { resolveDefaultTokenProfileId } from "../../../../src/agents/auth-profiles/identity.js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
@@ -201,17 +202,22 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       profileId: profile.profileId,
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
-    return owner?.apiKey?.source === "config"
-      ? [
-          ...saved,
-          {
-            value: "config",
-            label: t("modelProviders.credentials.configKey"),
-            profileId: undefined,
-            named: false,
-          },
-        ]
-      : saved;
+    if (owner?.apiKey?.source !== "config") {
+      return saved;
+    }
+    const defaultId = resolveDefaultTokenProfileId(id);
+    const shared = saved.find((key) => key.profileId === defaultId);
+    return [
+      ...saved,
+      {
+        value: "config",
+        label: shared
+          ? t("modelProviders.apiKey.configAndAccount", { account: shared.label })
+          : t("modelProviders.credentials.configKey"),
+        profileId: undefined,
+        named: false,
+      },
+    ];
   });
   const [choice, setChoice] = createSignal<string | undefined>((previous) =>
     provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.profileId : undefined)) : undefined,
