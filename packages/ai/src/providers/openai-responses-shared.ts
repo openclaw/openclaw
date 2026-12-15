@@ -69,10 +69,29 @@ export {
   createOpenAIResponsesAssistantOutput as createResponsesAssistantOutput,
 } from "../transports/openai-responses-replay-internal.js";
 
-const fastPricing = new Map([
+type ResponsesServiceTierPrice = {
+  multiplier: number;
+  nativeOnly: boolean;
+  promotion?: { multiplier: number; endsAt: number };
+};
+
+const fastPricing = new Map<string, ResponsesServiceTierPrice>([
   ["gpt-5.5", { multiplier: 2.5, nativeOnly: false }],
   ["gpt-4.1", { multiplier: 1.75, nativeOnly: true }],
   ["gpt-4.1-2025-04-14", { multiplier: 1.75, nativeOnly: true }],
+]);
+
+const promotionalUltrafastPrice: ResponsesServiceTierPrice = {
+  multiplier: 6,
+  nativeOnly: false,
+  promotion: { multiplier: 3, endsAt: Date.parse("2027-03-01T08:00:00Z") },
+};
+
+const ultrafastPricing = new Map<string, ResponsesServiceTierPrice>([
+  ["gpt-6-astra", { multiplier: 6, nativeOnly: true }],
+  ["gpt-6.1-sol", { multiplier: 6, nativeOnly: true }],
+  ["gpt-6.2-astra", promotionalUltrafastPrice],
+  ["gpt-6.2-sol", promotionalUltrafastPrice],
 ]);
 
 export function applyResponsesServiceTierPricing(
@@ -84,23 +103,19 @@ export function applyResponsesServiceTierPricing(
   let multiplier = 1;
   if (serviceTier === "flex") {
     multiplier = 0.5;
-  } else if (serviceTier === "priority" || serviceTier === "fast") {
-    const rate = fastPricing.get(model.id);
-    multiplier =
-      rate && (!rate.nativeOnly || !baseUrl || isNativeOpenAIEndpoint({ baseUrl }))
-        ? rate.multiplier
-        : 2;
-  } else if (
-    serviceTier === "ultrafast" &&
-    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
-  ) {
-    multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
-  } else if (
-    serviceTier === "ultrafast" &&
-    (!baseUrl || isNativeOpenAIEndpoint({ baseUrl })) &&
-    /^(?:openai\/)?gpt-(?:6-astra|6\.1-sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
-  ) {
-    multiplier = 6;
+  } else if (serviceTier === "priority" || serviceTier === "fast" || serviceTier === "ultrafast") {
+    const ultrafast = serviceTier === "ultrafast";
+    const rate = ultrafast
+      ? ultrafastPricing.get(model.id.replace(/^openai\//, "").replace(/-\d{4}-\d{2}-\d{2}$/, ""))
+      : fastPricing.get(model.id);
+    if (rate && (!rate.nativeOnly || !baseUrl || isNativeOpenAIEndpoint({ baseUrl }))) {
+      multiplier =
+        rate.promotion && Date.now() < rate.promotion.endsAt
+          ? rate.promotion.multiplier
+          : rate.multiplier;
+    } else {
+      multiplier = ultrafast ? 1 : 2;
+    }
   }
   if (multiplier === 1) {
     return;
