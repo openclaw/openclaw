@@ -74,7 +74,7 @@ it.each([
           severity: "warning",
           target,
           path: `agents.entries.${target}.model`,
-          message: `agents.entries.${target}.model: background review is unavailable on CLI runtime "claude-cli" because it does not report the resolved model and skill_workshop availability.`,
+          message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
         }),
       ),
     );

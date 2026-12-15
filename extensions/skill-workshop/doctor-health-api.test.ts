@@ -5,18 +5,21 @@ import {
   type HealthCheck,
 } from "openclaw/plugin-sdk/health";
 import { explainToolAvailability } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerSkillWorkshopDoctorChecks } from "./doctor-health-api.js";
 import { workshopPluginConfig } from "./src/test-support.js";
 
 const runtime = { log() {}, error() {}, exit() {} };
 
-function registeredCheck(cliAgentIds: readonly string[] = []): HealthCheck {
+function registeredCheck(
+  cliAgentIds: readonly string[] = [],
+  explain: typeof explainToolAvailability = explainToolAvailability,
+): HealthCheck {
   const registered: HealthCheck[] = [];
   registerSkillWorkshopDoctorChecks({
     getHealthCheck: () => undefined,
     registerHealthCheck: (check) => registered.push(check),
-    explainToolAvailability,
+    explainToolAvailability: explain,
     resolveAgentCliRuntime: async ({ agentId }) =>
       cliAgentIds.includes(agentId) ? "claude-cli" : undefined,
   });
@@ -122,7 +125,7 @@ describe("skill-workshop/tool-policy", () => {
     ).resolves.toEqual([]);
   });
 
-  describe("CLI runtimes", () => {
+  describe("CLI harnesses", () => {
     const cliCheck = registeredCheck(["cli", "opted-out", "sandboxed"]);
     const lint = (cfg: OpenClawConfig) =>
       runDoctorLintChecks(context(cfg, "lint"), { checks: [cliCheck] });
@@ -132,14 +135,13 @@ describe("skill-workshop/tool-policy", () => {
         target,
         path,
         category: "fix-now",
-        message: `${path}: background review is unavailable on CLI runtime "claude-cli" because it does not report the resolved model and skill_workshop availability.`,
+        message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
         requirement:
-          "Background review requires a runtime that reports its resolved model and skill_workshop availability.",
-        fixHint:
-          "Background review needs a runtime that reports them, such as the embedded OpenClaw runtime or the Codex app-server harness.",
+          "Background skill review needs a harness that reports the resolved model and whether the skill_workshop tool was available.",
+        fixHint: `Set agents.entries.${target}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To opt the agent out instead, add "skill_workshop" to agents.entries.${target}.tools.deny.`,
       });
 
-    it("warns for each agent that runs on a CLI runtime", async () => {
+    it("warns for each agent whose model runs on a CLI harness", async () => {
       const { findings } = await lint({
         agents: {
           ownership: "explicit",
@@ -160,6 +162,60 @@ describe("skill-workshop/tool-policy", () => {
         expect.objectContaining({ severity: "info", target: "sandboxed" }),
       ]);
       expect(exitCodeFromFindings(findings)).toBe(1);
+    });
+
+    it("names each agent that inherits the same CLI model", async () => {
+      const { findings } = await runDoctorLintChecks(
+        context(
+          {
+            agents: {
+              ownership: "explicit",
+              defaults: { model: { primary: "claude-cli/claude-sonnet-5" } },
+              entries: { research: {}, ops: {} },
+            },
+          },
+          "lint",
+        ),
+        { checks: [registeredCheck(["research", "ops"])] },
+      );
+      expect(new Set(findings.map(({ message }) => message)).size).toBe(2);
+      expect(findings).toEqual([
+        runtimeWarning("research", "agents.defaults.model"),
+        runtimeWarning("ops", "agents.defaults.model"),
+      ]);
+    });
+
+    it("explains skill_workshop availability once per agent", async () => {
+      const explain = vi.fn(explainToolAvailability);
+      await runDoctorLintChecks(
+        context(
+          {
+            agents: {
+              ownership: "explicit",
+              entries: {
+                cli: { model: { primary: "claude-cli/claude-sonnet-5" } },
+                "opted-out": {
+                  model: { primary: "claude-cli/claude-sonnet-5" },
+                  tools: { deny: ["skill_workshop"] },
+                },
+                sandboxed: {
+                  model: { primary: "claude-cli/claude-sonnet-5" },
+                  sandbox: { mode: "all" },
+                },
+                api: { model: { primary: "anthropic/claude-sonnet-5" } },
+              },
+            },
+          },
+          "lint",
+        ),
+        { checks: [registeredCheck(["cli", "opted-out", "sandboxed"], explain)] },
+      );
+      expect(explain.mock.calls.map(([params]) => params.agentId)).toEqual([
+        "cli",
+        "opted-out",
+        "sandboxed",
+        "api",
+      ]);
     });
 
     it.each(["skill_workshop", "group:agents"])(

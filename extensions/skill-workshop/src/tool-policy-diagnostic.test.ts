@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { explainToolAvailability } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";
-import { detectSkillWorkshopToolPolicyDiagnostic } from "./tool-policy-diagnostic.js";
+import { detectSkillWorkshopDiagnostics } from "./tool-policy-diagnostic.js";
 
 type AgentEntryConfig = NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
 type AgentToolsConfig = NonNullable<AgentEntryConfig["tools"]>;
@@ -24,15 +24,18 @@ const grant = (owner: string) => `Add ${owner}.alsoAllow: ["skill_workshop"].`;
 const allow = (owner: string) => `Add "skill_workshop" to ${owner}.allow.`;
 const additiveGrant: AgentToolsConfig = { profile: "minimal", alsoAllow: ["skill_workshop"] };
 
-function detect(config: OpenClawConfig, workshopEnabled = true) {
-  return detectSkillWorkshopToolPolicyDiagnostic({
+async function detect(config: OpenClawConfig, workshopEnabled = true) {
+  const diagnostics = await detectSkillWorkshopDiagnostics({
     explainToolAvailability,
+    resolveAgentCliRuntime: async () => undefined,
     config: { ...config, agents: { entries: { main: {} }, ...config.agents } },
     workshopEnabled,
   });
+  expect(diagnostics.length).toBeLessThanOrEqual(1);
+  return diagnostics[0] ?? null;
 }
 
-describe("detectSkillWorkshopToolPolicyDiagnostic", () => {
+describe("detectSkillWorkshopDiagnostics tool policy", () => {
   it.each([
     [
       agent({ sandbox: { mode: "all" }, tools: additiveGrant }),

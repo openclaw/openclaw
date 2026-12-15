@@ -185,8 +185,8 @@ can watch, steer, or stop it. Starting one does not change the learning mode.
    `auto` mode, `openclaw doctor` reports the setting that hides it unless a
    matching deny intentionally opts the agent out. Denying `skill_workshop`
    or `group:agents` opts that agent out without a Doctor warning.
-5. The agent's model runs on the embedded runner or the Codex app-server
-   harness, not on another CLI-backed runtime such as `claude-cli`. In `auto`
+5. The agent's model runs on the embedded OpenClaw harness or the Codex
+   app-server harness, not on a CLI harness such as `claude-cli`. In `auto`
    mode, `openclaw doctor` warns about each affected agent.
 6. The Gateway stayed up and idle for the 30-second wait.
 

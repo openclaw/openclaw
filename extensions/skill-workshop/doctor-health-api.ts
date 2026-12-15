@@ -3,8 +3,7 @@ import type { HealthCheck, HealthFinding } from "openclaw/plugin-sdk/health";
 import { resolveEffectiveEnableState } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { resolveSkillWorkshopConfig } from "./src/config.js";
 import {
-  detectSkillWorkshopReviewRuntimeDiagnostic,
-  detectSkillWorkshopToolPolicyDiagnostic,
+  detectSkillWorkshopDiagnostics,
   type ExplainToolAvailability,
   type ResolveAgentCliRuntime,
 } from "./src/tool-policy-diagnostic.js";
@@ -19,7 +18,7 @@ function createSkillWorkshopToolPolicyCheck(host: {
     id: SKILL_WORKSHOP_TOOL_POLICY_CHECK_ID,
     kind: "plugin",
     source: "skill-workshop",
-    description: "Autonomous Skill Workshop review has a supported runtime and callable tool.",
+    description: "Autonomous Skill Workshop review has a supported harness and a callable tool.",
     async detect(ctx) {
       const pluginActive = resolveEffectiveEnableState({
         id: "skill-workshop",
@@ -32,20 +31,16 @@ function createSkillWorkshopToolPolicyCheck(host: {
       const listedAgentIds = listAgentIds(ctx.cfg);
       const diagnostics = (
         await Promise.all(
-          (listedAgentIds.length > 0 ? listedAgentIds : [undefined]).flatMap((agentId) => {
-            const params = {
+          (listedAgentIds.length > 0 ? listedAgentIds : [undefined]).map((agentId) =>
+            detectSkillWorkshopDiagnostics({
               ...host,
               config: ctx.cfg,
               workshopEnabled,
               ...(agentId ? { agentId } : {}),
-            };
-            return [
-              detectSkillWorkshopToolPolicyDiagnostic(params),
-              detectSkillWorkshopReviewRuntimeDiagnostic(params),
-            ];
-          }),
+            }),
+          ),
         )
-      ).filter((diagnostic) => diagnostic !== null);
+      ).flat();
       return diagnostics.map<HealthFinding>(
         ({ agentId, detail, fix, requirement, severity, source }) => {
           const warning = severity === "warning";

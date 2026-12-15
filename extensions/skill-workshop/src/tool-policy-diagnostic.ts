@@ -1,4 +1,4 @@
-import { resolveAgentConfig, resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { resolveSkillWorkshopToolConstructionBlock } from "./tool-availability.js";
@@ -15,6 +15,8 @@ export type ResolveAgentCliRuntime = (params: {
   config: OpenClawConfig;
   agentId: string;
 }) => Promise<string | undefined>;
+
+type SkillWorkshopAvailabilityReport = Awaited<ReturnType<ExplainToolAvailability>>;
 
 type SkillWorkshopToolPolicyDiagnostic = {
   agentId: string;
@@ -37,35 +39,24 @@ function explainSkillWorkshopAvailability(
   });
 }
 
+function resolveSkillWorkshopBlock(report: SkillWorkshopAvailabilityReport) {
+  const [tool] = report.tools;
+  return tool?.available === false ? tool.block : undefined;
+}
+
 export async function isSkillWorkshopDeniedForAgent(
   explainToolAvailability: ExplainToolAvailability,
   config: OpenClawConfig,
   agentId: string,
 ): Promise<boolean> {
-  const [tool] = (await explainSkillWorkshopAvailability(explainToolAvailability, config, agentId))
-    .tools;
-  return tool?.available === false && tool.block.stage === "deny";
+  const report = await explainSkillWorkshopAvailability(explainToolAvailability, config, agentId);
+  return resolveSkillWorkshopBlock(report)?.stage === "deny";
 }
 
-export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
-  explainToolAvailability: ExplainToolAvailability;
-  config: OpenClawConfig;
-  workshopEnabled: boolean;
-  agentId?: string;
-}): Promise<SkillWorkshopToolPolicyDiagnostic | null> {
-  if (!params.workshopEnabled) {
-    return null;
-  }
-  const report = await explainSkillWorkshopAvailability(
-    params.explainToolAvailability,
-    params.config,
-    params.agentId,
-  );
-  const [tool] = report.tools;
-  const block = tool?.available === false ? tool.block : undefined;
-  if (block?.stage === "deny") {
-    return null;
-  }
+function describeToolPolicy(
+  report: SkillWorkshopAvailabilityReport,
+  block: ReturnType<typeof resolveSkillWorkshopBlock>,
+): SkillWorkshopToolPolicyDiagnostic | null {
   const { agentId, sandbox } = report;
   const constructionBlock = resolveSkillWorkshopToolConstructionBlock({
     sandboxed: sandbox.mode !== "off",
@@ -89,34 +80,50 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
   return { agentId, source, detail, fix, severity: "warning" };
 }
 
-export async function detectSkillWorkshopReviewRuntimeDiagnostic(params: {
+function describeReviewHarness(
+  config: OpenClawConfig,
+  agentId: string,
+  harness: string,
+): SkillWorkshopToolPolicyDiagnostic {
+  const agentPath = `agents.entries.${agentId}`;
+  return {
+    agentId,
+    source: resolveAgentConfig(config, agentId)?.model
+      ? `${agentPath}.model`
+      : "agents.defaults.model",
+    detail: `Agent ${JSON.stringify(agentId)} gets no background skill review while its model runs on the ${JSON.stringify(harness)} harness.`,
+    fix: `Set ${agentPath}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To opt the agent out instead, add "skill_workshop" to ${agentPath}.tools.deny.`,
+    severity: "warning",
+    requirement:
+      "Background skill review needs a harness that reports the resolved model and whether the skill_workshop tool was available.",
+  };
+}
+
+export async function detectSkillWorkshopDiagnostics(params: {
   explainToolAvailability: ExplainToolAvailability;
   resolveAgentCliRuntime: ResolveAgentCliRuntime;
   config: OpenClawConfig;
   workshopEnabled: boolean;
   agentId?: string;
-}): Promise<SkillWorkshopToolPolicyDiagnostic | null> {
+}): Promise<SkillWorkshopToolPolicyDiagnostic[]> {
   if (!params.workshopEnabled) {
-    return null;
+    return [];
   }
-  const agentId = params.agentId ?? resolveDefaultAgentId(params.config);
-  const runtime = await params.resolveAgentCliRuntime({ config: params.config, agentId });
-  if (
-    !runtime ||
-    (await isSkillWorkshopDeniedForAgent(params.explainToolAvailability, params.config, agentId))
-  ) {
-    return null;
+  const report = await explainSkillWorkshopAvailability(
+    params.explainToolAvailability,
+    params.config,
+    params.agentId,
+  );
+  const block = resolveSkillWorkshopBlock(report);
+  if (block?.stage === "deny") {
+    return [];
   }
-  const source = resolveAgentConfig(params.config, agentId)?.model
-    ? `agents.entries.${agentId}.model`
-    : "agents.defaults.model";
-  return {
-    agentId,
-    source,
-    detail: `${source}: background review is unavailable on CLI runtime ${JSON.stringify(runtime)} because it does not report the resolved model and skill_workshop availability.`,
-    fix: "Background review needs a runtime that reports them, such as the embedded OpenClaw runtime or the Codex app-server harness.",
-    severity: "warning",
-    requirement:
-      "Background review requires a runtime that reports its resolved model and skill_workshop availability.",
-  };
+  const harness = await params.resolveAgentCliRuntime({
+    config: params.config,
+    agentId: report.agentId,
+  });
+  return [
+    describeToolPolicy(report, block),
+    harness ? describeReviewHarness(params.config, report.agentId, harness) : null,
+  ].filter((diagnostic) => diagnostic !== null);
 }
