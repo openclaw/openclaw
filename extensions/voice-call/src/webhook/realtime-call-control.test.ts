@@ -226,21 +226,32 @@ it("pauses speech-idle hang-up while an agent consult is in flight", async () =>
   await vi.advanceTimersByTimeAsync(1_000);
   await finishUnansweredCheckIn(call);
 });
-it("keeps an active consult alive when an inaudible check-in expires", async () => {
-  const { handler, ws, endCall, request } = await startCheckIn();
-  const consulted = createDeferred<{ text: string }>();
-  handler.registerToolHandler("openclaw_agent_consult", () => consulted.promise);
-  request.onToolCall?.({
-    itemId: "consult-pending",
-    callId: "consult-pending",
-    name: "openclaw_agent_consult",
-    args: { question: "Check it" },
-  });
-  await keepSilent(ws, 45);
-  expect(endCall).not.toHaveBeenCalled();
-  consulted.resolve({ text: "Done" });
-  await expectReplyWindow(endCall);
-});
+it.each(["expires", "is interrupted"])(
+  "keeps a consult active when a check-in %s",
+  async (mode) => {
+    const { handler, ws, endCall, request, triggerGreeting } = await startCheckIn();
+    const consulted = createDeferred<{ text: string }>();
+    handler.registerToolHandler("openclaw_agent_consult", () => consulted.promise);
+    if (mode === "is interrupted") {
+      request.onAudio(modelAudio(100));
+      request.onClearAudio("barge-in");
+    }
+    request.onToolCall?.({
+      itemId: "consult-pending",
+      callId: "consult-pending",
+      name: "openclaw_agent_consult",
+      args: { question: "Check it" },
+    });
+    if (mode === "is interrupted") {
+      request.onReady?.();
+    }
+    await keepSilent(ws, 45);
+    expect(triggerGreeting).toHaveBeenCalledOnce();
+    expect(endCall).not.toHaveBeenCalled();
+    consulted.resolve({ text: "Done" });
+    await expectReplyWindow(endCall);
+  },
+);
 it("keeps the call alive while buffered assistant audio is still playing out", async () => {
   const call = await connectCall("CA-playout", { idleHangupMs: 1_000 });
   const { endCall, request } = call;
@@ -271,7 +282,7 @@ it("gives the caller a full reply window when check-in audio arrives just before
 it.each(["carrier mark", "mark after leading silence", "provider completion"] as const)(
   "bounds a missing %s without consuming the reply window",
   async (missing) => {
-    const { request, ws, endCall, receivedAudio } = await startCheckIn();
+    const { request, ws, endCall, receivedAudio, triggerGreeting } = await startCheckIn();
     const audio = modelAudio(3_000);
     if (missing === "mark after leading silence") {
       audio.fill(0xff, 0, 1_600);
@@ -285,7 +296,9 @@ it.each(["carrier mark", "mark after leading silence", "provider completion"] as
     expect(Buffer.concat(receivedAudio)).toHaveLength(24_000);
     expect(endCall).not.toHaveBeenCalled();
     if (missing === "provider completion") {
+      request.onReady?.();
       await keepSilent(ws, 40);
+      expect(triggerGreeting).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1_501);
       request.onReady?.();
       await vi.advanceTimersByTimeAsync(499);
@@ -297,6 +310,31 @@ it.each(["carrier mark", "mark after leading silence", "provider completion"] as
     expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
   },
 );
+it("recovers an unheard opening and a cut-off check-in after a provider reset", async () => {
+  const { request, triggerGreeting } = await connectCall("CA-fresh", {
+    call: makeCall("CA-fresh", { metadata: { initialMessage: "Welcome" } }),
+    idleHangupMs: 1_000,
+  });
+  const reconnect = () => {
+    request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    request.onReady?.();
+  };
+  request.onReady?.();
+  reconnect();
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(expect.stringContaining("Welcome"));
+  request.onAudio(modelAudio(100));
+  request.onResponseDone?.({ status: "completed" });
+  await vi.advanceTimersByTimeAsync(250);
+  request.onReady?.();
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+  request.onAudio(modelAudio(3_000));
+  reconnect();
+  expect(triggerGreeting).toHaveBeenCalledTimes(4);
+  expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
+});
 it("sends a deferred check-in once and keeps its receipt when the session resumes", async () => {
   let connected = false;
   const triggerGreeting = vi.fn();

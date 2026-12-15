@@ -84,7 +84,7 @@ export function createRealtimeCallPlayback(params: {
     },
   });
   const outboundGreeting = createOutboundGreetingController({
-    enabled: params.hostOwnsOpening,
+    deferOpening: params.hostOwnsOpening,
     instructions: initialGreetingInstructions,
     call: callRecord,
     holdOpeningMaxMs: params.holdOpeningMaxMs,

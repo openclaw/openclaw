@@ -981,8 +981,6 @@ export class RealtimeCallHandler {
             },
           }
         : {}),
-      initialGreetingInstructions,
-      triggerGreetingOnReady: Boolean(initialGreetingInstructions) && !hostOwnsOpening,
       audioSink: audioController.audioSink,
       onTranscript: (role, text, isFinal) => {
         const owner = nativeConsultOwner;
@@ -1132,6 +1130,7 @@ export class RealtimeCallHandler {
       },
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
+          outboundGreeting.resetSession();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
@@ -1142,6 +1141,10 @@ export class RealtimeCallHandler {
             this.cancelConsultSession(callId, owner, harness.forcedConsults, "continuity-reset");
           }
           harness.flushOutput(() => {
+            const delivery = idleState.checkIn;
+            if (typeof delivery === "object" && audioPacer.hasPlaybackAudio(0)) {
+              delivery.audible = false;
+            }
             audioPacer.clearAudio();
             harness.finishOutputAudio(event.type);
           });
@@ -1193,7 +1196,9 @@ export class RealtimeCallHandler {
           type: "session.ready",
           payload: { callId, providerCallId: callSid },
         });
-        outboundGreeting.onReady(readySession);
+        if (!idleState.checkIn) {
+          outboundGreeting.onReady(readySession);
+        }
         activity.resumeCheckIn();
       },
       onError: (error) => {

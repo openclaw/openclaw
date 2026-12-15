@@ -81,7 +81,7 @@ export function buildVerbatimGreetingInstructions(
 }
 
 export function createOutboundGreetingController(params: {
-  enabled: boolean;
+  deferOpening: boolean;
   instructions?: string;
   holdOpeningMaxMs?: number;
   call?: Pick<CallRecord, "direction" | "metadata">;
@@ -96,7 +96,7 @@ export function createOutboundGreetingController(params: {
   let speechMs = 0;
   let silenceMs = 0;
   let acknowledged = false;
-  let claimed = !params.enabled;
+  let claimed = false;
   let closed = false;
   let waitingForAmd = Boolean(waitForAnsweringMachine);
   let machineDetected = false;
@@ -173,7 +173,13 @@ export function createOutboundGreetingController(params: {
       closed = true;
       clearTimer();
     },
+    resetSession() {
+      readySession = undefined;
+    },
     onReady(session: RealtimeVoiceBridgeSession) {
+      if (!params.deferOpening && readySession === session) {
+        return;
+      }
       readySession = session;
       if (closed || machineDetected) {
         return;
@@ -190,7 +196,11 @@ export function createOutboundGreetingController(params: {
         }
         return;
       }
-      if (!params.enabled || !params.instructions || claimed) {
+      if (!params.instructions || claimed) {
+        return;
+      }
+      if (!params.deferOpening) {
+        session.triggerGreeting(params.instructions);
         return;
       }
       clearTimer();
@@ -302,8 +312,11 @@ export function createRealtimeCallActivityController(params: {
   };
   return {
     resumeCheckIn(this: void) {
+      if (closed || consultsInFlight > 0) {
+        return;
+      }
       const delivery = params.checkIn?.state.checkIn;
-      if (!closed && typeof delivery === "object" && !(delivery.audible && idleTimer)) {
+      if (typeof delivery === "object" && !delivery.audible) {
         clearIdle();
         handleIdle();
       }

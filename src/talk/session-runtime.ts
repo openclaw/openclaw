@@ -63,7 +63,6 @@ export function createRealtimeVoiceBridgeSession(
   const handleDelegationInput = params.handleDelegationInput;
   const runAgentConsult = params.runAgentConsult;
   const getPlaybackState = params.audioSink.getPlaybackState;
-  let greetingPending = params.triggerGreetingOnReady;
   let phase: RealtimeVoiceSessionPhase = "admitting";
   let terminalBeforeBridgeAdoption = false;
   let closeReported = false;
@@ -305,8 +304,7 @@ export function createRealtimeVoiceBridgeSession(
       if (!bridgeRef.current || !isAdmitting()) {
         return;
       }
-      if (greetingPending) {
-        greetingPending = false;
+      if (params.triggerGreetingOnReady) {
         session.triggerGreeting(params.initialGreetingInstructions);
       }
       if (isAdmitting()) {
