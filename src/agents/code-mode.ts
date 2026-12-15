@@ -301,6 +301,16 @@ function renderCompletedText(
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }
+  if (
+    runtime?.codeModeToolCallStarted &&
+    !runtime.hasCodeModeOutput &&
+    !parts.some((part) => part.trim())
+  ) {
+    result.warnings = [
+      ...(result.warnings ?? []),
+      "The cell called tools but returned no result. Check for effects before retrying.",
+    ];
+  }
   parts.push(...(result.warnings ?? []));
   return parts.join("\n") || "(no output)";
 }
@@ -317,17 +327,29 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
+    if (
+      runtime &&
+      result.status === "waiting" &&
+      result.output.some((entry) => {
+        const part = codeModeOutputValue(entry);
+        return typeof part !== "string" || part.trim().length > 0;
+      })
+    ) {
+      runtime.hasCodeModeOutput = true;
+    }
+    const completedText =
+      result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
     const controlResult = formatToolSearchControlResult(
       runtime ? { ...result, telemetry: telemetry(runtime) } : result,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(result.status === "completed"
+        ...(completedText !== undefined
           ? {
               modelContent: [
                 {
                   type: "text" as const,
-                  text: renderCompletedText(result, runtime),
+                  text: completedText,
                 },
               ],
             }

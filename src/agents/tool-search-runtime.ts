@@ -204,7 +204,8 @@ export class ToolSearchRuntime {
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
-  hasValueDeliveryImage = false;
+  codeModeToolCallStarted = false;
+  hasCodeModeOutput = false;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
   private readonly recalledMemory = new Set<string>();
@@ -753,7 +754,7 @@ export class ToolSearchRuntime {
           }
         }
         if (images) {
-          this.hasValueDeliveryImage = true;
+          this.hasCodeModeOutput = true;
           this.valueDeliveryImages.push({ images, bindFrame: frameDelivery });
         }
       } else {

@@ -61,7 +61,6 @@ async function runAgentSpawnBridge(params: {
   codeModeRunId: string;
   ctx: ToolSearchToolContext;
   signal?: AbortSignal;
-  onToolCall?: () => void;
   onUpdate?: AgentToolUpdateCallback;
 }) {
   const prompt = params.request.args[0];
@@ -138,7 +137,7 @@ async function runAgentSpawnBridge(params: {
   if (replay.status === "inactive") {
     throw new ToolInputError("agents.run launch is no longer active; start a new request.");
   }
-  params.onToolCall?.();
+  params.runtime.codeModeToolCallStarted = true;
   if (replay.status === "accepted") {
     params.signal?.throwIfAborted();
     params.ctx.abortSignal?.throwIfAborted();

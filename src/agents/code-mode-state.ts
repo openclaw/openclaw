@@ -51,7 +51,6 @@ type RunBridgeRequest = typeof import("./code-mode-bridge.js").runBridgeRequest;
 
 export type CodeModeBridgeDispatchState = {
   started: boolean;
-  toolCallStarted?: boolean;
   catalogCalls?: number;
   workerId?: string;
 };
@@ -558,9 +557,6 @@ export function createPendingBridgeStates(
       request,
       signal,
       onUpdate: params.onUpdate,
-      onToolCall: () => {
-        params.bridgeDispatch.toolCallStarted = true;
-      },
       onDeadline: (deadlineAtMs: number) =>
         liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
     };

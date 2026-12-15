@@ -158,6 +158,32 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("checks the rendered tool text without dropping a structured receipt", async () => {
+    const receipt = { saved: true };
+    const write = vi.fn(async () => textResult("  ", receipt));
+    const h = createCatalogCodeModeHarness([pluginToolWithExecute("save_row", "Save", write)]);
+    const response = await h.execute(`return await save_row({});`, "blank-receipt");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(resultText(response)).toContain("Check for effects before retrying");
+    expect(resultDetails(response)).toMatchObject({ status: "completed", value: receipt });
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps a receipt emitted before a wait visible to completion", async () => {
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("save_row", "Save", async () => jsonResult({ saved: true })),
+    ]);
+    const first = await h.run(`json(await save_row({})); await yield_control();`);
+    expect(first).toMatchObject({
+      status: "waiting",
+      output: [{ type: "json", value: { saved: true } }],
+    });
+    const done = await h.resume(first);
+    expect(done.status).toBe("completed");
+    expect(done.warnings).toBeUndefined();
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders a returned tool value as that tool's own model text", async () => {
     const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
     const h = createCatalogCodeModeHarness([
