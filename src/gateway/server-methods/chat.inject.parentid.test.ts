@@ -358,8 +358,7 @@ it.each([
         ).toBe(true);
       }
       if (boundary === "empty-assistant") {
-        // Chat history removes completed assistant rows without display material before
-        // it compares neighbouring deliveries.
+        // History skips empty completed assistant rows when comparing deliveries.
         await appendTranscriptMessage(fixture, {
           eventId: "acp-empty-assistant",
           message: {
