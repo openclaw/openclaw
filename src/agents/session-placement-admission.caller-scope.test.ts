@@ -5,12 +5,11 @@ import {
   runWithOwnedSessionTranscriptWrite,
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
+import { createRemoteExecTunnel } from "../gateway/worker-environments/worker-turn-launcher-flow.test-support.js";
 import {
   cleanupWorkerTurnLauncherTest,
   createWorkerSessionTurnPlacementProvider,
-  createWorkerTurnTunnel,
   placements,
-  reconcileUnchangedLocalWorkspace,
   seedActivePlacement,
   SESSION_ID,
   SESSION_KEY,
@@ -151,11 +150,7 @@ describe("independent placement caller scope", () => {
         });
         throw reachedWorkerExecution;
       });
-      installWorkerProvider(
-        workerTurnEnvironments(
-          createWorkerTurnTunnel({ reconcileWorkspace: reconcileUnchangedLocalWorkspace }),
-        ),
-      );
+      installWorkerProvider(workerTurnEnvironments(createRemoteExecTunnel()));
       try {
         let queued: Promise<void> | undefined;
         const { promise: ready, resolve: release } = createDeferred();
