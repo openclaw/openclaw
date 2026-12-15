@@ -13,6 +13,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { watchdogWorkFor } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -161,9 +162,27 @@ export function createSubagentRegistryListener(config: {
             },
             { runs, context, assertCurrent },
           );
-        const observed = watchdogStopped
-          ? await persistWatchdogDecision({ runId, runs, context, isCurrent, write: observe })
-          : await observe();
+        let observed: SubagentRunRecord | undefined;
+        if (watchdogStopped) {
+          const work = watchdogWorkFor(entry);
+          const marker = persistWatchdogDecision({
+            runId,
+            runs,
+            context,
+            isCurrent,
+            write: observe,
+          });
+          work.marker = marker;
+          try {
+            observed = await marker;
+          } finally {
+            if (work.marker === marker) {
+              work.marker = undefined;
+            }
+          }
+        } else {
+          observed = await observe();
+        }
         if (!observed) {
           return;
         }

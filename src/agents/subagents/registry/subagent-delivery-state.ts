@@ -243,14 +243,29 @@ export function recordRequesterDelivery(
   }
 }
 
-export const retryingLateExecLinks = new WeakMap<object, Set<string>>();
+type WatchdogWork = {
+  marker?: Promise<SubagentRunRecord | undefined>;
+  links: Set<string>;
+};
+
+const pendingWatchdogWork = new WeakMap<object, WatchdogWork>();
+
+export function watchdogWorkFor(entry: SubagentRunRecord): WatchdogWork {
+  const owner = getSubagentRunRuntimeKey(entry);
+  let work = pendingWatchdogWork.get(owner);
+  if (!work) {
+    work = { links: new Set() };
+    pendingWatchdogWork.set(owner, work);
+  }
+  return work;
+}
 
 export function pendingLateExecRunId(entry: SubagentRunRecord): string | undefined {
   const correction = entry.lateExecCompletion;
   if (correction) {
     return correction.settled ? undefined : correction.runId;
   }
-  return retryingLateExecLinks.get(getSubagentRunRuntimeKey(entry))?.values().next().value;
+  return pendingWatchdogWork.get(getSubagentRunRuntimeKey(entry))?.links.values().next().value;
 }
 
 export function cancelLateExecCompletion(

@@ -17,11 +17,14 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import * as databaseLifecycle from "../../../state/openclaw-state-db-cache.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
 import { runSpawnPipeline } from "../../spawn-pipeline.js";
+import { bindLateExecCompletion } from "./subagent-late-exec-completion.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -233,8 +236,10 @@ it.each([false, true])(
   },
 );
 
-it("keeps the watchdog failure through a failed first marker write", async () => {
+it("keeps the failure and its continuation through a failed first watchdog marker write", async () => {
   await withQueuedRegistrationFixture(async (f) => {
+    const session = { sessionId: "synthetic-session", lifecycleRevision: "synthetic-revision" };
+    f.registration.sessionEntry = session;
     await f.register();
     await f.change((draft) => {
       draft.collect = false;
@@ -242,6 +247,12 @@ it("keeps the watchdog failure through a failed first marker write", async () =>
       draft.execution = { status: "running", startedAt: 10 };
     });
     const { runId, childSessionKey } = f.registration;
+    const child = chatRef({
+      agentId: "main",
+      sessionKey: childSessionKey,
+      storePath: path.join(resolveStateDir(), "child.sqlite"),
+    });
+    await replaceSessionEntry(child, { ...session, updatedAt: 1 });
     vi.spyOn(agentRuns, "getAgentRunContext").mockReturnValue({ watchdogStopped: true });
     let emit: ((event: AgentEventPayload) => void) | undefined;
     vi.spyOn(agentEvents, "onAgentEvent").mockImplementation((handler) => {
@@ -256,6 +267,7 @@ it("keeps the watchdog failure through a failed first marker write", async () =>
     const scheduled = vi.spyOn(pendingLifecycle, "scheduleError");
     const listener = f.createListener({ pendingLifecycle });
     const marker = f.holdNextWrite("before");
+    const retry = f.holdNextWrite("before");
     vi.useFakeTimers();
     listener.ensure();
     try {
@@ -269,7 +281,23 @@ it("keeps the watchdog failure through a failed first marker write", async () =>
       });
       await marker.entered;
       marker.reject(new Error("First watchdog marker write unavailable"));
+      await retry.entered;
+      let finished = false;
+      const capture = await bindLateExecCompletion({
+        sourceRunId: runId,
+        continuationRunId: "C1",
+        child,
+        assertCurrent() {
+          if (finished) {
+            throw new Error("Child already finished");
+          }
+        },
+      });
+      finished = true;
+      retry.release();
       await vi.waitFor(() => expect(scheduled).toHaveBeenCalledOnce());
+      expect(capture).toBeTypeOf("function");
+      await vi.waitFor(() => expect(f.stored()?.lateExecCompletion).toEqual({ runId: "C1" }));
       expect(f.stored()?.watchdogStopped).toBe(true);
       expect(completeInBackground).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
@@ -279,11 +307,12 @@ it("keeps the watchdog failure through a failed first marker write", async () =>
         outcome: { status: "error", error: "run stalled" },
       });
     } finally {
+      retry.release();
       listener.reset();
       pendingLifecycle.clearAll();
       vi.useRealTimers();
     }
-  });
+  }, subagentRuns);
 });
 
 it.each(["pending", "already dispatched", "next attempt"] as const)(
