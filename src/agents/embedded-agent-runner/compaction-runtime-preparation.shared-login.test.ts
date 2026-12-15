@@ -12,6 +12,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { clearRuntimeAuthProfileStoreSnapshot } from "../auth-profiles.js";
 import { registerAgentHarness } from "../harness/registry.js";
+import * as prepareAuth from "../runtime-plan/prepare-auth.js";
 import { prepareCompactionHarnessAuth } from "./compaction-runtime-preparation.js";
 
 let state: OpenClawTestState;
@@ -110,7 +111,8 @@ it("keeps normal credential preparation when the provider does not approve the s
       throw new Error("Compaction preparation must not run a turn");
     },
   });
-  const prepared = await prepareCompactionHarnessAuth({
+  const normal = vi.spyOn(prepareAuth, "prepareAgentRuntimeAuth");
+  await prepareCompactionHarnessAuth({
     config: {},
     provider: "shared",
     modelId: "shared-model",
@@ -118,6 +120,6 @@ it("keeps normal credential preparation when the provider does not approve the s
     workspaceDir: state.workspaceDir,
     runtimePolicyAgentId: "main",
     agentHarnessRuntimeOverride: "native-test",
-  }).catch((error: unknown) => ({ ok: false as const, error }));
-  expect(prepared.ok && prepared.runtimeAuthPreparation.attempts[0]?.kind).not.toBe("implicit");
+  }).catch(() => undefined);
+  expect(normal).toHaveBeenCalled();
 });
