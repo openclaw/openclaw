@@ -92,7 +92,7 @@ Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google
 
 <a id="staying-signed-in" />
 
-If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, use **Sign in again** in the account row.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. After the date passes, the account badge can show **Sign-in expired**. Use **Sign in again** in the account row to renew your sign-in.
 
 Signing in again with the same Google Account updates that account in place. Your models, auth order, and other settings stay as they are.
 

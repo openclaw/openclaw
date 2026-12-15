@@ -83,7 +83,30 @@ it("shows the refresh grant deadline in the account row, then sign-in recovery",
       ],
     }),
   );
-  expectContent(h.container, ["Access unconfirmed"], ["Sign in again by"]);
+  expectContent(h.container, ["Sign-in expired"], ["Access unconfirmed", "Sign in again by"]);
+  h.update(
+    card({
+      profiles: [{ ...profile, status: "expired", reasonCode: "refresh_failed" }],
+    }),
+  );
+  expectContent(
+    h.container,
+    ["Access unconfirmed", "Sign in again by Sun, Dec 6"],
+    ["Sign-in expired"],
+  );
+  h.update(
+    card({
+      profiles: [
+        {
+          ...profile,
+          status: "expired",
+          reasonCode: "refresh_failed",
+          refreshExpiresAt: Date.now(),
+        },
+      ],
+    }),
+  );
+  expectContent(h.container, ["Sign-in expired"], ["Access unconfirmed", "Sign in again by"]);
 });
 
 function reorderCard() {
