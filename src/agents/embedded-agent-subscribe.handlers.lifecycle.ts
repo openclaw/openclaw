@@ -275,6 +275,21 @@ function emitLifecycleAgentEvent(
   });
 }
 
+// A segment closed by a steered message answered it only if it kept an answer or produced
+// visible text; a tool-call-only message before the steer leaves nothing to lose.
+function hasEarlierSegmentAnswer(
+  state: Pick<EmbeddedAgentSubscribeContext["state"], "answerSegments" | "assistantTexts">,
+) {
+  let textStart = 0;
+  return state.answerSegments.some((segment) => {
+    const texts = state.assistantTexts.slice(textStart, segment.textEnd);
+    textStart = segment.textEnd;
+    return (
+      segment.keptAnswer !== undefined || texts.some((text) => hasAssistantVisibleReply({ text }))
+    );
+  });
+}
+
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
@@ -551,7 +566,7 @@ export function handleAgentEnd(
         isError,
         incompleteTerminalAssistant,
         hadDeterministicSideEffect: hadBeforeFinalizeSideEffect,
-        hasEarlierAnswerSegment: ctx.state.answerSegments.length > 0,
+        hasEarlierAnswerSegment: hasEarlierSegmentAnswer(ctx.state),
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||

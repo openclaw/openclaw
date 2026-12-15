@@ -255,6 +255,31 @@ it.each(["synchronous", "deferred"] as const)(
   },
 );
 
+it.each([
+  { earlier: "a tool call only", content: [readCall()], hasEarlierAnswerSegment: false },
+  {
+    earlier: "a visible reply",
+    content: [{ type: "text" as const, text: "Earlier reply." }, readCall()],
+    hasEarlierAnswerSegment: true,
+  },
+])(
+  "reports an earlier answer to the gate only after $earlier before a steer",
+  async ({ content, hasEarlierAnswerSegment }) => {
+    const onBeforeTerminalDelivery = vi.fn(async () => undefined);
+    const h = setup({ onBeforeTerminalDelivery });
+    const toolTurn = assistantMessage(content, "toolUse");
+    h.message(toolTurn);
+    h.tool("read");
+    h.rawMessage(user("Steered follow-up."));
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hasEarlierAnswerSegment }),
+    );
+  },
+);
+
 it("keeps queued tool media when a revision discards the deferred draft", async () => {
   const h = setup({
     builtinToolNames: new Set(["tts"]),
