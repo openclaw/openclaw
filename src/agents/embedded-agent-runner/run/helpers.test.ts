@@ -184,7 +184,7 @@ describe("buildErrorAgentMeta", () => {
           usage: { input: 0, output: 0, totalTokens: 0, usageReport: { state } },
         },
       });
-      expect(fields.promptTokens).toBeUndefined();
+      expect(fields.promptTokens).toBe(state === "available" ? 0 : undefined);
       expect(fields.lastCallUsage?.usageReport?.state).toBe(state);
     },
   );
