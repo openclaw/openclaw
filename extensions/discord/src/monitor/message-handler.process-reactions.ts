@@ -8,6 +8,9 @@ import {
 } from "openclaw/plugin-sdk/channel-feedback";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createDiscordActionGate } from "../accounts.js";
+import { createDiscordMessagingActionContext } from "../actions/runtime.messaging.shared.js";
+import type { DiscordMessagingActionOptions } from "../actions/runtime.messaging.shared.js";
 import { createDiscordRestClient, createDiscordRuntimeAccountContext } from "../client.js";
 import { reactMessageDiscord, removeReactionDiscord } from "../send.js";
 import { resolveDiscordTargetChannelId } from "../send.shared.js";
@@ -72,6 +75,35 @@ export function createDiscordMessageReactionRuntime(params: {
       await removeReactionDiscord(channelId, messageId, emoji, ackReactionContext);
     },
   });
+  const actionGate = createDiscordActionGate({ cfg, accountId });
+  // The tracked reaction target is model-supplied, so it must pass the same
+  // enablement and target authorization as the normal react action runtime.
+  // The inbound conversation is the read context so current-conversation and
+  // DM exceptions stay aligned with the action path.
+  const trackedReactionActionOptions: DiscordMessagingActionOptions = {
+    readContext: {
+      requesterAccountId: accountId ?? null,
+      currentChannelProvider: "discord",
+      currentChannelId: messageChannelId,
+    },
+  };
+  const assertTrackedReactionTargetAllowed = async (channelId: string): Promise<void> => {
+    if (!actionGate("reactions")) {
+      throw new Error("Discord reactions are disabled.");
+    }
+    const authorizationContext = createDiscordMessagingActionContext({
+      action: "react",
+      input: {
+        action: "react",
+        channelId,
+        ...(accountId ? { accountId } : {}),
+      },
+      isActionEnabled: actionGate,
+      cfg,
+      options: trackedReactionActionOptions,
+    });
+    await authorizationContext.assertReadTargetAllowed({ channelId });
+  };
   const discordAdapter = createReactionAdapter(messageChannelId, message.id);
   let statusReactionTarget = `${messageChannelId}/${message.id}`;
   let statusReactionsActive = statusReactionsEnabled;
@@ -156,6 +188,12 @@ export function createDiscordMessageReactionRuntime(params: {
         `${normalizeOptionalString(args.to) ?? normalizeOptionalString(args.channelId) ?? messageChannelId}/${trackedMessageId}`,
         err,
       );
+      return;
+    }
+    try {
+      await assertTrackedReactionTargetAllowed(trackedChannelId);
+    } catch (err) {
+      logReactionFailure(`${trackedChannelId}/${trackedMessageId}`, err);
       return;
     }
     statusReactionTarget = `${trackedChannelId}/${trackedMessageId}`;
