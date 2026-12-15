@@ -3,6 +3,7 @@ import type { TrajectoryEvent } from "./types.js";
 export type SqliteTrajectoryRuntimeScope = {
   agentId?: string;
   env?: NodeJS.ProcessEnv;
+  maxAgeMs?: number;
   maxGlobalRuntimeBytes?: number;
   maxRuntimeBytes?: number;
   sessionId: string;
@@ -22,7 +23,7 @@ export type TrajectoryRuntimeWindowFacts = {
 
 export type SqliteTrajectoryRuntimeAppend = Pick<
   SqliteTrajectoryRuntimeScope,
-  "sessionId" | "maxRuntimeBytes" | "maxGlobalRuntimeBytes"
+  "sessionId" | "maxRuntimeBytes" | "maxGlobalRuntimeBytes" | "maxAgeMs"
 > & {
   events: readonly SerializedTrajectoryEvent[];
   windowFacts?: TrajectoryRuntimeWindowFacts;

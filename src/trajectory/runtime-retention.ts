@@ -81,7 +81,8 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   }
   const matchesPolicy = (other: TrajectoryRuntimeRetentionPolicy | undefined) =>
     other?.trajectoryArchiveGuard === policy.trajectoryArchiveGuard &&
-    other?.maxGlobalRuntimeBytes === policy.maxGlobalRuntimeBytes;
+    other?.maxGlobalRuntimeBytes === policy.maxGlobalRuntimeBytes &&
+    other?.maxAgeMs === policy.maxAgeMs;
   const now = Date.now();
   const acknowledgementPending =
     policy.trajectoryArchiveGuard &&
