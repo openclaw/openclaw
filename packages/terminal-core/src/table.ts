@@ -17,6 +17,7 @@ export type TableColumn = {
   align?: Align;
   minWidth?: number;
   flex?: boolean;
+  preserveHomePaths?: boolean;
 };
 
 export type RenderTableOptions = {
@@ -420,10 +421,13 @@ export function renderTable(opts: RenderTableOptions): string {
 
     return output;
   };
+  const literalColumns = new Set(
+    opts.columns.filter((column) => column.preserveHomePaths).map((column) => column.key),
+  );
   const rows = opts.rows.map((row) => {
     const next: Record<string, string> = {};
     for (const [key, value] of Object.entries(row)) {
-      next[key] = displayString(value);
+      next[key] = literalColumns.has(key) ? value : displayString(value);
     }
     return next;
   });

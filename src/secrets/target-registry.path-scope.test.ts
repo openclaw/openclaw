@@ -188,6 +188,43 @@ describe("secret target path ownership", () => {
     expectUndiscovered(mocks.metadata, mocks.channel);
   });
 
+  it("does not load unrelated channel contracts for a manifest SecretRef", () => {
+    const matches = query.createConfigSecretTargetPathMatcher({
+      manifestRegistry: {
+        plugins: [plugin("selected", ["selected"]), plugin("unrelated", ["unrelated"])],
+      },
+    });
+    expect(matches(["plugins", "entries", "selected", "config", "token"])).toBe(true);
+    expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
+    expect(matches(["plugins", "entries", "selected", "config", "missing"])).toBe(false);
+    expect(mocks.channelRecord.mock.calls.map(([record]) => record.id)).toEqual(["selected"]);
+    expect(matches(["plugins", "entries", "selected", "config", "missing"])).toBe(false);
+    expect(mocks.channelRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it("consults only the admitted owners of a shared channel", () => {
+    mocks.channelRecord.mockImplementation((record: PluginManifestRecord) =>
+      contract(`channels.shared.${record.id}`),
+    );
+    const matches = query.createConfigSecretTargetPathMatcher({
+      manifestRegistry: {
+        plugins: [
+          plugin("first", ["shared"]),
+          plugin("second", ["shared"]),
+          plugin("unrelated", ["unrelated"]),
+        ],
+      },
+    });
+    expect(matches(["channels", "shared", "second"])).toBe(true);
+    expect(matches(["channels", "shared", "first"])).toBe(true);
+    expect(matches(["channels", "missing", "token"])).toBe(false);
+    expect(mocks.channelRecord.mock.calls.map(([record]) => record.id)).toEqual([
+      "first",
+      "second",
+    ]);
+    expectUndiscovered(mocks.metadata, mocks.channel);
+  });
+
   it.each([
     ["gateway", "mode"],
     ["models", "providers", "example", "baseUrl"],
