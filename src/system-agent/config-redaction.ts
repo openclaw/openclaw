@@ -46,6 +46,10 @@ import {
 } from "../secrets/ref-contract.js";
 import { resolveConfigSecretTargetByPath } from "../secrets/target-registry-query.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
+import {
+  parseConcreteConfigPathTokens,
+  type ConcreteConfigPathSegment,
+} from "../shared/dot-path.js";
 import { isValidHttpHeaderName } from "../shared/gateway-edge-auth-headers.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
 import type { SystemAgentOperation } from "./operation-types.js";
@@ -469,10 +473,14 @@ function describeConfigStringReferences(value: string, allowShorthand = false): 
 
 const CONFIG_SECRET_REF_FIELDS = ["source", "provider", "id"];
 
-function isPartialConfigSecretRefPath(parts: readonly string[]): boolean {
+function isConfigSecretRefTarget(tokens: readonly ConcreteConfigPathSegment[]): boolean {
+  return resolveConfigSecretTargetByPath(tokens.map(String), tokens) !== null;
+}
+
+function isPartialConfigSecretRefPath(tokens: readonly ConcreteConfigPathSegment[]): boolean {
   return (
-    CONFIG_SECRET_REF_FIELDS.includes(parts.at(-1) ?? "") &&
-    resolveConfigSecretTargetByPath(parts.slice(0, -1)) !== null
+    CONFIG_SECRET_REF_FIELDS.includes(String(tokens.at(-1) ?? "")) &&
+    isConfigSecretRefTarget(tokens.slice(0, -1))
   );
 }
 
@@ -487,9 +495,10 @@ export function describeSystemAgentConfigApproval(
 ): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
   if (operation.kind === "config-unset") {
     try {
-      const parts = parseConfigSetPath(operation.path);
+      const tokens = parseConcreteConfigPathTokens(operation.path);
+      const parts = tokens.map(String);
       const metadata = resolveSystemAgentConfigRedactionMetadata();
-      if (isPartialConfigSecretRefPath(parts)) {
+      if (isPartialConfigSecretRefPath(tokens)) {
         return { unavailable: true, retry: "reference" };
       }
       if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -507,7 +516,12 @@ export function describeSystemAgentConfigApproval(
   }
   const metadata = resolveSystemAgentConfigRedactionMetadata();
   let unavailable = false;
-  const project = (parts: string[], value: unknown, inheritedSensitive = false): unknown => {
+  const project = (
+    tokens: ConcreteConfigPathSegment[],
+    value: unknown,
+    inheritedSensitive = false,
+  ): unknown => {
+    const parts = tokens.map(String);
     if (hasSensitiveConfigPathData(parts, metadata)) {
       unavailable = true;
       return "<redacted>";
@@ -532,7 +546,7 @@ export function describeSystemAgentConfigApproval(
             ? describeConfigStringReferences(original)
             : undefined;
         return project(
-          [...parts, String(index)],
+          [...tokens, index],
           references ? entry.replace("<redacted>", references) : entry,
           sensitive,
         );
@@ -543,7 +557,7 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const candidateRef = recordDestination ? null : configObjectSecretRef(value);
-    const secretRef = candidateRef && resolveConfigSecretTargetByPath(parts) ? candidateRef : null;
+    const secretRef = candidateRef && isConfigSecretRefTarget(tokens) ? candidateRef : null;
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -561,7 +575,7 @@ export function describeSystemAgentConfigApproval(
       !recordDestination &&
       typeof value === "string" &&
       (value.startsWith("${") ||
-        (value.trimStart().startsWith("$") && resolveConfigSecretTargetByPath(parts))) &&
+        (value.trimStart().startsWith("$") && isConfigSecretRefTarget(tokens))) &&
       parseEnvTemplateSecretRef(value)
     ) {
       return value;
@@ -570,13 +584,13 @@ export function describeSystemAgentConfigApproval(
       return "<redacted>";
     }
     if (Array.isArray(value)) {
-      return value.map((entry, index) => project([...parts, String(index)], entry, sensitive));
+      return value.map((entry, index) => project([...tokens, index], entry, sensitive));
     }
     if (isRecord(value)) {
       return Object.fromEntries(
         Object.entries(value).map(([key, entry]) => [
           key,
-          project([...parts, key], entry, sensitive),
+          project([...tokens, key], entry, sensitive),
         ]),
       );
     }
@@ -584,7 +598,7 @@ export function describeSystemAgentConfigApproval(
       return typeof value === "string"
         ? (describeConfigStringReferences(
             value,
-            value.trimStart().startsWith("$") && resolveConfigSecretTargetByPath(parts) !== null,
+            value.trimStart().startsWith("$") && isConfigSecretRefTarget(tokens),
           ) ?? "<redacted>")
         : "<redacted>";
     }
@@ -599,16 +613,17 @@ export function describeSystemAgentConfigApproval(
     }
     return value;
   };
-  let parts: string[];
+  let tokens: ConcreteConfigPathSegment[];
   try {
-    parts = parseConfigSetPath(operation.path);
+    tokens = parseConcreteConfigPathTokens(operation.path);
   } catch {
     return { unavailable: true };
   }
+  const parts = tokens.map(String);
   if (contextualArgsConfigPathKind(parts) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
-  if (isPartialConfigSecretRefPath(parts)) {
+  if (isPartialConfigSecretRefPath(tokens)) {
     return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -622,13 +637,13 @@ export function describeSystemAgentConfigApproval(
           provider: operation.provider ?? "default",
           id: operation.id,
         };
-  const projected = project(parts, value);
-  const currentCommandPath = [...parts.slice(0, -1), "command"];
+  const projected = project(tokens, value);
+  const currentCommandPath = [...tokens.slice(0, -1), "command"];
   const currentCommand =
     contextualArgsConfigPathKind(parts) === "array"
       ? getAtPath(
           getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(),
-          currentCommandPath,
+          currentCommandPath.map(String),
         ).value
       : undefined;
   const commandContext =

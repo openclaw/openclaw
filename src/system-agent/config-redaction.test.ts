@@ -715,6 +715,7 @@ describe("configuration approval evidence", () => {
     "gateway.remote.password",
     "cron.webhookToken",
     "tools.media.models[0].request.auth.token",
+    'models.providers["0"].apiKey',
   ])("requires a complete reference at %s", (path) => {
     for (const field of ["id", "source", "provider"]) {
       expect(configSet(`${path}.${field}`, "synthetic")).toEqual({
@@ -734,6 +735,17 @@ describe("configuration approval evidence", () => {
         description: `set config ${path} to ${JSON.stringify(ref)}`,
       });
     }
+  });
+
+  it("preserves array and record identity when projecting nested references", () => {
+    const ref = { source: "env", provider: "default", id: "SYNTHETIC_NESTED_TOKEN" };
+    const models = [{ request: { auth: { token: ref } } }];
+    expect(configSet("tools.media.models", models)).toEqual({
+      description: `set config tools.media.models to ${JSON.stringify(models)}`,
+    });
+    expect(configSet("tools.media.models", { "0": models[0] })).toEqual({
+      description: 'set config tools.media.models to "<redacted>"',
+    });
   });
 
   it("preserves ordinary source and identity fields", () => {
