@@ -271,10 +271,13 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
+const RETRY_WARNING =
+  "The cell called tools but returned no result. Check for effects before retrying.";
+
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
   runtime: ToolSearchRuntime | undefined,
-): string {
+) {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
@@ -301,18 +304,15 @@ function renderCompletedText(
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }
-  if (
+  const warnBeforeRetry =
     runtime?.codeModeToolCallStarted &&
     !runtime.hasCodeModeOutput &&
-    !parts.some((part) => part.trim())
-  ) {
-    result.warnings = [
-      ...(result.warnings ?? []),
-      "The cell called tools but returned no result. Check for effects before retrying.",
-    ];
-  }
+    !parts.some((part) => part.trim());
   parts.push(...(result.warnings ?? []));
-  return parts.join("\n") || "(no output)";
+  return {
+    text: parts.join("\n") || "(no output)",
+    retryWarnings: warnBeforeRetry ? [...(result.warnings ?? []), RETRY_WARNING] : undefined,
+  };
 }
 
 export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
@@ -340,7 +340,13 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
     const completedText =
       result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
     const controlResult = formatToolSearchControlResult(
-      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      runtime
+        ? {
+            ...result,
+            ...(completedText?.retryWarnings ? { warnings: completedText.retryWarnings } : {}),
+            telemetry: telemetry(runtime),
+          }
+        : result,
       runtime,
       {
         terminalBatchStatus: result.status,
@@ -349,13 +355,16 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
               modelContent: [
                 {
                   type: "text" as const,
-                  text: completedText,
+                  text: completedText.text,
                 },
               ],
             }
           : { modelPayload: result }),
       },
     );
+    if (completedText?.retryWarnings) {
+      controlResult.content.push({ type: "text", text: RETRY_WARNING });
+    }
     if (result.status === "completed") {
       runtime?.clearToolText();
     }

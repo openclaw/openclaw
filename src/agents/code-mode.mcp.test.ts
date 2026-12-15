@@ -96,13 +96,17 @@ describe("Code Mode MCP namespace", () => {
       serverName: "fixture",
       toolName: "save",
     });
+    target.resultContentSource = "network";
     const h = harness([target]);
     const discovery = await h.run(`await MCP.fixture.$api();`);
     expect(resultDetails(discovery).status).toBe("completed");
     expect(resultDetails(discovery).warnings).toBeUndefined();
     const response = await h.run(`await MCP.fixture.save({});`);
     expect(target.execute).toHaveBeenCalledTimes(1);
-    expect(resultText(response)).toContain("Check for effects before retrying");
+    const text = resultText(response);
+    const frameEnd = text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT");
+    expect(frameEnd).toBeGreaterThan(0);
+    expect(text.indexOf("Check for effects before retrying")).toBeGreaterThan(frameEnd);
   });
 
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
