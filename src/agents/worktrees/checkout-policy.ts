@@ -25,6 +25,7 @@ async function sandboxHostLayouts(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   targets: readonly string[],
+  onlyAgentId?: string,
 ): Promise<{
   layouts: SandboxHostLayout[];
   visibleMount: (layout: SandboxHostLayout, containerPath: string) => SandboxHostMount | null;
@@ -62,7 +63,11 @@ async function sandboxHostLayouts(
     agentScopedWorkspaceOwners.set(sandboxWorkspaceDir, agentId);
   }
   for (const { agentId, sandbox } of agents) {
-    if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
+    if (
+      (onlyAgentId !== undefined && agentId !== onlyAgentId) ||
+      sandbox.mode === "off" ||
+      !isLocalSandboxWorkspaceBackend(sandbox.backend)
+    ) {
       continue;
     }
     const agentWorkspaceDir = resolveAgentWorkspaceDir(cfg, agentId, env);
@@ -81,7 +86,8 @@ async function sandboxHostLayouts(
           }
           const workspaceDir = path.join(workspaceRoot, slug);
           const owner = agentScopedWorkspaceOwners.get(workspaceDir);
-          if (!owner || owner === agentId) {
+          // An unknown owner counts as possible for other agents, never as a proven one.
+          if (onlyAgentId === undefined ? !owner || owner === agentId : owner === agentId) {
             workspaceDirs.add(workspaceDir);
           }
         }
@@ -188,6 +194,39 @@ export async function isSandboxWritableWorktreeSource(
   )
     ? "unmapped-bind"
     : false;
+}
+
+/**
+ * The repository's Git directory when one of `agentId`'s sandbox layouts can write all of it, so
+ * a container with only that directory mounted reaches no more than the agent already does.
+ */
+export async function resolveAgentWritableGitDir(
+  repoRoot: string,
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  agentId: string,
+): Promise<string | undefined> {
+  const metadata = readGitMetadataDirectories(repoRoot);
+  const gitDir = await physicalPath(metadata?.commonDir ?? path.join(repoRoot, ".git"));
+  const { layouts, visibleMount } = await sandboxHostLayouts(cfg, env, [gitDir], agentId);
+  return layouts.some((layout) =>
+    layout.mounts.some((mount) => {
+      if (!mount.writable || mount.hostRoot === null || !isPathInside(mount.hostRoot, gitDir)) {
+        return false;
+      }
+      const containerGitDir = projectedContainerPath(mount, mount.hostRoot, gitDir);
+      // A narrower mount inside the Git directory may restrict part of it; the copy container
+      // mounts all of it, so such layouts decline.
+      return (
+        visibleMount(layout, containerGitDir) === mount &&
+        ![...layout.mounts.map((other) => other.containerRoot), ...layout.containerOnlyMounts].some(
+          (target) => target !== containerGitDir && isPathInside(containerGitDir, target),
+        )
+      );
+    }),
+  )
+    ? gitDir
+    : undefined;
 }
 
 export async function usesSourceOnlyWorktreeGit(

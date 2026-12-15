@@ -6,7 +6,7 @@ import { resolveStateDir } from "../../config/state-dir.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
-import { listGitWorktrees, requireGit, runGit, worktreePathExists } from "./git.js";
+import { commandError, listGitWorktrees, requireGit, runGit, worktreePathExists } from "./git.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import { resolveRegisteredRepository, type ResolvedRepository } from "./repository-paths.js";
@@ -30,6 +30,26 @@ const UPLOAD_PACK = [
 // Backing repositories live at `<sha256>/<source folder name>`; initializations run beside them.
 const HASH_DIRECTORY = /^[0-9a-f]{64}$/u;
 
+/** True while the user's repository still has a branch copy published from `root`. */
+async function keepsBranchCopies(root: string): Promise<boolean> {
+  const copies = await readBranchCopies(root);
+  if (copies.size === 0) {
+    return false;
+  }
+  const sourceRoot = (
+    await runGit(root, ["config", "--get", LOCAL_WORKTREE_SOURCE_CONFIG_KEY])
+  ).stdout.replace(/\n$/u, "");
+  const listed =
+    sourceRoot && (await worktreePathExists(sourceRoot))
+      ? await runGit(sourceRoot, ["for-each-ref", "--format=%(refname)", "refs/heads/openclaw/"])
+      : { code: 0, stdout: "" };
+  if (listed.code !== 0) {
+    return true;
+  }
+  const present = new Set(listed.stdout.split("\n"));
+  return [...copies.keys()].some((branch) => present.has(`refs/heads/${branch}`));
+}
+
 function sourcesParent(env: NodeJS.ProcessEnv): string {
   return path.join(resolveStateDir(env), "worktree-sources", "local");
 }
@@ -48,10 +68,10 @@ async function existingParent(env: NodeJS.ProcessEnv): Promise<string | undefine
 }
 
 /** Bases imported from the user's repository by commit, which that repository has. */
-const LOCAL_WORKTREE_IMPORT_REF_PREFIX = "refs/imports/";
+export const LOCAL_WORKTREE_IMPORT_REF_PREFIX = "refs/imports/";
 
 /** Names the user's repository in its backing repository's own config. */
-const LOCAL_WORKTREE_SOURCE_CONFIG_KEY = "openclaw.sourceRoot";
+export const LOCAL_WORKTREE_SOURCE_CONFIG_KEY = "openclaw.sourceRoot";
 
 /** The Gateway-owned backing repository for `sourceRepoRoot`, when one exists. */
 export async function existingLocalWorktreeSourceBacking(
@@ -275,7 +295,33 @@ export async function importSessionWorktreeBase(
   return operandBranch ? base.gitOperand : base.commit;
 }
 
-/** Removes backing repositories after their last worktree record and retained snapshot are gone. */
+// Session branch copies in the user's repository, each with the commit OpenClaw last published
+// there. Kept in the backing repository's own config while the copy stays.
+const BRANCH_COPY_SECTION = "openclaw-branch-copy";
+
+export const branchCopyKey = (branch: string) => `${BRANCH_COPY_SECTION}.${branch}.commit`;
+
+export async function readBranchCopies(root: string): Promise<Map<string, string>> {
+  const listed = await runGit(root, ["config", "--get-regexp", `^${BRANCH_COPY_SECTION}\\.`]);
+  // Exit 1 is no copies; anything else leaves protection unknown, so callers stop.
+  if (listed.code !== 0 && listed.code !== 1) {
+    throw commandError("git config --get-regexp", listed);
+  }
+  return new Map(
+    listed.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [key = "", commit = ""] = line.split(" ");
+        return [key.slice(BRANCH_COPY_SECTION.length + 1, -".commit".length), commit];
+      }),
+  );
+}
+
+/**
+ * Removes backing repositories after their last worktree record and retained snapshot are gone,
+ * and the user's repository no longer has a branch copy from them.
+ */
 export async function collectUnusedLocalWorktreeSources(params: {
   env: NodeJS.ProcessEnv;
   now: number;
@@ -310,7 +356,10 @@ export async function collectUnusedLocalWorktreeSources(params: {
         continue;
       }
       await requireGit(root, ["worktree", "prune"], { signal: params.signal });
-      if ((await listGitWorktrees(root, { signal: params.signal })).length > 1) {
+      if (
+        (await listGitWorktrees(root, { signal: params.signal })).length > 1 ||
+        (await keepsBranchCopies(root))
+      ) {
         continue;
       }
       // Only session branches, which retirement already settled, may go with the repository. A

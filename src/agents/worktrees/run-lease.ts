@@ -290,6 +290,15 @@ export async function acquireWorktreeRunLease(
       });
       await releaseRequested.promise;
       await lease.release();
+      // Every writer of a session branch (turns, publication, cron) ends by releasing its lease.
+      void import("./local-source-branch.js")
+        .then(({ publishSessionWorktreeBranchCopy }) =>
+          publishSessionWorktreeBranchCopy(
+            id,
+            opts.source?.context ?? captureOpenClawStateWorkerContext({ env: opts.env }),
+          ),
+        )
+        .catch(() => undefined);
     },
     { independent: true },
   );
