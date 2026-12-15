@@ -78,6 +78,11 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
       expect(admission?.failure).toBeUndefined();
       return publications;
     },
+    settlement() {
+      admission?.service();
+      expect(admission?.failure).toBeUndefined();
+      return admission?.settlement;
+    },
     release(index: number) {
       Atomics.store(gates, index, 1);
       Atomics.notify(gates, index);
@@ -216,6 +221,8 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
         await second.wait("read");
         expect(first.receipts()).toEqual([]);
         expect(second.receipts()).toEqual([]);
+        expect(first.settlement()).toBeUndefined();
+        expect(second.settlement()).toBeUndefined();
         expect(scopes.map(token)).toEqual(before);
         expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
 
@@ -223,7 +230,10 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
         await second.wait("transaction");
         await expect.poll(() => second.receipts()).toEqual([{ id: "second" }]);
         expect(first.receipts()).toEqual([]);
+        expect(first.settlement()).toBeUndefined();
+        expect(second.settlement()).toBeUndefined();
         const afterSecond = scopes.map(token);
+        expect(afterSecond[sameScope ? 0 : 1]).toEqual(expect.any(String));
         expect(afterSecond[sameScope ? 0 : 1]).not.toBe(before[sameScope ? 0 : 1]);
         expect(afterSecond[sameScope ? 1 : 0]).toBe(before[sameScope ? 1 : 0]);
         expect(afterSecond[2]).toBe(before[2]);
@@ -233,11 +243,14 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
 
         second.release(3);
         await second.wait("done");
+        await expect.poll(() => second.settlement()?.kind).toBe("completed");
         first.release(2);
         await first.wait("transaction");
         await expect.poll(() => first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
+        expect(first.settlement()).toBeUndefined();
         first.release(3);
         await first.wait("done");
+        await expect.poll(() => first.settlement()?.kind).toBe("completed");
         expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
         expect(second.receipts()).toEqual([{ id: "second" }]);
         expect(token("first")).toEqual(expect.any(String));
