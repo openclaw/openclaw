@@ -20,9 +20,8 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
-  pendingRegularFiles,
+  inspectWorkspaceConflicts,
   resolvedWorkspaceBaseline,
-  verifyWorkspaceResolutions,
 } from "./local-workspace-conflict-resolution.js";
 import {
   withLocalWorkspaceReconciliation,
@@ -637,37 +636,17 @@ export function applyLocalWorkspaceCheckpoint(params: {
           throw new Error("Local workspace acceptance is missing");
         }
         try {
-          const verified =
-            checkpoint && resolutions?.length
-              ? await verifyWorkspaceResolutions(
-                  checkpoint,
-                  params.application.root,
-                  params.current().projection_path,
-                )
-              : undefined;
-          if (verified && resolutions) {
-            // An interrupted write can match the staged result on just one side.
-            // Only a verified pair supersedes the staged guest bytes.
-            const pending = new Set([...conflictPaths, ...resolutions.map((item) => item.path)]);
-            conflictPaths = [...pending].filter((file) => !verified.has(file));
-          }
-          if (conflictPaths.length) {
-            // Keep the same immutable result through partial saves and restart.
-            await params.update({
-              journal_json: null,
-              journal_pack: null,
-              ...(checkpoint
-                ? {
-                    checkpoint_json: JSON.stringify({
-                      ...checkpoint,
-                      fileConflicts: pendingRegularFiles(
-                        params.application.current.entries,
-                        conflictPaths,
-                      ),
-                    }),
-                  }
-                : {}),
-            });
+          const inspected = resolutions?.length
+            ? await inspectWorkspaceConflicts(
+                conflictPaths,
+                resolutions,
+                params.application.root,
+                params.current().projection_path,
+                params.application.reconciliation.preflight,
+              )
+            : undefined;
+          if ((inspected?.paths ?? conflictPaths).length) {
+            await params.update({ journal_json: null, journal_pack: null });
           } else if (params.refreshBaseCommit && params.target === "canonical") {
             await params.update({
               pending_target: "projection",
@@ -681,11 +660,11 @@ export function applyLocalWorkspaceCheckpoint(params: {
               journal_json: null,
               journal_pack: null,
             };
-            if (checkpoint && verified) {
+            if (checkpoint && inspected) {
               const { raw, ref } = resolvedWorkspaceBaseline(
                 checkpoint,
                 await params.baselineDocument(),
-                verified,
+                inspected.verified,
               );
               await params.replaceBaseline(raw, ref, { ...patch, checkpoint_json: null });
             } else if (params.checkpoint) {

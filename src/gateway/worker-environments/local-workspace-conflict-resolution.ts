@@ -1,6 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.types.js";
-import { sameEntry } from "./workspace-manifest-comparison.js";
+import { sameEntry, type WorkspacePreflightInput } from "./workspace-manifest-comparison.js";
 import { applyWorkspaceSourceOverlay } from "./workspace-manifest-overlay.js";
 import {
   loadStagedWorkspaceManifest,
@@ -20,20 +20,18 @@ type FileEntry = Extract<WorkerWorkspaceManifestEntry, { type: "file" }>;
 
 export async function pendingWorkspaceFiles(
   root: string,
+  projection: string,
   ref: string,
   checkpoint: Pick<
     LocalWorkspaceManifestCheckpoint,
-    "baseManifestRef" | "currentManifestRef" | "buildCacheInputs" | "fileConflicts"
+    "baseManifestRef" | "currentManifestRef" | "buildCacheInputs" | "fileResolutions"
   >,
 ) {
   if (isLocalWorkspaceBaseRefreshRef(ref)) {
     return undefined;
   }
-  if (checkpoint.fileConflicts) {
-    return { ref, paths: checkpoint.fileConflicts };
-  }
-  // A pending scan can predate conflict indexing (2026.12.12). Inspect the
-  // staged delta without replaying it before Files checks the preview version.
+  // A retained result can converge between previews. Inspect the original
+  // staged delta without replaying it or caching a list of editable files.
   if (!(await hasWorkerWorkspaceResultRef({ root, stagedResultRef: ref }))) {
     return undefined;
   }
@@ -50,34 +48,43 @@ export async function pendingWorkspaceFiles(
     throw new Error("Local workspace checkpoint payload changed");
   }
   const pending = await preflightWorkspaceApply({ root, ...staged.reconciliation.preflight });
-  const paths = retainedConflictPaths(pending);
+  const { paths } = await inspectWorkspaceConflicts(
+    retainedConflictPaths(pending),
+    checkpoint.fileResolutions,
+    root,
+    projection,
+    staged.reconciliation.preflight,
+  );
   // A matching result can settle normally. An unresolved deletion still
   // blocks ordinary edits even though it has no editable file.
-  return paths.length
-    ? { ref, paths: pendingRegularFiles(staged.current.entries, paths) }
-    : undefined;
-}
-
-export function pendingRegularFiles(
-  entries: readonly WorkerWorkspaceManifestEntry[],
-  paths: readonly string[],
-) {
+  if (!paths.length) {
+    return undefined;
+  }
   // A recreated deletion or type change has no staged file to replace.
   const files = new Set(
-    entries.filter((entry) => entry.type === "file").map((entry) => entry.path),
+    staged.changedEntries.filter((entry) => entry.type === "file").map((entry) => entry.path),
   );
-  return paths.filter((file) => files.has(file));
+  return { ref, paths: paths.filter((file) => files.has(file)) };
 }
 
-/** A resolution is complete only when both files still match the recorded save.
- * The caller holds the guest pause and the projection lease through publication. */
-export async function verifyWorkspaceResolutions(
-  checkpoint: LocalWorkspaceManifestCheckpoint,
+/** Preview is read-only. Settlement repeats this check with the guest paused
+ * before the verified entries can replace the staged guest bytes. */
+export async function inspectWorkspaceConflicts(
+  paths: string[],
+  resolutions: LocalWorkspaceManifestCheckpoint["fileResolutions"],
   canonical: string,
   projection: string,
+  projectionPreflight: WorkspacePreflightInput,
 ) {
+  // The administrator can accept the staged draft while the guest changes it
+  // again. A host-only check would let synchronization replay that new edit.
+  const guest = await preflightWorkspaceApply({ root: projection, ...projectionPreflight });
+  const pending = new Set(paths);
+  for (const file of retainedConflictPaths(guest)) {
+    pending.add(file);
+  }
   const verified = new Map<string, FileEntry>();
-  for (const resolution of checkpoint.fileResolutions ?? []) {
+  for (const resolution of resolutions ?? []) {
     const file = await localWorkspaceNode(canonical, resolution.path);
     if (
       file?.type === "file" &&
@@ -86,9 +93,13 @@ export async function verifyWorkspaceResolutions(
       sameEntry(file, await localWorkspaceNode(projection, resolution.path))
     ) {
       verified.set(file.path, file);
+      pending.delete(file.path);
+    } else {
+      // A crash between the writes can leave only one side at the staged version.
+      pending.add(resolution.path);
     }
   }
-  return verified;
+  return { paths: [...pending], verified };
 }
 
 /** The staged pair is a delta. Preserve uninspected entries from the accepted tree

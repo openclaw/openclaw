@@ -298,7 +298,7 @@ export const localWorkspaceReadOperations = {
           checkpoint.previousRoot === row.baseline_ref
             ? {
                 ref: row.pending_ref,
-                fileConflicts: checkpoint.fileConflicts,
+                fileResolutions: checkpoint.fileResolutions,
                 baseManifestRef: checkpoint.baseManifestRef,
                 currentManifestRef: checkpoint.currentManifestRef,
                 buildCacheInputs: checkpoint.buildCacheInputs,

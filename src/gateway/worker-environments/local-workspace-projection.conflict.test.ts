@@ -29,7 +29,6 @@ import {
 import { readLocalWorkspacePath } from "./local-workspace-read.js";
 import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
-import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.types.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -271,8 +270,10 @@ it("keeps a restored neighbor through a partial save until its deletion is resol
   await expect(review("other.txt")).rejects.toThrow("Missing Files version");
   await fs.unlink(path.join(projection, "other.txt"));
   await fs.unlink(path.join(canonical, "other.txt"));
-  await settleProjection();
+  const ordinary = await review("sub/handover.md");
+  await expect(ordinary("next\n")).resolves.toMatchObject({ status: "updated" });
   expect((await readProjection())?.pending_ref).toBeNull();
+  await expectText(canonical, "sub/handover.md", "next\n");
   await expectText(projection, "source.txt", "merged\n");
 });
 
@@ -296,21 +297,14 @@ it.each(["unchanged", "restored", "matched", "deletion pending"])(
       await writeText(canonical, "other.txt", "administrator draft\n");
     }
     await conflict(projection, "source.txt");
-    const retained = await withLocalWorkspaceStore(
-      { worktreeId: owner.worktree.id },
-      async (store) => {
-        const row = store.get();
-        if (!row?.checkpoint_json) {
-          throw new Error("Missing scan");
-        }
-        // SAFETY: The projection owner just wrote this scan. The tagged writer stored
-        // the same scan and Git result without a conflict index.
-        const scan = JSON.parse(row.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
-        expect(scan.fileConflicts).toEqual(["source.txt"]);
-        delete scan.fileConflicts;
-        return await store.update(row, { checkpoint_json: JSON.stringify(scan) });
-      },
-    );
+    const retained = await readProjection();
+    if (!retained?.checkpoint_json) {
+      throw new Error("Missing scan");
+    }
+    // The first failed settlement preserves the same scan as the tagged writer.
+    const scan: unknown = JSON.parse(retained.checkpoint_json);
+    expect(scan).toMatchObject({ version: 1, kind: "scan" });
+    expect(scan).not.toHaveProperty("fileResolutions");
     if (host === "matched" || host === "deletion pending") {
       await writeText(canonical, "source.txt", "guest draft\n");
     }
@@ -340,13 +334,16 @@ it.each(["unchanged", "restored", "matched", "deletion pending"])(
   },
 );
 
-it.each(["directory", "symlink", "mode"])(
+it.each(["directory", "symlink", "mode", "deletion"])(
   "preserves a guest %s change after preview",
   async (change) => {
     const projection = await prepare();
     await conflict(projection, "source.txt");
     const save = await review("source.txt");
     const file = path.join(projection, "source.txt");
+    if (change === "deletion") {
+      await writeText(canonical, "source.txt", "guest draft\n");
+    }
     if (change === "mode") {
       await fs.chmod(file, 0o755);
     } else {
@@ -354,14 +351,20 @@ it.each(["directory", "symlink", "mode"])(
       if (change === "directory") {
         await fs.mkdir(file);
         await writeText(file, "child", "unreviewed\n");
-      } else {
+      } else if (change === "symlink") {
         await fs.symlink("other.txt", file);
       }
     }
     await expect(save("merged\n")).resolves.toMatchObject({ status: "unsafe" });
-    await expectText(canonical, "source.txt", "administrator draft\n");
+    await expectText(
+      canonical,
+      "source.txt",
+      change === "deletion" ? "guest draft\n" : "administrator draft\n",
+    );
     if (change === "directory") {
       await expectText(file, "child", "unreviewed\n");
+    } else if (change === "deletion") {
+      await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
     } else if (change === "symlink") {
       expect(await fs.readlink(file)).toBe("other.txt");
     } else {

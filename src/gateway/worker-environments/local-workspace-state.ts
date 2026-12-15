@@ -750,6 +750,7 @@ export function projectionOperations(
       }
       const pending = await pendingWorkspaceFiles(
         owner.worktree.path,
+        selected.projection_path,
         selected.pending_ref,
         checkpoint,
       );
@@ -769,7 +770,6 @@ export function projectionOperations(
           await update({
             checkpoint_json: JSON.stringify({
               ...checkpoint,
-              fileConflicts: pending.paths,
               fileResolutions: resolutions,
             }),
           });
