@@ -109,6 +109,8 @@ without a prompt. If that runtime is already absent on the confirmed original
 engine, the command removes only its stale registry entry. A changed recorded
 identity still refuses cleanup. Bulk, agent, and session selectors refuse
 legacy container runtimes and show the exact commands needed for individual recovery.
+Routine idle stopping and pruning also retain legacy container and browser
+runtimes until named recovery has preserved their data.
 
 Automatic discovery checks the configured sandbox backend and every recorded
 legacy runtime target, including browser runtimes. An unrelated installed engine

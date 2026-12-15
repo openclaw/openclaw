@@ -35,8 +35,14 @@ import { captureSandboxStateOwner } from "./state-owner.js";
 const IDLE_STOP_MS = 15 * 60 * 1000;
 const MAX_IDLE_STOPS_PER_PASS = 32;
 
+function needsLegacyWorkspaceRecovery(entry: SandboxRegistryEntry): boolean {
+  const backend = entry.backendId ?? "docker";
+  return entry.workspaceLayoutVersion !== 1 && (backend === "docker" || backend === "podman");
+}
+
 function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): boolean {
   return (
+    !needsLegacyWorkspaceRecovery(entry) &&
     (entry.backendId === undefined ||
       entry.backendId === "docker" ||
       entry.backendId === "podman") &&
@@ -74,6 +80,9 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     : 0;
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
+    if (needsLegacyWorkspaceRecovery(entry)) {
+      continue;
+    }
     const prune = {
       ...(entry.sessionKey.startsWith("worktree-dependencies:")
         ? { idleHours: 0, maxAgeDays: 0 }
@@ -183,6 +192,9 @@ async function pruneSandboxContainers(
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
+          if (needsLegacyWorkspaceRecovery(current)) {
+            throw new Error("Legacy sandbox requires named workspace recovery before removal");
+          }
           using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.backend_remove");
           const backendId = current.backendId ?? "docker";
           const manager = getSandboxBackendManager(backendId);
@@ -247,7 +259,11 @@ async function pruneSandboxBrowsers(
           (candidate) => candidate.containerName === entry.containerName,
         );
         assertRemovalCurrent();
-        if (!current || !shouldPruneSandboxRegistryEntry(current, prune)) {
+        if (
+          !current ||
+          needsLegacyWorkspaceRecovery(current) ||
+          !shouldPruneSandboxRegistryEntry(current, prune)
+        ) {
           return;
         }
         try {

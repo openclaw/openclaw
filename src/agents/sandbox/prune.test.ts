@@ -119,6 +119,7 @@ function entry(
   overrides: Partial<SandboxRegistryEntry> = {},
 ) {
   return {
+    workspaceLayoutVersion: 1 as const,
     containerName,
     backendId: "docker",
     sessionKey: `agent:${agentId}:main`,
@@ -161,6 +162,37 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it.each([undefined, "docker", "podman"])(
+    "retains expired and idle legacy %s runtimes for named recovery",
+    async (backendId) => {
+      registryMocks.readRegistry.mockResolvedValue({
+        entries: [
+          entry("legacy-expired", "main", { backendId, workspaceLayoutVersion: undefined }),
+          entry("legacy-idle", "main", {
+            backendId,
+            workspaceLayoutVersion: undefined,
+            lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+          }),
+          entry("cutover-expired"),
+          entry("cutover-idle", "main", { lastUsedAtMs: Date.now() - 20 * 60 * 1000 }),
+        ],
+      });
+      const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+      registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+      const cached = cacheBrowser();
+      await maybePruneSandboxes(pruneConfig);
+      expect(
+        backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+      ).toEqual(["cutover-expired"]);
+      expect(backendMocks.stopRuntime.mock.calls.map(([entry]) => entry.containerName)).toEqual([
+        "cutover-idle",
+      ]);
+      expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
+      expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+      expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("cutover-expired");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",
     async () => {

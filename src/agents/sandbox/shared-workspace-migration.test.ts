@@ -1365,3 +1365,38 @@ it("does not require legacy engine adoption for recorded sibling-layout generati
   });
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
 });
+
+it.each(["docker", "podman"] as const)(
+  "uses one %s inventory without inspecting cutover generations",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyExists = false;
+    config.agents!.defaults!.sandbox!.backend = backend;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "ps") {
+        return {
+          code: 0,
+          stdout: Array.from(
+            { length: 100 },
+            (_, index) => `${index.toString(16).padStart(64, "0")}\tcutover-${index}\t1`,
+          ).join("\n"),
+          stderr: "",
+        };
+      }
+      if (args[0] === "inspect") {
+        throw new Error("cutover generations must not need mount inspection");
+      }
+      return await execute(engine, args, options);
+    });
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+      1,
+    );
+    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
+      false,
+    );
+  },
+);

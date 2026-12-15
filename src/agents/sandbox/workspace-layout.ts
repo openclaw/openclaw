@@ -16,7 +16,8 @@ import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
   assertLegacySharedWorkspaceRetired,
-  prepareManagedSandboxWorkspaceDirectory,
+  createManagedSandboxWorkspaceDirectory,
+  createSharedWorkspaceMigrationInventory,
 } from "./shared-workspace-migration.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
@@ -24,6 +25,63 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
   "syncWorkspaceSkills",
 );
+
+type WorkspaceSelection = NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>>;
+export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths>;
+
+export async function admitSandboxWorkspaceLayout(
+  params: {
+    config?: OpenClawConfig;
+    workspaceDir?: string;
+    assertCurrent?: () => void;
+    abortSignal?: AbortSignal;
+  },
+  selected: WorkspaceSelection,
+  guard?: WorkspaceStateGuard,
+  localWorkspaceDir?: string,
+): Promise<SandboxWorkspaceAdmission> {
+  const cfg = localWorkspaceDir
+    ? { ...selected.cfg, workspaceAccess: "rw" as const }
+    : selected.cfg;
+  const paths = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    rawSessionKey: selected.rawSessionKey,
+    agentId: selected.runtime.agentId,
+    isolationSubject:
+      localWorkspaceDir && selected.runtime.isolationSubject?.kind !== "session"
+        ? { kind: "session", sessionKey: selected.rawSessionKey }
+        : selected.runtime.isolationSubject,
+    workspaceDir: localWorkspaceDir ?? params.workspaceDir,
+  });
+  const inventory = createSharedWorkspaceMigrationInventory();
+  const assertCurrent = params.assertCurrent ?? (() => {});
+  const common = {
+    cfg,
+    config: params.config,
+    scopeKey: paths.scopeKey,
+    guard,
+    assertCurrent,
+    signal: params.abortSignal,
+  };
+  assertCurrent();
+  if (cfg.workspaceAccess !== "none") {
+    await assertLegacySharedWorkspaceRetired(
+      { ...common, rootDir: paths.agentWorkspaceDir },
+      inventory,
+    );
+  }
+  await assertLegacySharedWorkspaceRetired(
+    {
+      ...common,
+      rootDir: cfg.workspaceAccess === "rw" ? paths.skillsWorkspaceRoot : paths.workspaceRoot,
+      workspaceDir:
+        cfg.workspaceAccess === "rw" ? paths.materializedSkillsRoot : paths.sandboxWorkspaceDir,
+    },
+    inventory,
+  );
+  assertCurrent();
+  return paths;
+}
 
 export async function ensureSandboxWorkspaceLayout(
   params: {
@@ -36,6 +94,7 @@ export async function ensureSandboxWorkspaceLayout(
   },
   selected: NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>> & {
     localWorkspace?: Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>;
+    workspaceAdmission?: SandboxWorkspaceAdmission;
   },
   guard?: WorkspaceStateGuard,
   lifetime?: DisposableStack,
@@ -60,38 +119,21 @@ export async function ensureSandboxWorkspaceLayout(
     scopeKey,
     skillsWorkspaceDir,
     workspaceDir,
-  } = resolveSandboxWorkspaceLayoutPaths({
-    cfg,
-    rawSessionKey,
-    agentId: runtime.agentId,
-    isolationSubject:
-      localWorkspace && runtime.isolationSubject?.kind !== "session"
-        ? { kind: "session", sessionKey: rawSessionKey }
-        : runtime.isolationSubject,
-    workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
-  });
+  } =
+    selected.workspaceAdmission ??
+    (await admitSandboxWorkspaceLayout(
+      { ...params, assertCurrent },
+      selected,
+      guard,
+      localWorkspace?.workspaceDir,
+    ));
 
   assertCurrent?.();
-  if (cfg.workspaceAccess !== "none") {
-    await assertLegacySharedWorkspaceRetired({
-      cfg,
-      config: params.config,
-      rootDir: agentWorkspaceDir,
-      scopeKey,
-      guard,
-      assertCurrent: assertCurrent ?? (() => {}),
-      signal: params.abortSignal,
-    });
-  }
-  await prepareManagedSandboxWorkspaceDirectory({
-    cfg,
-    config: params.config,
+  await createManagedSandboxWorkspaceDirectory({
     rootDir: cfg.workspaceAccess === "rw" ? skillsWorkspaceRoot : workspaceRoot,
     workspaceDir: cfg.workspaceAccess === "rw" ? materializedSkillsRoot : sandboxWorkspaceDir,
-    scopeKey,
     guard,
     assertCurrent,
-    signal: params.abortSignal,
   });
   assertCurrent?.();
   if (lifetime) {

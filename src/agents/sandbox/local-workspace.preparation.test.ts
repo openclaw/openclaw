@@ -83,6 +83,36 @@ vi.mock("../../gateway/worker-environments/local-workspace-checkout.js", () => (
 afterEach(() => vi.clearAllMocks());
 const roots = useSandboxRegistryState("sandbox-preparation-prune-");
 
+it("replays legacy recovery before reserving its managed workspace", async ({ signal }) => {
+  const remove = vi.fn(async () => {});
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  using workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+    signal,
+    beforeReserveWorkspace: async (workspaceDir, assertCurrent) => {
+      await withSandboxRuntimePrune(
+        { sessionKey: "legacy-scope", workspaceDir },
+        async () => {
+          assertCurrent();
+          await remove();
+        },
+        undefined,
+        true,
+        signal,
+      );
+    },
+  });
+  expect(remove).toHaveBeenCalledOnce();
+  await withSandboxRuntimePrune(
+    { sessionKey: "legacy-scope", workspaceDir: workspace!.workspaceDir },
+    remove,
+  );
+  expect(remove).toHaveBeenCalledOnce();
+});
+
 it("protects managed preparation and retained cleanup from pruning", async () => {
   const remove = vi.fn(async () => {});
   const prune = () =>

@@ -10,7 +10,10 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxConfigForAgent } from "./config.js";
-import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
+import {
+  SANDBOX_AGENT_WORKSPACE_MOUNT,
+  SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL,
+} from "./constants.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -41,14 +44,10 @@ import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retiremen
 import type { SandboxConfig } from "./types.js";
 
 /** A configured root may be an alias; a generated managed leaf may not. */
-export async function prepareManagedSandboxWorkspaceDirectory(params: {
-  cfg: SandboxConfig;
-  config?: OpenClawConfig;
+export async function createManagedSandboxWorkspaceDirectory(params: {
   rootDir: string;
   workspaceDir: string;
-  scopeKey: string;
   guard?: WorkspaceStateGuard;
-  signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<void> {
   const assertCurrent = () => {
@@ -58,7 +57,6 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   assertCurrent();
   await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
   assertCurrent();
-  await assertLegacySharedWorkspaceRetired({ ...params, assertCurrent });
   const root = await openFsSafeRoot(params.rootDir, {
     mutationSymlinks: "reject",
     assertBeforeMutation: assertCurrent,
@@ -66,21 +64,77 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
 }
 
+function engineKey(engine: SandboxContainerEngine): string {
+  return JSON.stringify([engine.id, engine.globalArgs ?? []]);
+}
+
+export function createSharedWorkspaceMigrationInventory() {
+  const listings = new Map<
+    string,
+    Promise<Array<{ id: string; name?: string; cutover: boolean }>>
+  >();
+  const retired = new Set<string>();
+  return {
+    retire(engine: SandboxContainerEngine, id: string) {
+      retired.add(JSON.stringify([engineKey(engine), id]));
+    },
+    async list(engine: SandboxContainerEngine, signal: AbortSignal) {
+      signal.throwIfAborted();
+      const key = engineKey(engine);
+      let listing = listings.get(key);
+      if (!listing) {
+        listing = execContainer(
+          engine,
+          [
+            "ps",
+            "--all",
+            "--no-trunc",
+            "--format",
+            `{{.ID}}\t{{.Names}}\t${engine.id === "podman" ? `{{index .Labels "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}` : `{{.Label "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}`}`,
+            "--filter",
+            "label=openclaw.sandbox=1",
+          ],
+          { signal },
+        ).then(({ stdout }) =>
+          stdout
+            .trim()
+            .split(/\r?\n/u)
+            .filter(Boolean)
+            .map((line) => {
+              const [id, name, marker] = line.split("\t", 3);
+              if (!id || !/^[a-f0-9]{64}$/u.test(id)) {
+                throw new Error("Shared sandbox inventory returned an invalid runtime identity.");
+              }
+              return { id, name, cutover: marker === "1" };
+            }),
+        );
+        listings.set(key, listing);
+      }
+      const entries = await racePromiseWithAbortSignal(listing, signal);
+      signal.throwIfAborted();
+      return entries.filter(({ id }) => !retired.has(JSON.stringify([key, id])));
+    },
+  };
+}
+
 /**
  * Old shared containers mounted the namespace root, so changing future mount
  * selection cannot revoke their access. The canonical runtime owner preserves
  * recoverable work and retires only locally owned, idle generations.
  */
-export async function assertLegacySharedWorkspaceRetired(params: {
-  cfg: SandboxConfig;
-  config?: OpenClawConfig;
-  rootDir: string;
-  workspaceDir?: string;
-  scopeKey: string;
-  assertCurrent: () => void;
-  guard?: WorkspaceStateGuard;
-  signal?: AbortSignal;
-}): Promise<void> {
+export async function assertLegacySharedWorkspaceRetired(
+  params: {
+    cfg: SandboxConfig;
+    config?: OpenClawConfig;
+    rootDir: string;
+    workspaceDir?: string;
+    scopeKey: string;
+    assertCurrent: () => void;
+    guard?: WorkspaceStateGuard;
+    signal?: AbortSignal;
+  },
+  inventory = createSharedWorkspaceMigrationInventory(),
+): Promise<void> {
   const probeSignal = () => {
     const deadline = AbortSignal.timeout(30_000);
     return params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
@@ -108,7 +162,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       params.signal,
     ).then((target) => (target ? bindDockerPersistentTarget(target) : DOCKER_SANDBOX_ENGINE)));
   const addEngine = (engine: SandboxContainerEngine, owner?: (typeof registered)[number]) => {
-    const key = JSON.stringify([engine.id, engine.globalArgs ?? []]);
+    const key = engineKey(engine);
     let selected = engines.get(key);
     if (!selected) {
       selected = { engine, owners: new Map() };
@@ -235,6 +289,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
         signal: params.signal,
         pending: migration,
       });
+      inventory.retire(engine, migration.id);
     }
     const loadComparison = async () => {
       const namespace = await racePromiseWithAbortSignal(
@@ -279,24 +334,11 @@ export async function assertLegacySharedWorkspaceRetired(params: {
       return { sources, daemonSource, runtimeSource, namespaced: namespace !== undefined };
     };
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
-    const listed = await execContainer(
-      engine,
-      [
-        "ps",
-        "--all",
-        "--no-trunc",
-        "--format",
-        "{{.ID}}\t{{.Names}}",
-        "--filter",
-        "label=openclaw.sandbox=1",
-      ],
-      { signal: probeSignal() },
-    );
+    const listed = await inventory.list(engine, probeSignal());
     params.assertCurrent();
-    for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
-      const [id, name] = line.split("\t", 2);
-      if (!id || !/^[a-f0-9]{64}$/u.test(id)) {
-        throw new Error("Shared sandbox inventory returned an invalid runtime identity.");
+    for (const { id, name, cutover } of listed) {
+      if (cutover) {
+        continue;
       }
       const state = await containerState(engine, id, { strict: true, signal: probeSignal() });
       params.assertCurrent();
@@ -456,6 +498,7 @@ export async function assertLegacySharedWorkspaceRetired(params: {
           signal: params.signal,
           pending: migration,
         });
+        inventory.retire(engine, id);
       } catch (cause) {
         throw new Error(
           `Legacy sandbox ${id} still exposes managed workspace root ${params.rootDir}. Its runtime and recovery work remain owned; retry after the owning operation settles. ${cause instanceof Error ? cause.message : String(cause)}`,
