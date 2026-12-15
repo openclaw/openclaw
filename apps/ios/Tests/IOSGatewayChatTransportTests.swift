@@ -296,10 +296,12 @@ struct IOSGatewayChatTransportTests {
 
     private actor RequestRecorder {
         private var requests: [RecordedRequest] = []
+        let chatSent = AsyncTestGate()
 
         func record(_ data: Data) throws -> RecordedRequest {
             let request = try JSONDecoder().decode(RecordedRequest.self, from: data)
             self.requests.append(request)
+            if request.method == "chat.send" { self.chatSent.open() }
             return request
         }
 
@@ -310,6 +312,7 @@ struct IOSGatewayChatTransportTests {
 
     private func withSessionTransport(
         gateway: GatewayNodeSession = GatewayNodeSession(),
+        gatewayID: String? = nil,
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
@@ -444,6 +447,7 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.set",
                     ],
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
+                        (gatewayID == nil ? [] : [GatewayServerCapability.chatSendRoutingContract.rawValue]) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
                     scopes: ["operator.write"])
@@ -463,6 +467,7 @@ struct IOSGatewayChatTransportTests {
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
         do {
             try await gateway.connect(
                 url: #require(URL(string: "ws://session-transport-test.invalid")),
@@ -1418,6 +1423,68 @@ struct IOSGatewayChatTransportTests {
             #expect(moved.text == text)
             #expect(moved.attachments.map(\.attachment.data) == [data])
             #expect(await store.loadComposerDraft(key: key)?.attachments.isEmpty == true)
+        }
+    }
+
+    enum WatchDestination: CaseIterable {
+        case ordinary, pending, settingsOnly, unavailable, bound
+    }
+
+    @Test(.testWaitLimit, arguments: WatchDestination.allCases) @MainActor
+    func `Watch refresh only issues a project target after binding`(destination: WatchDestination) async throws {
+        let watch = MockWatchMessagingService()
+        let app = NodeAppModel(watchMessagingService: watch)
+        let id = "watch-project-\(UUID().uuidString)"
+        let prefix = destination == .ordinary ? "ios" : "ios-project"
+        let key = "agent:reviewer:\(prefix)-\(UUID().uuidString.lowercased())"
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            app.focusChatSession(nil)
+            app.disconnectGateway()
+            try? databases.removeGatewayData(gatewayID: id)
+            try? databases.close()
+        }
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "system"))
+        let cache = databases.store(gatewayID: id)
+        await cache.storeSessionRoutingIdentity(identity)
+        await cache.retire()
+        configureMockApprovalRoute(app, stableID: id)
+        app.focusChatSession(key)
+        try await self.withSessionTransport(
+            gateway: app.operatorSession,
+            gatewayID: id,
+            emptyHistory: destination == .pending,
+            descriptorUnavailable: destination == .unavailable,
+            settingsOnly: destination == .settingsOnly)
+        { _, recorder in
+            watch.emitAppSnapshotRequest(WatchAppSnapshotRequestEvent(
+                requestId: "refresh", sentAtMs: 123, transport: "sendMessage"))
+            try await TestWait.observed("focused Watch chat") { watch.lastSentAppSnapshot?.sessionKey == key }
+            let snapshot = try #require(watch.lastSentAppSnapshot)
+            let requests = await recorder.all()
+            #expect(!requests.contains { $0.method == "sessions.create" || $0.method == "chat.send" })
+            guard destination == .ordinary || destination == .bound else {
+                #expect(snapshot.chatDeliveryContext == nil)
+                return
+            }
+            if destination == .ordinary {
+                #expect(!requests.contains { $0.method == "sessions.describe" })
+            }
+            let context = try #require(snapshot.chatDeliveryContext)
+            let command = OpenClawWatchChatDeliveryCommand(
+                context: context, commandId: UUID().uuidString, submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
+                body: .chat(text: "From Watch"))
+            let coordinator = try await WatchReplyCoordinator(
+                journal: app.watchMessageJournal(), gateway: app.operatorSession, messaging: watch,
+                reportStorageWarning: { message in #expect(message == nil) })
+            try await coordinator.admit(command)
+            await recorder.chatSent.wait()
+            await coordinator.stopAndWait()
+            let sends = await recorder.all().filter { $0.method == "chat.send" }
+            #expect(sends.count == 1)
+            #expect(sends.first?.params["sessionKey"]?.value as? String == key)
+            #expect(sends.first?.params["idempotencyKey"]?.value as? String == command.commandId)
         }
     }
 

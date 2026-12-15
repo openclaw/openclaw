@@ -625,7 +625,7 @@ private func makeGatewayPair(
 
 /// Operational approval fixtures need a configured owner, not merely remembered chat identity.
 @MainActor
-private func configureMockApprovalRoute(_ model: NodeAppModel, stableID: String = "test-gateway") {
+func configureMockApprovalRoute(_ model: NodeAppModel, stableID: String = "test-gateway") {
     guard let url = URL(string: "wss://approval-fixture.example.test") else {
         preconditionFailure("Invalid synthetic approval route")
     }
@@ -760,7 +760,7 @@ private func waitForMainActorWork(
 
 @MainActor
 @Observable
-private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
     var currentStatus = WatchMessagingStatus(
         supported: true,
         paired: true,
