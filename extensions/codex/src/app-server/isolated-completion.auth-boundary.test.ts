@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -580,6 +581,9 @@ describe("isolated completion account and daemon ownership", () => {
           ["npm separate launcher", "model/list", "ready"],
           ["npm changed launcher", "model/list", "ready"],
           ["npm symlink", "model/list", "ready"],
+          ...(process.platform === "linux" && !process.versions.bun
+            ? ([["npm separate Node", "model/list", "ready"]] as const)
+            : []),
           ["npm other interpreter", "model/list", "ready"],
           ["npm removed", "model/list", "ready"],
         ] as const)),
@@ -598,8 +602,32 @@ describe("isolated completion account and daemon ownership", () => {
         const { launcher } = await createCodexNativeTestState(root);
         if (source === "npm other interpreter") {
           await fs.writeFile(path.join(root, "node"), "inert fixture", { mode: 0o755 });
+        } else if (source === "npm separate Node") {
+          await fs.copyFile(process.execPath, path.join(root, "node"));
         } else if (process.platform !== "win32") {
           await fs.symlink(process.execPath, path.join(root, "node"));
+        }
+        if (
+          process.platform === "linux" &&
+          !process.versions.bun &&
+          (source === "npm launcher" || source === "npm separate Node")
+        ) {
+          const options = {
+            env: { PATH: root, HOME: root, CODEX_HOME: home },
+            encoding: "utf8",
+          } as const;
+          const selected = execFileSync(
+            "/usr/bin/env",
+            ["node", "-p", "process.execPath"],
+            options,
+          ).trim();
+          expect(selected).toBe(await fs.realpath(path.join(root, "node")));
+          expect(selected === (await fs.realpath(process.execPath))).toBe(
+            source === "npm launcher",
+          );
+          expect(execFileSync(launcher, ["--version"], options)).toContain(
+            CODEX_APP_SERVER_VERSION,
+          );
         }
         vi.stubEnv("NODE_OPTIONS", undefined);
         pluginConfig.appServer.command = launcher;
@@ -664,9 +692,13 @@ describe("isolated completion account and daemon ownership", () => {
             : { appServer: { homeScope: "user" } },
       });
       const allowed =
-        !["unverified", "npm other interpreter", "npm removed", "npm changed launcher"].includes(
-          source,
-        ) && state === "ready";
+        ![
+          "unverified",
+          "npm separate Node",
+          "npm other interpreter",
+          "npm removed",
+          "npm changed launcher",
+        ].includes(source) && state === "ready";
       if (allowed) {
         await expect(pending).resolves.toMatchObject({
           assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },

@@ -24,7 +24,17 @@ official `@openai/codex` npm entrypoint, including its installed symlink or
 Windows npm launcher. Arbitrary wrapper scripts cannot be verified because
 their native target is unknown; select the native executable or official npm
 launcher instead. An `app-server proxy` also cannot supply verified setup because
-its local executable only forwards requests to a separate daemon. Codex classifies WebSocket transport as experimental
+its local executable only forwards requests to a separate daemon.
+
+On POSIX, the official npm launcher uses the Node selected by the app-server's
+`PATH`; OpenClaw does not replace it with the Gateway's Node. If both resolve to
+the same Node executable, an isolated subscription call can continue after Codex
+reports that routing is ready for the same account. With a separate Node
+installation, the launcher can still start, but that notification can stop even
+a call with no sampling limits before `thread/start`. A matching Node version
+does not change this boundary.
+
+Codex classifies WebSocket transport as experimental
 and unsupported; use it only for non-production testing against an app-server
 already running elsewhere:
 
