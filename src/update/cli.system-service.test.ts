@@ -317,7 +317,9 @@ it("refuses the main shorthand before a system service preview can query npm", a
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({ status: "error", reason: "unsupported-package-target" }),
   );
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("openclaw update --channel dev"));
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("published package version or tag"));
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("openclaw update --tag latest"));
+  expect(error).not.toHaveBeenCalledWith(expect.stringContaining("--channel dev"));
   expect(native.target).not.toHaveBeenCalled();
   expect(native.metadata).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();

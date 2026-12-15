@@ -26,7 +26,6 @@ import {
   createGlobalInstallEnv,
   detectGlobalInstallManagerByPresence,
   detectGlobalInstallManagerForRoot,
-  isMainPackageTarget,
   resolveExpectedInstalledVersionFromSpec,
   type GlobalInstallManager,
 } from "../../infra/update-global.js";
@@ -152,17 +151,6 @@ export const DEFAULT_PACKAGE_NAME = "openclaw";
 
 export function normalizeTag(value?: string | null): string | null {
   return normalizePackageTagInput(value, [DEFAULT_PACKAGE_NAME]);
-}
-
-export function packageTargetRefusal(tag: string | null | undefined) {
-  if (isMainPackageTarget(tag ?? null)) {
-    return {
-      reason: "unsupported-package-target",
-      message:
-        "`--tag main` cannot update a package install. Run `openclaw update --channel dev` to switch to the supported Git checkout and build flow.",
-    };
-  }
-  return null;
 }
 
 export { readPackageName, readPackageVersion };

@@ -9,7 +9,6 @@ import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
-  packageTargetRefusal,
   parseUpdateChannel,
   parseUpdateTimeoutMs,
   requestUpdateDowngradeConfirmation,
@@ -43,6 +42,7 @@ import {
   canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
+  isMainPackageTarget,
   resolveGlobalInstallSpec,
   resolveGlobalInstallTarget,
   resolveNpmLifecyclePolicyGate,
@@ -237,9 +237,12 @@ export async function updateSystemServicePackage(
       }),
       { detached: true },
     );
-  const refusal = packageTargetRefusal(tag);
-  if (refusal) {
-    return await refuse(refusal);
+  if (isMainPackageTarget(tag ?? null)) {
+    return await refuse({
+      reason: "unsupported-package-target",
+      message:
+        "`--tag main` cannot update this system service. Use a published package version or tag, for example `openclaw update --tag latest`.",
+    });
   }
   const installTarget = await resolveGlobalInstallTarget({
     manager,

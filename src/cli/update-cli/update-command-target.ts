@@ -18,6 +18,7 @@ import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
+  isMainPackageTarget,
   isPackageTargetAlreadyCurrent,
   resolveGlobalInstallSpec,
   resolveGlobalInstallTarget,
@@ -47,7 +48,6 @@ import {
   DEFAULT_PACKAGE_NAME,
   assertGlobalUpdateOwner,
   normalizeTag,
-  packageTargetRefusal,
   readPackageName,
   readPackageVersion,
   resolveGlobalManager,
@@ -301,9 +301,12 @@ export async function resolveUpdateCommandTarget(
         }
       }
 
-      const refusal = updateInstallKind === "package" && packageTargetRefusal(explicitTag);
-      if (refusal) {
-        await refuseUpdate(refusal.reason, refusal.message);
+      const unsupportedMain = updateInstallKind === "package" && isMainPackageTarget(explicitTag);
+      if (unsupportedMain) {
+        await refuseUpdate(
+          "unsupported-package-target",
+          "`--tag main` cannot update a package install. Run `openclaw update --channel dev` to switch to the supported Git checkout and build flow.",
+        );
         return undefined;
       }
       let tag = explicitTag ?? channelToNpmTag(channel);
