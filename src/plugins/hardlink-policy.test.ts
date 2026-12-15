@@ -1,6 +1,9 @@
 // Verifies plugin hardlink policy decisions.
 import { describe, expect, it } from "vitest";
-import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import {
+  isTrustedNixStorePluginRoot,
+  shouldRejectHardlinkedPluginFiles,
+} from "./hardlink-policy.js";
 
 const nixEnv: NodeJS.ProcessEnv = { OPENCLAW_NIX_MODE: "1" };
 
@@ -43,5 +46,12 @@ describe("plugin hardlink policy", () => {
         env: nixEnv,
       }),
     ).toBe(false);
+  });
+
+  it("trusts only Nix-store roots in Nix mode for ownership checks", () => {
+    const rootDir = "/nix/store/openclaw-plugin";
+    expect(isTrustedNixStorePluginRoot({ rootDir, env: nixEnv })).toBe(true);
+    expect(isTrustedNixStorePluginRoot({ rootDir, env: {} })).toBe(false);
+    expect(isTrustedNixStorePluginRoot({ rootDir: "/nix/storefront", env: nixEnv })).toBe(false);
   });
 });
