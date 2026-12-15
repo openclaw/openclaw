@@ -507,6 +507,10 @@ if (args[0] === 'pack') {
            return open(file, ...rest);
          };`,
       );
+      await fs.writeFile(
+        path.join(root, "package.json"),
+        '{"workspaces":["staging/*"],"scripts":{"postinstall":"echo x > outer-hook"}}',
+      );
       const result = await preparePackage({
         spec: selected.spec,
         archivePath: selected.archivePath,
@@ -529,6 +533,8 @@ if (args[0] === 'pack') {
         node: runner,
         timeoutMs: 10_000,
       });
+      const outerChange = /^(?:node_modules|outer-hook|package-lock\.json)$/u;
+      expect((await fs.readdir(root)).filter((name) => outerChange.test(name))).toEqual([]);
       if (engine === ">=999" && runtime === "node") {
         expect(result).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
         await expect(fs.stat(installed)).rejects.toMatchObject({
