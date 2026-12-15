@@ -292,6 +292,14 @@ function isOpenClawWindowsShim(file: string): boolean {
   return /^openclaw(?:\.(?:cmd|ps1))?$/iu.test(base) && !/[":]/u.test(file.slice(root.length));
 }
 
+function hasUnverifiedCmdReference(text: string): boolean {
+  if (!/openclaw/iu.test(text)) {
+    return false;
+  }
+  const unescaped = text.replace(/"[^"]*"|\^./gu, (part) => (part.startsWith("^") ? "_" : part));
+  return stripTrailingCmdRedirections(unescaped) === null;
+}
+
 export function detectWindowsServiceExecutionMarker(
   args: string[],
   cwd?: string,
@@ -348,6 +356,9 @@ export function detectWindowsServiceExecutionMarker(
         if (end > 0 && (strip || invocation.test(inner) || !quotedPath)) {
           command = inner + command.slice(end + 1);
         }
+      }
+      if (cmd && hasUnverifiedCmdReference(command)) {
+        return "openclaw";
       }
       command = command.replace(invocation, "");
       argv =
@@ -431,11 +442,7 @@ export function detectLauncherGatewayMarker(
   for (const line of contents.split(/\r?\n/)) {
     const text = npmCommands ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
     const command = normalizeLowercaseStringOrEmpty(text);
-    if (
-      npmCommands &&
-      command.includes("openclaw") &&
-      stripTrailingCmdRedirections(text) === null
-    ) {
+    if (npmCommands && hasUnverifiedCmdReference(text)) {
       return "openclaw";
     }
     if (command.startsWith("set ")) {

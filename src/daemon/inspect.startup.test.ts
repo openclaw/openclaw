@@ -747,6 +747,16 @@ describe("inventory projections", () => {
     await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
   });
 
+  it("ignores escaped command separators in an unrelated Startup batch file", async () => {
+    const env = environment();
+    const file = path.join(path.dirname(resolveStartupEntryPath(env)), "check.bat");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "echo OpenClaw ^& tools");
+    await expect(hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot)).resolves.toBe(
+      false,
+    );
+  });
+
   it("distinguishes a Startup window title from the command it launches", async () => {
     const { scriptPath } = await startup("cmd", "Worker");
     const blocked = async (command: string) => {
@@ -828,6 +838,11 @@ describe("inventory projections", () => {
       "Quoted runtime",
       "cmd.exe",
       '/d /c "C:/Program Files/nodejs/node.exe" C:/npm/node_modules/openclaw/dist/entry.js status',
+    ),
+    task(
+      "Compound CMD",
+      "cmd.exe",
+      "/d /c echo Ready && C:/Node/node.exe C:/npm/node_modules/openclaw/dist/entry.js status",
     ),
     task("Report executable", "C:/npm/node_modules/openclaw/bin/worker.exe", "status"),
     task("Wrapped report", "cmd.exe", "/d /c C:/npm/node_modules/openclaw/bin/worker.exe status"),
