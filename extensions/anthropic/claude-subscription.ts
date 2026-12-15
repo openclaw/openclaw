@@ -144,12 +144,18 @@ export async function connectClaudeSubscription(
           : process.platform === "win32"
             ? String.raw`& "$HOME\.openclaw\tools\claude-code\claude.cmd" auth login`
             : "~/.openclaw/tools/claude-code/bin/claude auth login";
-      const recovery = `Run ${login} as the Gateway user on ${host}, follow Claude Code’s browser instructions in that terminal, then retry. Do not paste codes into OpenClaw.`;
+      const directories = ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
+        .filter((key) => env[key] !== undefined)
+        .map((key) => `${key}: ${JSON.stringify(env[key])}`);
+      const setup = directories.length
+        ? `Match the Gateway’s environment in your terminal (${directories.join("; ")}). `
+        : "";
+      const recovery = `${setup}Run ${login} as the Gateway user on ${host}, follow Claude Code’s browser instructions in that terminal, then retry. Do not paste codes into OpenClaw.`;
       if (process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
         throw new Error(`Claude Code is signed out and no desktop display was found. ${recovery}`);
       }
       await confirm(
-        `Open Claude Code sign-in in a browser on ${host}? Claude Code saves the login for the Gateway user, so other apps can use it too.${ctx.isRemote ? ` Without desktop access, cancel and run ${login} as that user, then retry.` : ""}`,
+        `Open Claude Code sign-in in a browser on ${host}? Claude Code saves the login for the Gateway user, so other apps can use it too.${ctx.isRemote ? ` Without desktop access, cancel first. ${recovery}` : ""}`,
       );
       status = await probe();
       if (status.status === "missing") {

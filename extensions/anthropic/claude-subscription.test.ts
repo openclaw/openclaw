@@ -22,7 +22,14 @@ it.skipIf(process.platform === "win32")(
       const messages: string[] = [];
       const ctx: ProviderAuthContext = {
         config: {},
-        env: { HOME: home, PATH: home, DISPLAY: ":1", ANTHROPIC_API_KEY: "synthetic" },
+        env: {
+          HOME: home,
+          PATH: home,
+          DISPLAY: ":1",
+          ANTHROPIC_API_KEY: "synthetic",
+          CLAUDE_CONFIG_DIR: "/example/settings",
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/example/storage",
+        },
         prompter: createTestWizardPrompter({
           confirm: async ({ message }) => {
             messages.push(message);
@@ -77,6 +84,8 @@ esac
       expect(messages).toHaveLength(4);
       expect(messages[1]).toContain(hostname());
       expect(messages[2]).toContain(hostname());
+      expect(messages[2]).toContain("CLAUDE_CONFIG_DIR");
+      expect(messages[2]).toContain("CLAUDE_SECURESTORAGE_CONFIG_DIR");
       expect(messages[3]).toMatch(/user@example.test.*Max/);
       expect(ctx.openUrl).not.toHaveBeenCalled();
       const login = path.join(home, "login");

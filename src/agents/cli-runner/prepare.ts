@@ -396,9 +396,12 @@ async function prepareCliRunContextWithinReadFence(
       throw new Error("This subscription requires Claude Code on the Gateway computer.");
     }
     const env = resolvePreparedChildEnv(params, { backend: backendResolved.config });
-    if (env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR) {
+    if (
+      env.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR ||
+      env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR
+    ) {
       throw new Error(
-        "Could not verify a Claude subscription in a different Claude Code directory. Remove the CLAUDE_CONFIG_DIR override for this chat and retry.",
+        "Could not verify a Claude subscription in a different Claude Code directory. Match the Gateway’s CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR settings and retry.",
       );
     }
     const { loadBundledPluginPublicArtifactModuleSync } =
