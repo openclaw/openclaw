@@ -192,7 +192,7 @@ async function openTerminalSessionWithSource(
   }
   const manager = context.terminalSessions;
   if (!manager) {
-    unavailable("terminal is not available");
+    unavailable(context.isTerminalEnabled() ? "terminal is not available" : "terminal is disabled");
     return;
   }
   const localTerminalBlockReason = manager.gatewayLocalTerminalBlockReason;

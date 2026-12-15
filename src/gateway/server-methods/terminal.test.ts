@@ -629,6 +629,15 @@ describe("terminal gateway policy", () => {
     },
   );
 
+  it("keeps the disabled response before terminal sessions are created", async () => {
+    const fixture = makeOpts(undefined, { enabled: false });
+    fixture.opts.context.terminalSessions = undefined;
+    await expectOpenFailure(fixture, {
+      code: ErrorCodes.UNAVAILABLE,
+      message: "terminal is disabled",
+    });
+  });
+
   it("closes a live session and rejects input after disablement", async () => {
     const { opts, sessions, respond } = makeOpts(
       { sessionId: "s1", data: "ls\n" },

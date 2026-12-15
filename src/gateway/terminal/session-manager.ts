@@ -74,7 +74,6 @@ export class TerminalSessionManager {
   private spawning = 0;
 
   constructor(options: TerminalSessionManagerOptions) {
-    void ensureTerminalUploadCleanup();
     this.emit = options.emit;
     this.getBufferedAmount = options.getBufferedAmount ?? (() => undefined);
     this.spawn = options.spawn ?? spawnTerminalPty;
@@ -656,4 +655,32 @@ export class TerminalSessionManager {
       }
     }
   }
+}
+
+export function createGatewayTerminalSessions(
+  options: TerminalSessionManagerOptions,
+  isEnabled: () => boolean,
+) {
+  void ensureTerminalUploadCleanup();
+  let detachGraceMs = options.detachGraceMs;
+  const create = () => new TerminalSessionManager({ ...options, detachGraceMs });
+  let manager = isEnabled() ? create() : undefined;
+  return {
+    get current() {
+      if (!manager && isEnabled()) {
+        manager = create();
+      }
+      return manager;
+    },
+    closeDisallowedAgents(isAllowed: (agentId: string) => boolean) {
+      manager?.closeDisallowedAgents(isAllowed);
+    },
+    updateDetachGraceMs(graceMs: number) {
+      detachGraceMs = graceMs;
+      manager?.updateDetachGraceMs(graceMs);
+    },
+    disposeAll() {
+      manager?.disposeAll();
+    },
+  };
 }
