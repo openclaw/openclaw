@@ -156,14 +156,14 @@ export async function resolveMacosAppServiceEnv(
   if (!bin || !runtime) {
     return {};
   }
+  const updates: Record<string, string> = {};
   const dirs = command.environment?.PATH?.split(":").filter(Boolean) ?? [];
   if (!dirs.length) {
-    const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: effectiveEnv });
-    return { PATH: [...defaults, bin].join(":") };
+    dirs.push(...getMinimalServicePathPartsFromEnv({ platform: "darwin", env: effectiveEnv }), bin);
+    updates.PATH = dirs.join(":");
   }
   const cwd = command.workingDirectory ?? "/";
   const absolute = dirs.map((dir) => (path.isAbsolute(dir) ? dir : `${cwd}/${dir}`));
-  const updates: Record<string, string> = {};
   const saved = command.environment?.OPENCLAW_PATH_BOOTSTRAPPED;
   const bootstrap = resolveAppPathBootstrap(absolute, bin, runtime, previousRuntime, saved);
   if (bootstrap && bootstrap !== saved) {

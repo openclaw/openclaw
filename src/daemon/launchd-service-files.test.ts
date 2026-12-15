@@ -36,6 +36,7 @@ import * as runtimePaths from "./runtime-paths.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import type { ServiceDefinitionDrift } from "./service-audit-types.js";
+import * as serviceEnv from "./service-env.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -449,6 +450,13 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: originalBun });
     const restored = await readLaunchAgentProgramArguments(env);
 
+    await save("", originalBun);
+    const defaults = [previous, "/usr/bin", "/bin"];
+    vi.spyOn(serviceEnv, "getMinimalServicePathPartsFromEnv").mockReturnValueOnce(defaults);
+    await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
+    const repaired = await readLaunchAgentProgramArguments(env);
+    expect(repaired?.environment?.PATH?.split(":")).toContain(previous);
+
     await stageLaunchAgent({ ...reinstall, env, stdout: new PassThrough() });
     const installed = await readLaunchAgentProgramArguments(env);
     const stale = path.join(previous, "openclaw");
@@ -493,8 +501,8 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       });
     };
     expect.soft(reinstall.environment.PATH?.split(":")).toContain(previous);
-    for (const environment of [reinstall.environment, switched?.environment]) {
-      await withGateway(environment, () => {
+    for (const service of [reinstall, switched, repaired]) {
+      await withGateway(service?.environment, () => {
         expect.soft(run()).toBe("app");
       });
     }
