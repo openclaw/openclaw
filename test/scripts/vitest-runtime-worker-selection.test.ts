@@ -275,6 +275,12 @@ it.each([
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
+  {
+    name: "lint suppression scan",
+    targets: ["test/scripts/lint-suppressions.test.ts"],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "Gateway scope matrix", targets: [scopeMatrix], config: gatewayServer },
   { name: "Gateway stop follow-up", targets: [stopFollowup], config: gatewayServer },
@@ -385,6 +391,22 @@ it("shares tooling workers across the cold-catalog CI shard", () => {
   expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
   expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
   plans[1]!.includePatterns!.push("test/scripts/unknown-catalog.test.ts");
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
+});
+
+it("shares tooling workers across the lint-suppression CI shard", () => {
+  const plans = [
+    "test/scripts/eager-import-closure.test.ts",
+    "test/scripts/plugin-sdk-surface-report.test.ts",
+    "test/scripts/runtime-process-build-graph.test.ts",
+    "test/scripts/lint-suppressions.test.ts",
+  ].map((file) => ({
+    configs: ["test/vitest/vitest.tooling.config.ts"],
+    includePatterns: [file],
+  }));
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
+  expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
+  plans[3]!.includePatterns.push("test/scripts/unknown-lint.test.ts");
   expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
 });
 
