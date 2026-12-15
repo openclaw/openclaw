@@ -3,6 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
+import * as serviceFiles from "../../daemon/systemd-service-files.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
@@ -208,6 +209,48 @@ describe("update command admission with fresh state", () => {
       ).resolves.toMatchObject({
         packageManager: "unknown",
       });
+    },
+  );
+
+  it.runIf(process.platform === "linux").each([true, false])(
+    "reports a loaded systemd release pin before staging a reinstalled CLI (restart=%s)",
+    async (restart) => {
+      const { prefix, selected, slot, frontend, launcher } = createNpmRelease("2026.9.4");
+      fixture.root = frontend;
+      fixture.servicePlan = restart
+        ? { rootRedirect: null, serviceRoot: selected }
+        : { rootRedirect: { previousRoot: frontend, root: slot } };
+      const entry = path.join(selected, "dist", "index.js");
+      fs.mkdirSync(path.dirname(entry));
+      fs.writeFileSync(entry, "");
+      const location = vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation");
+      const preview = async (script: string) => {
+        location.mockResolvedValue({
+          kind: "command",
+          command: { programArguments: [process.execPath, script, "gateway"] },
+        });
+        await updateCommand({ dryRun: true, json: true, restart });
+      };
+
+      await preview(entry);
+      expectJson({
+        dryRun: true,
+        currentVersion: "2026.9.3",
+        targetVersion: "2026.9.4",
+        tag: `file:${frontend}`,
+        failures: [{ reason: "service-pins-release", message: expect.stringContaining(launcher) }],
+        notes: expect.arrayContaining([expect.stringMatching(/Would refuse update: .*drop-in/u)]),
+        actions: [],
+      });
+
+      await preview(launcher);
+      expectJson({
+        actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+      });
+      expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+      expect(fs.readlinkSync(slot)).toBe(selected);
+      expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+      expectFreshStatePreserved(fixture);
     },
   );
 
