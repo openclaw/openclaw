@@ -189,7 +189,7 @@ it.each(["unchanged", "new WAL data", "new catalog"] as const)(
       });
       try {
         expect(lock).not.toBeNull();
-        expect(check.mock.calls.filter(([, label]) => label === pathname)).toHaveLength(
+        expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(
           change === "unchanged" ? 0 : 1,
         );
       } finally {
@@ -234,7 +234,7 @@ it("leaves a reusable shared-state seal after Gateway custody release drains an 
   expect(onAgentInspection).toHaveBeenLastCalledWith(
     expect.objectContaining({ stateIntegrityCheckCount: 0, stateSealCount: 1 }),
   );
-  expect(check.mock.calls.filter(([, label]) => label === pathname)).toHaveLength(0);
+  expect(check.mock.calls.filter(([, label]) => label === pathname).length).toBe(0);
 });
 
 it.each([
