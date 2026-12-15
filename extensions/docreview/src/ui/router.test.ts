@@ -90,7 +90,7 @@ describe("OpenReview standalone route", () => {
       proposal: { replacement: "endet" },
     });
 
-  it("serves the page with the tool wave, state hooks and the speech toggle", async () => {
+  it("serves the page with the tool wave, state hooks and the recording bar", async () => {
     const response = await call("GET", BASE);
     expect(response.status()).toBe(200);
     const html = response.body();
@@ -98,7 +98,9 @@ describe("OpenReview standalone route", () => {
     for (const tool of ["highlight", "underline", "strikethrough", "comment", "note", "text-box"]) {
       expect(html).toContain('data-tool="' + tool + '"');
     }
-    expect(html).toContain('id="speech"');
+    expect(html).toContain('id="live-toggle"');
+    expect(html).toContain('id="mark-toggle"');
+    expect(html).not.toContain('id="speech"');
     expect(html).toContain("__OPENREVIEW_BASE__");
     expect(html).toContain("__OPENREVIEW_INITIAL_DOCUMENT__");
     // Loading / empty / error hooks per surface, and the live status region.
@@ -145,7 +147,6 @@ describe("OpenReview standalone route", () => {
         revisionId: "rev_original",
         annotations: [],
         revisions: [],
-        speechMode: "off",
         text: "Der Vertrag laeuft bis Dezember.\n",
       };
       const dom = new JSDOM(html, {
@@ -172,26 +173,32 @@ describe("OpenReview standalone route", () => {
         expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
           "notes.txt",
         );
+        // The standalone page has no Gateway transcription: it says where live speech runs.
+        const live = dom.window.document.querySelector<HTMLButtonElement>("#live-toggle")!;
+        expect(live.disabled).toBe(true);
+        expect(dom.window.document.querySelector("#mark-toggle")).toHaveProperty("disabled", true);
+        expect(dom.window.document.querySelector('[data-slot="live-state"]')?.textContent).toBe(
+          "Live speech runs in the OpenReview tab of the Control UI.",
+        );
       } finally {
         dom.window.close();
       }
     },
   );
 
-  it("lists documents with status counts and reads one review with its speech mode", async () => {
+  it("lists documents with status counts and reads one review", async () => {
     const list = await call("GET", BASE + "/api/documents");
     const documents = (list.json() as { documents: { id: string; openAnnotations: number }[] })
       .documents;
     expect(documents).toHaveLength(1);
     expect(documents[0]?.openAnnotations).toBe(0);
     const review = await call("GET", BASE + "/api/review?documentId=" + documentId);
-    const payload = review.json() as { text: string; annotations: unknown[]; speechMode: string };
+    const payload = review.json() as { text: string; annotations: unknown[] };
     expect(payload.text).toContain("Der Vertrag");
     expect(payload.annotations).toHaveLength(0);
-    expect(payload.speechMode).toBe("off");
   });
 
-  it("creates an annotation from the page and stores the speech mode", async () => {
+  it("creates an annotation from the page", async () => {
     const created = await createRemark();
     expect(created.status()).toBe(200);
     const review = await call("GET", BASE + "/api/review?documentId=" + documentId);
@@ -199,10 +206,6 @@ describe("OpenReview standalone route", () => {
     const list = await call("GET", BASE + "/api/documents");
     const documents = (list.json() as { documents: { openAnnotations: number }[] }).documents;
     expect(documents[0]?.openAnnotations).toBe(1);
-    const mode = await call("POST", BASE + "/api/speech-mode", { documentId, mode: "dictation" });
-    expect(mode.status()).toBe(200);
-    const after = await call("GET", BASE + "/api/review?documentId=" + documentId);
-    expect((after.json() as { speechMode: string }).speechMode).toBe("dictation");
   });
 
   it("records a verdict and refuses an unacknowledged accept", async () => {

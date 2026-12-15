@@ -150,9 +150,33 @@ export function registerDocReviewMethods(
       origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
       ...(typeof params.note === "string" ? { note: params.note } : {}),
       ...(typeof params.body === "string" ? { body: params.body } : {}),
+      ...(typeof params.baseBody === "string" ? { baseBody: params.baseBody } : {}),
       ...(typeof params.by === "string" ? { by: params.by } : {}),
     }),
   );
+  write("docreview.annotations.dictate", async (params) => {
+    const via = params.via;
+    if (via !== "dictation" && via !== "session-audio") {
+      throw new Error("via must be one of dictation, session-audio");
+    }
+    const range = asRecord(params.range);
+    return service().dictate({
+      documentId: stringParam(params, "documentId"),
+      segmentId: stringParam(params, "segmentId"),
+      text: stringParam(params, "text"),
+      via,
+      ...(typeof params.annotationId === "string" ? { annotationId: params.annotationId } : {}),
+      ...(params.general === true ? { general: true } : {}),
+      ...(typeof params.quote === "string" ? { quote: params.quote } : {}),
+      ...(typeof range?.start === "number" && typeof range.end === "number"
+        ? { range: { start: range.start, end: range.end } }
+        : {}),
+      ...(typeof params.part === "string" ? { part: params.part } : {}),
+      ...(typeof params.start === "number" ? { start: params.start } : {}),
+      ...(typeof params.end === "number" ? { end: params.end } : {}),
+      ...(typeof params.capturedAt === "string" ? { capturedAt: params.capturedAt } : {}),
+    });
+  });
   write("docreview.annotations.reply", async (params) =>
     service().reply({
       annotationId: stringParam(params, "annotationId"),

@@ -120,6 +120,13 @@ export function resolveAnchor(
         note: "a page rectangle is displayed in place; it carries no text to re-find and no hash of its own",
       };
     }
+    case "document":
+      return {
+        status: "exact",
+        occurrences: 1,
+        hashMatches: true,
+        note: "a general note belongs to the whole document",
+      };
   }
   // Exhaustiveness guard: every union member returned above, so this is unreachable.
   const unhandled: never = anchor;

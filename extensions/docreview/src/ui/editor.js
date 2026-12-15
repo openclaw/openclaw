@@ -1,6 +1,10 @@
 // Shared by the native bundle and the standalone page's inline script.
-// Keep this module self-contained. Only the transport and navigation differ.
-export function mountReviewEditor(root, { client, signal, href, navigate, canWrite }) {
+// Keep this module self-contained. Only the transport and navigation differ;
+// live speech exists only where the transport provides a recorder.
+export function mountReviewEditor(
+  root,
+  { client, signal, href, navigate, canWrite, speech: createSpeech },
+) {
   const document = root.ownerDocument;
   const window = document.defaultView;
   const listeners = new window.AbortController();
@@ -45,7 +49,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     verdict:
       "Accept is refused while remarks are still open unless you acknowledge them; a rejected remark counts as decided. Write-back applies accepted and edited remarks.",
     speech:
-      "Per remark attaches one remark to each spoken mark. Whole session records the review and aligns the transcript to the remarks afterwards.",
+      "Live review records until you stop it: select text to talk about that passage, or speak with nothing selected for general notes. Mark & speak opens the microphone when you select text and saves after a short pause. The Gateway's configured transcription turns speech into text; OpenReview keeps the text, not the audio. With both off, OpenReview never uses the microphone.",
     writeback:
       "Creates a new revision next to the untouched original. Remarks that cannot be placed safely are skipped with a reason. Word and PDF get an annotated copy.",
   };
@@ -65,6 +69,57 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     editingId: null,
     statusTimer: null,
   };
+  const SPEECH_VIA = { live: "session-audio", mark: "dictation" };
+  const live = {
+    mode: "manual",
+    phase: "idle",
+    // New audio binds to this target; results keep the target they were captured for.
+    target: null,
+    general: null,
+    interim: "",
+    // Targets whose provider text is still arriving, current or not.
+    captions: new Set(),
+    error: "",
+    // Targets whose save failed; their later segments wait behind it until Retry.
+    blocked: new Set(),
+    // Targets with segments still to save, blocked or not; emptied as they save.
+    open: new Set(),
+  };
+  const speech = createSpeech
+    ? createSpeech({
+        onPartial: showInterim,
+        onFinal: saveSpoken,
+        onLevel: showLevel,
+        onPhase(phase) {
+          live.phase = phase;
+          renderLive();
+        },
+        onPause() {
+          if (live.mode === "mark") {
+            void finishMarkCapture();
+          }
+        },
+        onIdle() {
+          if (live.mode === "mark") {
+            void finishMarkCapture();
+          }
+        },
+        onError(reason, stopped, target) {
+          live.error = reason;
+          if (target) {
+            target.interim = "";
+            live.interim = "";
+            live.captions.delete(target);
+            decorateLive();
+          }
+          // A late failure of an earlier recording leaves the running one alone.
+          if (stopped && live.mode !== "manual") {
+            stopSpeech();
+          }
+          renderLive();
+        },
+      })
+    : null;
 
   function show(node, visible) {
     if (node) {
@@ -126,6 +181,40 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
       return "";
     }
     return at.toLocaleDateString("en", { day: "numeric", month: "short" });
+  }
+  // Where a remark sits in the previewed text: a text range, or a range of the Word text
+  // the preview shows (the same extraction write-back uses).
+  function spanOf(anchor) {
+    if (!anchor) {
+      return null;
+    }
+    if (anchor.kind === "text-quote") {
+      return anchor.range || null;
+    }
+    return anchor.kind === "office-range" && anchor.part === "word/document.xml"
+      ? { start: anchor.start, end: anchor.end }
+      : null;
+  }
+  function occurrenceOf(quote, range) {
+    const text = state.review && typeof state.review.text === "string" ? state.review.text : "";
+    if (!range || !text) {
+      return null;
+    }
+    let count = 0;
+    let index = 0;
+    for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + quote.length)) {
+      count += 1;
+      if (at <= range.start) {
+        index = count;
+      }
+    }
+    return count > 1 && index > 0 ? { index, count } : null;
+  }
+  function isSpoken(annotation) {
+    return annotation.via === "dictation" || annotation.via === "session-audio";
+  }
+  function isGeneral(annotation) {
+    return annotation.anchor && annotation.anchor.kind === "document";
   }
   function isOpen(annotation) {
     return annotation.resolution === "open" && annotation.triage !== "rejected";
@@ -270,6 +359,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     if (!active() || state.documentId === id) return;
     generation++;
     writing = false;
+    stopSpeech();
     state.documentId = id;
     state.review = null;
     state.verdictChoice = null;
@@ -298,25 +388,38 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     }
   }
 
-  async function loadReview(id, after) {
+  // A refresh after a write keeps the page in place; remarks saved while it
+  // loaded (speech) are kept, since remarks are never removed.
+  async function loadReview(id, after, refresh) {
     if (!active()) return;
     const request = ++reviewRequest;
-    state.review = null;
-    state.editingId = null;
-    selection = null;
-    updateControls();
-    for (const name of ["review", "remarks", "verdict"]) setRegion(name, "loading");
+    const previous = refresh && state.review ? state.review.annotations || [] : [];
+    if (!refresh) {
+      state.review = null;
+      selection = null;
+      updateControls();
+      for (const name of ["review", "remarks", "verdict"]) {
+        setRegion(name, "loading");
+      }
+    }
     try {
       const review = await client.review(id);
       if (!active() || reviewRequest !== request) return;
+      const fresh = new Map((review.annotations || []).map((entry) => [entry.id, entry]));
+      for (const entry of previous) {
+        const known = fresh.get(entry.id);
+        if (!known || (entry.history || []).length > (known.history || []).length) {
+          fresh.set(entry.id, entry);
+        }
+      }
+      review.annotations = [...fresh.values()];
+      // A refresh after another remark's write keeps an open edit and its unsaved text.
+      if (!refresh || !fresh.has(state.editingId)) {
+        state.editingId = null;
+      }
       state.review = review;
       renderReview();
       setRegion("review", "ready");
-      setRegion(
-        "remarks",
-        (state.review.annotations || []).length ? "ready" : "empty",
-        "No remarks yet. Select text in the document and add one.",
-      );
       setRegion("verdict", "ready");
       if (after) {
         after();
@@ -328,7 +431,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
 
   function refreshReview(after) {
     if (state.documentId) {
-      loadReview(state.documentId, after);
+      void loadReview(state.documentId, after, true);
     }
   }
 
@@ -341,7 +444,6 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     const revision = slot("document-revision");
     revision.textContent = shortId(review.revisionId);
     revision.title = "Current revision: " + (review.revisionId || "none");
-    el("speech").value = review.speechMode || "off";
     slot("annotate-error").textContent = "";
     slot("writeback-error").textContent = "";
     slot("selection").hidden = true;
@@ -355,6 +457,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
   function renderDocText() {
     const review = state.review;
     const host = el("doc");
+    const scrollTop = host.scrollTop;
     host.textContent = "";
     const text = typeof review.text === "string" ? review.text : "";
     const noText = slot("no-text");
@@ -366,6 +469,8 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     show(host, true);
     show(noText, false);
     host.appendChild(buildTextNodes(text, review.annotations || []));
+    host.scrollTop = scrollTop;
+    decorateLive();
   }
 
   // Marks only where the anchors are reliable: text ranges over the extracted
@@ -373,8 +478,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
   function buildTextNodes(text, annotations) {
     const ranges = [];
     annotations.forEach(function (annotation) {
-      const anchor = annotation.anchor || {};
-      const range = anchor.kind === "text-quote" ? anchor.range : null;
+      const range = spanOf(annotation.anchor);
       if (!range || typeof range.start !== "number" || typeof range.end !== "number") {
         return;
       }
@@ -400,9 +504,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
       const mark = document.createElement("mark");
       mark.className = "mark mark-" + entry.annotation.tool;
       mark.dataset.annotationId = entry.annotation.id;
-      const origin = entry.annotation.origin === "agent" ? "Agent" : "Human";
-      const remark = entry.annotation.body ? ": " + entry.annotation.body : "";
-      mark.title = toolLabel(entry.annotation.tool) + " (" + origin + ")" + remark;
+      mark.title = markTitle(entry.annotation);
       mark.appendChild(document.createTextNode(text.slice(entry.start, entry.end)));
       fragment.appendChild(mark);
       cursor = entry.end;
@@ -413,9 +515,17 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     return fragment;
   }
 
+  function markTitle(annotation) {
+    const origin = annotation.origin === "agent" ? "Agent" : "Human";
+    const remark = annotation.body ? ": " + annotation.body : "";
+    return toolLabel(annotation.tool) + " (" + origin + ")" + remark;
+  }
+
+  // An open edit form survives updates: its card is moved, not rebuilt.
   function renderRemarks() {
     const annotations = state.review.annotations || [];
     const host = el("annotations");
+    const editing = state.editingId ? findCard(state.editingId) : null;
     host.textContent = "";
     const open = annotations.filter(isOpen).length;
     slot("remarks-count").textContent = annotations.length
@@ -426,8 +536,16 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
         " open"
       : "";
     annotations.forEach(function (annotation) {
-      host.appendChild(buildRemarkCard(annotation));
+      host.appendChild(
+        editing && annotation.id === state.editingId ? editing : buildRemarkCard(annotation),
+      );
     });
+    setRegion(
+      "remarks",
+      annotations.length ? "ready" : "empty",
+      "No remarks yet. Select text in the document and add one.",
+    );
+    decorateLive();
   }
 
   function buildRemarkCard(annotation) {
@@ -444,7 +562,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     origin.title = "Added by " + (annotation.author || annotation.origin);
     const tool = document.createElement("span");
     tool.className = "remark-tool";
-    tool.textContent = toolLabel(annotation.tool);
+    tool.textContent = isGeneral(annotation) ? "General note" : toolLabel(annotation.tool);
     const time = document.createElement("time");
     time.className = "remark-time";
     time.textContent = shortDate(annotation.createdAt);
@@ -452,14 +570,39 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     time.title = annotation.createdAt || "";
     head.appendChild(origin);
     head.appendChild(tool);
+    if (isSpoken(annotation)) {
+      const spoken = document.createElement("span");
+      spoken.className = "remark-spoken";
+      spoken.textContent = "Spoken";
+      head.appendChild(spoken);
+    }
     head.appendChild(time);
+    card.appendChild(head);
+
+    const quote = annotation.anchor && annotation.anchor.quote;
+    if (typeof quote === "string" && quote.trim()) {
+      const line = document.createElement("p");
+      line.className = "remark-quote";
+      line.textContent = "\u201c" + clip(quote.replace(/\s+/gu, " ").trim(), 140) + "\u201d";
+      line.title = quote;
+      // A repeated passage names which occurrence the remark belongs to.
+      const occurrence = occurrenceOf(quote, spanOf(annotation.anchor));
+      if (occurrence) {
+        line.textContent += " (" + occurrence.index + " of " + occurrence.count + ")";
+      }
+      card.appendChild(line);
+    }
 
     const body = document.createElement("p");
     body.className = "remark-body";
-    body.textContent = annotation.body || "(no remark)";
-
-    card.appendChild(head);
+    body.textContent =
+      annotation.body || (isSpoken(annotation) ? "Nothing said yet." : "(no remark)");
     card.appendChild(body);
+
+    const interim = document.createElement("p");
+    interim.className = "remark-interim";
+    interim.hidden = true;
+    card.appendChild(interim);
 
     if (annotation.proposal && typeof annotation.proposal.replacement === "string") {
       const proposal = document.createElement("p");
@@ -518,12 +661,14 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     return group;
   }
 
+  // The edit carries the text it started from, so speech saved meanwhile is kept after it.
   function buildEditForm(annotation) {
     const form = document.createElement("form");
     form.className = "edit-form";
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Edit remark");
-    textarea.value = annotation.body || "";
+    const base = annotation.body || "";
+    textarea.value = base;
     const row = document.createElement("div");
     row.className = "row";
     const cancel = document.createElement("button");
@@ -541,7 +686,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     form.appendChild(row);
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      triage(annotation.id, "edited", textarea.value);
+      triage(annotation.id, "edited", textarea.value, base);
     });
     textarea.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
@@ -550,7 +695,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
       }
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
-        triage(annotation.id, "edited", textarea.value);
+        triage(annotation.id, "edited", textarea.value, base);
       }
     });
     return form;
@@ -603,15 +748,20 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     }
   }
 
-  function triage(annotationId, target, body) {
+  function triage(annotationId, target, body, baseBody) {
     const card = findCard(annotationId);
     if (!card || !state.review || !canWrite || writing) return;
     const input = { annotationId, state: target, origin: "human" };
-    if (target === "edited") input.body = body;
+    if (target === "edited") {
+      Object.assign(input, { body, baseBody });
+    }
     card.setAttribute("aria-busy", "true");
     void write(
       () => client.triage(input),
       () => {
+        if (state.editingId === annotationId) {
+          state.editingId = null;
+        }
         status(
           target === "edited"
             ? "Remark edited."
@@ -730,24 +880,6 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     );
   }
 
-  function saveSpeechMode() {
-    if (!state.review) return;
-    const select = el("speech");
-    const previous = state.review.speechMode;
-    const mode = select.value;
-    void write(
-      () => client.setSpeechMode({ documentId: state.documentId, mode }),
-      () => {
-        state.review.speechMode = mode;
-        status("Speech mode saved.");
-      },
-      (reason) => {
-        select.value = previous;
-        status(reason);
-      },
-    );
-  }
-
   function writeBack() {
     if (!state.review || !canWrite || writing) return;
     const button = el("writeback");
@@ -834,32 +966,47 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     );
   }
 
-  // Selection is not a bubbling event. Capture it at the document pane before
-  // focusing the remark field collapses the browser selection.
-  function captureSelection() {
-    if (!state.review || !active()) return;
+  // Offsets count the document text only: live captions are CSS, not text nodes.
+  function docSelection() {
     const container = el("doc");
     const current = root.getSelection?.() ?? window.getSelection();
     const range = current?.rangeCount ? current.getRangeAt(0) : null;
-    const preview = slot("selection");
     if (
       !range ||
       range.collapsed ||
       !container.contains(range.startContainer) ||
       !container.contains(range.endContainer)
     ) {
-      selection = null;
-      show(preview, false);
-      return;
+      return null;
     }
     const pre = document.createRange();
     pre.selectNodeContents(container);
     pre.setEnd(range.startContainer, range.startOffset);
     const start = pre.toString().length;
     const quote = range.toString();
-    selection = { start, end: start + quote.length, quote };
-    preview.textContent = "Selected: “" + clip(quote.replace(/\s+/gu, " "), 90) + "”";
+    return quote.trim() ? { start, end: start + quote.length, quote } : null;
+  }
+
+  // Selection is not a bubbling event. Capture it at the document pane before
+  // focusing the remark field collapses the browser selection.
+  function captureSelection() {
+    if (!state.review || !active()) {
+      return;
+    }
+    const preview = slot("selection");
+    selection = docSelection();
+    if (!selection) {
+      show(preview, false);
+      return;
+    }
+    preview.textContent = "Selected: “" + clip(selection.quote.replace(/\s+/gu, " "), 90) + "”";
     show(preview, true);
+  }
+
+  function anchorPayload(anchor) {
+    return state.review.document && state.review.document.format === "docx"
+      ? { part: "word/document.xml", start: anchor.start, end: anchor.end, quote: anchor.quote }
+      : { quote: anchor.quote, range: { start: anchor.start, end: anchor.end } };
   }
 
   function annotate() {
@@ -883,16 +1030,12 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
       el("remark").focus();
       return;
     }
-    const payload = { documentId: state.documentId, tool: tool, body: body };
-    if (state.review.document && state.review.document.format === "docx") {
-      payload.part = "word/document.xml";
-      payload.start = anchor.start;
-      payload.end = anchor.end;
-      payload.quote = anchor.quote;
-    } else {
-      payload.quote = anchor.quote;
-      payload.range = { start: anchor.start, end: anchor.end };
-    }
+    const payload = {
+      documentId: state.documentId,
+      tool,
+      body,
+      ...anchorPayload(anchor),
+    };
     const replacement = el("replacement").value;
     if (replacement.length > 0) {
       payload.proposal = { replacement: replacement };
@@ -917,12 +1060,376 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     );
   }
 
+  // ---- Live speech -------------------------------------------------------
+  // Manual never opens the microphone. Live review and Mark & speak start only
+  // from an explicit click, never from a restored or reloaded page.
+
+  function passageTarget(anchor) {
+    const known = (state.review.annotations || []).find((entry) => {
+      const span = isSpoken(entry) && spanOf(entry.anchor);
+      return span && span.start === anchor.start && span.end === anchor.end;
+    });
+    const target = {
+      documentId: state.documentId,
+      kind: "passage",
+      anchor,
+      payload: anchorPayload(anchor),
+      via: SPEECH_VIA[live.mode],
+      annotationId: known ? known.id : null,
+      interim: "",
+      queue: [],
+      saving: Promise.resolve(),
+    };
+    // The highlight is saved at once; what is said fills it in.
+    target.ready = known
+      ? Promise.resolve(known.id)
+      : client
+          .annotate({
+            documentId: target.documentId,
+            tool: "highlight",
+            body: "",
+            via: target.via,
+            ...target.payload,
+          })
+          .then((annotation) => {
+            target.annotationId = annotation.id;
+            applyAnnotation(annotation);
+            return annotation.id;
+          })
+          .catch((error) => {
+            if (active()) {
+              live.error = "Couldn't mark the passage: " + message(error);
+              renderLive();
+            }
+            return null;
+          });
+    return target;
+  }
+
+  function generalTarget() {
+    if (!live.general || live.general.documentId !== state.documentId) {
+      live.general = {
+        documentId: state.documentId,
+        kind: "general",
+        via: SPEECH_VIA[live.mode],
+        annotationId: null,
+        ready: Promise.resolve(null),
+        interim: "",
+        queue: [],
+        saving: Promise.resolve(),
+      };
+    }
+    return live.general;
+  }
+
+  // Segments arrive in the order they were spoken. Each target saves its own segments one
+  // after another; a failed save holds the later segments of that remark until Retry, so
+  // a retry never lands after speech that followed it. Segment ids make a retry idempotent.
+  // A passage selected again gets a new target; its speech joins the remark's open queue.
+  function saveSpoken(target, text, segment) {
+    const owner =
+      (target.annotationId &&
+        [...live.open].find((open) => open.annotationId === target.annotationId)) ||
+      target;
+    if (owner !== target && live.captions.delete(target)) {
+      owner.interim = target.interim;
+      target.interim = "";
+      live.captions.add(owner);
+      if (active() && owner.documentId === state.documentId) {
+        decorateLive();
+      }
+    }
+    owner.queue.push({ text, segment, via: target.via });
+    live.open.add(owner);
+    owner.saving = owner.saving.then(() => drainSpoken(owner));
+    return owner.saving;
+  }
+
+  async function drainSpoken(target) {
+    while (target.queue.length && !live.blocked.has(target)) {
+      const { text, segment, via } = target.queue[0];
+      const annotationId = target.annotationId || (await target.ready);
+      const input = {
+        documentId: target.documentId,
+        segmentId: segment.id,
+        capturedAt: segment.capturedAt,
+        text,
+        via,
+      };
+      if (annotationId) {
+        input.annotationId = annotationId;
+      } else if (target.kind === "general") {
+        input.general = true;
+      } else {
+        Object.assign(input, target.payload);
+      }
+      try {
+        const annotation = await client.dictate(input);
+        target.queue.shift();
+        target.annotationId = annotation.id;
+        target.ready = Promise.resolve(annotation.id);
+        target.interim = "";
+        live.captions.delete(target);
+        live.interim = "";
+        applyAnnotation(annotation);
+      } catch (error) {
+        live.blocked.add(target);
+        live.error = "Couldn't save what you said: " + message(error);
+      }
+    }
+    if (!target.queue.length) {
+      live.open.delete(target);
+    }
+    if (active()) {
+      renderLive();
+    }
+  }
+
+  async function retryUnsaved() {
+    const targets = [...live.blocked];
+    live.blocked.clear();
+    live.error = "";
+    renderLive();
+    for (const target of targets) {
+      target.saving = target.saving.then(() => drainSpoken(target));
+      await target.saving;
+    }
+  }
+
+  // Speech results update one record in place; the document keeps its scroll
+  // and the user's selection unless a new mark has to be drawn.
+  function applyAnnotation(annotation) {
+    if (!active() || !state.review || annotation.documentId !== state.documentId) {
+      return;
+    }
+    const list = state.review.annotations || (state.review.annotations = []);
+    const index = list.findIndex((entry) => entry.id === annotation.id);
+    const previous = index < 0 ? null : list[index];
+    if (index < 0) {
+      list.push(annotation);
+    } else {
+      list[index] = annotation;
+    }
+    if (!previous || previous.tool !== annotation.tool) {
+      renderDocText();
+    } else {
+      const mark = root.querySelector('mark[data-annotation-id="' + annotation.id + '"]');
+      if (mark) {
+        mark.title = markTitle(annotation);
+      }
+    }
+    renderRemarks();
+  }
+
+  function showInterim(target, text) {
+    target.interim = text;
+    live.interim = text;
+    live.captions.add(target);
+    if (active() && target.documentId === state.documentId) {
+      decorateLive();
+    }
+    renderLive();
+  }
+
+  function decorateLive() {
+    const current = live.target && live.target.documentId === state.documentId ? live.target : null;
+    const targets = new Set(
+      [current, ...live.captions].filter(
+        (target) => target && target.documentId === state.documentId,
+      ),
+    );
+    each(root.querySelectorAll("mark[data-target], mark[data-live]"), function (mark) {
+      mark.removeAttribute("data-target");
+      mark.removeAttribute("data-live");
+    });
+    each(root.querySelectorAll(".remark"), function (card) {
+      card.removeAttribute("data-target");
+      const interim = card.querySelector(".remark-interim");
+      if (interim) {
+        interim.hidden = true;
+      }
+    });
+    for (const target of targets) {
+      if (!target.annotationId) {
+        continue;
+      }
+      const mark = root.querySelector('mark[data-annotation-id="' + target.annotationId + '"]');
+      const card = findCard(target.annotationId);
+      if (target === current) {
+        mark?.setAttribute("data-target", "");
+        card?.setAttribute("data-target", "true");
+      }
+      if (target.interim) {
+        mark?.setAttribute("data-live", clip(target.interim, 240));
+        const interim = card?.querySelector(".remark-interim");
+        if (interim) {
+          interim.textContent = target.interim;
+          interim.hidden = false;
+        }
+      }
+    }
+  }
+
+  function showLevel(level) {
+    if (!active()) {
+      return;
+    }
+    each(root.querySelectorAll(".live-meter i"), function (bar, index) {
+      bar.style.height =
+        Math.max(3, Math.round(14 * Math.min(1, level * (1.6 - index * 0.25)))) + "px";
+    });
+  }
+
+  function renderLive() {
+    const bar = el("live-bar");
+    if (!bar || !active()) {
+      return;
+    }
+    const usable = Boolean(speech) && canWrite && Boolean(state.review);
+    const hasText = Boolean(
+      state.review && typeof state.review.text === "string" && state.review.text,
+    );
+    const listening = live.phase === "listening" || live.phase === "starting";
+    bar.dataset.mode = live.mode;
+    bar.dataset.phase = live.phase;
+    const toggle = el("live-toggle");
+    toggle.setAttribute("aria-pressed", live.mode === "live" ? "true" : "false");
+    toggle.disabled = live.mode !== "live" && !usable;
+    slot("live-toggle-label").textContent =
+      live.mode === "live" ? "Stop live review" : "Start live review";
+    const mark = el("mark-toggle");
+    mark.setAttribute("aria-pressed", live.mode === "mark" ? "true" : "false");
+    mark.disabled = live.mode !== "mark" && (!usable || !hasText);
+    const reason = !speech
+      ? "Live speech runs in the OpenReview tab of the Control UI."
+      : !canWrite
+        ? "This connection is read-only, so speech stays off."
+        : "";
+    toggle.title = reason;
+    mark.title = reason || (hasText ? "" : "Mark & speak needs a text preview to select from.");
+    slot("live-state").textContent =
+      reason ||
+      (live.phase === "starting"
+        ? "Starting the microphone…"
+        : live.phase === "listening"
+          ? "Listening"
+          : live.phase === "saving"
+            ? "Saving what you said…"
+            : live.mode === "mark"
+              ? "Armed: select text, then speak"
+              : "Microphone off");
+    const target = live.target && live.target.documentId === state.documentId ? live.target : null;
+    const showTarget = Boolean(target) && (live.mode === "live" || listening);
+    show(slot("live-target"), showTarget);
+    if (showTarget) {
+      slot("live-target-label").textContent =
+        target.kind === "general"
+          ? "To general notes"
+          : "To \u201c" + clip(target.anchor.quote.replace(/\s+/gu, " ").trim(), 60) + "\u201d";
+    }
+    show(el("live-general"), live.mode === "live" && Boolean(target) && target.kind === "passage");
+    const interim = slot("live-interim");
+    interim.textContent = live.interim;
+    show(interim, Boolean(live.interim) && live.phase !== "idle");
+    const failure = slot("live-error");
+    failure.querySelector(".error-text").textContent = live.error;
+    show(failure, Boolean(live.error));
+    show(el("live-retry"), live.blocked.size > 0);
+  }
+
+  async function startLive() {
+    if (!speech || !canWrite || !state.review) {
+      return;
+    }
+    if (live.mode === "mark") {
+      stopSpeech();
+    }
+    live.mode = "live";
+    live.error = "";
+    live.general = null;
+    const anchor = docSelection();
+    live.target = anchor ? passageTarget(anchor) : generalTarget();
+    renderLive();
+    decorateLive();
+    await speech.start(live.target);
+  }
+
+  function armMark() {
+    if (!speech || !canWrite || !state.review) {
+      return;
+    }
+    if (live.mode === "live") {
+      stopSpeech();
+    }
+    live.mode = "mark";
+    live.error = "";
+    renderLive();
+  }
+
+  // Mark & speak: the pause saved the remark; release the microphone and stay armed.
+  async function finishMarkCapture() {
+    live.target = null;
+    renderLive();
+    decorateLive();
+    await speech.stop();
+  }
+
+  // Releases the microphone now; captured speech still saves to its own target.
+  function stopSpeech() {
+    live.mode = "manual";
+    live.target = null;
+    live.general = null;
+    live.interim = "";
+    if (speech) {
+      void speech.stop();
+    }
+    renderLive();
+    decorateLive();
+  }
+
+  function retargetGeneral() {
+    if (live.mode !== "live" || !speech) {
+      return;
+    }
+    live.target = generalTarget();
+    speech.retarget(live.target);
+    renderLive();
+    decorateLive();
+  }
+
+  // A settled selection in the document moves where new speech goes.
+  function followSelection(pointer) {
+    if (live.mode === "manual" || !speech || !state.review || !active()) {
+      return;
+    }
+    const anchor = docSelection();
+    if (!anchor) {
+      if (pointer && live.mode === "live") {
+        retargetGeneral();
+      }
+      return;
+    }
+    const current = live.target;
+    if (
+      current &&
+      current.kind === "passage" &&
+      current.anchor.start === anchor.start &&
+      current.anchor.end === anchor.end
+    ) {
+      return;
+    }
+    live.target = passageTarget(anchor);
+    renderLive();
+    decorateLive();
+    void speech.start(live.target);
+  }
+
   function updateControls() {
     const disabled = !canWrite || writing;
     el("ingest-submit").disabled = disabled;
     el("ingest-path").disabled = disabled;
     for (const control of root.querySelectorAll(
-      ".pane-editor button:not([data-info],[data-action]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
+      ".pane-editor button:not([data-info],[data-action],[data-speech]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
     )) {
       control.disabled =
         disabled ||
@@ -931,6 +1438,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
           control.dataset.triage !== "edited" &&
           control.getAttribute("aria-pressed") === "true");
     }
+    renderLive();
   }
 
   let activeInfo = null;
@@ -1003,11 +1511,35 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
         });
       });
     });
-    on(el("doc"), "pointerup", captureSelection);
-    on(el("doc"), "keyup", captureSelection);
+    let settle = null;
+    on(el("doc"), "pointerup", function () {
+      captureSelection();
+      followSelection(true);
+    });
+    // Keyboard selections settle before they move the target.
+    on(el("doc"), "keyup", function () {
+      captureSelection();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(() => followSelection(false), 400);
+    });
+    on(el("live-toggle"), "click", function () {
+      if (live.mode === "live") {
+        stopSpeech();
+      } else {
+        void startLive();
+      }
+    });
+    on(el("mark-toggle"), "click", function () {
+      if (live.mode === "mark") {
+        stopSpeech();
+      } else {
+        armMark();
+      }
+    });
+    on(el("live-general"), "click", retargetGeneral);
+    on(el("live-retry"), "click", () => void retryUnsaved());
     on(el("annotate"), "click", annotate);
     on(el("writeback"), "click", writeBack);
-    on(el("speech"), "change", saveSpeechMode);
     on(el("documents-refresh"), "click", loadDocuments);
     on(el("ingest-form"), "submit", function (event) {
       event.preventDefault();
@@ -1064,10 +1596,14 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     setWritable(value) {
       if (active() && canWrite !== value) {
         canWrite = value;
+        if (!value) {
+          stopSpeech();
+        }
         updateControls();
       }
     },
     dispose() {
+      speech?.dispose();
       listeners.abort();
       window.clearTimeout(state.statusTimer);
       root.replaceChildren();

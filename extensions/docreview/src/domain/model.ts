@@ -65,7 +65,10 @@ export type OfficeRangeAnchor = {
   quote?: string;
 };
 
-export type AnnotationAnchor = PdfRectAnchor | TextQuoteAnchor | OfficeRangeAnchor;
+/** A general note: it belongs to the review, not to a passage. */
+export type DocumentAnchor = { kind: "document" };
+
+export type AnnotationAnchor = PdfRectAnchor | TextQuoteAnchor | OfficeRangeAnchor | DocumentAnchor;
 
 export type AnnotationReply = {
   id: string;
@@ -84,6 +87,7 @@ export const ANNOTATION_HISTORY_ACTIONS = [
   "resolved",
   "reopened",
   "proposal-updated",
+  "dictated",
 ] as const;
 export type AnnotationHistoryAction = (typeof ANNOTATION_HISTORY_ACTIONS)[number];
 
@@ -96,7 +100,11 @@ export type AnnotationHistoryEntry = {
   note?: string;
   before?: unknown;
   after?: unknown;
+  /** The spoken segment that wrote this entry; a replayed segment is recorded once. */
+  segment?: SpeechSegmentRef;
 };
+
+export type SpeechSegmentRef = { id: string; capturedAt?: string };
 
 export type AnnotationProposal = { replacement: string; note?: string };
 

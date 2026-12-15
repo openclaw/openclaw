@@ -201,7 +201,6 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         sendJson(res, 200, {
           ...snapshot,
           ...(read.text === undefined ? {} : { text: read.text }),
-          speechMode: await service().speechMode(documentId),
         });
         return;
       }
@@ -220,21 +219,9 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
             state: str(body, "state") as "pending" | "accepted" | "rejected" | "edited",
             origin: "human",
             ...(typeof body.body === "string" ? { body: body.body } : {}),
+            ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
             ...(typeof body.note === "string" ? { note: body.note } : {}),
           }),
-        );
-        return;
-      }
-      if (route === "/api/speech-mode" && method === "POST") {
-        const body = await readJsonBody(req);
-        const mode = body.mode;
-        if (mode !== "off" && mode !== "dictation" && mode !== "session") {
-          throw new DocReviewError("invalid-input", "mode must be one of off, dictation, session");
-        }
-        sendJson(
-          res,
-          200,
-          await service().setSpeechMode({ documentId: str(body, "documentId"), mode }),
         );
         return;
       }
