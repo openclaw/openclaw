@@ -155,6 +155,15 @@ export function canApplySessionListSnapshot(
       return false;
     }
     const parent = options.spawnedBy;
+    if (
+      parent &&
+      options.sidebarChildren &&
+      !existing &&
+      typeof source.sidebarParentKey === "string" &&
+      areUiSessionKeysEquivalent(source.sidebarParentKey, parent)
+    ) {
+      return false;
+    }
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
         const children = options.sidebarChildren

@@ -534,3 +534,29 @@ it("refreshes a cross-agent owner's count on worker promotion when the gateway o
   const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
   expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
 });
+
+it("refreshes an expanded sidebar branch when another client moves in a non-worker chat", () => {
+  const parent = row("destination");
+  const held = row("already-nested", { sidebarParentKey: parent.key, childOwnerSessionKeys: [] });
+  const incoming = row("moved-in", { sidebarParentKey: parent.key, childOwnerSessionKeys: [] });
+  const event = {
+    reason: "patch",
+    sessionKey: incoming.key,
+    session: incoming,
+    ancestorSessions: [
+      { ...parent, sidebarChildSessions: [held.key, incoming.key], childOwnerSessionKeys: [] },
+    ],
+  };
+  const query = { spawnedBy: parent.key };
+  const branch = { ...sessionsResult([held]), hasMore: false, totalCount: 1 };
+  expect(canApplySessionListSnapshot(branch, event, { ...query, sidebarChildren: true })).toBe(
+    false,
+  );
+  expect(
+    canApplySessionListSnapshot(
+      { ...sessionsResult([]), hasMore: false, totalCount: 0 },
+      event,
+      query,
+    ),
+  ).toBe(true);
+});
