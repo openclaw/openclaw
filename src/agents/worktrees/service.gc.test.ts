@@ -400,12 +400,28 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.rename(repo, path.join(root, "offline"));
     }
     const restarted = new ManagedWorktreeService({ env, getConfig });
-    const result = await restarted.gc();
-    expect(result.orphansDeleted).toBe(1);
-    if (brokenDefault) {
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({ stage: "orphans", reason: expect.stringContaining("ELOOP") }),
-      );
+    const blocked =
+      layout === "ancestor" && process.platform !== "win32" && process.getuid?.() !== 0;
+    const defaultRoot = path.join(stateDir, "worktrees");
+    if (blocked) {
+      await fs.mkdir(path.join(defaultRoot, "other"), { recursive: true });
+      await fs.chmod(defaultRoot, 0o600);
+    }
+    try {
+      const result = await restarted.gc();
+      expect(result.orphansDeleted).toBe(1);
+      if (brokenDefault || blocked) {
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            stage: "orphans",
+            reason: expect.stringContaining(blocked ? "EACCES" : "ELOOP"),
+          }),
+        );
+      }
+    } finally {
+      if (blocked) {
+        await fs.chmod(defaultRoot, 0o700);
+      }
     }
     if (layout !== "symlink") {
       expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");

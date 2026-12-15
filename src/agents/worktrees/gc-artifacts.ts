@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -366,32 +366,28 @@ async function reconcileOrphans(
   for (const fingerprintPath of parents) {
     const root = path.dirname(fingerprintPath);
     const custom = root !== defaultRoot;
-    if (
-      (custom && !customRoots.has(root)) ||
-      !(await lstatIfExists(fingerprintPath))?.isDirectory()
-    ) {
+    if (custom && !customRoots.has(root)) {
       continue;
     }
     const protectedRoots = custom
       ? new Set([...customRoots].filter((other) => !isPathInside(other, root)))
       : customRoots;
-    if (
-      isRetiredCheckoutDeletionPending(fingerprintPath) ||
-      (await hasOrphanPathProtection(fingerprintPath, managedPaths, protectedRoots)) ||
-      (await worktreePathExists(path.join(fingerprintPath, ".git")))
-    ) {
-      continue;
-    }
-    const names = await fs
-      .readdir(fingerprintPath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        if (isMissingPathError(error)) {
-          return [];
-        }
-        progress.error("orphans", error, fingerprintPath);
-        return undefined;
-      });
-    if (!names) {
+    let names: Dirent[];
+    try {
+      if (
+        isRetiredCheckoutDeletionPending(fingerprintPath) ||
+        !(await lstatIfExists(fingerprintPath))?.isDirectory() ||
+        (await hasOrphanPathProtection(fingerprintPath, managedPaths, protectedRoots)) ||
+        (await worktreePathExists(path.join(fingerprintPath, ".git")))
+      ) {
+        continue;
+      }
+      names = await fs.readdir(fingerprintPath, { withFileTypes: true });
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
+      progress.error("orphans", error, fingerprintPath);
       for (const candidate of orphanFailures.keys()) {
         if (isPathInside(fingerprintPath, candidate)) {
           candidates.add(candidate);
@@ -409,14 +405,27 @@ async function reconcileOrphans(
       if (
         (custom &&
           (!retirement || worktreePathKey(path.dirname(retirement.path)) !== fingerprintPath)) ||
-        isRetiredCheckoutDeletionPending(candidate) ||
-        (await hasOrphanPathProtection(candidate, managedPaths, protectedRoots)) ||
-        (!retirement && (await worktreePathExists(path.join(candidate, ".git"))))
+        isRetiredCheckoutDeletionPending(candidate)
       ) {
         continue;
       }
+      let source: Stats;
+      try {
+        if (
+          (await hasOrphanPathProtection(candidate, managedPaths, protectedRoots)) ||
+          (!retirement && (await worktreePathExists(path.join(candidate, ".git"))))
+        ) {
+          continue;
+        }
+        source = await fs.lstat(candidate);
+      } catch (error) {
+        if (!isMissingPathError(error)) {
+          candidates.add(candidate);
+          progress.error("orphans", error, candidate);
+        }
+        continue;
+      }
       candidates.add(candidate);
-      const source = await fs.lstat(candidate);
       const previous = orphanFailures.get(candidate);
       if (previous) {
         if (source.dev === previous.dev && source.ino === previous.ino) {
