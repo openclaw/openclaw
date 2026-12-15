@@ -8,12 +8,25 @@ export function createServiceGatewayKey(params: {
   getStateDir: () => string;
   getAuthority: () => Promise<OpenClawIdAuthority>;
 }) {
-  const load = async (): Promise<GatewayKey> => {
-    const [{ loadGatewaySigner }, owner] = await Promise.all([
-      import("./gateway-key.js"),
-      params.getAuthority(),
-    ]);
-    return await loadGatewaySigner(params.getStateDir(), owner.current()?.binding?.body.k_gw);
+  type PublicKey = GatewayKey["pub"];
+  let active: { stateDir: string; pub: PublicKey; key: Promise<GatewayKey> } | undefined;
+
+  const read = (stateDir: string, pub?: PublicKey) => {
+    const key = import("./gateway-key.js").then(({ loadGatewaySigner }) =>
+      loadGatewaySigner(stateDir, pub),
+    );
+    active = pub ? { stateDir, pub, key } : undefined;
+    void key.catch(() => {
+      if (active?.key === key) {
+        active = undefined;
+      }
+    });
+    return key;
+  };
+
+  const load = async () => {
+    const owner = await params.getAuthority();
+    return read(params.getStateDir(), owner.current()?.binding?.body.k_gw);
   };
 
   const tryLoad = async (): Promise<
@@ -33,6 +46,13 @@ export function createServiceGatewayKey(params: {
   return {
     load,
     tryLoad,
+    forBinding(pub: PublicKey) {
+      const stateDir = params.getStateDir();
+      return active?.pub === pub && active.stateDir === stateDir ? active.key : read(stateDir, pub);
+    },
+    clear() {
+      active = undefined;
+    },
     async refusal(): Promise<BoundKeyRefusal | undefined> {
       if (!(await params.getAuthority()).current()?.binding) {
         return undefined;

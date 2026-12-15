@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
@@ -6,7 +7,7 @@ import {
   verifyDiscoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { loadGatewaySigner } from "./gateway-key.js";
+import { gatewayKeyPath, loadGatewaySigner } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
 import {
   inviteIssuer,
@@ -64,6 +65,7 @@ describe("Gateway invites (spec section 6.3)", () => {
     let responseStatus = 202;
     const { config, requests } = await inviteIssuer(() => responseStatus);
     const { service } = serviceFor(claw.authority, config);
+    using reads = vi.spyOn(fs, "stat");
     await service.linkStatus();
     const backfill = await vi.waitUntil(() => requests[0]);
     expect(backfill.path).toBe("/invite-recipients/" + claw.clawId);
@@ -100,6 +102,8 @@ describe("Gateway invites (spec section 6.3)", () => {
       );
       expect(claw.authority.current()?.authority?.invites[invite.inviteId]?.status).toBe("open");
     }
+    const keyFile = gatewayKeyPath(claw.stateDir);
+    expect(reads.mock.calls.filter(([file]) => file === keyFile)).toHaveLength(1);
     expect(Object.keys(JSON.parse(requests.at(-1)!.body).recipients).toSorted()).toEqual(
       committed.map((invite) => invite.inviteId + "." + invite.cap.body.secret_hash).toSorted(),
     );

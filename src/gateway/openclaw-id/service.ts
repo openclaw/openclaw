@@ -212,7 +212,7 @@ export function createOpenClawIdService(params: {
   const inviteRecipients = createInviteRecipientPublisher({
     current: () => authority?.current(),
     issuer: () => (enabled() ? params.getConfig()?.issuerUrl : undefined),
-    signer: gatewayKey.load,
+    signer: gatewayKey.forBinding,
     signal: () => lifecycle.signal,
     warn: params.log.warn,
   });
@@ -229,6 +229,7 @@ export function createOpenClawIdService(params: {
     homeRelayUrl = undefined;
     publicationRetry.stop();
     inviteRecipients.stop();
+    gatewayKey.clear();
     mailbox?.stop();
     mailbox = undefined;
     await current?.stop();

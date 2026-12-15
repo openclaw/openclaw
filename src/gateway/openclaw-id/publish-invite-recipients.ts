@@ -2,6 +2,7 @@ import {
   bytesToHex,
   sha256,
   signDiscoveryRequest,
+  type Ed25519PublicKey,
   type InviteAudience,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -10,7 +11,7 @@ import type { StoredClaw } from "./claw-store.js";
 export function createInviteRecipientPublisher(params: {
   current: () => StoredClaw | undefined;
   issuer: () => string | undefined;
-  signer: () => Promise<{ signer: StatementSigner }>;
+  signer: (pub: Ed25519PublicKey) => Promise<{ signer: StatementSigner }>;
   signal: () => AbortSignal;
   warn: (message: string) => void;
 }) {
@@ -46,7 +47,7 @@ export function createInviteRecipientPublisher(params: {
       if (identity === sent) {
         continue;
       }
-      const { signer } = await params.signer();
+      const { signer } = await params.signer(record.binding.body.k_gw);
       publishedAt = Math.max(Date.now(), publishedAt + 1);
       const body = JSON.stringify({ at: publishedAt, recipients });
       const digest = bytesToHex(await sha256(new TextEncoder().encode(body)));
