@@ -285,6 +285,17 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("keeps the nightly watcher on its own Boat runner and always cleans up", () => {
+  expect(nightly.jobs.boat_nightly_runner.outputs.nightly_attempt).toBe(
+    "${{ github.run_attempt }}",
+  );
+  expect(
+    workflow.requiredWorkflowStep(
+      nightly.jobs.cleanup_boat_nightly_runner.steps,
+      "Cleanup nightly runner",
+    ),
+  ).toMatchObject({
+    with: { "runner-attempt": "${{ needs.boat_nightly_runner.outputs.nightly_attempt }}" },
+  });
   const failedProvision = {
     runnerBackend: "boat" as const,
     ref: "refs/heads/main",
