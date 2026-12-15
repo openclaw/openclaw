@@ -479,11 +479,11 @@ export function startNodeHostConnection({
         publicationClient = connectionClient;
         runtime.updateGatewayConnection(connection);
         gatewayHelloReceived = true;
+        connectedGatewayProtocol = connection.protocol;
+        gatewayCapabilities = new Set(connection.capabilities);
         if (!prepared.restrictedSurface) {
           startHostStatsPublication();
         }
-        connectedGatewayProtocol = connection.protocol;
-        gatewayCapabilities = new Set(connection.capabilities);
         publishRunnerInventory();
         publishInventory();
       };
