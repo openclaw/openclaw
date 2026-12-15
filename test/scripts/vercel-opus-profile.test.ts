@@ -77,7 +77,10 @@ it("carries the registered Opus default into the Vercel Messages request", async
   const profileId = "openclaw/vercel-claude-opus-4-6";
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
-  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual(["openclaw/base", profileId]);
+  expect(resolved.ancestry.map((ancestor) => ancestor.profileId)).toEqual([
+    "openclaw/base",
+    profileId,
+  ]);
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
     profileId,
     inherited: false,
