@@ -207,12 +207,21 @@ export function isAsyncPluginRegistryLoadBlocked(options: PluginLoadOptions): bo
 
 export async function loadOpenClawPluginsAsync(
   options: PluginLoadOptions = {},
+  retainCachedRegistry?: (registry: PluginRegistry) => void,
 ): Promise<PluginRegistry> {
   const load = () => runPluginLoadStepsAsync(loadOpenClawPluginsSteps(options, loaderBindings));
   if (!canShareAsyncPluginLoad(options)) {
     return load();
   }
   const { cacheState, cacheKey } = resolvePluginLoadCacheContext(options);
+  if (retainCachedRegistry && !getPluginCache().retirement) {
+    const cached = cacheState.get(cacheKey);
+    if (cached) {
+      maybeThrowOnPluginLoadError(cached, options.throwOnLoadError);
+      retainCachedRegistry(cached);
+      return cached;
+    }
+  }
   let pending = pendingCachedLoads.get(cacheState);
   if (!pending) {
     pending = new Map();
