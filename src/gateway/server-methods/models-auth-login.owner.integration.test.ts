@@ -153,7 +153,6 @@ it.for(["allowed", "non-admin", "shared"] as const)(
     });
     await using listening = await serveModelsEndpoint(endpoint, true);
     const persist = providerPersistence.persistProviderAuthProfilesAfterLogin;
-    // Keep real writers and observe the prepared-lock boundary.
     const observeWrite = vi
       .spyOn(providerPersistence, "persistProviderAuthProfilesAfterLogin")
       .mockImplementation((input) =>
@@ -171,7 +170,6 @@ it.for(["allowed", "non-admin", "shared"] as const)(
     try {
       const cfg = await writePlugin(state, listening.baseUrl);
       if (mode === "shared") {
-        // `main` left the roster; inheritance still names its shared credential store.
         cfg.agents = {
           ...cfg.agents,
           ownership: "explicit",

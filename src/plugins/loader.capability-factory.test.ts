@@ -421,7 +421,6 @@ describe("capability factory registration", () => {
         }
         expect(registry.modelCatalogProviders).toEqual([]);
         expect(registryContainsRuntimePluginIds(registry, ["factory-owner"])).toBe(false);
-        // Assimilated rejected promises/thenables must settle inside the host rejection handler.
         await Promise.resolve();
         await Promise.resolve();
       },
@@ -484,7 +483,6 @@ it.each([false, true])(
             expect(retained?.isConfigured(context)).toBe(true);
             expect(retried?.isConfigured(context)).toBe(true);
           } else {
-            // Failed initialization discards its loader; the next attempt starts fresh.
             expect(load).toThrow(/capabilityCatalogEntry failed.*catalog construction failed/);
           }
           await retirePluginCache(cache);

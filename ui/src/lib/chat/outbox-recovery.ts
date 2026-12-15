@@ -47,8 +47,6 @@ type RecoveryHost = ChatComposerScope & {
   chatMessages?: readonly unknown[];
 };
 
-// An existing recovery row owns an interrupted transfer, not a second live queue.
-// Its key carries the account claim; the row retains the complete original input.
 const TRANSFER_PREFIX = "transfer:";
 function readTransfer(id: string): { account: string; sourceId: string } | undefined {
   if (!id.startsWith(TRANSFER_PREFIX)) {
@@ -92,8 +90,6 @@ function removeLegacySource(store: StoredComposerState, id: string): void {
   }
 }
 
-// A retired source claim may already live only in an account recovery bucket.
-// Discovery must not offer identical resurrected bytes to another account.
 function transferClaims(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -133,8 +129,6 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
   }
   const target = storageTargetForComposer(state);
   const store = readStoredOutboxStore(storage, target);
-  // Legacy tab metadata has no account claim. Keep it in its original bucket
-  // until an explicit review transfers a row; no login adopts or drains it.
   const legacy = target.recoveryScope
     ? readStoredOutboxStore(storage, storageTargetForGateway(state.settings?.gatewayUrl))
     : null;
@@ -176,8 +170,6 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
   }
   return {
     entries: Object.entries(recovery)
-      // Clear fences are deliberately retained by storage to reject stale writers.
-      // They are not input to recover, even when a legacy account has no destination.
       .filter(
         ([, entry]) =>
           (hasStoredComposerDraftInput(entry.session) || Boolean(entry.session.queue?.length)) &&
@@ -247,7 +239,6 @@ export function restoreChatOutboxRecovery(
   return result === "completed" ? "restored" : result;
 }
 
-/** Call only after confirming discard; never publishes the source into a live queue. */
 export function discardChatOutboxRecovery(
   state: RecoveryHost,
   entry: ChatOutboxRecoveryEntry,
@@ -257,7 +248,6 @@ export function discardChatOutboxRecovery(
   return result === "completed" ? "discarded" : result;
 }
 
-/** Retire only exact durable user submissions in the currently loaded conversation. */
 export function retireDeliveredChatOutboxRecovery(
   state: RecoveryHost,
   entries: readonly ChatOutboxRecoveryEntry[],
@@ -290,8 +280,6 @@ export function retireDeliveredChatOutboxRecovery(
     ) {
       continue;
     }
-    // Consuming an unowned legacy row transfers it to the current account. Only
-    // explicit Restore may adopt leftovers, so retire such rows only when nothing remains.
     const unowned =
       entry.id.startsWith("legacy-session:") || entry.id.startsWith("legacy-recovery:");
     if (
@@ -309,8 +297,6 @@ export function retireDeliveredChatOutboxRecovery(
   return retired ? "retired" : "unchanged";
 }
 
-// Restore, discard, and delivery retirement consume the same account claim. A partial transfer keeps
-// one inert recovery owner, and canonical writes own persistence and Blob cleanup.
 function consumeChatOutboxRecovery(
   state: RecoveryHost,
   entry: ChatOutboxRecoveryEntry,
@@ -346,8 +332,6 @@ function consumeChatOutboxRecovery(
     ) {
       return "conflict";
     }
-    // Native Storage mutations are synchronous and throw on failure. Keep the
-    // durable staging writes, but trust successful writes during this invocation.
     const commit = (
       commitTarget: ComposerStorageTarget,
       next: StoredComposerState,
@@ -410,8 +394,6 @@ function consumeChatOutboxRecovery(
           ) {
             return "conflict";
           }
-          // Claim and retire the unowned source in one bucket write.
-          // A failed claim never publishes input into any destination.
           legacy.recovery[recoveryId] = expected;
           removeLegacySource(legacy, id);
           commit(legacyTarget, legacy);
@@ -428,16 +410,12 @@ function consumeChatOutboxRecovery(
         return "conflict";
       }
       if (account && sameRecovery(legacySource(legacy, sourceId), expected)) {
-        // Explicit resumption can retire an identical reappearance only while a
-        // verified staging copy owns every byte. Different newer input stays put.
         legacy.recovery[recoveryId] = expected;
         removeLegacySource(legacy, sourceId);
         commit(legacyTarget, legacy);
         claimed = legacy.recovery[recoveryId];
       }
       if (claimed) {
-        // Copy into the existing account recovery bucket before releasing the
-        // claim. Both copies remain inert and expose one recovery entry.
         if (!store.recovery[recoveryId]) {
           if (!isCurrent()) {
             return "conflict";
@@ -481,8 +459,6 @@ function consumeChatOutboxRecovery(
             item.queueMode !== "steer";
           return Object.assign({}, item, scope, {
             storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
-            // A confirmed copy into another conversation needs a new admission;
-            // same-conversation recovery retains the possibly accepted input.
             ...(freshAdmission
               ? {
                   sessionId: undefined,
@@ -505,7 +481,6 @@ function consumeChatOutboxRecovery(
         }),
       };
     }
-    // Partial delivery retains the authoritative row's draft and unproven inputs.
     const current = store.recovery[recoveryId]!;
     const remainingQueue = delivered
       ? current.session.queue?.filter((item) => !delivered(item))
@@ -517,8 +492,6 @@ function consumeChatOutboxRecovery(
             session: { ...current.session, queue: remainingQueue },
           }
         : undefined;
-    // Publication or retirement consumes the account recovery row in the same write.
-    // No rollback is needed: every earlier failure retains an inert durable owner.
     if (retained) {
       store.recovery[recoveryId] = retained;
     } else {

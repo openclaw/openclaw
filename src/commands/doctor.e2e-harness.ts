@@ -1,4 +1,3 @@
-/** Shared Vitest harness mocks and helpers for doctor command e2e-style tests. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -332,7 +331,10 @@ vi.mock("../daemon/inspect.js", () => ({
   renderGatewayServiceCleanupHints,
 }));
 
-vi.mock("../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (await importOriginal<typeof import("../daemon/service-audit.js")>())
+    .reportableDefinitionError,
   auditGatewayServiceConfig,
   needsNodeRuntimeMigration: vi.fn(() => false),
   readEmbeddedGatewayToken: readEmbeddedGatewayTokenForTest,
@@ -415,7 +417,6 @@ vi.mock("../flows/doctor-tool-schema-runtime.js", () => ({
   collectRuntimeToolSchemaFindings: vi.fn().mockResolvedValue([]),
 }));
 
-// Physical-store inspection has its own suites; these fixtures exercise command/config routing.
 vi.mock("./doctor-database-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-database-engine.js")>()),
   noteDatabaseEngines: vi.fn().mockResolvedValue([]),
@@ -569,14 +570,12 @@ vi.mock("../channels/plugins/lifecycle-startup.js", () => ({
   runChannelPluginStartupMaintenance,
 }));
 
-/** Configures the mocked doctor config snapshot with a partial snapshot override. */
 export function mockDoctorConfigSnapshot(params: DoctorConfigSnapshotFixtureParams = {}): void {
   applyMockDoctorConfigSnapshot(readConfigFileSnapshot, params);
 }
 
 export const createDoctorRuntime = createDoctorRuntimeFixture;
 
-/** Sets up temporary legacy state paths and mocked config for migration tests. */
 export async function arrangeLegacyStateMigrationTest(): Promise<{
   doctorCommand: unknown;
   runtime: { log: MockFn; error: MockFn; exit: MockFn };

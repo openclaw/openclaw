@@ -137,7 +137,6 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    // Error matchers can materialize the lazy stack and hide the retained caller.
     await expectCollected(retained.run);
     expect(retained.signal.aborted).toBe(true);
     expect(retained.signal.reason).toBe(retained.reasonAtAbort);
@@ -184,7 +183,6 @@ it.each(
       execute,
     };
     let pending: ReturnType<AnyAgentTool["execute"]> | undefined;
-    // Built-ins must use the factory-forwarded callback, not the catalog hook path.
     codingTools.mockImplementation((options) =>
       surface === "built-in"
         ? [
@@ -275,7 +273,6 @@ it.each([
     options?.onWebSearchConfiguration?.(scenario.configured === true);
     return [];
   });
-  // Invoke the real callback after dashboard metadata preparation, without a Gateway projection.
   await using fixture = await createFixture({
     config,
     runId: "search-guidance",
@@ -314,7 +311,6 @@ it.each([
     expect(catalog.emptyExplicitToolAllowlistError).toBeNull();
     expect(catalog.toolSearchRunPlan.liveAllowedToolNames.has("web_search")).toBe(false);
   }
-  // A disabled factory never reports configuration, so rebuild must clear the old fact.
   codingTools.mockImplementation(() => []);
   attempt.toolOverrides = { webSearch: false };
   await result.refreshPermissionMode(null, () => {});
@@ -355,7 +351,6 @@ it.each(["full", null] as const)(
         participationCeiling,
       }),
     );
-    // An active explicit mode must not replace the saved default overrides on reset.
     fixture.attempt.execOverrides = { mode: "full" };
     await fixture.result.refreshPermissionMode(mode, () => {});
     const options = codingTools.mock.calls.at(-1)?.[0];

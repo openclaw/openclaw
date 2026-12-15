@@ -34,8 +34,6 @@ beforeEach(() => {
   });
 });
 
-// Profile privacy, executable diagnosis and native-host skip behavior belong to
-// extensions/browser/src/doctor-browser.test.ts; this suite owns core adaptation.
 it.each(["info", "warning"] as const)(
   "filters %s advice only in interactive Doctor",
   async (severity) => {

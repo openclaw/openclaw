@@ -208,7 +208,6 @@ export async function callWindowTool(
     throw new Error("COMPUTER_STALE_OBSERVATION: computer driver generation changed during action");
   }
   adoptGeneration(state, driver.generation);
-  // The SDK also puts successful diagnostic codes in errorCode.
   const refusalCode =
     (result.isError ? result.errorCode : undefined) ?? structuredRefusalCode(result);
   if (result.isError || refusalCode) {
@@ -243,7 +242,6 @@ function structuredRefusalCode(result: CuaToolResult): string | undefined {
       ? refusal.code
       : undefined;
   } catch {
-    // Malformed optional refusal metadata cannot supply a refusal code.
     return undefined;
   }
 }
@@ -260,9 +258,7 @@ export function projectedToolDetails(result: CuaToolResult, tool: string): Recor
     if (isRecord(value)) {
       return value;
     }
-  } catch {
-    // Malformed JSON is reported by the driver error below.
-  }
+  } catch {}
   throw new Error(`COMPUTER_DRIVER_ERROR: ${tool} returned invalid structuredContent`);
 }
 
@@ -414,7 +410,6 @@ export function windowObservation(
     ...action,
     observation: {
       kind: "window",
-      // CUA zoom returns JPEG with width/height; window snapshots use screenshot_* fields.
       ...observationImage(
         result,
         structured[options.fromZoom ? "width" : "screenshot_width"],

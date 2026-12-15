@@ -70,6 +70,8 @@ An older Gateway UI, a readiness timeout, or a load failure selects the existing
 Swift chat view. Authentication, TLS, and network failures remain visible errors.
 Pending native outbox work keeps its Swift owner until it drains; items are never
 copied into web storage. Quick Chat and iOS keep the Swift chat UI.
+If the Gateway asks for a short retry while you open a chat, the Swift view
+retries the history read automatically.
 
 For comparison, enable **Use native conversation view** in the developer-only
 **Debug** tab, then open a new chat window. The Swift rendering details below apply

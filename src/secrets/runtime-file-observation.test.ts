@@ -36,7 +36,6 @@ import {
 } from "./runtime.js";
 
 const observations = vi.hoisted(() => new Map<string, Set<(filename?: string) => void>>());
-// These cases exercise Gateway publication even when Vitest hosts them in a worker thread.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,

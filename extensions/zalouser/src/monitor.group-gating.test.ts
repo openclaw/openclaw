@@ -4,10 +4,10 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { sendMessageZalouserMock } from "./monitor.send.test-mocks.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   listZaloFriendsMock,

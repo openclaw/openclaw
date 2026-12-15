@@ -20,7 +20,6 @@ export function startCronListDiagnostics(
   }
   let checkpoint = performance.now();
   const startedAt = checkpoint;
-  // Share each raw checkpoint with the tracker before its display-only rounding.
   const timing = createStageTimingTracker(() => checkpoint);
   const trace = getActiveDiagnosticTraceContext();
   let phase: Phase = "setup";
@@ -105,9 +104,7 @@ export function startCronListDiagnostics(
             responseOutcome,
           }),
         );
-      } catch {
-        // Diagnostic failures cannot replace the handler's response or original error.
-      }
+      } catch {}
     },
   };
 }

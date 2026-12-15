@@ -4,19 +4,16 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** Reads the configured tool catalog for an agent. */
 export const ToolsCatalogParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   includePlugins: Type.Optional(Type.Boolean()),
 });
 
-/** Tool profile shown in catalog views. */
 export const ToolCatalogProfileSchema = closedObject({
   id: stringLiteralUnion(["minimal", "coding", "messaging", "full"]),
   label: NonEmptyString,
 });
 
-/** Tool catalog entry before session-specific filtering is applied. */
 export const ToolCatalogEntrySchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
@@ -40,7 +37,6 @@ export const ToolCatalogEntrySchema = closedObject({
   defaultProfiles: Type.Array(ToolCatalogProfileSchema.properties.id),
 });
 
-/** Group of related catalog tools from core or a plugin. */
 export const ToolCatalogGroupSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
@@ -49,7 +45,6 @@ export const ToolCatalogGroupSchema = closedObject({
   tools: Type.Array(ToolCatalogEntrySchema),
 });
 
-/** Tool catalog result for agent configuration UI. */
 export const ToolsCatalogResultSchema = closedObject({
   agentId: NonEmptyString,
   profiles: Type.Array(ToolCatalogProfileSchema),
@@ -62,13 +57,11 @@ export type ToolCatalogEntry = Static<typeof ToolCatalogEntrySchema>;
 export type ToolCatalogGroup = Static<typeof ToolCatalogGroupSchema>;
 export type ToolsCatalogResult = Static<typeof ToolsCatalogResultSchema>;
 
-/** Reads the effective tool set for one session. */
 export const ToolsEffectiveParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: NonEmptyString,
 });
 
-/** Effective tool entry after session/profile/channel/plugin filtering. */
 export const ToolsEffectiveEntrySchema = closedObject({
   ...Type.Pick(ToolCatalogEntrySchema, ["id", "label", "description", "pluginId", "risk", "tags"])
     .properties,
@@ -80,7 +73,6 @@ export const ToolsEffectiveEntrySchema = closedObject({
   deniedBySession: Type.Optional(Type.Literal(true)),
 });
 
-/** Effective tool group shown to runtime/session callers. */
 export const ToolsEffectiveGroupSchema = closedObject({
   id: ToolsEffectiveEntrySchema.properties.source,
   label: NonEmptyString,
@@ -88,7 +80,6 @@ export const ToolsEffectiveGroupSchema = closedObject({
   tools: Type.Array(ToolsEffectiveEntrySchema),
 });
 
-/** Notice explaining runtime filtering such as quarantined tool schemas. */
 export const ToolsEffectiveNoticeSchema = closedObject({
   id: NonEmptyString,
   severity: stringLiteralUnion(["info", "warning"]),
@@ -96,7 +87,6 @@ export const ToolsEffectiveNoticeSchema = closedObject({
   servers: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-/** Effective tool set for a session, including profile and filtering notices. */
 export const ToolAccessDiagnosticsSchema = closedObject({
   checked: stringLiteralUnion(["local-config", "live-session"]),
   profiles: Type.Array(

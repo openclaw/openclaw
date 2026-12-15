@@ -272,7 +272,6 @@ export async function generateClawRouterMiniMaxH3Image(
 ) {
   const { count, mode } = validateRequest(req);
   validateProviderAuthConfig(req);
-  // Validate serialized payload size before auth or catalog lookup so oversized inputs make zero egress.
   const preflightBody = buildWireBody(req, req.model, count, mode);
   assertRequestBodyWithinLimit(preflightBody, mode);
   req.signal?.throwIfAborted();

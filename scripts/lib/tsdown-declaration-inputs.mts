@@ -14,7 +14,6 @@ export function createDeclarationStage(root: string) {
   return fs.mkdtempSync(stagePrefix(root));
 }
 
-/** Requests and receipts belong only to the writer's fresh, joined private stage. */
 export function requestDeclarationInputs(output: string, name: string, roots: string[]) {
   const file = receiptPath(output, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -26,8 +25,6 @@ export function createDeclarationInputCapture(name: string) {
     const boundary = createDeclarationInputBoundary(options.cwd);
     const stage = path.dirname(boundary.resolve(options.outDir));
     const prefix = stagePrefix(options.cwd);
-    // Only the writer's private stage owns receipts. A direct build's sibling
-    // compiler-inputs directory is ordinary checkout data, even if names match.
     if (
       path.basename(options.outDir) !== "dist" ||
       path.dirname(stage) !== path.dirname(prefix) ||
@@ -57,8 +54,6 @@ export function readDeclarationInputs(output: string, name: string) {
   );
   if (
     !Array.isArray(receipt.inputs) ||
-    // Bounded selections can leave empty partitions; only those requests
-    // may finish successfully without creating a compiler Program.
     (!receipt.inputs.length && receipt.roots.length > 0) ||
     !receipt.inputs.every((input): input is string => typeof input === "string")
   ) {

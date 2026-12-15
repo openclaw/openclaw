@@ -309,7 +309,6 @@ describe("native inference context", () => {
 
   it("falls back to native reconstruction when the global wire-prefix LRU evicts a session", async () => {
     const contexts = [fixture(), fixture(), fixture()] as const;
-    // Three incoming frames fit. After instruction injection the prepared frames exceed 32 MiB.
     const payload = "x".repeat(Math.floor((32 * 1024 * 1024) / 3) - 4096);
     const text = "\u0001".repeat(4096);
     const prepareParent = async (index: 0 | 1 | 2) => {

@@ -104,7 +104,6 @@ export function createDevicePolicyReads(options: {
       return Promise.resolve();
     }
     return read.settled.then((result) => {
-      // A failed reload must preserve the editable last-good bindings and draft.
       if (!result.ok && currentConfigRead(current.state) === read && !options.hasConfig()) {
         throw new Error(result.error);
       }

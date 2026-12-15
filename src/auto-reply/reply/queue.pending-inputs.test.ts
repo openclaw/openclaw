@@ -100,7 +100,6 @@ describe("followup queue durable input consumption", () => {
     const run = Object.assign(
       createQueueTestRun({ prompt: `${runId} approved`, messageId: runId }),
       {
-        // A stale display projection must not undo the approval when sources combine.
         transcriptPrompt: `${runId} private source`,
         userTurnTranscriptRecorder: recorder,
         currentInboundContext: { text: `${runId} runtime context` },
@@ -344,7 +343,6 @@ describe("followup queue durable input consumption", () => {
         if (!message) {
           throw new Error("runtime user message missing");
         }
-        // The runtime writes directly, not through the recorder's self-persistence helper.
         await appendTranscriptMessage(scope(), { message });
         return { runId: "collected-run", outcome: { kind: "rejected", payload: { text: "done" } } };
       });
@@ -437,7 +435,6 @@ describe("followup queue durable input consumption", () => {
         failures.push(error);
       }
     });
-    // Durable append owns real worker I/O; a polling deadline is not its receipt.
     await Promise.all(sources.map(({ run }) => run.controllerInput!.settlement.promise));
     await Promise.all(
       sources.flatMap(({ run }) => {
@@ -448,7 +445,6 @@ describe("followup queue durable input consumption", () => {
     expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
     expect(failures).toEqual([]);
     expect(calls).toHaveLength(2);
-    // Each overflowed source reaches the model with its approved text, not a summary line.
     expect(calls[0]?.prompt).toMatch(
       /^\[Queued messages while agent was busy\]\n\n---\nQueued #1[^\n]*\nfirst approved\n\n---\nQueued #2[^\n]*\nsecond approved$/,
     );

@@ -240,7 +240,6 @@ describe("telegram native approval adapter", () => {
     expect(target).toEqual({ to: chatId, threadId: 928 });
   });
 
-  // Gateway sessions store forum topics as `telegram:<chat>:topic:<id>`, like the live turn.
   it.each([
     ["928", { to: chatId, threadId: 928 }],
     ["111", null],

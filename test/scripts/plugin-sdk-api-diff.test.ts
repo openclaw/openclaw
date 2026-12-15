@@ -36,7 +36,6 @@ import { materializeNativeCompiler } from "./native-boundary-fixture.js";
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Timed-out bodies can still be joining installers and deleting worktrees in finally.
     await Promise.allSettled(pendingChildCompletions);
     cleanup();
   }),
@@ -74,7 +73,6 @@ function makeFixture(name: string) {
     git(seed, ["config", "core.hooksPath", "/dev/null"]);
     template = seed;
   }
-  // Copy the unborn seed completely: refs, indexes and objects stay case-owned.
   cpSync(template, repo, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { repo, runnerTemp, binDir };
 }
@@ -173,7 +171,6 @@ fixtureReceiptSocket.end();
 }
 
 function writeRevisionInstall(binDir: string): string {
-  // Each revision needs physical compiler inputs, not the caller's shared install.
   materializeNativeCompiler(binDir);
   const installer = join(binDir, "install-revision.mjs");
   writeFileSync(
@@ -194,7 +191,6 @@ async function installBeforeSettlement(
   close: PromiseLike<unknown>,
   label = "Plugin SDK API diff child",
 ): Promise<void> {
-  // The fixture writes its marker before reporting; socket delivery may follow CLI close.
   await Promise.race([
     receipts.waitFor(marker, "ready"),
     Promise.resolve(close).then(() => {
@@ -370,7 +366,6 @@ it.each([
 );
 
 it("interrupts a running child and removes its registered worktree", async ({ signal }) => {
-  // Keep revision checkout bounded so startup reaches the child this test cancels.
   const { repo, runnerTemp, binDir } = makeFixture("api-diff");
   const pnpmMarker = join(binDir, "pnpm-started");
   const invocationCounts = join(runnerTemp, ".git-invocation-counts.json");
@@ -412,13 +407,11 @@ it("interrupts a running child and removes its registered worktree", async ({ si
     expect(exitCode).toBe(143);
     expect(Date.now() - interruptedAt).toBeLessThan(5_000);
     expect(git(repo, ["worktree", "list"])).not.toContain(runnerTemp);
-    // Cleanup owns its temporary root, not runner instrumentation beside it.
     expect(existsSync(temporaryRoot)).toBe(false);
     expect(existsSync(invocationCounts)).toBe(true);
     expect(readFileSync(runnerSentinel, "utf8")).toBe("preserve\n");
   } finally {
     if (!tracked.closed) {
-      // Let the CLI join its installer and remove revision worktrees on test cancellation.
       child.kill("SIGTERM");
       await close;
     }

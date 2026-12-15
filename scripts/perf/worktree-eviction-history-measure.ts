@@ -1,12 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-eviction-history-measure.ts
- *   seed|measure /absolute/fixture [absolute-base-owner.ts]
- *
- * Fresh classifier process per sample. Run two baseline controls, then five
- * alternating baseline/candidate pairs. Both passes must give the same reasons.
- * Expect one cold history render, one render after five commits, and lower
- * median/p95 Git and owner wall time without a >20% CPU/allocation regression.
- */
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

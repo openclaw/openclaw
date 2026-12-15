@@ -1,5 +1,3 @@
-// setupWizardCommand admits option syntax before dispatch. Checks here depend
-// on saved configuration or the environment at application time.
 import { validateDottedDecimalIPv4Input } from "@openclaw/net-policy/ipv4";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../../../cli/command-format.js";
@@ -12,7 +10,6 @@ import { normalizeGatewayTokenInput, randomToken } from "../../onboard-helpers.j
 import { rejectOnboardingOption } from "../../onboard-options.js";
 import type { OnboardOptions } from "../../onboard-types.js";
 
-/** Applies gateway CLI options to the pending config and returns normalized runtime settings. */
 export async function applyNonInteractiveGatewayConfig(params: {
   nextConfig: OpenClawConfig;
   opts: OnboardOptions;
@@ -47,19 +44,11 @@ export async function applyNonInteractiveGatewayConfig(params: {
     "token";
   const tailscaleMode = opts.tailscale ?? existingGateway?.tailscale?.mode ?? "off";
 
-  // Tighten config to safe combos:
-  // - If Tailscale is on, force loopback bind (the tunnel handles external access).
-  // - If using Tailscale Funnel, require password auth.
-  // Preserve an existing combination on unrelated reruns; only normalize when
-  // the operator is changing one of the fields that participates in the rule.
   const changesBindOrTailscale = opts.gatewayBind !== undefined || opts.tailscale !== undefined;
   if (changesBindOrTailscale && tailscaleMode !== "off" && bind !== "loopback") {
     bind = "loopback";
   }
 
-  // bind=custom is only startable alongside a valid gateway.customBindHost, and the non-interactive
-  // path has no prompt to collect one. Checked after the Tailscale normalization above so a bind
-  // forced back to loopback never trips it. Without this, setup writes a config the Gateway refuses.
   if (bind === "custom") {
     const customBindHostIssue = validateDottedDecimalIPv4Input(
       normalizeOptionalString(existingGateway?.customBindHost ?? ""),
@@ -97,10 +86,6 @@ export async function applyNonInteractiveGatewayConfig(params: {
     defaults: nextConfig.secrets?.defaults,
   }).ref;
   const existingPlaintextToken = normalizeGatewayTokenInput(existingTokenInput);
-  // Resolution order on re-onboard: explicit --gateway-token > persisted
-  // plaintext > ambient OPENCLAW_GATEWAY_TOKEN > randomToken(). Ambient env
-  // must not rotate a token already written to disk — a stale shell or
-  // launchd env var otherwise breaks already-paired clients.
   const gatewayToken =
     explicitGatewayToken || existingPlaintextToken || envGatewayToken || undefined;
   const gatewayTokenRefEnv = normalizeOptionalString(opts.gatewayTokenRefEnv ?? "") ?? "";
@@ -116,9 +101,6 @@ export async function applyNonInteractiveGatewayConfig(params: {
       }
       auth.token = createGatewayEnvSecretRef(nextConfig, gatewayTokenRefEnv);
     } else if (explicitGatewayToken || !existingTokenRef) {
-      // Preserve configured refs unless an explicit token replaces them. Reference
-      // mode keeps ambient tokens rotatable via their env ref; values held by
-      // setup itself belong in the shared secret store.
       if (opts.secretInputMode !== "ref") {
         auth.token = gatewayToken ?? randomToken();
       } else if (!explicitGatewayToken && !existingPlaintextToken && envGatewayToken) {

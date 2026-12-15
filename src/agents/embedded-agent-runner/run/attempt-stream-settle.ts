@@ -16,11 +16,13 @@ import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime
 import { readToolGrant } from "../../../shared/tool-grant.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
+import { resolveUltrafastFallback } from "../../model-fast-mode.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -125,8 +127,6 @@ export async function settleEmbeddedAttemptStream(input: {
 }) {
   const { attempt, activeSession, sessionManager, subscription, state } = input;
 
-  // Snapshot only outside compaction. Compaction rewrites history in place and
-  // cannot be allowed to leave the timeout result with a half-written view.
   const wasCompacting = activeSession.isCompacting;
   const snapshot = activeSession.messages.slice();
   const preCompactionSnapshot = wasCompacting ? null : snapshot;
@@ -145,9 +145,6 @@ export async function settleEmbeddedAttemptStream(input: {
         !input.readLifecycleState().timedOut &&
         !state.yieldAborted &&
         currentAssistant?.stopReason === "stop";
-      // The flush rides the same delivery chain the finalize-phase join just
-      // bounded; a wedged lane (including the supported blockReplyTimeoutMs: 0
-      // path) must not park settlement until the 48h run budget either.
       await joinWithRunLivenessDeadline({
         joinWork: () => input.onBlockReplyFlush?.({ reason: "pre_compaction", attemptAccepted }),
         runAbortSignal: input.runAbortSignal,
@@ -229,8 +226,6 @@ export async function settleEmbeddedAttemptStream(input: {
       (hasNonzeroUsage(completedAssistantUsage)
         ? completedAssistantUsage
         : transcriptUsageSnapshot?.usage);
-    // Keep cache timing bound to the assistant that supplied the exact usage.
-    // A terminal zero-usage abort must not advance TTL for the previous call.
     const usageAssistant = hasNonzeroUsage(completedAssistantUsage)
       ? currentAttemptCompletedAssistant
       : transcriptUsageSnapshot?.assistant;
@@ -334,7 +329,6 @@ export async function settleEmbeddedAttemptStream(input: {
               error: formatErrorMessage(state.promptError),
             });
           } catch (entryErr) {
-            // Worker errors lose object identity; use the live owner's cancellation reason.
             attempt.abortSignal?.throwIfAborted();
             input.runAbortSignal.throwIfAborted();
             log.warn(`failed to persist prompt error entry: ${String(entryErr)}`);
@@ -353,7 +347,6 @@ export async function settleEmbeddedAttemptStream(input: {
     if (!abortedByAttempt && !abortedByRun) {
       throw error;
     }
-    // Cancellation fences writes, but after-turn still needs the settled messages and usage.
     captured = captureStreamSnapshot();
   }
 
@@ -383,7 +376,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
   preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
-  /** Hidden catalog entries that a direct call hydrates in this run. */
   getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
     state: ProviderPromptState;
@@ -407,7 +399,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
       profileId,
       mode: credential?.type ?? attempt.runtimePlan?.auth.selectedAuthMode,
     });
-  // Observation initializes the account entry; capture Access authority only after it exists.
   const recordServiceTier =
     runtime?.accountCatalog &&
     selectedCredential &&
@@ -417,8 +408,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     attempt.model.api === "openai-responses"
       ? runtime.accountCatalog.prepareServiceTierObserver({ selectedCredential, credential })
       : undefined;
-  // Rebuild each turn from the session's original stream base so prior-turn
-  // wrappers do not pin us to stale provider/API transport behavior.
   const defaultSessionStreamFn = resolveEmbeddedAgentBaseStreamFn({
     session,
   });
@@ -435,6 +424,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       "Daybreak access is unsupported by this provider. Select Standard or an OpenAI model.",
     );
   }
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
   const streamExtraParamsOverride = {
     ...attempt.streamParams,
     fastMode: attempt.fastMode,
@@ -466,7 +462,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
-  const effectiveExtraParams = resolvedExtraParams;
+  const ultrafastFallback =
+    attempt.fastMode === "ultrafast"
+      ? resolveUltrafastFallback({
+          config: attempt.config,
+          model: policyModel,
+          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
+          params: resolvedExtraParams,
+          authMode: selectedAuth?.selectedAuthMode,
+        })
+      : undefined;
+  if (ultrafastFallback) {
+    streamExtraParamsOverride.fastMode = ultrafastFallback === "fast";
+  }
+  const effectiveExtraParams = ultrafastFallback
+    ? { ...resolvedExtraParams, fastMode: ultrafastFallback === "fast" }
+    : resolvedExtraParams;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
     effectiveExtraParams,
@@ -507,7 +518,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
-    // A cached reply is sent once: its prompt items after the history take no cache checkpoint.
     attempt.sessionForkRequest?.cachedReply
       ? (messages) => {
           const historyEnd = messages.findLastIndex((message) => message.role === "assistant");
@@ -555,8 +565,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
-  // A direct provider transport replaces the session SDK stream, so attach
-  // turn-owned thinking provenance to the selected transport as well.
   session.agent.streamFn = (model, context, options) => {
     const entries = input.getDeferredToolEntries?.();
     if (entries !== deferredToolEntries) {
@@ -569,19 +577,15 @@ export async function prepareEmbeddedAttemptTransport(input: {
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
-      // A fork continues from its source's last response, so it reads the source's own prefix.
       ...(attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
         : {}),
       ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     };
-    // Async payload preparation outlives stream admission; managed fetch rechecks Access at egress.
     return withGuardedFetchBeforeRequest(assertAccessCurrent, () =>
       boundaryStreamFn(model, context, providerOptions),
     );
   };
-  // Install inside provider/config wrappers so their full onPayload chain runs
-  // before admission hashes the request body that the built-in transport sends.
   const sessionFork = attempt.sessionForkRequest;
   const settledRequest =
     attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
@@ -629,8 +633,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     });
   }
   const nativeWebSearchPolicyContext = {
-    // Hosted search executes before client-side gates, so it honors the execution cap. A session
-    // fork lists it like its session, so the fork shares the session's cached tools prefix.
     webSearchEnabled:
       attempt.disableTools !== true &&
       attempt.toolOverrides?.webSearch !== false &&
@@ -652,13 +654,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
-  const policyModel = await applyAccountModelServiceTiers({
-    model: attempt.model,
-    runtime,
-    profileId,
-    credential,
-    route: attempt.runtimePlan?.auth.modelRoute,
-  });
   if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
     session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
       session.agent.streamFn,
@@ -697,6 +692,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
       resolvedTransport,
       {
         preparedExtraParams: effectiveExtraParams,
+        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
+          provider: attempt.provider,
+          modelId: attempt.modelId,
+          model: policyModel,
+        }),
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,
@@ -732,16 +732,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
   if (serverToolClearingEnabled) {
-    // One owner: the decision that suspends client-side pruning also hands the
-    // clearing request to the transport, so neither can happen without the other.
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
       const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
       return baseStreamFn(model, context, requestOptions);
     };
   }
-  // Agent turns carry no credential, and provider wrappers classify auth from
-  // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
   return {
     serverToolClearingEnabled,
@@ -750,5 +746,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ultrafastFallback,
   };
 }

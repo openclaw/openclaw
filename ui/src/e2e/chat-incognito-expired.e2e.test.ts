@@ -18,7 +18,6 @@ const activePrivateMessage = "This synthetic Incognito conversation is active.";
 async function recoverIncognito(page: Page) {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  // Identity-free history, not discovery, authorizes Incognito expiry.
   const expiredHistory = sessionResponseCase(
     { sessionKey: expiredKey },
     { sessionKey: expiredKey, messages: [] },
@@ -51,7 +50,6 @@ async function recoverIncognito(page: Page) {
   const proof = (name: string) => path.join(suite.artifactDir, name + ".png");
   const loader = pane.locator(".chat-thread openclaw-panel-loading-skeleton");
   await pane.locator(".chat-thread-inner").waitFor({ state: "attached" });
-  // Expired Incognito history has no saved messages to promise with placeholders.
   expect(await loader.count()).toBe(0);
   await gateway.resolveDeferred("chat.startup");
   await expired.waitFor({ state: "visible" });
@@ -84,7 +82,6 @@ async function recoverIncognito(page: Page) {
     await page.screenshot({ path: proof("fresh-incognito-session") });
   }
 
-  // Expire authoritative history while the submitted failure remains in the outbox.
   const pendingText = "Keep this unsent synthetic research question available to copy.";
   await gateway.deferNext("chat.send");
   await composer.fill(pendingText);

@@ -225,6 +225,20 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
+  it.each([
+    [[], undefined],
+    [["-c", 'model_catalog_json="/fixture/models.json"'], []],
+    [['--config=model_catalog_json = "/fixture/models.json"'], []],
+  ] as const)("publishes a tier ceiling only for pinned catalogs: %j", async (args, expected) => {
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const catalog = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { args: ["app-server", ...args] },
+    });
+    expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
+  });
+
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];
     profiles.store = {
@@ -400,7 +414,6 @@ describe("Codex app-server model catalog", () => {
   });
 
   it("lists again for each account an unowned app-server switches to without notifying", async () => {
-    // Same client and account revision: only the account Codex reports changes.
     const accounts = {
       a: { account: { type: "chatgpt", email: "a@example.test" }, requiresOpenaiAuth: true },
       b: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
@@ -416,7 +429,6 @@ describe("Codex app-server model catalog", () => {
       current = account;
       await owner.load(catalogParams, undefined);
     }
-    // One listing per account change; a repeat on the same account reuses its own list.
     expect(listed).toEqual(["a", "b", "a"]);
   });
 

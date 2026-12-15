@@ -42,6 +42,7 @@ import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
   MemoryImportProgressInput,
   MemoryImportProgressOutput,
+  SavedMemoryImportInput,
 } from "./memory-import-progress-contract.js";
 import { text } from "./model.js";
 import {
@@ -185,13 +186,9 @@ const RecordsOutput = Type.Object({
     }),
   ),
 });
-// Agent tool inputs select data, never response shape: the UI-only *_detail
-// operations keep the presentation options.
 const AgentRecordsInput = Type.Omit(RecordsInput, ["includeCards", "includeEndpoints"], {
   additionalProperties: false,
 });
-// Agent tools return a lean projection by default (see tool-results.ts); every
-// other caller, and an agent asking for full detail, gets the complete output.
 const receipt = Type.Union([LeanReceipt, Receipt]);
 const chroniclePage = Type.Union([LeanChronicleOutput, ChronicleOutput]);
 const lastSeen = Type.Union([LeanLastSeenOutput, LastSeenOutput]);
@@ -232,7 +229,6 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "List records by structured date. Filter by entity, since/until, order, or group=source. Default timeField is occurred_at; use recorded_at/updated_at for Knowledge changes or due_at for commitments. For events since a date use since and order=asc. mode=day takes date, optional week (Monday–Sunday) and timezone; date-only events stay on their authored day. mode=last_seen takes entity and optional occurredOnOrBefore; a mention is not proof of contact and null means no eligible dated record. Use knowledge_records for month/year-only claims. Follow nextOffset with unchanged filters and snapshot.",
-      // The selected-agent proxy calls service operations by name, without tool selectors.
       direct: { input: TimelineInput, output: ChronicleOutput },
       input: Type.Object(
         {
@@ -389,10 +385,11 @@ export const contract = defineFeatureContract({
       description:
         "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
+      direct: { input: SavedMemoryImportInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",
-        label: "Save or check Memory import progress",
+        label: "Check or save memory import progress",
       },
     },
     scribe_checkpoint: {
@@ -422,7 +419,7 @@ export const contract = defineFeatureContract({
     create_claim: {
       kind: "action",
       description:
-        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
+        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. No claim overwrite or lifecycle mutation. Only the agent tool may omit requestId. Redelivery of the same tool call in the same run reuses the generated ID. A new call can duplicate the claim. To retry after a lost receipt, supply a fresh lowercase UUID on the first call and reuse it with identical input.",
       input: ClaimInput,
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
@@ -624,6 +621,24 @@ export const contract = defineFeatureContract({
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },
     },
+    notify_record: {
+      kind: "action",
+      description:
+        "Mention a person in a conversation and open this Knowledge record from their Inbox.",
+      input: Type.Object(
+        {
+          id: RecordInput.properties.id,
+          sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
+          profileId: Type.String({ minLength: 1, maxLength: 256 }),
+          requestId,
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        { messageId: text(256), replayed: Type.Boolean() },
+        { additionalProperties: false },
+      ),
+    },
     record_detail: {
       kind: "query",
       description:
@@ -734,13 +749,7 @@ type FullOutputs = {
   lookup: typeof LookupOutput;
   ontology: typeof OntologyOutput;
 };
-// Agent-only reads; the Control UI uses their *_detail operations.
 type AgentOnly = "record" | "records" | "connections";
-/**
- * The contract as the service implements it and as Control UI, operator and
- * command callers receive it: every operation returns its complete output.
- * Only agent tool calls are projected to the lean shapes.
- */
 export type FullOutputContract = Omit<typeof contract, "operations"> & {
   operations: {
     [K in Exclude<keyof Operations, AgentOnly>]: Operations[K] extends { direct: infer S }

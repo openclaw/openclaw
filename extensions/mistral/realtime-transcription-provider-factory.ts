@@ -152,11 +152,7 @@ export function buildMistralRealtimeTranscriptionProvider({
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A Mistral key saved in Models counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -210,7 +206,6 @@ export function buildMistralRealtimeTranscriptionProvider({
           );
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -285,8 +280,6 @@ export function buildMistralRealtimeTranscriptionProvider({
               return;
             case "transcription.done": {
               terminal = true;
-              // Final segments already own completed speech; only later buffered
-              // speech deltas are new. Punctuation only completes an earlier final.
               const source = hasFinalSegment ? "pending" : "terminal";
               const terminalText =
                 source === "pending" ? partialText : event.text?.trim() ? event.text : partialText;

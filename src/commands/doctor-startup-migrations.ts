@@ -17,7 +17,6 @@ export type DoctorStartupMigration = {
   apply: () => Promise<DoctorStartupMigrationResult>;
 };
 
-/** Prepare the existing Doctor data owners; the caller owns backup and rollback. */
 export async function planDoctorStartupMigrations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;

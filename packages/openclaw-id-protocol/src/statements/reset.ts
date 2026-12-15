@@ -1,4 +1,3 @@
-// Owner reset (OCF-319): a root change the claw's Gateway key vouches for.
 import type { Ed25519PublicKey } from "../keys.js";
 import type { RootResetBody, SignedStatement } from "./types.js";
 import {
@@ -9,36 +8,19 @@ import {
   type VerifyOptions,
 } from "./verify.js";
 
-/** A root public key and a ServerBinding that root signed. */
 export type RootBinding = {
   root_pub: Ed25519PublicKey;
   binding: SignedStatement<"ServerBinding">;
 };
 
-/**
- * What a descriptor carries after an owner reset: the binding the reset replaced (signed by the
- * previous root) and the K_gw-signed RootReset. A client pinned to the previous root checks the
- * previous binding against its pin, then the reset against that binding's K_gw.
- */
 export type RootResetEvidence = {
   previous_root_pub: Ed25519PublicKey;
   previous_binding: SignedStatement<"ServerBinding">;
   statement: SignedStatement<"RootReset">;
 };
 
-/** Result of {@link verifyRootReset}. */
 export type RootResetCheck = { ok: true; reset: RootResetBody } | VerifyFailure;
 
-/**
- * Verifies that `next` legitimately replaces `current` by an owner reset. `current` must already
- * be trusted by the caller (Discovery's stored descriptor, or a binding the client verified
- * against its pin). Checks, in order: the RootReset is signed by current's K_gw for the same claw
- * (`wrong_signer`, `bad_signature`, `wrong_claw`); its binding_seq is higher than current's
- * (`rollback`); it names next's root (`root_mismatch`), which is a new root (`reset_mismatch`);
- * next's binding is signed by that root (`wrong_signer`, `bad_signature`) and keeps the claw,
- * hostname, K_srv and K_gw at the reset's binding_seq (`wrong_claw`, `host_mismatch`,
- * `reset_mismatch`).
- */
 export async function verifyRootReset(
   current: RootBinding,
   reset: SignedStatement<"RootReset">,

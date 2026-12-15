@@ -260,7 +260,6 @@ describe("plugin dependency health", () => {
     expect(buildManagedPluginDependencyStatus(params).requiredInstalled).toBe(
       layout === "canonical",
     );
-    // Generic status accepts a package copy; managed status requires the canonical host.
     expect(buildPluginDependencyStatus(params).requiredInstalled).toBe(layout === "copy");
   });
 

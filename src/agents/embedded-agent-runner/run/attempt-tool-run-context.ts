@@ -53,10 +53,6 @@ type AttemptToolRunFacts = Pick<
   | "taskSuggestionDeliveryMode"
 >;
 
-/**
- * Builds the shared tool-run context for embedded and plugin harness attempts.
- * Pass per-run overrides separately to avoid copying the complete attempt.
- */
 function buildToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
@@ -88,7 +84,6 @@ function buildToolRunContext(
     (currentOwner?.sessionId === params.sessionId && currentOwner?.key === params.sessionKey
       ? currentOwner
       : undefined);
-  // Collector output is mandatory result transport, even on a narrowed tool surface.
   const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(readToolGrant(params), {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
@@ -134,7 +129,6 @@ function buildToolRunContext(
     requesterThinkingLevel: params.thinkLevel,
     requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,
-    // modelId may still be a configured alias; children need the prepared identity.
     requesterModel: params.model
       ? { provider: params.model.provider, model: params.model.id }
       : undefined,
@@ -145,15 +139,12 @@ function buildToolRunContext(
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     currentInboundAudio,
-    // Read accepted steering from the captured owner when the tool executes.
     hasCurrentInboundAudio: () =>
       currentInboundAudio === true || replyOperation?.acceptedSteeredInboundAudio === true,
     ...(runtimeToolAllowlist ? { runtimeToolAllowlist } : {}),
     ...(params.conversationToolPolicy
       ? { conversationToolPolicy: params.conversationToolPolicy }
       : {}),
-    // Freeze trace metadata at the attempt boundary so later mutable diagnostic updates do not
-    // rewrite the facts attached to tool calls already in flight.
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
 }
@@ -161,11 +152,19 @@ function buildToolRunContext(
 type ToolRunContextParams = Parameters<typeof buildToolRunContext>;
 type ToolRunContext = ReturnType<typeof buildToolRunContext>;
 
-export function buildEmbeddedAttemptToolRunContext(
-  params: ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined },
+type ArrayOptions = ToolRunContextParams[0] & { toolsAllow?: string[]; exactToolGrant?: undefined };
+type ArrayContext = Omit<ToolRunContext, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist?: string[];
+};
+
+export function buildEmbeddedAttemptToolRunContext<Options extends ToolRunContextParams[0]>(
+  params: Options,
   overrides?: ToolRunContextParams[1],
-): Omit<ToolRunContext, "runtimeToolAllowlist"> & { runtimeToolAllowlist?: string[] };
-export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext;
+): Options extends ArrayOptions ? ArrayContext : ToolRunContext;
+export function buildEmbeddedAttemptToolRunContext(
+  params: ArrayOptions,
+  overrides?: ToolRunContextParams[1],
+): ArrayContext;
 export function buildEmbeddedAttemptToolRunContext(...args: ToolRunContextParams): ToolRunContext {
   return buildToolRunContext(...args);
 }

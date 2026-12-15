@@ -20,7 +20,6 @@ export type MountedRouterOutlet = ControlUiReadinessOutlet & {
 const mounts = new Set<MountedRouterOutlet>();
 
 export function mountRouterOutlet(inputs: Inputs): MountedRouterOutlet {
-  // These fixtures use a smaller synthetic route/context union than the app.
   const [props, setProps] = createSignal(inputs as RouterOutletProps);
   const view = mountSolid(() => <RouterOutlet {...props()} />);
   const host = view.container.querySelector<ControlUiReadinessOutlet>("openclaw-router-outlet");
@@ -52,7 +51,6 @@ export async function settleRouterOutlet(outlet: ControlUiReadinessOutlet): Prom
   await new Promise<void>((resolve) => {
     onSettled(resolve);
   });
-  // Test fixtures may inspect descendants; production readiness stops at the outlet.
   await Promise.all(
     [...outlet.querySelectorAll("*")].map((element) =>
       "updateComplete" in element ? element.updateComplete : undefined,

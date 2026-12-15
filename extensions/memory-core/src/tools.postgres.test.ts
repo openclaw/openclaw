@@ -23,18 +23,15 @@ const observer = await vi.hoisted(async () => {
   const { createMemoryObservationHarness } = await import("./memory/watcher-test-support.js");
   return createMemoryObservationHarness();
 });
-// Keep controlled invalidations in-process; native worker transport has separate coverage.
 vi.mock("./memory/local-file-watcher.js", async (original) => ({
   ...(await original<typeof import("./memory/local-file-watcher.js")>()),
   LocalMemoryFileWatcher: (await import("./memory/file-watcher.js")).MemoryFileWatcher,
 }));
-// File contents and indexing are real; the fixture delivers invalidations without OS timing.
 vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/file-access-runtime")>()),
   watch: observer.watch,
 }));
 
-// The external embedding service returns fixed, independent cosine fixtures.
 vi.mock("./memory/embeddings.js", async (original) => ({
   ...(await original<typeof import("./memory/embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -253,8 +250,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
     await write("other", "agent-decoy.md", "sourcefilter sourcefilter sourcefilter gemstone");
     await transcript("main", "source-decoy", "sourcefilter sourcefilter sourcefilter gemstone");
     const manager = await sync();
-    // A broad sync can join an in-flight memory-only watch pass. Explicitly queue
-    // this transcript instead of depending on the background session debounce.
     await run(() =>
       manager.sync!({
         reason: "cli",
@@ -315,7 +310,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       { path: "memory/target.md", score: expect.closeTo(0.56, 5) },
     ]);
     expect(await semantic("sessions")).toMatchObject([
-      // Session ranking applies age decay; exact cosine arithmetic has its own worker proof.
       { path: "sessions/semantic/nearest-decoy.jsonl", score: expect.closeTo(0.7, 3) },
     ]);
     await write("semantic", "target.md", "nearest-decoy replacement");
@@ -394,7 +388,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
     const replanned = Promise.withResolvers<void>();
     const publish = Promise.withResolvers<void>();
     const resolveEntries = memorySources.resolveMemorySourceFileEntries;
-    // Hold an older, real file listing while the next generation's files arrive.
     const planning = vi
       .spyOn(memorySources, "resolveMemorySourceFileEntries")
       .mockImplementationOnce(async (params) => {
@@ -429,8 +422,6 @@ describe.skipIf(!database.connection)("PostgreSQL memory_search product flows", 
       );
       const joined = [sync(), sync()];
       resume.resolve();
-      // Every caller must join the newer pass, including callers resumed after
-      // another waiter has already claimed that pass's sync slot.
       try {
         expect(
           await Promise.race([

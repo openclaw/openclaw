@@ -19,9 +19,6 @@ import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.
 
 const GITHUB_COPILOT_PROVIDER_ID = "github-copilot";
 
-/**
- * Canonical id of the Copilot agent runtime plugin.
- */
 const COPILOT_RUNTIME_ID = "copilot";
 
 function parseModelRefId(model: string | undefined): string | undefined {
@@ -36,21 +33,6 @@ function parseModelRefId(model: string | undefined): string | undefined {
   return trimmed.slice(slash + 1);
 }
 
-/**
- * Returns true when the selected model should trigger the external
- * `@openclaw/copilot` runtime plugin install.
- *
- * Gating contract (review #2, P1):
- *   - Model ref must use the `github-copilot/*` provider prefix.
- *   - The user's config must explicitly opt in by setting
- *     `agentRuntime.id: "copilot"` at the provider, model, or agent scope
- *     (resolved via `resolveModelRuntimePolicy`).
- *
- * Without the explicit opt-in we fall through to the built-in GitHub
- * Copilot provider, which has shipped support for `github-copilot/*`
- * models for a long time and must not install the runtime plugin for
- * users who never asked for it.
- */
 function modelSelectionShouldEnsureCopilotRuntimePlugin(params: {
   model?: string;
   config?: OpenClawConfig;
@@ -74,7 +56,6 @@ type RuntimePluginInstallDescriptor = {
   npmSpec: string;
   warningLabel: string;
   shouldEnsure: (params: RuntimePluginRepairParams) => boolean;
-  /** Keep this official runtime package on the same release cohort as OpenClaw. */
   versionBoundToOpenClaw?: boolean;
 };
 
@@ -196,8 +177,6 @@ async function ensureRuntimePluginForModelSelection(
     installPath &&
     existsSync(path.join(resolveUserPath(installPath, process.env), "package.json"))
   ) {
-    // A recorded install with package.json on disk can be repaired/enabled
-    // without re-downloading the plugin during setup.
     const repair = await repairRequiredRuntimePluginInstall(
       {
         cfg: params.cfg,
@@ -228,8 +207,6 @@ async function ensureRuntimePluginForModelSelection(
     });
   }
   const { ensureOnboardingPluginInstalled } = await import("./onboarding-plugin-install.js");
-  // Defer to the onboarding plugin installer so runtime plugin installs get the
-  // same trust, record, timeout, and progress handling as channel/provider setup.
   const result = await ensureOnboardingPluginInstalled({
     cfg: params.cfg,
     entry: {
@@ -260,7 +237,6 @@ async function ensureRuntimePluginForModelSelection(
   });
 }
 
-/** Repairs missing install records for runtime plugins required by model selection. */
 async function repairRequiredRuntimePluginInstall(
   params: RuntimePluginRepairParams & { beforePersistentEffect?: () => void | Promise<void> },
   pluginId: string,

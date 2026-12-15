@@ -58,7 +58,6 @@ function shouldDropDuplicateExecFinished(params: {
   return false;
 }
 
-/** Consume the registry's captured caller and route, then transfer custody to the receipt. */
 export async function handleNodeExecEvent(
   ctx: NodeEventContext,
   nodeId: string,
@@ -158,7 +157,6 @@ export async function handleNodeExecEvent(
       ) {
         return undefined;
       }
-      // Only the registry's captured route or session fallback may select the destination.
       const deliveryContext =
         authorization?.invocationDeliveryContext ?? expectedTarget.deliveryContext;
       const targetAgentId = expectedTarget.agentId ?? agentId;
@@ -179,14 +177,12 @@ export async function handleNodeExecEvent(
       try {
         receipt = enqueueSessionEventForHost(text, {
           agentId: targetAgentId,
-          // Queue keys include an owner prefix; the handoff retains the logical target.
           sessionKey: targetSessionKey,
           contextKey: eventOptions.contextKey,
           deliveryContext,
           source: "node",
           expectedTarget,
           occurrences: [occurrence],
-          // The registry accepted this notice before the node connection could depart.
           assertAcceptanceCurrent: config.assertCurrent,
         });
       } catch (error) {
@@ -207,11 +203,9 @@ export async function handleNodeExecEvent(
       releaseOnExit = undefined;
       return undefined;
     } finally {
-      // Accepted receipts retain their own source; rejected and ignored notices end here.
       releaseOnExit?.();
     }
   };
-  // A caller still waiting on this run gets its output inline; notify only if that fails.
   if (authorization?.holdNotice) {
     authorization.holdNotice(() => {
       void notify().catch((error: unknown) => {

@@ -59,14 +59,9 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 vi.mock("./one-shot-exit.js", () => ({
   exitCliAfterOutput: (runtime: typeof mocks.runtime, code: number) => runtime.exit(code),
 }));
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.gateway,
-  isGatewayClientRequestError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayClientRequestError",
-  isGatewayCredentialsRequiredError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayCredentialsRequiredError",
-  isImplicitLocalGatewayTarget: async ({ config }: { config?: { gateway?: { mode?: string } } }) =>
-    !process.env.OPENCLAW_GATEWAY_URL && config?.gateway?.mode !== "remote",
 }));
 vi.mock("../utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils.js")>()),
@@ -98,10 +93,8 @@ vi.mock("../skills/lifecycle/clawhub.js", () => ({
   resolveClawHubSkillVerificationTarget: mocks.target,
   verifySkillWithClawHub: mocks.verify,
 }));
-vi.mock("../infra/clawhub-skills.js", () => ({
-  CLAWHUB_SKILLS_SH_REF_PREFIX: "skills-sh:",
-  CLAWHUB_SKILLS_SH_TRUST_LABEL: "Not scanned by ClawHub",
-  CLAWHUB_SKILLS_SH_TRUST_STATE: "not-scanned-by-clawhub",
+vi.mock("../infra/clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-skills.js")>()),
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.

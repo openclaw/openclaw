@@ -16,7 +16,6 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 
-/** Capture only the host's recorder or admission, never source-looking public metadata. */
 export function captureContextEngineTurnOperatorSource(
   runtimeContext: ContextEngineRuntimeContext | undefined,
   admission: Parameters<typeof readRunOperatorAuthority>[0],
@@ -29,7 +28,6 @@ export function captureContextEngineTurnOperatorSource(
     : undefined;
 }
 
-/** Re-admit the saved source, retaining its scope until deferred work really settles. */
 export async function runContextEngineTurnMaintenance(
   params: Parameters<typeof runContextEngineMaintenance>[0] & {
     operatorSource?: QueuedOperatorRecoverySource;
@@ -106,8 +104,6 @@ export async function runContextEngineTurnMaintenance(
       restored.release();
     }
   })();
-  // The scheduler snapshots this source scope. Its prepared reads and live admission
-  // must outlive that snapshot, not just the foreground scheduling call.
   await Promise.race([completion, deferredScheduled.promise]);
   if (deferred) {
     params.onDeferredMaintenance?.(completion);

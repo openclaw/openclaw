@@ -1,12 +1,27 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
-import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  buildJsonPluginConfigSchema,
+  type OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import { Type } from "typebox";
 import { contract } from "./contract.js";
+import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
+import { ClaimInput, requestId } from "./mutation-contract.js";
+import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
+const claimTool = contract.operations.create_claim.tool.name;
+const claimToolInput = Type.Object(
+  { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
+  { additionalProperties: false },
+);
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
 const feature = defineFeaturePlugin({
@@ -31,8 +46,6 @@ const feature = defineFeaturePlugin({
       timeline: ({ mode, ...input }) => (!mode ? input : undefined),
       chronicle_day: ({ mode, ...input }) => (mode === "day" ? input : undefined),
       chronicle_last_seen: ({ mode, ...input }) => (mode === "last_seen" ? input : undefined),
-      // Since has a required lower bound and always runs oldest first. Never
-      // let that narrower grant call timeline with arbitrary fields or order.
       chronicle_since: ({ mode, order, ...input }) =>
         !mode && order !== "desc" && input.since ? input : undefined,
     },
@@ -52,12 +65,7 @@ const feature = defineFeaturePlugin({
   },
   setup: (api, events) => leanToolResults(createKnowledgeService(api, events)),
 });
-// This host's feature helper has no config option. Compose its shared adapters
-// with the public entry/config and build-metadata SDK, without duplicating them.
 const configSchema = PluginConfig;
-// Membership edits must not reload the plugin: a hot plugin reload admits no
-// new model runs Gateway-wide while it drains. Knowledge applies membership
-// in-process; the host still publishes the new runtime config for no-op plans.
 const reload = { noopPrefixes: [STORES_CONFIG_PATH.join(".")] };
 const entry = definePluginEntry({
   ...feature,
@@ -71,23 +79,54 @@ const entry = definePluginEntry({
           api.registerTool(factory, options);
           return;
         }
-        api.registerTool((context) => {
+        const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
+          if (registered && !Array.isArray(registered) && registered.name === claimTool) {
+            registered.parameters = claimToolInput;
+            const execute = registered.execute;
+            registered.execute = async (toolCallId, input, ...args) => {
+              if (!isRecord(input) || input.requestId !== undefined) {
+                return execute(toolCallId, input, ...args);
+              }
+              const id = toolRequestId("create-claim", context, toolCallId);
+              const result = await execute(toolCallId, { ...input, requestId: id }, ...args);
+              return isRecord(result.details)
+                ? jsonResult({ ...result.details, requestId: id })
+                : result;
+            };
+          }
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
-            // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
+              if (
+                tool.name === "knowledge_memory_import_progress" &&
+                hasMemorySourceSelection(scribe) &&
+                scribe.sources.includes("lancedb")
+              ) {
+                tool.parameters = SavedMemoryImportInput;
+              }
             }
           }
           return registered;
-        }, options);
+        };
+        api.registerTool(
+          options?.name === "knowledge_memory_import_progress"
+            ? { contextVersion: 2, create }
+            : create,
+          options,
+        );
       },
     });
   },
 });
+const metadata = getToolPluginMetadata(feature);
+const claimMetadata = metadata?.tools.find((tool) => tool.name === claimTool);
+if (claimMetadata) {
+  claimMetadata.parameters = { ...claimToolInput };
+}
 Object.defineProperty(entry, toolPluginMetadataSymbol, {
-  value: { ...getToolPluginMetadata(feature), configSchema },
+  value: { ...metadata, configSchema },
   enumerable: false,
 });
 export default entry;

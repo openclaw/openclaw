@@ -52,14 +52,12 @@ it("keeps roots, options, and input inventories separate across a config-reading
 
 it("keeps test-only ambient augmentation out of declaration roots but in test graphs", () => {
   const root = fs.realpathSync.native(roots.make("native-declaration-production-roots-"));
-  // Use the actual production/test selection rules with a tiny semantic-free fixture.
   const testConfigs = [
     "test/tsconfig/tsconfig.test.json",
     "src/tsconfig.json",
     "ui/tsconfig.json",
     "extensions/tsconfig.json",
   ];
-  // Actual emit owners: tsgo:prod UI/plugin configs are noEmit typecheck graphs.
   const productionConfigs = [
     "tsconfig.json",
     "tsconfig.packages.json",
@@ -207,15 +205,12 @@ it.each([
   );
 });
 
-// The build memory owner's frozen budget decides: only its uncapped default admits the
-// parallel pass, whose native memory the heap does not bound. Node heap flags do not.
 it("emits identical declarations in fresh processes and goes parallel only on the uncapped build heap", () => {
   const root = tempRoot("determinism");
   const fixture = createNativeFixture(root);
   const observeThreading = process.platform !== "win32";
   const configs = `${fixture.native}.configs.log`;
   if (observeThreading) {
-    // Record each config the compiler is given, then run the real compiler.
     fs.renameSync(fixture.native, `${fixture.native}.real`);
     fs.writeFileSync(
       fixture.native,
@@ -241,7 +236,6 @@ it("emits identical declarations in fresh processes and goes parallel only on th
     const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: nodeOptions };
     delete env.OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB;
     if (budgetMb !== undefined) {
-      // build-all hands every build child its frozen heap budget in this variable.
       env.OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB = String(budgetMb);
     }
     const result = spawnSync(
@@ -282,7 +276,6 @@ it("emits identical declarations in fresh processes and goes parallel only on th
   const capped = compile(true, 7_424);
   expect(capped).toMatchObject(threaded(true));
   expect(compile(true, 7_424)).toEqual(capped);
-  // The planned budget decides, not a heap flag the planner did not rewrite or a bare run.
   for (const [budgetMb, nodeOptions] of [
     [7_424, "--max_old_space_size=12288"],
     [12_287, ""],
@@ -296,7 +289,6 @@ it("emits identical declarations in fresh processes and goes parallel only on th
   const uncapped = compile(true, 12_288);
   expect(uncapped).toMatchObject(threaded(false));
   expect(compile(true, 12_288)).toEqual(uncapped);
-  // Either mode of the stable-ordering pass is byte-identical, so the choice is memory only.
   expect(uncapped.emitted).toEqual(capped.emitted);
 });
 
@@ -316,8 +308,6 @@ it("keeps optional SDK relative imports inside a checkout nested in a parent ins
     "node_modules/synthetic-sdk/package.json":
       '{"name":"synthetic-sdk","type":"module","types":"internal/types.d.ts"}',
   });
-  // SDKs union optional imports at multiple parent depths; a local hit does not
-  // prevent another operand from resolving an ancestor's installed declarations.
   fixture.write({
     "node_modules/synthetic-sdk/internal/types.d.ts": [
       "type NotAny<T> = [0] extends [1 & T] ? never : T;",
@@ -341,8 +331,6 @@ it("keeps optional SDK relative imports inside a checkout nested in a parent ins
     "src/index.ts":
       'import type { Options } from "synthetic-sdk";\nexport type { Fallback } from "synthetic-sdk";\nexport function origin(options: Options) { return options.origin; }\n',
   });
-  // An update builds its candidate in a worktree nested inside the installed checkout;
-  // the parent's install must not change or block the candidate's declarations.
   const first = await fixture.compile();
   expect(first.declarations.get(entry)?.code).toContain('origin(options: Options): "local"');
   fixture.expectInputs(first.inputs, "src/index.ts", localTypes);
@@ -359,14 +347,12 @@ it("keeps optional SDK relative imports inside a checkout nested in a parent ins
     'origin(options: Options): "changed-local"',
   );
 
-  // A checkout path that links to the parent install is still an escape.
   fs.rmSync(path.join(root, path.dirname(localTypes)), { recursive: true });
   fs.symlinkSync(
     path.dirname(ancestorTypes),
     path.join(root, path.dirname(localTypes)),
     "junction",
   );
-  // Callers without their own input policy still get the checkout boundary.
   for (const options of [{}, { assertInput: undefined }]) {
     await expect(fixture.compile(options)).rejects.toThrow(
       `Declaration input escapes checkout: ${path.join(root, path.dirname(localTypes))}`,
@@ -408,7 +394,6 @@ for (const kind of [
       }
       const f = createNativeFixture(root, declared);
       if (longExecutable) {
-        // Exercise the actual installed getExePath contract, not a synthetic path adapter.
         expect(f.native.startsWith("\\\\?\\")).toBe(true);
         expect(f.native.slice(4).length).toBeGreaterThanOrEqual(248);
       }
@@ -422,7 +407,6 @@ for (const kind of [
         "src/index.ts",
         "node_modules/.pnpm/core/node_modules/@types/synthetic-core/index.d.ts",
       );
-      // Inputs are the sources the compiler read; the writer keys consulted manifests.
       expect(run.inputs.some((file) => file.endsWith("/package.json"))).toBe(false);
       expect(run.inputs.some((file) => file.endsWith("/lib.es2023.d.ts"))).toBe(true);
       expect(run.inputs.every((file) => !path.relative(root, file).startsWith(".."))).toBe(true);
@@ -442,8 +426,6 @@ it("rejects a native reference through an unrelated outside symlink back inside"
     "src/index.ts": `/// <reference path="${reference.replaceAll(path.sep, "/")}" />\nexport type Marker = FixtureContract;\n`,
   });
   expect(fs.realpathSync.native(reference)).toBe(path.join(root, "src/referenced.d.ts"));
-  // The outside spelling is absent behind the bounded filesystem, so the reference is missing.
-  // The compiler reports the reference as written, with forward slashes.
   await expect(f.compile()).rejects.toThrow(
     `error TS6053: File '${reference.replaceAll(path.sep, "/")}' not found`,
   );
@@ -459,7 +441,6 @@ it("rejects a checkout config that inherits options from outside the checkout", 
   );
   f.json("tsconfig.json", { extends: "../shared-base.json", files: ["src/index.ts"] });
   f.write({ "src/index.ts": "export const marker = 1;\n" });
-  // The bounded config reader hides outside files, so the inherited base cannot be read.
   await expect(f.compile()).rejects.toThrow(
     `Cannot read file '${path.join(ancestor, "shared-base.json")}'`,
   );
@@ -556,7 +537,6 @@ it("preserves original nested config paths and explicit override precedence duri
         : "node_modules/@types/widget-local/index.d.ts";
     expect(emitted.inputs).not.toContain(path.join(root, widget, excluded));
   }
-  // This name exists in an implicit local root, so an accidental fallback would pass.
   write({ "src/entry.ts": "export const mustBeMissing = widgetTypeOrigin;\n" });
   await expect(emit({ ...rawOverrides, typeRoots: [] })).rejects.toThrow(
     /TS2304: Cannot find name 'widgetTypeOrigin'/u,
@@ -583,7 +563,6 @@ it("preserves default-glob emission with inherited path mappings", async () => {
     "contracts/after.ts": 'export const origin = "after";\n',
     "src/index.ts": 'import { origin } from "#contract";\nexport const resolvedOrigin = origin;\n',
   });
-  // No files/include/exclude: the original default glob must not admit its private output.
   const stable = await fixture.compile();
   expect(stable.declarations.get(entry)?.code).toMatch(/resolvedOrigin\s*(?::|=)\s*"before"/u);
   expect(stable.inputs).not.toContain(path.join(root, "contracts/after.ts"));
@@ -594,14 +573,12 @@ it.skipIf(process.platform === "win32")(
   "emits declarations from a checkout path containing a line break",
   () => {
     const parent = tempRoot("trace-framing");
-    // Windows does not permit control characters in file names.
     const root = path.join(parent, "split\nname");
     const fixture = createNativeFixture(root);
     fixture.write({
       "src/index.ts": 'export type { Marker } from "./contract.js";\n',
       "src/contract.ts": "export interface Marker { value: 1 }\n",
     });
-    // Vitest's external-module loader normalizes the newline in the compiler path.
     const result = spawnSync(
       process.execPath,
       createNodeEvalArgs(

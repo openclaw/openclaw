@@ -76,8 +76,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
       let actionIdentity: { pluginId: string; actionId: string } | undefined;
       let handlerMs = 0;
       let reloadWaitMs = 0;
-      // Response metadata is logs-only: retain registered identities and timings,
-      // never request/result content or caller/session identities.
       const respond: RespondFn = (ok, payload, error) =>
         options.respond(
           ok,
@@ -96,8 +94,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               }
             : undefined,
         );
-      // A reload can refuse the selected action between quiesce and publish. Wait
-      // for it once, then select and authorize again from the current registry.
       const dispatch = async (afterReplacement: boolean): Promise<void> => {
         const reject = (message: string) =>
           respondError(respond, ErrorCodes.INVALID_REQUEST, message);
@@ -127,8 +123,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           reject("plugins.sessionAction pluginId and actionId must be non-empty");
           return;
         }
-        // Requests are pinned to their admitted registry; after waiting out a reload,
-        // select from the live attached registry the reload published or restored.
         const registry =
           (afterReplacement ? context.getGatewayMethodRegistry?.()?.pluginRegistry : undefined) ??
           getPluginRegistryForContext();
@@ -155,8 +149,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           registration.action.requiredScopes && registration.action.requiredScopes.length > 0
             ? registration.action.requiredScopes
             : [WRITE_SCOPE];
-        // Recheck the selected registration after async router admission, using the same
-        // scope implications so the two authorization gates cannot diverge.
         const missingScope = requiredScopes.find(
           (scope) => !authorizeOperatorScopesForRequiredScope(scope, scopes).allowed,
         );
@@ -193,8 +185,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             client: {
               ...(client?.connId ? { connId: client.connId } : {}),
               scopes: [...scopes],
-              // Live policy, not snapshots: role config and the profile roster can
-              // change while an awaited action runs, and handlers check right before effects.
               allowsAgent: (agentId: string) => {
                 const roleAgents = resolveOperatorRoleAgents(
                   client ?? null,
@@ -230,8 +220,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             return;
           }
           if (!wireResult.ok) {
-            // Plugin failures are successful RPCs with ok:false; transport errors
-            // are reserved for invalid protocol data or failed dispatch.
             respond(
               true,
               {

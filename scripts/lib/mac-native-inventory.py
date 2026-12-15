@@ -8,8 +8,6 @@ import subprocess
 import sys
 from typing import BinaryIO, NamedTuple
 
-# mach-o/{loader,fat}.h: inspect all thin/fat magic byte patterns. On-disk fat
-# headers must be big endian; magic alone never establishes a native format.
 MACHO_MAGICS = {bytes.fromhex(value) for value in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe",
     "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
@@ -52,8 +50,6 @@ def content_identity(info):
 
 def read_symlink(name, parent_fd, expected):
     target = os.readlink(name, dir_fd=parent_fd)
-    # A rename/restore can preserve inode and mtime while readlink sees another
-    # target. Bind the read to metadata including ctime, then validate the literal.
     current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     if content_identity(current) != content_identity(expected):
         raise ValueError(f"Inventory symlink changed: {name}")
@@ -113,7 +109,6 @@ class _NativeInventoryTree:
                 with os.fdopen(fd, "rb", buffering=0) as stream:
                     if identity(os.fstat(fd)) != identity(info):
                         raise ValueError(f"Inventory file changed: {entry.name}")
-                    # Prepared headers do not consume bytes needed by a copying caller.
                     yield self._remember(NativeInventoryFile(child_parts, info, os.pread(fd, 4, 0), stream))
                     if content_identity(os.fstat(fd)) != content_identity(info):
                         raise ValueError(f"Inventory file changed: {entry.name}")
@@ -150,8 +145,6 @@ class _NativeInventoryTree:
         self._validate_root()
         with self._directory_fd(parent_parts) as fd:
             current = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            # A new hardlink can share a retained inode without its name having
-            # been inventoried. Do not map a changed namespace by inode alone.
             if content_identity(os.fstat(fd)) != content_identity(parent_entry.info):
                 raise ValueError("Inventory parent changed")
             return current
@@ -175,8 +168,6 @@ class _NativeInventoryTree:
                         audit(child, fd)
                 finally:
                     os.close(fd)
-            # One directory FD per depth; check its name AFTER descendants so a
-            # retained descriptor cannot hide an ancestor replacement during audit.
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if content_identity(current) != content_identity(entry.info) or (
                 isinstance(entry, NativeInventorySymlink)
@@ -187,8 +178,6 @@ class _NativeInventoryTree:
         audit(self._records[()], None)
 
     def close(self):
-        # Closing the owned generator also closes a borrowed stream when a caller
-        # breaks early or keeps the iterator after leaving the tree's context.
         try:
             if self._iterator is not None:
                 self._iterator.close()
@@ -235,8 +224,6 @@ def classify_macho_candidates(candidates):
             first_line = description.split(b"\n", 1)[0]
             if not first_line or first_line.startswith(b"ERROR:"):
                 raise ValueError(f"Native classification failed: {name}")
-            # file recognizes Java and other resources, but Darwin file 5.41
-            # reports valid fat64 as data. Mach headers resolve that unknown case.
             if first_line.startswith(b"Mach-O") or first_line == b"data":
                 native[fd] = set()
         if native:
@@ -257,11 +244,7 @@ def classify_macho_candidates(candidates):
                     native[int(container[1])].add(b"resource")
                     archive = True
                     continue
-                # Top-level labels can introduce tool errors; parse them rather
-                # than swallowing a malformed sibling slice as archive content.
                 match = re.match(rb"/dev/fd/(\d+)(?: \(architecture .+\))?:", label)
-                # Archive members have Mach headers, but their container is a resource.
-                # Keep archive slices distinct so mixed image/archive targets fail.
                 if archive and not match:
                     continue
                 archive = False
@@ -275,22 +258,16 @@ def classify_macho_candidates(candidates):
                 if int(values[0], 0) not in (0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe):
                     raise ValueError("Unrecognized native header magic")
                 filetype = int(values[columns.index(b"filetype")], 0)
-                # MH_OBJECT/CORE/DYLIB_STUB/DSYM are SDK artifacts, not MachORep
-                # signing targets. Other headers still require native signature proof.
                 kind = (b"resource" if filetype in (1, 4, 9, 10)
                         else b"executable" if filetype == 2 else b"library")
                 native[int(match[1])].add(kind)
             for fd, kinds in native.items():
                 if not kinds:
                     raise ValueError(f"Missing native header classification: {names[fd]}")
-                # One signing target cannot grant an executable slice's JIT rights
-                # to a library slice in the same universal image.
                 if len(kinds) != 1:
                     raise ValueError(f"Mixed native executable/library/resource slices: {names[fd]}")
         return [next(iter(native[fd] - {b"resource"}), None) if fd in native else None for fd in fds]
     finally:
-        # /dev/fd opens share offsets on Darwin. Copying consumers must see the
-        # same stream position after classification, including a failed classifier.
         for fd, position in positions.items():
             os.lseek(fd, position, os.SEEK_SET)
 
@@ -315,8 +292,6 @@ def inventory(root):
                 if isinstance(entry, NativeInventorySymlink):
                     records.append((b"symlink", entry))
                 elif isinstance(entry, NativeInventoryFile) and entry.header in MACHO_MAGICS:
-                    # A bounded batch owns duplicates; borrowed traversal streams
-                    # close as soon as the iterator advances to the next entry.
                     stream = os.fdopen(os.dup(entry.stream.fileno()), "rb", buffering=0)
                     candidates.append((entry, stream))
                     if len(candidates) == CLASSIFIER_BATCH_SIZE:

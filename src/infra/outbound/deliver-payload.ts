@@ -104,17 +104,10 @@ export function normalizePayloadsForChannelDelivery(
   });
 }
 
-/** Every media reference a payload set carries, in payload order. */
 export function collectPayloadMediaSources(payloads: readonly ReplyPayload[]): string[] {
   return payloads.flatMap(payloadMediaSources);
 }
 
-/**
- * Resolves the media read capability for one send. Queue staging and the live
- * send must resolve it identically: staging copies exactly the bytes the send is
- * already allowed to read, so a narrower gate here would reject media the send
- * would have delivered, and a wider one would widen read authority.
- */
 export function resolveOutboundMediaAccessForSend(
   params: DeliverOutboundPayloadsCoreParams,
   mediaSources: readonly string[],

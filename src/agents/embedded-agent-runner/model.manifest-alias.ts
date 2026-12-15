@@ -35,8 +35,6 @@ export function resolveManifestModelCatalogProviderAliasMetadata(params: {
     return { provider: params.provider };
   }
   const env = params.env ?? process.env;
-  // Gateway plugin metadata is process-stable. Reuse its lifecycle-owned snapshot
-  // so every model turn does not rediscover the same manifest alias table.
   const currentPlugins =
     env === process.env
       ? getCurrentPluginMetadataSnapshot({
@@ -57,7 +55,6 @@ export function resolveManifestModelCatalogProviderAliasMetadata(params: {
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
   for (const plugin of plugins) {
     const aliases = plugin.modelCatalog?.aliases;
-    // Only owners declaring this alias can claim it; skip their activation policy work otherwise.
     if (
       !aliases ||
       !Object.keys(aliases).some((alias) => normalizeProviderId(alias) === provider)
@@ -133,8 +130,6 @@ export function resolveManifestModelCatalogProviderAliasMetadata(params: {
         })();
       const hasTransportOverride = Boolean(alias.api?.trim() || alias.baseUrl?.trim());
       if (hasTransportOverride && hasEndpointSurface && !hasApplicableSuppression) {
-        // A retained endpoint needs an explicit wire adapter. Otherwise the generic
-        // model fallback would silently choose OpenAI Responses for another provider.
         const baseUrl = alias.baseUrl?.trim();
         claims.push(
           transportApi

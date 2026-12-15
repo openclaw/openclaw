@@ -42,7 +42,6 @@ type StreamModel = Parameters<StreamFn>[0];
 
 const preloadInFlight = new Map<string, Promise<LmstudioPreparedModel | undefined>>();
 
-// Back off repeated load failures without blocking inference for models already loaded in the UI.
 type PreloadCooldownEntry = {
   untilMs: number;
   error: unknown;
@@ -61,8 +60,6 @@ function withLmstudioUsageCompat(model: StreamModel): StreamModel {
   const normalizedCompat = {
     ...compat,
     supportsUsageInStreaming: true,
-    // LM Studio's GGUF grammar rejects regex constraints; the shared transport
-    // removes this keyword recursively while preserving native tool calling.
     unsupportedToolSchemaKeywords: uniqueStrings([...unsupportedToolSchemaKeywords, "pattern"]),
   };
   return {
@@ -81,7 +78,6 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
     if (rawModel.provider !== LMSTUDIO_PROVIDER_ID) {
       return underlying(rawModel, context, requestOptions);
     }
-    // Normalize the pass-through schema before the chat factory selects a transport.
     const options: LmstudioStreamOptions = {
       ...requestOptions,
       reasoning:
@@ -95,7 +91,6 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
     if (!modelKey) {
       return underlying(model, context, options);
     }
-    // Cancellation belongs to this caller; never start or join a shared load after abort.
     options?.signal?.throwIfAborted();
     const providerConfig = ctx.config?.models?.providers?.[LMSTUDIO_PROVIDER_ID];
     if (asRecord(providerConfig?.params).preload === false) {
@@ -142,8 +137,6 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
         return chat(model, context, options);
       }
       options?.signal?.throwIfAborted();
-      // Hash effective wire auth, including header casing/ordering normalization;
-      // neither credentials nor credential-bearing URLs become retained cache keys.
       const preloadKey = sha256Hex(
         JSON.stringify([
           resolvedBaseUrl,
@@ -203,7 +196,6 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
             (signal) => toErrorObject(signal.reason, "LM Studio preload aborted"),
           );
         } catch {
-          // Cancellation belongs to this waiter, never to the shared load or its backoff.
           options?.signal?.throwIfAborted();
           failure = preloadCooldown.get(preloadKey);
         }
@@ -246,7 +238,6 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
           ? {
               ...options,
               async onPayload(payload, payloadModel) {
-                // Instance IDs route this request; model and transcript identity stay canonical.
                 asRecord(payload).model = instanceId;
                 const replacement = await options?.onPayload?.(payload, payloadModel);
                 asRecord(replacement ?? payload).model = instanceId;

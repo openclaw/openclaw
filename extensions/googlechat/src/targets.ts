@@ -39,7 +39,6 @@ export function isGoogleChatSpaceTarget(value: string): boolean {
 
 function resolveGoogleChatSpaceChatType(space: GoogleChatSpace): "direct" | "group" | undefined {
   const spaceType = (space.spaceType ?? "").toUpperCase();
-  // The current field wins when both current and deprecated fields are present.
   if (spaceType === "DIRECT_MESSAGE") {
     return "direct";
   }
@@ -56,8 +55,6 @@ function resolveGoogleChatSpaceChatType(space: GoogleChatSpace): "direct" | "gro
 }
 
 export function isGoogleChatGroupSpace(space: GoogleChatSpace): boolean {
-  // Legacy webhook payloads can omit type metadata. Preserve their historical
-  // group default while outbound routing requires an exact API classification.
   return resolveGoogleChatSpaceChatType(space) !== "direct";
 }
 
@@ -102,8 +99,6 @@ export async function resolveGoogleChatOutboundSpace(
 export async function resolveGoogleChatOutboundSessionRoute(
   params: ChannelOutboundSessionRouteParams,
 ) {
-  // History enrichment may follow an accepted send; new metadata I/O still
-  // belongs to the sender's transport authority, unlike local persistence.
   const account = resolveGoogleChatAccount({ cfg: params.cfg, accountId: params.accountId });
   const resolvedSpace = await resolveGoogleChatOutboundSpaceDetails({
     account,
@@ -127,8 +122,6 @@ export async function resolveGoogleChatOutboundSessionRoute(
         }),
       );
     } catch {
-      // Space classification only enriches session routing. Delivery must remain
-      // available when this auxiliary read is unavailable or lacks permission.
       return null;
     }
   }

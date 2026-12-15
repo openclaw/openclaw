@@ -16,13 +16,10 @@ import {
 } from "./provider-transport-stream.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
-/** Standalone completions have no durable session, but may require routing identity. */
 export function prepareHeadersForSimpleCompletion(
   model: Pick<Model, "baseUrl" | "headers">,
   options?: Pick<StreamOptions, "sessionId" | "headers">,
 ): ModelRequestHeaders | undefined {
-  // Keep the synthetic identity in the required header only: a stream sessionId
-  // would also enable unrelated cache and WebSocket session ownership.
   return resolveOpencodeSessionHeaders(model, {
     ...options,
     sessionId: options?.sessionId || randomUUID(),
@@ -79,7 +76,6 @@ export function normalizeCodexResponsesBaseUrlForOpenAISdk(baseUrl?: string): st
         : `${pathname}/codex`;
     return parsed.toString();
   }
-  // Keep non-URL custom values on the same suffix contract transport callers accept.
   const customPath = normalized.replace(/\/+$/u, "");
   if (customPath.endsWith("/codex/responses")) {
     return customPath.slice(0, -"/responses".length);
@@ -100,7 +96,6 @@ function resolveModelTransportSentinels<TApi extends Api>(
   if (host.unwrapModelTransportSentinels) {
     return host.unwrapModelTransportSentinels(model, boundary);
   }
-  // Partial embedding hosts still own visible headers through the original port.
   const headers = resolveAiTransportHeaderSentinels(model.headers);
   return headers === model.headers ? model : (projectModel(model, { headers }) as Model<TApi>);
 }
@@ -165,15 +160,9 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
       return prepared;
     }
 
-    // The registered simple-completion alias is only a dispatch key. Keep the
-    // original wire API visible while the wrapped stream applies request-body
-    // policy; the source stream projects back to dispatchApi before calling the
-    // provider, so provider routing still uses its registered alias.
     const registeredStreamFn: StreamFn = (runtimeModel, context, options) =>
       streamFn(projectModel(runtimeModel, { api: hookSourceApi }), context, options);
     const parts = [prepared.provider, prepared.id, prepared.api, prepared.baseUrl || "default"];
-    // Registered wrappers retain their preparation context, so distinct
-    // credentials and agent directories need distinct aliases.
     if (auth) {
       parts.push(auth.mode, auth.authFlow ?? "");
     }
@@ -217,10 +206,7 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
       ? wrapPluginProviderStream(transportFallback)
       : transportFallback;
   if (streamFn) {
-    // A plugin can own one model while reusing a built-in wire-format id. Keep
-    // that stream on a model-specific alias instead of replacing the shared API.
     const api = apiRegistry.getApiProvider(model.api) ? resolveProviderStreamApi(model) : model.api;
-    // The alias selects this stream; wire policy still needs the original API.
     const sourceApi = model.api;
     const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
       streamFn(projectModel(runtimeModel, { api: sourceApi }), context, options);
@@ -230,8 +216,6 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
   }
 
   if (model.provider === "openai" && model.api === "openai-chatgpt-responses") {
-    // Static Codex provider catalogs intentionally omit credentials; the simple
-    // completion path must use OpenClaw's transport so resolved request auth is applied.
     const transportModel = projectModel(model, {
       baseUrl: normalizeCodexResponsesBaseUrlForOpenAISdk(model.baseUrl),
     });

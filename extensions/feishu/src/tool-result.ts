@@ -5,7 +5,6 @@ import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
 
 export function feishuExternalToolResult<TDetails>(details: TDetails) {
-  // Only model-visible text is fenced; structured callers retain the exact remote payload.
   return {
     content: [
       {
