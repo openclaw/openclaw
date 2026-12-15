@@ -131,6 +131,11 @@ flow or a streaming App Server harness. Other paired-node rows remain readable,
 and paired-node archive is unavailable. See
 [paired-node limits](/plugins/codex-supervision#understand-paired-node-limits).
 
+Direct `node.invoke` calls to `codex.cli.session.resume` also require admin
+access (`operator.admin`). Continue through the session catalog or an authorized
+`/codex` chat to retain the caller and selected session. The node's command
+allowlist and selected Codex home still apply.
+
 `appServer.homeScope: "user"` alone changes which Codex home a managed harness
 process uses; it does not publish the fleet catalog. Enabling supervision does
 not change the harness default. Instead, the separate supervision connection

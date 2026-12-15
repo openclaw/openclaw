@@ -1,4 +1,3 @@
-// Internal client metadata for trusted in-process plugin runtime calls.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -31,6 +30,31 @@ import type { GatewayWsClient } from "./server/ws-types.js";
 type RuntimeClient = NonNullable<GatewayRequestOptions["client"]> &
   Pick<GatewayWsClient, "preparedRecipientProfileId">;
 
+const clientProfileSource = Symbol("clientProfileSource");
+type ScopedRuntimeClient = RuntimeClient & { [clientProfileSource]: RuntimeClient };
+const clientProfileAccessors = {
+  preparedSessionProfile: {
+    configurable: true,
+    enumerable: true,
+    get(this: ScopedRuntimeClient) {
+      return this[clientProfileSource].preparedSessionProfile;
+    },
+    set(this: ScopedRuntimeClient, profile: RuntimeClient["preparedSessionProfile"]) {
+      this[clientProfileSource].preparedSessionProfile = profile;
+    },
+  },
+  preparedRecipientProfileId: {
+    configurable: true,
+    enumerable: true,
+    get(this: ScopedRuntimeClient) {
+      return this[clientProfileSource].preparedRecipientProfileId;
+    },
+    set(this: ScopedRuntimeClient, profileId: RuntimeClient["preparedRecipientProfileId"]) {
+      this[clientProfileSource].preparedRecipientProfileId = profileId;
+    },
+  },
+};
+
 export function createSyntheticPluginRuntimeClient(
   params?: Pick<RuntimeClient, "authenticatedUserProfile"> &
     Pick<
@@ -41,6 +65,7 @@ export function createSyntheticPluginRuntimeClient(
       | "operatorRoleActor"
       | "openclawIdPrincipal"
       | "operatorRunAuthority"
+      | "scheduledRequesterCeiling"
       | "operatorAccessAuthority"
       | "runtimeContextFragments"
       | "internalDeliverySuppressErrors"
@@ -77,6 +102,9 @@ export function createSyntheticPluginRuntimeClient(
       ...(params?.openclawIdPrincipal ? { openclawIdPrincipal: params.openclawIdPrincipal } : {}),
       ...(params?.operatorRunAuthority
         ? { operatorRunAuthority: params.operatorRunAuthority }
+        : {}),
+      ...(params?.scheduledRequesterCeiling
+        ? { scheduledRequesterCeiling: params.scheduledRequesterCeiling }
         : {}),
       ...(params?.operatorAccessAuthority !== undefined
         ? { operatorAccessAuthority: params.operatorAccessAuthority }
@@ -164,27 +192,20 @@ export function mergePluginRuntimeClientInternal(
   if (!client || (!internal && !scopes)) {
     return client ?? null;
   }
-  return {
-    ...client,
-    ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
-    // Profile publication replaces this prepared projection on the transport owner.
-    get preparedSessionProfile() {
-      return client.preparedSessionProfile;
+  return Object.defineProperties(
+    {
+      ...client,
+      ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
+      internal: bindInProcessSubagentResume(
+        { ...client.internal, ...internal },
+        readInProcessSubagentResume(client.internal),
+      ),
     },
-    set preparedSessionProfile(profile) {
-      client.preparedSessionProfile = profile;
+    {
+      [clientProfileSource]: { value: client },
+      ...clientProfileAccessors,
     },
-    get preparedRecipientProfileId() {
-      return client.preparedRecipientProfileId;
-    },
-    set preparedRecipientProfileId(profileId) {
-      client.preparedRecipientProfileId = profileId;
-    },
-    internal: bindInProcessSubagentResume(
-      { ...client.internal, ...internal },
-      readInProcessSubagentResume(client.internal),
-    ),
-  };
+  );
 }
 
 export function resolvePluginSubagentToolsAlsoAllow(params: {
@@ -204,9 +225,6 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
     throw new Error("toolsAlsoAllow requires plugin identity for subagent runs.");
   }
   const registry = getActivePluginRegistry();
-  // A catalog id is the plugin's own only when the catalog marks it plugin-built (as `browser` and
-  // `skill_workshop`) and its manifest declares it. Every other catalog id is a core tool a plugin
-  // may not hand a subagent run, since the grant widens the session's tool profile.
   const declaredTools = new Set(
     (registry?.plugins.find((plugin) => plugin.id === pluginId)?.contracts?.tools ?? []).map(
       (name) => normalizeToolPolicyName(name),
@@ -232,7 +250,6 @@ export function resolvePluginSubagentToolsAlsoAllow(params: {
   }
   return { pluginId, toolNames: requested };
 }
-/** Transfer bounded cleanup without retaining the finished operator invocation. */
 export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
   const authority = readOperatorToolGatewayAuthority();
   if (!authority) {
@@ -240,8 +257,6 @@ export function runWithOperatorToolGatewayCleanupContext<T>(run: () => T): T {
   }
   authority.signal.throwIfAborted();
   const scope = getPluginRuntimeGatewayRequestScope();
-  // Retain the effective actor and scopes after releasing the invocation;
-  // profile attribution alone does not establish authority.
   const client = createSyntheticPluginRuntimeClient({
     authenticatedUserProfile: authority.authenticatedUserProfile,
     scopes: [...authority.scopes],

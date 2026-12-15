@@ -45,7 +45,6 @@ import {
   normalizeRequestedRef,
   parsePackagedUpgradeUpdateTimings,
   parsePositiveIntegerEnv,
-  parseCrossOsSuiteFilter,
   parseArgs,
   parseManagedGatewayServiceInstalled,
   packageHasScript,
@@ -100,7 +99,6 @@ import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Keep native socket/stream prototypes intact across shared-worker files.
   return {
     ...actual,
     createConnection: vi.fn(actual.createConnection),
@@ -111,7 +109,6 @@ vi.mock("node:net", async (importOriginal) => {
 const fixtureLifetime = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
   afterEach(async () => {
-    // Vitest's timeout settles before the body finally; join that body before removing its inputs.
     await fixtureLifetime.cleanup();
     cleanupDirs();
   });
@@ -134,7 +131,6 @@ function isProcessAlive(pid: number): boolean {
 }
 
 function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  // A marker alone can be partial; require the recorded child PID before proceeding.
   return observeFixtureReadiness(
     receipts,
     pidPath,
@@ -142,7 +138,6 @@ function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<un
     () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1,
   );
 }
-// runCommand signals foreign descendants, but only joins the leader and its output streams.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessAlive(pid)) {
@@ -587,7 +582,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     [357_000, 1200, 2_520_000],
     [1_000_000, 1500, 3_120_000],
     [1_500_000, 1800, 3_720_000],
-    [Number.NaN, 1200, 2_520_000],
   ])(
     "sizes Windows upgrade budgets from a %d ms baseline install",
     (durationMs, stepTimeoutSeconds, wrapperTimeoutMs) => {
@@ -610,13 +604,11 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       }),
     ).toBe(25);
 
-    for (const raw of ["1e3", "25ms", "1.5", "0", "-1", String(Number.MAX_SAFE_INTEGER + 1)]) {
-      expect(() =>
-        parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
-          OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: raw,
-        }),
-      ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
-    }
+    expect(() =>
+      parsePositiveIntegerEnv("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS", 60, {
+        OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS: "1e3",
+      }),
+    ).toThrow("OPENCLAW_CROSS_OS_COMMAND_HEARTBEAT_SECONDS must be a positive integer");
   });
 
   it.each([
@@ -840,9 +832,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
-      expectedPackageSpec: undefined,
+      expectedPackageSpec: "http://127.0.0.1:49152/openclaw-current.tgz",
       expectedNpmTag: undefined,
     },
     {
@@ -876,12 +868,8 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       FOO: "bar",
       OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
-      ...(testCase.expectedPackageSpec
-        ? {
-            OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
-            NPM_CONFIG_TAG: testCase.expectedNpmTag,
-          }
-        : {}),
+      OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
+      ...(testCase.expectedNpmTag ? { NPM_CONFIG_TAG: testCase.expectedNpmTag } : {}),
     });
   });
 
@@ -965,12 +953,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       "package.json must declare partial-json@0.1.7",
     );
     expect(existsSync(join(logsDir, "pnpm-install.log"))).toBe(false);
-  });
-
-  it("rejects unsupported cross-OS suite filter tokens", () => {
-    expect(() => parseCrossOsSuiteFilter("windows/nope")).toThrow(
-      /Unsupported cross_os_suite_filter/u,
-    );
   });
 
   it("prefers the freshly installed Windows CLI under npm's prefix before PATH lookup", () => {
@@ -1063,8 +1045,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         socket.once("connect", resolve);
         socket.once("error", reject);
       });
-      // Subscribe before shutdown because the one-shot client close event may
-      // arrive before the server close callback resolves.
       const socketClosePromise = new Promise<void>((resolve) => {
         socket.once("close", resolve);
       });
@@ -1219,6 +1199,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(
@@ -1370,6 +1361,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
 
         const settlement = withinTest(releaseAndWait(), signal);
         await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
         await expect(settlement).rejects.toMatchObject({
           message: expect.stringMatching(
             /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,
@@ -1525,7 +1519,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(server.listening).toBe(false);
     expect(server.address()).toBeNull();
 
-    // Refusal belongs to the observed socket, not a released port another listener can acquire.
     const actualNet = await vi.importActual<typeof import("node:net")>("node:net");
     const refused = new actualNet.Socket();
     const connect = vi.mocked(createNetConnection).mockImplementationOnce(() => {

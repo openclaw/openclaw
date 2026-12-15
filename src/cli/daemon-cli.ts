@@ -1,4 +1,3 @@
-// Stable entry for service commands and recovery calls from installed update drivers.
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
 
 export { registerDaemonCli } from "./daemon-cli/register.js";
@@ -9,7 +8,6 @@ export type {
   GatewayRpcOpts,
 } from "./daemon-cli/types.js";
 
-// Finalization must not load the service/plugin graph before settling the ledger.
 const install = createLazyRuntimeMethodBinder(() => import("./daemon-cli/install.js"));
 const lifecycle = createLazyRuntimeMethodBinder(() => import("./daemon-cli/lifecycle.js"));
 const status = createLazyRuntimeMethodBinder(() => import("./daemon-cli/status.js"));
@@ -36,7 +34,6 @@ export const waitForGatewayUpdateRecovery = lifecycleContext(
   (runtime) => runtime.waitForGatewayUpdateRecovery,
 );
 
-// Handoff admission uses the serving runtime; terminal writes load the installed runtime afresh.
 export {
   adoptUpdateRun,
   getUpdateRun,

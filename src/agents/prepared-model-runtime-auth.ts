@@ -3,7 +3,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 import type { PreparedAgentCredentialModes } from "./agent-auth-credential-modes.js";
-import { isOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
+import {
+  isOAuthRefreshFence,
+  isPendingOAuthRefreshFence,
+} from "./auth-profiles/oauth-refresh-marker.js";
 import { hasOAuthIdentity } from "./auth-profiles/oauth-shared.js";
 import type { RuntimeAuthMaterialization } from "./auth-profiles/runtime-materializations.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
@@ -19,7 +22,7 @@ export type PreparedModelRuntimeAuth = Readonly<{
 export type PreparedModelCatalogAuth = PreparedModelRuntimeAuth &
   Readonly<{
     providerAuthLabels: ModelCatalogAuthLabels;
-    /** Unobserved discovery credentials cannot authorize account-inventory retention. */
+    oauthRefreshProviders?: readonly string[];
     credentials?: Readonly<AuthStorageData>;
   }>;
 
@@ -28,7 +31,76 @@ export type PreparedModelRuntimeAuthScope = Readonly<{
   profileIds?: readonly string[];
 }>;
 
-/** Inventory follows identified accounts; credential use still follows the current auth owner. */
+export function preparedModelCatalogAuthIdentity(
+  source: Pick<PreparedModelCatalogAuth, "authStore" | "credentials">,
+  includesProvider: (provider: string) => boolean = () => true,
+) {
+  const profiles = Object.entries(source.authStore.profiles).filter(([, profile]) =>
+    includesProvider(profile.provider),
+  );
+  const identifiedOAuth = profiles.filter(
+    ([, profile]) =>
+      profile.type === "oauth" &&
+      hasOAuthIdentity(profile) &&
+      (!isOAuthRefreshFence(profile) || isPendingOAuthRefreshFence(profile)),
+  );
+  const refreshingProviders = new Map<string, string[]>();
+  for (const [id, profile] of identifiedOAuth) {
+    const provider = normalizeProviderId(profile.provider);
+    if (
+      profile.type === "oauth" &&
+      isPendingOAuthRefreshFence(profile) &&
+      !Object.keys(source.credentials ?? {}).some((key) => normalizeProviderId(key) === provider)
+    ) {
+      refreshingProviders.set(provider, [...(refreshingProviders.get(provider) ?? []), id]);
+    }
+  }
+  return {
+    profiles: Object.fromEntries(
+      profiles.map(([id, profile]) => {
+        if (profile.type !== "oauth" || !identifiedOAuth.some(([key]) => key === id)) {
+          return [id, profile];
+        }
+        const {
+          access: _access,
+          refresh: _refresh,
+          expires: _expires,
+          idToken: _idToken,
+          dpop: _dpop,
+          copyToAgents: _copyToAgents,
+          ...account
+        } = profile;
+        return [id, account];
+      }),
+    ),
+    credentials: Object.fromEntries([
+      ...[...refreshingProviders].map(([provider, profileIds]) => [
+        provider,
+        { profileIds: profileIds.toSorted() },
+      ]),
+      ...Object.entries(source.credentials ?? {})
+        .filter(([provider]) => includesProvider(provider))
+        .map(([provider, credential]) => {
+          if (credential.type !== "oauth") {
+            return [provider, credential];
+          }
+          const profileIds = identifiedOAuth
+            .flatMap(([id, profile]) =>
+              profile.type === "oauth" &&
+              normalizeProviderId(profile.provider) === normalizeProviderId(provider) &&
+              profile.access === credential.access &&
+              profile.refresh === credential.refresh &&
+              profile.expires === credential.expires
+                ? [id]
+                : [],
+            )
+            .toSorted();
+          return [provider, profileIds.length ? { profileIds } : credential];
+        }),
+    ]),
+  };
+}
+
 export function hasSamePreparedModelCatalogAuth(
   previous: Pick<PreparedModelCatalogAuth, "authStore" | "credentials"> | undefined,
   next: Pick<PreparedModelCatalogAuth, "authStore" | "credentials">,
@@ -37,56 +109,9 @@ export function hasSamePreparedModelCatalogAuth(
   if (!previous?.credentials || !next.credentials) {
     return false;
   }
-  const identity = (authStore: AuthProfileStore, credentials: Readonly<AuthStorageData>) => {
-    const profiles = Object.entries(authStore.profiles).filter(([, profile]) =>
-      includesProvider(profile.provider),
-    );
-    const identifiedOAuth = profiles.filter(
-      ([, profile]) =>
-        profile.type === "oauth" && hasOAuthIdentity(profile) && !isOAuthRefreshFence(profile),
-    );
-    return {
-      profiles: Object.fromEntries(
-        profiles.map(([id, profile]) => {
-          if (profile.type !== "oauth" || !identifiedOAuth.some(([key]) => key === id)) {
-            return [id, profile];
-          }
-          const {
-            access: _access,
-            refresh: _refresh,
-            expires: _expires,
-            idToken: _idToken,
-            ...account
-          } = profile;
-          return [id, account];
-        }),
-      ),
-      credentials: Object.fromEntries(
-        Object.entries(credentials)
-          .filter(([provider]) => includesProvider(provider))
-          .map(([provider, credential]) => {
-            if (credential.type !== "oauth") {
-              return [provider, credential];
-            }
-            const profileIds = identifiedOAuth
-              .flatMap(([id, profile]) =>
-                profile.type === "oauth" &&
-                normalizeProviderId(profile.provider) === normalizeProviderId(provider) &&
-                profile.access === credential.access &&
-                profile.refresh === credential.refresh &&
-                profile.expires === credential.expires
-                  ? [id]
-                  : [],
-              )
-              .toSorted();
-            return [provider, profileIds.length ? { profileIds } : credential];
-          }),
-      ),
-    };
-  };
   return isDeepStrictEqual(
-    identity(previous.authStore, previous.credentials),
-    identity(next.authStore, next.credentials),
+    preparedModelCatalogAuthIdentity(previous, includesProvider),
+    preparedModelCatalogAuthIdentity(next, includesProvider),
   );
 }
 
@@ -99,7 +124,6 @@ export type ModelServiceTierObservation = {
   responseTier?: string;
 };
 
-/** Selected-account inventory belongs to the prepared generation, not an RPC projector. */
 export type PreparedAccountCatalogAccess = {
   reconcileAuth: (
     authStore: AuthProfileStore,
@@ -122,18 +146,15 @@ export type PreparedAccountCatalogAccess = {
     credential: AuthProfileCredential;
     allowDiscovery: boolean;
     refresh?: boolean;
-    load: () => Promise<readonly ProviderCatalogOutcome[]>;
+    load: (assertCurrent: () => void) => Promise<readonly ProviderCatalogOutcome[]>;
   }) => Promise<{
     outcomes: readonly ProviderCatalogOutcome[];
-    /** Distinguishes an authoritative empty publication from a cold private catalog. */
     hasPublishedCatalog: boolean;
     isCurrent: () => boolean;
   }>;
 };
 
-/** Private auth facts owned by an immutable prepared model generation. */
 type RuntimeAuthBinding = {
-  /** Host-only admission binding; never exposed on public model snapshots. */
   readPolicyConfig?: () => OpenClawConfig;
   store?: AuthProfileStore;
   readUsage?: (store: AuthProfileStore) => AuthProfileStore;
@@ -150,7 +171,6 @@ const authByFullCatalog = new WeakMap<
   }
 >();
 
-// Secret-bearing state stays lifecycle-owned without becoming part of the public snapshot shape.
 export function bindPreparedModelRuntimeAuth(snapshot: object, binding: RuntimeAuthBinding): void {
   runtimeAuth.set(snapshot, { ...runtimeAuth.get(snapshot), ...binding });
 }
@@ -174,7 +194,6 @@ export function getPreparedModelRuntimeAuthLabels(snapshot: object): ModelCatalo
   return labels;
 }
 
-// Auth bindings can outlive publication; do not retain the catalog access scope.
 export function createPreparedModelCatalogUsageReader(
   isCurrent: () => boolean,
   readUsage: (store: AuthProfileStore) => AuthProfileStore,

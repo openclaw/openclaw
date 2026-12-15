@@ -19,7 +19,7 @@ import { readCatalogRoute } from "../../lib/sessions/catalog-read-method.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { catalogMessageId } from "./catalog-message-id.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
-import { ChatPaneTaskSuggestions } from "./chat-pane-task-suggestions.ts";
+import { ChatPaneSharing } from "./chat-pane-sharing.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -30,7 +30,7 @@ function isOutboundSessionShare(key: CatalogSessionKey): boolean {
   return key.catalogId === "openclaw" && key.hostId.startsWith("gateway:");
 }
 
-export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
+export abstract class ChatPaneCatalog extends ChatPaneSharing {
   protected readonly catalogAccess = projectChatFields<{
     route?: {
       catalogId: string;
@@ -46,6 +46,15 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
   private catalogReadPending = false;
   private catalogReadRefreshPending = false;
 
+  private clearCatalogPreviewImage(): void {
+    const preview = this.history.catalogPreviewImage;
+    this.history.catalogPreviewImage = undefined;
+    const state = this.state;
+    if (preview && state?.imageLightbox?.src === `data:image/png;base64,${preview.data}`) {
+      state.handleCloseImage();
+    }
+  }
+
   protected retireCatalogRead(resume = false): void {
     const read = this.catalogRead;
     if (!read) {
@@ -55,8 +64,6 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
       return;
     }
     this.catalogRead = undefined;
-    // Continuation writes share catalogLoadGeneration. Hiding a read must not
-    // retire their adopted-send intent or change the reader's pagination.
     this.catalogReadPending = resume && !read.older;
     this.catalogReadRefreshPending = this.catalogReadPending && read.refresh;
     if (!read.older) {
@@ -79,12 +86,10 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
     if (event === "sessions.catalog.routes.changed") {
       const key = parseCatalogSessionKey(this.state?.sessionKey);
       if (key) {
-        // A replacement can remove the caller's read grant. Retire the old read
-        // and transcript before a foreground or resumed lookup uses the new owner.
         this.retireCatalogRead();
         this.catalogAccess.route = undefined;
         this.history.catalogMessages = [];
-        this.history.catalogPreviewImage = undefined;
+        this.clearCatalogPreviewImage();
         this.history.catalogHost = null;
         this.history.catalogSession = null;
         this.history.catalogCursor = undefined;
@@ -105,7 +110,6 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
     }
     const key = parseCatalogSessionKey(this.state?.sessionKey);
     if (key) {
-      // Recheck provider eligibility without discarding the retained transcript or older pages.
       void this.loadCatalogSession(key, false, !this.history.catalogLoading);
     }
   }
@@ -113,13 +117,11 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
     this.catalogLoadGeneration += 1;
     this.catalogRequestedSessionKey = this.sessionKey;
     this.history.catalogMessages = [];
-    this.history.catalogPreviewImage = undefined;
+    this.clearCatalogPreviewImage();
     this.history.catalogCursor = undefined;
     this.history.catalogSession = null;
     this.history.catalogHost = null;
     this.catalogAccess.route = undefined;
-    // Payload-store entries and their object URLs are reclaimed only by
-    // explicit release; clearing the array alone strands them for the tab.
     releaseChatAttachmentPayloads(state.chatAttachments);
     this.chatState.attachmentInputProps(state).onAttachmentsChange([]);
     state.chatLoading = true;
@@ -251,7 +253,7 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
         this.catalogAccess.route = undefined;
         this.history.catalogSession = null;
         this.history.catalogMessages = [];
-        this.history.catalogPreviewImage = undefined;
+        this.clearCatalogPreviewImage();
         state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
         return false;
       }
@@ -270,19 +272,17 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
         }
         this.history.catalogHost = lookup.host;
         this.history.catalogSession = lookup.session;
-        // Absence is not authority to read cached selection. Keep only the poll
-        // route so a later bounded lookup can recover without reopening the pane.
         if (
           isOutboundSessionShare(key) &&
           (!lookup.session || !lookup.host?.connected || lookup.host.error)
         ) {
           this.history.catalogSession = null;
-          this.history.catalogPreviewImage = undefined;
+          this.clearCatalogPreviewImage();
           state.lastError = t("chat.sessionRoute.catalogShareUnavailable");
           return false;
         }
         if (lookup.session?.previewImageDigest !== this.history.catalogPreviewImage?.digest) {
-          this.history.catalogPreviewImage = undefined;
+          this.clearCatalogPreviewImage();
         }
         if (metadataOnly) {
           return true;
@@ -316,8 +316,6 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
       if (wantImage) {
         this.history.catalogPreviewImage = page.previewImage;
       }
-      // Only accepted pages advance progress. A cancelled read must leave its
-      // cursor reusable instead of falsely exhausting a later retry.
       if (requestedOlderCursor) {
         this.olderCursorsSeen.add(requestedOlderCursor);
       }
@@ -325,9 +323,6 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
         .toReversed()
         .map((item) => this.catalogItemMessage(item))
         .filter((message) => message !== null);
-      // Poll the latest window without dropping already-loaded older history when
-      // the complete retained tail still matches. A gap/rewind replaces it and
-      // adopts the new window's cursor rather than inventing continuity.
       const firstId = refresh && messages.length > 0 ? catalogMessageId(messages[0]) : undefined;
       const overlap = firstId
         ? this.history.catalogMessages.findIndex((message) => catalogMessageId(message) === firstId)
@@ -347,11 +342,6 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
           ? [...this.history.catalogMessages.slice(0, overlap), ...messages]
           : messages;
       const addedMessages = nextMessages.length > this.history.catalogMessages.length;
-      // Exhaust when the cursor cannot make new forward progress: absent, unchanged,
-      // or already visited this session (a provider cycling c1 -> c2 -> c1). Any of
-      // these stops the re-armed observer from looping. An advancing, never-seen
-      // cursor with no newly rendered messages (an entirely filtered/duplicate page)
-      // must keep paging — real older history may sit behind it.
       const olderExhausted =
         older &&
         (!page.nextCursor ||
@@ -374,9 +364,9 @@ export abstract class ChatPaneCatalog extends ChatPaneTaskSuggestions {
     } catch (error) {
       if (isCurrent()) {
         if (older) {
-          this.history.olderError = formatUiError(error);
+          this.history.olderError = { message: formatUiError(error) };
         } else {
-          this.history.catalogPreviewImage = undefined;
+          this.clearCatalogPreviewImage();
           state.lastError = formatUiError(error);
         }
       }

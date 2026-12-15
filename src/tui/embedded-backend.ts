@@ -48,19 +48,11 @@ import {
   resolveAssistantTextInput,
 } from "../gateway/agent-event-assistant-text.js";
 import { resolveEffectiveChatHistoryMaxChars } from "../gateway/chat-display-projection.js";
-import {
-  CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,
-  createChatHistoryActivityProjection,
-  createChatHistoryByteCounter,
-  getMaxChatHistoryMessagesBytes,
-  replaceOversizedChatHistoryMessages,
-} from "../gateway/chat-history-budget.js";
-import { enrichChatHistoryCompactionMarkers } from "../gateway/chat-history-response-page.js";
+import { getMaxChatHistoryMessagesBytes } from "../gateway/chat-history-budget.js";
 import {
   capLiveAssistantText,
   shouldSuppressAssistantEventForLiveChat,
 } from "../gateway/live-chat-projector.js";
-import { readChatHistoryPage } from "../gateway/server-methods/chat-history-pages.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
 import { performGatewaySessionReset } from "../gateway/session-reset-service.js";
@@ -68,7 +60,6 @@ import {
   createSessionRowProjection,
   type SessionRowProjection,
 } from "../gateway/session-row-projection.js";
-import { capArrayByJsonBytes } from "../gateway/session-transcript-readers.js";
 import { projectSessionPatchResult } from "../gateway/session-utils-model.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
@@ -112,6 +103,7 @@ import {
   resolveDeltaPayload,
   resolveTerminalChatState,
 } from "./embedded-chat-projection.js";
+import { readEmbeddedHistoryMessages } from "./embedded-history-messages.js";
 import { ensureEmbeddedHistoryRuntimePluginsLoaded } from "./embedded-history-runtime.js";
 import { enqueuePendingLocalMessage, findQueuedSessionRun } from "./embedded-local-queue.js";
 import {
@@ -177,7 +169,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private unsubscribeConfigWrites?: () => void;
   private sessionProjection?: Promise<SessionRowProjection>;
   private unbindSessionProjection?: () => void;
-  // Store methods await migration and the shared resident session rows.
   private ready: Promise<void> = Promise.resolve();
   private readonly sessionReader = createEmbeddedSessionReader({
     ready: () => this.ready,
@@ -190,17 +181,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
     setEmbeddedMode(true);
     void ensureContextWindowCacheLoaded();
-    // Suppress console output from logError/logInfo that would pollute the TUI.
-    // File logger (getLogger()) still captures everything via logger.ts:35.
     this.previousRuntimeLog = defaultRuntime.log;
     this.previousRuntimeError = defaultRuntime.error;
     defaultRuntime.log = silentRuntime.log;
     defaultRuntime.error = silentRuntime.error;
-    // Keep this synchronous so the shared event bus can isolate listener failures.
     this.unsubscribe = onAgentEvent((evt) => this.handleAgentEvent(evt));
     setEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
     setEmbeddedQuestionBroker(this.questionBroker);
-    // Local mode shares the Gateway's session-store readiness checks.
     this.sessionProjection = (async () => {
       const config = await captureRuntimeConfigAsyncReader()();
       const { runSessionStartupMigration } =
@@ -210,7 +197,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         env: process.env,
         log: embeddedSessionStartupMigrationLog,
       });
-      // Maintenance can retire auth read owners; publish only after it finishes.
       this.unsubscribeConfigWrites = registerConfigWriteListener((event) => {
         this.preparedModelRuntime.publish(event.runtimeConfig);
       });
@@ -251,8 +237,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         }
       }
     }
-    // Abort is a cancellation request, not settlement. Keep the runtime and
-    // session projection alive until every owned run finishes its cleanup.
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
@@ -298,8 +282,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionKey: opts.sessionKey,
       agentId,
     };
-    // Readiness awaits follow synchronous run registration, so the same owned
-    // promise determines both stop admission and the next turn's queue predecessor.
     const sessionRun = findQueuedSessionRun(this.runs, runScope);
     const stopCommand =
       !explicitFollowup && sessionRun !== undefined && isAbortRequestText(opts.message);
@@ -360,7 +342,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
             abortSignal: this.scheduler.signal,
           });
           if (steer.status === "indeterminate") {
-            // Consumed without a confirmed commit: queuing it again could duplicate it.
             throw new Error(steer.errorMessage);
           }
           if (steer.status === "accepted") {
@@ -406,8 +387,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const runPromise = (run.promise = this.runTurn(runId, run, opts));
 
     if (isQueueCommand) {
-      // Queue directives are control-plane mutations. Complete them before
-      // admitting another local prompt so later sends cannot overtake the new mode.
       await runPromise;
     }
 
@@ -458,7 +437,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const max = Math.min(CHAT_HISTORY_MAX_ENTRIES, opts.limit ?? 200);
     const maxHistoryBytes = getMaxChatHistoryMessagesBytes();
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars();
-    const historyPage = await readChatHistoryPage({
+    const { messages, activity } = await readEmbeddedHistoryMessages({
       entry,
       provider: resolvedSessionModel?.provider,
       sessionId,
@@ -471,20 +450,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       offset: undefined,
       messageId: undefined,
     });
-    const normalized = enrichChatHistoryCompactionMarkers(historyPage.messages, entry);
-    const activity = createChatHistoryActivityProjection(normalized, historyPage.activity);
-    const byteCounter = createChatHistoryByteCounter(activity);
-    const perMessageHardCap = Math.min(CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES, maxHistoryBytes);
-    const replaced = replaceOversizedChatHistoryMessages({
-      messages: normalized,
-      byteCounter,
-      maxSingleMessageBytes: perMessageHardCap,
-    });
-    const messages = capArrayByJsonBytes(
-      replaced.messages,
-      maxHistoryBytes - byteCounter.framingBytes(replaced.messages),
-      byteCounter.messageBytes,
-    ).items;
     const newestInFlightRun = [...this.runs.entries()].findLast(
       ([, run]) =>
         !run.question &&
@@ -542,7 +507,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionId,
       messages,
       defaults,
-      activity: messages.flatMap((message) => activity.get(message) ?? []),
+      activity,
       ...(sessionInfo ? { sessionInfo } : {}),
       thinkingLevel,
       fastMode: entry?.fastMode,
@@ -704,8 +669,21 @@ export class EmbeddedTuiBackend implements TuiBackend {
       throw new Error(resolvedModel ? BTW_NO_CONTEXT_MESSAGE : NO_MODEL_CONFIGURED_MESSAGE);
     }
     const timeoutSeconds = timeoutSecondsFromMs(params.timeoutMs);
-    const { runBtwSideQuestion } = await import("../agents/btw.js");
-    const reply = await runBtwSideQuestion({
+    const [{ runSessionSideFork }, { listReadOnlyCoreToolIds }] = await Promise.all([
+      import("../agents/session-side-fork.js"),
+      import("../agents/core-tool-facts.js"),
+    ]);
+    const reply = await runSessionSideFork({
+      owner: "btw",
+      concurrentOwner: true,
+      prompt: { sideQuestion: params.question },
+      tools: [],
+      optionalTools: listReadOnlyCoreToolIds(),
+      requester: {
+        messageChannel: INTERNAL_MESSAGE_CHANNEL,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        senderId: this.localSenderId,
+      },
       cfg,
       agentId: sessionAgentId,
       agentDir: resolveAgentDir(cfg, sessionAgentId),
@@ -728,15 +706,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
       currentChannelId: INTERNAL_MESSAGE_CHANNEL,
       senderId: this.localSenderId,
     });
-    const text = reply?.text?.trim() ?? "";
+    const text = reply.text.trim();
     if (!text) {
       throw new Error("/btw produced no answer.");
     }
-    return {
-      sessionKey: canonicalKey,
-      text,
-      isError: reply?.isError === true,
-    };
+    return { sessionKey: canonicalKey, text };
   }
 
   async getGatewayStatus() {
@@ -1070,7 +1044,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         (snapshot.appendedText !== undefined || run.lastBroadcastText === undefined) &&
         !assistantLiveChatInput.replace
       ) {
-        // Materialize snapshots at presentation cadence, before the TUI parses full messages.
         run.textUpdates ??= createDraftStreamLoop<boolean>({
           throttleMs: 75,
           coalesceInFlight: true,
@@ -1117,7 +1090,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
   }
 
   private async runTurn(runId: string, run: LocalRunState, opts: ChatSendOptions) {
-    // This turn owns its state until finally; stop waits for every owned promise.
     const { controller, queuedAfter } = run;
     try {
       if (queuedAfter) {
@@ -1150,8 +1122,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         delete run.pendingQueue;
       }
       if (queuedAfter) {
-        // A turn may have queued behind another local run while a config write published a new
-        // generation. Recheck at actual model admission so it cannot use stale facts.
         await this.preparedModelRuntime.waitUntilReady();
         if (controller.signal.aborted) {
           this.emitChatTerminal(runId, run, "aborted");
@@ -1178,7 +1148,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
           agentId: run.agentId,
           question: run.question,
           text: result.text,
-          ...(result.isError ? { isError: true } : {}),
         });
         this.emitChatTerminal(runId, run, "final");
         return;
@@ -1191,10 +1160,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
       const result = await agentCommandFromIngress(
         {
-          // The per-message timestamp prefix is applied at the single LLM
-          // boundary (normalizeMessagesForLlmBoundary) from each message's own
-          // timestamp, so the current turn and historical turns carry identical
-          // bytes on the wire. See: https://github.com/openclaw/openclaw/issues/3658
           message,
           sessionKey: canonicalKey,
           agentId,
@@ -1225,7 +1190,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
       if (run.terminalState !== "final") {
         const finalText = payloadText(result?.payloads);
-        // A completed response is authoritative; keep the stream only when it has no final text.
         if (finalText) {
           run.buffer = finalText;
         }
@@ -1250,4 +1214,3 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

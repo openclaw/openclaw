@@ -40,9 +40,9 @@ import {
 const log = createSubsystemLogger("memory/embeddings");
 
 type LmstudioEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl">;
+type EmbeddingPreloadResult = LmstudioPreparedModel | LmstudioModelLoadError | undefined;
 export const DEFAULT_LMSTUDIO_EMBEDDING_MODEL = LMSTUDIO_DEFAULT_EMBEDDING_MODEL;
 
-/** Normalizes LM Studio embedding model refs and accepts `lmstudio/` prefix. */
 function normalizeLmstudioModel(model: string, providerId?: string): string {
   return normalizeEmbeddingModelWithPrefixes({
     model,
@@ -51,7 +51,6 @@ function normalizeLmstudioModel(model: string, providerId?: string): string {
   });
 }
 
-/** Resolves API key (real or synthetic placeholder) from runtime/provider auth config. */
 async function resolveLmstudioApiKey(
   options: MemoryEmbeddingProviderCreateOptions,
   providerId?: string,
@@ -70,7 +69,6 @@ async function resolveLmstudioApiKey(
       agentDir: options.agentDir,
     });
   } catch (error) {
-    // Embeddings can target local LM Studio instances that do not require auth.
     if (/LM Studio API key is required/i.test(formatErrorMessage(error))) {
       return undefined;
     }
@@ -109,10 +107,14 @@ function resolveLmstudioEmbeddingBaseUrl(configuredBaseUrl?: string): string {
   return `${resolveLmstudioInferenceBase(configuredBaseUrl)}${query}`;
 }
 
-/** Creates the LM Studio embedding provider client and preloads the target model before return. */
 export async function createLmstudioEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
 ): Promise<{ provider: MemoryEmbeddingProvider; client: LmstudioEmbeddingClient }> {
+  if (options.dimensions !== undefined) {
+    log.warn(
+      "memory.search.outputDimensionality is not supported by the lmstudio provider; using the model's native dimensions. Remove outputDimensionality to silence this warning.",
+    );
+  }
   const resolvedProvider = resolveConfiguredLmstudioProvider(options);
   const providerConfig = resolvedProvider?.config;
   const providerBaseUrl = providerConfig?.baseUrl?.trim();
@@ -163,7 +165,6 @@ export async function createLmstudioEmbeddingProvider(
     models: [],
     request: providerConfig?.request,
   }).request;
-  // An absent policy opts catalog requests out of LM Studio's guarded transport.
   const ssrfPolicy =
     resolveEmbeddingProviderSsrFPolicy({
       provider: resolvedProvider?.providerId ?? LMSTUDIO_PROVIDER_ID,
@@ -202,8 +203,6 @@ export async function createLmstudioEmbeddingProvider(
             deadlineControl
               ? {
                   ...localServiceTarget,
-                  // The managed service's own readyTimeoutMs covers a cold start; report
-                  // the wait so the memory_search deadline does not consume its budget.
                   onReadinessWait: (waiting: boolean) =>
                     deadlineControl.report(waiting ? "pause" : "resume"),
                 }
@@ -219,15 +218,15 @@ export async function createLmstudioEmbeddingProvider(
     }
   };
 
+  let maxInputTokens: number | undefined;
   const preloadPermits = createPermitPool(1);
   const preloadModel = async (
     signal?: AbortSignal,
     initializeIdentity = false,
-  ): Promise<LmstudioPreparedModel | undefined> => {
+  ): Promise<EmbeddingPreloadResult> => {
     if (providerConfig?.params?.preload === false) {
       return undefined;
     }
-    // Serialize discovery/load, keeping embedding requests themselves concurrent.
     const release = await preloadPermits.acquire({ signal });
     if (!release) {
       throw toErrorObject(signal?.reason, "LM Studio preload aborted");
@@ -247,36 +246,38 @@ export async function createLmstudioEmbeddingProvider(
         });
         if (initializeIdentity) {
           client.model = prepared.modelKey;
+          maxInputTokens = Math.max(1, prepared.contextLength - 4);
         }
         return prepared;
       } catch (error) {
         signal?.throwIfAborted();
-        // Cache identity is frozen at construction, including after a failed load.
-        if (initializeIdentity && error instanceof LmstudioModelLoadError) {
-          client.model = error.resolvedModelKey;
+        const loadError = error instanceof LmstudioModelLoadError ? error : undefined;
+        if (initializeIdentity && loadError) {
+          client.model = loadError.resolvedModelKey;
         }
-        const details = { baseUrl, model: client.model, error: formatErrorMessage(error) };
+        const details = {
+          baseUrl,
+          model: client.model,
+          requestedContextLength: loadError?.attemptedContextLength,
+          error: formatErrorMessage(error),
+        };
         if (initializeIdentity) {
           log.warn("lmstudio embeddings warmup failed; continuing without preload", details);
         } else {
           log.debug("lmstudio embeddings preload failed; continuing without preload", details);
         }
-        return undefined;
+        return loadError;
       }
     } catch (error) {
       throw signal ? toErrorObject(error, "LM Studio model preload failed") : error;
     } finally {
-      // Once admitted, transport cleanup must finish before the service lease is released.
       release();
     }
   };
 
-  // Resolve the canonical embedding/cache identity before returning the provider.
   if (providerConfig?.params?.preload !== false) {
     await withLocalServiceLease(undefined, async () => await preloadModel(undefined, true));
   } else if (model.includes("@")) {
-    // Variant aliases are not accepted by LM Studio's inference routes. Resolve
-    // only the stable wire/cache identity here; JIT still owns the actual load.
     try {
       await withLocalServiceLease(undefined, async () => {
         const discovered = await fetchLmstudioModels({
@@ -287,6 +288,7 @@ export async function createLmstudioEmbeddingProvider(
         });
         if (
           !discovered.reachable ||
+          discovered.invalidModelList ||
           (discovered.status !== undefined && discovered.status >= 400)
         ) {
           client.model = model;
@@ -306,20 +308,22 @@ export async function createLmstudioEmbeddingProvider(
     }
   }
 
-  const remoteProvider = createRemoteEmbeddingProvider({
-    id: LMSTUDIO_PROVIDER_ID,
-    client,
-    errorPrefix: "lmstudio embeddings failed",
-  });
-  const resolveRequestProvider = (prepared: LmstudioPreparedModel | undefined) =>
-    prepared?.instanceId
-      ? createRemoteEmbeddingProvider({
-          id: LMSTUDIO_PROVIDER_ID,
-          // Route only this operation to the prepared instance; cache identity stays canonical.
-          client: { ...client, model: prepared.instanceId },
-          errorPrefix: "lmstudio embeddings failed",
-        })
+  const createRequestProvider = (
+    target: LmstudioEmbeddingClient,
+    errorPrefix = "lmstudio embeddings failed",
+  ) => createRemoteEmbeddingProvider({ id: LMSTUDIO_PROVIDER_ID, client: target, errorPrefix });
+  const remoteProvider = createRequestProvider(client);
+  const resolveRequestProvider = (prepared: EmbeddingPreloadResult) => {
+    if (prepared instanceof LmstudioModelLoadError) {
+      return createRequestProvider(
+        client,
+        `lmstudio embeddings failed (preload requested ${prepared.attemptedContextLength} context tokens)`,
+      );
+    }
+    return prepared?.instanceId
+      ? createRequestProvider({ ...client, model: prepared.instanceId })
       : remoteProvider;
+  };
   const embed: MemoryEmbeddingProvider["embed"] = async (input, callOptions) =>
     await withLocalServiceLease(
       callOptions?.signal,
@@ -335,7 +339,6 @@ export async function createLmstudioEmbeddingProvider(
       return [];
     }
     if (callOptions?.inputType === "query") {
-      // Promise.all rejects before sibling requests settle, so every query keeps its own lease.
       return await Promise.all(inputs.map((input) => embed(input, callOptions)));
     }
     return await withLocalServiceLease(
@@ -350,6 +353,7 @@ export async function createLmstudioEmbeddingProvider(
   };
   const provider: MemoryEmbeddingProvider = {
     ...remoteProvider,
+    maxInputTokens,
     embed,
     embedBatch,
   };

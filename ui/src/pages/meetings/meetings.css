@@ -33,7 +33,8 @@
 
 .transcripts-filters {
   display: grid;
-  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
 }
 
 .transcripts-filters__advanced {
@@ -41,12 +42,6 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
   margin-block-start: var(--space-3);
-}
-
-.transcripts-filters summary,
-.transcripts-source-details {
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
 }
 
 .transcripts-filters input,
@@ -63,7 +58,6 @@
   gap: var(--space-2);
 }
 
-/* Action buttons share the control height of the refresh icon and the filter fields beside them. */
 .transcripts-actions .btn,
 .transcripts-search .btn {
   height: var(--settings-control-height);
@@ -116,7 +110,6 @@
   gap: var(--space-1);
 }
 
-/* Only phones join these two lines; elsewhere they stay separate column items. */
 .meetings-row__people {
   display: contents;
 }
@@ -143,11 +136,12 @@
   position: relative;
 }
 
-.meetings-day .transcripts-list > li::before {
+.meetings-row__title::before {
   content: "";
   position: absolute;
   inset-inline-start: calc(-1 * var(--space-4) - 4px);
-  inset-block-start: 32px;
+  margin-block-start: 0.5lh;
+  transform: translateY(-50%);
   width: 7px;
   height: 7px;
   border-radius: var(--radius-full);
@@ -265,6 +259,8 @@
 
 .transcripts-source-details {
   margin-block: var(--space-3);
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
 }
 
 .transcripts-reader__header h1 {
@@ -301,13 +297,22 @@
 .transcripts-utterance__byline {
   display: flex;
   align-items: baseline;
-  flex-wrap: wrap;
   gap: var(--space-3);
   font-size: var(--control-ui-text-sm);
   color: var(--muted);
 }
 
+.transcripts-utterance__byline time {
+  flex: none;
+}
+
 .transcripts-utterance__byline strong {
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-align: match-parent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-strong);
   font-weight: 600;
 }
@@ -325,7 +330,6 @@
 }
 
 .meetings-notes {
-  /* Reading text keeps macOS stem darkening; app chrome stays antialiased via body. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
@@ -358,20 +362,7 @@
   }
 }
 
-@media (max-width: 400px) {
-  .transcripts-filters__advanced {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* Search and a filter button replace the filter block; Filters renders these at the same query. */
-.transcripts-filters--phone {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2);
-}
-
 .transcripts-filters__search {
-  --settings-control-height: 44px;
   position: relative;
 }
 
@@ -397,9 +388,12 @@
   padding-inline-start: 32px;
 }
 
-.transcripts-filters__trigger,
 .transcripts-page-menu__trigger {
   --settings-control-height: 44px;
+}
+
+.transcripts-filters__trigger,
+.transcripts-page-menu__trigger {
   justify-content: center;
   width: var(--settings-control-height);
   min-width: 0;
@@ -419,38 +413,25 @@
   gap: var(--space-3);
 }
 
-/* The sheet owns the inset. */
+.oc-popover.transcripts-filter-popover:not(.oc-sheet) {
+  --oc-overlay-max-width: min(26rem, calc(100vw - 24px));
+
+  width: min(26rem, calc(100vw - 24px));
+}
+
 .oc-sheet .transcripts-filter-popover__panel {
   width: auto;
   padding: 0;
 }
 
-/* A full date plus its calendar needs more than half of the narrowest phones. */
 .transcripts-filter-popover .transcripts-filters__advanced {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  /* A date label can wrap in wide-glyph themes; the two inputs stay level. */
   align-items: end;
   margin-block-start: 0;
 }
 
 .transcripts-filter-popover .transcripts-filters__advanced > :nth-child(-n + 3) {
   grid-column: 1 / -1;
-}
-
-/* The calendar reads like a select's chevron: same color, stroke, size and inset. */
-.transcripts-filter-popover input[type="date"] {
-  padding-inline-end: 10px;
-}
-
-.transcripts-filter-popover input[type="date"]::-webkit-calendar-picker-indicator {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  background: var(--text-tertiary);
-  opacity: 1;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2v4'/%3E%3Cpath d='M16 2v4'/%3E%3Crect width='18' height='18' x='3' y='4' rx='2'/%3E%3Cpath d='M3 10h18'/%3E%3C/svg%3E")
-    center / contain no-repeat;
 }
 
 .transcripts-filter-popover .transcripts-caption {
@@ -464,7 +445,11 @@
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* The menu sits beside the title instead of on a row of its own. */
+  .transcripts-filters__search,
+  .transcripts-filters__trigger {
+    --settings-control-height: 44px;
+  }
+
   .transcripts-workspace > .content-header.hub-page-header--untabbed {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "title actions";
@@ -480,12 +465,11 @@
     padding-block-start: 0;
   }
 
-  /* The row rail already separates meetings, so the text can sit closer to it. */
   .meetings-day .transcripts-list {
     padding-inline-start: 0;
   }
 
-  .meetings-day .transcripts-list > li::before {
+  .meetings-row__title::before {
     inset-inline-start: -4px;
   }
 
@@ -494,7 +478,6 @@
     border-block-start: 0;
   }
 
-  /* The badge keeps the first line by truncating the source and time beside it. */
   .meetings-row__status {
     display: flex;
     align-items: center;
@@ -512,7 +495,6 @@
     flex: none;
   }
 
-  /* People truncate first; the utterance count stays whole on the same line. */
   .meetings-row__people {
     display: flex;
     gap: var(--space-1);
@@ -537,7 +519,6 @@
     font-size: 22px;
   }
 
-  /* One row with or without Clear search; a long query scrolls inside its field. */
   .transcripts-search {
     flex-wrap: nowrap;
   }
@@ -555,7 +536,6 @@
   }
 }
 
-/* The page header drops its own inset at this width, so the content follows it to the page margin. */
 @media (max-width: 640px) {
   .transcripts-library,
   .transcripts-reader {

@@ -105,7 +105,6 @@ export function createMeetingDurableTranscriptBridge<
           startedAt: session.createdAt,
           metadata: {
             agentId: session.agentId,
-            // The meeting owner supplies this transcript ID.
             sessionIdOrigin: "supplied",
             meetingSessionId: session.id,
             mode: session.mode,
@@ -121,8 +120,6 @@ export function createMeetingDurableTranscriptBridge<
           utteranceCount: 0,
         };
         captures.set(session.id, active);
-        // Start and stop share the session's lifecycle queue, so teardown cannot mark
-        // this published capture closing while initialization awaits.
         const initialize = async () => {
           if (active.initialized) {
             return;
@@ -158,12 +155,8 @@ export function createMeetingDurableTranscriptBridge<
             }
           }
         };
-        // Capture belongs to this plugin instance, not the request that joined.
-        // Enter again per tick so retirement rejects new work before dispatch.
         const timer = runInBackground(() =>
           setInterval(() => {
-            // polling covers both initialize() and capture, so session writes are
-            // single-flight too. A skipped tick is followed within CAPTURE_INTERVAL_MS.
             if (!isEnabled() || active.polling || active.closing) {
               return;
             }
@@ -348,8 +341,6 @@ export function createMeetingDurableTranscriptBridge<
           }
         } finally {
           await summariesStopped;
-          // Final delivery drains before retirement, even if durable finalization
-          // needs recovery. Subscribers no longer receive this capture's audio.
           await tasks.enqueue(session.id, async () => {
             for (const [subscriberSessionId, subscriber] of subscribers) {
               if (subscriber.meetingSessionId !== session.id) {
@@ -452,7 +443,6 @@ export function createMeetingDurableTranscriptBridge<
       }
       return await tasks.enqueue(owner.meetingSessionId, async () => {
         const current = subscribers.get(request.sessionId);
-        // A queued detach must not consume a replacement attachment with the same id.
         if (current !== owner) {
           return { ok: true, sessionId: request.sessionId, stoppedAt: new Date().toISOString() };
         }

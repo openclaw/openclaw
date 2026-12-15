@@ -7,6 +7,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { catalogProvider } from "./session-catalog.fixtures.test-support.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
 
@@ -52,7 +53,8 @@ vi.mock("./session-catalog-provider-access.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-catalog-provider-access.js")>()),
   catalogRegistrationSnapshot: () => ({ providers: [activeProvider] }),
 }));
-const handler = sessionCatalogHandlers["sessions.catalog.startTerminal"]!;
+const method = "sessions.catalog.startTerminal";
+const handler = sessionCatalogHandlers[method]!;
 
 type TerminalTestClient = {
   authenticatedUserProfile?: { profileId: string };
@@ -70,7 +72,7 @@ function startCall(
   const respond = vi.fn();
   const completion = Promise.resolve(
     handler({
-      params,
+      ...gatewayHandlerRequest(method, params),
       respond,
       client,
       context: { getRuntimeConfig: () => config, ...launchContext(), ...contextOverrides },
@@ -131,7 +133,7 @@ describe("sessions.catalog.startTerminal", () => {
         },
       ],
       ErrorCodes.FORBIDDEN,
-      expect.stringContaining('cannot create sessions for agent "main"'),
+      expect.stringContaining('I did not start a session with agent "main"'),
     ],
     [
       "refuses sandboxed agents before requesting a terminal plan",

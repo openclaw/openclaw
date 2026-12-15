@@ -2,11 +2,12 @@ import type { ErrorShape, SessionsPatchParams } from "../../packages/gateway-pro
 import { SessionsPatchMutationSchema } from "../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
+import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
 export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
-  // Target and compare-and-swap fields in a guarded batch are not mutations.
   const fields = Object.entries(patch)
     .filter(
       ([key, value]) =>
@@ -26,7 +27,28 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   return fields.length > 0 && fields.every((field) => field === "icon" || field === "color");
 }
 
+export function resolveSessionSnoozeError(
+  cfg: OpenClawConfig,
+  storeKey: string,
+  entry: SessionEntry,
+  until: number,
+  now: number,
+) {
+  const protectedError = resolveProtectedSessionVisibilityError(cfg, storeKey, "snooze");
+  if (protectedError) {
+    return protectedError;
+  }
+  if (entry.archivedAt !== undefined) {
+    return invalid("cannot snooze an archived session; restore it first").error;
+  }
+  if (!(until > now)) {
+    return invalid("snooze wake time must be in the future").error;
+  }
+  return undefined;
+}
+
 export function applySessionPatchLifecycleFlags(params: {
+  cfg: OpenClawConfig;
   patch: SessionsPatchParams;
   next: SessionEntry;
   existingEntry?: SessionEntry;
@@ -48,7 +70,6 @@ export function applySessionPatchLifecycleFlags(params: {
   }
   if ("archived" in patch) {
     if (patch.archived === true) {
-      // Archived sessions leave the active quick-access set in the same write.
       if (next.archivedAt === undefined) {
         next.archivedAt = now;
         next.archiveReason = "manual";
@@ -71,8 +92,6 @@ export function applySessionPatchLifecycleFlags(params: {
   const pinnable = isPinnableSessionEntry(storeKey, next);
   if (!pinnable) {
     delete next.pinnedAt;
-    delete next.snoozedUntil;
-    delete next.snoozedAt;
   }
   if ("snoozedUntil" in patch) {
     const snoozedUntil = patch.snoozedUntil;
@@ -80,14 +99,9 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.snoozedUntil;
       delete next.snoozedAt;
     } else if (snoozedUntil !== undefined) {
-      if (next.archivedAt !== undefined) {
-        return invalid("cannot snooze an archived session; restore it first").error;
-      }
-      if (!pinnable) {
-        return invalid("cannot snooze a child session; snooze its parent session instead").error;
-      }
-      if (!(snoozedUntil > now)) {
-        return invalid("snooze wake time must be in the future").error;
+      const error = resolveSessionSnoozeError(params.cfg, storeKey, next, snoozedUntil, now);
+      if (error) {
+        return error;
       }
       if (next.snoozedUntil !== snoozedUntil) {
         next.snoozedUntil = snoozedUntil;
@@ -104,7 +118,6 @@ export function applySessionPatchLifecycleFlags(params: {
         return invalid("cannot pin a child session; pin its parent session instead").error;
       }
       next.pinnedAt ??= now;
-      // Pinning promotes the session into the active quick-access set immediately.
       delete next.snoozedUntil;
       delete next.snoozedAt;
     } else {
@@ -114,8 +127,6 @@ export function applySessionPatchLifecycleFlags(params: {
 
   if ("unread" in patch) {
     if (patch.unread === true) {
-      // This timestamp is also the conditional-ack revision. Repeated writes in
-      // one clock tick must still represent distinct manual unread intent.
       next.markedUnreadAt = Math.max(now, (existingEntry?.markedUnreadAt ?? 0) + 1);
     } else {
       next.lastReadAt = now;

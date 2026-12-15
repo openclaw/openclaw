@@ -209,7 +209,6 @@ it("reports host-specific Enterprise credit availability when its display identi
     { login: "enterprise-alice", email: "private-second@example.test" },
   );
   await mergeCanonicalUserProfiles(secondary.id, primary.id);
-  // Refresh the moved account's authenticated binding after the explicit merge.
   await ensureCanonicalEnterpriseGitHubProfile(
     "github:second.ghe.example.test:102",
     "Enterprise Alice",
@@ -300,8 +299,6 @@ it.each(
       const client = createOperatorClient({ profileId: person.id, scopes: [scope] });
       const createAdmission = writerAdmission.createSqliteWorkerOperationAdmission;
       let commitReached = 0;
-      // Keep the real worker transaction and admission guard; change only live caller authority
-      // after the worker has prepared its write and asks to commit it.
       using observation = vi
         .spyOn(writerAdmission, "createSqliteWorkerOperationAdmission")
         .mockImplementation((admit, attachment) =>

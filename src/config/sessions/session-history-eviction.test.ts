@@ -288,8 +288,6 @@ describe("SQLite historical session disk budget", () => {
         loadSessionEntryReadOnly({ sessionKey: `agent:main:bulk-${index}`, storePath }),
       ).toMatchObject({ sessionId: `bulk-${index}-live` });
     }
-    // Planner estimates can remain stale after history-only deletion; its entry
-    // count did not change and transcript readers use session-scoped indexes.
     expect(windowStatistics()).toEqual({ stat: expect.stringMatching(/^130\b/u) });
   });
 
@@ -480,8 +478,6 @@ describe("SQLite historical session disk budget", () => {
 
       expect(result?.removedEntries).toBe(1);
       expect(sessionExists("trajectory-history")).toBe(false);
-      // Trajectory-only sessions carry no transcript; eviction reclaims their
-      // diagnostic telemetry without writing an empty archive artifact.
       expect(readArchiveNames("trajectory-history")).toHaveLength(0);
       expectSessions({ "admitted-history": true, "route-history": true, "live-history": true });
     } finally {
@@ -548,7 +544,6 @@ describe("SQLite historical session disk budget", () => {
       const historyRequests: string[] = [];
       let protectionChanged = false;
       vi.spyOn(reclamation, "runSqliteSessionReclamation").mockImplementation(async (params) => {
-        // Automatic entry planning shares this transport; inject only at the history attempt.
         if (params.plan.kind === "history-eviction") {
           historyRequests.push(params.plan.sessionId);
           if (params.plan.sessionId === "race-old") {
@@ -579,7 +574,6 @@ describe("SQLite historical session disk budget", () => {
       expect(historyRequests).toEqual(["race-old"]);
       expect(protectionChanged).toBe(true);
       expectRetainedHistory("race-old", sessionKey);
-      // An explicit operator delete still owns every generation, even when pinned or archived.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("race-old")).toBe(false);
     },
@@ -619,7 +613,6 @@ describe("SQLite historical session disk budget", () => {
               columns.session_started_at,
               columns.has_optional_references,
             );
-          // Complete the canonical writer's validity settlement for this healthy fixture row.
           writer
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(referringKey);
@@ -644,7 +637,6 @@ describe("SQLite historical session disk budget", () => {
       expect(await enforce()).toMatchObject({ removedEntries: 0 });
       expect(materialization).toHaveBeenCalledOnce();
       expectRetainedHistory("reference-old", sessionKey);
-      // Excluding the deliberately deleted owner must not exclude a surviving reference.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("reference-old")).toBe(true);
       expect(readTranscript("reference-old", referringKey)).not.toEqual([]);
@@ -721,8 +713,6 @@ describe("SQLite historical session disk budget", () => {
   });
 
   it("finishes a budget sweep kicked inside a turn after that turn is stopped", async () => {
-    // Entry writes kick the store-wide sweep from inside turns; stopping the turn must not
-    // cancel the sweep's eviction mutation through the turn's controller context.
     await createHistoricalTranscript({
       content: "kicked " + "x".repeat(64 * 1024),
       nextSessionId: "kicked-live",

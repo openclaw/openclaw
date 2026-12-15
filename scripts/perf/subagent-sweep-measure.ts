@@ -1,12 +1,3 @@
-/**
- * Run with --expose-gc; use --trace-gc-nvp only for a separate promotion pass.
- * Run baseline and candidate in alternating order with separate state/output paths.
- * Residual eligible-history backlog (settled history without obligations is already indexed out):
- * --workload obligations --runs 20000 --operations 100 --yield-ms 0
- * Use --allocation for a separate sampled allocation pass. longestTurn reports
- * setImmediate heartbeat gaps during each pass, including host scheduling delay.
- * --timer --observe-stalls includes timer admission and an active stall observer.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync, writeSync } from "node:fs";
@@ -62,7 +53,6 @@ process.env = {
   OPENCLAW_STATE_DIR: stateDir,
 };
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-// Identify the main isolate before source imports can start a worker.
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
@@ -82,23 +72,14 @@ const unexpected = () => {
 let lifecycleSweeps = 0;
 const sweeper = createSubagentRegistrySweeper({
   runs: subagentRuns,
-  resumedRuns: new Set(),
   clearPendingLifecycleError: unexpected,
-  clearPendingLifecycleTimeout: unexpected,
   sweepPendingLifecycle: () => {
     lifecycleSweeps++;
   },
   completeSubagentRunWithRecovery: unexpected,
   startSubagentAnnounceCleanupFlow: unexpected,
-  completeCleanupBookkeeping: unexpected,
   resumeRequesterSettleWake: unexpected,
   resumePendingRequesterSettlements: () => false,
-  isCleanupOwnerCurrent: unexpected,
-  isTerminalTailActive: () => false,
-  sessionEffectsHostCurrent: unexpected,
-  shouldSuppressSessionEffects: unexpected,
-  shouldEmitEndedHookForRun: unexpected,
-  emitSubagentEndedHookForRun: unexpected,
   callGateway: unexpected,
   cleanupCollectorLaunchResources: unexpected,
   runContextEngineSubagentEnded: unexpected,
@@ -156,13 +137,11 @@ function makeRun(index: number): SubagentRunRecord {
     delete entry.cleanupCompletedAt;
   } else if (workload === "mixed" && index % 10 === 2) {
     composition.futureArchive++;
-    // A deterministic future deadline keeps paired fixtures identical.
     entry.archiveAtMs = Number.MAX_SAFE_INTEGER;
   } else {
     composition.settled++;
   }
   if (workload === "obligations") {
-    // Delivered history can still be the requester's complete-batch witness.
     entry.requesterTurnRunId = "synthetic-requester-turn";
   }
   return immutableSubagentRun(entry);
@@ -185,7 +164,6 @@ function allocation(profile: HeapProfiler.SamplingHeapProfile) {
     bytesPerSweep: totalBytes / operations,
     registryBytes,
     registryBytesPerSweep: registryBytes / operations,
-    // The production idle timer runs once every 60 seconds; this is an extrapolation.
     projectedBytesPerIdleMinute: totalBytes / operations,
     projectedRegistryBytesPerIdleMinute: registryBytes / operations,
   };
@@ -280,7 +258,6 @@ try {
     : undefined;
   assertUnchanged();
   assert.equal(lifecycleSweeps, operations + 100);
-  // Count one separate pass; coverage instrumentation never enters timing/allocation samples.
   await inspector.post("Profiler.enable");
   await inspector.post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
   await sweepOnce();

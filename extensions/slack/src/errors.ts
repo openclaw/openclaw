@@ -51,7 +51,7 @@ export function enrichSlackWebApiError(err: unknown): unknown {
   const message = `${err.message || `An API error occurred: ${code}`}${
     details.length ? ` (${details.join("; ")})` : ""
   }`;
-  return message === err.message ? err : new Error(message);
+  return message === err.message ? err : new Error(message, { cause: err });
 }
 
 function addStringDetail(details: string[], label: string, value: unknown) {
@@ -184,7 +184,6 @@ function formatSlackErrorWithCauses(error: unknown, fallback: string, seen: Set<
     if (seen.has(error)) {
       return "[Circular]";
     }
-    // Error.cause can be cyclic or arbitrarily deep; reporting must not overflow the stack.
     if (seen.size >= MAX_ERROR_CAUSE_DEPTH) {
       return "[Cause chain truncated]";
     }

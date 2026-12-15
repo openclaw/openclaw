@@ -33,8 +33,9 @@ export type ProviderBrowserLoginOptions = {
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
-  /** First run: no chosen model, only an available local one (like a running llama.cpp). */
   firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
+  agents?: OpenClawConfig["agents"];
 };
 
 export const localModelName = "Local fixture model";
@@ -60,6 +61,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
   const authorizations: Array<{ state: string; redirect: string }> = [];
   const codes = new Map<string, string>();
   const requests: string[] = [];
+  const loginAgents: string[] = [];
   let edgeReservation: Awaited<ReturnType<typeof reserveTestPortListener>> | undefined;
   const provider = createServer(
     { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
@@ -79,6 +81,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
               return response.writeHead(400).end("Unexpected callback origin");
             }
             authorizations.push({ state, redirect });
+            loginAgents.push(url.searchParams.get("agent") ?? "");
             response.setHeader("Content-Type", "text/html; charset=utf-8");
             return response.end(
               `<!doctype html><title>Fixture provider</title><h1>Authorize fixture account</h1><form action="/complete"><input type="hidden" name="state" value="${state}"><button>Approve sign-in</button></form>`,
@@ -117,6 +120,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
             json([
               {
                 id: "ready",
@@ -241,6 +245,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
                 model: `${loginProvider}/ready`,
                 modelPolicy: { allow: [`${loginProvider}/*`] },
               },
+          ...options.agents,
         },
         models: {
           catalogRefresh: { enabled: false },
@@ -276,7 +281,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
           slots: { memory: "none" },
         },
       });
-      // Hand off the socket while retaining its safe-port claim across Gateway restarts.
       if (reservation.listener.listening) {
         await reservation.releaseListener();
       }
@@ -315,6 +319,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       baseUrl: `${loginOrigin}/`,
       edgePort,
       requests,
+      loginAgents,
       close,
     };
   } catch (error) {

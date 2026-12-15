@@ -10,7 +10,6 @@ export function homeSessionRequiresConfirmation(
   return cap === "none" || cap === "view";
 }
 
-/** Confirm restricted Home targets before mounting consumers that refresh their descriptor. */
 export async function resolveHomeSession(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello">,
   target: { sessionKey: string; agentId: string; mainKey: string },
@@ -34,7 +33,6 @@ export async function resolveHomeSession(
     });
     return result.ok;
   } catch (error) {
-    // Hidden and missing sessions stay indistinguishable; transport failures remain retryable errors.
     if (
       error instanceof GatewayRequestError &&
       (error.gatewayCode === "INVALID_REQUEST" || error.gatewayCode === "FORBIDDEN")

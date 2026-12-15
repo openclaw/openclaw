@@ -226,7 +226,6 @@ describe("OpenAI-compatible operator run authority", () => {
           assert(authority, "Expected retained membership authority");
           res.destroy();
           req.destroy();
-          // Replacing membership affects a new start, not this admitted child.
           membership.clear();
           const replacement = { ...principal, peerKey: `iroh:${"22".repeat(32)}` };
           membership.set(replacement.peerKey, replacement);
@@ -237,6 +236,46 @@ describe("OpenAI-compatible operator run authority", () => {
           setOpenClawIdTunnelPrincipalResolver(undefined);
           setOpenClawIdTunnelPrincipalLookup(undefined);
         }
+      });
+    },
+  );
+
+  it("carries the authenticated profile into requester-scoped MCP runs", async () => {
+    await withOpenClawTestState({ label: "compat-requester-profile" }, async () => {
+      const fixture = createOperatorRunFixture();
+      fixture.params.requestAuth.user = "visitor@example.test";
+      fixture.params.message = "Use the account of someone-else@example.test";
+      vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+      await runOpenAiCompatibleAgentCommand(fixture.params);
+
+      const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+      expect(options?.runContext?.mcpRequesterProfileId).toBe(fixture.person.id);
+      expect(options?.messageChannel).toBe("webchat");
+      expect(options?.runContext?.accountId).toBeUndefined();
+    });
+  });
+
+  it.each(["missing user", "missing profile", "token", "password"] as const)(
+    "does not invent a personal requester for %s authentication",
+    async (kind) => {
+      await withOpenClawTestState({ label: "compat-requester-missing" }, async () => {
+        const fixture = createOperatorRunFixture();
+        fixture.params.requestAuth.user = "visitor@example.test";
+        if (kind === "missing user") {
+          fixture.params.requestAuth.user = undefined;
+        } else if (kind === "missing profile") {
+          fixture.params.requestAuth.authenticatedUserProfile = undefined;
+        } else {
+          fixture.params.requestAuth.authMethod = kind;
+          fixture.params.requestAuth.operatorRoleActor = { kind: "system" };
+        }
+        vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+        await runOpenAiCompatibleAgentCommand(fixture.params);
+
+        const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+        expect(options?.runContext?.mcpRequesterProfileId).toBeUndefined();
       });
     },
   );
@@ -569,6 +608,15 @@ describe("OpenAI-compatible agent error envelopes", () => {
       502,
       "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       "CERT_REVOKED",
+    ],
+    [
+      new FailoverError("The svc server stopped during startup (exit code 1).", {
+        reason: "route_unavailable",
+        code: "local_service_failed",
+      }),
+      503,
+      "The svc server stopped during startup (exit code 1).",
+      "local_service_failed",
     ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
     [

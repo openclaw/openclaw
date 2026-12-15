@@ -1,19 +1,3 @@
-/**
- * Catalog snapshot owner microbenchmark: 40 agents x 270 immutable entries.
- * Synthetic selection boundary; measures flattening, not Gateway/selection latency.
- * node --import ./scripts/tsx.mjs scripts/perf/session-catalog-entry-snapshot-measure.ts \
- *   --owner-file .local/base-session-catalog-entry-snapshot.ts --iterations 3000 \
- *   --workload cold --mode timing
- * Omit --owner-file for current source. Alternate base/candidate runs; measure
- * allocation separately. Cold publishes a selection change every call; warm
- * retains it. Work-count regression: --mode counts --expect-temporary-arrays 0
- * fails on the cold base (40 per-agent mapped arrays/call), passes direct flattening.
- * Retention: --mode retention --entries-per-agent 112 --expect-retained-catalogs 0
- * retains 65 completed-page instance maps across row revisions. Empty host pages
- * isolate the adoption-token edge: no returned session may retain the full roster.
- * Forced collections run outside timing; this is an owner-boundary measurement,
- * not a live Gateway load test or a measurement of provider enumeration.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -22,6 +6,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -65,7 +50,6 @@ const ownerUrl = new URL(
   import.meta.url,
 );
 const ownerSource = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-// Stub only imports at the selected owner boundary; execute the actual owner source.
 const fixtureUrl = `data:text/javascript,${encodeURIComponent(`
 export const agentIds = Object.freeze(Array.from({length: 40}, (_, i) => 'agent-' + i));
 export let temporaryArrays = 0;
@@ -222,18 +206,12 @@ if (values.mode === "retention") {
     }
   };
   run(100);
-  // Only counting fixtures use Array species; timing/allocation retain ordinary arrays.
   const arraysBefore = fixture.temporaryArrays;
   const inspector = new Session();
   let allocatedBytes: number | undefined;
   const loadStart = loadavg();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   try {
     const cpuStart = process.threadCpuUsage();

@@ -91,18 +91,27 @@ import { closeDefaultRetainedNativeWorkerSource } from "./worker-native-lifecycl
 let pluginCohortSettlementResult: UpdatePluginCohortSettlementResult | undefined;
 
 async function finalizeMigratedUpdate(): Promise<void> {
-  // This executable bypasses CLI bootstrap but owns the same one-shot database work.
   installDatabaseProcessRole("cli-oneshot");
   if (process.argv[2] === "--early-release-recovery") {
-    const recovery = await import("./update-early-release-recovery.js");
-    const { plan, finish } = recovery.readEarlyGitReleaseRecoveryArgs(process.argv.slice(3));
-    const deps = recovery.defaultRunnerDeps();
+    const [
+      {
+        defaultRunnerDeps,
+        finishEarlyGitReleaseRecovery,
+        readEarlyGitReleaseRecoveryArgs,
+        runEarlyGitReleaseRecovery,
+      },
+      { retireRecoveryJob },
+    ] = await Promise.all([
+      import("./update-early-release-recovery.js"),
+      import("./update-early-release-recovery-service.js"),
+    ]);
+    const { plan, finish } = readEarlyGitReleaseRecoveryArgs(process.argv.slice(3));
+    const deps = defaultRunnerDeps(plan);
     if (finish) {
-      await recovery.finishEarlyGitReleaseRecovery(plan, finish, deps);
+      await finishEarlyGitReleaseRecovery(plan, finish, deps);
     } else {
-      // On success the finishing step removed the release this process runs from; nothing more
-      // loads from it. A recovery that did not finish shows as failed in `systemctl --user status`.
-      process.exitCode = (await recovery.runEarlyGitReleaseRecovery(plan, deps)) ? 0 : 1;
+      process.exitCode = (await runEarlyGitReleaseRecovery(plan, deps)) ? 0 : 1;
+      await retireRecoveryJob(plan, deps.run);
     }
     return;
   }
@@ -111,8 +120,6 @@ async function finalizeMigratedUpdate(): Promise<void> {
   if (settlePluginCohort || commitPluginCohort) {
     routeLogsToStderr();
   }
-  // Validation imports this whole candidate graph before activation. The helper
-  // also needs the stable recovery barrel's writer after an actual schema bump.
   if (process.argv[2] === "--check") {
     const { finishUpdateRun } = await import("../cli/daemon-cli.js");
     routeLogsToStderr();
@@ -125,10 +132,7 @@ async function finalizeMigratedUpdate(): Promise<void> {
       const { startEarlyGitReleaseRecovery } =
         await import("./update-early-release-recovery-start.js");
       const recovery = await startEarlyGitReleaseRecovery(early);
-      // The early release updater reports this stderr as the failed check before any change.
       process.stderr.write(`${formatEarlyGitReleaseRefusal(early, recovery)}\n`);
-      // A started recovery moved this release out of the updater's cleanup path. The cleanup
-      // below loads nothing more, because the check opened no database through its owners.
       process.exitCode = 1;
       return;
     }
@@ -148,9 +152,6 @@ async function finalizeMigratedUpdate(): Promise<void> {
     );
     return;
   }
-  // The normal CLI bootstrap retains this native Job. This executable worker
-  // bypasses that bootstrap, so install the same kill-on-close owner before input.
-  // POSIX callers own the detached process group and join its kernel extinction.
   await withCliProcessScope(retainCliProcessJobUntilExit);
   if (
     settlePluginCohort ||
@@ -196,8 +197,6 @@ async function finalizeMigratedUpdate(): Promise<void> {
   // SAFETY: Only the typed parent continuation serializes this private input.
   const input = JSON.parse(text) as MigratedUpdateFinalizationInput;
   if (input.params.opts.json) {
-    // The installed updater forwards this worker's stdout verbatim. Keep diagnostics
-    // on stderr through terminal-history reads and the process's database cleanup.
     routeLogsToStderr();
   }
   if (input.recoveryHandoff) {
@@ -205,7 +204,6 @@ async function finalizeMigratedUpdate(): Promise<void> {
       "Full-state checkpoint recovery is deferred; retained state was left unchanged.",
     );
   }
-  // Engine selection is process-local; restore the updater owner before ledger access.
   await withUpdateDatabaseEngine(process.env, async () => {
     const omittedOperatorTimeout = isOmittedUpdateTimeout(input.params.opts.timeout, input);
     if (omittedOperatorTimeout) {
@@ -232,17 +230,10 @@ async function finalizeMigratedUpdate(): Promise<void> {
             activationTimeoutMs === undefined ? undefined : { activationTimeoutMs },
           );
         }
-        // The shipped v2026.9.3 producer overrides these selectors for worker
-        // scratch, but retains its pre-override environment in the private input.
-        // Restore only this one-shot worker's selectors before resolving the normal
-        // installation lease domain; scratch-local ownership cannot exclude updates.
         const admissionEnv = input.params.ownedManagedUpdateEnv ?? input.params.opts.run?.env;
         if (!admissionEnv) {
           throw new Error("Grantless finalization requires its captured update environment.");
         }
-        // v2026.9.3 update-command-migrated.ts:149–195 sends this grantless handoff.
-        // Its captured meta.root is the lease key; activation can retarget that path.
-        // Only the same installation borrows the waiting parent's lease.
         const meta = input.params.controlPlaneUpdateSentinelMeta;
         const runId = input.params.opts.run?.runId ?? "";
         const scratch = path.dirname(input.resultPath);
@@ -311,7 +302,6 @@ async function finalizeMigratedUpdate(): Promise<void> {
         : { terminalRunId: terminal.runId }),
       executorDelegation: "pid-start-v1",
     };
-    // Private response publication follows executor settlement and terminal history.
     await fs.writeFile(input.resultPath, JSON.stringify(response), { mode: 0o600 });
   });
 }
@@ -332,8 +322,6 @@ async function runDelegatedPostCore(input: DecodedUpdatePostCoreInput): Promise<
   if (input.opts.json) {
     routeLogsToStderr();
   }
-  // Keep the existing handoff directory/metadata, but do not expose completion
-  // to the waiting parent until this executor and every descendant have settled.
   process.env[POST_CORE_UPDATE_RESULT_PATH_ENV] = `${resultPath}.pending`;
   try {
     await withDelegatedUpdateCommandExecutor(
@@ -494,12 +482,6 @@ async function runDelegatedDoctor(input: DecodedUpdateDoctorInput): Promise<void
   );
 }
 
-/**
- * Time the handoff from receipts the previous driver already wrote, so an
- * installed driver that predates this step still yields its start: its last
- * completed row starts the handoff, and this fresh driver ends it before
- * resuming verification. Timing never changes the update outcome.
- */
 function recordDriverHandoff(
   run: NonNullable<UpdateCommandOptions["run"]>,
   result: UpdateRunResult,
@@ -541,9 +523,7 @@ function recordDriverHandoff(
     for (const row of updateRunStepsFromResultStep(step)) {
       recordUpdateRunStep(run.runId, { ...row, startedAtMs, endedAtMs }, run);
     }
-  } catch {
-    // Handoff timing is diagnostic; finalization proceeds without it.
-  }
+  } catch {}
 }
 
 async function finalizeInput(
@@ -561,12 +541,9 @@ async function finalizeInput(
     throw new Error("Update finalization requires its migrated update run.");
   }
   const { requesterAuthority: descriptor, ...runIdentity } = transferredRun;
-  // Shipped parents carry the admitted allowance in the existing step timeout.
   runIdentity.busyTimeoutMs ??= input.params.updateStepTimeoutMs;
   executorFence.assertCurrent();
   const adopted = adoptUpdateRun(runIdentity.runId, runIdentity);
-  // Parent closures cannot cross JSON. The fresh runtime retains identity checks
-  // under its validated original native update lineage.
   const run: NonNullable<UpdateCommandOptions["run"]> = {
     ...runIdentity,
     executorFence,
@@ -625,7 +602,6 @@ async function finalizeInput(
   let exitCode = 0;
   let candidateStartAttempted = false;
   try {
-    // This worker already loaded the candidate; the local flag conveys no authority.
     result = await finishUpdate(
       {
         ...input.params,
@@ -680,7 +656,6 @@ void (async () => {
       }
     }
   }
-  // A rejected drain can retain live SQL work that still needs these services.
   if (databaseOwnersClosed) {
     try {
       await closePostgresPool();

@@ -26,6 +26,7 @@ async function fetchLinkContent(params: {
   signal?: AbortSignal;
 }): Promise<{ content: string; finalUrl: string } | null> {
   const { response, finalUrl, release } = await fetchWithSsrFGuard({
+    outboundHttpFamily: "web-fetch",
     url: params.url,
     timeoutMs: params.timeoutMs,
     mode: GUARDED_FETCH_MODE.STRICT,
@@ -40,7 +41,6 @@ async function fetchLinkContent(params: {
   });
   try {
     if (!response.ok) {
-      // Do not await: a debug-capture tee settles only after its sibling branch cancels.
       void cancelUnreadResponseBody(response);
       throw new Error(`Link fetch failed with HTTP ${response.status}`);
     }
@@ -81,7 +81,6 @@ export async function applyLinkUnderstanding(params: {
     typeof config.maxLinks === "number" && Number.isFinite(config.maxLinks) && config.maxLinks > 0
       ? Math.floor(config.maxLinks)
       : DEFAULT_MAX_LINKS;
-  // Display-only Markdown citations must not trigger link fetches.
   const chunks: string[] = [];
   let cursor = 0;
   for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
@@ -121,7 +120,6 @@ export async function applyLinkUnderstanding(params: {
   }
 
   const outputs: string[] = [];
-  // Fetch honors the global timeout, or the slowest configured processor.
   const timeoutMs =
     config.timeoutSeconds != null
       ? resolveTimeoutMs(config.timeoutSeconds, DEFAULT_LINK_TIMEOUT_SECONDS)
@@ -168,7 +166,6 @@ export async function applyLinkUnderstanding(params: {
         const args = entry.args ?? [];
         const name = (command.split(/[\\/]/).pop() ?? command).toLowerCase();
         if ((name === "curl" || name === "wget") && args.some(isLinkUrlTemplate)) {
-          // Guarded fetch already supplied content for these fetch-only entries.
           output = fetched.content;
           break;
         }
@@ -186,7 +183,6 @@ export async function applyLinkUnderstanding(params: {
           ),
           input: fetched.content,
           signal: params.signal,
-          // Processor descendants share the reply's cancellation lifetime.
           killProcessTree: true,
           env: { OPENCLAW_LINK_FINAL_URL: fetched.finalUrl, OPENCLAW_LINK_URL: url },
         });
@@ -229,8 +225,12 @@ export async function applyLinkUnderstanding(params: {
     const base = (body ?? "").trim();
     return base ? `${base}\n\n${suffix}` : suffix;
   };
-  // Preserve channel/media preparation independently from the transport body.
   params.ctx.agentText = enrich(params.ctx.agentText ?? params.ctx.BodyForAgent ?? params.ctx.Body);
   params.ctx.Body = enrich(params.ctx.Body);
+  if (params.ctx.MediaUnderstandingTranscriptText !== undefined) {
+    params.ctx.MediaUnderstandingTranscriptText = enrich(
+      params.ctx.MediaUnderstandingTranscriptText,
+    );
+  }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
 }

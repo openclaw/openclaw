@@ -16,6 +16,7 @@ import {
 } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerPlacementIdleSweep } from "./placement-idle-sweep.js";
+import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { placementClaim, placementSource } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
@@ -26,6 +27,7 @@ support.setupWorkerEnvironmentServiceSuite();
 it.each([
   { operation: "reclaim", failure: "timeout" },
   { operation: "move", failure: "rejection" },
+  { operation: "move", failure: "supervisor-disconnect" },
   { operation: "recovery", failure: "rejection" },
   { operation: "reclaim", failure: "reconciliation" },
   { operation: "reclaim", failure: "resume-owner-close" },
@@ -139,8 +141,6 @@ it.each([
       executionMode: "worker-turn",
       expectedBuild: build,
     });
-    // Keep transfer/apply outside this lifecycle proof; the real tunnel owns quiescence
-    // and its captured authority, and the real provider lifecycle fences that owner.
     const workspace = await harness.environments.startTunnel({
       environmentId,
       ownerEpoch: attached.ownerEpoch,
@@ -164,7 +164,11 @@ it.each([
     const providerPending = createDeferred();
     const destroyStarted = createDeferred();
     const destroy = vi.fn(async () => {});
-    if (failure !== "reconciliation" && failure !== "resume-owner-close") {
+    if (
+      failure !== "reconciliation" &&
+      failure !== "resume-owner-close" &&
+      failure !== "supervisor-disconnect"
+    ) {
       destroy.mockImplementationOnce(async () => {
         destroyStarted.resolve();
         if (failure === "timeout") {
@@ -208,7 +212,9 @@ it.each([
     );
     invoke.mockClear();
     vi.mocked(harness.environments.startTunnel).mockClear();
-    // SQLite workers compare cross-thread monotonic deadlines; fake only the provider timer.
+    if (failure === "supervisor-disconnect") {
+      transport.listCurrentNodes = async () => [];
+    }
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const result = (
       operation === "recovery"
@@ -222,6 +228,50 @@ it.each([
             })
     ).catch((error: unknown) => error);
     try {
+      if (failure === "supervisor-disconnect") {
+        const outcome = await result;
+        expect(outcome).toMatchObject({
+          name: "WorkerTunnelOwnerDisconnectedError",
+          message: expect.stringContaining("Reconnect the original device"),
+        });
+        const intent = await placements.getPlacementMoveAsync(active.sessionId);
+        expect(intent).toBeDefined();
+        if (!intent) {
+          throw new Error("Disconnected move lost its retry intent");
+        }
+        const projected = projectWorkerPlacementMove(intent);
+        expect(projected.error).toContain("Reconnect");
+        expect(projected.retry).toEqual({
+          expected: placementSource(active),
+          target: { kind: "gateway" },
+        });
+        if (!projected.retry) {
+          throw new Error("Disconnected move did not project a retry");
+        }
+        const retry = {
+          ...REQUEST,
+          source: projected.retry.expected,
+          target: projected.retry.target,
+        };
+        await expect(coordinated.move(retry)).rejects.toThrow("Reconnect");
+        expect(placements.get(active.sessionId)).toMatchObject({
+          state: "draining",
+          turnClaim: null,
+          workspaceBaseManifestRef: MANIFEST_REF,
+        });
+        expect(destroy).not.toHaveBeenCalled();
+        expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+
+        transport.listCurrentNodes = async () => nodes;
+        await expect(coordinated.move(retry)).resolves.toMatchObject({ state: "local" });
+        expect(placements.get(active.sessionId)).toMatchObject({
+          state: "local",
+          workspaceBaseManifestRef: null,
+        });
+        expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
+        expect(destroy).toHaveBeenCalledOnce();
+        return;
+      }
       if (failure === "resume-owner-close") {
         const outcome = await result;
         expect(closingOwner).toBeDefined();

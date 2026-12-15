@@ -1,3 +1,21 @@
+:is(.systems-desktop .desktop-toolbar, openclaw-desktop-panel .desktop-touch-toolbar)
+  select.desktop-sizing {
+  display: inline-block;
+  width: max-content;
+  min-width: 88px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+:is(.systems-desktop .desktop-toolbar, openclaw-desktop-panel .desktop-touch-toolbar)
+  .desktop-sizing::after {
+  display: block;
+  height: 0;
+  visibility: hidden;
+  content: attr(data-sizing-labels);
+  white-space: pre;
+  letter-spacing: normal;
+}
+
 openclaw-desktop-panel {
   .desktop-apps {
     display: flex;
@@ -124,9 +142,16 @@ openclaw-desktop-panel {
     border-bottom: 1px solid var(--border);
   }
   .desktop-toolbar--connection {
+    container-type: inline-size;
     flex-wrap: wrap;
     min-height: 42px;
     gap: 12px;
+  }
+  @container (max-width: 640px) {
+    .desktop-toolbar--connection .desktop-app-button__label,
+    .desktop-toolbar--connection .desktop-audio-label {
+      display: none;
+    }
   }
   .desktop-toolbar__spacer {
     flex: 1;
@@ -410,6 +435,16 @@ openclaw-desktop-panel {
     font: inherit;
     font-size: 12px;
   }
+  .desktop-source-retry {
+    min-height: 36px;
+    padding-inline: 16px;
+    font-size: var(--control-ui-text-md, 14px);
+  }
+  @media (pointer: coarse) {
+    .desktop-source-retry {
+      min-height: 44px;
+    }
+  }
   .desktop-presentation--desktop .desktop-picker:has(> openclaw-panel-empty-state),
   .desktop-presentation--mobile .desktop-picker:has(> openclaw-panel-empty-state) {
     padding: 0;
@@ -476,7 +511,6 @@ openclaw-desktop-panel {
     width: 14px;
     height: 14px;
   }
-  /* The shared empty-state owner supplies Portal's placement; Desktop owns its copy gaps. */
   .desktop-status-surface--anchored {
     padding: 0;
     align-items: stretch;
@@ -711,10 +745,12 @@ openclaw-desktop-panel {
     overflow: hidden;
     max-width: 100%;
     color: var(--muted);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .desktop-session[data-identifier="true"] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .desktop-note {
     padding: 7px 12px;
@@ -791,7 +827,6 @@ openclaw-desktop-panel {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Machine IDs share long prefixes. Clip the start, not the identifying end. */
   .desktop-environment__label[data-identifier="true"],
   .desktop-environment__qualifier {
     direction: rtl;
@@ -822,7 +857,6 @@ openclaw-desktop-panel {
     inset: 0;
     background: var(--bg);
   }
-  /* View-only affordance: clicking anywhere on the desktop takes control. */
   .desktop-stage__take-control {
     position: absolute;
     inset: 0;
@@ -836,9 +870,6 @@ openclaw-desktop-panel {
     outline-offset: -2px;
   }
 
-  /* The inset sizes this to the viewport on its own. Do not reintroduce viewport
-     height units: Android WebView hosts the Control UI in a container that
-     resolves dvh/vh/svh/lvh to 0, which collapses the viewer to a blank page. */
   .desktop-document {
     position: fixed;
     inset: 0;
@@ -935,11 +966,12 @@ openclaw-desktop-panel {
     .desktop-touch-toolbar {
       display: grid;
       width: calc(100% - 24px);
-      grid-template-columns: repeat(3, minmax(44px, 1fr));
+      grid-template-columns: minmax(44px, 1fr) minmax(max-content, 1fr) minmax(44px, 1fr);
     }
-    .desktop-touch-toolbar .desktop-sizing {
+    .desktop-document .desktop-touch-toolbar select.desktop-sizing {
       box-sizing: border-box;
-      width: 100%;
+      width: auto;
+      justify-self: stretch;
     }
   }
 }

@@ -116,7 +116,6 @@ it("normalizes providers, trims profiles, and clamps the timeout", async () => {
       timeoutMs: 5_000,
     }),
   });
-  // Test access sends no output cap, so reasoning models can answer.
   expect(mocks.runAuthProbes.mock.calls[0]?.[0].options).not.toHaveProperty("maxTokens");
 });
 

@@ -60,7 +60,6 @@ it("retains guarded defaults and configured observers across native SDK loading"
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected real fetch"));
   try {
-    // The process-wide host may retain another module copy; verify its guard, not function identity.
     const retiredAuthority = new Error("Provider credential owner retired");
     const guardedFetch = originalHost.buildModelFetch(
       attachProviderAuthAuthority(model, () => {
@@ -80,7 +79,6 @@ it("retains guarded defaults and configured observers across native SDK loading"
     fs.writeFileSync(plugin, `module.exports = require("openclaw/plugin-sdk/llm");`);
     const load = createPluginModuleLoader({ tryNative: true, pluginSdkResolution: "src" });
     const sdk = load(plugin) as typeof import("../plugin-sdk/llm.js");
-    // Check before invoking the fetch port: a regression must never send a real request.
     expect(getDefaultAiTransportHost().buildModelFetch).toBe(buildModelFetch);
     const response = await sdk.complete(
       model,

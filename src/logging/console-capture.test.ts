@@ -1,4 +1,3 @@
-// Console capture tests cover intercepting and restoring console output.
 import { Console } from "node:console";
 import fs from "node:fs";
 import { Writable } from "node:stream";
@@ -26,7 +25,10 @@ import {
 } from "./console.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import { applyLoggingConfig, flushLogger, resetLogger, setLoggerOverride } from "./logger.js";
-import { loggingState } from "./state.js";
+import { redactText } from "./redact.js";
+import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
+import { loggingState, withoutFileLogging } from "./state.js";
 import { createSubsystemLogger } from "./subsystem.js";
 import {
   captureConsoleSnapshot,
@@ -52,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetSecretRedactionRegistryForTest();
   restoreConsoleSnapshot(snapshot);
   loggingState.consolePatched = false;
   loggingState.forceConsoleToStderr = false;
@@ -66,6 +69,38 @@ afterEach(() => {
 
 afterAll(async () => {
   await logPathTracker.cleanup();
+});
+
+it("projects a later edit after overlapping, nested and touching spans", () => {
+  const source = "0123456789 | tail";
+  const spans = [
+    [0, 6],
+    [1, 3],
+    [4, 8],
+    [8, 10],
+  ] as const;
+  const actual = redactText(
+    source,
+    [
+      {
+        source: "synthetic spans",
+        *exec(input) {
+          for (const [start, end] of spans) {
+            yield {
+              match: input.slice(start, end),
+              groups: [],
+              input,
+              offset: start,
+              replacement: "#",
+            };
+          }
+        },
+      },
+      /tail/g,
+    ],
+    { independentPatterns: [] },
+  );
+  expect(actual).toBe("***# | ***");
 });
 
 describe("enableConsoleCapture", () => {
@@ -124,6 +159,28 @@ describe("enableConsoleCapture", () => {
     expect(console.log("hello")).toBeUndefined();
   });
 
+  it("prints scoped diagnostics while concurrent runtime logs still reach the file", async () => {
+    const file = tempLogPath();
+    setLoggerOverride({ level: "info", file });
+    const stderr = vi.fn();
+    console.error = stderr;
+    enableConsoleCapture();
+
+    const proceed = createDeferredCore();
+    const preview = withoutFileLogging(async () => {
+      await proceed.promise;
+      console.error("Preview diagnostic");
+    });
+    console.error("Runtime diagnostic");
+    proceed.resolve();
+    await preview;
+    await flushLogger();
+
+    expect(stderr).toHaveBeenCalledWith("Preview diagnostic");
+    const records = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+    expect(records.map((line) => JSON.parse(line).message)).toEqual(["Runtime diagnostic"]);
+  });
+
   it("swallows EIO from original console writes", () => {
     setLoggerOverride({ level: "info", file: tempLogPath() });
     console.log = () => {
@@ -141,30 +198,6 @@ describe("enableConsoleCapture", () => {
     enableConsoleCapture();
     console.warn("12:34:56 [exec] hello");
     expect(warn).toHaveBeenCalledWith("12:34:56 [exec] hello");
-  });
-
-  it.each(["json", "compact"] as const)("formats %s console passthrough output", (consoleStyle) => {
-    setLoggerOverride({
-      level: consoleStyle === "json" ? "silent" : "info",
-      file: tempLogPath(),
-      consoleLevel: "info",
-      consoleStyle,
-    });
-    const warn = vi.fn();
-    console.warn = warn;
-    enableConsoleCapture();
-
-    console.warn("tool failed", { attempt: 1 });
-
-    expect(warn).toHaveBeenCalledTimes(1);
-    if (consoleStyle === "json") {
-      expect(JSON.parse(String(mockCall(warn)[0]))).toMatchObject({
-        level: "warn",
-        message: "tool failed { attempt: 1 }",
-      });
-    } else {
-      expect(warn).toHaveBeenCalledWith("tool failed { attempt: 1 }");
-    }
   });
 
   it("does not rewrap structured subsystem output", () => {
@@ -461,6 +494,79 @@ describe("enableConsoleCapture", () => {
     expect(line).toContain("Authorization: Bearer");
     expect(line).not.toContain(secret);
   });
+
+  it.each(["compact", "json"] as const)(
+    "keeps credential masking with custom console redaction patterns in %s output",
+    (consoleStyle) => {
+      registerSecretValueForRedaction("registered-console-fixture");
+      applyLoggingConfig({ redactPatterns: ["sk-.*"] });
+      setLoggerOverride({ level: "silent", consoleStyle, consoleLevel: "trace" });
+      const log = vi.fn();
+      console.log = log;
+      enableConsoleCapture();
+
+      const vendorToken = "ghp_fakeconsolefixture";
+      console.log(
+        [
+          "Authorization: Bearer fake-bearer",
+          "Proxy-Authorization: Basic ZmFrZTpwYXNz",
+          '{"authorization":"Bearer fake-json"}',
+          "x-openclaw-token: fake-gateway",
+          "token=fake-assignment",
+          "openclaw --token fake-option",
+          "openclaw --token registered-console-fixture",
+          "https://bot:fake-password@example.test/?token=fake-query",
+          "https://api.telegram.org/bot123456789:FAKE_not_a_real_bot_token/getMe",
+          "vendor " + vendorToken,
+          "custom sk-canary",
+        ].join("\n"),
+      );
+
+      const line = String(mockCall(log)[0]);
+      expect(consoleStyle === "json" ? JSON.parse(line).message : line).toBe(
+        [
+          "Authorization: Bearer ***",
+          "Proxy-Authorization: Basic ***",
+          '{"authorization":"***"}',
+          "x-openclaw-token: ***",
+          "token=***",
+          "openclaw --token ***",
+          "openclaw --token ***",
+          "https://bot:***@example.test/?token=***",
+          "https://api.telegram.org/bot123456…oken/getMe",
+          "vendor " + vendorToken,
+          "custom ***",
+        ].join("\n"),
+      );
+    },
+  );
+
+  it.each(["compact", "json"] as const)(
+    "preserves matching context for both custom and built-in console patterns in %s output",
+    (consoleStyle) => {
+      applyLoggingConfig({
+        redactPatterns: [
+          "Authorization: Bearer fake-bearer; marker=([a-z-]+)",
+          "x-openclaw-token",
+          "(fake-overlap suffix)",
+          "tag=(internal)",
+        ],
+      });
+      setLoggerOverride({ level: "silent", consoleStyle, consoleLevel: "trace" });
+      const log = vi.fn();
+      console.log = log;
+      enableConsoleCapture();
+
+      console.log(
+        "Authorization: Bearer fake-bearer; marker=fake-marker\nx-openclaw-token: fake-token\n--token fake-overlap suffix\nx-pomerium-jwt-assertion=fake&%72egion=west&region=west&tag=internal",
+      );
+
+      const line = String(mockCall(log)[0]);
+      expect(consoleStyle === "json" ? JSON.parse(line).message : line).toBe(
+        "Authorization: Bearer ***; marker=***\n***: ***\n--token ***\nx-pomerium-jwt-assertion=***&%72egion=west&region=west&tag=***",
+      );
+    },
+  );
 
   it("redacts credentials when timestamp prefixing console output", () => {
     setLoggerOverride({ level: "info", file: tempLogPath() });

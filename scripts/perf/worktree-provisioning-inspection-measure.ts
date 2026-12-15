@@ -1,12 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-inspection-measure.ts
- *   --root /scratch/inspection --seed
- * Alternate --base-file .local/lane2391/inspection-base.ts and current source; --estimate includes sizes.
- * --profile is an output prefix. One sample/process, natural warm caches; import/seed/verification excluded.
- * Two A/A controls then five AB pairs: identical paths/bytes, lower median/p95 wall time and Git spawns,
- * no >20% CPU/allocation regression. Sampled allocation includes collected objects; Linux includes child CPU.
- * Native Git/fs owner only, no Gateway. Other OSes report process CPU. Synthetic 65,880 × 33,333 bytes.
- */
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import * as fixture from "./worktree-provisioning-dependency-fixture.js";
 const { values } = parseArgs({
   options: {
@@ -72,12 +64,7 @@ if (values.seed) {
       return ((Number(fields[13]) + Number(fields[14])) * 1000) / ticks;
     };
     const exact = Number.isFinite(getHeapStatistics().total_allocated_bytes);
-    profiler.connect();
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 65536,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(profiler, 65536);
     if (values.profile) {
       await profiler.post("Profiler.enable");
       await profiler.post("Profiler.start");

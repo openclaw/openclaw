@@ -128,7 +128,13 @@ export function createTelegramCallbackRouter({
     }
 
     try {
-      const callbackMessage = callback.message;
+      const callbackMessage =
+        callback.message?.chat.type === "channel"
+          ? {
+              ...callback.message,
+              chat: { ...callback.message.chat, type: "supergroup" as const },
+            }
+          : callback.message;
       if (!data || !callbackMessage) {
         return;
       }
@@ -139,8 +145,6 @@ export function createTelegramCallbackRouter({
       const hasReservedModelPrefix = data.startsWith("mdl1~");
       const hasReservedOpaquePrefix = hasTelegramOpaqueCallbackPrefix(data);
       const opaqueCallbackData = parseTelegramOpaqueCallbackData(callback.data?.trimStart());
-      // Agent-authored values stay data even when slash-prefixed; commands use action.type "command".
-      // Agent buttons already delivered by v2026.11.5 continue as their marked value.
       const agentCallbackData = parseTelegramAgentCallbackData(data) ?? data;
       const agentCallbackText = agentControlText(agentCallbackData);
       const hasReservedTypedPrefix = hasReservedOpaquePrefix || agentCallbackText !== undefined;
@@ -166,8 +170,6 @@ export function createTelegramCallbackRouter({
         inlineButtonsScope === "off" ||
         (inlineButtonsScope === "dm" && isGroup) ||
         (inlineButtonsScope === "group" && !isGroup);
-      // Runtime controls retain their authorization after inline-button capability changes.
-      // Stale typed controls cross this gate only to render their terminal result.
       if (
         !isRuntimeControlCallback &&
         inlineButtonsUnavailable &&
@@ -221,22 +223,26 @@ export function createTelegramCallbackRouter({
           }
         }
       };
+      const callbackKeyboard = callbackMessage.reply_markup?.inline_keyboard ?? [];
+      const callbackDataOnMessage = callbackKeyboard.some((row) =>
+        row.some((button) => "callback_data" in button && button.callback_data === callback.data),
+      );
       const terminalizeUnavailableCallback = async () => {
+        if (callbackKeyboard.length > 0 && !callbackDataOnMessage) {
+          logVerbose("telegram: ignoring typed callback whose data is not on the pressed message");
+          return;
+        }
         logVerbose("telegram: typed callback unavailable (handler missing or payload invalid)");
         await clearRoutedCallbackButtons();
         await actions.replyToCallbackChat("This action is no longer available.");
       };
 
-      if (
+      const unavailableTypedCallback =
         inlineButtonsUnavailable &&
         ((nativeCallbackCommand && !legacyApprovalCallback) ||
           hasReservedTypedPrefix ||
-          hasReservedModelPrefix)
-      ) {
-        await terminalizeUnavailableCallback();
-        return;
-      }
-      if (nativeCallbackCommand && nativeCommandCallbackDispatcher) {
+          hasReservedModelPrefix);
+      if (!unavailableTypedCallback && nativeCallbackCommand && nativeCommandCallbackDispatcher) {
         const dispatch = await nativeCommandCallbackDispatcher({
           botUser: ctx.me,
           callbackQuery: callback,
@@ -254,7 +260,7 @@ export function createTelegramCallbackRouter({
         : !isGroup || (!isRuntimeControlCallback && inlineButtonsScope === "allowlist")
           ? "callback-allowlist"
           : "callback-scope";
-      const senderAuthorization = await authorizeTelegramEventSender({
+      const senderIngress = await authorizeTelegramEventSender({
         chatId,
         chatTitle: callbackMessage.chat.title,
         isGroup,
@@ -262,7 +268,11 @@ export function createTelegramCallbackRouter({
         mode: authorizationMode,
         context: eventAuthContext,
       });
-      if (!senderAuthorization) {
+      if (!senderIngress) {
+        return;
+      }
+      if (unavailableTypedCallback) {
+        await terminalizeUnavailableCallback();
         return;
       }
 
@@ -290,6 +300,7 @@ export function createTelegramCallbackRouter({
         await handleTelegramQuestionCallback({
           callback: typedQuestionCallback,
           cfg: runtimeCfg,
+          accountId,
           senderId,
           feedback: async (text, mode) =>
             await sendTelegramQuestionFeedback({
@@ -327,6 +338,7 @@ export function createTelegramCallbackRouter({
           isGroup,
           isForum,
           storeAllowFrom,
+          channelIngress: senderIngress,
           actions,
           messageRuntime,
           authorizeCallback,
@@ -447,9 +459,15 @@ export function createTelegramCallbackRouter({
             ].join("\n"),
           });
         };
-        const { byProvider, providers, resolvedDefault: activeResolvedDefault } = modelData;
+        const {
+          byProvider,
+          providers,
+          providerNames,
+          resolvedDefault: activeResolvedDefault,
+        } = modelData;
         const providerInfos: ProviderInfo[] = providers.map((provider) => ({
           id: provider,
+          name: providerNames?.get(provider),
           count: byProvider.get(provider)?.size ?? 0,
         }));
         const showChangedModelPicker = () =>
@@ -611,9 +629,7 @@ export function createTelegramCallbackRouter({
         return;
       }
 
-      const hasCallbackInlineKeyboard =
-        (callbackMessage.reply_markup?.inline_keyboard?.length ?? 0) > 0;
-      if (hasCallbackInlineKeyboard) {
+      if (callbackDataOnMessage) {
         await clearRoutedCallbackButtons();
       }
       const syntheticMessage = buildSyntheticTextMessage({
@@ -633,6 +649,7 @@ export function createTelegramCallbackRouter({
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
           messageIdOverride: callback.id,
+          channelIngressResolvers: [senderIngress],
         },
       });
     } catch (err) {

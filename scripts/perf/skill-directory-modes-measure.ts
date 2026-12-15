@@ -1,17 +1,3 @@
-/**
- * Skill directory permission admission, with synthetic 40-skill trees.
- * node --import ./scripts/tsx.mjs scripts/perf/skill-directory-modes-measure.ts \
- *   --owner /checkout/src/skills/loading/skill-directory-modes.ts --mode copy
- * Repeat alternating base/candidate (>=5 each); sample allocations separately
- * with --allocations. copy visits 4,000 already-writable directories, as sync's
- * per-directory copy path does; cleanup traverses 40 trees of 26 directories
- * twice. Fixture creation and warmup are excluded. --mode repair also seals
- * those trees before traversal. No Gateway/model or production state is used.
- * Reports process/main-thread CPU, sampled allocations (including collected
- * objects), GC, event-loop delay, synchronous descriptor opens and host load.
- * synchronousOpens counts Node openSync calls, not native-internal opens.
- * Small tail sample counts are descriptive; max loop delay includes host pauses.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -100,7 +86,6 @@ try {
     if (values.mode === "copy") {
       for (let index = 0; index < 4000; index++) {
         const directory = directories[index % directories.length]!;
-        // The copy owner awaits filesystem work before each directory admission.
         const stat = await fsp.lstat(path.join(fixture, directory));
         await ensure(boundary, directory, undefined, stat.mode);
       }

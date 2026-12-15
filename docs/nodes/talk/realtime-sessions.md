@@ -8,6 +8,11 @@ title: "Talk realtime sessions and delegation"
 sidebarTitle: "Realtime sessions"
 ---
 
+In the browser Control UI, select **Tap to talk** in the empty **New Session**
+composer to create a Gateway session with the selected settings and start Talk
+without sending a first message. If you select a cloud or device placement,
+start the session with a message or attachment and use Talk from the chat.
+
 ## Split speech in the browser
 
 With `talk.realtime.mode: "stt-tts"`, browser Talk uses separate transcription,

@@ -6,6 +6,7 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { isLegacyToolOutputUnavailable } from "../../../lib/chat/tool-output-text.ts";
 import { toolOutputSourceLabel, formatToolOutput } from "../../../lib/chat/tool-output.ts";
+import { downloadHref } from "../../../lib/download.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { JSX } from "../../../types/solid-elements.d.ts";
 import type {
@@ -27,15 +28,13 @@ type Props = {
 
 export function ChatToolOutput(props: Props) {
   const [retry, setRetry] = createSignal(0);
-  const target = createMemo(() => ({
-    content: props.content,
-    epoch: props.connectionEpoch,
-    loader: props.loadFullMessage,
-    retry: retry(),
-  }));
+  const target = createMemo(
+    () => [props.content, props.connectionEpoch, props.loadFullMessage, retry()] as const,
+    { equals: (a, b) => a.every((value, index) => value === b[index]) },
+  );
   const lifetime = createMemo(
     () => {
-      const { content, epoch, loader, retry: attempt } = target();
+      const [content, epoch, loader, attempt] = target();
       return [content?.sessionKey, content?.agentId, content?.card.id, epoch, loader, attempt];
     },
     { equals: (a, b) => a.every((value, index) => value === b[index]) },
@@ -51,10 +50,7 @@ export function ChatToolOutput(props: Props) {
       url = URL.createObjectURL(
         new Blob([card.outputText ?? ""], { type: "text/plain;charset=utf-8" }),
       );
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "tool-output.txt";
-      anchor.click();
+      downloadHref(url, "tool-output.txt");
     } catch {
       setDownloadFailed(true);
     } finally {
@@ -125,7 +121,7 @@ export function ChatToolOutput(props: Props) {
   }
   function Read(resource: { target: ReturnType<typeof target> }) {
     const output = createMemo(async (): Promise<OutputResult> => {
-      const { content, loader } = resource.target;
+      const [content, , loader] = resource.target;
       if (!content) {
         return { state: "idle", card: null };
       }

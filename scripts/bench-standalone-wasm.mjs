@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Small dependency workloads only: never compiles or starts OpenClaw.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -45,8 +44,6 @@ const matrix = packageRoot(
 );
 const tar = rootPackage("@openclaw/fs-safe");
 
-// Preserve the installed library's disk-relative reads in a compiled probe, just
-// as the standalone resource adapter does. Computational code is unchanged.
 function diskLoader(filename, name) {
   let source = fs.readFileSync(filename, "utf8");
   source = source.replaceAll("import.meta.url", JSON.stringify(pathToFileURL(filename).href));

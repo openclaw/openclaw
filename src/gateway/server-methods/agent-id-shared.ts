@@ -8,16 +8,33 @@ import {
 } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentIdStrict } from "../../routing/session-key.js";
-import type { RespondFn } from "./types.js";
+import { operatorRefusalText } from "../operator-refusal.js";
+import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
+import type { GatewayClient, RespondFn } from "./types.js";
+
+export function refuseAgentOutsideRole(
+  client: GatewayClient | null,
+  cfg: OpenClawConfig,
+  agentId: string,
+  respond: RespondFn,
+): boolean {
+  if (resolveOperatorRoleAgents(client, cfg)?.includes(agentId) !== false) {
+    return false;
+  }
+  const message = operatorRefusalText("agent-not-in-role", `use agent "${agentId}"`);
+  respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, message));
+  return true;
+}
 
 export function resolveConfiguredAgentIdOrRespondError(
   rawAgentId: string,
   cfg: OpenClawConfig,
   respond: RespondFn,
+  client: GatewayClient | null,
 ): string | null {
   const normalized = normalizeAgentIdStrict(rawAgentId);
   if (normalized.ok && listAgentIds(cfg).includes(normalized.value)) {
-    return normalized.value;
+    return refuseAgentOutsideRole(client, cfg, normalized.value, respond) ? null : normalized.value;
   }
   respond(
     false,

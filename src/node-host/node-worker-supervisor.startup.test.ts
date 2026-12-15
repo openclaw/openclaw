@@ -1,9 +1,12 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import type { TimerOptions } from "node:timers";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { WebSocketServer } from "../../packages/gateway-client/src/websocket.test-support.js";
 import {
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_LINEAGE_START_PROTOCOL_FEATURE,
@@ -22,7 +25,6 @@ import type {
   SqliteWorkerRequest,
 } from "../infra/sqlite-worker-contract.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -30,6 +32,7 @@ import { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import { NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
 import type { NodeWorkerChildAdapter } from "./node-worker-launch-transport.js";
+import * as workerLaunchTransport from "./node-worker-launch-transport.js";
 import * as workerProcessIdentity from "./node-worker-process-identity.js";
 import { createNodeWorkerLaunchRecovery } from "./node-worker-supervisor-recovery.js";
 import {
@@ -45,6 +48,7 @@ import {
   testIsolatedWorkerLaunchInput as launchInput,
   testWorkerLaunchInput,
 } from "./node-worker-supervisor.test-support.js";
+import { listen } from "./node-worker-transfer-client.test-support.js";
 import * as workerTreeControl from "./node-worker-tree-control.js";
 
 const recoveryClock = vi.hoisted(() => ({
@@ -122,6 +126,50 @@ async function prepareWindowsRecovery(
 }
 
 describe("node worker startup", () => {
+  it.each(["completed", "failed"] as const)(
+    "preconnects before spawn and closes the upstream after a %s launch",
+    async (state) => {
+      const gateway = http.createServer();
+      const ws = new WebSocketServer({ server: gateway });
+      const url = (await listen(gateway)) + "/__openclaw__/worker";
+      const connected = once(ws, "connection");
+      const closed = connected.then(([remote]) => once(remote, "close"));
+      const release = createDeferred();
+      await using f = fixture();
+      const prepare = workerLaunchTransport.prepareNodeWorkerLaunchTransport;
+      vi.spyOn(workerLaunchTransport, "prepareNodeWorkerLaunchTransport").mockImplementation(
+        async (options) => {
+          await Promise.race([connected, release.promise]);
+          return await prepare(options);
+        },
+      );
+      try {
+        const input = launchInput(f.workspaceDir, "preconnected-turn");
+        if (state === "failed") {
+          fs.unlinkSync(
+            path.join(
+              f.bundleRoot,
+              input.gatewayNamespace,
+              "bundles",
+              input.expectedBundleHash,
+              "worker.mjs",
+            ),
+          );
+        }
+        await f.supervisor.launch(input, { kind: "websocket", url });
+        expect(await f.terminal(input.launchId)).toMatchObject({ state });
+        await closed;
+      } finally {
+        release.resolve();
+        for (const peer of ws.clients) {
+          peer.terminate();
+        }
+        ws.close();
+        await gateway[Symbol.asyncDispose]();
+      }
+    },
+  );
+
   it.runIf(process.platform === "linux" || process.platform === "darwin").each([
     { build: "native-v1", lineage: true, nativeOwner: "v1" },
     { build: "native-v2", lineage: true, nativeOwner: "v2" },
@@ -231,7 +279,6 @@ ${TEST_WORKER_SOURCE}`,
     });
 
     expect(await f.launch(input)).toMatchObject({ state: "completed" });
-    // Capacity returns only after the real child exit and adapter settlement.
     await vi.waitFor(() => expect(capacities.at(-1)).toEqual({ total: 1, available: 1 }), {
       timeout: 5_000,
     });
@@ -269,11 +316,9 @@ ${TEST_WORKER_SOURCE}`,
       let closing: Promise<void> | undefined;
       let childExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
       const captureAdapter = observeNodeWorkerAdapters((adapter) => {
-        // Let the supervisor subscribe before wait can claim stdout for discarding.
         const wait = adapter.wait;
         const openStartGate = adapter.openStartGate!;
         const kill = adapter.kill;
-        // Reach the closed real pipe before its exit can settle the launch journal.
         vi.spyOn(adapter, "openStartGate").mockImplementation(async () => {
           await openStartGate();
           childExit = await wait();
@@ -407,29 +452,6 @@ describe("node worker supervisor initialization", () => {
     },
   );
 
-  it("keeps the additive table absent until the first stateful operation", async () => {
-    await using f = fixture();
-    const { bundleRoot, env, supervisor } = f;
-    const database = openOpenClawStateDatabase({ env });
-    const findTable = () =>
-      database.db
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?")
-        .get("node_worker_launches");
-
-    expect(findTable()).toBeUndefined();
-    await supervisor.close();
-    expect(findTable()).toBeUndefined();
-
-    const active = createNodeWorkerSupervisor({ bundleRoot, env });
-    expect(await active.status("missing-launch")).toBeUndefined();
-    expect(
-      database.db
-        .prepare("SELECT strict FROM pragma_table_list WHERE name = ?")
-        .get("node_worker_launches"),
-    ).toEqual({ strict: 1 });
-    await active.close();
-  });
-
   it("keeps older Windows receipts reserved without recorded Job custody", async () => {
     await using f = fixture();
     const { bundleRoot, env } = f;
@@ -437,7 +459,6 @@ describe("node worker supervisor initialization", () => {
     observation.workerState = "reused";
     const inspectTree = workerTreeControl.inspectOwnedNodeWorkerTree;
     vi.spyOn(workerTreeControl, "inspectOwnedNodeWorkerTree").mockImplementation((identity) => {
-      // Scope the Windows observation to its owner; the real database remains host-native.
       const platform = mockProcessPlatform("win32");
       try {
         return inspectTree(identity);
@@ -530,8 +551,6 @@ it.skipIf(process.platform === "win32").for(["uncertain", "confirmed"] as const)
           );
           expect(results.some((result) => result.action === "at-capacity")).toBe(true);
         });
-        // Expire the real policy only after the worker proves the slot remains reserved.
-        // Timers and database/process lifecycle keep their native behavior.
         clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 10_000);
         await expect(launching).rejects.toMatchObject({
           code: NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE,

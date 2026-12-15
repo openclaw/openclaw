@@ -19,8 +19,6 @@ export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v2/comple
 export const BROWSER_RELAY_CHALLENGE_TTL_MS = 10_000;
 
 const MAX_PENDING_AUTH_CONNECTIONS = 128;
-// Match Gateway pre-auth admission: reconnect bursts fit while one source
-// cannot consume the shared Browser relay proof budget.
 const MAX_PENDING_AUTH_CONNECTIONS_PER_SOURCE = 32;
 const MAX_AUTHENTICATED_CONNECTIONS = 128;
 const MAX_REPLAY_ENTRIES = 1_024;
@@ -29,8 +27,6 @@ const LOOPBACK_AUTH_SOURCE = "loopback";
 
 function normalizeAuthSource(source: string): string {
   const normalized = source.trim().toLowerCase();
-  // A local process can choose any 127/8 alias. Treat mapped and native
-  // loopback addresses as one principal or the per-source bound is bypassable.
   if (
     normalized === "::1" ||
     /^127(?:\.\d{1,3}){3}$/.test(normalized) ||
@@ -288,8 +284,6 @@ export class BrowserRelayAuthV2Authority {
     if (!challenge || challenge.binding !== binding || this.disposed) {
       return null;
     }
-    // The exact socket owns one attempt. Consume before proof verification so
-    // duplicate completion cannot race a successful verification.
     this.challenges.delete(response.sessionId);
     if (
       nowMs > challenge.fields.expiresAtMs ||
@@ -301,8 +295,6 @@ export class BrowserRelayAuthV2Authority {
     if (!pending || this.authenticatedConnections.size >= MAX_AUTHENTICATED_CONNECTIONS) {
       return null;
     }
-    // Promotion is synchronous and moves the exact binding between disjoint
-    // registries, so pending admission can never consume active capacity.
     this.pendingConnections.delete(binding);
     this.authenticatedConnections.set(binding, pending.onInvalidate);
     return {
@@ -342,7 +334,6 @@ export class BrowserRelayAuthV2Authority {
 
 let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV2Authority } | null = null;
 
-/** One process-wide replay/session authority for the current host key. */
 export function getBrowserRelayAuthV2Authority(keyHex: string): BrowserRelayAuthV2Authority {
   if (activeAuthority?.keyHex === keyHex) {
     return activeAuthority.authority;

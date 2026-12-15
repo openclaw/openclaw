@@ -11,7 +11,6 @@ export type JsonSchemaValidator = {
   errors: (value: unknown) => TypeBoxValidationError[];
 };
 
-/** Prepare an admitted schema for validation without generating JavaScript. */
 export function createJsonSchemaValidator(
   schema: JsonSchemaValue,
   options: {
@@ -20,7 +19,6 @@ export function createJsonSchemaValidator(
 ): JsonSchemaValidator {
   const context = options.context ?? {};
   const stack = Stack(context, schema);
-  // Evaluated-property state belongs to one value, including after a failed union branch.
   const check = (value: unknown) => CheckSchema(stack, new CheckContext(), schema, value);
   return {
     schema,

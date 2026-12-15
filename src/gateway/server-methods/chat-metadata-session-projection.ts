@@ -127,12 +127,8 @@ export async function prepareChatMetadataModelProjection(params: {
     import("./models-list-result.js"),
     import("../../agents/model-catalog-decisions.js"),
   ]);
-  // A draft has no persisted session grant: recheck its live human before hydrating private auth.
   await withCurrentReadAuthority(params, () => {});
-  // Chat metadata must stay on process-published facts. Live discovery belongs to explicit
-  // models.list refresh requests so a slow provider cannot delay chat startup.
   const snapshot = params.facts.modelCatalog;
-  // Capture before creating the shared projector; models.list cannot replace its retained config.
   const config = captureRuntimeConfig(params.facts.owner.config);
   const projectorParams: Parameters<typeof prepareModelCatalogDecisions>[0] = {
     cfg: config,
@@ -142,7 +138,6 @@ export async function prepareChatMetadataModelProjection(params: {
     preparedAuthStore: params.facts.authStore,
     accountCatalog: params.facts.owner.accountCatalog,
     requesterProfileId: params.requesterProfileId,
-    // The owner records usable auth at discovery; metadata must share that exact generation fact.
     preparedRuntimeAuthModes: params.facts.authModes,
     preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(
       params.facts.owner,
@@ -250,10 +245,6 @@ export function resolveRequiredWorkerInferenceProfileId(
   const runtime =
     resolveSessionPinnedHarnessId(readParams.sessionEntry) ??
     normalizeOptionalAgentRuntimeId(readParams.sessionEntry?.agentRuntimeOverride);
-  // A required worker owns the next session turn even before its placement exists.
-  // This is send metadata, not admission or a claim that the node is ready: dispatch
-  // still validates the actual placement, runtime, build, workspace and model grant.
-  // Draft pickers also describe this required route before a session exists.
   return (isDefaultAgentRuntimeId(runtime) || runtime === "openclaw") &&
     profile &&
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference
@@ -261,7 +252,6 @@ export function resolveRequiredWorkerInferenceProfileId(
     : undefined;
 }
 
-// Native ownership is prepared for this read after profile projection, never cached by agent.
 export function projectSessionModelCatalog(
   readParams: ChatMetadataReadParams,
   models: ModelChoice[],
@@ -282,8 +272,6 @@ export function projectSessionModelCatalog(
   if (!nativeAuth && !workerAuth) {
     return models;
   }
-  // Worker credentials stay node-local. Configured native alternatives defer auth to
-  // worker admission too; unrelated models, harnesses and personal accounts do not.
   const identityKey = createModelCatalogIdentityKeyResolver();
   const configuredWorkerModels = new Set(
     workerAuth && requiredWorker !== undefined
@@ -328,7 +316,6 @@ export function projectSessionModelCatalog(
       unavailableUntil: _until,
       ...available
     } = model;
-    // Gateway hides host-auth status; requester catalogs need explicit admission evidence.
     return availability === "admitted" && renderedSelection
       ? { ...available, available: true }
       : available;

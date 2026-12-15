@@ -63,7 +63,6 @@ export function hasUsableAuthProfileCredential(credential: AuthProfileCredential
   );
 }
 
-/** Doctor normalization also supports provider-scoped refusal diagnostics, never runtime credentials. */
 export function normalizeLegacyCredentialFields(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -166,7 +165,6 @@ export function coerceLegacyAuthStore(raw: unknown): LegacyAuthStore | null {
   return Object.keys(entries).length > 0 ? entries : null;
 }
 
-/** Applies legacy auth.json credentials into an auth profile store. */
 export function applyLegacyAuthStore(store: AuthProfileStore, legacy: LegacyAuthStore): void {
   for (const [provider, cred] of Object.entries(legacy)) {
     store.profiles[`${provider}:default`] = {
