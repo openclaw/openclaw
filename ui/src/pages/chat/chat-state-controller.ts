@@ -261,7 +261,9 @@ export function createChatState<TState extends ChatPageHost>(
           schedulePendingScroll(false);
         }
       });
-      const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
+      // Tool and stream publications only repaint the chat; they must not flush a pending
+      // composer save ahead of its debounce timer.
+      const releaseStateEffects = presentation.subscribeNonText(publishPresentationEffects);
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
         const captions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
@@ -542,10 +544,14 @@ export function createChatState<TState extends ChatPageHost>(
   }
 
   function publishStateEffects(): void {
+    composerPersistence.persistChangedState();
+    publishPresentationEffects();
+  }
+
+  function publishPresentationEffects(): void {
     if (privateDraftReview && !privateDraftReview.isCurrent()) {
       privateDraftReview.controller.abort();
     }
-    composerPersistence.persistChangedState();
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
