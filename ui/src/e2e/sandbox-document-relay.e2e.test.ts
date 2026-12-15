@@ -11,12 +11,17 @@ suite.define(() => {
     await suite.withPage(
       { serviceWorkers: "block", permissions: ["local-network-access"] },
       async ({ page }) => {
-        // Hold challenge acknowledgments, leaving exactly 256 requests pending.
+        // Hold the first 256 challenge acknowledgments, then let priority
+        // traffic prove it can still pass through the document-held port.
         await page.addInitScript(() => {
+          let held = 0;
           const post = MessagePort.prototype.postMessage;
           Object.defineProperty(MessagePort.prototype, "postMessage", {
             value(this: MessagePort, ...args: unknown[]) {
-              if ((args[0] as { type?: string })?.type === "openclaw:relay-response") {
+              if (
+                (args[0] as { type?: string })?.type === "openclaw:relay-response" &&
+                held++ < 256
+              ) {
                 return;
               }
               return Reflect.apply(post, this, args);
@@ -45,7 +50,12 @@ suite.define(() => {
           );
         const app = `<script>
         addEventListener('message',event=>{
-          if(event.data?.probe==='flood')for(let id=0;id<=256;id++)parent.postMessage({jsonrpc:'2.0',id,method:'tools/call'},'*');
+          if(event.data?.probe==='flood'){
+            for(let id=0;id<256;id++)parent.postMessage({jsonrpc:'2.0',id,method:'tools/call'},'*');
+            parent.postMessage({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:0}},'*');
+            parent.postMessage({jsonrpc:'2.0',id:'host-request',result:{}},'*');
+            parent.postMessage({jsonrpc:'2.0',id:256,method:'tools/call'},'*');
+          }
           if(event.data?.id===256 && event.data?.error) top.postMessage({probe:'overload-error',error:event.data.error},'*');
         });
         top.postMessage({probe:'overload-app-ready'},'*');
@@ -74,6 +84,128 @@ suite.define(() => {
             probe: "overload-error",
             error: expect.objectContaining({ code: -32000 }),
           }),
+        );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ method: "notifications/cancelled" }));
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ id: "host-request", result: {} }));
+      },
+    );
+  });
+
+  it("denies a running replacement even without the navigation teardown backstop", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        const metadata = sandbox("");
+        const source = new URL(
+          buildSandboxHostPath({ frameDomains: [new URL(suite.server.baseUrl).origin] }),
+          suite.server.baseUrl,
+        );
+        source.port = String(metadata.sandboxPort);
+        // Test only: leave the navigated iframe mounted. This isolates the
+        // document-port rule from pagehide/load revocation and frame removal.
+        await page.route("**/mcp-app-sandbox*", async (route) => {
+          const response = await route.fetch();
+          const original = await response.text();
+          expect(original).toContain("const revokeBridge = () => {");
+          expect(original).toContain("const id = ++challengeId;");
+          expect(original).toContain(
+            `innerPort?.postMessage({type:"openclaw:relay-delivery",data:event.data,origin:location.origin});`,
+          );
+          await route.fulfill({
+            response,
+            body: original
+              .replace("const revokeBridge = () => {", "const revokeBridge = () => { return;")
+              .replace(
+                "const id = ++challengeId;",
+                `if(data?.id==="replacement-request")window.parent.postMessage({probe:"replacement-admission-attempt"},"*"); const id = ++challengeId;`,
+              )
+              .replace(
+                `innerPort?.postMessage({type:"openclaw:relay-delivery",data:event.data,origin:location.origin});`,
+                `innerPort?.postMessage({type:"openclaw:relay-delivery",data:event.data,origin:location.origin}); if(event.data?.probe==="queued-reply")window.parent.postMessage({probe:"host-delivery-attempt"},"*");`,
+              ),
+          });
+        });
+        await page.route("**/document-relay-port-proof", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<iframe id="sandbox" src="${source.href}"></iframe><script>
+              window.received=[];
+              addEventListener('message',event=>received.push(event.data));
+            </script>`,
+          }),
+        );
+        await page.route("**/document-relay-port-replacement", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<script>
+              top.postMessage({probe:'replacement-executed'},'*');
+              addEventListener('message',event=>top.postMessage({probe:'replacement-received',data:event.data},'*'));
+              parent.postMessage({jsonrpc:'2.0',id:'replacement-request',method:'tools/call'},'*');
+            </script>`,
+          }),
+        );
+        await page.goto(new URL("document-relay-port-proof", suite.server.baseUrl).href);
+        const messages = () =>
+          page.evaluate(() => (window as unknown as Window & { received: unknown[] }).received);
+        await expect
+          .poll(messages)
+          .toContainEqual(
+            expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
+          );
+        const replacement = new URL("document-relay-port-replacement", suite.server.baseUrl).href;
+        const app = `<script>
+          addEventListener('message',event=>{
+            if(event.data?.probe==='navigate')location=${JSON.stringify(replacement)};
+          });
+          top.postMessage({probe:'port-app-ready'},'*');
+        </script>`;
+        await page.locator("#sandbox").evaluate(
+          (frame, html) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage(
+              {
+                method: "ui/notifications/sandbox-resource-ready",
+                params: { html, renderId: "port" },
+              },
+              "*",
+            ),
+          app,
+        );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "port-app-ready" }));
+        await page
+          .locator("#sandbox")
+          .evaluate((frame) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage({ probe: "navigate" }, "*"),
+          );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "replacement-executed" }));
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "replacement-admission-attempt" }));
+        await page
+          .locator("#sandbox")
+          .evaluate((frame) =>
+            (frame as HTMLIFrameElement).contentWindow?.postMessage({ probe: "queued-reply" }, "*"),
+          );
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "replacement-executed" }));
+        await expect
+          .poll(messages)
+          .toContainEqual(expect.objectContaining({ probe: "host-delivery-attempt" }));
+        const observed = await messages();
+        expect(observed).not.toContainEqual(expect.objectContaining({ id: "replacement-request" }));
+        expect(observed).not.toContainEqual(
+          expect.objectContaining({ probe: "replacement-received" }),
+        );
+        expect(observed).not.toContainEqual(
+          expect.objectContaining({ method: "ui/notifications/sandbox-inner-navigated" }),
         );
       },
     );

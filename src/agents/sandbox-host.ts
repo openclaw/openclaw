@@ -553,22 +553,36 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
         event.ports[0]?.close();
         return;
       }
-      if (pendingInnerMessages.size >= 256) {
-        // Settle overloaded JSON-RPC requests instead of leaving the App
-        // waiting for a host reply that will never be forwarded.
-        const request = event.data;
-        if (request?.jsonrpc === "2.0" && (typeof request.id === "string" || typeof request.id === "number" || request.id === null)) {
-          innerPort.postMessage({type:"openclaw:relay-delivery",origin:location.origin,data:{
-            jsonrpc:"2.0",id:request.id,error:{code:-32000,message:"Sandbox relay is busy"},
-          }});
-        }
-        event.ports[0]?.close();
-        return;
-      }
       const data = event.data;
+      const hasId = data?.jsonrpc === "2.0" && (typeof data.id === "string" || typeof data.id === "number" || data.id === null);
+      const isRequest = hasId && typeof data.method === "string";
+      const isPriority = data?.method === "notifications/cancelled" || (hasId && typeof data.method !== "string");
+      const settleBusy = id => innerPort.postMessage({type:"openclaw:relay-delivery",origin:location.origin,data:{
+        jsonrpc:"2.0",id,error:{code:-32000,message:"Sandbox relay is busy"},
+      }});
+      if (pendingInnerMessages.size >= 256) {
+        if (isPriority) {
+          // Cancellation and host-request responses must not be lost behind
+          // new requests. Evict one unforwarded request, bounded at 256.
+          let evicted=false;
+          for (const [pendingId,pending] of pendingInnerMessages) {
+            if (!pending.isRequest) continue;
+            pendingInnerMessages.delete(pendingId);
+            pending.abort();
+            settleBusy(pending.requestId);
+            evicted=true;
+            break;
+          }
+          if (!evicted) { event.ports[0]?.close(); return; }
+        } else {
+          if (isRequest) settleBusy(data.id);
+          event.ports[0]?.close();
+          return;
+        }
+      }
       const ports = [...event.ports];
       const id = ++challengeId;
-      pendingInnerMessages.set(id, {forward: () => {
+      pendingInnerMessages.set(id, {isRequest,requestId:data?.id,forward: () => {
         if (typeof data?.method === "string" && data.method.startsWith("ui/notifications/sandbox-")) return;
         if (data?.type === "openclaw:widget-bridge-port-offer" || data?.type === "openclaw:widget-prompt-offer") {
           const port = ports[0];
