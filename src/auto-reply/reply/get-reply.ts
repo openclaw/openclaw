@@ -22,7 +22,6 @@ import { resolveSessionModelOverrideSource } from "../../config/sessions/model-o
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import type { PreparedLinkOutputs } from "../../link-understanding/apply.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
@@ -59,6 +58,7 @@ import {
   canReadReplyAttachmentPaths,
   applyMediaUnderstandingIfNeeded,
   hasLinkCandidate,
+  type PreparedQueuedMessage,
   resolveReplyAgentScope,
 } from "./get-reply-preprocessing.js";
 import { runPreparedReply } from "./get-reply-run.js";
@@ -213,7 +213,6 @@ async function resolveReplyFromConfig(
     );
     const optsWithSkillFilter =
       mergedSkillFilter !== undefined ? { ...opts, skillFilter: mergedSkillFilter } : opts;
-    let queuedLinks: PreparedLinkOutputs | undefined;
     let extractedFileImages: ExtractedFileImage[] | undefined;
     let enableLocalPathSelfServe: ApplyMediaUnderstandingResult["enableLocalPathSelfServe"];
     const agentCfg = cfg.agents?.defaults;
@@ -426,12 +425,19 @@ async function resolveReplyFromConfig(
       extractedFileImages = mediaResult?.extractedFileImages;
       enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    const lifecycle = optsWithSkillFilter?.turnAdoptionLifecycle;
+    const sourceMessage = lifecycle?.queuedMessage;
+    const queuedMessage: PreparedQueuedMessage | undefined = sourceMessage && {
+      original: sourceMessage.original,
+      read: sourceMessage.read.bind(sourceMessage),
+      media: finalized.MediaUnderstanding,
+    };
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
-          onPrepared: optsWithSkillFilter?.turnAdoptionLifecycle?.queuedMessage
+          onPrepared: queuedMessage
             ? (links) => {
-                queuedLinks = links;
+                queuedMessage.links = links;
               }
             : undefined,
           ctx: finalized,
@@ -957,11 +963,13 @@ async function resolveReplyFromConfig(
       );
     }
 
+    if (lifecycle && (queuedMessage?.links || queuedMessage?.media?.length)) {
+      lifecycle.queuedMessage = queuedMessage;
+    }
     logResolverTiming("milestone", "before_run_prepared_reply");
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
-        ...(queuedLinks ? { queuedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,

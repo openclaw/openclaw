@@ -33,6 +33,7 @@ import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-a
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
+import type { PreparedQueuedMessage } from "./get-reply-preprocessing.js";
 import {
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
@@ -344,8 +345,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const queuedSource: InternalFollowupRun | undefined =
         sources.length === 1 ? sources[0] : undefined;
       const lifecycle = queuedSource?.turnAdoptionLifecycle;
-      const message = lifecycle?.queuedMessage;
-      const outputs = queuedSource?.queuedMessageMedia;
+      const message: PreparedQueuedMessage | undefined = lifecycle?.queuedMessage;
+      const outputs = message?.media;
       const render = (body: string) =>
         normalizeInboundTextNewlines(
           outputs?.length ? formatMediaUnderstandingBody({ body, outputs }) : body,
@@ -391,7 +392,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           !isFollowupRunAborted(queuedSource)
         ) {
           const replacement = render(latest);
-          const links = queuedSource.queuedLinks;
+          const links = message.links;
           const retained = links?.render(latest) ?? "";
           const update = (body: string, offset: number) => {
             const tail = body.slice(offset + original.length);

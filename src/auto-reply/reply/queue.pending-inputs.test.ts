@@ -31,6 +31,7 @@ import {
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
+import type { PreparedQueuedMessage } from "./get-reply-preprocessing.js";
 import {
   admitFollowupRunLifecycle,
   enqueueFollowupRun,
@@ -320,32 +321,40 @@ describe("followup queue durable input consumption", () => {
       },
     ];
     const file = "\n\n<file>Audio</file>";
-    const body = formatMediaUnderstandingBody({ body: "Audio", outputs }) + file;
+    const original = latest === "GREEN" ? "Audio https://example.com" : "Audio";
+    const page = latest === "GREEN" ? "\n\nOld page" : "";
+    const body = formatMediaUnderstandingBody({ body: original, outputs }) + file;
     const prefix = "[media attached: Audio]\n";
-    const transcriptPrompt = prefix + body;
+    const transcriptPrompt = prefix + body + page;
     const caption = latest ? `User text:\n${latest}\n` : "";
     const expected = `[Audio]\n${caption}Transcript:\nAudio\nline 2${file}`;
     const marker = "\n\n[Image not processed]";
     const recorder = createUserTurnTranscriptRecorder({
-      input: { text: body, idempotencyKey: "edit:user" },
+      input: { text: body + page, idempotencyKey: "edit:user" },
       target: { ...scope(), sessionEntry: undefined, config },
       updateMode: "none",
     });
     recorders.push(recorder);
     const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
     const read = vi.fn(async () => (latest === "Audio" ? undefined : latest));
+    const queuedMessage: PreparedQueuedMessage = {
+      original,
+      read,
+      media: outputs,
+      links: page ? { suffix: page, render: () => "" } : undefined,
+    };
+    const summaryLine = body.replaceAll("\r\n", "\n") + marker + page;
     const run = createQueueTestRun(
       {
-        prompt: transcriptPrompt.replaceAll("\r\n", "\n") + marker,
+        prompt: prefix + summaryLine,
         transcriptPrompt,
-        summaryLine: body.replaceAll("\r\n", "\n") + marker,
-        queuedMessageMedia: outputs,
+        summaryLine,
         messageId: "edit",
         userTurnTranscriptRecorder: recorder,
         turnAdoptionLifecycle: {
           admission: "exclusive",
           onAdopted: () => {},
-          queuedMessage: { original: "Audio", read },
+          queuedMessage,
         },
       },
       { agentId: "main", sessionKey, sessionId, config },

@@ -18,6 +18,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -83,6 +84,11 @@ export async function applyMediaUnderstandingIfNeeded(params: {
     return undefined;
   }
 }
+
+export type PreparedQueuedMessage = NonNullable<TurnAdoptionLifecycle["queuedMessage"]> & {
+  media?: MsgContext["MediaUnderstanding"];
+  links?: PreparedLinkOutputs;
+};
 
 export async function applyLinkUnderstandingIfNeeded(params: {
   onPrepared?: (links: PreparedLinkOutputs) => void;
