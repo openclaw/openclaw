@@ -1846,7 +1846,7 @@ struct ChatViewModelTests {
                     legacyPlanStep("  Inspect state  ", status: "in_progress"),
                     AnyCodable("Write fix"),
                     legacyPlanStep("Verify", status: "completed"),
-                    legacyPlanStep("Duplicate active", status: "in_progress"),
+                    legacyPlanStep("Also active", status: "in_progress"),
                     legacyPlanStep("   ", status: "pending"),
                     legacyPlanStep("Invalid status", status: "blocked"),
                     AnyCodable(42),
@@ -1859,8 +1859,8 @@ struct ChatViewModelTests {
         #expect(card.sessionkey == "main")
         #expect(card.updatedat == 4321)
         #expect(card.markdown == "Working through the change")
-        #expect(card.steps?.map(\.step) == ["Inspect state", "Write fix", "Verify"])
-        #expect(card.steps?.map(\.status.rawValue) == ["in_progress", "pending", "completed"])
+        #expect(card.steps?.map(\.step) == ["Inspect state", "Write fix", "Verify", "Also active"])
+        #expect(card.steps?.map(\.status.rawValue) == ["in_progress", "pending", "completed", "in_progress"])
     }
 
     @Test(arguments: [false, true])

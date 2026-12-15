@@ -29,7 +29,7 @@ The reminder does not override tool policy. `tools.updatePlan: false` or a match
 
 Both input fields are optional:
 
-- `plan`: up to 50 ordered steps. Each step has non-empty `step` text and a `status` of `pending`, `in_progress`, or `completed`. At most one step may be `in_progress`.
+- `plan`: up to 50 ordered steps. Each step has non-empty `step` text and a `status` of `pending`, `in_progress`, or `completed`. Mark every step that is running now as `in_progress`; parallel work can have several. Views that show a single current step use the first `in_progress` step.
 - `markdown`: a compact narrative about what happened, what is blocked, or what comes next. Use it when a glanceable note says more than the step list; do not repeat the plan in Markdown.
 
 For batch work with a known total, prefer a leading progress bar:
@@ -128,7 +128,6 @@ Put one progress bar first and give it a short `aria-label` with its purpose and
 - Markdown: at most 8,192 UTF-8 bytes.
 - Plan: at most 50 steps.
 - Step text: non-empty and at most 512 UTF-8 bytes per step.
-- Active work: at most one `in_progress` step.
 
 The Gateway removes invisible Unicode and bidirectional control characters from Markdown and step text before storing the card.
 
