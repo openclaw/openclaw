@@ -392,4 +392,43 @@ describe("update run history reads", () => {
     expect(findActiveUpdateRun(options)).toBeUndefined();
     expect(listUpdateRuns({}, options)).toHaveLength(3);
   });
+
+  it("keeps a refused update-running attempt out of lastRun", async () => {
+    const options = isolatedOptions();
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const succeeded = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(succeeded.runId, { status: "succeeded" }, options);
+
+    // A second attempt that could not take the lock is recorded later.
+    clock.mockReturnValue(2_000);
+    const refused = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(refused.runId, { status: "skipped", reason: "update-running" }, options);
+
+    // The real result stays visible as lastRun; the refusal does not replace it.
+    expect(await getUpdateRunStatusAsync(options)).toMatchObject({
+      lastRun: { runId: succeeded.runId, status: "succeeded" },
+    });
+    // The refused record is still listed in full history.
+    expect(listUpdateRuns({}, options).map((run) => run.runId)).toEqual([
+      refused.runId,
+      succeeded.runId,
+    ]);
+  });
+
+  it("still excludes dry-run records from lastRun", async () => {
+    const options = isolatedOptions();
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const succeeded = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(succeeded.runId, { status: "succeeded" }, options);
+
+    clock.mockReturnValue(2_000);
+    const dryRun = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(dryRun.runId, { status: "skipped", reason: "dry-run" }, options);
+
+    expect(await getUpdateRunStatusAsync(options)).toMatchObject({
+      lastRun: { runId: succeeded.runId },
+    });
+  });
 });

@@ -167,8 +167,14 @@ export async function prepareUpdate(params: {
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
     const record = await finishRun({
+      // A refusal to take the update lock ("update-running") is not a failed
+      // update: no work was attempted. Keep it "skipped" like the recovery
+      // path does for the same lock refusal, so a later status read does not
+      // surface this refusal as the last update result ahead of the real run.
       status:
-        reason === "cancelled" || reason === "downgrade-confirmation-required"
+        reason === "cancelled" ||
+        reason === "downgrade-confirmation-required" ||
+        reason === "update-running"
           ? "skipped"
           : "failed",
       reason,

@@ -97,7 +97,7 @@ export type UpdateRunListInput = {
   active?: boolean;
   succeeded?: boolean;
   reason?: string;
-  excludeReason?: string;
+  excludeReason?: string | string[];
   includeRunId?: string;
   excludeRunIds?: readonly string[];
   completedStep?: string;
@@ -121,8 +121,9 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   }
   const excludeReason = input.excludeReason;
   if (excludeReason) {
+    const excluded = Array.isArray(excludeReason) ? excludeReason : [excludeReason];
     query = query.where((eb) =>
-      eb.or([eb("reason", "is", null), eb("reason", "!=", excludeReason)]),
+      eb.or([eb("reason", "is", null), eb("reason", "not in", excluded)]),
     );
   }
   if (input.excludeRunIds?.length) {
@@ -180,7 +181,13 @@ export function canReconcileUpdateRunCandidates(
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {
   return {
     activeRun: readActiveUpdateRun(db),
-    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run" })[0],
+    // Neither a dry-run nor a refused lock attempt ("update-running") is a
+    // real update result. Excluding both keeps the last successfully recorded
+    // run visible instead of letting a late refusal overwrite it in status.
+    lastRun: readUpdateRuns(db, {
+      limit: 1,
+      excludeReason: ["dry-run", "update-running"],
+    })[0],
     expiredRun: readUpdateRuns(db, { limit: 1, reason: LEGACY_UPDATE_RUN_EXPIRED_REASON })[0],
   };
 }
