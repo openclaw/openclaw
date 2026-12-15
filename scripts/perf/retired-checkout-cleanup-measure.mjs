@@ -48,15 +48,15 @@ const settle = async () => {
 };
 const foreground = path.join(fixture, "foreground");
 async function exists(target) {
-  return await fs.lstat(target).then(
-    () => true,
-    (error) => {
-      if (error.code !== "ENOENT") {
-        throw error;
-      }
-      return false;
-    },
-  );
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+    return false;
+  }
 }
 
 try {
