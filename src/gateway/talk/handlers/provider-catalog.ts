@@ -148,9 +148,7 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
-    ...(registered.some((provider) => provider.apiKeyRequired || provider.local === false)
-      ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) }
-      : {}),
+    ...(registered.length > 0 ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) } : {}),
     ...(useMedia ? { streamingProviders } : {}),
     ...(!useMedia && mediaConfig
       ? {

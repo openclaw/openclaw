@@ -967,8 +967,8 @@ describe("Talk settings page revamp", () => {
         ts: 1,
         providers: [],
         providerCapabilities: [
-          { provider: "keyed", apiKeySupported: true },
-          { provider: "no-editor", apiKeySupported: false },
+          { provider: "keyed", apiKeySupported: true, quickApiKeySetup: true },
+          { provider: "no-editor", apiKeySupported: true, quickApiKeySetup: false },
           { provider: "signin", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
         ],
       },

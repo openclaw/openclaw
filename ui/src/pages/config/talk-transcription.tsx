@@ -83,8 +83,9 @@ function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
   modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
-  hasKeyOwner: boolean,
+  preferredProviderId: string | undefined,
 ): TranscriptionOption[] {
+  const hasKeyOwner = Boolean(catalog?.keyOwnerAgentId);
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
   // Resolve saved aliases for display only, with canonical IDs taking precedence.
@@ -107,7 +108,7 @@ function transcriptionOptions(
         catalog?.source &&
         catalog.source !== "talk" &&
         (media || catalog.activeProvider)
-          ? talkRowState(catalog, undefined).description
+          ? talkRowState(catalog, preferredProviderId).description
           : t("talkPage.transcription.automaticHint"),
     },
     {
@@ -137,8 +138,10 @@ function transcriptionOptions(
     };
     if (status === "notConfigured" || status === "notReady") {
       const capability = providerCapability(modelCapabilities, provider.id);
-      if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
-        const inModels = modelCapabilities && Boolean(capability?.apiKeySupported);
+      const hasLogin = Boolean(capability?.loginOptions?.length);
+      const quickKey = Boolean(capability?.quickApiKeySetup);
+      if ((provider.authRoute === "api-key" || provider.apiKeyRequired) && !hasLogin) {
+        const inModels = modelCapabilities && quickKey;
         option.description = t(
           inModels && !hasKeyOwner
             ? "talkPage.transcription.noKeyOwner"
@@ -149,10 +152,7 @@ function transcriptionOptions(
                 : "talkPage.transcription.checkEnvironment",
         );
         option.setup = hasKeyOwner && inModels ? "models" : undefined;
-      } else if (
-        !provider.local &&
-        (capability?.loginOptions?.length || capability?.apiKeySupported)
-      ) {
+      } else if (!provider.local && (hasLogin || quickKey)) {
         option.description = t(
           hasKeyOwner ? "talkPage.transcription.checkAuth" : "talkPage.transcription.noKeyOwner",
         );
@@ -184,6 +184,7 @@ function transcriptionOptions(
 }
 
 function TalkProviderPicker(props: {
+  preferredProviderId?: string;
   catalog: CatalogState;
   configObject: Record<string, unknown>;
   disabled: boolean;
@@ -196,7 +197,7 @@ function TalkProviderPicker(props: {
     "";
   const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
-    transcriptionOptions(loaded(), value(), props.modelCapabilities, Boolean(keyOwner())),
+    transcriptionOptions(loaded(), value(), props.modelCapabilities, props.preferredProviderId),
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
@@ -440,6 +441,8 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
   const preferredProvider = createMemo(() =>
     preferredProviderEntry(props.catalog, selection().preferredModel),
   );
+  const preferredProviderId = () =>
+    preferredProvider()?.id ?? splitModelRef(selection().preferredModel ?? "")?.provider;
   const keyInModels = () => {
     const provider = preferredProvider();
     return (
@@ -480,16 +483,10 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
       <Show when={props.showTalkRows}>
         <Show
           when={props.providerWritable}
-          fallback={
-            <TalkRow
-              catalog={props.catalog}
-              preferredProviderId={
-                preferredProvider()?.id ?? splitModelRef(selection().preferredModel ?? "")?.provider
-              }
-            />
-          }
+          fallback={<TalkRow catalog={props.catalog} preferredProviderId={preferredProviderId()} />}
         >
           <TalkProviderPicker
+            preferredProviderId={preferredProviderId()}
             modelCapabilities={props.modelCapabilities}
             catalog={props.catalog}
             configObject={props.configObject}

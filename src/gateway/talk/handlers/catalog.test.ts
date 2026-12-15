@@ -501,6 +501,7 @@ describe("talk.catalog handler", () => {
             ],
           },
           transcription: {
+            keyOwnerAgentId: "main",
             source: "streaming",
             ready: true,
             activeProvider: "openai",
