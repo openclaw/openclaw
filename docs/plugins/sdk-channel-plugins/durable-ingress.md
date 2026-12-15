@@ -95,13 +95,11 @@ the check.
 
 ### Edits during collection and queued replies
 
-Use `createChannelHistoryEdits(historyMap)` from `openclaw/plugin-sdk/reply-history`
-alongside the existing history window. Call `prepare` with the sender ID, scope
-and original message IDs before recording each editable row. After checking
-the sender and conversation, apply the native correction with `edit`. Pass
-`pendingGroupHistory` the same selected rows and copies used for the turn.
-The queue retains a reader until submission or cancellation. An edit alone
-does not start a turn or change command authorization.
+Teams and Mattermost keep references to editable messages alongside their
+existing history windows. They match the sender, conversation, and original
+message IDs before applying a native correction. The reply queue retains a
+reader until submission or cancellation. An edit alone does not start a turn
+or change command authorization.
 
 A channel holding a deferred lane can pass a synchronous predicate to
 `onDeferred(canJoinBatch)`. Accept only messages for the open batch. When
