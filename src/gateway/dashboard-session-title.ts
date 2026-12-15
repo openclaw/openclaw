@@ -8,6 +8,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { dashboardLabelPreferences } from "../auto-reply/reply/conversation-label-preferences.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -124,9 +125,12 @@ type SessionTitleParams = {
   onTitleStateChanged?: () => void;
 };
 
-function isAutoTitleSessionKey(sessionKey: string): boolean {
+function autoTitleSessionKind(sessionKey: string): "dashboard" | "native" | undefined {
   const rest = parseAgentSessionKey(sessionKey)?.rest ?? "";
-  return rest.startsWith("dashboard:") || rest.startsWith("ios-") || rest.startsWith("node-");
+  if (rest.startsWith("dashboard:")) {
+    return "dashboard";
+  }
+  return rest.startsWith("ios-") || rest.startsWith("node-") ? "native" : undefined;
 }
 
 /** True when this interactive chat key should receive an automatic topic title. */
@@ -135,7 +139,7 @@ export function isDashboardSessionTitleCandidate(params: {
   userMessage: string;
 }): boolean {
   const sourceText = params.userMessage.trim();
-  return Boolean(sourceText && isAutoTitleSessionKey(params.sessionKey));
+  return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
 }
 
 // Introductions models put before the requested title, e.g. "Session title:",
@@ -264,6 +268,7 @@ async function generateDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -308,6 +313,7 @@ async function generateDashboardSessionTitle(params: {
         ...(utilityModelRef ? { utilityModelRef } : {}),
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
+        ...(params.streamParamsMode === "preferred" ? dashboardLabelPreferences : {}),
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,
@@ -365,7 +371,12 @@ export async function prepareDashboardSessionTitle(params: {
         }),
       );
     return sourceText
-      ? await generateDashboardSessionTitle({ ...params, sourceText, utilityOnly: true })
+      ? await generateDashboardSessionTitle({
+          ...params,
+          sourceText,
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        })
       : null;
   } catch {
     params.assertCurrent?.();
@@ -540,6 +551,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText,
+        streamParamsMode:
+          autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,
         ...(abortSignal ? { abortSignal } : {}),
         ...(params.retryAfter ? { retryAfter: params.retryAfter } : {}),

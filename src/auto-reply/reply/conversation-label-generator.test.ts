@@ -6,6 +6,7 @@ import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/dia
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { dashboardLabelPreferences } from "./conversation-label-preferences.js";
 
 const runIsolatedCompletion = vi.hoisted(() => vi.fn());
 const resolveSimpleCompletionSelectionForAgent = vi.hoisted(() => vi.fn());
@@ -93,7 +94,10 @@ describe("generateConversationLabel", () => {
         agentId: "main",
       }),
     ).resolves.toBe("Garden planning");
-    expect(attemptedModels()).toEqual(["gpt-mini", "utility-backup"]);
+    expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
+      ["gpt-mini", undefined],
+      ["utility-backup", undefined],
+    ]);
   });
 
   it("warns once per model per minute without exposing provider errors or title source", async () => {
@@ -420,9 +424,18 @@ describe("generateConversationLabelWithFallback", () => {
     expect(runIsolatedCompletion).not.toHaveBeenCalled();
   });
 
+  it("does not forward unmarked stream preferences from ordinary fallback requests", async () => {
+    const request = { ...params, streamParamsMode: "preferred" as const };
+    await generateConversationLabelWithFallback(request);
+    expect(attemptedRoutes("streamParamsMode")).toEqual([[undefined]]);
+  });
+
   it("uses the regular candidate directly when no utility model exists", async () => {
     const { utilityModelRef: _utilityModelRef, ...regularOnlyParams } = params;
-    await generateConversationLabelWithFallback(regularOnlyParams);
-    expect(runIsolatedCompletion.mock.calls[0]?.[0]?.model).toBe("gpt-main");
+    await generateConversationLabelWithFallback({
+      ...regularOnlyParams,
+      ...dashboardLabelPreferences,
+    });
+    expectCompletion({ model: "gpt-main", streamParamsMode: "preferred" });
   });
 });

@@ -19,6 +19,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { hasDashboardLabelPreferences } from "./conversation-label-preferences.js";
 
 const DEFAULT_MAX_LABEL_LENGTH = 128;
 const TIMEOUT_MS = 15_000;
@@ -129,6 +130,7 @@ async function runLabelAttempts(
     attempts: readonly ConversationLabelAttempt[];
     /** Selections that must not run even when an attempt resolves onto them. */
     skipAttempts?: readonly ConversationLabelAttempt[];
+    streamParamsMode?: "preferred";
     normalizeLabel?: (label: string) => string | null;
   },
 ): Promise<string | null> {
@@ -204,6 +206,7 @@ async function runLabelAttempts(
         outputTextPolicy: "strict-visible",
         thinkLevel: "off",
         answerTokenBudget: 4_096,
+        streamParamsMode: params.streamParamsMode,
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -260,7 +263,7 @@ export async function generateConversationLabel(
         ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts });
+  return await runLabelAttempts({ ...params, agentId, attempts, streamParamsMode: undefined });
 }
 
 /** Tries the utility chain, then the regular model once when needed. */
@@ -298,6 +301,7 @@ export async function generateConversationLabelWithFallback(
   return await runLabelAttempts({
     ...params,
     agentId,
+    streamParamsMode: hasDashboardLabelPreferences(params) ? "preferred" : undefined,
     // Utility-only callers pre-claim the regular selection so a utility ref that
     // resolves onto the primary model is skipped instead of spending on it.
     attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],

@@ -3,6 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
+import { hasDashboardLabelPreferences } from "../auto-reply/reply/conversation-label-preferences.js";
 
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
@@ -149,8 +150,12 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         prepareDashboardSessionTitle({ cfg, agentId: "main", userMessage }),
       ).resolves.toBe("Release Planning");
       expect(mocks.prepareSkills).toHaveBeenCalledTimes(preparations);
+      expect(hasDashboardLabelPreferences(mocks.generate.mock.calls[0]?.[0])).toBe(true);
       expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ userMessage: "Plan the release", utilityOnly: true }),
+        expect.objectContaining({
+          userMessage: "Plan the release",
+          utilityOnly: true,
+        }),
       );
     },
   );
@@ -183,6 +188,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         authProfileOverride: "work",
       },
     );
+    expect(hasDashboardLabelPreferences(mocks.generate.mock.calls[0]?.[0])).toBe(true);
   });
 
   it("keeps the title route for a legacy session with an unclassified Codex override", async () => {
@@ -260,6 +266,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }),
     ).resolves.toBe(true);
 
+    expect(hasDashboardLabelPreferences(mocks.generate.mock.calls[0]?.[0])).toBe(false);
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
