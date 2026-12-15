@@ -54,9 +54,7 @@ import {
   maybeRepairPluginOpenClawHostLinks,
 } from "./doctor-plugin-host-links.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
-import {
-  repairStaleLocalPluginInstallRecords,
-} from "./doctor/shared/gemini-pilot-plugin-records.js";
+import { repairStaleLocalPluginInstallRecords } from "./doctor/shared/gemini-pilot-plugin-records.js";
 import {
   InvalidPluginInstallRecordStateError,
   migrateOfficialPluginInstallProvenance,
