@@ -546,6 +546,23 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     params.result.payloads = params.result.payloads?.filter(
       (payload) => payload !== ownedFailureNotice,
     );
+    if (
+      getReplyPayloadMetadata(ownedFailureNotice)?.sanitizedProviderErrorNotice === true &&
+      !(
+        ownedFailureNotice.isStatusNotice &&
+        getReplyPayloadMetadata(ownedFailureNotice)?.assistantTranscriptOwned
+      ) &&
+      !isProviderRefusalNoticeText(ownedFailureNotice.text ?? "")
+    ) {
+      const replyExpectation = resolveReplyExpectation(params.run);
+      ownedFailureNotice.text = resolveAgentRunFailureText({
+        text: ownedFailureNotice.text ?? "",
+        replyExpectation,
+        isGenericRunnerFailure: true,
+        visibleReplyDelivered:
+          replyExpectation === "optional" ? await params.visibleReplyDelivered() : false,
+      });
+    }
     return suppressMissingReplyNotice
       ? undefined
       : markAgentRunFailureReplyPayload(ownedFailureNotice);

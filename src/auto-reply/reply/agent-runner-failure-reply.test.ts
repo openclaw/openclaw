@@ -296,6 +296,44 @@ it("still forwards provider-authored usage-limit guidance", () => {
   ).toBe(`⚠️ ${hint}`);
 });
 describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
+  it("removes consecutive timed advice while keeping each explanation", () => {
+    const text = knownReply(
+      new FailoverError("Rate-limit recovery is disabled", {
+        provider,
+        model: "fixture",
+        reason: "rate_limit",
+        status: 429,
+        rateLimitRetriesExhausted: 0,
+        rawError:
+          "429 Please try again after 30 seconds. Tokens per minute exhausted. Please retry after 2 minutes. Capacity remains limited. Try again in 1 hour.",
+      }),
+    )?.text?.replaceAll("\\", "");
+    const detail = text?.split("\n\nProvider detail: ")[1];
+    expect(detail).toContain("Tokens per minute exhausted.");
+    expect(detail).toContain("Capacity remains limited.");
+    expect(detail).not.toMatch(/try again|retry|30 seconds|2 minutes|1 hour/iu);
+  });
+
+  it("decodes a shipped Google Interactions envelope before bounding the reason", () => {
+    const reason = "Tokens per minute exhausted for the requested model.";
+    const text = knownReply(
+      new FailoverError("Rate limited", {
+        provider,
+        model: "fixture",
+        reason: "rate_limit",
+        rawError: `Google Interactions API error HTTP 429: ${JSON.stringify({
+          error: { code: 429, status: "RESOURCE_EXHAUSTED", message: reason },
+          request_id: "req_google",
+        })}`,
+      }),
+    )?.text?.replaceAll("\\", "");
+    const detail = text?.split("\n\nProvider detail: ")[1];
+    expect(detail).toContain("HTTP 429");
+    expect(detail).toContain(reason);
+    expect(detail).toContain("Request ID: req_google");
+    expect(detail).not.toMatch(/\{|\}|Google Interactions API error/u);
+  });
+
   it.each(["in", "after"])("keeps the reason after timed retry advice (%s)", (preposition) => {
     const text = knownReply(
       new FailoverError("Rate-limit recovery is disabled", {
@@ -338,6 +376,10 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
     expect(text).toContain(message);
     expect(text).toContain(code);
     expect(text).not.toMatch(/\bHTTP \d{3}\b/u);
+    if (code === "openclaw_unsupported_service_tier") {
+      expect(text).toContain("/fast off");
+      expect(text).not.toMatch(/\/new|new conversation|service rejected/iu);
+    }
   });
 
   it.each(

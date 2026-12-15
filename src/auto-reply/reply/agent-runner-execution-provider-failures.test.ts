@@ -50,7 +50,10 @@ import {
   createTestFallbackSummaryError,
 } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
-import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  buildExternalRunFailureReply,
+  buildKnownAgentRunFailureReplyPayload,
+} from "./agent-runner-failure-reply.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 
 const state = await setupAgentRunnerExecutionTestState();
@@ -142,6 +145,31 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it("preserves the existing delivery decision for a route-known optional failure", async () => {
+    const message = "Unrecognized upstream fixture failure";
+    const error = new FailoverError(message, {
+      provider: "fixture-proxy",
+      model: "fixture",
+      reason: "unknown",
+      rawError: message,
+    });
+    expect(buildExternalRunFailureReply({ message, error }).isGenericRunnerFailure).toBe(false);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: { Provider: "discord", ChatType: "group" },
+        followupRun: createFollowupRun({ terminalReplyExpectation: "optional" }),
+      }),
+    );
+    expect(payload.text).toContain(message);
+    const { emitAgentEvent } = await import("../../infra/agent-events.js");
+    expect(vi.mocked(emitAgentEvent)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ errorNotice: expect.stringContaining(message) }),
+      }),
+    );
+  });
+
   it.each([
     { label: "unknown", sessionCtx: {} },
     {

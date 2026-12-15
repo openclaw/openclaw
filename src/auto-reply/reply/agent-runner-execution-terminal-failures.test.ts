@@ -116,6 +116,45 @@ it.each([
   });
 });
 
+it.each([false, true])("preserves optional returned-failure visibility (%s)", async (visible) => {
+  const message = "Unrecognized upstream fixture failure";
+  state.runWithModelFallbackMock.mockResolvedValueOnce({
+    result: {
+      payloads: buildPayloads({
+        lastAssistant: makeAssistantMessageFixture({
+          provider: "fixture-proxy",
+          model: "fixture",
+          stopReason: "error",
+          errorMessage: message,
+          content: [],
+        }),
+      }),
+      meta: { error: { kind: "incomplete_turn", message, fallbackSafe: false } },
+    },
+    provider: "fixture-proxy",
+    model: "fixture",
+    attempts: [],
+  });
+  const result = await runTurn({
+    ...createRunAgentTurnParams(createFollowupRun({ terminalReplyExpectation: "optional" })),
+    sessionCtx: { Provider: "discord", ChatType: "group" },
+    resolveVisibleReplyDelivery: async () => visible,
+  });
+  assert(result.kind === "success");
+  if (visible) {
+    expect(result.terminalFailurePayload?.text).toContain(message);
+  } else {
+    expect(result.terminalFailurePayload?.text).toBe("");
+  }
+  expect(result.runResult.payloads).toEqual([]);
+  const events = await import("../../infra/agent-events.js");
+  expect(vi.mocked(events.emitAgentEvent)).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ errorNotice: expect.stringContaining(message) }),
+    }),
+  );
+});
+
 it.each([
   { message: MISSING_REPLY_NOTICE_TEXT, expected: MISSING_REPLY_NOTICE_TEXT },
   {

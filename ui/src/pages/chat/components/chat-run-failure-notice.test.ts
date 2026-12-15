@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureCause,
+  type RunFailureCause,
+} from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
@@ -150,6 +153,30 @@ it("loads a pre-diagnostic saved failure summary without new metadata", () => {
   expect(part("description")?.textContent).toBeUndefined();
   expect(container.textContent).not.toContain("Provider detail:");
   expect(container.textContent).not.toContain("undefined");
+});
+
+it("points a local unsupported speed at the existing speed control, not a reset", () => {
+  const item = failure("Local speed validation failed");
+  const reset = vi.fn();
+  drawNotice(
+    {
+      ...item,
+      runError: {
+        ...item.runError,
+        cause: readRunFailureCause({
+          provider: "openai",
+          model: "fixture",
+          failoverReason: "format",
+          providerErrorCode: "openclaw_unsupported_service_tier",
+        }),
+      },
+    },
+    { failureActionsRunId: "run-a", onStartNewSession: reset },
+  );
+  expect(part("title")?.textContent).toBe("Speed not supported");
+  expect(part("description")?.textContent).toContain("speed control");
+  expect(container.textContent).not.toContain("Start a new session");
+  expect(reset).not.toHaveBeenCalled();
 });
 
 it.each(

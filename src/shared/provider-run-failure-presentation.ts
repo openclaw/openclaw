@@ -63,6 +63,15 @@ const FORMAT_REJECTION_COPY = {
     "Try a new conversation with /new, or choose another model in the OpenClaw app.",
 } satisfies RequestFailureCopy;
 
+const UNSUPPORTED_SPEED_COPY = {
+  title: "Speed not supported",
+  description:
+    "Choose a supported speed using the speed control beside the message box, then send your request again. Your conversation is unchanged.",
+  legacyDescription:
+    "Choose a supported speed in the OpenClaw app or send /fast off, then resend your request. Your conversation is unchanged.",
+  recoveries: [],
+} satisfies RequestFailureCopy;
+
 /** Keep the legacy channel string and the desktop presentation with the same classified cause. */
 const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   auth: {
@@ -183,6 +192,9 @@ export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
 export function renderClassifiedAssistantRequestFailureCopy(
   facts: RequestFailureFacts,
 ): string | undefined {
+  if (facts.code === "openclaw_unsupported_service_tier") {
+    return formatLegacyRequestFailureText(UNSUPPORTED_SPEED_COPY);
+  }
   const id = readRequestFailureId(facts);
   return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
 }
@@ -200,6 +212,9 @@ function readProviderRunFailureShape(
 ) {
   const facts = asOptionalRecord(observation);
   const code = facts?.providerErrorCode ?? facts?.code;
+  if (code === "openclaw_unsupported_service_tier") {
+    return { kind: "speed" } as const;
+  }
   const policy = formatProviderCyberPolicyText(code);
   if (policy) {
     return { kind: "text", title: policy } as const;
@@ -255,6 +270,9 @@ export function readProviderRunFailurePresentation(
   }
   if (shape.kind === "text") {
     return { title: shape.title };
+  }
+  if (shape.kind === "speed") {
+    return UNSUPPORTED_SPEED_COPY;
   }
   const { id, modelsTitle } = shape;
   const openModels = modelsTitle ? (["open_models"] as const) : [];

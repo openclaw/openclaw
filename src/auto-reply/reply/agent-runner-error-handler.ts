@@ -168,7 +168,7 @@ export async function handleAgentExecutionError(params: {
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     takePendingLifecycleTerminal().emit("error", err, {
-      ...(!isGenericRunnerFailure && {
+      ...((!isGenericRunnerFailure || sanitizedProviderErrorNotice) && {
         errorNotice: payload.text,
         ...(sanitizedProviderErrorNotice ? { sanitizedProviderErrorNotice: true } : {}),
         ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
@@ -500,9 +500,7 @@ export async function handleAgentExecutionError(params: {
     {
       ...reply,
       text,
-      ...(text !== reply.text
-        ? { isGenericRunnerFailure: false, sanitizedProviderErrorNotice: true }
-        : {}),
+      ...(text !== reply.text ? { sanitizedProviderErrorNotice: true } : {}),
       ...(failure ? { failure } : {}),
     },
     terminalMetadata,

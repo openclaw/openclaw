@@ -81,7 +81,9 @@ export function resolveReplyFailoverFacts(
       httpStatus: providerStatus,
       rateLimitResetAt,
       providerErrorCode:
-        route.code === "item_conflict" || route.code === "cyber_policy"
+        route.code === "item_conflict" ||
+        route.code === "cyber_policy" ||
+        route.code === "openclaw_unsupported_service_tier"
           ? route.code
           : specificProviderAccessFailure,
     },

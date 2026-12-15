@@ -163,6 +163,15 @@ suite.define(() => {
       }
       expect(await notice.textContent()).toContain(route);
       expect(await notice.textContent()).not.toMatch(/\bHTTP \d{3}\b/u);
+      expect(await notice.locator(".chat-run-failure__title").textContent()).toBe(
+        "Speed not supported",
+      );
+      expect(await notice.textContent()).toContain("speed control beside the message box");
+      expect(await notice.getByRole("button").count()).toBe(0);
+      await page.locator("[data-chat-thinking-select]").click();
+      await page.locator('[data-chat-speed-option="off"]').waitFor();
+      expect(await page.locator('[data-chat-speed-option="off"]').isEnabled()).toBe(true);
+      await page.keyboard.press("Escape");
       expect(inferenceRequests).toBe(0);
       await page.reload();
       await waitForControlUiGatewayReady(page);

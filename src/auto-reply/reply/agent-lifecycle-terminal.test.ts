@@ -91,6 +91,29 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(emitted().data.errorObservation?.providerErrorCode).toBeUndefined();
   });
 
+  it.each([false, true])("keeps the local speed cause in terminal presentation (%s)", (pending) => {
+    const terminal = createTerminal();
+    if (pending) {
+      finishing(terminal, {
+        errorObservation: { provider: "fixture", model: "model", failoverReason: "format" },
+      });
+    }
+    terminal.emit(
+      "error",
+      new FailoverError("model does not support Ultrafast. Choose a supported speed.", {
+        provider: "fixture",
+        model: "model",
+        reason: "format",
+        code: "openclaw_unsupported_service_tier",
+      }),
+    );
+    expect(emitted().data.errorObservation).toMatchObject({
+      provider: "fixture",
+      model: "model",
+      providerErrorCode: "openclaw_unsupported_service_tier",
+    });
+  });
+
   it.each([
     { model: "old-model", typedReset: undefined, expectedReset: 1_800_000_060_000 },
     { model: "new-model", typedReset: undefined, expectedReset: undefined },

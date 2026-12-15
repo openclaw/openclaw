@@ -225,6 +225,9 @@ export function createAgentLifecycleTerminalBackstop(params: {
         // different rate-limited route cannot inherit timing from that attempt.
         if (
           !observed ||
+          (code === "openclaw_unsupported_service_tier" &&
+            observed.provider === provider &&
+            observed.model === model) ||
           (reason === "rate_limit" && observed.failoverReason === reason && provider && model)
         ) {
           const sameRoute =
@@ -240,7 +243,9 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
-              (code === "item_conflict" || code === "cyber_policy"
+              (code === "item_conflict" ||
+              code === "cyber_policy" ||
+              code === "openclaw_unsupported_service_tier"
                 ? code
                 : classifySpecificProviderAccessFailure({
                     message: rawError,

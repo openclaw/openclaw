@@ -88,7 +88,9 @@ export function appendProviderFailureDetail(
   const diagnostic = (
     suffixRequestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw
   ).replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/iu, "");
-  const response = extractErrorHttpStatus(diagnostic);
+  const response = extractErrorHttpStatus(
+    diagnostic.replace(/^Google Interactions API error (?=HTTP \d{3}:)/iu, ""),
+  );
   const localValidation = facts.code === UNSUPPORTED_SERVICE_TIER_ERROR_CODE;
   const status =
     localValidation || (facts.reason === "timeout" && facts.status === 408 && !response)
@@ -115,10 +117,6 @@ export function appendProviderFailureDetail(
       ),
     );
   const removeTimedInstruction = (instruction: string, delay: string) => {
-    const duration = /^(?:\d+(?:\.\d+)?|Infinity)\s*[a-z]*\b[.!]?\s*/iu.exec(delay);
-    if (duration && parseRetryAfterTextSeconds(duration[0]) !== undefined) {
-      return delay.slice(duration[0].length);
-    }
     return parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction;
   };
   const message = /^(?:unknown (?:provider )?error)(?: \(no error details in response\))?$/iu.test(
@@ -128,7 +126,7 @@ export function appendProviderFailureDetail(
     : plain
         .replace(/^Error Code [^:]+:\s*/iu, "")
         .replace(
-          /\b(?:please\s+)?(?:try again|retry)\s+after\s+([^\r\n;]+)/giu,
+          /\b(?:please\s+)?(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:try again|retry)\s+(?:in|after)\s+)((?:\d+(?:\.\d+)?|Infinity)\s*[a-z]*\b)[.!]?\s*/giu,
           removeTimedInstruction,
         )
         .replace(new RegExp(RETRY_AFTER_TEXT_RE, "gi"), removeTimedInstruction)
@@ -454,6 +452,9 @@ export function renderAssistantFormatFailureCopy(
   reason?: FailoverReason | null,
   options?: FailureCopyOptions,
 ): string | undefined {
+  if (message.errorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE) {
+    return renderAssistantRequestFailureCopy({ code: message.errorCode });
+  }
   if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
     return ITEM_CONFLICT_USER_TEXT;
   }
