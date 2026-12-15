@@ -296,11 +296,12 @@ suite.define(() => {
                 .digest("hex");
               const beforeCount = connects.length;
               await page.reload();
-              await expect.poll(() => connects.length).toBeGreaterThan(beforeCount);
               await row.waitFor();
               await expect
                 .poll(() => readText(row.locator(":scope > summary .device-entry__status")))
                 .toBe("Connected");
+              expect(connects.length).toBeGreaterThan(beforeCount);
+              expect(connects[beforeCount]?.device?.id).toBe(paired?.deviceId);
               const afterList = await listDevicePairing();
               const after = afterList.paired.find((entry) => entry.deviceId === deviceId);
               const meta = await readText(row.locator(":scope > summary .device-entry__meta"));
