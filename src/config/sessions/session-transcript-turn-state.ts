@@ -6,7 +6,10 @@ import {
   projectAssistantDisplayContent,
 } from "../../shared/assistant-display-content.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
-import { isAcpDeliveryDuplicateAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isAcpDeliveryDuplicateAssistantMessage,
+  isAcpDeliveryRepostCandidate,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   isDroppedAssistantHistoryMessage,
   prepareAssistantHistoryMessage,
@@ -18,6 +21,11 @@ import type {
 } from "./session-transcript-turn-lifecycle.types.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
+
+function prepareTranscriptActivityDisplay(message: Record<string, unknown>) {
+  const projected = projectAssistantDisplayContent(message);
+  return asOptionalRecord(prepareAssistantHistoryMessage(projected)) ?? projected;
+}
 
 export function buildSessionTranscriptTurnExpectedState(
   entry: SessionEntry,
@@ -112,11 +120,13 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
         // baseline nor count as visible activity.
         continue;
       }
-      const projected = projectAssistantDisplayContent(message);
-      const previousProjected = previousTranscriptMessage
-        ? projectAssistantDisplayContent(previousTranscriptMessage)
-        : undefined;
-      if (isAcpDeliveryDuplicateAssistantMessage(projected, previousProjected)) {
+      if (
+        isAcpDeliveryRepostCandidate(message) &&
+        isAcpDeliveryDuplicateAssistantMessage(
+          prepareTranscriptActivityDisplay(message),
+          previousTranscriptMessage && prepareTranscriptActivityDisplay(previousTranscriptMessage),
+        )
+      ) {
         previousTranscriptMessage = message;
         continue;
       }

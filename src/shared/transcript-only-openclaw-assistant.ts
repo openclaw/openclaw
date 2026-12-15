@@ -1,8 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../packages/agent-core/src/harness/session/transcript-model.js";
-import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
-import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { isAssistantTextContentBlockType } from "./chat-message-content.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "./model-fallback-notice.js";
 
@@ -129,23 +126,6 @@ function assistantTextContent(message: Record<string, unknown>): string {
   return parts.join("\n");
 }
 
-const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
-
-function normalizedAssistantReplyText(message: Record<string, unknown>): string {
-  const raw = assistantTextContent(message).trim();
-  if (!raw || message.display === true) {
-    return raw;
-  }
-  const tagged = readTaggedReplyControl(raw);
-  if (tagged) {
-    return tagged.text?.trim() ?? "";
-  }
-  if (isSilentReplyText(raw)) {
-    return "";
-  }
-  return (stripMixedSilentReplyTokens(raw) ?? raw.replace(TRAILING_SILENT_REPLY_LINE, "")).trim();
-}
-
 export function isAcpDeliveryRepostCandidate(message: unknown): boolean {
   const entry = asOptionalRecord(message);
   return entry !== undefined && openClawAssistantModel(entry) === OPENCLAW_GATEWAY_INJECTED_MODEL;
@@ -167,8 +147,8 @@ export function isAcpDeliveryDuplicateAssistantMessage(
   if (hasNonTextAssistantContent(previous) || hasNonTextAssistantContent(current)) {
     return false;
   }
-  const previousText = normalizedAssistantReplyText(previous);
-  const currentText = normalizedAssistantReplyText(current);
+  const previousText = assistantTextContent(previous).trim();
+  const currentText = assistantTextContent(current).trim();
   return Boolean(previousText && currentText && previousText === currentText);
 }
 

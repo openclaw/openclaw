@@ -289,11 +289,12 @@ it.each([
     history: ["Report received"],
   },
   {
-    label: "counts a distinct ACP post with a leading control line as unread activity",
+    label: "counts an ACP post with a literal indented control line as unread activity",
     boundary: "none",
     duplicate: false,
     advances: true,
-    message: "NO_REPLY\nReport received again",
+    message: "  NO_REPLY\nReport received",
+    history: ["Report received", "  NO_REPLY\nReport received"],
   },
   {
     label: "keeps the literal trailing control line in ACP-adjacent history",
