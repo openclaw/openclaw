@@ -1,5 +1,5 @@
 import type { AgentProfileV2Origin, AgentProfileV2Resolved } from "agentprofiles";
-import type { CodeModeConfig } from "./code-mode-runtime.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 
 export type ModelProfileToolSearchDefaults = {
   enabled: boolean;

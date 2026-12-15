@@ -1,12 +1,12 @@
 import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CodeModeConfig as AuthoredCodeModeConfig } from "../config/types.tools.js";
 import { modelKey } from "../shared/model-key.js";
 import { clampNumber } from "../utils.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import type { CodeModeFailureCode } from "./code-mode-executor-types.js";
 import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CODE_MODE_RESULTS_API_FILE } from "./code-mode-results-api.js";
@@ -22,10 +22,6 @@ export const DEFAULT_HEADLESS_WALL_CLOCK_MS = 30_000;
 export const MAX_HEADLESS_WALL_CLOCK_MS = 900_000;
 export const DEFAULT_HEADLESS_TOOL_CALLS = 5;
 export const MAX_HEADLESS_TOOL_CALLS = 200;
-
-export type CodeModeConfig = Omit<AgentToolSurfacePresentation["codeMode"], "enabled"> & {
-  enabled: boolean | "auto";
-};
 
 export type {
   CodeModeSettlementMode,

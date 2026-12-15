@@ -9,7 +9,7 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
-import type { CodeModeConfig } from "./code-mode-runtime.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type {
   EmbeddedModelProfile,
