@@ -4,6 +4,7 @@ import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { logWarn } from "../logger.js";
 import {
+  createMemoryArtifactRemovalContext,
   normalizeMemoryArtifactRelativePath,
   prepareMemoryArtifactProvenanceRemoval,
   reserveMemoryArtifactWriteProvenance,
@@ -358,6 +359,7 @@ export function createMemoryWriteProvenanceObserver(params: {
       }
       const observe =
         Boolean(resolveHostPath) || targets.some((target) => target.resourceId !== null);
+      const removalContext = createMemoryArtifactRemovalContext();
       const observed = await Promise.all(
         targets.map(async (target) => {
           const before = observe ? await target.readContent() : contentBefore;
@@ -367,12 +369,15 @@ export function createMemoryWriteProvenanceObserver(params: {
             clear:
               before === undefined
                 ? undefined
-                : await prepareMemoryArtifactProvenanceRemoval({
-                    workspaceDir: target.workspaceDir,
-                    resourceId: target.resourceId,
-                    relativePath: target.relativePath,
-                    contentBefore: before,
-                  }),
+                : await prepareMemoryArtifactProvenanceRemoval(
+                    {
+                      workspaceDir: target.workspaceDir,
+                      resourceId: target.resourceId,
+                      relativePath: target.relativePath,
+                      contentBefore: before,
+                    },
+                    removalContext,
+                  ),
           };
         }),
       );

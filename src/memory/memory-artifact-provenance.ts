@@ -14,6 +14,7 @@ import {
 } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import {
   isCuratedMemoryArtifactPath,
   normalizeMemoryArtifactRelativePath,
@@ -21,10 +22,14 @@ import {
 import {
   normalizeStoredProvenance,
   prepareLegacyMemoryArtifactSnapshot,
-  retireMemoryArtifactHostLegacy,
+  allocateMemoryArtifactObservationSequence,
+  isMemoryArtifactObservationCurrent,
+  readMemoryArtifactHostRecoverySequence,
+  retireMemoryArtifactHostProvenance,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
   resolveMemoryArtifactQuarantineScope,
+  toMemoryArtifactProvenanceObservation,
   toPublicProvenance,
   type MemoryArtifactOriginClass,
   type MemoryArtifactProvenance,
@@ -44,6 +49,7 @@ type MemoryArtifactAddress = {
   relativePath: string;
   storeKey: string;
   resourceId: string | null;
+  hostPath?: string;
 };
 
 type MemoryArtifactResource = { resourceId?: string | null };
@@ -93,7 +99,16 @@ async function resolveAddress(
     relativePath,
     storeKey: `${workspaceKey}:${sha256Hex(relativePath)}`,
     resourceId,
+    ...(hostRoot
+      ? { hostPath: resolveIdentityPathViaExistingAncestorSync(path.join(hostRoot, relativePath)) }
+      : {}),
   };
+}
+
+function recoverySequenceForAddress(address: Pick<MemoryArtifactAddress, "hostPath">) {
+  return address.hostPath
+    ? readMemoryArtifactHostRecoverySequence(address.hostPath)
+    : Promise.resolve(-1);
 }
 
 type MemoryArtifactWriteParams = {
@@ -131,6 +146,8 @@ async function reserveMemoryArtifactWrite(
   const reservationId = randomUUID();
   const beforeHash = sha256Hex(params.contentBefore);
   const afterHash = sha256Hex(params.contentAfter);
+  const observationSequence = await allocateMemoryArtifactObservationSequence();
+  const recoverySequence = await recoverySequenceForAddress(address);
   let previous: StoredMemoryArtifactProvenance | undefined;
   let reserved: StoredMemoryArtifactProvenance;
   let observation = await store.observe(address.storeKey);
@@ -139,7 +156,7 @@ async function reserveMemoryArtifactWrite(
     const certified =
       params.contentBeforeExists === false
         ? undefined
-        : previous && provenanceForHash(previous, beforeHash);
+        : previous && provenanceForHash(previous, beforeHash, recoverySequence);
     const originClass =
       params.originClass === "agent" &&
       (!certified || (certified.originClass === "agent" && certified.fileHash === beforeHash))
@@ -169,6 +186,7 @@ async function reserveMemoryArtifactWrite(
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       reservationId,
+      observationSequence,
       ...(preservePrevious
         ? { pendingWrite: { beforeHash, ...(certified ? { previous: certified } : {}) } }
         : {}),
@@ -203,9 +221,13 @@ async function reserveMemoryArtifactWrite(
   };
   return {
     rollback: () => settle(previous),
-    commit: (contentAfter: string | Uint8Array) => {
+    commit: async (contentAfter: string | Uint8Array) => {
       const { pendingWrite: _pendingWrite, ...committed } = reserved;
-      return settle({ ...committed, fileHash: sha256Hex(contentAfter) });
+      return settle({
+        ...committed,
+        fileHash: sha256Hex(contentAfter),
+        observationSequence: await allocateMemoryArtifactObservationSequence(),
+      });
     },
   };
 }
@@ -213,12 +235,16 @@ async function reserveMemoryArtifactWrite(
 function provenanceForHash(
   stored: StoredMemoryArtifactProvenance,
   currentHash: string | null | undefined,
+  recoverySequence = -1,
 ): MemoryArtifactProvenanceObservation | undefined {
   if ((stored.pendingWrite || stored.inheritedQuarantines) && currentHash === null) {
     return undefined;
   }
   let inheritedMatch: MemoryArtifactProvenanceObservation | undefined;
   for (const inherited of stored.inheritedQuarantines ?? []) {
+    if (!isMemoryArtifactObservationCurrent(inherited, recoverySequence)) {
+      continue;
+    }
     if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
       continue;
     }
@@ -229,7 +255,7 @@ function provenanceForHash(
       currentHash === inherited.fileHash
     ) {
       const matched = {
-        ...toPublicProvenance(inherited),
+        ...toMemoryArtifactProvenanceObservation(inherited),
         quarantineMatchScope: scope,
         ...(currentHash ? { fileHash: currentHash } : {}),
       };
@@ -241,7 +267,16 @@ function provenanceForHash(
   }
   const own = (() => {
     if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
-      return stored.pendingWrite.previous;
+      const previous = stored.pendingWrite.previous;
+      return previous && isMemoryArtifactObservationCurrent(previous, recoverySequence)
+        ? previous
+        : undefined;
+    }
+    if (
+      stored.ownProvenanceAbsent ||
+      !isMemoryArtifactObservationCurrent(stored, recoverySequence)
+    ) {
+      return undefined;
     }
     if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
       return { ...stored, fileHash: currentHash };
@@ -256,7 +291,7 @@ function provenanceForHash(
     return stored;
   })();
   const matched = own && {
-    ...toPublicProvenance(own),
+    ...toMemoryArtifactProvenanceObservation(own),
     ...(own.originClass === "untrusted"
       ? {
           quarantineMatchScope: resolveMemoryArtifactQuarantineScope(own, stored.relativePath),
@@ -338,6 +373,20 @@ type MemoryArtifactRemovalParams = {
   contentBefore: string | Uint8Array;
 } & MemoryArtifactResource;
 
+export function createMemoryArtifactRemovalContext() {
+  const retirements = new Map<string, Promise<void>>();
+  return {
+    retireHost(hostPath: string) {
+      let retirement = retirements.get(hostPath);
+      if (!retirement) {
+        retirement = retireMemoryArtifactHostProvenance(hostPath);
+        retirements.set(hostPath, retirement);
+      }
+      return retirement;
+    },
+  };
+}
+
 export async function clearMemoryArtifactProvenance(
   params: MemoryArtifactRemovalParams,
 ): Promise<void> {
@@ -346,13 +395,17 @@ export async function clearMemoryArtifactProvenance(
   )?.();
 }
 
-export async function prepareMemoryArtifactProvenanceRemoval(params: MemoryArtifactRemovalParams) {
-  return captureMemoryArtifactRemoval(params, true);
+export async function prepareMemoryArtifactProvenanceRemoval(
+  params: MemoryArtifactRemovalParams,
+  context = createMemoryArtifactRemovalContext(),
+) {
+  return captureMemoryArtifactRemoval(params, true, context);
 }
 
 async function captureMemoryArtifactRemoval(
   params: MemoryArtifactRemovalParams,
   allowCertified: boolean,
+  context = createMemoryArtifactRemovalContext(),
 ): Promise<(() => Promise<void>) | undefined> {
   const address = await resolveAddress(params);
   if (!address) {
@@ -362,19 +415,23 @@ async function captureMemoryArtifactRemoval(
   const store = openStore(address.resourceId);
   const captured = await store.observe(address.storeKey);
   const stored = normalizeStoredProvenance(captured.value, address);
-  if (
-    !stored ||
-    !(
-      stored.fileHash === expectedHash ||
+  const recoverySequence = await recoverySequenceForAddress(address);
+  const matches = Boolean(
+    stored &&
+    (stored.fileHash === expectedHash ||
       stored.pendingWrite?.beforeHash === expectedHash ||
-      (allowCertified && provenanceForHash(stored, expectedHash)?.originClass === "untrusted")
-    )
-  ) {
+      (allowCertified &&
+        provenanceForHash(stored, expectedHash, recoverySequence)?.originClass === "untrusted")),
+  );
+  if (!matches && !(allowCertified && address.hostPath)) {
     return undefined;
   }
   return async () => {
-    if (address.resourceId === null) {
-      await retireMemoryArtifactHostLegacy(address);
+    if (address.hostPath) {
+      await context.retireHost(address.hostPath);
+    }
+    if (!matches || !stored) {
+      return;
     }
     let observation = captured;
     while (observation.value?.reservationId === stored.reservationId) {
@@ -424,6 +481,7 @@ export async function readMemoryArtifactProvenanceObservation(
   if (!stored) {
     return undefined;
   }
+  const recoverySequence = await recoverySequenceForAddress(address);
   if (
     stored.pendingWrite ||
     stored.inheritedQuarantines ||
@@ -438,9 +496,9 @@ export async function readMemoryArtifactProvenanceObservation(
             sha256Hex,
             () => undefined,
           )));
-    return provenanceForHash(stored, currentHash);
+    return provenanceForHash(stored, currentHash, recoverySequence);
   }
-  return provenanceForHash(stored, params.fileHash);
+  return provenanceForHash(stored, params.fileHash, recoverySequence);
 }
 
 export async function listMemoryArtifactProvenance(
@@ -468,13 +526,19 @@ export async function listMemoryArtifactProvenance(
     if (!stored) {
       continue;
     }
-    const provenance =
+    const address = await resolveAddress({
+      ...params,
+      resourceId,
+      relativePath: stored.relativePath,
+    });
+    const recoverySequence = address ? await recoverySequenceForAddress(address) : -1;
+    const provenance = provenanceForHash(
+      stored,
       stored.pendingWrite || stored.inheritedQuarantines || stored.quarantineMatchScope === "hash"
-        ? provenanceForHash(
-            stored,
-            await readResourceFileHash(params.workspaceDir, stored.relativePath, resourceId),
-          )
-        : toPublicProvenance(stored);
+        ? await readResourceFileHash(params.workspaceDir, stored.relativePath, resourceId)
+        : undefined,
+      recoverySequence,
+    );
     if (provenance) {
       selected.push({
         relativePath: stored.relativePath,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
@@ -27,14 +28,15 @@ export type MemoryArtifactProvenance = {
 export type MemoryArtifactQuarantineScope = "hash" | "path";
 export type MemoryArtifactProvenanceObservation = MemoryArtifactProvenance & {
   quarantineMatchScope?: MemoryArtifactQuarantineScope;
+  observationSequence?: number;
 };
 
-export type StoredMemoryArtifactProvenance = MemoryArtifactProvenance & {
+export type StoredMemoryArtifactProvenance = MemoryArtifactProvenanceObservation & {
   version: 1;
   workspaceKey: string;
   relativePath: string;
   reservationId: string;
-  quarantineMatchScope?: MemoryArtifactQuarantineScope;
+  ownProvenanceAbsent?: true;
   inheritedQuarantines?: Array<
     MemoryArtifactProvenanceObservation & { pendingBeforeHash?: string; matchesAnyContent?: true }
   >;
@@ -130,47 +132,78 @@ function openLegacySnapshot(sourceKey: string) {
 function openMemoryArtifactHostRetirements() {
   return createCorePluginStateKeyedStore<{
     version: 1;
-    workspaceKey: string;
-    relativePath: string;
+    sequence: number;
   }>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
     namespace: "workspace-host-retirements",
-    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-    overflowPolicy: "reject-new",
+    retention: "retained",
   });
 }
 
-export async function retireMemoryArtifactHostLegacy(params: {
-  workspaceKey: string;
-  relativePath: string;
-}): Promise<void> {
-  await openMemoryArtifactHostRetirements().registerIfAbsent(
-    `${params.workspaceKey}:${sha256Hex(params.relativePath)}`,
-    { version: 1, workspaceKey: params.workspaceKey, relativePath: params.relativePath },
-  );
+export async function allocateMemoryArtifactObservationSequence(): Promise<number> {
+  const store = createCorePluginStateKeyedStore<{ version: 1; sequence: number }>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "observation-sequence",
+    retention: "retained",
+  });
+  let observation = await store.observe("current");
+  for (;;) {
+    const current = observation.value?.sequence ?? 0;
+    if (!Number.isSafeInteger(current) || current < 0 || current === Number.MAX_SAFE_INTEGER) {
+      throw new Error("Invalid workspace memory observation sequence");
+    }
+    const sequence = current + 1;
+    const result = await store.compareAndApply("current", observation.comparison, {
+      operation: "update",
+      action: "set",
+      value: { version: 1, sequence },
+    });
+    if (result.status !== "conflict") {
+      return sequence;
+    }
+    observation = result.current;
+  }
 }
 
-async function isMemoryArtifactHostLegacyRetired(hostPath: string): Promise<boolean> {
+export async function retireMemoryArtifactHostProvenance(hostPath: string): Promise<void> {
+  const sequence = await allocateMemoryArtifactObservationSequence();
+  const key = resourceWorkspaceKey(resolveIdentityPathViaExistingAncestorSync(hostPath), null);
   const store = openMemoryArtifactHostRetirements();
-  for (let root = path.dirname(hostPath); ; root = path.dirname(root)) {
-    const relativePath = normalizeMemoryArtifactRelativePath(
-      path.relative(root, hostPath).split(path.sep).join("/"),
-    );
-    if (relativePath) {
-      const workspaceKey = resourceWorkspaceKey(root, null);
-      const value = await store.lookup(`${workspaceKey}:${sha256Hex(relativePath)}`);
-      if (
-        value?.version === 1 &&
-        value.workspaceKey === workspaceKey &&
-        value.relativePath === relativePath
-      ) {
-        return true;
-      }
+  let observation = await store.observe(key);
+  for (;;) {
+    if ((observation.value?.sequence ?? -1) >= sequence) {
+      return;
     }
-    if (path.dirname(root) === root) {
-      return false;
+    const result = await store.compareAndApply(key, observation.comparison, {
+      operation: "update",
+      action: "set",
+      value: { version: 1, sequence },
+    });
+    if (result.status !== "conflict") {
+      return;
     }
+    observation = result.current;
   }
+}
+
+export async function readMemoryArtifactHostRecoverySequence(hostPath: string): Promise<number> {
+  const value = await openMemoryArtifactHostRetirements().lookup(
+    resourceWorkspaceKey(resolveIdentityPathViaExistingAncestorSync(hostPath), null),
+  );
+  if (value === undefined) {
+    return -1;
+  }
+  if (value.version !== 1 || !Number.isSafeInteger(value.sequence) || value.sequence < 1) {
+    throw new Error("Invalid workspace memory recovery sequence");
+  }
+  return value.sequence;
+}
+
+export function isMemoryArtifactObservationCurrent(
+  observation: Pick<MemoryArtifactProvenanceObservation, "observationSequence">,
+  recoverySequence: number,
+): boolean {
+  return (observation.observationSequence ?? 0) > recoverySequence;
 }
 
 export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
@@ -227,18 +260,12 @@ export async function initializeMemoryArtifactResource(params: {
         return;
       }
       await prepareLegacyMemoryArtifactSnapshot(sourceKey);
-      const entries: Array<{ value: StoredMemoryArtifactProvenance }> = [];
-      for (const entry of await openLegacySnapshot(sourceKey).entries()) {
-        const relativePath = normalizeMemoryArtifactRelativePath(entry.value.relativePath);
-        if (
-          relativePath &&
-          (!params.hostRoot ||
-            !(await isMemoryArtifactHostLegacyRetired(path.join(params.hostRoot, relativePath))))
-        ) {
-          entries.push(entry);
-        }
-      }
-      await mergeResourceProvenance({ ...params, targetWorkspaceKey: workspaceKey, entries });
+      await mergeResourceProvenance({
+        ...params,
+        targetWorkspaceKey: workspaceKey,
+        entries: await openLegacySnapshot(sourceKey).entries(),
+        ...(params.hostRoot ? { sourceHostRoot: params.hostRoot } : {}),
+      });
       await initialized.register(markerKey, { version: 1 });
     },
   });
@@ -270,6 +297,7 @@ async function mergeResourceProvenance(params: {
   targetWorkspaceKey: string;
   entries: Array<{ value: StoredMemoryArtifactProvenance }>;
   quarantineOnly?: boolean;
+  sourceHostRoot?: string;
   resolveTargetPath?: (relativePath: string) => string | undefined;
 }): Promise<void> {
   const workspaceKey = params.targetWorkspaceKey;
@@ -279,17 +307,53 @@ async function mergeResourceProvenance(params: {
       workspaceKey: params.sourceWorkspaceKey,
       relativePath: entry.value.relativePath,
     });
-    if (
-      stored &&
-      (!params.quarantineOnly ||
-        stored.originClass === "untrusted" ||
-        stored.pendingWrite?.previous?.originClass === "untrusted" ||
-        stored.inheritedQuarantines?.length)
-    ) {
+    if (stored) {
       const relativePath = params.resolveTargetPath
         ? params.resolveTargetPath(stored.relativePath)
         : stored.relativePath;
       if (!relativePath) {
+        continue;
+      }
+      const recoverySequence = params.sourceHostRoot
+        ? await readMemoryArtifactHostRecoverySequence(
+            path.join(params.sourceHostRoot, stored.relativePath),
+          )
+        : -1;
+      const ownCurrent =
+        !stored.ownProvenanceAbsent && isMemoryArtifactObservationCurrent(stored, recoverySequence);
+      const sourceQuarantines: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> =
+        [
+          ...(stored.inheritedQuarantines ?? []).filter((record) =>
+            isMemoryArtifactObservationCurrent(record, recoverySequence),
+          ),
+          ...(ownCurrent && stored.originClass === "untrusted"
+            ? [
+                {
+                  ...toMemoryArtifactProvenanceObservation(stored),
+                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                    stored,
+                    stored.relativePath,
+                  ),
+                  ...(stored.pendingWrite
+                    ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
+                    : {}),
+                },
+              ]
+            : []),
+          ...(stored.pendingWrite?.previous?.originClass === "untrusted" &&
+          isMemoryArtifactObservationCurrent(stored.pendingWrite.previous, recoverySequence)
+            ? [
+                {
+                  ...stored.pendingWrite.previous,
+                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+                    stored.pendingWrite.previous,
+                    stored.relativePath,
+                  ),
+                },
+              ]
+            : []),
+        ];
+      if (!sourceQuarantines.length && (params.quarantineOnly || !ownCurrent)) {
         continue;
       }
       const key = `${workspaceKey}:${sha256Hex(relativePath)}`;
@@ -309,7 +373,7 @@ async function mergeResourceProvenance(params: {
               ),
             }),
           ),
-          ...(stored.inheritedQuarantines ?? []).map((record) =>
+          ...sourceQuarantines.map((record) =>
             Object.assign({}, record, {
               quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
                 record,
@@ -318,46 +382,26 @@ async function mergeResourceProvenance(params: {
               ),
             }),
           ),
-          ...(stored.originClass === "untrusted"
-            ? [
-                {
-                  ...toPublicProvenance(stored),
-                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                    stored,
-                    stored.relativePath,
-                  ),
-                  ...(stored.pendingWrite
-                    ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
-                    : {}),
-                },
-              ]
-            : []),
-          ...(stored.pendingWrite?.previous?.originClass === "untrusted"
-            ? [
-                {
-                  ...stored.pendingWrite.previous,
-                  quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
-                    stored.pendingWrite.previous,
-                    stored.relativePath,
-                  ),
-                },
-              ]
-            : []),
         ];
-        const unique = [
-          ...new Map(
-            inherited.map((record) => [
-              `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope}`,
-              record,
-            ]),
-          ).values(),
-        ];
+        const byContent = new Map<string, (typeof inherited)[number]>();
+        for (const record of inherited) {
+          const identity = `${record.fileHash}:${record.pendingBeforeHash ?? ""}:${record.quarantineMatchScope}`;
+          const previous = byContent.get(identity);
+          if (
+            !previous ||
+            (record.observationSequence ?? 0) >= (previous.observationSequence ?? 0)
+          ) {
+            byContent.set(identity, record);
+          }
+        }
+        const unique = [...byContent.values()];
         const value = current
           ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
           : {
               ...stored,
               workspaceKey,
               relativePath,
+              ...(!ownCurrent ? { ownProvenanceAbsent: true as const } : {}),
               ...(stored.originClass === "untrusted"
                 ? {
                     quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
@@ -433,6 +477,7 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
           resourceId: params.resourceId,
           targetWorkspaceKey: resourceKey,
           quarantineOnly: true,
+          sourceHostRoot: source.hostRoot,
           resolveTargetPath: resolveTargetPath(source.hostRoot, params.hostRoot),
         };
         if (source.resourceId === null) {
@@ -464,6 +509,7 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
           sourceWorkspaceKey: resourceKey,
           entries: reconciled,
           quarantineOnly: true,
+          sourceHostRoot: params.hostRoot,
           resolveTargetPath: resolveTargetPath(params.hostRoot, target.hostRoot),
         };
         if (target.resourceId === null) {
@@ -490,6 +536,8 @@ export function normalizeStoredProvenance(
     value.workspaceKey !== address.workspaceKey ||
     value.relativePath !== address.relativePath ||
     !isMemoryArtifactProvenance(value) ||
+    !isObservationSequence(value.observationSequence) ||
+    (value.ownProvenanceAbsent !== undefined && !value.ownProvenanceAbsent) ||
     typeof value.reservationId !== "string" ||
     value.reservationId.length === 0 ||
     (value.quarantineMatchScope !== undefined &&
@@ -501,6 +549,7 @@ export function normalizeStoredProvenance(
           (record) =>
             record.originClass === "untrusted" &&
             isMemoryArtifactProvenance(record) &&
+            isObservationSequence(record.observationSequence) &&
             isQuarantineScope(record.quarantineMatchScope) &&
             (record.matchesAnyContent === undefined || record.matchesAnyContent) &&
             (record.pendingBeforeHash === undefined ||
@@ -511,6 +560,7 @@ export function normalizeStoredProvenance(
         !/^[a-f0-9]{64}$/u.test(value.pendingWrite.beforeHash) ||
         (value.pendingWrite.previous !== undefined &&
           (!isMemoryArtifactProvenance(value.pendingWrite.previous) ||
+            !isObservationSequence(value.pendingWrite.previous.observationSequence) ||
             !isQuarantineScope(value.pendingWrite.previous.quarantineMatchScope)))))
   ) {
     return undefined;
@@ -529,6 +579,24 @@ function isMemoryArtifactProvenance(value: MemoryArtifactProvenance | undefined)
 
 function isQuarantineScope(value: unknown): boolean {
   return value === undefined || value === "hash" || value === "path";
+}
+
+function isObservationSequence(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+  );
+}
+
+export function toMemoryArtifactProvenanceObservation(
+  stored: MemoryArtifactProvenanceObservation,
+): MemoryArtifactProvenanceObservation {
+  return {
+    ...toPublicProvenance(stored),
+    ...(stored.quarantineMatchScope ? { quarantineMatchScope: stored.quarantineMatchScope } : {}),
+    ...(stored.observationSequence !== undefined
+      ? { observationSequence: stored.observationSequence }
+      : {}),
+  };
 }
 
 export function toPublicProvenance(stored: MemoryArtifactProvenance): MemoryArtifactProvenance {

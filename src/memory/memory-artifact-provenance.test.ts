@@ -134,6 +134,124 @@ test("preserves tracked deletion recovery when a new shared resource imports leg
   }
 });
 
+test("reconciles an initialized resource against physical recovery without losing new writes", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const logical = path.join(tempRoot, "logical");
+  const separate = path.join(tempRoot, "separate");
+  await Promise.all(
+    [physical, logical, separate].map((root) =>
+      mkdir(path.join(root, "memory"), { recursive: true }),
+    ),
+  );
+  const relativePath = "memory/daily.md";
+  const target = path.join(physical, relativePath);
+  const id = `test-node:offline-recovery:${tempRoot}`;
+  const separateId = `test-node:independent-recovery:${tempRoot}`;
+  const old = "old external note";
+  const replacement = "owner recreation";
+  const bind = (workspaceDir: string, resourceId: string, hostRoot?: string) =>
+    registerAgentWorkspaceAccess(workspaceDir, {
+      memoryResource: { version: 1, id: resourceId, ...(hostRoot ? { hostRoot } : {}) },
+      bridge: {
+        readFile: ({ filePath }) => readFile(path.join(hostRoot ?? workspaceDir, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  await Promise.all(
+    [target, path.join(logical, relativePath), path.join(separate, relativePath)].map((file) =>
+      writeFile(file, old),
+    ),
+  );
+  let release = bind(logical, id);
+  const releaseSeparate = bind(separate, separateId);
+  const remoteAddress = { workspaceDir: logical, relativePath };
+  const localAddress = { workspaceDir: physical, relativePath, resourceId: null };
+  try {
+    await write(remoteAddress, "", old, 1000, "untrusted");
+    await write({ workspaceDir: separate, relativePath }, "", old, 1000, "untrusted");
+    await writeLegacy(localAddress, "", old, 1000, "untrusted");
+    release();
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: physical,
+      workspaceDir: physical,
+      resolveHostPath: (filePath) => filePath,
+      resolveOriginClass: () => "agent",
+    });
+    await observer.remove({
+      absolutePath: target,
+      contentBefore: old,
+      commit: () => unlink(target),
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: replacement,
+      commit: () => writeFile(target, replacement),
+    });
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+    release = bind(logical, id, physical);
+    expect((await read(localAddress))?.originClass).toBe("agent");
+    expect((await read(remoteAddress))?.originClass).not.toBe("untrusted");
+    expect((await read({ workspaceDir: separate, relativePath }))?.originClass).toBe("untrusted");
+    await write(remoteAddress, replacement, "new external note", 1, "untrusted");
+    await writeFile(target, "new external note");
+    expect((await read(remoteAddress))?.originClass).toBe("untrusted");
+    release();
+    release = bind(logical, id, physical);
+    expect((await read(localAddress))?.originClass).toBe("untrusted");
+  } finally {
+    release();
+    releaseSeparate();
+  }
+});
+
+test("settles tracked recovery beyond the former host retirement capacity", async ({
+  tempRoot,
+  address,
+}) => {
+  const old = "old external note";
+  const target = path.join(tempRoot, address.relativePath);
+  await writeFile(target, old);
+  await write(address, "", old, 1, "untrusted");
+  for (const options of [
+    { maxEntries: 50_000, overflowPolicy: "reject-new" as const },
+    { retention: "retained" as const },
+  ]) {
+    await pluginState
+      .prepareCorePluginStateReplacement({
+        ownerId: "core:memory-artifact-provenance",
+        namespace: "workspace-host-retirements",
+        ...options,
+      })
+      .replace(
+        new Map(
+          Array.from(
+            { length: 50_000 },
+            (_, index) => [`capacity-${index}`, { version: 1, sequence: 1 }] as const,
+          ),
+        ),
+      );
+  }
+  const observer = createMemoryWriteProvenanceObserver({
+    mutationRoot: tempRoot,
+    workspaceDir: tempRoot,
+    resolveOriginClass: () => "agent",
+  });
+  await observer.remove({ absolutePath: target, contentBefore: old, commit: () => unlink(target) });
+  expect(await read(address)).toBeUndefined();
+  await observer.write({
+    absolutePath: target,
+    contentBefore: "",
+    contentAfter: "owner recreation",
+    commit: () => writeFile(target, "owner recreation"),
+  });
+  expect((await read(address))?.originClass).toBe("agent");
+});
+
 test.for(["remote-first", "enclosing-local-first"])(
   "reconciles an enclosing local workspace after %s admission",
   async (direction, { tempRoot }) => {
