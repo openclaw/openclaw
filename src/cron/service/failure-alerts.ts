@@ -535,27 +535,6 @@ function maybeEmitFailureAlert(
         state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
       ),
     )?.enabled !== false;
-  if (sessionSignIn && !params.hadPotentialSideEffects) {
-    const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
-    if (terminal) {
-      startFailureAlertCycle(params.job, incident, state.deps.nowMs());
-    } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
-      return;
-    }
-    params.deferredNotifications.push({
-      kind: "auto-disabled",
-      skipRepairAfterPost: true,
-      job: cronNotificationJob(params.job),
-      text: [
-        `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-        terminal
-          ? "This one-time run has ended; sign in, then run it again."
-          : "It stays scheduled and runs again by itself once an account is signed in.",
-        AUTH_INVALID_TOKEN_USER_TEXT,
-      ].join("\n"),
-    });
-    return;
-  }
   const alertConfig = params.alertConfig ?? (sessionSignIn ? AGENT_SESSION_NOTICE : null);
   if (!alertConfig) {
     return;
@@ -587,12 +566,6 @@ function maybeEmitFailureAlert(
     params.failureNotificationDetail?.kind !== "human-owner-unavailable" &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const ownerNotice =
-    params.hadPotentialSideEffects &&
-    (sessionSignIn ||
-      (ownerConversation &&
-        alertConfig.mode === "announce" &&
-        !hasExplicitCronDeliveryTarget(alertConfig)));
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
@@ -619,6 +592,27 @@ function maybeEmitFailureAlert(
     plainOnly ||= notification === "retry";
   }
   const job = cronNotificationJob(params.job);
+  if (sessionSignIn && !plainOnly) {
+    params.deferredNotifications.push({
+      kind: "auto-disabled",
+      skipRepairAfterPost: true,
+      job,
+      text: [
+        `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+        terminal
+          ? "This one-time run has ended; sign in, then run it again."
+          : "It stays scheduled and runs again by itself once an account is signed in.",
+        AUTH_INVALID_TOKEN_USER_TEXT,
+      ].join("\n"),
+    });
+    return;
+  }
+  const ownerNotice =
+    plainOnly &&
+    (sessionSignIn ||
+      (ownerConversation &&
+        alertConfig.mode === "announce" &&
+        !hasExplicitCronDeliveryTarget(alertConfig)));
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     plainOnly: ownerNotice ? "owner" : plainOnly || undefined,
