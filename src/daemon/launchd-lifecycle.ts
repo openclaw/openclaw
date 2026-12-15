@@ -312,9 +312,7 @@ async function prepareLaunchAgentActivation(
       ...options,
     });
     assertCurrent?.();
-    finishKickstart(
-      await execLaunchctl(["kickstart", serviceTarget], deadline, args.beforeEffect),
-    );
+    finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline, args.beforeEffect));
   };
   return {
     serviceEnv,
