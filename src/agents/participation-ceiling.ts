@@ -106,13 +106,13 @@ export function participationAllowsTool(ceiling: ParticipationCeiling, name: str
   return filterParticipationTools([{ name }], ceiling).length === 1;
 }
 
-type ParticipationToolRefusal = {
+export type ParticipationToolRefusal = {
   readonly status: "requestable" | "not_grantable";
   readonly tool: string;
   readonly sessionKey: string;
 };
 
-function resolveParticipationToolRefusal(
+export function resolveParticipationToolRefusal(
   ceiling: ParticipationCeiling,
   tool: string,
 ): ParticipationToolRefusal {
