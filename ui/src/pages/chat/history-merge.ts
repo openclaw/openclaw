@@ -35,7 +35,7 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import { steerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
 
 const chatSessionProjections = new WeakMap<
@@ -200,12 +200,11 @@ export function chatInputSuccessors<T extends object>(
     }
     const saved = identity.id !== null || identity.sequence !== null;
     if (!observed.has(key) && (saved || identity.sendId)) {
-      added.push({
-        key,
-        index,
-        saved,
-        targetRunId: saved && "message" in item ? steerTargetRunId(item.message) : undefined,
-      });
+      const targetRunId = saved && "message" in item ? steerTargetRunId(item.message) : undefined;
+      if (targetRunId && !runPositions.has(targetRunId)) {
+        runPositions.set(targetRunId, index);
+      }
+      added.push({ key, index, saved, targetRunId });
     }
   }
   return (key: string, targetRunId?: string) => {
@@ -257,34 +256,49 @@ function retainChatInputOrder(
       inputs.set(key, entry);
     }
   }
-  const order = previous.entries.flatMap(
-    (entry) => transcriptMessageSourceKey(entry.message) ?? [],
-  );
+  let order: string[] = [];
+  const later: string[] = [];
+  const target = position?.targetRunId;
+  let boundary = target
+    ? previous.entries.findIndex(
+        ({ identity, message }) =>
+          !identity?.isImported &&
+          (identity?.runId === target || persistedSteerTargetRunId(message) === target),
+      )
+    : -1;
+  if (target && boundary < 0 && position?.afterKey) {
+    boundary = previous.entries.findIndex(
+      (entry) => transcriptMessageSourceKey(entry.message) === position.afterKey,
+    );
+  }
+  for (const [index, entry] of previous.entries.entries()) {
+    const key = transcriptMessageSourceKey(entry.message);
+    if (!key) {
+      continue;
+    }
+    const { identity } = entry;
+    let follows = later.length > 0;
+    if (position && identity?.role === "user" && !identity.isImported) {
+      const other = identity.sendId && submissions?.deliveredInScope(identity.sendId)?.requestOrder;
+      if (other && (!follows || (entry.pending && !other.targetRunId))) {
+        follows = other.sequence > position.sequence;
+      } else if (
+        !other &&
+        boundary >= 0 &&
+        index > boundary &&
+        steerTargetRunId(entry.message) !== target
+      ) {
+        follows = true;
+      }
+    }
+    (follows ? later : order).push(key);
+  }
   if (position) {
     const key = `send:${incomingId}`;
-    const target = position.targetRunId;
-    if (order.includes(key)) {
+    if (later.length === 0 || order.includes(key) || later.includes(key)) {
       return projection;
     }
-    let boundary = target ? order.indexOf(`send:${target}`) : -1;
-    if (target && boundary < 0 && position.afterKey) {
-      boundary = order.indexOf(position.afterKey);
-    }
-    const successor = order.findIndex((candidate, index) => {
-      const entry = inputs.get(candidate);
-      if (entry?.identity?.role !== "user" || entry.identity.isImported) {
-        return false;
-      }
-      const { sendId } = entry.identity;
-      const other = sendId && submissions?.deliveredInScope(sendId)?.requestOrder;
-      return other
-        ? other.sequence > position.sequence
-        : boundary >= 0 && index > boundary && steerTargetRunId(entry.message) !== target;
-    });
-    if (successor < 0) {
-      return projection;
-    }
-    order.splice(successor, 0, key);
+    order = order.concat(key, later);
   }
   const followingChatInput = chatInputSuccessors(
     order,

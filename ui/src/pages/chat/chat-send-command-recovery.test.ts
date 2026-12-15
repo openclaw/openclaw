@@ -176,13 +176,16 @@ it.each([
   { initial: "prompt", beforeAck: false },
   { initial: "next", beforeAck: false },
   { initial: "next", beforeAck: false, plain: true },
+  { initial: "next", beforeAck: false, paged: true },
+  { initial: "older", beforeAck: false, paged: true },
   { initial: "older", beforeAck: true },
   { initial: "older", beforeAck: false },
   { initial: "unknown target", beforeAck: true },
   { initial: "unknown target", beforeAck: false },
+  { initial: "unknown target", beforeAck: false, second: true },
 ])(
   "keeps the correction between its prompt and a later turn %j",
-  async ({ initial, beforeAck, plain }) => {
+  async ({ initial, beforeAck, plain, paged, second }) => {
     const older = nativeMessage("user", "Older", 1, { idempotencyKey: "old:user", seq: 1 });
     const prompt = nativeMessage("user", "Prompt", 2, { idempotencyKey: "run:user", seq: 2 });
     const earlier = nativeMessage("user", "Earlier edit", 3, {
@@ -194,7 +197,7 @@ it.each([
     const next = nativeMessage("user", "Next", 5, { idempotencyKey: "next:user", seq: 5 });
     let runId = "";
     const unknown = initial === "unknown target";
-    const turn = [...(unknown ? [older] : []), prompt, earlier, reply];
+    const turn = [...(unknown ? [older] : []), ...(paged ? [] : [prompt]), earlier, reply];
     const refresh = () => {
       reduceChatSessionProjection(host, {
         type: "snapshotLoaded",
@@ -228,15 +231,22 @@ it.each([
       refresh();
     }
     expect(runId).toBeTruthy();
+    const edits = [{ content: [{ text: "Change" }] }];
     const checkOrder = () => {
-      const expected = [...turn, { content: [{ text: "Change" }] }, next];
-      if (!unknown) {
+      const expected = [...turn, ...edits, next];
+      if (!unknown || edits.length > 1) {
         expect(host.chatMessages).toMatchObject(expected);
       }
       const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
       expect(messagesOf(groupsOf(items))).toMatchObject(expected);
     };
     checkOrder();
+    if (second) {
+      host.chatMessage = "/steer Second";
+      await handleSendChat(host);
+      edits.push({ content: [{ text: "Second" }] });
+      checkOrder();
+    }
     if (unknown) {
       host.chatRunId = null;
       checkOrder();
