@@ -468,6 +468,69 @@ describe("managed removal custody", () => {
     await expect(git(repo, "show-ref", "--verify", pendingRef)).rejects.toThrow();
     expect(await git(repo, "branch", "--list", created.branch)).toBe("");
   });
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "preserves checkout files and Git administration when lossless removal hits a read-only directory",
+    async () => {
+      await fs.mkdir(path.join(repo, "locked"));
+      await fs.writeFile(path.join(repo, "locked", "nested.txt"), "keep-nested\n");
+      await fs.writeFile(path.join(repo, "sibling.txt"), "keep-sibling\n");
+      await git(repo, "add", "locked/nested.txt", "sibling.txt");
+      await git(repo, "commit", "-m", "add nested and sibling files");
+      await git(repo, "push", "origin", "main");
+      const created = await materialize("readonly-dir");
+      const nestedDir = path.join(created.path, "locked");
+
+      const adminDir = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+      await fs.chmod(nestedDir, 0o555);
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+        expect(await read(created.path, "locked/nested.txt")).toBe("keep-nested\n");
+        expect(await read(created.path, "sibling.txt")).toBe("keep-sibling\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(created.path)}`,
+        );
+        expect(registry(created.id)?.removedAt).toBeUndefined();
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(nestedDir, 0o755);
+      }
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "does not block lossless removal on a symlink to an external read-only directory",
+    async () => {
+      const outside = path.join(root, "outside-locked");
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, "data.txt"), "external\n");
+      await fs.symlink(outside, path.join(repo, "ext-link"));
+      await git(repo, "add", "ext-link");
+      await git(repo, "commit", "-m", "add symlink to external dir");
+      await git(repo, "push", "origin", "main");
+      await fs.chmod(outside, 0o555);
+      try {
+        const created = await materialize("symlink-readonly");
+
+        await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+        await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(outside, "data.txt"), "utf8")).toBe("external\n");
+      } finally {
+        await fs.chmod(outside, 0o755);
+      }
+    },
+  );
 });
 
 describe("managed exact-state retirement", () => {

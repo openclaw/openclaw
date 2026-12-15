@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { constants as fsConstants, lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -246,6 +247,72 @@ export async function prepareSnapshotBranchDeletion(
   return deletionOptions;
 }
 
+function wrapWorktreePermissionError(target: string, error: unknown): never {
+  if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+    throw Object.assign(
+      new Error(
+        `Permission denied: cannot remove worktree entries inside ${target}; restore directory permissions and retry.`,
+        { cause: error },
+      ),
+      { code: "EACCES" },
+    );
+  }
+  throw error;
+}
+
+export async function assertWorktreeRemovable(
+  rootPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (process.platform === "win32") {
+    return;
+  }
+  signal?.throwIfAborted();
+  const rootStat = await fs.lstat(rootPath).catch(missingPathOrThrow);
+  if (!rootStat) {
+    return;
+  }
+  const parent = path.dirname(rootPath);
+  try {
+    await fs.access(parent, fsConstants.W_OK | fsConstants.X_OK);
+  } catch (error) {
+    wrapWorktreePermissionError(parent, error);
+  }
+  if (!rootStat.isDirectory()) {
+    return;
+  }
+  const pending = [rootPath];
+  while (pending.length > 0) {
+    signal?.throwIfAborted();
+    const dir = pending.pop()!;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
+      wrapWorktreePermissionError(dir, error);
+    }
+    if (entries.length === 0) {
+      continue;
+    }
+    try {
+      await fs.access(dir, fsConstants.W_OK | fsConstants.X_OK);
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
+      wrapWorktreePermissionError(dir, error);
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        pending.push(path.join(dir, entry.name));
+      }
+    }
+  }
+}
+
 export async function removeManagedCheckout(
   record: ManagedWorktreeRecord,
   git: WorktreeGitPolicy,
@@ -276,6 +343,9 @@ export async function removeManagedCheckout(
           }
         };
         if (requireLossless || budget === "recovery") {
+          if (requireLossless) {
+            await assertWorktreeRemovable(record.path, queueSignal);
+          }
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));
