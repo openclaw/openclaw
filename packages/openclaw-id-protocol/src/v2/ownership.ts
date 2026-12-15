@@ -20,13 +20,19 @@ export type OwnershipChallenge = OwnerContext & {
   audience: string;
   challenge: string;
 } & (
-    | { intent: "prove-ownership" | "unlink-lost-host" }
+    | {
+        intent:
+          | "prove-ownership"
+          | "unlink-lost-host"
+          | "establish-binding"
+          | "accept-signing-keys";
+      }
     | { intent: "upgrade-signing-keys"; successorDigest: string }
   );
 
 const PROFILE = "ML-DSA-87";
 
-function digest(value: string) {
+export function digest(value: string) {
   if (typeof value !== "string" || value.length !== 43 || base64urlToBytes(value).length !== 32) {
     throw new Error("Expected a 32-byte commitment or challenge");
   }
@@ -37,16 +43,29 @@ async function commitment(domain: string, value: JsonValue) {
   return bytesToBase64url(await sha256(utf8(`openclaw/${domain}/v2\0${canonicalize(value)}`)));
 }
 
-export function kitKeyId(purpose: "ownership" | "client-recovery", publicKey: string) {
+export function validateSigningKey(publicKey: string) {
   if (
-    (purpose !== "ownership" && purpose !== "client-recovery") ||
     typeof publicKey !== "string" ||
     publicKey.length !== 3456 ||
     base64urlToBytes(publicKey).length !== 2592
   ) {
-    throw new Error("Invalid kit public key");
+    throw new Error("Invalid signing public key");
   }
+}
+
+export function signingKeyId(
+  purpose: "ownership" | "client-recovery" | "gateway",
+  publicKey: string,
+) {
+  validateSigningKey(publicKey);
   return commitment("key-id", { profile: PROFILE, purpose, publicKey });
+}
+
+export function kitKeyId(purpose: "ownership" | "client-recovery", publicKey: string) {
+  if (purpose !== "ownership" && purpose !== "client-recovery") {
+    throw new Error("Invalid kit key purpose");
+  }
+  return signingKeyId(purpose, publicKey);
 }
 
 export function initialTrustPin(identity: OwnerIdentity, ownerKeyId: string, gatewayKeyId: string) {
@@ -129,7 +148,11 @@ function ownershipStatement(expected: OwnershipChallenge) {
   const { audience, intent, keyRevision, ownerKeyId, bindingDigest, challenge } = expected;
   const upgrade = intent === "upgrade-signing-keys";
   if (
-    (!upgrade && intent !== "prove-ownership" && intent !== "unlink-lost-host") ||
+    (!upgrade &&
+      intent !== "prove-ownership" &&
+      intent !== "unlink-lost-host" &&
+      intent !== "establish-binding" &&
+      intent !== "accept-signing-keys") ||
     typeof audience !== "string" ||
     !audience.trim() ||
     audience.length > 256

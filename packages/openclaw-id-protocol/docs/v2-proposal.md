@@ -227,7 +227,9 @@ Use UTF-8 `openclaw/ownership-proof/v2`, one zero byte and UTF-8 JCS of `v: 2`,
 challenge, 32-byte IDs and digests, and a nonblank verifier audience. `prove-ownership`
 has no mutation authority. `unlink-lost-host` is explicit, not a generic proof or a
 request to transfer the address. `upgrade-signing-keys` additionally requires the exact
-`successorDigest`. No other intent or payload is supported. Show the owner the intended
+`successorDigest`. `establish-binding` and `accept-signing-keys` prove possession for
+setup and a proposed successor respectively. Neither substitutes for current approval.
+No other intent or payload is supported. Show the owner the intended
 action and verifier before signing. `verifyOwnership(expected, registeredOwnerKey,
 signature, verifier)` checks a 4627-byte signature against trusted state. The verifier
 must issue, expire and consume the exact challenge once and recheck the current binding,
@@ -241,12 +243,58 @@ forward to the new binding atomically; discard pending proofs bound to the old d
 Never accept a Gateway-only owner replacement or an owner-only host move. For future
 profiles specify new derivation labels and verification rules before use. Do not silently
 change profile or reissue a kit. Full reset is a separate confirmed operation establishing
-a fresh generation and pin, not an upgrade. Joint publication and transition validation
-are outside these proof helpers.
+a fresh generation and pin, not an upgrade. Publication, live state and reset authorization remain outside these proof helpers.
 
 `fixtures/v2/ownership.json` uses secret bytes 0 through 31, challenge bytes all 0x04,
 and SHA-256 of `synthetic gateway key` and `synthetic binding` as example inputs. Node
 HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript digest.
+
+## Joint binding evidence (local proposal)
+
+Owner, Gateway and Discovery each call `prepareClawBinding(request)` with independently
+checked inputs. This is one pure ML-DSA-87 test profile, not a production provider choice
+or an algorithm negotiation mechanism. Use `gatewayKeyId(publicKey)` for the initial
+Gateway ID (the key commitment above with purpose `gateway`). Use different owner and
+Gateway keys. Keep the owner kit on the client. Never send a private key between parties.
+
+- **Setup:** require no existing authority for this enrollment. Supply `kind: "setup"`
+  and `initial` (the independently pinned owner context and canonical lowercase ASCII
+  `hostname`). Recompute the initial pin from both public keys. Start binding `revision`
+  and owner `keyRevision` at zero with a null `predecessorDigest`.
+- **Upgrade:** supply `kind: "upgrade"`, the verified `current` binding and separately
+  pinned `currentDigest`. Never let the submitted receipt select the predecessor. Keep
+  the account, claw, hostname, generation and initial pin. Advance the binding revision
+  once and the ownership derivation revision only when its public key changes. Require a
+  key change; reject crossing the two roles. The owner client checks the proposed owner
+  key against its own kit at that revision before approval. No reset intent is supported.
+- **Both:** supply proposed `ownerKey` and `gatewayKey`, the verifier's `audience`, a
+  fresh 32-byte `challenge` and an independently verified `grantDigest` of the live
+  authority to carry forward, including grants, scopes and recovery registrations.
+  It excludes the binding digest itself. Grants may have changed since the last key
+  rotation. Never take that commitment from the proposed successor. The authority owner
+  must define the snapshot encoding and recheck it atomically with the pinned predecessor,
+  challenge expiry and single use. Persist the new binding and unchanged relationships
+  together. Reject stale or forked publications, including after restart.
+
+`bindingDigest` is SHA-256 of UTF-8 `openclaw/claw-binding/v2`, one zero byte and UTF-8
+JCS of `binding`: `v: 2`, `kind: "claw-binding"`, `profile: "ML-DSA-87"`, the five
+owner context fields, hostname, both public keys, both revisions, predecessor and grant
+digests. Binary fields use unpadded base64url. `owner` is the successor challenge for
+`proveOwnership`; `gateway` is the byte string for the corresponding Gateway signature.
+Both cover the new digest. For upgrades also sign `currentOwner` and `currentGateway`
+with the incumbent keys over the old and new digests, even when one key is unchanged.
+The Gateway signs UTF-8 `openclaw/gateway-binding/v2`, one zero byte and UTF-8 JCS of
+`v: 2`, `profile: "ML-DSA-87"`, `role: "gateway"`, `intent`, `bindingDigest`, `audience`,
+`challenge` and, only for incumbent approval, `successorDigest` from the paired challenge.
+
+Call the plan's `verify(text, verifier)` on exact JCS text of `{binding, owner, gateway}`
+plus `currentOwner` and `currentGateway` for an upgrade. All four proof fields are
+signatures, not challenges. Accept the prepared binding only after verification and
+local authorization. Setup is not a replacement route. A valid chain proves key and
+hostname continuity, **not physical host continuity**. A copied key can sign elsewhere.
+Require independent same-host evidence and protected local key custody before committing
+an upgrade; fail closed if unavailable. A lost host permits unlink, not transfer. Full
+reset needs its separate local confirmation, account code and fresh generation.
 
 ## Client recovery kit codec (local proposal)
 
@@ -333,10 +381,13 @@ devices within current scope and unexpired pending requests. Never add these cou
 to the complete totals or infer all membership from them. While publication is pending,
 finish that reset before previewing another. Preview neither grants nor revokes access.
 
-The verified binding owner must resolve the retiring scheduler `rootPub` for the exact
-predecessor. It is the public identity captured by job admission, **not** the `rootPin`
-digest. Missing verified lineage or unavailable inventory blocks reset before commit.
-Persist the retiring claw, public root and scheduler store key with the local reset.
+For v2, derive the retiring scheduler lineage `{v: 2, clawId, generation}` from the
+verified predecessor binding. Saved owner and member authority also carries `grantId`;
+recheck the current grant incarnation before running work. A joint signing-key upgrade
+preserves this lineage. Removing and re-adding a member does not revive the old grant.
+A full reset retires the entire predecessor generation, not a public key or pin.
+Missing verified lineage or unavailable inventory blocks reset before commit. Persist
+the retiring lineage and scheduler store key with the local reset.
 The scheduler checks that owner and intent at write admission, suspends matching jobs
 and revokes their standing grants. Record the result through the claw writer. After an
 interruption, replay this step before recovering queued work or starting new jobs, even
