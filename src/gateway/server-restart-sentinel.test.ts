@@ -730,7 +730,7 @@ describe("scheduleRestartSentinelWake", () => {
         expect(result.finishedAtMs).toBe(existing.finishedAtMs);
       }
       const message = terminal
-        ? `OpenClaw couldn’t finish the update.${channel === "webchat" ? "\n\n[Open Updates](/settings/updates)" : ""}`
+        ? `OpenClaw couldn’t finish the update.${channel === "webchat" ? "\n\n[Open Updates](/settings/updates)" : " Check Settings → Updates in the OpenClaw app."}`
         : `OpenClaw updated to ${resolveRuntimeServiceVersion()}.`;
       if (channel === "webchat") {
         expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(

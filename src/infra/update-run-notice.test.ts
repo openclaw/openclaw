@@ -65,7 +65,7 @@ describe("update conversation notices", () => {
           ? "OpenClaw updated to 2026.9.2"
           : expectedHeadline.slice(expectedHeadline.indexOf(" ") + 1, -1);
       expect(renderUpdateRunNotice(record, "finished")).toBe(
-        `${core}, but plugin maintenance didn’t finish.`,
+        `${core}, but plugin maintenance didn’t finish. Ask the Gateway operator to check its update status.`,
       );
       expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
       expect(record.status).toBe(status);
@@ -85,7 +85,12 @@ describe("update conversation notices", () => {
       "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
     ],
   ] as const)("keeps %s (%s) distinct in a short notice", (status, reason, text) => {
-    expect(renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished")).toBe(text);
+    const notice = renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished");
+    expect(notice).toBe(
+      reason === "already-current"
+        ? text
+        : text + " Ask the Gateway operator to check its update status.",
+    );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
@@ -130,6 +135,56 @@ describe("update conversation notices", () => {
     expect(
       renderUpdateRunNotice({ ...skipped, status: "succeeded", reason: null }, "finished", options),
     ).toBe("OpenClaw updated.");
+  });
+
+  it.each([
+    [
+      "failed",
+      "restart-unhealthy",
+      "restarting",
+      "The update failed while restarting the Gateway.",
+    ],
+    [
+      "rolled-back",
+      "restart-unhealthy",
+      "restarting",
+      "The update failed. OpenClaw returned to the previous version.",
+    ],
+    ["failed", "repair-failed", "repairing", "OpenClaw couldn’t finish the repair."],
+    ["succeeded", null, "plugins", "OpenClaw updated, but plugin maintenance didn’t finish."],
+    ["succeeded", null, "cleanup", "OpenClaw updated, but some update work didn’t finish."],
+    [
+      "skipped",
+      "managed-service-handoff-already-running",
+      null,
+      "An earlier update is still blocking this request.",
+    ],
+    [
+      "skipped",
+      "gateway-readiness-unverified",
+      null,
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
+    ],
+  ] as const)("offers one recovery path for %s (%s, %s)", (status, reason, step, outcome) => {
+    const run = {
+      status,
+      reason,
+      phase: "finished" as const,
+      steps: step ? [{ step, status: "failed" as const }] : [],
+    };
+    const destinations = [
+      [
+        { settingsAvailable: true, detailsUrl: "/operator/settings/updates" },
+        "\n\n[Open Updates](/operator/settings/updates)",
+      ],
+      [{ settingsAvailable: true }, " Check Settings → Updates in the OpenClaw app."],
+      [{ settingsAvailable: false }, " Ask the Gateway operator to check its update status."],
+    ] as const;
+    for (const [options, suffix] of destinations) {
+      const text = renderUpdateRunNotice(run, "finished", options);
+      expect(text).toBe(outcome + suffix);
+      expect(isUpdateRunTerminalNoticeText(outcome + suffix)).toBe(true);
+    }
   });
 
   it("does not promote plugin diagnostics to retry guidance", () => {
@@ -201,7 +256,9 @@ describe("update conversation notices", () => {
     };
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("(build-failed). Disk is full Free space");
-    expect(renderUpdateRunNotice(run, "finished")).toBe("OpenClaw couldn’t finish the update.");
+    expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
+      "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
+    );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 

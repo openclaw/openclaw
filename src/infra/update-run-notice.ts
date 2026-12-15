@@ -294,20 +294,18 @@ export function renderUpdateRunConversationOutcome(
   run: NoticeRun | undefined,
   { detailsUrl, settingsAvailable, manualCommand }: UpdateRunNoticeOptions = {},
 ): string | null {
-  const withDetails = (text: string, fallback = "") =>
-    detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text + fallback;
-  const settings = settingsAvailable ? CHECK_UPDATES : "";
+  const withDetails = (
+    text: string,
+    fallback = settingsAvailable ? CHECK_UPDATES : CHECK_WITH_OPERATOR,
+  ) => (detailsUrl ? `${text}\n\n[Open Updates](${detailsUrl})` : text + fallback);
   if (!run) {
-    return withDetails(
-      "Couldn’t confirm the outcome of the update request.",
-      settings || CHECK_WITH_OPERATOR,
-    );
+    return withDetails("Couldn’t confirm the outcome of the update request.");
   }
   if (run.status === "running") {
     return null;
   }
   if (run.steps && isAcknowledgedAbandonedUpdateRun({ ...run, steps: run.steps })) {
-    return withDetails(CONVERSATION_ABANDONED, settings);
+    return withDetails(CONVERSATION_ABANDONED, settingsAvailable ? CHECK_UPDATES : "");
   }
   const repair = run.steps ? isUpdateRepairRun({ steps: run.steps }) : false;
   if (run.status === "failed" || run.status === "rolled-back") {
@@ -342,9 +340,10 @@ export function renderUpdateRunConversationOutcome(
     if (command && (!channel || normalizeUpdateChannel(channel))) {
       return withDetails(
         `${outcome} Run \`openclaw update${channel ? ` --channel ${channel}` : ""}\` in a terminal on the Gateway host to continue.`,
+        "",
       );
     }
-    return withDetails(outcome, settings || CHECK_WITH_OPERATOR);
+    return withDetails(outcome);
   }
   const failed = lastFailedReportStep(updateFailureReportSteps(run.steps));
   if (failed) {
@@ -354,7 +353,7 @@ export function renderUpdateRunConversationOutcome(
   }
   return run.status === "succeeded" || run.reason === "already-current"
     ? outcome
-    : withDetails(outcome, settings);
+    : withDetails(outcome);
 }
 
 const CONVERSATION_FAILURE_HEADLINES = new Set([
