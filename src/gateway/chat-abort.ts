@@ -369,10 +369,10 @@ export function captureChatRunAbortPresentation(ops: ChatAbortOps, runId: string
       ? (run?.canvasBlocks ?? [])
       : [];
   const message = appendChatCanvasBlocksToMessage(
-    partialText
-      ? buildChatAbortMessage(runId, partialText)
-      : canvasBlocks.length
-        ? { role: "assistant", content: [] }
+    canvasBlocks.length
+      ? { role: "assistant", content: partialText ? [{ type: "text", text: partialText }] : [] }
+      : partialText
+        ? buildChatAbortMessage(runId, partialText)
         : undefined,
     canvasBlocks,
   );

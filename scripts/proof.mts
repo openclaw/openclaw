@@ -24,7 +24,12 @@ function checkout() {
   if (!head || status.status !== 0) {
     throw new Error("Cannot verify the Git checkout for chat proof.");
   }
-  return status.stdout ? "local changes based on " + head : head;
+  if (status.stdout) {
+    throw new Error(
+      "Chat proof requires a clean checkout. Commit local changes before running it.",
+    );
+  }
+  return head;
 }
 
 async function main() {
@@ -57,11 +62,17 @@ async function main() {
     );
     await prepareWorkerDarwinNativeAssets(process.cwd(), resolveFsSafePackageManifest());
   }
-  const missing = new Set(["chat/reconnect-continuity", scenario]);
-  for (const pnpmArgs of [
-    ["test", handoff, "--maxWorkers=1"],
-    ["test:ui:e2e", file, "--reporter=verbose"],
+  for (const { pnpmArgs, receipts } of [
+    {
+      pnpmArgs: ["test", handoff, "--maxWorkers=1", "--reporter=verbose"],
+      receipts: ["handoff/unchanged", "handoff/stopped", "handoff/replaced"],
+    },
+    {
+      pnpmArgs: ["test:ui:e2e", file, "--reporter=verbose"],
+      receipts: ["chat/reconnect-continuity", scenario],
+    },
   ]) {
+    const missing = new Set(receipts);
     const spec = createPnpmRunnerSpawnSpec({
       pnpmArgs,
       env,
@@ -92,14 +103,14 @@ async function main() {
     if (code !== 0) {
       return code;
     }
-  }
-  if (missing.size) {
-    throw new Error(
-      `Missing proof for ${[...missing].join(", ")}. Check test selection and Chromium availability.`,
-    );
-  }
-  if (checkout() !== source) {
-    throw new Error("Checkout revision or working-tree status changed during chat proof.");
+    if (missing.size) {
+      throw new Error(
+        `Missing proof for ${[...missing].join(", ")}. Check test selection and Chromium availability.`,
+      );
+    }
+    if (checkout() !== source) {
+      throw new Error("Checkout revision or working-tree status changed during chat proof.");
+    }
   }
   if (dir) {
     const [receipt] = globSync("*/proof.json", { cwd: dir });

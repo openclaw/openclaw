@@ -89,6 +89,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       await waitForFast(() => expect(host.chatQueue[0]?.sendState).not.toBe("waiting-model"));
       expect(requestCalls(host.request, "chat.send")).toEqual([]);
       expect(host.chatQueue[0]?.sendState).toBe("failed");
+      console.info("[proof:handoff/replaced]");
       return;
     }
     if (outcome === "stopped") {
@@ -101,6 +102,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       expectRpc(host.request, "chat.send", expect.objectContaining({ message: item.text })),
     );
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    console.info("[proof:handoff/" + outcome + "]");
   },
 );
 
