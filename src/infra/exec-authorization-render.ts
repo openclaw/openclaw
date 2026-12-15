@@ -10,7 +10,7 @@ import type {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
-type AuthorizedShellRenderMode = "safeBins" | "enforced";
+type AuthorizedShellRenderMode = "safeBins" | "enforced" | "node";
 
 type AuthorizedShellRenderResult = { ok: true; command: string } | { ok: false; reason: string };
 
@@ -243,7 +243,7 @@ export function buildAuthorizedShellCommandFromPlan(params: {
   const transport = candidates[0]?.transport;
   if (
     transport?.kind === "shell-wrapper" &&
-    params.mode === "enforced" &&
+    params.mode !== "safeBins" &&
     candidates.some(requiresEnforcedShellRender)
   ) {
     const span = transport.payloadSpan;
@@ -317,10 +317,14 @@ function renderCandidates(
   const replacements: SourceReplacement[] = [];
   const requiresEnforcedRender = candidates.some(requiresEnforcedShellRender);
   for (const [index, candidate] of candidates.entries()) {
+    // Node policy historically leaves manually allowlisted shell arguments intact.
+    // Only promote steps that actually require a launch guard or executable pin.
+    const stepMode =
+      mode === "node" ? (requiresEnforcedShellRender(candidate) ? "enforced" : "safeBins") : mode;
     const replacement = replacementForCandidate({
       command,
       candidate,
-      mode,
+      mode: stepMode,
       satisfiedBy: segmentSatisfiedBy[index],
       requiresEnforcedRender,
     });
@@ -334,7 +338,7 @@ function renderCandidates(
     if (required) {
       const step = candidate.sourceStep;
       if (
-        mode !== "enforced" ||
+        stepMode !== "enforced" ||
         replacement.startIndex !== step.span.startIndex ||
         !required.startsWith("/")
       ) {

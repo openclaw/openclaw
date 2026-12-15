@@ -169,7 +169,7 @@ export async function resolveSystemRunExecArgv(params: {
   }
   const rebuilt = buildAuthorizedShellCommandFromPlan({
     plan: params.authorizationPlan,
-    mode: requiresEnforcedRender ? "enforced" : "safeBins",
+    mode: "node",
     segmentSatisfiedBy: params.segmentSatisfiedBy,
   });
   if (!rebuilt.ok || !rebuilt.command) {

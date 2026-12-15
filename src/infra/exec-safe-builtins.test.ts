@@ -485,7 +485,7 @@ describe.skipIf(process.platform === "win32")(
           });
           expect(result.segmentSatisfiedBy).toEqual([
             "allowlist",
-            operand === "/bin/true" ? "allowlist" : null,
+            host === "execution" || operand === "/bin/true" ? "allowlist" : null,
           ]);
         }
       },
@@ -524,6 +524,56 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(realpathSync("/tmp"));
       },
     );
+
+    it.each(["carrier", "glob"])("enforces only required node steps: %s", async (kind) => {
+      const cwd = realpathSync(makeExecApprovalsTempDir());
+      mkdirSync(cwd + "/sample.txt");
+      const command =
+        kind === "carrier"
+          ? "command true && /bin/pwd"
+          : `cd '${cwd}' && /bin/pwd && /bin/ls -d *.txt`;
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd,
+        env: { PATH: "/bin" },
+        safeBins: new Set(),
+        nodeDirectory: "execution",
+        enforceDirectoryAtLaunch: true,
+        allowlist: [
+          { pattern: realpathSync("/bin/true") },
+          { pattern: realpathSync("/bin/ls") },
+          {
+            pattern: "**/pwd",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
+          },
+        ],
+      });
+      expect(result.allowlistSatisfied).toBe(true);
+      const args = expectDefined(
+        await resolveSystemRunExecArgv({
+          argv: ["/bin/sh", "-c", command],
+          plannedAllowlistArgv: undefined,
+          security: "allowlist",
+          isWindows: false,
+          policy: { approvedByAsk: false, analysisOk: true, allowlistSatisfied: true },
+          shellCommand: command,
+          segments: result.segments,
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+          authorizationPlan: result.authorizationPlan,
+        }),
+        "node argv",
+      );
+      if (kind === "carrier") {
+        expect(args[2]).toContain(realpathSync("/bin/true") + " && ");
+      } else {
+        expect(args[2]).toContain("command pwd -P");
+        expect(args[2]).toContain("/bin/ls -d *.txt");
+      }
+      expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
+        kind === "carrier" ? cwd : cwd + "\nsample.txt",
+      );
+    });
 
     it("runs a saved v1 directory grant after a local command carrier", async () => {
       // Frozen pre-change record for /bin/pwd without arguments in /tmp.
