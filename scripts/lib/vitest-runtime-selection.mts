@@ -168,6 +168,7 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/database-worker-compat.test.ts",
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/installed-profile-defaults.test.ts",
+  "test/scripts/lint-suppressions.test.ts",
   "test/scripts/personal-credential-writer-guard.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",

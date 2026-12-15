@@ -21,6 +21,7 @@ import { TemplateAddMutationError } from "./add.js";
 import { withResolvedClawHubSource, type PrefetchedClawHubSource } from "./clawhub-source.js";
 import { readTemplateSetupDeclarations, type TemplateSetupReport } from "./conversation.js";
 import {
+  resumeTemplateCheckpoint,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
 } from "./gateway-add-continuation.js";
@@ -145,14 +146,10 @@ export async function createTemplateAgentFromChat(
   };
   const agentLease = { scope: "core:agent-deletion", key: agentId, leaseMs: 60_000, waitMs: 5_000 };
 
-  const configure = async (
+  const buildPlan = async (
     source: VerifiedTemplateSource,
-    lease: OpenClawStateAsyncLeaseContext,
-  ): Promise<StatelessTemplateAddOptions> => {
-    const assertCurrent = () => {
-      input.assertCurrent();
-      lease.assertCurrent();
-    };
+    assertCurrent: () => void,
+  ): Promise<TemplateAddPlan> => {
     const planningContext = await input.getPlanningContext();
     const { config } = planningContext;
     const planned = await buildGatewayTemplateAddPlan(
@@ -178,7 +175,7 @@ export async function createTemplateAgentFromChat(
         `${MANIFEST_FILE} is reserved for the unchanged Template manifest in chat-based Add.`,
       );
     }
-    const plan: TemplateAddPlan = {
+    return {
       ...planned,
       agent: {
         ...planned.agent,
@@ -202,6 +199,20 @@ export async function createTemplateAgentFromChat(
         },
       ],
     };
+  };
+  const configure = async (
+    source: VerifiedTemplateSource,
+    lease: OpenClawStateAsyncLeaseContext,
+  ): Promise<StatelessTemplateAddOptions> => {
+    const assertCurrent = () => {
+      input.assertCurrent();
+      lease.assertCurrent();
+    };
+    const plan = await buildPlan(source, assertCurrent);
+    const checkpoint = await resumeTemplateCheckpoint(admitted, plan, input.stateDir, (original) =>
+      buildPlan(original, assertCurrent),
+    );
+    assertCurrent();
     const options: StatelessTemplateAddOptions = {
       stateMode: "worker",
       assertCurrent,
@@ -216,8 +227,7 @@ export async function createTemplateAgentFromChat(
       admittedAgent: {
         config: admitted.config,
         workspaceIdentity: admitted.workspaceIdentity,
-        preparing: admitted.preparing,
-        ...(admitted.configured ? { phase: "configured" as const, ...admitted.configured } : {}),
+        ...checkpoint,
         assertCurrent: async () => {
           input.assertCurrent();
           await admitted.chat.assertCurrent?.();
