@@ -61,11 +61,12 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
-  it("never starts a native connector when a scheduled reader has no approved source", async () => {
-    const params = createMcpParams(["*"]);
+  it("never starts a native connector replacing an approved scheduled source", async () => {
+    const params = createMcpParams([]);
+    params.exactToolGrant = { mode: "exact", allow: ["fake__show"] };
     params.trigger = "cron";
     params.scheduledToolPolicy = { version: 1, mode: "trusted" };
-    params.toolBindings = { scribeReaders: { skills: [] } };
+    params.toolBindings = { scribeReaders: { pluginId: "notes", skills: [] } };
     const marker = path.join(tempDir, "unapproved-start");
     params.config!.mcp!.servers!.fake = {
       command: process.execPath,

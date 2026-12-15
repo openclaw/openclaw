@@ -58,7 +58,8 @@ describe("installed skill catalog", () => {
     "refuses a same-name sandbox replacement for %s",
     async (source) => {
       const workspaceDir = temps.make("skill-source-host-");
-      const baseDir = path.join(workspaceDir, "skills", "guide");
+      const installRoot = source === "openclaw-managed" ? temps.make("managed-") : workspaceDir;
+      const baseDir = path.join(installRoot, "skills", "guide");
       const filePath = path.join(baseDir, "SKILL.md");
       const clawhub = { slug: "guide", registry: "https://clawhub.ai" };
       await fs.mkdir(baseDir, { recursive: true });
@@ -68,7 +69,7 @@ describe("installed skill catalog", () => {
       const refusal = pluginId ? "approved plugin" : "approved ClawHub source";
       if (!pluginId) {
         await recordClawHubSkillInstall({
-          workspaceDir,
+          workspaceDir: installRoot,
           skillDir: baseDir,
           origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
         });
