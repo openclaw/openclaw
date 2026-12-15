@@ -49,9 +49,8 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readNestedGitSlot } from "./serving-release.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
+import { resolveLocalGitPin, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
@@ -321,13 +320,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const nested =
-    opts.sha && !(await readTrial()) && (await readNestedGitSlot(resolvePrefix(), opts.restart));
-  const pin =
-    opts.gitTag ??
-    localGitCommit(nested && !switchingToPackage ? { sha: opts.sha, restart: false } : opts);
+  const local = switchingToPackage ? undefined : await resolveLocalGitPin(opts);
+  const pin = opts.gitTag ?? local?.sha;
   const prepareLocally = Boolean(
-    pin || opts.tag || opts.firstDevSwitch || switchingToPackage || nested,
+    pin || opts.tag || opts.firstDevSwitch || switchingToPackage || local?.nested,
   );
   const viaGateway = opts.restart && !prepareLocally;
   try {

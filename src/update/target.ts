@@ -36,6 +36,8 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
+import { readNestedGitSlot } from "./serving-release.js";
+import { readTrial, resolvePrefix } from "./store.js";
 
 export type UpdateTarget = {
   version: string;
@@ -46,14 +48,17 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: {
-  restart: boolean;
-  channel?: UpdateChannel | null;
-  sha?: string;
-}) {
-  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
-    ? opts.sha
-    : undefined;
+export async function resolveLocalGitPin(
+  { sha, restart, channel }: { sha?: string; restart: boolean; channel?: UpdateChannel | null },
+  env = process.env,
+) {
+  if (!sha) {
+    return undefined;
+  }
+  const prefix = resolvePrefix(env);
+  const nested = !(await readTrial(prefix)) && (await readNestedGitSlot(prefix, restart));
+  const local = nested || (!restart && !channel);
+  return { nested, sha: local && isFullGitObjectId(sha) ? sha : undefined };
 }
 
 export function resolveGitReleaseTag({

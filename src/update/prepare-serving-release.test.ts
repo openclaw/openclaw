@@ -430,21 +430,25 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
 });
 
 describe("preparing the selected Git release", () => {
-  it("settles a retained receipt after both directory syncs fail", async () => {
-    const fixture = await selectedRelease({ nested: true });
-    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+  function failTrialSync(prefix: string, failures: number) {
     const sync = durability.syncDirectoryIfSupported;
-    let failures = 0;
+    const attempts = vi.fn();
     vi.spyOn(durability, "syncDirectoryIfSupported").mockImplementation(async (directory) => {
-      if (
-        directory === path.join(fixture.prefix, "releases") &&
-        (await readTrial())?.phase === "pending"
-      ) {
-        failures++;
-        throw Object.assign(new Error("Receipt directory sync failed"), { code: "EIO" });
+      if (directory === path.join(prefix, "releases") && (await readTrial())?.phase === "pending") {
+        attempts();
+        if (attempts.mock.calls.length <= failures) {
+          throw Object.assign(new Error("Receipt directory sync failed"), { code: "EIO" });
+        }
       }
       return sync(directory);
     });
+    return attempts;
+  }
+
+  it("settles a retained receipt after both directory syncs fail", async () => {
+    const fixture = await selectedRelease({ nested: true });
+    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
+    const attempts = failTrialSync(fixture.prefix, 2);
     const restart = vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection");
     const report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const { exitCode, execPath } = process;
@@ -464,7 +468,7 @@ describe("preparing the selected Git release", () => {
     }
     const slot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
     expect(await fs.realpath(slot)).toBe(fixture.serving);
-    expect(failures).toBe(2);
+    expect(attempts).toHaveBeenCalledTimes(2);
     expect(restart).not.toHaveBeenCalled();
     const trial = await readTrial();
     assert(trial);
@@ -976,7 +980,7 @@ describe("preparing the selected Git release", () => {
         await switchLink(fixture.serving, fixture.prefix);
       }
       let previousOnRetry: string | undefined;
-      const receiptSync = vi.fn();
+      let receiptSync: ReturnType<typeof failTrialSync> | undefined;
       const writeFile = fs.writeFile;
       const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
       const denyForwarding = () =>
@@ -1054,9 +1058,7 @@ describe("preparing the selected Git release", () => {
         );
       }
       if (invoker === "nested receipt") {
-        const writeReceipt = vi
-          .spyOn(updateStore, "createTrialPending")
-          .mockRejectedValueOnce(new Error("No receipt"));
+        vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(new Error("No receipt"));
         expect(await pinFromCheckout()).toMatchObject({
           status: "failed",
           origin: {
@@ -1076,26 +1078,7 @@ describe("preparing the selected Git release", () => {
           sibling.live = false;
         }
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
-        const sync = durability.syncDirectoryIfSupported;
-        writeReceipt.mockImplementationOnce(async (...args) => {
-          const releases = path.join(fixture.prefix, "releases");
-          const directorySync = vi.spyOn(durability, "syncDirectoryIfSupported");
-          directorySync.mockImplementationOnce(async (directory) => {
-            expect(directory).toBe(releases);
-            expect(await readTrial()).toMatchObject({ runId: args[0].runId, phase: "pending" });
-            throw Object.assign(new Error("Receipt directory sync failed"), { code: "EIO" });
-          });
-          try {
-            return await publish(...args);
-          } finally {
-            directorySync.mockImplementation(async (directory) => {
-              if (directory === releases) {
-                receiptSync();
-              }
-              return sync(directory);
-            });
-          }
-        });
+        receiptSync = failTrialSync(fixture.prefix, 1);
       }
       if (nested) {
         const denied = invoker === "nested receipt" ? denyForwarding() : undefined;
@@ -1113,7 +1096,7 @@ describe("preparing the selected Git release", () => {
           "activating",
         );
         if (denied) {
-          expect(receiptSync).toHaveBeenCalledOnce();
+          expect(receiptSync).toHaveBeenCalledTimes(2);
           expect(record?.steps).toContainEqual(
             expect.objectContaining({
               step: "checkout-forwarding",

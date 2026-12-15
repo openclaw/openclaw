@@ -387,13 +387,13 @@ export async function preflightUpdateCommandSchemas(params: {
   let releaseTag: string | undefined;
   let sha: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
-    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
+    const { resolveGitReleaseTag, resolveLocalGitPin } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
+    const pin = await resolveLocalGitPin(
+      { restart: shouldRestart, channel: params.requestedChannel, sha: opts.sha },
+      opts.run?.env,
+    );
+    sha = pin?.sha;
   }
   const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;

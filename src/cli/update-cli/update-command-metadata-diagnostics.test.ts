@@ -15,6 +15,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import * as installationIdentity from "../../update/installation-identity.js";
+import { resolvePrefix } from "../../update/store.js";
 import { expectGitMetadataPreview } from "../update-cli-invocation.test-support.js";
 import * as shared from "./shared.js";
 import { installFreshUpdateFixture, targetMetadata } from "./update-command-fresh.test-support.js";
@@ -401,12 +402,14 @@ it("previews a local SHA downgrade against the serving release on an untracked b
     root: fixture.root,
     version: "2026.10.1",
   });
-  await updateCommand({ dryRun: true, json: true, restart: false, sha });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+  const expected = {
     currentVersion: "2026.10.1",
     targetVersion: "2026.9.3",
     downgradeRisk: true,
-  });
+    actions: expect.arrayContaining([`Select Git commit ${sha}`]),
+  };
+  await updateCommand({ dryRun: true, json: true, restart: false, sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
   await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
   const tag = await git(fixture.root, "rev-parse", "refs/tags/older");
@@ -417,4 +420,19 @@ it("previews a local SHA downgrade against the serving release on an untracked b
       failures: [{ reason: "target-metadata-preflight" }],
     });
   }
+  vi.mocked(installationIdentity.readGitPinInstallation).mockRestore();
+  const prefix = resolvePrefix();
+  const layout = "lib/node_modules/openclaw";
+  const slot = path.join(prefix, layout);
+  const release = path.join(prefix, "releases", "serving", layout);
+  await git(fixture.root, "worktree", "add", "--detach", release, "HEAD");
+  fs.mkdirSync(path.join(release, "dist"));
+  fs.writeFileSync(
+    path.join(release, "dist/build-info.json"),
+    JSON.stringify({ version: "2026.10.1" }),
+  );
+  fs.mkdirSync(path.dirname(slot), { recursive: true });
+  fs.symlinkSync(release, slot, "junction");
+  await updateCommand({ dryRun: true, json: true, restart: true, sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
 });
