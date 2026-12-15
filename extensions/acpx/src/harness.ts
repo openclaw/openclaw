@@ -11,6 +11,7 @@ import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { projectVibeMistralModels } from "./vibe-model.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
 const NATIVE_PROMPT_TEXT_LIMIT_BYTES: Readonly<Record<string, number>> = {
@@ -63,6 +64,18 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
   ],
   pi: LOCAL_TOOL_REQUIREMENTS,
+  vibe: [
+    ...LOCAL_TOOL_REQUIREMENTS,
+    "process",
+    "web_fetch",
+    "web_search",
+    "skills_read",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "ask_user",
+  ],
   kilocode: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",
@@ -360,10 +373,11 @@ export function createAcpAgentHarness(params: {
       }
     }
   };
+  const sharedProvider = params.agent === "vibe" ? "mistral" : undefined;
   return {
     id,
     label: params.label,
-    modelCatalogProviderIds: [id],
+    modelCatalogProviderIds: sharedProvider ? [id, sharedProvider] : [id],
     autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
@@ -378,7 +392,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+      const providerVouches =
+        provider !== id && modelProvider?.runtimePolicy?.compatibleIds?.includes(id) === true;
+      if (provider !== id && !providerVouches) {
         return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
@@ -388,8 +404,8 @@ export function createAcpAgentHarness(params: {
         return { supported: false, reason: "Update OpenClaw to use this native runtime." };
       }
       if (
-        modelProvider?.requestTransportOverrides === "present" ||
-        modelProvider?.endpointOverrides === "present" ||
+        modelProvider.requestTransportOverrides === "present" ||
+        (modelProvider.endpointOverrides === "present" && !providerVouches) ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
         (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
@@ -410,6 +426,7 @@ export function createAcpAgentHarness(params: {
       if (inspection?.launch.kind !== "installed") {
         return { entries: [] };
       }
+      const providers = sharedProvider ? [id, sharedProvider] : [id];
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
         const entries = await inspectModels(
@@ -421,8 +438,11 @@ export function createAcpAgentHarness(params: {
         );
         generation.signal.throwIfAborted();
         return {
-          entries,
-          outcomes: [{ provider: id, status: "ready" as const }],
+          entries: [
+            ...entries,
+            ...(sharedProvider ? projectVibeMistralModels(entries, input.configuredModelRefs) : []),
+          ],
+          outcomes: providers.map((provider) => ({ provider, status: "ready" as const })),
         };
       } catch (error) {
         generation.signal.throwIfAborted();
