@@ -212,6 +212,20 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
     });
   });
 
+  it.each(["localhost", "localhost.", "LOCALHOST", "Localhost."])(
+    "recognizes the %s Podman Machine spelling",
+    async (host) => {
+      const uri = `ssh://core@${host}:60000/run/user/501/podman/podman.sock`;
+      spawnState.podmanInfo = "true\ttrue\t\t5.0.0\n";
+      selectConnection("podman-machine-default", uri, "/tmp/podman-machine-default");
+      spawnState.podmanMachines = JSON.stringify([machineInfo()]);
+      await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).resolves.toMatchObject({
+        machine: true,
+        target: { globalArgs: ["--url", uri, "--identity", "/tmp/podman-machine-default"] },
+      });
+    },
+  );
+
   it("pins the named endpoint using client rather than server precedence", async () => {
     spawnState.podmanInfo = "true\ttrue\t/tmp/fallback.sock\t4.7.2\n";
     spawnState.podmanClientVersion = "podman-remote.exe version 4.8.0-dev\n";

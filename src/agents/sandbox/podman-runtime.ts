@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { parseHostForAddressChecks } from "../../../packages/gateway-client/src/client-address-utils.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
@@ -103,6 +104,7 @@ async function isPodmanMachineConnection(params: {
   }
   const hostname = uri.hostname.replace(/^\[|\]$/gu, "");
   const loopback =
+    parseHostForAddressChecks(hostname)?.isLocalhost ||
     (isIP(hostname) === 4 && hostname.startsWith("127.")) ||
     (isIP(hostname) === 6 && hostname === "::1");
   if (uri.protocol !== "ssh:" || !loopback || !uri.port || !uri.username) {
