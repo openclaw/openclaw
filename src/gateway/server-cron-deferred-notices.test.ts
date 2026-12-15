@@ -770,14 +770,14 @@ it("keeps FIFO order until a run-once condition fires", async () => {
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
 });
 
-it.each(["one-shot", "run-once watcher"])(
+it.each(["one-shot", "run-once watcher", "one-shot with no retry left"])(
   "recovers unread webhooks after an interrupted %s",
   async (kind) => {
     const due = Date.now();
     const job = cronTestJob({
       ...receiver,
       id: kind,
-      ...(kind === "one-shot"
+      ...(kind !== "run-once watcher"
         ? { schedule: { kind: "at" as const, at: new Date(due).toISOString() } }
         : { trigger: { script: "return { fire: true };", once: true } }),
       state: { runningAtMs: due, nextRunAtMs: due },
@@ -792,7 +792,7 @@ it.each(["one-shot", "run-once watcher"])(
       job,
       runningAtMs: due,
       nowMs: due + 1,
-      restartRetryAtMs: due + 2,
+      restartRetryAtMs: kind === "one-shot with no retry left" ? undefined : due + 2,
     });
     expect(await occurrenceNotices(job, due + 2)).toEqual(["Import finished", "Report ready"]);
     expect(await noticeStore(job.id).count()).toBe(0);

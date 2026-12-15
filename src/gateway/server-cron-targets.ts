@@ -325,12 +325,21 @@ export function createGatewayCronTargetResolver(
     const key = jobKey(job.id);
     const store = inbox(key);
     const paused = !incoming && !isJobEnabled(job);
-    const retryThrough =
-      job.state.oneShotEnded && job.state.lastRunStatus === "error"
-        ? job.state.unreadNoticeThroughMs
-        : undefined;
-    const isDue = (atMs: number) =>
-      atMs <= (job.state.runningAtMs ?? -1) && (!paused || atMs <= (retryThrough ?? -1));
+    const isDue = (atMs: number, notice?: Notice) => {
+      if (atMs > (job.state.runningAtMs ?? -1)) {
+        return false;
+      }
+      if (!paused) {
+        return true;
+      }
+      if (!job.state.oneShotEnded || job.state.lastRunStatus !== "error") {
+        return false;
+      }
+      const unread = notice?.custody?.kind === "scheduled" && notice.custody.pendingHandoff;
+      const cutoff =
+        job.state.unreadNoticeThroughMs ?? (unread ? job.state.exposedNoticeThroughMs : undefined);
+      return atMs <= (cutoff ?? -1);
+    };
     const restore = async () => {
       const saved = await store.entries();
       if (paused) {
@@ -818,7 +827,7 @@ export function createGatewayCronTargetResolver(
           if (paused && value.overflowForJobCreatedAtMs !== undefined) {
             continue;
           }
-          if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs))) {
+          if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs, value))) {
             continue;
           }
           if (incoming || value.custody.kind === "scheduled") {
