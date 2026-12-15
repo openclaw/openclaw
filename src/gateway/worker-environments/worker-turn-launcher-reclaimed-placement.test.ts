@@ -153,7 +153,9 @@ describe("worker turn launcher reclaimed placement", () => {
       }
       return active;
     };
+    const input = turn(runId);
     const runLocal = vi.fn(async () => {
+      await input.preparedRunAdmission.admit("embedded");
       workerStarted.resolve();
       await resumeWorker.promise;
       expectPlacement(runId);
@@ -169,7 +171,7 @@ describe("worker turn launcher reclaimed placement", () => {
     });
     const events: AgentEventPayload[] = [];
     const unsubscribe = subscribeAgentEvent((event) => events.push(event));
-    const pending = provider.executeTurn(runIdentity(runId), turn(runId), runLocal, onAdmitted);
+    const pending = provider.executeTurn(runIdentity(runId), input, runLocal, onAdmitted);
     let result: Awaited<typeof pending>;
     try {
       await redispatchEntered.promise;
@@ -197,6 +199,7 @@ describe("worker turn launcher reclaimed placement", () => {
       await pending.catch(() => {});
       unsubscribe();
       releaseQueuedContext?.("abandoned");
+      input.preparedRunAdmission.close();
       clearAgentRunContext(runId);
       clock.mockRestore();
     }
