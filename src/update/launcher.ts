@@ -141,8 +141,7 @@ if (!gatewayRun) {
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
-  // A committed release rewrites this file; the next child start runs the new code in this process.
-  const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8");
+  const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;
   let killTimer;
@@ -150,8 +149,9 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
-  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt;
+  // Monotonic marks, as an age across a reload: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt = process.env.OPENCLAW_LAUNCHER_EXITED_AGO ? performance.now() - Number(process.env.OPENCLAW_LAUNCHER_EXITED_AGO) : undefined;
+  delete process.env.OPENCLAW_LAUNCHER_EXITED_AGO;
   let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
@@ -190,7 +190,7 @@ if (!gatewayRun) {
   }
 
   async function start() {
-    try { if (process.execve && fs.readFileSync(self, "utf8") !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...args]); }
+    try { if (process.execve && fs.readFileSync(self, "utf8") !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...args], { ...process.env, OPENCLAW_LAUNCHER_EXITED_AGO: String(performance.now() - childExitedAt) }); }
     catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.

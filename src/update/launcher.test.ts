@@ -491,22 +491,29 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "runs a rewritten launcher in the same process at the next child start",
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
     async () => {
-      const { launcher } = await fixture("", `
+      const { prefix, launcher } = await fixture(
+        "setTimeout(ready, 200);",
+        `
         import fs from 'node:fs';
-        const count = new URL('../count', import.meta.url);
-        if (!fs.existsSync(count)) {
-          fs.writeFileSync(count, 'once');
+        console.log('OLD');
+        process.stdin.once('data', () => {
           const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
           fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid);\\n"));
           process.exit(0);
-        }
-        console.log('SECOND');
-      `);
+        });
+      `,
+      );
       const run = start(launcher);
-      await output(run.child, "SECOND", run.stdout);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
       expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(150);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
     },
   );
 
