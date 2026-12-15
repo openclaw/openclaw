@@ -221,8 +221,9 @@ chat without the saved welcome.
 If local single-agent setup fails after inference succeeds, guided onboarding
 identifies the workspace, Gateway, or general setup failure. By default, it
 opens the OpenClaw setup chat with details. With `--skip-ui`, it reports the
-failure and returns to the terminal. Resolve the error and rerun the same
-onboarding command.
+failure and returns to the terminal. Resolve the error, then run `openclaw onboard --skip-ui`
+with your other setup options. Omit `--reset` and `--reset-scope` so onboarding
+resumes the saved setup.
 
 Channels, agents, plugins, and other optional features remain OpenClaw chat territory: run
 `openclaw` and use `open channel wizard for <channel>` to hand channel

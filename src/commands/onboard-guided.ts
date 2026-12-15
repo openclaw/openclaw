@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
@@ -567,9 +568,8 @@ async function runGuidedOnboardingFlow(
       }
       if (opts.skipUi) {
         const retryCommand = await formatUserCliCommand("onboard --skip-ui");
-        throw new Error(
-          `${formatErrorMessage(error)}\nAfter resolving the error, rerun \`${retryCommand}\` with your original onboarding options.`,
-          { cause: error },
+        throwExpectedCliError(
+          `${formatErrorMessage(error)}\nAfter resolving the error, run \`${retryCommand}\` with your other setup options. Omit --reset and --reset-scope to resume setup.`,
         );
       }
       await prompter.note(

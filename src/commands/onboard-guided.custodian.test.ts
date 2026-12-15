@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
@@ -751,9 +752,17 @@ describe("runGuidedOnboarding", () => {
       deps,
     );
 
-    await expect(onboarding).rejects.toThrow(detail);
-    await expect(onboarding).rejects.toThrow("openclaw onboard --skip-ui");
-    await expect(onboarding).rejects.not.toThrow(fixtureToken);
+    const error: unknown = await onboarding.catch((cause: unknown) => cause);
+    const output = formatCliFailureLines({
+      title: "Onboarding failed",
+      error,
+      argv: ["node", "openclaw", "onboard", "--skip-ui"],
+      env: {},
+    }).join("\n");
+    expect(output).toContain(detail);
+    expect(output).toContain("openclaw onboard --skip-ui` with your other setup options");
+    expect(output).toContain("Omit --reset and --reset-scope to resume setup");
+    expect(output).not.toContain(fixtureToken);
     expect(deps.activate).toHaveBeenCalledOnce();
     expect(applySetup).toHaveBeenCalledOnce();
     expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
