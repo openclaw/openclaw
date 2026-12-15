@@ -289,7 +289,9 @@ it("ELLIOTT row1a witness: no captured occurrence retains owed notice after repl
     delayMs: 0,
   });
   const current = await getDelegateRecord(record.recordId);
-  if (!current) throw new Error("missing fixture record");
+  if (!current) {
+    throw new Error("missing fixture record");
+  }
   const failed = await updateDelegateRecord({
     record: current,
     changes: { claimedRequesterOccurrence: null, persistedChainState: null },

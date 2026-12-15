@@ -399,14 +399,13 @@ describe("restart recovery of queued continuation deliveries", () => {
       task: "ELLIOTT_ROW1B_TASK_CANARY",
     });
     // Real producer through serialization and real replay; not a database crash test.
-    const entry = JSON.parse(
-      JSON.stringify({
-        ...payload,
-        id: "elliott-row1b-notice",
-        enqueuedAt: Date.now(),
-        retryCount: 0,
-      }),
-    );
+    const serialized = JSON.stringify({
+      ...payload,
+      id: "elliott-row1b-notice",
+      enqueuedAt: Date.now(),
+      retryCount: 0,
+    });
+    const entry = JSON.parse(serialized);
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
       agentId: "main",
