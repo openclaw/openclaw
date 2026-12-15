@@ -3,16 +3,28 @@ export type FastModeUnsupportedStore = {
   register(key: string, value: { learnedAt: number }): Promise<unknown>;
 };
 
+export type FastModeUnsupportedAnswers = { known: Set<string>; unsaved: Set<string> };
+
+export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
+  return { known: new Set(), unsaved: new Set() };
+}
+
 export function createFastModeUnsupportedModels(params: {
-  known: Set<string>;
+  answers: FastModeUnsupportedAnswers;
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
 }) {
-  const { known } = params;
+  const { known, unsaved } = params.answers;
   let store: FastModeUnsupportedStore | undefined;
   const open = () => (store ??= params.openStore());
   const warn = (error: unknown) =>
     params.warn(`anthropic: fast-mode capability state: ${String(error)}`);
+  const save = (modelId: string) => {
+    unsaved.add(modelId);
+    void Promise.resolve()
+      .then(() => open().register(modelId, { learnedAt: Date.now() }))
+      .then(() => unsaved.delete(modelId), warn);
+  };
   let loaded: Promise<void> | undefined;
   const load = () =>
     (loaded ??= Promise.resolve()
@@ -21,6 +33,10 @@ export function createFastModeUnsupportedModels(params: {
         (rows) => {
           for (const row of rows) {
             known.add(row.key);
+            unsaved.delete(row.key);
+          }
+          for (const modelId of unsaved) {
+            save(modelId);
           }
         },
         (error: unknown) => warn(error),
@@ -36,9 +52,7 @@ export function createFastModeUnsupportedModels(params: {
         return;
       }
       known.add(modelId);
-      void Promise.resolve()
-        .then(() => open().register(modelId, { learnedAt: Date.now() }))
-        .catch(warn);
+      save(modelId);
     },
   };
 }

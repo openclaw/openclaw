@@ -4,11 +4,14 @@ import {
   resolveAnthropicFastModePlan,
   setLearnedFastModeUnsupported,
 } from "./fast-mode-policy.js";
-import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import {
+  createFastModeUnsupportedAnswers,
+  createFastModeUnsupportedModels,
+} from "./fast-mode-unsupported.js";
 
 function models(rows: Map<string, { learnedAt: number }>) {
   return createFastModeUnsupportedModels({
-    known: new Set(),
+    answers: createFastModeUnsupportedAnswers(),
     openStore: () => ({
       entries: async () => [...rows.keys()].map((key) => ({ key })),
       register: async (key, value) => rows.set(key, value),
@@ -54,7 +57,7 @@ it("offers native fast mode to an unknown Claude model until Anthropic rejects i
 
 it("keeps the static answer when plugin state is unavailable", async () => {
   const learned = createFastModeUnsupportedModels({
-    known: new Set(),
+    answers: createFastModeUnsupportedAnswers(),
     openStore: () => {
       throw new Error("state closed");
     },

@@ -21,7 +21,7 @@ beforeAll(() => {
 afterAll(() => configureAiTransportHost(initialTransportHost));
 
 /** One plugin registration whose state store stops working once its registry is retired. */
-function register(storedUnsupported: string[]) {
+function register(storedUnsupported: string[], options: { failWrites?: boolean } = {}) {
   let retired = false;
   const warn = vi.fn();
   let provider: ProviderPlugin | undefined;
@@ -32,6 +32,9 @@ function register(storedUnsupported: string[]) {
     return {
       entries: async () => storedUnsupported.map((key) => ({ key })),
       register: async (key: string) => {
+        if (options.failWrites) {
+          throw new Error("state write failed");
+        }
         storedUnsupported.push(key);
       },
     };
@@ -95,4 +98,14 @@ it("keeps an answer one live registration learned for requests through another",
   expect(await send(first.provider, "claude-fable-5-2")).toHaveProperty("speed", "fast");
   expect(await send(second.provider, "claude-fable-5-2", true)).toHaveProperty("speed", "fast");
   expect(await send(first.provider, "claude-fable-5-2")).not.toHaveProperty("speed");
+});
+
+it("saves an answer whose store write failed through the next live registration", async () => {
+  const stored: string[] = [];
+  const failing = register(stored, { failWrites: true });
+  expect(await send(failing.provider, "claude-opus-5-5", true)).toHaveProperty("speed", "fast");
+
+  const recovered = register(stored);
+  expect(await send(recovered.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
+  await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
 });

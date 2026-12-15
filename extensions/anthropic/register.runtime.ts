@@ -48,7 +48,10 @@ import {
   normalizeAnthropicProviderConfigForProvider,
 } from "./config-defaults.js";
 import { resolveFastModeSupport, setLearnedFastModeUnsupported } from "./fast-mode-policy.js";
-import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
+import {
+  createFastModeUnsupportedAnswers,
+  createFastModeUnsupportedModels,
+} from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
@@ -561,7 +564,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
   };
 }
 
-const fastModeUnsupportedModelIds = new Set<string>();
+const fastModeUnsupportedAnswers = createFastModeUnsupportedAnswers();
 
 export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   const version = createClaudeCodeVersionProbe(api);
@@ -573,7 +576,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
   const fastModeUnsupported = createFastModeUnsupportedModels({
-    known: fastModeUnsupportedModelIds,
+    answers: fastModeUnsupportedAnswers,
     openStore: () =>
       api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
     warn: (message) => api.logger.warn?.(message),
