@@ -432,7 +432,10 @@ describe("chat pane connection lifecycle", () => {
       if (interrupted) {
         first.resolve({ ok: false });
         await lookup;
-        expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(true);
+        const chat = pane.render().layout!.primary.chat;
+        expect(chat.isRecallPending?.()).toBe(true);
+        expect(chat.recallError?.dismiss).toBeTypeOf("function");
+        expect(chat.recallError?.retry).toBeUndefined();
       }
       if (action === "edited") {
         state.handleChatDraftChange("New text");

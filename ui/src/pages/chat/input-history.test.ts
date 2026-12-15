@@ -18,7 +18,7 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel", "unavailable"])(
+it.each(["recall", "edit", "cancel"])(
   "recovers capped prompts without replacing a newer draft: %s",
   async (action) => {
     const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
@@ -42,7 +42,7 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", state.chatMessage.length));
     }
     response.resolve({
-      ok: action !== "unavailable",
+      ok: true,
       message: { role: "user", content: [{ type: "text", text: full }] },
     });
     expect(await pending).toBe(action === "recall");
@@ -52,9 +52,6 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
     if (action === "recall") {
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", full.length));
       expect(state.chatMessage).toBe("Unsent draft");
-    }
-    if (action === "unavailable") {
-      expect(state.chatInputRecall?.pending?.failed).toBe(true);
     }
   },
 );

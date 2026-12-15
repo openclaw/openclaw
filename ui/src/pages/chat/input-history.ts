@@ -27,7 +27,6 @@ type ChatInputRecall = {
   pending?: {
     input: ChatInputHistoryKeyInput;
     request?: Promise<boolean>;
-    failed?: boolean;
     resume?: () => void;
   };
 };
@@ -207,7 +206,7 @@ export function handleChatInputHistoryKey(
         return false;
       }
       if (full === null) {
-        state.chatInputRecall = { ...round, pending: { input, failed: true } };
+        state.chatInputRecall = { ...round, pending: { input } };
         return false;
       }
       const normalized = full.replace(/\r\n?/g, "\n");

@@ -237,17 +237,24 @@ describe("cross-region Home composer ownership", () => {
     const mentions = [{ profileId: "sam", start: 4, end: 8 }];
     dock.current.chatMentions = mentions;
     dock.edit(draft);
-    dock.current.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    dock.current.connected = true;
+    dock.current.chatMessages = [
+      { role: "user", content: "Long", __openclaw: { id: "long", truncated: true } },
+      { role: "user", content: "Earlier prompt" },
+    ];
     dock.current.chatLocalInputHistoryBySession = {};
     const caret = {
       selectionStart: 0,
       selectionEnd: 0,
     };
-    await handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
+    const up = { ...caret, key: "ArrowUp" } as const;
+    await handleChatInputHistoryKey(dock.current, up);
+    await handleChatInputHistoryKey(dock.current, up, { load: async () => null, onError: vi.fn() });
     dock.view.presented = false;
     page.view.presented = true;
     page.handoff.claim();
     expect(page.current.chatMessage).toBe("Earlier prompt");
+    expect(page.current.chatInputRecall?.pending).toEqual({ input: up });
     expect(chatDraftForPersistence(page.current).chatMessage).toBe(draft);
     await handleChatInputHistoryKey(page.current, { ...caret, key: "ArrowDown" });
     expect(page.current.chatMessage).toBe(draft);

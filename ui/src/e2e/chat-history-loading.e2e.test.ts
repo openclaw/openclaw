@@ -185,10 +185,10 @@ suite.define(() => {
         await bubble.waitFor();
         const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
         const notices = page.locator(".chat-topbar-notices");
-        const reload = notices.getByRole("button", { name: "Reload", exact: true });
+        const reload = notices.getByRole("button", { name: "Reload to show notice details" });
         await input.fill("Unsent");
         await input.press("Control+Home");
-        await expectTranscriptLayoutCommitted(page.locator(".chat-thread").first());
+        await page.evaluate(() => document.fonts.ready);
         const before = await bubble.boundingBox();
         const publishWarnings = async () => {
           await gateway.setSessionsListResponse(cloudSessionList(warning));
@@ -203,7 +203,10 @@ suite.define(() => {
         await input.press("ArrowUp");
         await gateway.waitForRequest("chat.message.get");
         const notice = notices.getByRole("alert");
-        await notice.getByRole("button", { name: "Dismiss error" }).waitFor();
+        const dismiss = notice.getByRole("button", { name: "Cancel loading the earlier message" });
+        await notice.waitFor();
+        expect(await dismiss.count()).toBe(1);
+        expect(await reload.count()).toBe(1);
         expect(await notice.textContent()).toContain(
           "Couldn’t load the full text of your earlier message.",
         );
@@ -221,7 +224,7 @@ suite.define(() => {
         expect(await send.isDisabled()).toBe(true);
         await input.press("Enter");
         expect(await input.inputValue()).toBe("Unsent");
-        await notice.getByRole("button", { name: "Dismiss error" }).tap();
+        await dismiss.tap();
         await notice.waitFor({ state: "detached" });
         expect(await bubble.boundingBox()).toEqual(before);
         expect(await send.isEnabled()).toBe(true);

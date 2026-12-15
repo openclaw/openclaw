@@ -86,7 +86,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
               </Show>
             }
             onDismiss={() => notice().dismiss()}
-            dismissLabel={t("chat.actions.dismissError")}
+            dismissLabel={t("chat.composer.cancelRecall")}
           >
             {t("chat.composer.recallUnavailable")}
           </InlineAlert>
@@ -98,7 +98,12 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
             <InlineAlert
               tone={props.error || disk() === "critical" ? "danger" : low() ? "warning" : "info"}
               action={
-                <button type="button" class="btn btn--sm" onClick={recover}>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  aria-label={t(stale ? "chat.composer.reloadNotices" : "chat.composer.retryNotices")}
+                  onClick={recover}
+                >
                   {t(stale ? "common.reload" : "common.retry")}
                 </button>
               }
