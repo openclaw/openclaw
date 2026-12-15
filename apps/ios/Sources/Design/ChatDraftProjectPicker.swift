@@ -18,6 +18,16 @@ struct ChatDraftProjectPicker: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if self.viewModel.restoredDraftBindingUnknown, !self.viewModel.isLoading {
+                let key = self.viewModel.sessionKey
+                Button {
+                    self.viewModel.keepRestoredDraftInChat(for: key)
+                } label: {
+                    Text("Keep in this chat").font(OpenClawType.subheadSemiBold)
+                        .frame(minHeight: 44)
+                }
+                .disabled(!self.viewModel.canSelectNewChatDraftProject)
+            }
             if self.route != nil, self.appModel.isOperatorGatewayConnected {
                 Button {
                     self.showsProjects = true
@@ -45,7 +55,11 @@ struct ChatDraftProjectPicker: View {
                 Button {
                     self.viewModel.selectNewChatDraftProject(nil, for: key)
                 } label: {
-                    Label("Agent workspace", systemImage: "folder")
+                    Label(
+                        self.viewModel.restoredDraftBindingUnknown
+                            ? String(localized: "New chat in Agent workspace")
+                            : String(localized: "Agent workspace"),
+                        systemImage: "folder")
                         .font(OpenClawType.subheadSemiBold)
                         .frame(minHeight: 44)
                 }

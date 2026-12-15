@@ -316,6 +316,8 @@ struct IOSGatewayChatTransportTests {
         healthOK: Bool = false,
         rejectFirstProjectCreate: Bool = false,
         emptyHistory: Bool = false,
+        historyUnavailable: Bool = false,
+        descriptorUnavailable: Bool = false,
         modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -329,6 +331,15 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if historyUnavailable && request.method == "chat.history" ||
+                    descriptorUnavailable && request.method == "sessions.describe"
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": "UNAVAILABLE", "message": "History unavailable"],
+                    ])))
+                    return
+                }
                 if rejectFirstProjectCreate, request.method == "sessions.create", request.params["projectId"] != nil,
                    await recorder.all().first(where: { $0.method == "sessions.create" })?.id == request.id
                 {
@@ -374,6 +385,14 @@ struct IOSGatewayChatTransportTests {
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
+                case "sessions.describe" where historyUnavailable && !emptyHistory:
+                    try String(decoding: JSONSerialization.data(withJSONObject: [
+                        "session": [
+                            "key": #require(request.params["key"]?.value as? String),
+                            "sessionId": "bound",
+                        ],
+                    ]), as: UTF8.self)
+                case "sessions.describe": #"{"session":null}"#
                 case "chat.history" where emptyHistory:
                     try String(decoding: JSONSerialization.data(withJSONObject: [
                         "sessionKey": #require(request.params["sessionKey"]?.value as? String),
@@ -1251,7 +1270,7 @@ struct IOSGatewayChatTransportTests {
     }
 
     enum RestoredDestination: CaseIterable {
-        case project, workspace, existingChat
+        case project, workspace, existingChat, boundWithoutHistory, missingWithoutHistory, unresolved
     }
 
     @Test(arguments: RestoredDestination.allCases) @MainActor
@@ -1268,7 +1287,9 @@ struct IOSGatewayChatTransportTests {
         try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
         try await self.withSessionTransport(
             healthOK: true,
-            emptyHistory: destination != .existingChat)
+            emptyHistory: [.workspace, .project, .missingWithoutHistory].contains(destination),
+            historyUnavailable: [.boundWithoutHistory, .missingWithoutHistory, .unresolved].contains(destination),
+            descriptorUnavailable: destination == .unresolved)
         { transport, recorder in
             let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
             defer { model.detachTransport() }
@@ -1276,10 +1297,20 @@ struct IOSGatewayChatTransportTests {
             await model.bootstrapTask?.value
             await model.composerDraftSync.load?.value
             try #require(model.input == text)
-            if destination == .existingChat {
+            if destination == .unresolved {
+                #expect(!model.canSend)
+                #expect(model.restoredDraftBindingUnknown)
+                model.keepRestoredDraftInChat(for: key)
+            }
+            if [.existingChat, .boundWithoutHistory, .unresolved].contains(destination) {
                 #expect(!model.isNewChatDraft)
+                model.selectNewChatDraftProject(nil, for: key)
+                await model.composerDraftWrites?.value
+                #expect(model.sessionKey == key)
+                #expect(model.input == text)
             } else {
                 #expect(model.canSelectNewChatDraftProject)
+                #expect(!model.restoredDraftBindingUnknown)
                 if destination == .workspace {
                     let appModel = NodeAppModel()
                     try #require(!appModel.isOperatorGatewayConnected)
@@ -1301,7 +1332,7 @@ struct IOSGatewayChatTransportTests {
                 model.selectNewChatDraftProject(destination == .project ? project : nil, for: key)
                 await model.composerDraftWrites?.value
                 await model.bootstrapTask?.value
-                #expect(model.canChangeNewChatDraftAgent == (destination == .workspace))
+                #expect(model.canChangeNewChatDraftAgent == (destination != .project))
                 #expect(model.sessionKey != key)
                 #expect(model.input == text)
             }

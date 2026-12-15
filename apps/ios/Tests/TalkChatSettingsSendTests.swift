@@ -474,6 +474,35 @@ struct TalkChatSettingsSendTests {
         }
     }
 
+    @Test(.testWaitLimit, arguments: ["webrtc", "gateway-relay"])
+    func `Live Voice cannot pass an optimistic text turn waiting for its worktree`(transport: String) async throws {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        let fixture = try await Self.setupDraftProjectTurn(
+            worktree: true, createFails: false, beforeCreateReply: {
+                entered.open()
+                await release.wait()
+            }, realtimeTransport: transport)
+        defer {
+            release.open()
+            fixture.talkMode.stop()
+        }
+        fixture.model.input = "First project turn"
+        let send = try #require(fixture.model.send())
+        await entered.wait()
+        #expect(!fixture.model.isNewChatDraft)
+        #expect(fixture.model.isSubmittingDraft)
+        fixture.talkMode.isEnabled = true
+        await fixture.talkMode.start()
+        release.open()
+        await send.value
+        let calls = await fixture.wire.all().filter {
+            ["sessions.create", "talk.client.create", "talk.session.create", "chat.send"].contains($0.method)
+        }
+        await fixture.gateway.disconnect()
+        #expect(calls.map(\.method) == ["sessions.create", "chat.send"])
+    }
+
     @Test(.testWaitLimit)
     func `Talk keeps the project fixed until session creation settles`() async throws {
         let entered = AsyncTestGate()

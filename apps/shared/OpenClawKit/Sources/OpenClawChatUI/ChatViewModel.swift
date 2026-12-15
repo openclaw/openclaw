@@ -45,6 +45,7 @@ public final class OpenClawChatViewModel {
 
     var newChatDraft: NewChatDraft?
     var restoredLocalDraftKey: String?
+    var verifiedMissingDraftKey: String?
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
@@ -1160,6 +1161,11 @@ extension OpenClawChatViewModel {
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let error = history.error { self.reportChatLoadFailure(error) }
+            #if os(iOS)
+            await self.composerDraftSync.load?.value
+            guard self.isCurrentBootstrap(context) else { return }
+            await self.resolveRestoredDraftBinding(for: context.session)
+            #endif
             return
         }
         _ = await branchRefresh

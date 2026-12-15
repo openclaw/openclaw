@@ -1247,6 +1247,38 @@ extension OpenClawChatViewModel {
             self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
     }
 
+    public var restoredDraftBindingUnknown: Bool {
+        self.requiresNewChatDestination && !self.hasLoadedLiveHistory && self.verifiedMissingDraftKey != self.sessionKey
+    }
+
+    public func keepRestoredDraftInChat(for key: String) {
+        guard self.sessionKey == key, self.restoredDraftBindingUnknown, self.canSelectNewChatDraftProject else {
+            return
+        }
+        self.restoredLocalDraftKey = nil
+    }
+
+    func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
+        guard self.restoredDraftBindingUnknown, let gateway = self.transport as? any OpenClawChatGatewayTransport,
+              let key = self.composerDraftKey else { return }
+        struct Descriptor: Decodable {
+            let session: OpenClawChatSessionEntry?
+        }
+        let request = OpenClawChatGatewayRequest(
+            method: "sessions.describe",
+            params: ["key": .init(key)],
+            timeoutMs: 4000)
+        guard let data = try? await gateway.requestChatGateway(request),
+              self.isCurrentSession(session), self.restoredDraftBindingUnknown,
+              let descriptor = try? JSONDecoder().decode(Descriptor.self, from: data)
+        else { return }
+        if descriptor.session != nil {
+            self.restoredLocalDraftKey = nil
+        } else {
+            self.verifiedMissingDraftKey = session.key
+        }
+    }
+
     public var isNewChatDraft: Bool {
         self.requiresNewChatDestination || (self.newChatDraft?.key == self.sessionKey &&
             !self.messages.contains(where: { $0.role == "user" }))
@@ -1261,7 +1293,7 @@ extension OpenClawChatViewModel {
     }
 
     public var canSelectNewChatDraftProject: Bool {
-        !self.isSubmittingDraft && (self.requiresNewChatDestination ||
+        !self.isSubmittingDraft && ((self.requiresNewChatDestination && !self.isLoading) ||
             (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
     }
 
@@ -1392,7 +1424,9 @@ extension OpenClawChatViewModel {
     }
 
     public func prepareNewChatDraftProjectForTurn(focusedSessionKey: String) async -> Bool {
-        guard self.sessionKey == focusedSessionKey, self.isNewChatDraft else { return true }
+        guard self.sessionKey == focusedSessionKey,
+              self.requiresNewChatDestination || self.newChatDraft?.key == focusedSessionKey
+        else { return true }
         guard !self.isSubmittingDraft else { return false }
         self.isSubmittingDraft = true
         defer { self.isSubmittingDraft = false }

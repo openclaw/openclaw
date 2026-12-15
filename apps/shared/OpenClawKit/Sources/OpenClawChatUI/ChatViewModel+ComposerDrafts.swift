@@ -99,6 +99,7 @@ extension OpenClawChatViewModel {
         self.composerDraftSync.insertingAttachmentIDs = []
         self.composerDraftKey = nil
         self.restoredLocalDraftKey = nil
+        self.verifiedMissingDraftKey = nil
         // A tile still preparing or failed belongs to the chat being left; its read is dropped.
         self.preparingAttachments = []
         self.applyComposerDraft(text: "", attachments: [])
