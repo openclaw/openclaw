@@ -21,7 +21,7 @@ import {
   type FallbackRunnerParams,
 } from "./run-entry.test-support.js";
 import type { EmbeddedAgentMeta } from "./types.js";
-import { createUsageAccumulator } from "./usage-accumulator.js";
+import { createUsageAccumulator, mergeUsageIntoAccumulator } from "./usage-accumulator.js";
 
 const state = setupRunEntryTestState();
 
@@ -761,6 +761,16 @@ describe("fallback usage accounting", () => {
       }
     },
   );
+
+  it("does not publish an incomplete raw subtotal as the completed run cost", () => {
+    const usage = createUsageAccumulator();
+    mergeUsageIntoAccumulator(usage, { input: 100, cost: { total: 0 }, costStatus: "complete" });
+    mergeUsageIntoAccumulator(usage, { input: 50, cost: { total: 0 } });
+    const meta = buildCompletedAgentUsageMeta(usage, usage);
+    expect(meta.usage?.cost).toEqual({ total: 0 });
+    expect(meta.usage?.costStatus).toBe("unavailable");
+    expect(meta.costUsd).toBeUndefined();
+  });
 
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {

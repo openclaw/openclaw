@@ -176,6 +176,119 @@ describe("usage cost estimation", () => {
     ).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "does not let a complete zero cover an unpriced call, placeholder first=%s",
+    (placeholderFirst) => {
+      const measured = normalizeUsage({ input: 100, cost: { total: 0, status: "complete" } });
+      const placeholder = normalizeUsage({ input: 50, cost: { total: 0 } });
+      const calls = placeholderFirst ? [placeholder, measured] : [measured, placeholder];
+      const usage = toNormalizedUsage(accumulate(toNormalizedUsage(accumulate(...calls))));
+      expect(usage?.input).toBe(150);
+      expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
+      expect(usage?.costStatus).toBe("unavailable");
+    },
+  );
+
+  it.each([{}, { input: 0, output: 0 }])(
+    "retains unavailable cost through an empty intermediate aggregate: %j",
+    (counters) => {
+      const first = toNormalizedUsage(
+        accumulate(normalizeUsage({ ...counters, cost: { status: "unavailable" } })),
+      );
+      expect(first?.costStatus).toBe("unavailable");
+      const usage = toNormalizedUsage(
+        accumulate(first, { input: 7, cost: { total: 0.25 }, costStatus: "complete" }),
+      );
+      expect(usage?.input).toBe(7);
+      expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { recorded: 0.4, placeholderFirst: false },
+    { recorded: 0.4, placeholderFirst: true },
+    { recorded: 0, placeholderFirst: false },
+    { recorded: 0, placeholderFirst: true },
+  ])(
+    "does not certify an earlier unpriced call after a later complete report: %j",
+    ({ recorded, placeholderFirst }) => {
+      const measured = normalizeUsage({
+        input: 100,
+        cost: { total: recorded, totalOrigin: "provider-billed" },
+      });
+      const placeholder = normalizeUsage({ input: 50, cost: { total: 0 } });
+      const calls = placeholderFirst ? [placeholder, measured] : [measured, placeholder];
+      const earlier = toNormalizedUsage(accumulate(...calls));
+      const usage = toNormalizedUsage(
+        accumulate(earlier, { input: 7, cost: { total: 0.25 }, costStatus: "complete" }),
+      );
+      expect(usage?.input).toBe(157);
+      expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
+    },
+  );
+
+  it("preserves monetary completeness across all three-call combinations", () => {
+    const reports = [
+      {
+        name: "billed",
+        kind: "measured",
+        dollars: 0.4,
+        usage: normalizeUsage({ input: 100, cost: { total: 0.4, totalOrigin: "provider-billed" } }),
+      },
+      {
+        name: "complete-zero",
+        kind: "measured",
+        dollars: 0,
+        usage: normalizeUsage({ input: 100, cost: { total: 0, status: "complete" } }),
+      },
+      {
+        name: "placeholder",
+        kind: "placeholder",
+        dollars: 0,
+        usage: normalizeUsage({ input: 100, cost: { total: 0 } }),
+      },
+      {
+        name: "unavailable",
+        kind: "unavailable",
+        dollars: 0,
+        usage: normalizeUsage({ cost: { status: "unavailable" } }),
+      },
+    ] as const;
+    for (const first of reports) {
+      for (const second of reports) {
+        for (const third of reports) {
+          const sequence = [first, second, third];
+          let usage: ReturnType<typeof normalizeUsage>;
+          for (const report of sequence) {
+            usage = toNormalizedUsage(accumulate(usage, report.usage));
+          }
+          const hasMeasured = sequence.some((report) => report.kind === "measured");
+          const hasPlaceholder = sequence.some((report) => report.kind === "placeholder");
+          const unknown =
+            sequence.some((report) => report.kind === "unavailable") ||
+            (hasMeasured && hasPlaceholder);
+          const expected = unknown
+            ? undefined
+            : hasPlaceholder
+              ? 0.003
+              : sequence.reduce((sum, report) => sum + report.dollars, 0);
+          expect(
+            estimateAggregateUsageCost({ usage, cost: inputRates(10) }),
+            sequence.map((report) => report.name).join(" -> "),
+          ).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 10));
+        }
+      }
+    }
+  });
+
+  it("does not treat an absent observation as an unpriced contributing call", () => {
+    const usage = toNormalizedUsage(
+      accumulate(normalizeUsage({ input: 100, cost: { total: 0, status: "complete" } }), undefined),
+    );
+    expect(usage?.input).toBe(100);
+    expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBe(0);
+  });
+
   it("never reprices an incomplete mixed-model total after another aggregation", () => {
     const attempt = accumulate(
       { input: 100, costStatus: "unavailable" },

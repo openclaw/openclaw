@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
-import type { NormalizedUsage } from "../usage.js";
+import { resolveRecordedUsageCost, type NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 import {
   createUsageAccumulator,
@@ -83,7 +83,7 @@ export function buildCompletedAgentUsageMeta(
   return {
     usage: aggregate ? { ...aggregate, contextUsage: { state: "unavailable" } } : undefined,
     diagnosticUsage: normalizeCompletedUsage(diagnosticUsage),
-    costUsd: usage.cost && usage.cost !== "unavailable" ? usage.cost.total : undefined,
+    costUsd: resolveRecordedUsageCost(aggregate),
     assistantTurns: usage.assistantTurns,
     ...(usage.bridgeCalls ? { bridgeCalls: usage.bridgeCalls } : {}),
   };

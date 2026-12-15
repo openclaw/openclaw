@@ -1,5 +1,10 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  resolveRecordedUsageCost,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
@@ -37,9 +42,19 @@ export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
+  const priorCost = target.cost;
+  const priorCostKnown =
+    priorCost !== undefined &&
+    priorCost !== "unavailable" &&
+    (target.costStatus === "complete" || hasRecordedUsageCost(priorCost));
   if (usage?.costStatus) {
-    target.costStatus = usage.costStatus;
-    if (usage.costStatus === "unavailable") {
+    target.costStatus =
+      usage.costStatus === "complete" &&
+      (priorCost === undefined || priorCostKnown) &&
+      target.costStatus !== "unavailable"
+        ? "complete"
+        : "unavailable";
+    if (target.costStatus === "unavailable") {
       target.cost = "unavailable";
     }
   }
@@ -50,6 +65,13 @@ export const mergeUsageIntoAccumulator = (
   }
   if (!hasBillableUsage(usage)) {
     return;
+  }
+  const incomingCostKnown = resolveRecordedUsageCost(usage) !== undefined;
+  if (
+    ((target.costStatus === "complete" || priorCostKnown) && !incomingCostKnown) ||
+    (incomingCostKnown && priorCost !== undefined && !priorCostKnown)
+  ) {
+    target.costStatus = "unavailable";
   }
   target.usageReport ??= usage.usageReport;
   const callTotal =
@@ -153,7 +175,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     usage.reasoningTokens > 0 ||
     usage.total > 0;
   const cost = usage.cost === "unavailable" ? undefined : usage.cost;
-  if (!usage.usageReport && !hasUsage && !cost) {
+  if (!usage.usageReport && !hasUsage && !cost && !usage.costStatus) {
     return undefined;
   }
   const derivedTotal = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -169,7 +191,12 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
     ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
+      ? {
+          costStatus:
+            usage.cost === "unavailable" || usage.costStatus === "unavailable"
+              ? "unavailable"
+              : "complete",
+        }
       : {}),
   };
 };
