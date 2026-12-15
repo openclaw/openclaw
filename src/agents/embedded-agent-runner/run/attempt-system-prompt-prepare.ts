@@ -41,7 +41,6 @@ import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
-import { NO_RUN_GRANTED_TOOLS } from "../../tool-search-directory.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
@@ -524,10 +523,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
           buildRunGrantedToolDirectory(params.toolSearchCatalogRef, promptCapabilities))
-        : !params.codeModeActive &&
-            (params.toolSearchDirectoryEnabled || params.runGrantedToolDirectory)
-          ? NO_RUN_GRANTED_TOOLS
-          : undefined;
+        : undefined;
       if (runGrantedTools) {
         fragments.push({ kind: "runtime-instruction", text: runGrantedTools });
       }

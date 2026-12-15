@@ -52,9 +52,7 @@ function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
   );
 }
 
-export function omitCarriedSnapshots(
-  sentHistory: readonly unknown[],
-): (fragments: readonly RuntimeContextFragment[]) => RuntimeContextFragment[] {
+export function omitCarriedSnapshots(sentHistory: readonly unknown[]) {
   const sent = new Map<number, string>();
   for (const message of sentHistory.toReversed()) {
     if (
@@ -70,11 +68,25 @@ export function omitCarriedSnapshots(
       }
     }
   }
-  return (fragments) =>
-    fragments.filter((fragment) => {
+  return (fragments: readonly RuntimeContextFragment[], options?: { retireMissing?: boolean }) => {
+    const changes = fragments.filter((fragment) => {
       const slot = snapshotSlot(fragment);
       return slot < 0 || (sent.get(slot) ?? SNAPSHOTS[slot]!.absent) !== fragment.text;
     });
+    if (options?.retireMissing) {
+      for (const [slot, previous] of sent) {
+        const snapshot = SNAPSHOTS[slot];
+        if (
+          snapshot?.absent &&
+          previous !== snapshot.absent &&
+          !fragments.some((fragment) => snapshotSlot(fragment) === slot)
+        ) {
+          changes.push({ kind: snapshot.kind, text: snapshot.absent });
+        }
+      }
+    }
+    return changes;
+  };
 }
 
 export async function buildRuntimeFactsContext(

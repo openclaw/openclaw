@@ -3,6 +3,7 @@ import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { NO_RUN_GRANTED_TOOLS } from "../../tool-search-directory.js";
@@ -11,6 +12,7 @@ import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
+import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const { createFixture, createPromptAssemblyResult, mocks } = await vi.hoisted(
@@ -140,8 +142,14 @@ it("replaces and restores a run grant when only dispatch reachability changes", 
   const { runtime, sourceTools, prepared, capabilityToolNames } = await promptFixture();
   capabilityToolNames.add("skill_library");
   const { tools } = runtime.compactTools([...sourceTools, createStubTool("skill_library")]);
-  const grants = () =>
-    prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+  const history: unknown[] = [];
+  const grants = () => {
+    const changes = omitCarriedSnapshots(history)(prepared.runtimeContextFragments ?? [], {
+      retireMissing: true,
+    });
+    history.push(buildRuntimeContextCustomMessage("fixture", changes));
+    return changes.map((fragment) => fragment.text).join("\n");
+  };
   const granted = (await prepared.prepareToolPrompt!(tools))(prepared.systemPromptText);
   expect(grants()).toContain("- skill_library (core)");
   const hidden = (
