@@ -4,10 +4,11 @@ import { getAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { resolveStateDir } from "../config/paths.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { root, type Root } from "../infra/fs-safe.js";
+import { root } from "../infra/fs-safe.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { readTemplateMainSession } from "./add-checkpoint.js";
+import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
 import { TEMPLATE_SCRIPTS, templateSourceDirectory } from "./manifest-contract.js";
 import { occupiedTemplatePath } from "./path-containment.js";
@@ -68,18 +69,21 @@ export async function readTemplateScripts(
     if (session?.initializationPending || session?.templateSetup?.dependenciesPending) {
       return undefined;
     }
-    let target: Root | undefined;
-    const installed = new Map<string, boolean>();
+    const optionalScripts = new Map(receipt.files.map(({ path, digest }) => [path, digest]));
+    const installed = new Map<string, string | undefined>();
     const files = [];
     for (const file of receipt.files) {
-      const { skillManifest } = file;
-      if (skillManifest) {
-        if (!installed.has(skillManifest)) {
-          target ??= await root(workspace, { symlinks: "reject", hardlinks: "reject" });
-          const manifest = await target.stat(skillManifest).catch(() => undefined);
-          installed.set(skillManifest, manifest?.isFile === true);
+      const { skill } = file;
+      if (skill) {
+        if (!installed.has(skill.path)) {
+          const snapshot = await snapshotTemplateDependencyDirectory({
+            rootDir: workspace,
+            path: skill.path,
+            optionalScripts,
+          }).catch(() => undefined);
+          installed.set(skill.path, snapshot?.digest);
         }
-        if (!installed.get(skillManifest)) {
+        if (installed.get(skill.path) !== skill.digest) {
           continue;
         }
       }

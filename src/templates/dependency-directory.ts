@@ -31,6 +31,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
   omit?: string[];
+  optionalScripts?: ReadonlyMap<string, string>;
   importedScripts?: {
     paths: Map<string, string>;
     include: (path: string, read: ReadResult) => boolean;
@@ -118,6 +119,10 @@ export async function snapshotTemplateDependencyDirectory(params: {
     if (params.importedScripts && !params.importedScripts.include(path, read)) {
       continue;
     }
+    const digest = digestTemplateBytes(read.buffer);
+    if (params.optionalScripts?.get(`${params.path}/${path}`) === digest) {
+      continue;
+    }
     byteLength += read.buffer.byteLength;
     if (byteLength > MAX_TEMPLATE_DIRECTORY_BYTES) {
       throw new Error("Bundled dependency exceeds its total byte limit.");
@@ -125,7 +130,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
     files.push({
       path,
       byteLength: read.buffer.byteLength,
-      digest: digestTemplateBytes(read.buffer),
+      digest,
       ...((read.stat.mode & 0o111) !== 0 ? { executable: true as const } : {}),
     });
   }

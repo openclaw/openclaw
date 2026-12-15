@@ -17,7 +17,7 @@ const receiptSchema = z.object({
     z.object({
       path: z.string().refine(isSafeTemplateRelativePath),
       digest,
-      skillManifest: z.string().refine(isSafeTemplateRelativePath).optional(),
+      skill: z.object({ path: z.string().refine(isSafeTemplateRelativePath), digest }).optional(),
     }),
   ),
 });

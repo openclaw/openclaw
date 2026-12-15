@@ -176,7 +176,8 @@ it("keeps a failed bundled skill install retryable beside a standalone script", 
     });
     const standalone = "skills/helpers/summary.py";
     const helper = "skills/itinerary/scripts/brief.py";
-    for (const file of [standalone, helper]) {
+    const sibling = "skills/itinerary/scripts/route.py";
+    for (const file of [standalone, helper, sibling]) {
       const entry = path.join(gateway.root, "template-scripts", file);
       await fs.mkdir(path.dirname(entry), { recursive: true });
       await fs.writeFile(entry, "print(1)");
@@ -203,6 +204,11 @@ it("keeps a failed bundled skill install retryable beside a standalone script", 
         (file) => file.path,
       );
     expect(await paths()).toEqual([standalone]);
+    const skill = path.join(workspace, "skills/itinerary");
+    await fs.cp(path.join(gateway.root, "skills/itinerary"), skill, { recursive: true });
+    await fs.writeFile(path.join(skill, "other.md"), "Different skill contents");
+    expect(await paths()).toEqual([standalone]);
+    await fs.rename(skill, gateway.state.statePath("different-skill"));
     expect(
       await owner.installExtractedSkillRoot({
         workspaceDir: workspace,
@@ -211,7 +217,14 @@ it("keeps a failed bundled skill install retryable beside a standalone script", 
         mode: "install",
       }),
     ).toMatchObject({ ok: true });
-    expect(await paths()).toEqual([standalone, helper]);
+    expect(await paths()).toEqual([standalone, helper, sibling]);
+    await fs.cp(path.join(gateway.root, "template-scripts", helper), path.join(workspace, helper));
+    expect(await paths()).toEqual([standalone, helper, sibling]);
+    await fs.writeFile(path.join(workspace, helper), "print(2)");
+    expect(await paths()).toEqual([standalone]);
+    await fs.writeFile(path.join(workspace, helper), "print(1)");
+    await fs.writeFile(path.join(skill, "SKILL.md"), "A replacement skill");
+    expect(await paths()).toEqual([standalone]);
   });
 });
 

@@ -168,7 +168,7 @@ suite.define(() => {
           .filter({ hasText: "Couldn’t load optional scripts." });
         await alert.waitFor();
         expect.soft(await editorTop()).toBe(initialTop);
-        const retry = alert.getByRole("button");
+        const retry = alert.getByRole("button", { name: "Retry loading optional scripts" });
         expect(await retry.count()).toBe(1);
         const after = await gateway.deferNext("templates.scripts.list");
         await retry.click();

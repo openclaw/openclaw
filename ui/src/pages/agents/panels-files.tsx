@@ -132,7 +132,12 @@ function OptionalScripts(props: Pick<AgentsPageView, "readData"> & { agentId: st
           tone="danger"
           role="alert"
           action={
-            <button class="btn btn--sm" type="button" onClick={() => reset()}>
+            <button
+              class="btn btn--sm"
+              type="button"
+              aria-label={t("agents.files.retryScripts")}
+              onClick={() => reset()}
+            >
               {t("common.retry")}
             </button>
           }

@@ -5,6 +5,7 @@ import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstra
 import { root as fsSafeRoot, type ReadResult } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
+import { digestTemplateValue } from "./digest.js";
 import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import { occupiedTemplatePath } from "./path-containment.js";
 import { TemplateProjectError } from "./project.js";
@@ -230,7 +231,7 @@ export async function separatePublicTemplateScripts(
     }
   }
   const skillFiles: string[] = [];
-  const skillManifests = new Map<string, string>();
+  const skills = new Map<string, { path: string; digest: string }>();
   for (const bundle of bundles) {
     if (bundle.kind !== "skill") {
       for (const file of bundle.snapshot.files) {
@@ -244,15 +245,20 @@ export async function separatePublicTemplateScripts(
       bundle.snapshot,
     );
     const folder = "skills/" + installId;
-    skillManifests.set(portableTemplatePathKey(folder), folder + "/SKILL.md");
+    const installedFiles = [];
     for (const file of bundle.snapshot.files) {
       const source = bundle.path + "/" + file.path;
       const target = folder + "/" + file.path;
       if (file.path === "SKILL.md" || !(await separate(source, target, "skill"))) {
         automatic.add(source);
         skillFiles.push(target);
+        installedFiles.push(file);
       }
     }
+    skills.set(portableTemplatePathKey(folder), {
+      path: folder,
+      digest: digestTemplateValue(installedFiles),
+    });
   }
   const manifestPath = relative(template.source.packageRoot, template.source.manifestPath)
     .split(sep)
@@ -308,8 +314,8 @@ export async function separatePublicTemplateScripts(
       continue;
     }
     targets.add(key);
-    const skillManifest = skillManifests.get(key.split("/", 2).join("/"));
-    scripts.push({ path, digest, ...(skillManifest ? { skillManifest } : {}) });
+    const skill = skills.get(key.split("/", 2).join("/"));
+    scripts.push({ path, digest, ...(skill ? { skill } : {}) });
   }
   return { scripts, removed, withheldWorkspacePaths, withheldSkillSources };
 }
