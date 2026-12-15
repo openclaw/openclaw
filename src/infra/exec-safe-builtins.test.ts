@@ -571,69 +571,66 @@ describe.skipIf(process.platform === "win32")(
       );
     });
 
-    it.each(["carrier", "glob", "pinned glob", "wrapped glob"])(
-      "enforces only required node steps: %s",
-      async (kind) => {
-        const cwd = realpathSync(makeExecApprovalsTempDir());
-        mkdirSync(cwd + "/sample.txt");
-        const command =
-          kind === "carrier"
-            ? "command true && /bin/pwd"
-            : kind === "wrapped glob"
-              ? "sh -c 'command ls -d *.txt && pwd'"
-              : kind === "pinned glob"
-                ? "command ls -d *.txt && /bin/pwd"
-                : `cd '${cwd}' && /bin/pwd && /bin/ls -d *.txt`;
-        const result = await evaluateShellAllowlistWithAuthorization({
-          command,
-          cwd,
-          env: { PATH: "/bin" },
-          safeBins: new Set(),
-          nodeDirectory: "execution",
-          enforceDirectoryAtLaunch: true,
-          allowlist: [
-            { pattern: realpathSync("/bin/true") },
-            { pattern: realpathSync("/bin/ls") },
-            {
-              pattern: "**/pwd",
-              source: "allow-always",
-              argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
-            },
-          ],
-        });
-        expect(result.allowlistSatisfied).toBe(true);
-        const args = expectDefined(
-          await resolveSystemRunExecArgv({
-            argv: ["/bin/sh", "-c", command],
-            plannedAllowlistArgv: undefined,
-            security: "allowlist",
-            isWindows: false,
-            policy: { approvedByAsk: false, analysisOk: true, allowlistSatisfied: true },
-            shellCommand: command,
-            segments: result.segments,
-            segmentSatisfiedBy: result.segmentSatisfiedBy,
-            authorizationPlan: result.authorizationPlan,
-          }),
-          "node argv",
-        );
-        if (kind === "pinned glob" || kind === "wrapped glob") {
-          expect(args[2]).toContain(realpathSync("/bin/ls") + " -d *.txt && ");
-          expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
-            "sample.txt\n" + cwd,
-          );
-          return;
-        }
-        if (kind === "carrier") {
-          expect(args[2]).toContain(realpathSync("/bin/true") + " && ");
-        } else {
-          expect(args[2]).toContain("command pwd -P");
-          expect(args[2]).toContain("/bin/ls -d *.txt");
-        }
+    it.each([
+      ["carrier", "command true && /bin/pwd"],
+      ["glob", null],
+      ["pinned glob", "command ls -d *.txt && /bin/pwd"],
+      ["wrapped glob", "sh -c 'command ls -d *.txt && pwd'"],
+      ["pinned glob", "command -- ls -d *.txt && /bin/pwd"],
+      ["wrapped glob", "sh -c 'command -- ls -d *.txt && pwd'"],
+    ] as const)("enforces only required node steps: %s (%s)", async (kind, source) => {
+      const cwd = realpathSync(makeExecApprovalsTempDir());
+      mkdirSync(cwd + "/sample.txt");
+      const command = source ?? `cd '${cwd}' && /bin/pwd && /bin/ls -d *.txt`;
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd,
+        env: { PATH: "/bin" },
+        safeBins: new Set(),
+        nodeDirectory: "execution",
+        enforceDirectoryAtLaunch: true,
+        allowlist: [
+          { pattern: realpathSync("/bin/true") },
+          { pattern: realpathSync("/bin/ls") },
+          {
+            pattern: "**/pwd",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
+          },
+        ],
+      });
+      expect(result.allowlistSatisfied).toBe(true);
+      const args = expectDefined(
+        await resolveSystemRunExecArgv({
+          argv: ["/bin/sh", "-c", command],
+          plannedAllowlistArgv: undefined,
+          security: "allowlist",
+          isWindows: false,
+          policy: { approvedByAsk: false, analysisOk: true, allowlistSatisfied: true },
+          shellCommand: command,
+          segments: result.segments,
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+          authorizationPlan: result.authorizationPlan,
+        }),
+        "node argv",
+      );
+      if (kind === "pinned glob" || kind === "wrapped glob") {
+        expect(args[2]).toContain(realpathSync("/bin/ls") + " -d *.txt && ");
         expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
-          kind === "carrier" ? cwd : cwd + "\nsample.txt",
+          "sample.txt\n" + cwd,
         );
-      },
-    );
+        return;
+      }
+      if (kind === "carrier") {
+        expect(args[2]).toContain(realpathSync("/bin/true") + " && ");
+      } else {
+        expect(args[2]).toContain("command pwd -P");
+        expect(args[2]).toContain("/bin/ls -d *.txt");
+      }
+      expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
+        kind === "carrier" ? cwd : cwd + "\nsample.txt",
+      );
+    });
 
     it("preserves a spaced argument inside an escaped directory guard", async () => {
       const cwd = makeExecApprovalsTempDir();

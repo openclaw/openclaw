@@ -153,18 +153,14 @@ function replacementForCandidate(params: {
   const manualNode =
     params.node && candidate.unrestrictedManualArgs && params.satisfiedBy === "allowlist";
   // Replace only the carrier prefix, never the original argument source.
-  if (
-    manualNode &&
-    candidate.pinExecutable &&
-    step.argv[0] === "command" &&
-    step.argv[1] === candidate.sourceSegment.resolution?.effectiveArgv?.[0]
-  ) {
-    const operand = step.argvSpans?.[1];
+  const operandIndex = candidate.commandOperandIndex;
+  if (manualNode && candidate.pinExecutable && operandIndex !== undefined) {
+    const operand = step.argvSpans?.[operandIndex];
     const planned = resolvePlannedSegmentArgv(candidate.sourceSegment);
     if (
       operand &&
       planned?.[0] &&
-      planned.length === step.argv.length - 1 &&
+      planned.length === step.argv.length - operandIndex &&
       operand.endIndex <= step.span.endIndex &&
       operand.startIndex >= step.executableSpan.endIndex
     ) {
@@ -323,18 +319,18 @@ export function buildAuthorizedShellCommandFromPlan(params: {
         return { ok: false, reason: "replacement outside wrapper payload" };
       }
       const argvSpans = [executableSpan];
+      const operandIndex = candidate.commandOperandIndex;
       if (
         params.mode === "node" &&
-        candidate.pinExecutable &&
         candidate.unrestrictedManualArgs &&
-        step.argv[0] === "command" &&
-        step.argvSpans?.[1]
+        operandIndex !== undefined
       ) {
-        const operand = mapSpan(step.argvSpans[1]);
+        const source = step.argvSpans?.[operandIndex];
+        const operand = source && mapSpan(source);
         if (!operand) {
           return { ok: false, reason: "operand outside wrapper payload" };
         }
-        argvSpans.push(operand);
+        argvSpans[operandIndex] = operand;
       }
       nested.push({
         ...candidate,

@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveCarrierCommandArgv } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -62,6 +63,7 @@ export type ExecAuthorizationCandidate = {
   allowAlways: boolean;
   requiredCwd?: string;
   pinExecutable?: true;
+  commandOperandIndex?: number;
   unrestrictedManualArgs?: true;
   effectiveCwd?: string | null;
   reasons: string[];
@@ -565,7 +567,8 @@ function directoryEffect(
   if (!builtin && candidate.sourceSegment.resolution?.wrapperChain?.length) {
     const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
     const pinned = !context.remoteExecution && context.nodeDirectory !== "prepared";
-    const operand = step.argv[1];
+    const carried = resolveCarrierCommandArgv(step.argv);
+    const operand = carried?.[0];
     const explicit =
       operand &&
       path.posix.isAbsolute(operand) &&
@@ -573,6 +576,13 @@ function directoryEffect(
     if ((pinned || explicit) && target && path.posix.isAbsolute(target)) {
       if (pinned && context.nodeDirectory === "execution" && !explicit) {
         candidate.pinExecutable = true;
+        if (
+          carried &&
+          operand &&
+          operand === candidate.sourceSegment.resolution?.effectiveArgv?.[0]
+        ) {
+          candidate.commandOperandIndex = step.argv.length - carried.length;
+        }
       }
       return "unchanged";
     }
