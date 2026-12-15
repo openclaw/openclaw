@@ -12,12 +12,17 @@ export function resolveCronAuthRecovery(
 ): CronAuthRecovery {
   const failover = typeof error === "string" ? undefined : error;
   const attempt = failover?.attempts?.at(-1);
-  if (failover?.attempts && !attempt?.errorIsProviderDiagnostic) {
+  if (failover?.attempts && !attempt) {
     return { kind: "none" };
   }
   const selected = attempt ?? failover;
-  const diagnostic =
-    typeof error === "string" ? error : attempt ? attempt.error : failover?.rawError;
+  const diagnostic = attempt
+    ? attempt.errorIsProviderDiagnostic
+      ? attempt.error
+      : undefined
+    : typeof error === "string"
+      ? error
+      : failover?.rawError;
   const oauthText = failover && !attempt ? failover.message : diagnostic;
   const structuredOAuth = failover && !attempt ? classifyOAuthRefreshFailureError(failover) : null;
   const oauth = structuredOAuth?.reason

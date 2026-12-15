@@ -30,6 +30,8 @@ const scenarios = {
   workspace: ["key", "workspace"],
   status: ["key", "status"],
   unmarked: ["key", "unmarked"],
+  oauth_to_typed_key: ["oauth", "unmarked_key"],
+  oauth_to_code_only: ["oauth", "unmarked_code_only"],
   single_key: ["key"],
   classified_key: ["key"],
   single_oauth: ["oauth"],
@@ -114,6 +116,8 @@ for (const [scenario, expected] of [
   ["key_to_oauth", "oauth"],
   ["oauth_to_neutral", "none"],
   ["neutral_to_oauth", "oauth"],
+  ["oauth_to_typed_key", "key"],
+  ["oauth_to_code_only", "none"],
 ] as const) {
   for (const [surface, route] of [
     ["matrix", "routed"],
@@ -184,11 +188,13 @@ function failWithSummary(scenario: Scenario): never {
         : message,
       {
         reason: classifiedKey ? "auth" : "auth_permanent",
-        ...(classifiedKey ? { code: "invalid_api_key" } : {}),
+        ...(classifiedKey || kind === "unmarked_key" || kind === "unmarked_code_only"
+          ? { code: "invalid_api_key" }
+          : {}),
         provider: candidate.provider,
         model: candidate.model,
-        status: kind === "workspace" ? 403 : 401,
-        rawError: kind === "unmarked" || classifiedKey ? undefined : message,
+        status: kind === "workspace" ? 403 : kind === "unmarked_code_only" ? undefined : 401,
+        rawError: kind.startsWith("unmarked") || classifiedKey ? undefined : message,
         ...(kind === "oauth" ? { authMode: "oauth" } : {}),
       },
     );

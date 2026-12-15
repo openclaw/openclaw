@@ -403,9 +403,11 @@ export function enqueueSessionEventForHost(
         const failover = findErrorProperty(operation.result.cause, (candidate) =>
           isFailoverError(candidate) ? candidate : undefined,
         );
-        const recovery = resolveCronAuthRecovery(failover);
-        if (recovery.kind === "api-key-rejected") {
-          automationResult = { ...automationResult, terminalAuthRecovery: recovery };
+        if (failover) {
+          automationResult = {
+            ...automationResult,
+            terminalAuthRecovery: resolveCronAuthRecovery(failover),
+          };
         }
       }
       resolve({
