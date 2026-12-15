@@ -337,6 +337,7 @@ describe("plugin config schema lookup", () => {
     ).toEqual([
       ["host", false],
       ["user", false],
+      ["alias", false],
     ]);
     expect(lookupConfigSchema(response, "accounts.main.user")).toMatchObject({
       schema: { type: "object", not: {} },
@@ -361,7 +362,7 @@ describe("plugin config schema lookup", () => {
     expect(classifyConfigSchemaPathSegment(response, ["locked"], "name")).toBeNull();
   });
 
-  it("prefers declared fields to record fallbacks across references and unions", () => {
+  it("prefers declared fields to record fallbacks beside a reference and keeps union order", () => {
     const response = schemaResponse({
       $defs: { labels: { type: "object", additionalProperties: { type: "string" } } },
       properties: {
@@ -384,8 +385,8 @@ describe("plugin config schema lookup", () => {
       type: "string",
       description: "Label",
     });
-    expect(classifyConfigSchemaPathSegment(response, ["union"], "label")).toBe("property");
-    expect(lookupConfigSchema(response, "union.label")?.schema).toEqual({ type: "integer" });
+    expect(classifyConfigSchemaPathSegment(response, ["union"], "label")).toBe("record-key");
+    expect(lookupConfigSchema(response, "union.label")?.schema).toEqual({ type: "string" });
   });
 
   it("resolves a union branch's field without first expanding later branches", () => {
@@ -651,32 +652,90 @@ describe("plugin config schema lookup", () => {
     expect(resolveLookupChildSchema(server, "port")).toBe(server.properties?.port);
   });
 
-  it("leaves a conjunction unresolved when its references exceed the lookup budget", () => {
-    const anyRefs = (count: number) =>
-      Array.from({ length: count }, () => ({ $ref: "#/$defs/Any" }));
+  it("resolves conjunctions over many distinct definitions and leaves missing ones unresolved", () => {
+    const names = Array.from({ length: 2_048 }, (_, index) => `empty${index}`);
+    const refs = () => names.map((name) => ({ $ref: `#/$defs/${name}` }));
+    const named = { type: "object", properties: { name: { type: "string" } } };
     const response = schemaResponse({
-      $defs: { Any: {}, Never: false, text: { type: "string" } },
+      $defs: {
+        ...Object.fromEntries(names.map((name) => [name, {}])),
+        Never: false,
+        text: { type: "string" },
+      },
       properties: {
-        locked: {
-          type: "object",
-          properties: { name: { type: "string" } },
-          allOf: [...anyRefs(256), { $ref: "#/$defs/Never" }],
-        },
+        setting: { ...named, allOf: refs() },
+        locked: { ...named, allOf: [...refs(), { $ref: "#/$defs/Never" }] },
         field: {
           type: "object",
           allOf: [
-            ...anyRefs(255),
+            ...refs(),
             { properties: { name: { $ref: "#/$defs/text" } } },
             { properties: { name: { $ref: "#/$defs/Never" } } },
           ],
         },
+        missing: { ...named, allOf: [...refs(), { $ref: "#/$defs/Missing" }] },
       },
     });
 
-    expect(lookupConfigSchema(response, "locked")).toBeNull();
+    const started = performance.now();
+    expect(lookupConfigSchema(response, "setting.name")?.schema).toEqual({ type: "string" });
+    expect(classifyConfigSchemaPathSegment(response, ["setting"], "name")).toBe("property");
+    expect(lookupConfigSchema(response, "locked")?.schema.allOf).toContainEqual({ not: {} });
     expect(lookupConfigSchema(response, "locked.name")).toBeNull();
-    expect(lookupConfigSchema(response, ".")?.children.map(({ key }) => key)).toEqual(["field"]);
-    expect(lookupConfigSchema(response, "field.name")).toBeNull();
+    expect(lookupConfigSchema(response, "field.name")?.schema).toEqual({
+      type: "string",
+      not: {},
+    });
+    expect(lookupConfigSchema(response, "missing")).toBeNull();
+    expect(lookupConfigSchema(response, "missing.name")).toBeNull();
+    expect(
+      lookupConfigSchema(response, ".")?.children.map(({ key, hasChildren }) => [key, hasChildren]),
+    ).toEqual([
+      ["setting", true],
+      ["locked", false],
+      ["field", true],
+    ]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("bounds path resolution through shared conjunctions and cyclic unions", () => {
+    const depth = 30;
+    const ref = (level: number) => ({ $ref: `#/$defs/level${level}` });
+    const named = { properties: { name: { type: "string" } } };
+    const conjunctions: Record<string, unknown> = { [`level${depth}`]: named };
+    const cycle: Record<string, unknown> = { [`level${depth}`]: { anyOf: [ref(0), named] } };
+    for (let level = depth - 1; level >= 0; level -= 1) {
+      conjunctions[`level${level}`] = {
+        allOf: [ref(level + 1), ref(level + 1), { anyOf: [ref(level + 1), ref(level + 1)] }],
+      };
+      cycle[`level${level}`] = {
+        allOf: [{ anyOf: [ref(level + 1), ref(level + 1)] }],
+        anyOf: [ref(level + 1), { allOf: [ref(level + 1), ref(0)] }],
+      };
+    }
+    const tree = (schema: Record<string, unknown>) =>
+      schemaResponse({
+        $defs: schema as Record<string, ConfigJsonSchemaObject>,
+        properties: { tree: ref(0) },
+      });
+    const self = schemaResponse({
+      $defs: {
+        node: { allOf: [{ $ref: "#/$defs/node" }], anyOf: [{ $ref: "#/$defs/node" }, named] },
+      },
+      properties: { node: { $ref: "#/$defs/node" } },
+    });
+
+    const started = performance.now();
+    for (const response of [tree(conjunctions), tree(cycle)]) {
+      expect(lookupConfigSchema(response, "tree.name")?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, "tree.unknown")).toBeNull();
+      expect(classifyConfigSchemaPathSegment(response, ["tree"], "name")).toBe("property");
+      expect(lookupConfigSchema(response, "tree")?.children).toEqual([
+        expect.objectContaining({ key: "name", type: "string" }),
+      ]);
+    }
+    expect(lookupConfigSchema(self, "node.name")?.schema).toEqual({ type: "string" });
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("projects allOf members one level down with their declared fields", () => {
@@ -992,5 +1051,82 @@ describe("plugin config schema lookup", () => {
       expect(lookupConfigSchema(response, `${path}.name`)?.schema).toEqual({ type: "integer" });
       expect(classifyConfigSchemaPathSegment(response, [path], "name")).toBe("record-key");
     }
+  });
+
+  it("applies every allOf member to a field whose own schema is a reference", () => {
+    const response = schemaResponse({
+      $defs: { text: { type: "string" } },
+      properties: {
+        setting: {
+          allOf: [
+            { properties: { name: { $ref: "#/$defs/text" } } },
+            { properties: { name: { minLength: 10 } } },
+          ],
+        },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "setting.name")?.schema).toEqual({
+      type: "string",
+      minLength: 10,
+    });
+    expect(lookupConfigSchema(response, "setting")?.children).toEqual([
+      expect.objectContaining({ key: "name", type: "string" }),
+    ]);
+    expect(classifyConfigSchemaPathSegment(response, ["setting"], "name")).toBe("property");
+  });
+
+  it("charges repeated references to one definition once", () => {
+    const response = schemaResponse({
+      $defs: { Any: {} },
+      properties: {
+        setting: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          allOf: Array.from({ length: 257 }, () => ({ $ref: "#/$defs/Any" })),
+        },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "setting.name")?.schema).toEqual({ type: "string" });
+    expect(lookupConfigSchema(response, "setting")?.children).toEqual([
+      expect.objectContaining({ key: "name", type: "string" }),
+    ]);
+    expect(classifyConfigSchemaPathSegment(response, ["setting"], "name")).toBe("property");
+  });
+
+  it("keeps a forbidding items keyword in a referenced conjunction", () => {
+    const response = schemaResponse({
+      $defs: { list: { allOf: [{ type: "array", items: false }, { items: { type: "string" } }] } },
+      properties: { list: { $ref: "#/$defs/list" } },
+    });
+
+    expect(lookupConfigSchema(response, "list")?.schema).toEqual({
+      allOf: [{ type: "array", items: { not: {} } }, { items: { type: "string" } }],
+    });
+    for (const path of ["list.0", "list.*"]) {
+      expect(lookupConfigSchema(response, path)?.schema).toEqual({ type: "string", not: {} });
+    }
+    expect(lookupConfigSchema(response, "list.0.x")).toBeNull();
+    expect(lookupConfigSchema(response, "list")?.children).toEqual([]);
+    expect(classifyConfigSchemaPathSegment(response, ["list"], "0")).toBe("array-index");
+  });
+
+  it("classifies a referenced field by the union branch that resolves it", () => {
+    const response = schemaResponse({
+      $defs: {
+        entry: {
+          anyOf: [{ properties: { name: false } }, { additionalProperties: { type: "string" } }],
+        },
+      },
+      properties: { entry: { $ref: "#/$defs/entry" } },
+    });
+
+    expect(lookupConfigSchema(response, "entry.name")?.schema).toEqual({ type: "string" });
+    expect(classifyConfigSchemaPathSegment(response, ["entry"], "name")).toBe("record-key");
+    expect(lookupConfigSchema(response, "entry")?.children).toEqual([
+      expect.objectContaining({ key: "name", type: "string" }),
+      expect.objectContaining({ key: "*", type: "string" }),
+    ]);
   });
 });
