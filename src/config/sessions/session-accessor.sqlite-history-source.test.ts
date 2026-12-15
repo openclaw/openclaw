@@ -64,7 +64,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
         const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
           const tracker = trackSqliteStatementExecutions(
             requireNativeSqliteDatabase(database.db),
-            ["coverageProbe", "fallbackScan", "activeLookup"],
+            ["coverageProbe", "fallbackScan", "activeLookup", "activeRangeProbe"],
             (sql) => {
               if (sql.startsWith('select "event"."seq" from "transcript_events" as "event"')) {
                 return "coverageProbe";
@@ -74,6 +74,12 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
               }
               if (sql.includes('with "matched_active" as materialized')) {
                 return "activeLookup";
+              }
+              if (
+                sql.includes('from "session_transcript_active_events"') &&
+                (sql.includes("min(") || sql.includes("max("))
+              ) {
+                return "activeRangeProbe";
               }
               return null;
             },
@@ -107,6 +113,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
     expect(matched.counts.coverageProbe).toBe(1);
     expect(matched.counts.fallbackScan).toBe(0);
     expect(matched.counts.activeLookup).toBe(1);
+    expect(matched.counts.activeRangeProbe).toBe(0);
 
     const missing = readPage(["absent-id"]);
     expect(missing.ids).toEqual([]);

@@ -207,7 +207,10 @@ export function readSessionTranscriptSourcePageFromProjection(
             .where("position", "<", snapshot.activeEventCount)
             .orderBy("position", "asc")
       ).limit(remaining);
-    const contiguousActive = kind === "off-path" ? readContiguousActiveRange() : null;
+    const contiguousActive =
+      kind === "off-path" && !(matchedSeqs && matchedSeqs.length > 0)
+        ? readContiguousActiveRange()
+        : null;
     const offPathExhausted =
       contiguousActive !== null &&
       cursor.position >= contiguousActive.min - 1 &&
