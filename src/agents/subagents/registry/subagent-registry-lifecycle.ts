@@ -482,7 +482,7 @@ export class SubagentLifecycleController {
   retireSubagentObligations = (
     entry: SubagentRunRecord,
     assertCurrent: () => void,
-    options?: { requesterNotified?: boolean },
+    options?: Parameters<typeof retireSubagentObligationsInContext>[3],
   ) => retireSubagentObligationsInContext(this, entry, assertCurrent, options);
 
   adoptSubagentRunForRequesterTurn = (

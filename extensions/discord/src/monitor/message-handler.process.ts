@@ -28,6 +28,8 @@ import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/sess
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
+import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
+import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -64,6 +66,22 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
 };
 
 export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
+  if (!ctx.isGuildMessage || ctx.historyLimit <= 0 || ctx.inboundEventKind !== "user_request") {
+    return await processDiscordMessageWithHistory(ctx);
+  }
+  const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
+  const stop = historyEdits.subscribe();
+  try {
+    return await processDiscordMessageWithHistory(ctx, historyEdits);
+  } finally {
+    stop();
+  }
+}
+
+async function processDiscordMessageWithHistory(
+  ctx: DiscordMessagePreflightContext,
+  historyEdits?: DiscordHistoryEditWindow,
+) {
   const dispatchStartedAt = Date.now();
   const {
     cfg,
@@ -140,11 +158,27 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     ctx,
     text,
     mediaList,
+    historyEdits,
   });
   if (!processContext) {
     return;
   }
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
+  const referenced = historyEdits ? resolveDiscordReferencedReplyMessage(message) : null;
+  const referenceChannel = message.messageReference?.channel_id;
+  const referenceAuthor = referenced?.author;
+  const replyTarget =
+    referenced?.channelId === messageChannelId &&
+    (!referenceChannel || referenceChannel === messageChannelId) &&
+    referenced.id === ctxPayload.ReplyToId &&
+    referenceAuthor
+      ? {
+          id: referenced.id,
+          authorId: referenceAuthor.id,
+          editedTimestamp: referenced.rawData.edited_timestamp,
+          timestamp: referenced.rawData.timestamp,
+        }
+      : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
   const sourceReplyToId = sourceReplyReference.peek();
@@ -634,6 +668,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             limit: ctx.historyLimit,
           },
       replyOptions: {
+        pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
         abortSignal,

@@ -129,7 +129,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         ],
       )
     : params.attempt.toolsAllow;
-  const bundleRuntimeAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
+  const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
+  const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
   const bundleManifestRegistry =
     bundleMetadataSnapshot?.pluginIds === undefined
@@ -222,7 +223,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     phases.mark("attempt.bundle-tools.lsp");
     const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
       toolsEnabled: auxiliaryToolsEnabled,
-      toolsAllow: bundleRuntimeAllow,
+      toolsAllow: bundleLspAllow,
     });
     bundleLspRuntime = bundleLspEnabled
       ? await createBundleLspToolRuntime({

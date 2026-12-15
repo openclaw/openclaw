@@ -780,7 +780,12 @@ export function prepareProjectedSessionPresentation(
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
     ) {
-      if (opts.search || opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
+      if (
+        (opts.search && !opts.searchTitlesOnly) ||
+        opts.spawnedBy ||
+        opts.activeOnly ||
+        opts.activityPulseBoundaries
+      ) {
         return select();
       }
       const view = listView(opts, true, personalPins);

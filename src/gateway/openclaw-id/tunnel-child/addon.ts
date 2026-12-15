@@ -29,6 +29,7 @@ export type IrohHomeRelayStatus = {
   url: string;
   connected: boolean;
   lastError?: string | null;
+  protocolIncompatible?: boolean;
   authDeniedReason?: string | null;
 };
 

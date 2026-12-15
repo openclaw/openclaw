@@ -891,7 +891,7 @@ describePosix("scripts/pr per-PR operation lock", () => {
             'source "$1"',
             'source "$2"',
             'canonical_repo_root="$3"',
-            "trap 'if \"$4\" >&-; then exit 97; fi' EXIT",
+            "trap 'exec 1>&-; if \"$4\"; then exit 97; fi' EXIT",
             "exit 0",
           ].join("\n"),
           "root-output-fixture",

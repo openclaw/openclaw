@@ -4,7 +4,7 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
-import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -29,7 +29,10 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
-import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
+import {
+  selectDirectMcpToolNames,
+  setToolSearchPinnedMcpAliases,
+} from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -41,6 +44,7 @@ import {
 } from "../../tool-search.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
+import { indexSessionTools, type SessionToolDefinition } from "../session-tool-definition.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -59,7 +63,78 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
+  const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
+  let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
+  let readReservations: ((tools: AnyAgentTool[]) => Set<string> | undefined) | undefined;
+  let readBindings:
+    | (() => { bindings?: ReadonlyMap<string, string | undefined>; requesterChanged: boolean })
+    | undefined;
+  let legacyRefusalAliases: ReadonlySet<string> | undefined;
+  const search = input.preparedToolBase.toolSearchConfig;
+  const deferredBySelector =
+    !input.preparedToolBase.codeModeControlsEnabledForRun &&
+    search.mode === "tools" &&
+    (search.include || search.exclude)
+      ? createToolSearchSelectionMatcher(search)
+      : undefined;
+  const restorePinPlacement = (tools: AnyAgentTool[]) => {
+    const definitions = catalogRef?.current ? readToolPin?.() : undefined;
+    let names: Set<string> | undefined;
+    legacyRefusalAliases = readReservations?.(tools);
+    let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
+    let available: ReturnType<typeof indexSessionTools> | undefined;
+    const placeVerified = (name: string, identity: string) => {
+      available ??= indexSessionTools(tools);
+      const match = available.get(identity);
+      if (match?.name !== name) {
+        (aliases ??= new Set()).add(name);
+      }
+      if (!match) {
+        return;
+      }
+      if (
+        deferredBySelector &&
+        getPluginToolMeta(match)?.mcp &&
+        deferredBySelector({ source: "mcp", name })
+      ) {
+        if (!deferredBySelector({ source: "mcp", name: match.name })) {
+          (aliases ??= new Set()).add(match.name);
+        }
+        return;
+      }
+      (names ??= new Set()).add(match.name);
+    };
+    if (definitions) {
+      names = new Set();
+      let mcpNames: Set<string> | undefined;
+      for (const { name, mcpIdentity } of definitions) {
+        if (mcpIdentity == null) {
+          mcpNames ??= new Set(
+            tools.filter((tool) => getPluginToolMeta(tool)?.mcp).map((tool) => tool.name),
+          );
+          if (mcpNames.has(name)) {
+            (aliases ??= new Set()).add(name);
+          } else {
+            names.add(name);
+          }
+        } else {
+          placeVerified(name, mcpIdentity);
+        }
+      }
+    } else if (catalogRef?.current && deferredBySelector) {
+      const saved = readBindings?.();
+      if (saved?.bindings && !saved.requesterChanged) {
+        names = new Set();
+        for (const [name, identity] of saved.bindings) {
+          if (identity) {
+            placeVerified(name, identity);
+          }
+        }
+      }
+    }
+    return { names, aliasesRequireRefresh: setToolSearchPinnedMcpAliases(catalogRef, aliases) };
+  };
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
     refreshListing = false,
@@ -75,11 +150,21 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       toolsEnabled,
     } = preparedToolBase;
     const { clientTools, uncompactedEffectiveTools: currentTools } = input.bundleTools;
+    if (refreshListing && readToolPin) {
+      const { names } = restorePinPlacement(currentTools);
+      if (catalogRef && names) {
+        catalogRef.sessionPinnedToolNames = names;
+      }
+    }
     const uncompactedEffectiveTools =
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
     let effectiveTools = attempt.toolExecutionAllow
-      ? gateToolExecution(uncompactedEffectiveTools, attempt.toolExecutionAllow)
+      ? gateToolExecution(
+          uncompactedEffectiveTools,
+          attempt.toolExecutionAllow,
+          attempt.sessionForkRequest?.toolRefusalNote,
+        )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
     const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
@@ -314,6 +399,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     });
 
     return {
+      get legacyRefusalAliases() {
+        return legacyRefusalAliases;
+      },
       catalogToolHookContext,
       deferredDirectoryToolsCallable,
       effectiveTools,
@@ -359,32 +447,51 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   return Object.assign(current, {
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
-      readPinnedToolNames?: () => ReadonlySet<string> | undefined,
+      readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
+      readLegacyNames?: typeof readReservations,
+      readSavedBindings?: typeof readBindings,
     ) => {
       pinToolListing = pin;
+      readToolPin = readPinnedTools;
+      readReservations = readLegacyNames;
+      readBindings = readSavedBindings;
       const tools = input.bundleTools.uncompactedEffectiveTools;
-      const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
-      const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
-      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
-      const retainedPin = pinnedNames?.size
-        ? tools.some(
-            (tool) =>
-              pinnedNames.has(tool.name) &&
-              !current.effectiveTools.some((visible) => visible.name === tool.name),
-          )
-        : false;
-      let mcpChanged = false;
-      if (catalogRef?.current && (hasMcp || pinnedNames)) {
-        catalogRef.sessionPinnedToolNames =
-          pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
-        const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
-        const builtMcp = current.effectiveTools.filter(
-          (tool) => classifyAgentToolSource(tool).source === "mcp",
-        );
-        mcpChanged =
-          pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
+      const restored = restorePinPlacement(tools);
+      let catalogChanged = restored.aliasesRequireRefresh;
+      if (catalogRef?.current) {
+        const entries = catalogRef.current.entries;
+        const previous = catalogRef.sessionPinnedToolNames;
+        const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
+        const firstMcp =
+          !restored.names &&
+          !previous &&
+          !codeModeControlsEnabledForRun &&
+          toolSearchConfig.mode === "tools" &&
+          !toolSearchConfig.include &&
+          !toolSearchConfig.exclude &&
+          entries.some((entry) => entry.source === "mcp")
+            ? selectDirectMcpToolNames(tools, undefined)
+            : undefined;
+        if (firstMcp && legacyRefusalAliases) {
+          for (const name of legacyRefusalAliases) {
+            firstMcp.delete(name);
+          }
+        }
+        const next = restored.names ?? previous ?? firstMcp;
+        catalogRef.sessionPinnedToolNames = next;
+        if (!catalogChanged) {
+          const pinnedMcp =
+            firstMcp ?? (next && selectDirectMcpToolNames(tools, next, toolSearchConfig));
+          catalogChanged = entries.some((entry) =>
+            entry.source === "mcp"
+              ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
+              : next?.has(entry.name) === true &&
+                !entry.directVisible &&
+                !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
+          );
+        }
       }
-      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
+      if (!catalogChanged && pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
@@ -414,12 +521,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
 function gateToolExecution(
   tools: readonly AnyAgentTool[],
   allowNames: readonly string[],
+  refusalNote: string | undefined,
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
     TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
       : (restrictToolOperations(tool, executionAllowed) ??
-        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
+        gateAgentToolExecution(
+          tool,
+          [
+            formatToolExecutionGatedMessage(tool.name, allowNames),
+            ...(refusalNote ? [refusalNote] : []),
+          ].join(" "),
+        )),
   );
 }

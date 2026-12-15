@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import { appMetadata, codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import {
@@ -6,7 +6,11 @@ import {
   CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME,
   resolveCodexPluginsPolicy,
 } from "./config.js";
-import { readCodexPluginInventory, toCodexPluginOwnedAccountApp } from "./plugin-inventory.js";
+import {
+  readCodexPluginInventory,
+  resolveRecoverableCodexPluginConfigKeys,
+  toCodexPluginOwnedAccountApp,
+} from "./plugin-inventory.js";
 import {
   appInfo,
   appSummary,
@@ -16,6 +20,7 @@ import {
   pluginDetail,
   pluginInstalled,
   pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -108,7 +113,26 @@ describe("Codex plugin inventory", () => {
     ]);
   });
 
-  it("reads the curated catalog only for an explicitly requested missing plugin", async () => {
+  it("does not treat malformed activation flags as permission to read or install", async () => {
+    const request = vi.fn(async () => ({
+      marketplaces: [
+        {
+          name: CODEX_PLUGINS_MARKETPLACE_NAME,
+          plugins: [{ ...activePlugin("calendar"), enabled: "false" }],
+        },
+      ],
+      marketplaceLoadErrors: [],
+    }));
+    await expect(
+      readCodexPluginInventory({
+        policy: pluginPolicy({ calendar: curatedPlugin("calendar") }),
+        request,
+      }),
+    ).rejects.toThrow("incomplete installed plugin inventory");
+    expect(request).toHaveBeenCalledExactlyOnceWith("plugin/installed", {});
+  });
+
+  it("searches only for an explicitly requested missing plugin", async () => {
     const calls: Array<{ method: string; params: unknown }> = [];
     const inventory = await readCodexPluginInventory({
       policy: pluginPolicy({ calendar: curatedPlugin("calendar") }),
@@ -117,8 +141,8 @@ describe("Codex plugin inventory", () => {
         if (method === "plugin/installed") {
           return pluginInstalled([]);
         }
-        if (method === "plugin/list") {
-          return pluginList([pluginSummary("calendar")]);
+        if (method === "plugin/search") {
+          return pluginSearch([pluginSummary("calendar")]);
         }
         if (method === "plugin/read") {
           return pluginDetail("calendar", []);
@@ -129,7 +153,7 @@ describe("Codex plugin inventory", () => {
 
     expect(calls).toEqual([
       { method: "plugin/installed", params: {} },
-      { method: "plugin/list", params: {} },
+      { method: "plugin/search", params: { searchTerm: "calendar", scope: "global", limit: 16 } },
       {
         method: "plugin/read",
         params: { marketplacePath: "/marketplaces/openai-curated", pluginName: "calendar" },
@@ -422,27 +446,114 @@ function configuredPlugin(
 }
 
 describe("Codex marketplace-qualified plugin inventory", () => {
-  it("never admits the same plugin name from a different marketplace", async () => {
+  it("rejects same-name plugins from other marketplaces across all pages", async () => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "plugin/installed") {
+        return pluginInstalled([activePlugin("audit")], { name: "other" });
+      }
+      if (method === "plugin/search") {
+        const { cursor } = params as v2.PluginSearchParams;
+        const name = cursor ? "another" : "other";
+        return pluginSearch(
+          [pluginSummary("audit")],
+          { name, path: `/${name}.json` },
+          cursor ? null : "two",
+        );
+      }
+      throw new Error(`unexpected request ${method}`);
+    });
     const inventory = await readCodexPluginInventory({
       policy: resolveCodexPluginsPolicy(configuredPlugin("trusted-company", "audit")),
       configCwd: "/repo/company",
-      request: async (method, params) => {
-        expect(params).toEqual({ cwds: ["/repo/company"] });
-        if (method === "plugin/installed" || method === "plugin/list") {
-          const listed = pluginList([activePlugin("audit")], {
-            name: "untrusted-company",
-            path: "/repo/untrusted/.agents/plugins/marketplace.json",
-          });
-          return method === "plugin/installed" ? asPluginInstalled(listed) : listed;
-        }
-        throw new Error(`unexpected request ${method}`);
-      },
+      request,
     });
 
+    const cwds = ["/repo/company"];
+    const search = { cwds, searchTerm: "audit", limit: 16 };
+    expect(request.mock.calls).toEqual([
+      ["plugin/installed", { cwds }],
+      ["plugin/search", search],
+      ["plugin/search", { ...search, cursor: "two" }],
+    ]);
+    expect(inventory.policy.pluginPolicies).toEqual([]);
     expect(inventory.records).toEqual([]);
     expect(inventory.diagnostics).toEqual([
       expect.objectContaining({ code: "marketplace_missing" }),
     ]);
+  });
+
+  it.each([
+    ["ambiguous", 2],
+    ["repeated cursor", 2],
+    ["page limit", 8],
+    ["unavailable", 1],
+    ["missing remote id", 1],
+    ["malformed policy", 1],
+  ] as const)("retries a discarded search on a later inventory read (%s)", async (cause, count) => {
+    const metadataCache = new CodexPluginMetadataCache();
+    const policy = pluginPolicy({ calendar: curatedPlugin("calendar") });
+    const params = { appCacheKey: "runtime", metadataCache, policy };
+    const candidate = pluginSummary("calendar");
+    let pages = 0;
+    let recovered = false;
+    const request = vi.fn(async (method: string) => {
+      if (method === "plugin/installed") {
+        return pluginInstalled([]);
+      }
+      if (method === "plugin/search") {
+        pages++;
+        if (recovered) {
+          return pluginSearch([candidate]);
+        }
+        if (cause === "unavailable") {
+          throw new Error("Method not found");
+        }
+        if (cause === "missing remote id") {
+          return pluginSearch([candidate], { path: null });
+        }
+        if (cause === "malformed policy") {
+          return {
+            data: [
+              {
+                marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+                marketplacePath: "/marketplace.json",
+                plugin: { ...candidate, installPolicy: false },
+              },
+            ],
+            nextCursor: null,
+          };
+        }
+        if (pages === 1) {
+          return pluginSearch([candidate], {}, "first");
+        }
+        if (cause === "ambiguous") {
+          return pluginSearch([candidate], { path: "/different/marketplace.json" });
+        }
+        return pluginSearch([], {}, cause === "repeated cursor" ? "first" : String(pages));
+      }
+      if (method === "plugin/read") {
+        return pluginDetail("calendar", []);
+      }
+      throw new Error(`unexpected request ${method}`);
+    });
+
+    const skipped = await readCodexPluginInventory({ ...params, request });
+    expect(skipped.records).toEqual([]);
+    expect(skipped.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "plugin_search_failed",
+        message: expect.stringContaining("calendar"),
+      }),
+    ]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "plugin/installed",
+      ...Array.from({ length: count }, () => "plugin/search"),
+    ]);
+    expect(resolveRecoverableCodexPluginConfigKeys(params)).toEqual(["calendar"]);
+    recovered = true;
+    const next = await readCodexPluginInventory({ ...params, request });
+    expect(next.records[0]?.detail?.summary.id).toBe("calendar");
+    expect(pages).toBe(count + 1);
   });
 
   it("selects the authorized marketplace when two catalogs contain the same plugin name", async () => {
@@ -479,7 +590,7 @@ describe("Codex marketplace-qualified plugin inventory", () => {
     expect(inventory.records[0]?.policy.marketplaceName).toBe("trusted-company");
   });
 
-  it("does not reuse a partial repository catalog when resolving the curated marketplace", async () => {
+  it("isolates repository and curated searches in the same workspace", async () => {
     const metadataCache = new CodexPluginMetadataCache();
     let catalogCalls = 0;
     const inventory = await readCodexPluginInventory({
@@ -504,14 +615,14 @@ describe("Codex marketplace-qualified plugin inventory", () => {
         if (method === "plugin/installed") {
           return { marketplaces: [], marketplaceLoadErrors: [] };
         }
-        if (method === "plugin/list") {
+        if (method === "plugin/search") {
           catalogCalls += 1;
           return catalogCalls === 1
-            ? pluginList([pluginSummary("security-review")], {
+            ? pluginSearch([pluginSummary("security-review")], {
                 name: "company-tools",
                 path: "/repo/company/.agents/plugins/marketplace.json",
               })
-            : pluginList([pluginSummary("calendar")], {
+            : pluginSearch([pluginSummary("calendar")], {
                 name: "openai-curated",
                 path: "/managed/openai-curated/marketplace.json",
               });
