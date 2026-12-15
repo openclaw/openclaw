@@ -6,7 +6,10 @@ import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
-import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
+import type {
+  CronRunEventPlan,
+  CronRunFinalizationOutcome,
+} from "../store/runtime-worker.types.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -28,6 +31,7 @@ import {
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
   resolveCronRestartRetryAtMs,
+  shouldPreserveEveryAnchor,
 } from "./jobs-scheduling.js";
 import { cronNotificationJob, resolveCronNotificationQueueOwner } from "./notification-intents.js";
 import {
@@ -85,6 +89,7 @@ export function applyJobResult(
   job: CronStoredJob,
   result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
   opts: {
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
@@ -113,7 +118,7 @@ export function applyJobResult(
       ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
       : undefined;
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
-  const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
+  const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
@@ -351,6 +356,9 @@ export function applyJobResult(
       applyReplaySchedule();
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
+      if (opts.eventPlan && !job.pacing && isRecurringTimeSchedule(job.schedule)) {
+        opts.eventPlan.nextOccurrenceAtMs = computeNaturalNext(true);
+      }
       job.state.nextRunAtMs = restartRetryAtMs;
       job.state.startupCatchupAtMs = restartRetryAtMs;
       job.state.restartRetryConsumed = true;
@@ -499,6 +507,9 @@ export function applyJobResult(
           }
           if (retryNextRunAtMs < normalNext) {
             sameOccurrence = true;
+            if (opts.eventPlan && !job.pacing) {
+              opts.eventPlan.nextOccurrenceAtMs = normalNext;
+            }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -572,9 +583,7 @@ export function applyJobResult(
       );
       job.state.pacedNextRunAtMs = nextRunAtMs;
     } else if (isJobEnabled(job)) {
-      const naturalNext = computeNaturalNext(
-        previousConsecutiveErrors > 0 || previousRunInterruptedByRestart,
-      );
+      const naturalNext = computeNaturalNext(preserveEveryAnchor);
       if (job.schedule.kind === "cron") {
         const minNext =
           result.endedAt +
@@ -688,6 +697,7 @@ export function applyOutcomeToAuthoritativeJob(
   result: CronRunFinalizationOutcome,
   opts: {
     deferredNotifications: DeferredCronNotifications;
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
     request?: {
@@ -744,6 +754,7 @@ export function applyOutcomeToAuthoritativeJob(
     (result.onceIntervalChangeId !== undefined &&
       result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
+    eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
