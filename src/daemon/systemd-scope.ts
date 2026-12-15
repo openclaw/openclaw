@@ -414,7 +414,14 @@ async function readSystemdGatewayCommand(
       throw error;
     }
   }
-  if (requireExclusiveState && (!command || command.stateIdentityUnverified)) {
+  if (
+    requireExclusiveState &&
+    (!command ||
+      command.stateIdentityUnverified ||
+      (inspectStateIdentity &&
+        target.unitPath.endsWith("@.service") &&
+        command.sourcePath !== target.unitPath))
+  ) {
     throw unverifiedGatewayState();
   }
   if (!command) {
@@ -1019,7 +1026,7 @@ async function findCompetingSystemGateway(
   user: SystemdServiceReadTarget,
   options: SystemdDiscoveryOptions,
   deadline: number | undefined,
-  seen = new Set<string>(),
+  seen?: Set<string>,
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
   const account = os.userInfo().username;
@@ -1028,55 +1035,55 @@ async function findCompetingSystemGateway(
     ...candidates.flatMap((name) => [`${name}@gateway`, `${name}@${account}`]),
   ]);
   const { systemDirs } = resolveSystemdUnitLoadDirectories(env, resolveDaemonHomeDir(env));
-  for (const name of systemdInstalledNameProbes([...names])) {
+  const findFile = async (unitName: string) => {
     for (const dir of systemDirs) {
       options.checkDeadline?.();
-      const unitPath = path.posix.join(dir, `${name}.service`);
+      const file = path.posix.join(dir, unitName);
       try {
-        await fs.access(unitPath);
+        await fs.access(file);
+        return file;
       } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) {
-          continue;
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw unverifiedGatewayState();
         }
-        throw unverifiedGatewayState();
       }
-      const unitName = resolveSystemdTemplateInstanceName(`${name}.service`, env);
-      if (seen.has(unitName)) {
-        break;
-      }
-      const system: SystemdServiceReadTarget = { scope: "system", unitName, unitPath };
-      const competing = await systemdUnitsShareInstallation(env, user, system, options, deadline);
-      seen.add(unitName);
-      if (competing) {
-        return system;
-      }
-      break;
     }
-  }
+    return undefined;
+  };
   const now = getServiceInspectionClock();
   for (const name of names) {
     const unitName = `${name}.service`;
-    if (seen.has(unitName)) {
-      continue;
-    }
-    options.checkDeadline?.();
-    const remaining = deadline === undefined ? undefined : deadline - now();
-    if (remaining !== undefined && remaining <= 0) {
-      throw new SystemdInspectionTimeout("system Gateway ownership");
-    }
-    try {
-      await assertNoSystemSystemdOwnership(unitName, remaining, { requireLoaded: true });
-    } catch (error) {
-      if (!isSystemSystemdOwnershipError(error)) {
-        throw error;
+    let unitPath = await findFile(unitName);
+    if (!unitPath) {
+      const remaining = deadline === undefined ? undefined : deadline - now();
+      if (remaining !== undefined && remaining <= 0) {
+        throw new SystemdInspectionTimeout("system Gateway ownership");
       }
-      if (error.ownership.status === "loaded") {
+      try {
+        await assertNoSystemSystemdOwnership(unitName, remaining, { requireLoaded: true });
+        continue;
+      } catch (error) {
+        if (!isSystemSystemdOwnershipError(error)) {
+          throw error;
+        }
+        if (error.ownership.status !== "loaded") {
+          throw unverifiedGatewayState();
+        }
+      }
+      const instance = systemdTemplatePrefix(name);
+      unitPath = instance ? await findFile(`${instance.template}@.service`) : undefined;
+      if (!unitPath) {
         throw new ServiceOwnershipRefusalError(
           "systemd-competing-managers",
           `The system still has ${unitName} loaded, but OpenClaw couldn't find its service file. Ask the administrator to restore the file or retire the service before retrying.`,
         );
       }
-      throw unverifiedGatewayState();
+    }
+    const system: SystemdServiceReadTarget = { scope: "system", unitName, unitPath };
+    const competing = await systemdUnitsShareInstallation(env, user, system, options, deadline);
+    seen?.add(unitName);
+    if (competing) {
+      return system;
     }
   }
   return null;

@@ -373,6 +373,16 @@ it("keeps the selected user unit but checks its current system name before write
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow(
     "couldn't find its service file",
   );
+  const templatePath = systemPath(`${current}@`);
+  files.push(templatePath);
+  await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
+    kind: "dueling",
+    system: { unitName: `${current}@gateway.service`, unitPath: templatePath },
+  });
+  read.mockResolvedValueOnce({ ...separate, sourcePath: instance });
+  await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow("separate data folders");
+  read.mockResolvedValueOnce({ ...separate, sourcePath: templatePath });
+  await expect(assertNoSystemGatewayOwnership(env)).resolves.toBeUndefined();
 });
 
 const skippedUnit: SystemdServiceAccountMismatch = {
