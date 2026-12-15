@@ -352,6 +352,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   context: requestContext,
                   admittedRunContext: boundClientGrant?.admittedRunContext,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
+                  sessionEventSteerEligible: boundClientGrant?.sessionEventSteerEligible,
                   preparedSandbox: boundClientGrant?.preparedSandbox,
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   memoryAudience: boundClientGrant?.memoryAudience,
