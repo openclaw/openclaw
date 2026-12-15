@@ -17,6 +17,13 @@ export function memoryImportEntries(excerpt: string, verified: VerifiedLines) {
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
+const ordinalRules = new Intl.PluralRules("en", { type: "ordinal" });
+const suffixes = new Map([
+  ["one", "st"],
+  ["two", "nd"],
+  ["few", "rd"],
+  ["other", "th"],
+]);
 const months = new Map<string, number>();
 for (const month of ["long", "short"] as const) {
   const format = new Intl.DateTimeFormat("en", { month, timeZone: "UTC" });
@@ -59,15 +66,16 @@ function calendarValue(text: string, token: string, index: number) {
     const parts = prefix.match(/[\p{L}\d]+/gu) ?? [];
     const last = parts.at(-1) ?? "";
     const previous = parts.at(-2) ?? "";
-    if (
-      (months.has(previous) && /^\d+\p{L}/u.test(last)) ||
-      (months.has(last) && /^\d+\p{L}/u.test(previous))
-    ) {
-      return undefined;
-    }
-    const month = months.get(last) ?? (/^\d{1,2}$/u.test(last) ? months.get(previous) : undefined);
+    const month = months.get(last) ?? (/^\d/u.test(last) ? months.get(previous) : undefined);
     if (month) {
-      const day = months.has(last) ? previous : last;
+      let day = months.has(last) ? previous : last;
+      if (/^\d/u.test(day) && !/^\d{1,2}$/u.test(day)) {
+        const ordinal = /^(\d{1,2})(\p{L}+)$/u.exec(day);
+        if (!ordinal || suffixes.get(ordinalRules.select(Number(ordinal[1]))) !== ordinal[2]) {
+          return undefined;
+        }
+        day = ordinal[1]!;
+      }
       const period = token + "-" + String(month).padStart(2, "0");
       return /^\d{1,2}$/u.test(day) ? period + "-" + day.padStart(2, "0") : period;
     }
