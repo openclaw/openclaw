@@ -17,6 +17,7 @@ import { readTranscriptEventMessage } from "../config/sessions/session-accessor.
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { buildBackgroundResultMessage } from "../sessions/background-session-result.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
@@ -334,10 +335,11 @@ it.each([
     const visible = projectPublicSessionItems([
       { role: "assistant", content: "Ordinary copy reply" },
       ...delivered,
-      { ...delivered[0], openclawAutomation: undefined },
+      { ...delivered[0], openclawAutomation: undefined, idempotencyKey: undefined },
       {
         role: "assistant",
         content: "Previous workflow result",
+        idempotencyKey: "workflow-result:previous",
         openclawAutomation: { kind: "session", sessionKey },
       },
     ]);
@@ -345,6 +347,18 @@ it.each([
       visible.map((item) => item.sourceIndex),
       "only locally authored replies are public",
     ).toEqual([0]);
+    if (status === "done") {
+      const sent = buildBackgroundResultMessage({
+        ...target,
+        sessionId: entry.sessionId,
+        text: "Intended outbound reply",
+        idempotencyKey: "outbound:receipt",
+        provenance: { kind: "session", sessionKey },
+      });
+      expect(projectPublicSessionItems([sent])).toMatchObject([
+        { kind: "message", text: "Intended outbound reply" },
+      ]);
+    }
     expect(await messages()).toEqual(result);
     await settle(runId, answer);
     if (status === "stopped") {

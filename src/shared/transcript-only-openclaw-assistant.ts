@@ -7,6 +7,7 @@ export { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../packages/agent-core
 export const OPENCLAW_TRANSCRIPT_ARTIFACT_API = "openclaw-transcript" as const;
 export const OPENCLAW_DELIVERY_MIRROR_MODEL = "delivery-mirror" as const;
 export const SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND = "subagent-completion-direct" as const;
+export const WORKFLOW_RESULT_KEY_PREFIX = "workflow-result:";
 export const AUTOMATION_RESULT_MODEL = "automation-result" as const;
 export const SUBAGENT_COMPLETION_RESULT_KIND = "subagent-completion" as const;
 export const CRON_DIRECT_DELIVERY_CONTEXT_KIND = "cron-direct-delivery-context" as const;

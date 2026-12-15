@@ -16,6 +16,7 @@ import {
   hasLiveAgentRunContext,
   listAgentRunsForSession,
 } from "../infra/agent-run-registry.js";
+import { WORKFLOW_RESULT_KEY_PREFIX } from "../shared/transcript-only-openclaw-assistant.js";
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
 import type { ChatRunState } from "./server-chat-state.js";
 import type { CreatedGatewaySession } from "./session-create-service.types.js";
@@ -191,7 +192,7 @@ export async function saveWorkflowResult(
   const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
   const { readTranscriptEventMessage } =
     await import("../config/sessions/session-accessor.sqlite-read.js");
-  const idempotencyKey = "workflow-result:" + destination.runId;
+  const idempotencyKey = WORKFLOW_RESULT_KEY_PREFIX + destination.runId;
   const isReply = typeof result !== "object";
   let text = isReply ? result : "interrupted" in result ? result.interrupted : result.notice;
   if (isReply) {
@@ -229,15 +230,18 @@ export async function saveWorkflowResult(
       assertCurrent,
       message,
     });
-  const message = buildBackgroundResultMessage({
-    ...target,
-    sessionId: destination.sessionId,
-    text,
-    idempotencyKey,
-    provenance: { kind: "session", sessionKey: sourceKey },
-    displayOnly: !isReply,
-    stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
-  });
+  const message = {
+    ...buildBackgroundResultMessage({
+      ...target,
+      sessionId: destination.sessionId,
+      text,
+      idempotencyKey,
+      provenance: { kind: "session", sessionKey: sourceKey },
+      displayOnly: !isReply,
+      stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
+    }),
+    provenance: { kind: "inter_session" as const, sourceSessionKey: sourceKey },
+  };
   try {
     return await append(message);
   } catch (error) {
