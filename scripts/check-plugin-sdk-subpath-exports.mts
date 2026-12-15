@@ -92,6 +92,25 @@ function compareEntries(left: PluginSdkViolation, right: PluginSdkViolation): nu
   );
 }
 
+function* readSourceBatches(files: readonly string[]) {
+  let sources: Array<{ filePath: string; sourceText: string }> = [];
+  for (const filePath of files) {
+    const sourceText = readFileSync(filePath, "utf8");
+    if (!sourceText.includes("plugin-sdk") && !sourceText.includes("\\")) {
+      continue;
+    }
+    sources.push({ filePath, sourceText });
+    // Keep only two ASTs live while amortizing parse and release round trips.
+    if (sources.length === 2) {
+      yield sources;
+      sources = [];
+    }
+  }
+  if (sources.length > 0) {
+    yield sources;
+  }
+}
+
 async function collectViolations(): Promise<PluginSdkViolation[]> {
   using parser: { api?: API; [Symbol.dispose](): void } = {
     [Symbol.dispose]() {
@@ -108,63 +127,69 @@ async function collectViolations(): Promise<PluginSdkViolation[]> {
     );
   const violations: PluginSdkViolation[] = [];
 
-  for (const filePath of files) {
-    const sourceText = readFileSync(filePath, "utf8");
-    if (!sourceText.includes("plugin-sdk") && !sourceText.includes("\\")) {
-      continue;
-    }
-    const repoPath = normalizeRepoPath(repoRoot, filePath);
-    const isCoreRuntimeFile =
-      repoPath.startsWith("src/") && !isTestLikeTypeScriptFile(filePath, extraTestSuffixes);
-    using retainedSource = (parser.api ??= new API({ cwd: repoRoot })).createSourceFile(
-      filePath,
-      sourceText,
-    );
-    const sourceFile = retainedSource.sourceFile;
-
-    visitModuleSpecifiers(
-      sourceFile,
-      ({ kind, node, specifier, specifierNode }) => {
-        const subpath = parsePluginSdkSubpath(specifier);
-        if (!subpath) {
-          return;
-        }
-        if (privateLocalOnlySubpaths.has(subpath)) {
-          if (isCoreRuntimeFile && isRuntimeModuleReference(node)) {
-            violations.push({
-              file: repoPath,
-              line: toLine(sourceFile, specifierNode),
-              kind,
-              specifier,
-              subpath,
-              reason: "private runtime helper used by core must use a relative import",
-            });
-          }
-          return;
-        }
-
-        const missingFrom: string[] = [];
-        if (!entrypoints.has(subpath)) {
-          missingFrom.push("scripts/lib/plugin-sdk-entrypoints.json");
-        }
-        if (!exports.has(subpath)) {
-          missingFrom.push("package.json exports");
-        }
-        if (missingFrom.length === 0) {
-          return;
-        }
-
-        violations.push({
-          file: repoPath,
-          line: toLine(sourceFile, specifierNode),
-          kind,
-          specifier,
-          subpath,
-          reason: `missing from ${missingFrom.join(" and ")}`,
-        });
+  for (const sources of readSourceBatches(files)) {
+    const api = (parser.api ??= new API({ cwd: repoRoot }));
+    using batch = {
+      sources: api.batch(
+        ...sources.map(({ filePath, sourceText }) =>
+          api.createSourceFile.gen(filePath, sourceText),
+        ),
+      ),
+      [Symbol.dispose]() {
+        api.batch(...this.sources.map((source) => source.dispose.gen()));
       },
-      { includeCommonJs: true, includeImportTypes: true },
-    );
+    };
+    for (let index = 0; index < sources.length; index++) {
+      const { filePath } = sources[index]!;
+      const repoPath = normalizeRepoPath(repoRoot, filePath);
+      const isCoreRuntimeFile =
+        repoPath.startsWith("src/") && !isTestLikeTypeScriptFile(filePath, extraTestSuffixes);
+      const sourceFile = batch.sources[index]!.sourceFile;
+
+      visitModuleSpecifiers(
+        sourceFile,
+        ({ kind, node, specifier, specifierNode }) => {
+          const subpath = parsePluginSdkSubpath(specifier);
+          if (!subpath) {
+            return;
+          }
+          if (privateLocalOnlySubpaths.has(subpath)) {
+            if (isCoreRuntimeFile && isRuntimeModuleReference(node)) {
+              violations.push({
+                file: repoPath,
+                line: toLine(sourceFile, specifierNode),
+                kind,
+                specifier,
+                subpath,
+                reason: "private runtime helper used by core must use a relative import",
+              });
+            }
+            return;
+          }
+
+          const missingFrom: string[] = [];
+          if (!entrypoints.has(subpath)) {
+            missingFrom.push("scripts/lib/plugin-sdk-entrypoints.json");
+          }
+          if (!exports.has(subpath)) {
+            missingFrom.push("package.json exports");
+          }
+          if (missingFrom.length === 0) {
+            return;
+          }
+
+          violations.push({
+            file: repoPath,
+            line: toLine(sourceFile, specifierNode),
+            kind,
+            specifier,
+            subpath,
+            reason: `missing from ${missingFrom.join(" and ")}`,
+          });
+        },
+        { includeCommonJs: true, includeImportTypes: true },
+      );
+    }
   }
 
   return violations.toSorted(compareEntries);
