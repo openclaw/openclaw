@@ -34,6 +34,7 @@ import {
   type NativePromptRoutes,
   type ToolSearchConfig,
 } from "../tool-search-protocol.js";
+import { exactIdOnlyToolNames } from "../tool-search-target.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
@@ -164,18 +165,6 @@ function filterTools<T extends NamedTool>(
     : applyEmbeddedAttemptToolsAllow([...tools], toolsAllow, { toolMeta });
 }
 
-function exactIdOnlyPromptNames(entries: readonly ToolSearchCatalogEntry[]): Set<string> {
-  const seen = new Set<string>();
-  const exact = new Set<string>();
-  for (const entry of entries) {
-    if (entry.requiresExactId || seen.has(entry.name)) {
-      exact.add(entry.name);
-    }
-    seen.add(entry.name);
-  }
-  return exact;
-}
-
 function canInvokePromptCatalog(
   callableTools: readonly NamedTool[],
   codeMode: boolean,
@@ -220,7 +209,7 @@ export function selectNativePromptRoutes(
   }
   const exactDispatchIds = new Map<string, string>();
   if (!params.codeModeActive && catalogEntries && catalogReachable) {
-    for (const name of exactIdOnlyPromptNames(catalogEntries)) {
+    for (const name of exactIdOnlyToolNames(catalogEntries)) {
       if (!capabilities.has(name) || directNative.has(name)) {
         continue;
       }
@@ -346,7 +335,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         canInvokePromptCatalog(callableTools, params.codeModeControlsEnabled, directDirectory);
       const unreachableNames =
         directDirectory && !controlNames.has(TOOL_CALL_RAW_TOOL_NAME)
-          ? exactIdOnlyPromptNames(catalog.ref.current?.entries ?? [])
+          ? exactIdOnlyToolNames(catalog.ref.current?.entries ?? [])
           : undefined;
       warnLargeCatalog(
         catalogReachable

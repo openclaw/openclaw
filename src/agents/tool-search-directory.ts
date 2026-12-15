@@ -24,6 +24,7 @@ import {
   type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
+import { exactIdOnlyToolNames } from "./tool-search-target.js";
 import type {
   ToolSearchCatalogEntry,
   ToolSearchCatalogRef,
@@ -159,10 +160,7 @@ export function buildRunGrantedToolDirectory(
   callableNames?: ReadonlySet<string>,
 ): string {
   const entries = catalogRef?.current?.entries ?? [];
-  const nameCounts = new Map<string, number>();
-  for (const entry of entries) {
-    nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
-  }
+  const exactNames = exactIdOnlyToolNames(entries);
   const rows = entries
     .filter(
       (entry) =>
@@ -173,7 +171,7 @@ export function buildRunGrantedToolDirectory(
     )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
-      if (!row || (!entry.requiresExactId && nameCounts.get(entry.name) === 1)) {
+      if (!row || !exactNames.has(entry.name)) {
         return row;
       }
       const id = formatToolDirectoryIdentifier(entry.id);
@@ -272,12 +270,9 @@ function formatToolSearchCatalogDirectory(
   if (deferredEntries.length === 0) {
     return "Deferred tools: none.";
   }
-  const nameCounts = new Map<string, number>();
-  for (const entry of entries) {
-    nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
-  }
+  const exactNames = exactIdOnlyToolNames(entries);
   const rows = deferredEntries
-    .filter((entry) => !entry.requiresExactId && nameCounts.get(entry.name) === 1)
+    .filter((entry) => !exactNames.has(entry.name))
     .toSorted(
       (left, right) =>
         (left.name < right.name ? -1 : left.name > right.name ? 1 : 0) ||
