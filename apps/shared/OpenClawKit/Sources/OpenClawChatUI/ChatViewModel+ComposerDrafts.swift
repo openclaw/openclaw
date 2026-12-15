@@ -98,8 +98,6 @@ extension OpenClawChatViewModel {
         self.composerDraftAttachmentPositions = [:]
         self.composerDraftSync.insertingAttachmentIDs = []
         self.composerDraftKey = nil
-        self.restoredLocalDraftKey = nil
-        self.verifiedMissingDraftKey = nil
         // A tile still preparing or failed belongs to the chat being left; its read is dropped.
         self.preparingAttachments = []
         self.applyComposerDraft(text: "", attachments: [])
@@ -538,15 +536,6 @@ extension OpenClawChatViewModel {
         let typedAttachments = self.attachments
         self.composerDraftAttachmentPositions = positions
         self.composerDraftKey = key
-        #if os(iOS)
-        if self.newChatDraft?.key != self.sessionKey, !draft.text.isEmpty || !loaded.isEmpty,
-           let local = self.sessionKey.split(separator: ":").last,
-           local.hasPrefix(Self.projectDraftKeyPrefix),
-           UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
-        {
-            self.restoredLocalDraftKey = self.sessionKey
-        }
-        #endif
         if text != typed {
             history.resetNavigation()
             self.inputHistoriesBySession[key] = history

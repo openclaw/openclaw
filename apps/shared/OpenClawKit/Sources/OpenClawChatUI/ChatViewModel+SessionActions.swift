@@ -1246,17 +1246,27 @@ extension OpenClawChatViewModel {
     }
 
     public var requiresNewChatDestination: Bool {
-        self.restoredLocalDraftKey == self.sessionKey && self.sessionId == nil &&
-            self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
+        #if os(iOS)
+        guard self.newChatDraft?.key != self.sessionKey,
+              self.sessionId == nil, self.restoredProjectSessionExists != true,
+              let local = self.sessionKey.split(separator: ":").last,
+              local.hasPrefix(Self.projectDraftKeyPrefix),
+              UUID(uuidString: String(local.dropFirst(Self.projectDraftKeyPrefix.count))) != nil
+        else { return false }
+        return self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
+        #else
+        return false
+        #endif
     }
 
     public var restoredDraftBindingUnknown: Bool {
-        self.requiresNewChatDestination && !self.hasLoadedLiveHistory && self.verifiedMissingDraftKey != self.sessionKey
+        self.requiresNewChatDestination && !self.hasLoadedLiveHistory && self.restoredProjectSessionExists == nil
     }
 
     func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
-        guard self.restoredDraftBindingUnknown, let gateway = self.transport as? any OpenClawChatGatewayTransport,
-              let key = self.composerDraftKey else { return }
+        guard self.restoredDraftBindingUnknown, let gateway = self.transport as? any OpenClawChatGatewayTransport
+        else { return }
+        let key = self.composerSessionKey(for: session.key)
         struct Descriptor: Decodable {
             let session: OpenClawChatSessionEntry?
         }
@@ -1268,11 +1278,7 @@ extension OpenClawChatViewModel {
               self.isCurrentSession(session), self.restoredDraftBindingUnknown,
               let descriptor = try? JSONDecoder().decode(Descriptor.self, from: data)
         else { return }
-        if descriptor.session != nil {
-            self.restoredLocalDraftKey = nil
-        } else {
-            self.verifiedMissingDraftKey = session.key
-        }
+        self.restoredProjectSessionExists = descriptor.session != nil
     }
 
     public var isNewChatDraft: Bool {

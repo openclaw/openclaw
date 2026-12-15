@@ -1376,7 +1376,8 @@ struct IOSGatewayChatTransportTests {
     }
 
     enum RestoredDestination: CaseIterable {
-        case project, workspace, existingChat, boundWithoutHistory, missingWithoutHistory, unresolved
+        case project, emptyProject, workspace, existingChat, emptyExistingChat, boundWithoutHistory,
+             missingWithoutHistory, unresolved
     }
 
     @Test(arguments: RestoredDestination.allCases) @MainActor
@@ -1390,10 +1391,13 @@ struct IOSGatewayChatTransportTests {
         let store = databases.store(gatewayID: "draft-reopen")
         let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
         let text = "Unsent project draft"
-        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        let startsEmpty = [.emptyProject, .emptyExistingChat].contains(destination)
+        if !startsEmpty {
+            try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        }
         try await self.withSessionTransport(
             healthOK: true,
-            emptyHistory: [.workspace, .project, .missingWithoutHistory].contains(destination),
+            emptyHistory: [.workspace, .project, .emptyProject, .missingWithoutHistory].contains(destination),
             historyUnavailable: [.boundWithoutHistory, .missingWithoutHistory, .unresolved].contains(destination),
             descriptorUnavailable: destination == .unresolved)
         { transport, recorder in
@@ -1402,8 +1406,18 @@ struct IOSGatewayChatTransportTests {
             model.load()
             await model.bootstrapTask?.value
             await model.composerDraftSync.load?.value
+            if startsEmpty {
+                #expect(model.input.isEmpty)
+                #expect(model.requiresNewChatDestination == (destination == .emptyProject))
+                if destination == .emptyProject {
+                    #expect(await !model.prepareNewChatDraftProjectForTurn(focusedSessionKey: key))
+                }
+                model.input = text
+                await model.persistComposerDraft()
+            }
             try #require(model.input == text)
-            if [.existingChat, .boundWithoutHistory].contains(destination) {
+            let choosesProject = [.project, .emptyProject].contains(destination)
+            if [.existingChat, .emptyExistingChat, .boundWithoutHistory].contains(destination) {
                 #expect(!model.isNewChatDraft)
                 model.selectNewChatDraftProject(nil, for: key)
                 await model.composerDraftWrites?.value
@@ -1431,10 +1445,10 @@ struct IOSGatewayChatTransportTests {
                 let blocked = await recorder.all()
                 try #require(!blocked.contains { $0.method == "chat.send" || $0.method == "sessions.create" })
                 let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
-                model.selectNewChatDraftProject(destination == .project ? project : nil, for: key)
+                model.selectNewChatDraftProject(choosesProject ? project : nil, for: key)
                 await model.composerDraftWrites?.value
                 await model.bootstrapTask?.value
-                #expect(model.canChangeNewChatDraftAgent == (destination != .project))
+                #expect(model.canChangeNewChatDraftAgent == !choosesProject)
                 #expect(model.sessionKey != key)
                 #expect(model.input == text)
             }
@@ -1442,9 +1456,9 @@ struct IOSGatewayChatTransportTests {
             await send.value
             await model.outboxFlushTask?.value
             let calls = await recorder.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
-            #expect(calls.map(\.method) == (destination == .project ? ["sessions.create", "chat.send"] : ["chat.send"]))
+            #expect(calls.map(\.method) == (choosesProject ? ["sessions.create", "chat.send"] : ["chat.send"]))
             #expect(calls.last?.params["sessionKey"]?.value as? String == model.sessionKey)
-            if destination == .project {
+            if choosesProject {
                 #expect(calls.first?.params["worktree"]?.value as? Bool == true)
                 #expect(calls.first?.params["projectId"]?.value as? String == "sample-studio")
             }

@@ -65,9 +65,11 @@ workspace** starts a chat without choosing a project.
 OpenClaw uses the selection when you send the first message. Chat groups in
 the sidebar organize conversations without changing where the agent works.
 
-If you reopen an unsent local draft after restarting the app and the Gateway
-has no session for it, tap **Choose destination**. Select a project and checkout
-or confirm **Agent workspace** before sending a message or starting Talk.
+If you reopen a project draft before the Gateway has confirmed its destination,
+choose the project and checkout again or select **Agent workspace**. This applies
+even if you had not typed anything yet. If the Gateway is unavailable, retry
+when connected to check the original chat, or explicitly start a new chat in
+**Agent workspace**. Ordinary drafts and confirmed chats need no new selection.
 
 ## Appearance
 
