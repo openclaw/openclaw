@@ -1,6 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, For, lazy, merge, Show, useContext } from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
@@ -46,10 +46,6 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
-import {
-  GitHubPublicationAction,
-  GitHubPublicationDetails,
-} from "./components/chat-github-publication.tsx";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatImportBoundary } from "./components/chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -74,6 +70,10 @@ const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-
 const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
   export: "ChatPullRequestsContent",
 });
+const ChatPublicationConfirmations = lazy(
+  () => import("./components/chat-publication-confirmations.tsx"),
+  { export: "ChatPublicationConfirmations" },
+);
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
   {
@@ -108,6 +108,12 @@ function ChatFooterContent(
     branchDismissed: input.props.pullRequestsBranchDismissed,
     publication: publicationOutsidePills(input.activities, input.props.githubPublication),
   });
+  const pendingPublications = () => [
+    ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+      ? [input.props.githubPublication]
+      : []),
+    ...(input.props.githubPublicationTasks ?? []),
+  ];
   return (
     <>
       <Show
@@ -182,27 +188,14 @@ function ChatFooterContent(
           />
         </ChatImportBoundary>
       </Show>
-      <For
-        each={[
-          ...(input.props.githubPublication?.result?.status === "needs_confirmation"
-            ? [input.props.githubPublication]
-            : []),
-          ...(input.props.githubPublicationTasks ?? []),
-        ]}
-        keyed={(view) => view.result?.requestId ?? view.readiness.retired}
-      >
-        {(publication) => (
-          <article class="chat-pr" data-publication-task={publication().result?.requestId}>
-            <div class="chat-pr__identity">
-              <strong>{publication().confirmation?.branch}</strong>
-            </div>
-            <div class="chat-pr__meta">
-              <GitHubPublicationAction publication={publication()} presented={input.presented} />
-            </div>
-            <GitHubPublicationDetails publication={publication()} />
-          </article>
-        )}
-      </For>
+      <Show when={pendingPublications().length > 0}>
+        <ChatLazyBoundary>
+          <ChatPublicationConfirmations
+            publications={pendingPublications()}
+            presented={input.presented}
+          />
+        </ChatLazyBoundary>
+      </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>
           <ChatSessionSuggestions
