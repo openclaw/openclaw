@@ -184,9 +184,9 @@ describe("maybePruneSandboxes", () => {
       expect(
         backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
       ).toEqual(["cutover-expired"]);
-      expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual([
-        "cutover-idle",
-      ]);
+      expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual(
+        ["cutover-idle"],
+      );
       expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
       expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
       expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("cutover-expired");
