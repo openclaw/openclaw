@@ -423,6 +423,15 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(
       search.highlightMatcher!.firstMatch(host)?.range.toString().replaceAll("\u00a0", " "),
     ).toBe("25 ms,");
+    const factorial = String.raw`\(\textcolor{red}{x}!\)`;
+    const postfix = compileTranscriptSearch("x!");
+    expect(postfix.matches!({ role: "assistant", content: factorial })).toBe(true);
+    const factorialHost = mount(factorial);
+    await typeset(factorialHost);
+    expect(postfix.highlightMatcher!.firstMatch(factorialHost)?.range.toString()).toBe("x!");
+    expect(postfix.matches!({ role: "assistant", content: String.raw`\(x\mathbin{!}y\)` })).toBe(
+      false,
+    );
     const binary = String.raw`\((A\mathbin{,}B)\)`;
     expect(compileTranscriptSearch("A , B").matches!({ role: "assistant", content: binary })).toBe(
       true,

@@ -168,6 +168,13 @@ export function getMarkdownMathText(
   return text;
 }
 
+function isMathDelimiter(node: Element): boolean {
+  return (
+    node.getAttribute("fence") === "true" ||
+    (node.getAttribute("stretchy") === "false" && !node.hasAttribute("lspace"))
+  );
+}
+
 function previousMathSibling(node: Element): Element | null {
   let current = node;
   while (!current.previousElementSibling && current.parentElement?.localName === "mstyle") {
@@ -228,11 +235,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
     if (separator) {
       return `${separator}${text}${separator}`;
     }
-    if (
-      node.localName !== "mo" ||
-      node.getAttribute("fence") === "true" ||
-      /^[\p{Ps}\p{Pe}|‖]+$/u.test(text)
-    ) {
+    if (node.localName !== "mo" || isMathDelimiter(node) || /^[\p{Ps}\p{Pe}|‖]+$/u.test(text)) {
       return text;
     }
     if (text === "−" || text === "+") {
@@ -252,12 +255,9 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
         return text;
       }
       if (previous.localName === "mo") {
-        const fence =
-          previous.getAttribute("stretchy") === "false" ||
-          previous.getAttribute("fence") === "true";
         const symbol = previous.textContent ?? "";
         if (
-          !fence ||
+          !isMathDelimiter(previous) ||
           /^\p{Ps}$/u.test(symbol) ||
           (!previousMathSibling(previous) && /^[|‖∣∥]$/u.test(symbol))
         ) {
