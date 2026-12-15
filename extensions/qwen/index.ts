@@ -217,10 +217,18 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
     return qwenProfile;
   }
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
+    const requestedDefaultLevel =
+      ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+      ctx.agentRuntime === "openclaw" &&
+      api === "openai-completions" &&
+      ctx.modelProfileDefaultThinkingLevel === "low"
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: [{ id: "low" as const, label: "on" }],
       defaultLevel: "low" as const,
       preserveWhenCatalogReasoningFalse: true,
+      ...(requestedDefaultLevel === undefined ? {} : { requestedDefaultLevel }),
     };
   }
   if (isQwenTokenPlanDeepSeekV4ModelId(modelId)) {
@@ -324,6 +332,19 @@ export default defineSingleProviderPluginEntry({
       wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
       classifyFailoverReason: classifyQwenFailoverReason,
       resolveThinkingProfile: resolveQwenTokenPlanThinkingProfile,
+      resolveModelProfileClasses: (ctx) => {
+        if (
+          ctx.provider !== QWEN_TOKEN_PLAN_PROVIDER_ID ||
+          ctx.runtime !== "embedded" ||
+          ctx.task !== "chat" ||
+          ctx.classes.includes("openclaw:gpt-5-prompt") ||
+          !isQwenTokenPlanThinkingOnlyModelId(ctx.modelId)
+        ) {
+          return undefined;
+        }
+        const classId = "openclaw:qwen-token-plan-thinking-only";
+        return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
+      },
     });
     api.registerProvider({
       id: QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,
