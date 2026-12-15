@@ -457,6 +457,9 @@ export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0)
     return undefined;
   }
   const reset = response.remaining === 0 ? Date.parse(response.resetUtc) : Number.NaN;
+  if (reset > now && response.retryAfter === undefined) {
+    return reset;
+  }
   const delay =
     response.retryAfter === undefined
       ? Math.min(60_000 * 2 ** failures, 15 * 60_000)

@@ -59,6 +59,29 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
+  it("uses a reset-only primary limit after an earlier transient failure", () => {
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const args = [
+      "api",
+      `repos/openclaw/openclaw/contents/.github/workflows/ci.yml?ref=${"a".repeat(40)}`,
+    ];
+    transport.read
+      .mockImplementationOnce(() => {
+        throw new Error("HTTP 502");
+      })
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("HTTP 429"), {
+          stdout:
+            "HTTP/2.0 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000005\r\n\r\n{}",
+        });
+      })
+      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n{}");
+    expect(runReleaseCiGh(args)).toBe("{}");
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, 5000]);
+    expect(transport.read).toHaveBeenCalledTimes(3);
+  });
+
   it("resumes only the pinned workflow GET after quota reset and verifies the blob", () => {
     const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
     const sha = "a".repeat(40);
