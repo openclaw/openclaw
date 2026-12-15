@@ -200,6 +200,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
         manifestRegistry: mcpConfig.manifestRegistry,
+        pluginIdsByServer: resolveMcp().loaded.pluginIdsByServer,
         assertRequesterCurrent: webchatRequester?.assertCurrent,
         agentId: params.setup.sessionAgentId,
         operatorConnect: params.attempt.config

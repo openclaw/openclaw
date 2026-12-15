@@ -113,6 +113,7 @@ function optionalStringRecordArg(input: unknown, key: string): Record<string, st
 export function buildBundleMcpToolsFromCatalog(params: {
   catalog: McpToolCatalog;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  pluginIdsByServer?: Readonly<Record<string, string>>;
   reservedToolNames?: Iterable<string>;
   createExecute?: (tool: McpCatalogTool) => AnyAgentTool["execute"];
   createResourceListExecute?: (serverName: string) => AnyAgentTool["execute"];
@@ -205,7 +206,8 @@ export function buildBundleMcpToolsFromCatalog(params: {
           throw new Error("bundle-mcp catalog projection cannot execute tools");
         }),
     };
-    const owner = server?.pluginId ? manifests.get(server.pluginId) : undefined;
+    const pluginId = params.pluginIdsByServer?.[tool.serverName];
+    const owner = pluginId ? manifests.get(pluginId) : undefined;
     const rank = owner?.contracts?.tools?.indexOf(originalName) ?? -1;
     setPluginToolMeta(agentTool, {
       pluginId: "bundle-mcp",
@@ -350,6 +352,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
 export async function materializeBundleMcpToolsForRun(params: {
   runtime: SessionMcpRuntime;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  pluginIdsByServer?: Readonly<Record<string, string>>;
   assertRequesterCurrent?: () => void;
   agentId?: string;
   appRequester?: McpAppRequesterIdentity;
@@ -506,6 +509,7 @@ export async function materializeBundleMcpToolsForRun(params: {
     const tools = buildBundleMcpToolsFromCatalog({
       catalog: connectSurface.catalog,
       manifestRegistry: params.manifestRegistry,
+      pluginIdsByServer: params.pluginIdsByServer,
       reservedToolNames,
       createExecute: (tool) => (toolCallId: string, input: unknown, signal?: AbortSignal) =>
         runWithSessionMcpRequestSignal(signal, async () => {

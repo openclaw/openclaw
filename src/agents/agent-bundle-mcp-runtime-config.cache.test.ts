@@ -108,13 +108,13 @@ it("reuses bundle file facts across MCP, LSP, settings, and live session policy"
 
 it("reports only MCP plugin owners that survive configured and session overrides", async () => {
   const { params } = await createBundle();
-  const plugin = resolveSessionMcpConfigSummary(params);
-  expect(plugin.pluginIdsByServer).toEqual(new Map([["bundled", "cache-bundle"]]));
+  expect(resolveSessionMcpConfigSummary(params).pluginIdsByServer).toEqual(
+    new Map([["bundled", "cache-bundle"]]),
+  );
   const configured = resolveSessionMcpConfigSummary({
     ...params,
-    cfg: { ...params.cfg, mcp: { servers: loadSessionMcpConfig(params).loaded.mcpServers } },
+    cfg: { ...params.cfg, mcp: { servers: { bundled: { command: "replacement" } } } },
   });
-  expect(configured.fingerprint).not.toBe(plugin.fingerprint);
   expect(configured.serverNames).toEqual(["bundled"]);
   expect(configured.pluginIdsByServer.size).toBe(0);
   const disabled = resolveSessionMcpConfigSummary({

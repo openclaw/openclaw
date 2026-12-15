@@ -1448,7 +1448,6 @@ describe("saved MCP aliases", () => {
       names.map((toolName) => ({ toolName })),
     );
     catalog.servers.weather!.instructions = instructions;
-    catalog.servers.weather!.pluginId = "forecast";
     const plugin = createPluginManifestRecordFixture({
       id: "forecast",
       toolMetadata: marked ? { [original]: { loading: "always" } } : undefined,
@@ -1456,6 +1455,7 @@ describe("saved MCP aliases", () => {
     return buildBundleMcpToolsFromCatalog({
       catalog,
       manifestRegistry: { plugins: [plugin] },
+      pluginIdsByServer: { weather: plugin.id },
       createExecute:
         ({ toolName }) =>
         async () => {

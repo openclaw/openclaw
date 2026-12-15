@@ -91,11 +91,6 @@ export function loadSessionMcpConfig(params: {
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
-        pluginIdsByServer: Object.fromEntries(
-          Object.entries(loaded.pluginIdsByServer ?? {}).filter(([name]) =>
-            Object.hasOwn(mcpServers, name),
-          ),
-        ),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,
