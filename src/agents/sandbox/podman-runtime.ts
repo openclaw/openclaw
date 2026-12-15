@@ -8,6 +8,7 @@ import {
   isUnspecifiedIpAddress,
   normalizeIpAddress,
 } from "@openclaw/net-policy/ip";
+import { parseHostForAddressChecks } from "../../../packages/gateway-client/src/client-address-utils.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { safeNetworkInterfaces } from "../../infra/network-interfaces.js";
@@ -113,7 +114,7 @@ async function probePodman(args: string[]) {
 }
 
 async function isSameHostPodmanEndpoint(hostname: string): Promise<boolean | undefined> {
-  if (hostname === "localhost" || hostname === "localhost.") {
+  if (parseHostForAddressChecks(hostname)?.isLocalhost) {
     return true;
   }
   const interfaces = safeNetworkInterfaces();
@@ -178,7 +179,7 @@ async function isPodmanMachineConnection(params: {
     return sameHost === false ? false : undefined;
   }
   const machineHost =
-    hostname === "localhost" || hostname === "localhost." || isLoopbackIpAddress(hostname);
+    parseHostForAddressChecks(hostname)?.isLocalhost || isLoopbackIpAddress(hostname);
   if (uri.protocol !== "ssh:" || !machineHost || !uri.port || !uri.username) {
     return undefined;
   }
