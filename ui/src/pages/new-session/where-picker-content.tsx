@@ -90,9 +90,9 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     const suggestion = findSuggestion(id);
     return suggestion ? cloudMachinesForOs(suggestion, os || defaultCloudOs(suggestion)) : [];
   };
-  const adoptSuggestedProfile = (id: string, machineId?: string) => {
+  const adoptSuggestedProfile = (id: string, machineId?: string, chosenOs?: string) => {
     const pendingOs = suggestionOs();
-    const os = pendingOs?.id === id ? pendingOs.os : undefined;
+    const os = chosenOs ?? (pendingOs?.id === id ? pendingOs.os : undefined);
     void props.params.place.suggestedCloudProfile.adopt(
       id,
       { ...(os ? { os } : {}), ...(machineId ? { machine: machineId } : {}) },
@@ -123,7 +123,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     setSuggestionOs({ id, os });
     const machines = suggestionMachines(id, os);
     if (machines.length <= 1) {
-      adoptSuggestedProfile(id, machines[0]?.id);
+      adoptSuggestedProfile(id, machines[0]?.id, os);
     }
   };
   const suggestionLabel = (profile: {

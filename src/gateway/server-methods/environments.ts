@@ -117,7 +117,8 @@ async function listSuggestedWorkerProfiles(
   const suggestedProfiles = suggestions
     .slice(0, MAX_SUGGESTED_WORKER_PROFILES)
     .map(summarizeSuggestedWorkerProfile);
-  const legacy = legacySuggestedWorkerProfile(suggestedProfiles, config);
+  const legacySuggestion = legacySuggestedWorkerProfile(suggestions, config);
+  const legacy = legacySuggestion && summarizeSuggestedWorkerProfile(legacySuggestion);
   return {
     suggestedProfiles,
     ...(legacy
@@ -136,7 +137,9 @@ function resolveSuggestionSelection(
   suggestion: SuggestedWorkerProfile,
   params: { os?: string; machine?: string },
 ): { os?: string; machine?: string } | string {
-  const operatingSystems = suggestion.operatingSystems ?? [];
+  const operatingSystems = (suggestion.operatingSystems ?? []).filter(
+    (option) => !option.disabledReason,
+  );
   const os =
     params.os ??
     operatingSystems.find((option) => option.default)?.id ??
@@ -208,9 +211,12 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, selection));
         return;
       }
+      const selected = suggestion.resolveSelection?.(selection) ?? {
+        profile: suggestion.profile,
+      };
       const adoptedProfile = await resolveSuggestedProfileInstall(
-        suggestion.profile,
-        suggestion.resolveNodeRuntimeTarget?.(selection),
+        selected.profile,
+        selected.nodeRuntimeTarget,
       );
       const hash = resolveConfigSnapshotHash(snapshot);
       const { configHandlers } = await import("./config.js");

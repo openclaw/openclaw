@@ -146,6 +146,40 @@ describe("Where chip", () => {
     expect(onAdoptSuggestedProfile.mock.calls).toEqual([["hetzner", {}]]);
   });
 
+  it("adopts with the clicked operating system when it offers one machine", async () => {
+    const onAdoptSuggestedProfile = vi.fn();
+    const container = await renderPicker(
+      true,
+      undefined,
+      { cloudProfiles: [] },
+      {
+        suggestedProfiles: [
+          {
+            id: "aws",
+            providerId: "crabbox",
+            providerDisplayId: "aws",
+            operatingSystems: [
+              { id: "linux", label: "Linux", default: true },
+              { id: "macos", label: "macOS" },
+            ],
+            machines: [
+              { id: "tiny", label: "tiny", os: "linux", default: true },
+              { id: "small", label: "small", os: "linux" },
+              { id: "mac", label: "mac", os: "macos" },
+            ],
+          },
+        ],
+        onAdoptSuggestedProfile,
+      },
+    );
+    option(container, "suggested-cloud:aws")?.click();
+    expect(onAdoptSuggestedProfile).not.toHaveBeenCalled();
+    const macos = option(container, "os:macos") ?? option(document, "os:macos");
+    expect(macos).not.toBeNull();
+    macos?.click();
+    expect(onAdoptSuggestedProfile.mock.calls).toEqual([["aws", { os: "macos", machine: "mac" }]]);
+  });
+
   it("tells same-provider suggestions apart by profile id", async () => {
     const container = await renderPicker(
       true,

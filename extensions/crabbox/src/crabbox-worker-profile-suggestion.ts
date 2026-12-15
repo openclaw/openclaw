@@ -19,17 +19,31 @@ const STANDARD_CLASSES = ["tiny", "small", "standard", "fast", "large", "beast"]
 
 type BackendSuggestion = {
   selectors: string[];
-  suggestion: Omit<SuggestedWorkerProfile, "id">;
+  suggestion: Omit<SuggestedWorkerProfile, "id" | "unavailableReason">;
 };
 
-function defaultSelection(catalog: CrabboxCatalog) {
-  const target = catalog.operatingSystems.includes("linux") ? "linux" : catalog.operatingSystems[0];
+type BackendCatalog = { binary: string; backends: BackendSuggestion[] };
+
+function defaultMachineClass(catalog: CrabboxCatalog, target: string) {
   const classes = catalog.machines
     .filter((machine) => machine.os === target)
     .map((machine) => machine.class);
-  const machineClass =
-    STANDARD_CLASSES.find((candidate) => classes.includes(candidate)) ?? classes[0];
-  return target && machineClass ? { target, machineClass } : undefined;
+  return STANDARD_CLASSES.find((candidate) => classes.includes(candidate)) ?? classes[0];
+}
+
+function suggestionSettings(catalog: CrabboxCatalog, target: string, machineClass: string) {
+  return {
+    provider: catalog.provider,
+    target,
+    class: machineClass,
+    ttl: "4h",
+    idleTimeout: "45m",
+    warmImage: true,
+  };
+}
+
+function suggestionProfile(settings: Record<string, unknown>) {
+  return { provider: "crabbox", install: "bundle" as const, suspendAfter: "45m", settings };
 }
 
 function doctorReadiness(stdout: string): string | undefined {
@@ -90,20 +104,21 @@ function coveredBackends(profiles: ConfiguredProfiles) {
 export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   warn: (message: string) => void;
 }): WorkerProfileSuggestionsDiscovery {
-  let cached: Promise<BackendSuggestion[]> | undefined;
+  let cached: Promise<BackendCatalog | undefined> | undefined;
+  const readiness = new Map<string, Promise<string | undefined>>();
 
-  const discover = async (): Promise<BackendSuggestion[]> => {
+  const discover = async (): Promise<BackendCatalog | undefined> => {
     const binary = findCrabboxBinary({ pathEnv: process.env.PATH });
     if (!binary) {
-      return [];
+      return undefined;
     }
     const config = await loadCrabboxConfigShow({ binary });
     if (!isRecord(config)) {
-      return [];
+      return undefined;
     }
     const coordinator = normalizeOptionalString(config.coordinator);
     if (coordinator && config.brokerAuth !== "configured" && config.brokerAuth !== "command") {
-      return [];
+      return undefined;
     }
     const statuses =
       isRecord(config.providerStatus) && isRecord(config.providerStatus.providers)
@@ -123,76 +138,111 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
         status.configuration.state === "explicit"
       );
     });
-    const suggestions = await Promise.all(
-      catalogs.map(async (catalog): Promise<BackendSuggestion | undefined> => {
-        const selection = defaultSelection(catalog);
-        if (!selection) {
-          return undefined;
-        }
-        const settings = {
-          provider: catalog.provider,
-          target: selection.target,
-          class: selection.machineClass,
-          ttl: "4h",
-          idleTimeout: "45m",
-          warmImage: true,
-        };
-        const parsed = parseCrabboxProfile(settings);
-        const machines = listCrabboxCatalogMachineOptions(parsed, catalog);
-        const operatingSystems = listCrabboxCatalogOperatingSystems(parsed, catalog);
-        const unavailableReason = await checkBackend(binary, catalog.provider);
-        return {
+    const backends = catalogs.flatMap<BackendSuggestion>((catalog) => {
+      const target = catalog.operatingSystems.includes("linux")
+        ? "linux"
+        : catalog.operatingSystems[0];
+      const machineClass = target ? defaultMachineClass(catalog, target) : undefined;
+      if (!target || !machineClass) {
+        return [];
+      }
+      const settings = suggestionSettings(catalog, target, machineClass);
+      const parsed = parseCrabboxProfile(settings);
+      const machines = listCrabboxCatalogMachineOptions(parsed, catalog);
+      const operatingSystems = listCrabboxCatalogOperatingSystems(parsed, catalog);
+      return [
+        {
           selectors: catalog.selectors,
           suggestion: {
             providerDisplayId: catalog.provider,
-            profile: {
-              provider: "crabbox",
-              install: "bundle",
-              suspendAfter: "45m",
-              settings,
+            profile: suggestionProfile(settings),
+            resolveSelection: ({ os, machine }) => {
+              const selectedTarget = os ?? target;
+              const selectedClass =
+                machine ??
+                (selectedTarget === target
+                  ? machineClass
+                  : defaultMachineClass(catalog, selectedTarget));
+              if (!selectedClass) {
+                throw new Error(
+                  `Crabbox ${catalog.provider} offers no machine for ${selectedTarget}`,
+                );
+              }
+              const selected = suggestionSettings(catalog, selectedTarget, selectedClass);
+              return {
+                profile: suggestionProfile(selected),
+                nodeRuntimeTarget: resolveCrabboxNodeRuntimeTarget(selected),
+              };
             },
-            resolveNodeRuntimeTarget: ({ os, machine }) =>
-              resolveCrabboxNodeRuntimeTarget(settings, machine, os),
             ...(machines.length ? { machines } : {}),
             ...(operatingSystems.length ? { operatingSystems } : {}),
-            ...(unavailableReason ? { unavailableReason } : {}),
           },
-        };
-      }),
-    );
-    return suggestions.filter((entry) => entry !== undefined);
+        },
+      ];
+    });
+    return backends.length > 0 ? { binary, backends } : undefined;
   };
 
-  const load = (refresh: boolean | undefined) => {
+  const loadCatalog = (refresh: boolean | undefined) => {
+    if (refresh) {
+      readiness.clear();
+    }
     if (!refresh && cached) {
       return cached;
     }
-    const pending = discover().catch((error: unknown) => {
-      dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
-      return undefined;
-    });
-    const current = pending.then((result) => {
-      if (!result || result.some(({ suggestion }) => suggestion.unavailableReason)) {
-        if (cached === current) {
+    const current: Promise<BackendCatalog | undefined> = discover()
+      .catch((error: unknown) => {
+        dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
+        return undefined;
+      })
+      .then((result) => {
+        if (!result && cached === current) {
           cached = undefined;
         }
-      }
-      return result ?? [];
-    });
+        return result;
+      });
     cached = current;
     return current;
   };
 
+  const checkReadiness = (binary: string, provider: string) => {
+    const existing = readiness.get(provider);
+    if (existing) {
+      return existing;
+    }
+    const current: Promise<string | undefined> = checkBackend(binary, provider).then((reason) => {
+      if (reason && readiness.get(provider) === current) {
+        readiness.delete(provider);
+      }
+      return reason;
+    });
+    readiness.set(provider, current);
+    return current;
+  };
+
   return async ({ refresh, profiles }) => {
-    const suggestions = await load(refresh);
+    const catalog = await loadCatalog(refresh);
+    if (!catalog) {
+      return [];
+    }
     const covered = coveredBackends(profiles);
-    return suggestions.flatMap(({ selectors, suggestion }) => {
+    const visible = catalog.backends.flatMap(({ selectors, suggestion }) => {
       if (selectors.some((selector) => covered.has(selector))) {
         return [];
       }
       const provider = suggestion.providerDisplayId!;
       const id = Object.hasOwn(profiles, provider) ? `crabbox-${provider}` : provider;
-      return Object.hasOwn(profiles, id) ? [] : [{ id, ...suggestion }];
+      return Object.hasOwn(profiles, id) ? [] : [{ id, provider, suggestion }];
     });
+    return await Promise.all(
+      visible.map(async ({ id, provider, suggestion }) => {
+        const unavailableReason = await checkReadiness(catalog.binary, provider);
+        const result: SuggestedWorkerProfile = Object.assign({ id }, suggestion);
+        if (unavailableReason) {
+          result.unavailableReason = unavailableReason;
+        }
+        return result;
+      }),
+    );
   };
 }

@@ -210,34 +210,58 @@ it("reports a stalled readiness check without hiding the backend", async () => {
   ]);
 });
 
-it("retries failed or not-ready discovery and caches a fully ready result", async () => {
+it("retries failed or empty discovery and caches the catalog once it loads", async () => {
   const { discover, runCommand, warn } = fixture();
   runCommand.mockRejectedValueOnce(new Error("CLI unavailable"));
   expect(await discover({ profiles: {} })).toEqual([]);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("CLI unavailable"));
-
   expect(await discover({ profiles: {} })).toHaveLength(3);
-  const afterNotReady = doctorCalls(runCommand).length;
-  expect(await discover({ profiles: {} })).toHaveLength(3);
-  expect(doctorCalls(runCommand).length).toBe(afterNotReady + 3);
+  const providerCalls = () =>
+    runCommand.mock.calls.filter(([argv]) => argv[1] === "providers").length;
+  const loaded = providerCalls();
+  await discover({ profiles: {} });
+  expect(providerCalls()).toBe(loaded);
+  await discover({ profiles: {}, refresh: true });
+  expect(providerCalls()).toBe(loaded + 1);
+});
 
+it("retries discovery that found nothing usable, such as before sign-in", async () => {
+  const { discover, runCommand } = fixture({ ...coordinatorConfig, brokerAuth: "missing" });
+  expect(await discover({ profiles: {} })).toEqual([]);
   const original = runCommand.getMockImplementation()!;
   runCommand.mockImplementation(async (argv, options) =>
-    argv[1] === "doctor"
-      ? commandResult({ stdout: JSON.stringify({ ok: true, checks: [] }) })
+    argv[1] === "config"
+      ? commandResult({ stdout: JSON.stringify(coordinatorConfig) })
       : original(argv, options),
   );
   expect(await discover({ profiles: {} })).toHaveLength(3);
-  const calls = runCommand.mock.calls.length;
-  expect(await discover({ profiles: {} })).toHaveLength(3);
-  expect(runCommand).toHaveBeenCalledTimes(calls);
-  expect(await discover({ profiles: {}, refresh: true })).toHaveLength(3);
-  expect(runCommand.mock.calls.length).toBeGreaterThan(calls);
 });
 
-it("resolves the worker platform from the chosen operating system", async () => {
+it("rechecks only backends that are not ready and never probes configured ones", async () => {
+  const { discover, runCommand } = fixture();
+  const profiles = { mine: { provider: "crabbox", settings: { provider: "aws" } } };
+  await discover({ profiles });
+  expect(doctorCalls(runCommand).toSorted()).toEqual(["daytona", "hetzner"]);
+  await discover({ profiles });
+  expect(doctorCalls(runCommand).toSorted()).toEqual(["daytona", "daytona", "hetzner"]);
+});
+
+it("materializes the chosen operating system and machine into the saved profile", async () => {
   const { discover } = fixture();
   const aws = (await discover({ profiles: {} }))[0]!;
-  expect(aws.resolveNodeRuntimeTarget?.({})).toEqual({ platform: "linux" });
-  expect(aws.resolveNodeRuntimeTarget?.({ os: "macos" })).toEqual({ platform: "darwin" });
+  expect(aws.resolveSelection?.({})).toEqual({
+    profile: aws.profile,
+    nodeRuntimeTarget: { platform: "linux" },
+  });
+  expect(aws.resolveSelection?.({ os: "macos", machine: "small" })).toEqual({
+    profile: {
+      ...aws.profile,
+      settings: { ...aws.profile.settings, target: "macos", class: "small" },
+    },
+    nodeRuntimeTarget: { platform: "darwin" },
+  });
+  expect(aws.resolveSelection?.({ machine: "standard" })?.profile.settings).toMatchObject({
+    target: "linux",
+    class: "standard",
+  });
 });

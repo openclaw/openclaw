@@ -424,10 +424,13 @@ it("refuses a backend Crabbox reports as not ready without writing config", asyn
   );
 });
 
-it("resolves the install for the chosen operating system and machine", async () => {
-  const resolveNodeRuntimeTarget = vi.fn(({ os }: { os?: string }) => ({
-    platform: os === "macos" ? "darwin" : "linux",
-  }));
+it("saves the profile materialized for the chosen operating system and machine", async () => {
+  const macProfile = {
+    provider: "crabbox",
+    install: "npm" as const,
+    settings: { provider: "aws", target: "macos", class: "mac" },
+  };
+  const resolveSelection = vi.fn(() => ({ profile: macProfile }));
   vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
     {
       ...suggested,
@@ -439,13 +442,13 @@ it("resolves the install for the chosen operating system and machine", async () 
         { id: "linux", label: "Linux", default: true },
         { id: "macos", label: "macOS" },
       ],
-      resolveNodeRuntimeTarget,
+      resolveSelection,
     },
   ]);
   const { options, respond } = adoptById("aws", { os: "macos", machine: "mac" });
   await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
-  expect(resolveNodeRuntimeTarget).toHaveBeenCalledWith({ os: "macos", machine: "mac" });
-  expect(storedConfig.cloudWorkers?.profiles?.aws?.settings).toEqual({ provider: "aws" });
+  expect(resolveSelection).toHaveBeenCalledWith({ os: "macos", machine: "mac" });
+  expect(storedConfig.cloudWorkers?.profiles?.aws).toEqual(macProfile);
   expect(respond).toHaveBeenCalledWith(
     true,
     { profile: expect.objectContaining({ id: "aws" }) },
@@ -453,29 +456,50 @@ it("resolves the install for the chosen operating system and machine", async () 
   );
 });
 
+it("decides the legacy suggestion from every backend, not only the listed 64", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    suggested,
+    ...Array.from({ length: 63 }, (_, index) => ({
+      ...suggested,
+      id: `down-${index}`,
+      unavailableReason: "not ready",
+    })),
+    { ...suggested, id: "hetzner" },
+  ]);
+  const { options, respond } = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(respond.mock.calls[0]?.[1]).not.toHaveProperty("suggestedProfile");
+});
+
 it.each([
   { os: "windows/normal", machine: undefined },
   { os: "linux", machine: "mac" },
-])("refuses a choice discovery no longer offers ($os, $machine)", async (selection) => {
-  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
-    {
-      ...suggested,
-      machines: [
-        { id: "tiny", label: "tiny", os: "linux" },
-        { id: "mac", label: "mac", os: "macos" },
-      ],
-      operatingSystems: [
-        { id: "linux", label: "Linux", default: true },
-        { id: "macos", label: "macOS" },
-      ],
-    },
-  ]);
-  const { options, respond } = adoptById("aws", selection);
-  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
-  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
-});
+  { os: "macos", machine: "mac", disabled: true },
+])(
+  "refuses a choice discovery no longer offers ($os, $machine)",
+  async ({ disabled, ...selection }) => {
+    vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+      {
+        ...suggested,
+        machines: [
+          { id: "tiny", label: "tiny", os: "linux" },
+          { id: "mac", label: "mac", os: "macos" },
+        ],
+        operatingSystems: [
+          { id: "linux", label: "Linux", default: true },
+          disabled
+            ? { id: "macos", label: "macOS", disabledReason: "No macOS capacity" }
+            : { id: "macos", label: "macOS" },
+        ],
+      },
+    ]);
+    const { options, respond } = adoptById("aws", selection);
+    await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+    expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST" }),
+    );
+  },
+);
