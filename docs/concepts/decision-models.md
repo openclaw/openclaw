@@ -174,6 +174,13 @@ An unset agent override inherits the global default. An empty agent override
 disables decisions for that agent. An unset or empty global default leaves the
 role off. There is no automatic fallback to a conversational model.
 
+If the agent uses both chat and decisions, leave `modelProfile` on `"auto"` so
+each task can select its own defaults. A named profile must apply to the
+selected task and route. A chat-only profile stops decision preparation before
+the provider receives the evidence. Decision requests omit chat prompts and
+tools. An explicit `reasoning` option, including `"auto"`, takes precedence over
+the profile. If both omit it, the provider keeps its own behavior.
+
 For local setup verification, `openclaw onnx models` lists the presets and
 `openclaw onnx probe gliclass-edge-v3.0` runs a Choice, Score, and Boolean smoke
 evaluation after the model has been downloaded.
@@ -337,8 +344,9 @@ const outcome = await api.runtime.decisions.evaluate(
 The host selects the provider and model from the owning agent's configuration.
 `purpose` identifies the consumer operation; `rubricVersion` identifies its rubric
 in result provenance. They do not replace question instructions. Change the
-rubric version when its meaning changes. Omit `agentId` only when intentionally
-using global-default selection. Optional `assertCurrent` is the caller's own
+rubric version when its meaning changes. Pass `agentId` in a multi-agent setup
+so the host can prepare the selected agent's workspace. With one agent, omit
+`agentId` to use the global defaults. Optional `assertCurrent` is the caller's own
 authority check (for example a revocable data grant); the host re-runs it at every
 provider dispatch and retry, and a throw rejects the evaluation before more data
 leaves.
