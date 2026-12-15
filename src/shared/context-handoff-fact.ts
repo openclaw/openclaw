@@ -11,6 +11,8 @@ export type ContextHandoffFact = {
   omitted: number;
   /** `provider/model` of the reply that records it. */
   route: string;
+  /** The same model returned after its prompt cache expired, instead of a switch. */
+  idle?: true;
 };
 
 export function readContextHandoffFact(message: unknown): ContextHandoffFact | undefined {
@@ -31,5 +33,6 @@ export function readContextHandoffFact(message: unknown): ContextHandoffFact | u
     ...(typeof fact?.previousModel === "string" ? { previousModel: fact.previousModel } : {}),
     omitted,
     route: `${record.provider}/${record.model}`,
+    ...(fact?.idle === true ? { idle: true as const } : {}),
   };
 }

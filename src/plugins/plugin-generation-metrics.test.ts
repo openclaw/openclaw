@@ -29,7 +29,7 @@ it.each(["host", "worker"] as const)(
       [path.join(root, "index.cjs"), "exports.value = 42;"],
       [path.join(dependency, "package.json"), '{"name":"fixture-dependency","main":"index.cjs"}'],
       [path.join(dependency, "index.cjs"), "exports.value = 7;"],
-      [path.join(dependency, "data.txt"), "retained fixture bytes"],
+      [path.join(dependency, "data.txt"), "X".repeat(256 * 1024)],
     ];
     for (const [filename, content] of files) {
       fs.writeFileSync(filename, content);
@@ -62,7 +62,7 @@ it.each(["host", "worker"] as const)(
               packageFiles: 2 * capturePasses,
               dependencyFiles: 3 * capturePasses,
               originalBytes: bytes,
-              copiedBytes: bytes * capturePasses,
+              copiedBytes: bytes,
               receiptPasses: capturePasses,
               receiptFileReads: files.length * capturePasses,
               receiptReadBytes: bytes * capturePasses,

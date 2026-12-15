@@ -684,6 +684,8 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - A switch or fallback into Claude CLI, the Codex app-server or an ACP agent uses the same selection, without a model call, for the history a new native session is seeded with (Codex fits it to its remaining history allowance). A resumed Codex thread gets a view of only the messages it missed, sent whole when they fit; a resumed ACP session or Claude CLI session keeps its usual handling of missed messages. A native seed has no warm return of its own, because the native session keeps its own context. The reply to the seeded request records the view like a direct API reply, so a later new native session in the same run (a lost Claude CLI session or a replaced Codex thread) gets the same view, and a run that was served the whole history keeps its usual seed. ACP agents receive history as conversation text, so their view and any attachment text restored for it are sized by that text. Codex skips its fresh-thread compaction attempt for this seed.
 - Other CLI backends and custom context engines keep their own history handling. The Codex app-server and the direct API record the same route for the same provider and model, so changing only the runtime between them is not a switch.
 
+The same view serves a large session that returns to the same model after its prompt cache expired, when no idle summary can be applied. Its replies record the view as an idle handoff, and later turns keep it as they do after a switch. See [Idle summary](/reference/prompt-caching#idle-summary).
+
 The full transcript stays in the session.
 
 ## User-visible fallback notices

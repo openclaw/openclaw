@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -188,6 +189,38 @@ it("keeps scribe progress in the private store's database, not the vault", async
   await expect(
     tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
   ).rejects.toThrow(/private store/);
+});
+
+it("replays one claim call and gives an independent save its own receipt", async () => {
+  const { actions, attach, call, context, registeredTools, tool } = await registered();
+  const input = {
+    ...sourcedEvent,
+    expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
+    title: "Opening",
+    body: "The workshop opened.",
+    attribution: "Minutes",
+    evidence: [await attach("The workshop opened.", "Minutes")],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_create_claim", { ...input, ...extra }, callId)).value;
+  await expect(save("invalid", { requestId: "invalid" })).rejects.toMatchObject({
+    code: "INVALID_INPUT",
+  });
+  const first = await save("first");
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered")).toEqual(first);
+  context.toolBindings = {};
+  await expect(save("first", { body: "Changed." })).rejects.toThrow(/different payload/);
+  expect((await save("retry", { requestId: first.requestId })).id).toBe(first.id);
+  expect((await save("new")).id).not.toBe(first.id);
+  const request = { requestId: randomUUID() };
+  const saved = await save("original", request);
+  expect(await save("lost-receipt", request)).toEqual(saved);
+  const claim = registeredTools().find((t) => t.name === "knowledge_create_claim");
+  expect(Check(claim!.parameters, input)).toBe(true);
+  const schema = actions.get("create_claim").schema;
+  expect(Check(schema, { ...input, ...request })).toBe(true);
+  expect(Check(schema, input)).toBe(false);
 });
 
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {

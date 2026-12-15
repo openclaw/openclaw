@@ -155,6 +155,7 @@ describe("lazy core handler families", () => {
     const respond = await invoke("chat.abort", { sessionKey: 42 });
 
     expectInvalid(respond);
+    expect(optionalMediaRuntimesLoaded).not.toHaveBeenCalled();
   });
 
   it("loads agent identity without importing the agent run stack", async () => {

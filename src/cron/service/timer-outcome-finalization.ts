@@ -7,6 +7,7 @@ import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
+import type { CronJob } from "../types.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
@@ -23,6 +24,7 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
@@ -171,16 +173,17 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
-        const toMs = plan.job.state.nextRunAtMs;
-        const noticeIds = outcome.activeJobMarker?.deferredNoticeIds;
-        if (
-          toMs !== undefined &&
-          noticeIds &&
-          !outcome.request?.preserveCadence &&
-          !outcome.activeJobMarker?.scheduleMutated
-        ) {
+        const toMs = plan.nextOccurrenceAtMs ?? plan.job.state.nextRunAtMs;
+        const previous = outcome.job.state.nextRunAtMs;
+        let from: CronJob | ReadonlySet<string> | undefined =
+          outcome.activeJobMarker?.deferredNoticeIds;
+        if (outcome.request?.preserveCadence) {
+          const recovered = outcome.status === "ok" && previous !== undefined;
+          from = recovered && toMs !== undefined && toMs < previous ? outcome.job : undefined;
+        }
+        if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
           try {
-            await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, noticeIds, toMs);
+            await rescheduleDeferredNotices(state, plan.job, from, toMs);
           } catch (error) {
             state.deps.log.warn(
               { jobId: plan.job.id, err: String(error) },
