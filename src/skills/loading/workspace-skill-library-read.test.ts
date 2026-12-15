@@ -140,6 +140,7 @@ it("prepares cold and warm pinned commands without parent SQL and preserves filt
         expect(commands.map((command) => command.skillName)).toEqual(["local", test.pin.name]);
         const selected = commands[1]!;
         expect(selected.description).toBe("Saved procedure");
+        expect(selected.librarySlug).toBe("guide");
         expect(selected.skillFile).toContain(`${path.sep}${test.pin.revision}${path.sep}`);
         expect(fs.readFileSync(selected.skillFile!, "utf8")).toBe(content);
       }

@@ -174,7 +174,10 @@ the skill's stable ID. Profile merges retain existing revision paths.
 
 Use the skill picker or returned command identity when invoking a managed
 skill. Different owners can use the same friendly name without one skill
-silently replacing another.
+silently replacing another. When no visible command or skill name matches
+exactly, `/skill <slug>` also resolves a managed skill by its import slug
+while exactly one visible skill carries that slug; on a collision, the
+generated command identity is the reliable way to invoke it.
 
 <Warning>
 A shared Gateway remains [one trust domain](/start/multiplayer#one-trust-boundary).
@@ -323,7 +326,12 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+referenced `SKILL.md` before acting. A Skill Library import slug also works as
+a `$<slug>` reference alias, but only as a fallback when no visible command or
+skill name eligible for `$` references matches exactly, and while exactly one
+visible skill carries the slug (a `$` reference needs at least one lowercase
+letter in the name, matching the existing reference grammar); on a collision,
+the generated command identity is the reliable way to invoke it. Turning off a bundled or workspace skill for one
 chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
 A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
