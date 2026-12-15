@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { setInternalSteeringPreparation } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
@@ -468,6 +469,37 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (canInject && !canInject()) {
             throw new MessageInjectionClosedError();
           }
+          const prepareQueuedMessage = userTurnTranscriptRecorder?.prepareQueuedMessage;
+          if (prepareQueuedMessage) {
+            setInternalSteeringPreparation(message, async (signal, batchStartedAt) => {
+              const refresh = await prepareQueuedMessage(signal, batchStartedAt);
+              if (!refresh?.edited) {
+                return refresh?.finish;
+              }
+              try {
+                const original = message.content;
+                const prepared = await userTurnTranscriptRecorder?.resolveMessage();
+                message.content = this.createUserMessage(
+                  annotateInterSessionPromptText(refresh.edited.prompt, prepared?.provenance),
+                  images,
+                ).content;
+                return (accepted: boolean) => {
+                  refresh.finish(accepted);
+                  if (!accepted) {
+                    message.content = original;
+                  } else if (prepared && userTurnTranscriptRecorder) {
+                    attachRuntimeUserTurnTranscriptContext(message, {
+                      message: prepared,
+                      recorder: userTurnTranscriptRecorder,
+                    });
+                  }
+                };
+              } catch (error) {
+                refresh.finish(false);
+                throw error;
+              }
+            });
+          }
           notify = this.queueSteer(message, expandedText);
           onAccepted?.();
         });
@@ -511,7 +543,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
     currentInboundContext?: CurrentInboundPromptContext,
-  ): AgentMessage {
+  ): PersistedUserTurnMessage {
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
       images,
