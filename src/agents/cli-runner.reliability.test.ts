@@ -1806,6 +1806,16 @@ describe("runCliAgent reliability", () => {
       label: "external user",
       provenance: { kind: "external_user", sourceChannel: "telegram" },
     },
+    {
+      // Execution-only inputs keep the hook's existing shape: provenance only,
+      // no `display: false` override (see buildCliHookUserMessage).
+      label: "cron execution",
+      provenance: { kind: "internal_system", sourceTool: "cron_execution" },
+    },
+    {
+      label: "session state notice",
+      provenance: { kind: "internal_system", sourceTool: "session_state" },
+    },
   ] as const)(
     "passes $label input provenance on the agent_end user message",
     async ({ provenance }) => {

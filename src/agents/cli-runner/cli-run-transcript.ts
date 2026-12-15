@@ -83,6 +83,10 @@ export function buildCliHookUserMessage(
   prompt: string,
   inputProvenance?: InputProvenance,
 ): Extract<AgentMessage, { role: "user" }> {
+  // Keep the hook message additive: attach typed provenance without applying the
+  // transcript's `display: false` policy. `agent_end` previously delivered these
+  // inputs without a display override, so changing it here would alter the
+  // existing hook visibility contract for display-aware consumers.
   return applyInputProvenanceToUserMessage(
     {
       role: "user",
@@ -90,6 +94,7 @@ export function buildCliHookUserMessage(
       timestamp: Date.now(),
     },
     inputProvenance,
+    "additive",
   );
 }
 

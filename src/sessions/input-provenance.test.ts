@@ -103,6 +103,20 @@ it.each(["cron_execution", "session_state"])(
   },
 );
 
+it.each(["cron_execution", "session_state"])(
+  "attaches %s provenance without a display override under the additive policy",
+  (sourceTool) => {
+    const execution = { kind: "internal_system", sourceTool } as const;
+    const message = { role: "user", content: "Check the queue.", timestamp: 1 } as const;
+    expect(applyInputProvenanceToUserMessage(message, execution, "additive")).toEqual({
+      ...message,
+      provenance: execution,
+    });
+    const recorded = { ...message, provenance: execution };
+    expect(applyInputProvenanceToUserMessage(recorded, undefined, "additive")).toBe(recorded);
+  },
+);
+
 it.each([
   ["internal_system", "cron_execution", true],
   ["external_user", "cron_execution", false],

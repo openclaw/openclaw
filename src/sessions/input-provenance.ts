@@ -155,9 +155,21 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
   return provenance;
 }
 
+/**
+ * Visibility policy for {@link applyInputProvenanceToUserMessage}.
+ *
+ * - `transcript` (default): mirror persisted transcript presentation, hiding
+ *   execution-only inputs (`internal plugin wake`, `cron_execution`,
+ *   `session_state`) from display-aware consumers.
+ * - `additive`: attach provenance only. Used where the consumer already had a
+ *   fixed message shape and changing `display` would alter an existing contract.
+ */
+export type InputProvenanceVisibilityPolicy = "transcript" | "additive";
+
 export function applyInputProvenanceToUserMessage<T extends AgentMessage>(
   message: T,
   inputProvenance: InputProvenance | undefined,
+  visibility: InputProvenanceVisibilityPolicy = "transcript",
 ): T {
   if ((message as { role?: unknown }).role !== "user") {
     return message;
@@ -168,9 +180,10 @@ export function applyInputProvenanceToUserMessage<T extends AgentMessage>(
     return message;
   }
   const hideExecutionInput =
-    isInternalPluginEvent(provenance) ||
-    isCronExecutionInputProvenance(provenance) ||
-    (provenance.kind === "internal_system" && provenance.sourceTool === "session_state");
+    visibility === "transcript" &&
+    (isInternalPluginEvent(provenance) ||
+      isCronExecutionInputProvenance(provenance) ||
+      (provenance.kind === "internal_system" && provenance.sourceTool === "session_state"));
   if (existing && (!hideExecutionInput || Reflect.get(message, "display") === false)) {
     return message;
   }
