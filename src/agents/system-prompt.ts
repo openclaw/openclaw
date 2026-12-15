@@ -22,7 +22,7 @@ import { LruCache } from "../infra/lru-cache.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
-  buildMinimalMemoryPromptSection,
+  buildWorkspaceMemoryPromptSection,
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
@@ -377,12 +377,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     sandboxed: sandboxedRuntime,
     projectKey: params.projectKey,
   };
-  const memorySection =
-    params.includeMemorySection === false
-      ? []
-      : isMinimal
-        ? buildMinimalMemoryPromptSection(memoryParams)
-        : buildMemoryPromptSection(memoryParams, params.preparedMemoryPrompt);
+  const memorySection = [
+    ...(!isMinimal && params.includeMemorySection !== false
+      ? buildMemoryPromptSection(memoryParams, params.preparedMemoryPrompt)
+      : []),
+    ...buildWorkspaceMemoryPromptSection(memoryParams),
+  ];
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({

@@ -77,6 +77,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   sessionKey: string;
   sessionAgentId: string;
   tools: readonly CodexDynamicToolSpec[];
+  nativeFileTools: readonly string[];
   ringZeroActive: boolean;
   sandboxed?: boolean;
 }): Promise<CodexWorkspaceBootstrapContext> {
@@ -130,7 +131,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
         embeddedAgentLog.warn("failed to prepare codex memory recall instructions", { error }),
       memoryTools: injectOpenClawContext
         ? {
-            toolNames: [...availableToolNames],
+            toolNames: [...availableToolNames, ...params.nativeFileTools],
             citationsMode: params.params.config?.memory?.citations,
             sandboxed: params.sandboxed,
           }

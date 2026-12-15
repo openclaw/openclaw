@@ -91,7 +91,7 @@ function captureCapability(
   assert(captured?.promptBuilder && captured.runtime, "Expected memory capability");
   return {
     promptBuilder: captured.promptBuilder,
-    minimalPromptBuilder: captured.minimalPromptBuilder,
+    workspacePromptBuilder: captured.workspacePromptBuilder,
     runtime: captured.runtime,
     tools: registerTool.mock.calls,
     services,
@@ -153,12 +153,13 @@ describe("buildPromptSection", () => {
         agents: { entries: { main: {} } },
         memory: { search: { enabled } },
       };
-      const { promptBuilder } = captureCapability({
+      const { workspacePromptBuilder } = captureCapability({
         config,
         runtime: hostRuntimeWithConfig(() => config),
       });
+      assert(workspacePromptBuilder);
       const prompt = (projectKey?: string) =>
-        promptBuilder({
+        workspacePromptBuilder({
           availableTools: new Set(["memory_search", "memory_get"]),
           agentId: "main",
           projectKey,
@@ -261,25 +262,25 @@ describe("memory-core plugin runtime registration", () => {
     vi.clearAllMocks();
   });
 
-  it("guides file writes without loading search config when recall tools are absent", () => {
+  it("guides file writes without loading search config", () => {
     const current = vi.fn(() => {
       throw new Error("runtime config must remain lazy");
     });
-    const { promptBuilder, minimalPromptBuilder } = captureCapability({
+    const { promptBuilder, workspacePromptBuilder } = captureCapability({
       runtime: hostRuntimeWithConfig(current),
     });
 
     expect(promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
-    const readOnly = promptBuilder({ availableTools: new Set(["read"]) }).join("\n");
+    assert(workspacePromptBuilder);
+    const readOnly = workspacePromptBuilder({ availableTools: new Set(["read"]) }).join("\n");
     expect(readOnly).toContain("MEMORY.md only in direct chats");
     expect(readOnly).not.toContain("memory/YYYY-MM-DD.md");
-    const prompt = promptBuilder({ availableTools: new Set(["write"]) }).join("\n");
+    const prompt = workspacePromptBuilder({
+      availableTools: new Set(["write", "memory_search"]),
+    }).join("\n");
     expect(prompt).toContain("memory/YYYY-MM-DD.md");
     expect(prompt).toContain("MEMORY.md only in direct chats");
     expect(prompt).not.toContain("memory_search");
-    expect(
-      minimalPromptBuilder?.({ availableTools: new Set(["write", "memory_search"]) }).join("\n"),
-    ).toBe(prompt);
     expect(current).not.toHaveBeenCalled();
   });
 
@@ -390,12 +391,9 @@ describe("memory-core plugin runtime registration", () => {
       markMemoryIndexingLive("main");
       markMemoryIndexingLive("research");
       const config = indexConfig(owner);
-      const { tools, services, backgroundTasks, context, promptBuilder } = captureCapability({
-        config,
-      });
-      expect(
-        promptBuilder({ availableTools: new Set(["write"]), projectKey: "github.com/org/repo" }),
-      ).toEqual([]);
+      const { tools, services, backgroundTasks, context, workspacePromptBuilder } =
+        captureCapability({ config });
+      expect(workspacePromptBuilder).toBeUndefined();
       for (const service of services) {
         await service.start(context);
       }

@@ -311,17 +311,13 @@ export default definePluginEntry({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
-      minimalPromptBuilder: buildMemoryFileInstructions,
+      ...(memorySlotSelected ? { workspacePromptBuilder: buildMemoryFileInstructions } : {}),
       promptBuilder: (params) => {
-        if (!memorySlotSelected) {
-          return [];
-        }
-        const fileInstructions = buildMemoryFileInstructions(params);
         if (
-          !params.availableTools.has("memory_search") &&
-          !params.availableTools.has("memory_get")
+          !memorySlotSelected ||
+          (!params.availableTools.has("memory_search") && !params.availableTools.has("memory_get"))
         ) {
-          return fileInstructions;
+          return [];
         }
         const liveConfig = api.runtime.config?.current ? api.runtime.config.current() : api.config;
         const context = resolveMemoryToolContext({
@@ -330,7 +326,7 @@ export default definePluginEntry({
           agentId: params.agentId,
           agentSessionKey: params.agentSessionKey,
         });
-        return [...(context ? buildMemoryPromptSection(params) : []), ...fileInstructions];
+        return context ? buildMemoryPromptSection(params) : [];
       },
       flushPlanResolver: buildMemoryFlushPlan,
       runtime: memoryRuntime,

@@ -810,20 +810,18 @@ describe("buildAttemptSystemPrompt", () => {
     },
   );
 
-  it("keeps minimal file guidance when a context engine assembles history", async () => {
+  it("keeps file guidance when a context engine assembles history", async () => {
     registerMemoryCapability("test-memory", {
-      promptBuilder: () => ["Full recall instructions"],
-      minimalPromptBuilder: ({ availableTools }) =>
+      promptBuilder: () => ["Full recall"],
+      workspacePromptBuilder: ({ availableTools }) =>
         availableTools.has("write") ? ["File save instructions"] : [],
     });
-    const { prepared } = await preparePermissionPrompt({
-      attemptOverrides: {
-        sessionKey: "agent:main:subagent:writer",
-        promptMode: "minimal",
-        contextEngine: createContextEngine(),
-      },
-    });
-    expectText(prepared.systemPromptText, ["File save instructions"], ["Full recall instructions"]);
+    for (const promptMode of ["minimal", "full"] as const) {
+      const { prepared } = await preparePermissionPrompt({
+        attemptOverrides: { promptMode, contextEngine: createContextEngine() },
+      });
+      expectText(prepared.systemPromptText, ["File save instructions"], ["Full recall"]);
+    }
   });
 
   it("leaves project annotation guidance to the selected memory plugin", async () => {

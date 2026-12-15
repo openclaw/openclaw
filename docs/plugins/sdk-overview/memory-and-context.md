@@ -38,10 +38,10 @@ engine unchanged, and tries that engine again on the next logical turn.
 ## Memory embedding adapters
 
 - `registerMemoryCapability` is the exclusive memory-plugin API.
-- Use `promptBuilder` for full memory instructions. For minimal prompts such as
-  subagent turns, the selected plugin can provide `minimalPromptBuilder` with
-  only the guidance needed for the available tools. Minimal prompts skip the
-  full builder, recall supplements and asynchronous preparation.
+- Use `promptBuilder` for recall instructions. The selected plugin can supply
+  `workspacePromptBuilder` for workspace guidance that also applies to minimal
+  turns and turns where a context engine handles recall. Minimal prompts skip
+  the recall builder, supplements and asynchronous preparation.
 - A selected memory plugin may omit `capability.runtime`, including when it
   handles memory through its own hooks. The Memory settings page reports absent
   host search support neutrally; this does not assess other memory integrations.
