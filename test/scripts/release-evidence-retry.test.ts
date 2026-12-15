@@ -59,6 +59,36 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
+  it("resumes only the pinned workflow GET after quota reset and verifies the blob", () => {
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    const sha = "a".repeat(40);
+    const path = ".github/workflows/ci.yml";
+    const response = {
+      type: "file",
+      encoding: "base64",
+      path,
+      size: 5,
+      content: "aGVsbG8=",
+      sha: "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+    };
+    const client = createReleaseEvidenceClient("openclaw/openclaw");
+    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    transport.read
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("HTTP 429"), {
+          stdout:
+            "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 2\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000007\r\n\r\n{}",
+        });
+      })
+      .mockReturnValueOnce("HTTP/2.0 200 OK\r\n\r\n" + JSON.stringify(response));
+    expect(client.getWorkflowSource(sha, path)).toBe("hello");
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([7000]);
+    const args = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`, "--include"];
+    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([args, args]);
+    transport.read.mockReturnValueOnce(JSON.stringify({ ...response, sha }));
+    expect(() => client.getWorkflowSource(sha, path)).toThrow("blob mismatch");
+  });
+
   it("reads a complete fresh artifact inventory once per authentication", () => {
     let artifacts = Array.from({ length: 101 }, (_, index) => ({ id: index + 1 }));
     transport.read.mockImplementation((_bin: string, args: string[]) => {

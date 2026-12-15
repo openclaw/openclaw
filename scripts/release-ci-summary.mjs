@@ -33,6 +33,7 @@ import {
 import {
   classifyReleaseGhTransportError,
   evidenceReadRetryDelay,
+  releaseEvidenceRead,
   compareReleaseJobsByName,
   composeReleaseChildAttemptEvidence,
   matchesReleaseChildAttemptEvidence,
@@ -190,25 +191,28 @@ export function runReleaseCiGh(args, params = {}) {
   const execFileSyncImpl = params.execFileSyncImpl ?? execFileSync;
   const timeoutMs = params.timeoutMs ?? GH_COMMAND_TIMEOUT_MS;
   const stdio = params.stdio ?? ["ignore", "pipe", "pipe"];
+  const read = releaseEvidenceRead(args);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return execGhRead(
-        args,
-        {
-          encoding: "utf8",
-          killSignal: "SIGKILL",
-          maxBuffer: 64 * 1024 * 1024,
-          stdio,
-          timeout: timeoutMs,
-        },
-        { execFileSyncImpl },
+      return read.body(
+        execGhRead(
+          read.args,
+          {
+            encoding: "utf8",
+            killSignal: "SIGKILL",
+            maxBuffer: 64 * 1024 * 1024,
+            stdio,
+            timeout: timeoutMs,
+          },
+          { execFileSyncImpl },
+        ),
       );
     } catch (error) {
       Atomics.wait(
         new Int32Array(new SharedArrayBuffer(4)),
         0,
         0,
-        evidenceReadRetryDelay(args, error, attempt),
+        read.quotaDelay(error, attempt) ?? evidenceReadRetryDelay(args, error, attempt),
       );
     }
   }

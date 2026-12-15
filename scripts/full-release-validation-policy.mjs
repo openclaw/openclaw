@@ -475,6 +475,39 @@ export function classifyReleaseGhTransportError(error) {
   return TRANSIENT_GH_TRANSPORT_PATTERN.test(text) ? "transient" : "ambiguous";
 }
 
+// Only immutable Contents GETs may wait for quota. Never replay a mutation,
+// mutable lookup, or an entire verification after a partial read.
+export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
+  const pinned =
+    args.length === 2 &&
+    args[0] === "api" &&
+    /^repos\/[^/]+\/[^/]+\/contents\/[\w./-]+\?ref=[a-f0-9]{40}$/u.test(args[1]);
+  return {
+    args: pinned ? [...args, "--include"] : args,
+    body(output) {
+      return pinned && output.startsWith("HTTP/")
+        ? output.replace(/^HTTP\/\d+(?:\.\d+)? 200\b[^]*?\r?\n\r?\n/u, "")
+        : output;
+    },
+    quotaDelay(error, attempt) {
+      if (!pinned) {
+        return undefined;
+      }
+      const now = Date.now();
+      const retryAt = releaseGhRateLimitRetryAt(error, now, attempt);
+      if (retryAt === undefined) {
+        return undefined;
+      }
+      const timing = `${args[1]} quota unavailable; retry at ${new Date(retryAt).toISOString()}`;
+      if (attempt >= 3 || retryAt >= deadlineMs) {
+        throw new Error(`${timing} (evidence read budget exhausted)`);
+      }
+      console.error(timing);
+      return retryAt - now;
+    },
+  };
+}
+
 export function evidenceReadRetryDelay(args, error, attempt) {
   const isGet =
     args[0] === "api" &&

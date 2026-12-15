@@ -98,6 +98,14 @@ export interface ReleaseChildSpec {
 }
 export type ReleaseGhTransportErrorClass = "ambiguous" | "hard" | "transient";
 export function classifyReleaseGhTransportError(error: unknown): ReleaseGhTransportErrorClass;
+export function releaseEvidenceRead(
+  args: readonly string[],
+  deadlineMs?: number,
+): {
+  args: readonly string[];
+  body(output: string): string;
+  quotaDelay(error: unknown, attempt: number): number | undefined;
+};
 export function evidenceReadRetryDelay(
   args: readonly string[],
   error: unknown,
