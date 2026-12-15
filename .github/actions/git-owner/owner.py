@@ -528,6 +528,7 @@ def checkout_harness(sha):
     )
     linux_node_scripts = (
         *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+        "scripts/ci-install-ui-media.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
     )
     if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):
