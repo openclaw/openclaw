@@ -535,6 +535,9 @@ try {
             $script:PublicationFails = $false
             $null = Main
             if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
+            Remove-Item -LiteralPath $npmShim, $npmPowerShellShim, $npmShellShim
+            $null = Main
+            if ($script:InstallExitCode -or $script:RefreshReached -or !(Test-Path $npmEntry)) { throw 'Git repair removed an npm package installed without shims' }
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
             $script:SavedPath = $env:Path = "$script:NpmPrefix;$gitBin"
             $script:OlderCheckout = $true

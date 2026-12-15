@@ -2479,6 +2479,16 @@ function Get-OpenClawNpmPrefix {
     }
 }
 
+function Test-PreviousNpmBackup {
+    param([string]$Prefix)
+    $launcher = Join-Path $Prefix "node_modules/openclaw/openclaw.mjs"
+    if (!(Test-Path -LiteralPath (Split-Path -Parent $launcher) -PathType Container -ErrorAction SilentlyContinue)) { return $false }
+    foreach ($backup in Get-ChildItem -LiteralPath $Prefix -Filter ".openclaw-shim-backup-*.cmd" -File -Force -ErrorAction SilentlyContinue) {
+        if (Test-NpmOpenClawCmdShim -Path $backup.FullName -ExpectedLauncher $launcher) { return $true }
+    }
+    return $false
+}
+
 function Test-IncompleteNpmPrefix {
     param([string]$Prefix)
     if (-not (Test-Path -LiteralPath (Join-Path $prefix "node_modules/openclaw/package.json") -PathType Leaf)) { return $false }
@@ -2486,12 +2496,12 @@ function Test-IncompleteNpmPrefix {
     $remaining = @($commands | ForEach-Object { Join-Path $prefix $_ } | Where-Object { Test-Path -LiteralPath $_ })
     if ($remaining.Count -eq $commands.Count) { return $false }
     if ($remaining.Count) {
-        Write-Host "[!] Git switch incomplete. Some npm command files are missing. If openclaw already uses Git, move the listed files somewhere safe. Otherwise, restore the missing npm command files first. Retry with the same Git directory." -ForegroundColor Yellow
+        Write-Host "[!] Git switch incomplete. Some npm command files are missing. If Git is selected and the installer saved a batch launcher here, move the listed files somewhere safe. Otherwise, restore the missing npm command files first. Retry with the same Git directory." -ForegroundColor Yellow
         foreach ($file in $remaining) { Write-Host "  $file" }
         Fail-Install
         return $false
     }
-    return $true
+    return Test-PreviousNpmBackup -Prefix $Prefix
 }
 
 function Assert-GitCheckoutOutsideNpm {
@@ -2720,14 +2730,7 @@ function Switch-OpenClawToGit {
                     Get-NpmGlobalBinCandidates -NpmPrefix $env:npm_config_prefix
                     foreach ($directory in ("$(Get-SavedWindowsPath);$env:Path" -split ";" | Select-Object -Unique)) {
                         if (!$directory -or ![IO.Path]::IsPathRooted($directory)) { continue }
-                        $launcher = Join-Path $directory "node_modules/openclaw/openclaw.mjs"
-                        if (!(Test-Path -LiteralPath (Split-Path -Parent $launcher) -PathType Container -ErrorAction SilentlyContinue)) { continue }
-                        foreach ($backup in Get-ChildItem -LiteralPath $directory -Filter ".openclaw-shim-backup-*.cmd" -File -Force -ErrorAction SilentlyContinue) {
-                            if (Test-NpmOpenClawCmdShim -Path $backup.FullName -ExpectedLauncher $launcher) {
-                                $directory
-                                break
-                            }
-                        }
+                        if (Test-PreviousNpmBackup -Prefix $directory) { $directory }
                     }
                 }
                 foreach ($candidate in $candidates) {
