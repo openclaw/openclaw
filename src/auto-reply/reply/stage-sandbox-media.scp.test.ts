@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, globSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -425,6 +425,44 @@ describe("stageSandboxMedia SCP", () => {
         );
         expect(log.mock.calls.flat().join("\n")).not.toContain(reason.message);
         expect([params.ctx, params.sessionCtx]).toEqual(before);
+      });
+    },
+  );
+
+  it.each([".gitignore", "input-note.txt"])(
+    "cleans up only unfinished host staging when stopped after writing %s",
+    async (stopAfter) => {
+      await withOpenClawTestState({ label: "host-copy-cancel" }, async (state) => {
+        const source = await state.writeText("media/inbound/note.txt", "keep this");
+        const ctx: RuntimeMsgContext = { media: [{ path: source }] };
+        const controller = new AbortController();
+        const reason = new Error("stop during first upload");
+        const cwd = getMediaDir();
+        const before = await fs.readdir(cwd);
+        const pattern = "turn-input-*/media/inbound/openclaw-staged-*/";
+        await expect(
+          stageSandboxMedia({
+            ctx,
+            sessionCtx: structuredClone(ctx),
+            cfg: {},
+            sessionKey: "agent:main:host-stop",
+            workspaceDir: state.workspaceDir,
+            abortSignal: controller.signal,
+            assertCurrent() {
+              if (globSync(pattern + stopAfter, { cwd }).length) {
+                controller.abort(reason);
+              }
+            },
+          }),
+        ).rejects.toBe(reason);
+        expect(ctx.media).toEqual([{ path: source }]);
+        if (stopAfter === ".gitignore") {
+          expect(await fs.readdir(cwd)).toEqual(before);
+        } else {
+          const [copy] = globSync(pattern + stopAfter, { cwd });
+          expect(await fs.readFile(path.join(cwd, copy!), "utf8")).toBe("keep this");
+          expect(globSync(pattern + ".gitignore", { cwd })).toHaveLength(1);
+        }
       });
     },
   );
