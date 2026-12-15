@@ -558,7 +558,9 @@ export function createAgentEventHandler({
                     ? errorMessage
                     : publicNotice
                       ? stripProviderErrorDetails(errorMessage)
-                      : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
+                      : typeof evt.data.errorNotice === "string"
+                        ? stripProviderErrorDetails(evt.data.errorNotice)
+                        : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),

@@ -49,9 +49,9 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import {
   isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
-import { RUN_FAILURE_FALLBACK_SUMMARY } from "../shared/run-failure-notice.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -249,7 +249,7 @@ function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
     const externalError = (text: string) =>
       job?.payload.kind === "agentTurn"
-        ? RUN_FAILURE_FALLBACK_SUMMARY
+        ? renderProviderErrorWithoutDetails(text)
         : stripProviderErrorDetails(text);
     evt = {
       ...evt,
@@ -497,7 +497,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
             ? (params.payload.text ?? "")
             : params.job.payloadKind === "agentTurn"
-              ? RUN_FAILURE_FALLBACK_SUMMARY
+              ? renderProviderErrorWithoutDetails(params.payload.text ?? "")
               : stripProviderErrorDetails(params.payload.text ?? ""),
           runAtMs: params.runAtMs,
         },

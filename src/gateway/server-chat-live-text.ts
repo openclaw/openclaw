@@ -234,9 +234,13 @@ export function prepareAgentWirePayload(
     }
     if (!includeProviderDetails) {
       const data = { ...payload.data };
+      const safeNotice =
+        typeof data.errorNotice === "string"
+          ? stripProviderErrorDetails(data.errorNotice)
+          : undefined;
       for (const field of ["error", "errorNotice"] as const) {
         if (typeof data[field] === "string") {
-          data[field] = renderProviderErrorWithoutDetails(data[field], observation);
+          data[field] = safeNotice ?? renderProviderErrorWithoutDetails(data[field], observation);
         }
       }
       if (observation) {

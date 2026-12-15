@@ -687,7 +687,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
             messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
           };
           setRuntimeConfigSnapshot(cfg);
-          const expected = enabled === false ? "Your request couldn't be completed." : detail;
+          const expected =
+            enabled === false
+              ? detail.startsWith("Failed.")
+                ? "Failed."
+                : "Your request couldn't be completed."
+              : detail;
           const job = createCompletionWebhookJob();
           job.state.lastError = detail;
           const evt = {
