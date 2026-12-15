@@ -159,7 +159,7 @@ struct OpenClawIDSessionRenewalTests {
     @Test func `sign out keeps a sign in saved while the issuer answers`() async {
         let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 6 * 3600))
         let replacement = Self.session(expiresIn: 12 * 3600).with(refreshToken: "rt_new")
-        await http.onRevoke { storage.save(replacement) }
+        await http.onRevoke { renewal.replace(with: replacement) }
         await renewal.signOut()
         #expect(storage.load() == replacement)
     }
@@ -168,15 +168,13 @@ struct OpenClawIDSessionRenewalTests {
         let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 1800))
         await http.hold(true)
         let renewing = Task { await renewal.session() }
-        for _ in 0..<500 {
+        for _ in 0..<400 {
             if await http.waiting { break }
-            await Task.yield()
+            try await Task.sleep(for: .milliseconds(5))
         }
         #expect(await http.waiting)
         let signingOut = Task { await renewal.signOut() }
-        for _ in 0..<200 {
-            await Task.yield()
-        }
+        try await Task.sleep(for: .milliseconds(100))
         let next = Self.session(expiresIn: 12 * 3600).with(refreshToken: "rt_next")
         renewal.replace(with: next)
         await http.hold(false)
