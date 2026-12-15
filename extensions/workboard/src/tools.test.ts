@@ -511,6 +511,7 @@ describe("workboard tools", () => {
     for (const [name, result] of Object.entries(results)) {
       expect(result.card, name).toMatchObject({ id: card.id, title: "Long-lived card" });
       expect(JSON.stringify(result).length, name).toBeLessThan(1000);
+      expect(JSON.stringify(result), name).not.toContain(token);
     }
     const saved = expectDefined(await store.get(card.id), "saved card");
     expect(results.comment.commentId).toBe(saved.metadata?.comments?.at(-1)?.id);
@@ -644,7 +645,7 @@ describe("workboard tools", () => {
       status: "review",
     });
     expect(released.card).toMatchObject({ status: "review" });
-    expect((released.card as { metadata?: { claim?: unknown } }).metadata?.claim).toBeUndefined();
+    expect((released.card as { claim?: unknown }).claim).toBeUndefined();
     const token = (await runTool(tools, "claim", { id: parent.id })).token as string;
     const pendingProof = await runTool(tools, "proof", {
       id: parent.id,

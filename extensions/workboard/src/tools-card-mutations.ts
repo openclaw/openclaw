@@ -15,7 +15,7 @@ type WorkboardCardMutation = (
 
 type WorkboardCardResult = (card: WorkboardCard) => Record<string, unknown>;
 
-const fullCardResult: WorkboardCardResult = (card) => ({ card: redactClaimToken(card) });
+const fullCardResult: WorkboardCardResult = (card) => ({ card });
 
 export function createWorkboardCardMutations(
   store: WorkboardStore,
@@ -40,7 +40,7 @@ export function createWorkboardCardMutations(
     (mutate: WorkboardCardMutation, requireClaim: boolean, result: WorkboardCardResult) =>
     async (_toolCallId: string, rawParams: unknown) => {
       const { record, id, scope } = await readParams(rawParams, requireClaim);
-      return jsonResult(result(await mutate(id, record, scope)));
+      return jsonResult(result(redactClaimToken(await mutate(id, record, scope))));
     };
   return {
     readScopedCardToolParams: (rawParams: unknown) => readParams(rawParams),
