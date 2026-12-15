@@ -297,7 +297,9 @@ describe("SQLite transcript archive worker", () => {
   it.each([
     { kind: "oversized", sessionId: `retry-committed-${"x".repeat(300)}` },
     { kind: "colon", sessionId: "cron:fixture" },
-  ])("publishes and retries $kind session archives", async ({ kind, sessionId }) => {
+    ...(process.platform === "win32" ? [{ kind: "drive-relative", sessionId: "fixture" }] : []),
+  ])("publishes and retries $kind session archives", async ({ kind, sessionId: id }) => {
+    const sessionId = kind === "drive-relative" ? path.parse(tempDir).root.slice(0, 2) + id : id;
     const target = await seed(sessionId, [event(sessionId, "retry pending export")]);
     const first = await deletion(target.sessionKey);
     expect(first.deleted).toBe(true);
@@ -315,11 +317,13 @@ describe("SQLite transcript archive worker", () => {
     await expect(listUsageCountedTranscriptStats("main", { storePath })).resolves.toEqual([
       expect.objectContaining({ sessionId }),
     ]);
-    const previousName = sessionId + archiveName.slice(archiveName.indexOf("."));
+    // Released Windows writers resolved a same-drive ID to an ordinary basename.
+    // Both that file and a POSIX literal could be linked just before a crash.
+    const previousName = id + archiveName.slice(archiveName.indexOf("."));
     const previousPath = path.join(path.dirname(archivePath), previousName);
-    const interrupted = kind === "colon" && process.platform !== "win32";
+    const interrupted =
+      kind === "drive-relative" || (kind === "colon" && process.platform !== "win32");
     const originalInode = fs.statSync(archivePath, { bigint: true }).ino;
-    // A released POSIX writer could link the literal file before recording publication.
     if (interrupted) {
       fs.renameSync(archivePath, previousPath);
     } else {

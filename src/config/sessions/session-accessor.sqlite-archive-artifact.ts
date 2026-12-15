@@ -35,6 +35,14 @@ function fitsLiteralArchiveId(sessionId: string): boolean {
   return Buffer.byteLength(sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES;
 }
 
+function isPortableArchiveComponent(component: string): boolean {
+  return (
+    !/[<>:"|?*]/u.test(component) &&
+    !containsAsciiControlCharacter(component) &&
+    !WINDOWS_DEVICE_NAME.test(component)
+  );
+}
+
 export function resolveSqliteTranscriptArchivePath(params: {
   archiveDirectory: string;
   generation?: string;
@@ -66,11 +74,7 @@ export function resolveSqliteTranscriptArchivePath(params: {
   if (fitsLiteralArchiveId(sessionId)) {
     const literal = /[/\\]/u.test(sessionId) ? pathFor(sessionId) : undefined;
     const component = literal ? path.basename(literal, suffix) : sessionId;
-    if (
-      !/[<>:"|?*]/u.test(component) &&
-      !containsAsciiControlCharacter(component) &&
-      !WINDOWS_DEVICE_NAME.test(component)
-    ) {
+    if (isPortableArchiveComponent(component)) {
       return literal ?? pathFor(component);
     }
   }
@@ -78,6 +82,7 @@ export function resolveSqliteTranscriptArchivePath(params: {
 }
 
 export function resolveRegisteredSqliteTranscriptArchiveName(params: {
+  archiveDirectory: string;
   createdAt: number;
   encoding: "identity" | "zstd";
   generation: string;
@@ -85,31 +90,38 @@ export function resolveRegisteredSqliteTranscriptArchiveName(params: {
   reason: SessionArchiveReason;
   sessionId: string;
 }): string {
-  const nameFor = (identityOwner: "registry" | "filename") =>
+  const { pendingName, sessionId } = params;
+  const nameFor = (identityOwner: "registry" | "filename", id: string) =>
     path.basename(
       resolveSqliteTranscriptArchivePath({
-        archiveDirectory: ".",
+        archiveDirectory: params.archiveDirectory,
         generation: params.generation,
         identityOwner,
         reason: params.reason,
-        sessionId: params.sessionId,
+        sessionId: id,
         nowMs: params.createdAt,
       }),
     ) + (params.encoding === "zstd" ? SESSION_ARCHIVE_ZSTD_SUFFIX : "");
-  const portable = nameFor("registry");
-  // A v2026.12.12 writer could link a file and crash before recording publication.
-  // Keep its exact POSIX name so retry verifies the digest instead of creating a second copy.
+  // A released writer could link a file before recording publication. An exact
+  // usable basename must reach digest verification instead of a second file.
   if (
-    process.platform !== "win32" &&
-    params.pendingName !== undefined &&
-    params.pendingName !== portable &&
-    !params.sessionId.includes("\0") &&
-    fitsLiteralArchiveId(params.sessionId) &&
-    params.pendingName === nameFor("filename")
+    pendingName !== undefined &&
+    fitsLiteralArchiveId(sessionId) &&
+    !sessionId.includes("\0") &&
+    (process.platform !== "win32" || isPortableArchiveComponent(pendingName))
   ) {
-    return params.pendingName;
+    // A drive-relative ID was resolved on the original archive drive. Keep
+    // its relative part anchored here even when a backup moved to another drive.
+    const root = path.parse(sessionId).root;
+    const literal =
+      root && !path.isAbsolute(sessionId)
+        ? `.${path.sep}${sessionId.slice(root.length)}`
+        : sessionId;
+    if (pendingName === nameFor("filename", literal)) {
+      return pendingName;
+    }
   }
-  return portable;
+  return nameFor("registry", sessionId);
 }
 
 function findMatchingSqliteTranscriptArchive(

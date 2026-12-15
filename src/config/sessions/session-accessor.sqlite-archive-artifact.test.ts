@@ -43,6 +43,7 @@ describe("registered transcript archive filenames", () => {
 
   it("only accepts a literal pending name for its own generation and encoding", () => {
     const row = {
+      archiveDirectory: archive.archiveDirectory,
       createdAt: archive.nowMs,
       encoding: "identity",
       generation: "first",
@@ -57,6 +58,26 @@ describe("registered transcript archive filenames", () => {
     expect(recover(literal.replace(".first", ".other"))).toBe(name);
     expect(recover(`${literal}.zst`)).toBe(name);
     expect(recover(name)).toBe(name);
+  });
+
+  it.runIf(process.platform === "win32")("keeps a released basename after a drive change", () => {
+    const row = {
+      archiveDirectory: "E:\\archives",
+      createdAt: archive.nowMs,
+      encoding: "zstd",
+      generation: "original",
+      reason: archive.reason,
+      sessionId: "C:fixture",
+    } as const;
+    const name = resolveRegisteredSqliteTranscriptArchiveName(row);
+    const pendingName = "fixture" + name.slice(name.indexOf("."));
+    expect(resolveRegisteredSqliteTranscriptArchiveName({ ...row, pendingName })).toBe(pendingName);
+    expect(
+      resolveRegisteredSqliteTranscriptArchiveName({
+        ...row,
+        pendingName: pendingName.slice(0, -4),
+      }),
+    ).toBe(name);
   });
 
   it.each(["cron-fixture", "NULL", "COM10", "notes.v2"])("keeps %s readable", (sessionId) => {

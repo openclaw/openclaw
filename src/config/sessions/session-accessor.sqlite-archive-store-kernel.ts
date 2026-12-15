@@ -129,6 +129,7 @@ export function prepareSessionTranscriptArchivePublishPlans(
       throw new Error(`Invalid pending SQLite transcript archive for ${archive.session_id}`);
     }
     const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+      archiveDirectory: params.archiveDirectory,
       createdAt: archive.created_at,
       encoding: archive.encoding,
       generation: archive.generation,
