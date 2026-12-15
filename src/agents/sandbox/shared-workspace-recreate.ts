@@ -83,7 +83,13 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
   if (pending && pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
   }
-  const state = await containerState(engine, pending?.id ?? entry.containerName, { strict: true });
+  const inspectionDeadline = AbortSignal.timeout(30_000);
+  const state = await containerState(engine, pending?.id ?? entry.containerName, {
+    strict: true,
+    signal: params.signal
+      ? AbortSignal.any([params.signal, inspectionDeadline])
+      : inspectionDeadline,
+  });
   params.assertCurrent();
   if (!state.exists && pending?.phase !== "recovered") {
     return {

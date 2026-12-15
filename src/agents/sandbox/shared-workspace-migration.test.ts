@@ -776,6 +776,43 @@ it("detects a historical shared mount within the current namespace root", async 
   expect(legacyExists).toBe(false);
 });
 
+it.each(["caller", "deadline"] as const)(
+  "cancels explicit recovery inspection on %s abort",
+  async (cause) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("shared", "docker", false);
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const failure = new Error(`${cause} stopped inspection`);
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "inspect") {
+        (cause === "caller" ? caller : deadline).abort(failure);
+        options?.signal?.throwIfAborted();
+      }
+      return await execute(engine, args, options);
+    });
+    try {
+      await expect(
+        prepareLegacySharedWorkspaceRecreation({
+          containerName: "legacy-shared",
+          browser: false,
+          assertCurrent: owner.assertCurrent,
+          signal: caller.signal,
+        }),
+      ).rejects.toBe(failure);
+      expect(timeout).toHaveBeenCalledWith(30_000);
+      expect((await readRegistry()).entries).toHaveLength(1);
+      expect(legacyExists).toBe(true);
+      expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  },
+);
+
 it("removes only the confirmed absent legacy registry generation", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
