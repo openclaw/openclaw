@@ -2469,6 +2469,93 @@ test("tells only a personal node connection that it is personal", async () => {
   expect(helloAuth(sharedNode)).not.toHaveProperty("personalNode");
 });
 
+test("binds first enrollment to the confirming account proving the same device key", async () => {
+  await closeSharedProxyGateway();
+  const firstUser = "first-enrollment-a@example.com";
+  const confirmingUser = "first-enrollment-b@example.com";
+  const { identityPath, identity } = await prepareAutoApproval(READ_WRITE, {
+    allowUsers: [firstUser, confirmingUser],
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          scopes: ["operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "none" },
+        },
+      },
+    },
+  });
+  const port = await sharedProxyPort();
+  const headers = (user: string) => {
+    const result: Record<string, string> = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    delete result.origin;
+    return result;
+  };
+  const nodeConnect = (socket: WebSocket) =>
+    connectReq(socket, {
+      skipDefaultAuth: true,
+      client: { ...NODE_CLIENT, id: GATEWAY_CLIENT_IDS.IOS_APP, platform: "iOS" },
+      role: "node",
+      scopes: [],
+      deviceIdentityPath: identityPath,
+    });
+  let firstProfile: string | undefined;
+  await withBrowserWs(port, headers(firstUser), async (operator) => {
+    expect(
+      (
+        await connectReq(operator, {
+          skipDefaultAuth: true,
+          client: NATIVE_UI_CLIENT,
+          scopes: READ_WRITE,
+          deviceIdentityPath: identityPath,
+        })
+      ).ok,
+    ).toBe(true);
+    firstProfile = (await getPairedDevice(identity.deviceId))?.tokens?.operator?.person?.profileId;
+    await withBrowserWs(port, headers(firstUser), async (node) => {
+      expect((await nodeConnect(node)).ok).toBe(false);
+    });
+  });
+  const pending = (await pendingFor(identity.deviceId))[0];
+  assert(pending);
+  expect((await getPairedDevice(identity.deviceId))?.tokens?.node).toBeUndefined();
+  await withBrowserWs(port, headers(confirmingUser), async (operator) => {
+    expect(
+      (
+        await connectReq(operator, {
+          skipDefaultAuth: true,
+          client: NATIVE_UI_CLIENT,
+          scopes: READ_WRITE,
+          deviceIdentityPath: identityPath,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await rpcReq(operator, "device.pair.approvePersonal", {
+          requestId: pending.requestId,
+        })
+      ).ok,
+    ).toBe(true);
+    const device = await getPairedDevice(identity.deviceId);
+    const confirmingProfile = device?.tokens?.operator?.person?.profileId;
+    expect(firstProfile).toEqual(expect.any(String));
+    expect(confirmingProfile).toEqual(expect.any(String));
+    expect(confirmingProfile).not.toBe(firstProfile);
+    expect(device?.tokens?.node?.person).toEqual({ profileId: confirmingProfile });
+    await withBrowserWs(port, headers(firstUser), async (node) => {
+      expect((await nodeConnect(node)).ok).toBe(false);
+    });
+    await withBrowserWs(port, headers(confirmingUser), async (node) => {
+      expect(await nodeConnect(node)).toMatchObject({
+        ok: true,
+        payload: { auth: { personalNode: true } },
+      });
+    });
+  });
+});
+
 async function nativeProofProxy(gatewayPort: number) {
   const sockets = new Set<Socket>();
   const headersFor = (request: IncomingMessage) => ({
@@ -2703,8 +2790,7 @@ test.skipIf(!nativeProofDirectory)(
               expect(phone.tokens?.node?.person).toEqual({ profileId: ownerProfile });
               expect(phone.tokens?.operator?.person?.profileId).toBe(ownerProfile);
               expect(phone.tokens?.node?.scopes).toEqual([]);
-              expect(phone.tokens?.operator?.scopes).not.toContain("operator.admin");
-              expect(phone.tokens?.operator?.scopes).not.toContain("operator.pairing");
+              expect(phone.tokens?.operator?.scopes?.toSorted()).toEqual(READ_WRITE.toSorted());
               expect(
                 (await listNodePairing()).pending.some(
                   (request) => request.nodeId === phone.deviceId,
@@ -2725,7 +2811,20 @@ test.skipIf(!nativeProofDirectory)(
                     sessionKey: ownSession.payload!.key,
                   });
                   expect(history.ok).toBe(true);
-                  expect(JSON.stringify(history.payload)).toContain(`native-personal-${platform}`);
+                  const messages = asOptionalRecord(history.payload)?.messages;
+                  assert(Array.isArray(messages));
+                  const expectedMessages =
+                    platform === "ios"
+                      ? ["native-personal-ios", "native-personal-ios-explicit"]
+                      : ["native-personal-android"];
+                  for (const content of expectedMessages) {
+                    expect(
+                      messages.filter((value) => {
+                        const message = asOptionalRecord(value);
+                        return message?.role === "user" && message.content === content;
+                      }),
+                    ).toHaveLength(1);
+                  }
                 },
                 { timeout: 30_000, interval: 250 },
               );

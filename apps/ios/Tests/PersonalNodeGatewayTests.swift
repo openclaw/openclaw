@@ -28,6 +28,19 @@ final class PersonalNodeGatewayTests: XCTestCase {
         let model = NodeAppModel()
         defer { model.disconnectGateway() }
         let stableID = "manual|127.0.0.1|\(try XCTUnwrap(url.port))"
+        let tokens = try CloudflareAccessTestTokens()
+        let application = try CloudflareAccessTestTokens.application()
+        let principal = try CloudflareAccessPrincipal.verified(from: tokens.session(
+            subject: "personal-proof", application: application))
+        let binding = GatewayAccessDeviceAuthBindingStore.shared
+        try self.require(!binding.allowsStoredDeviceAuth(
+            entry: binding.storedDeviceAuth(role: "node", gatewayID: stableID, profile: .primary),
+            principal: principal, gatewayID: stableID, role: "node", profile: .primary,
+            fallbackAllowed: true))
+        let authorization = GatewayIngressAuthorization(
+            origin: application.origin, principal: principal, revision: 1, registrationID: UUID(),
+            headers: { _ in [:] }, isCurrent: { true }, dashboardCookie: { _ in nil },
+            checkResponse: { _ in }, load: { request, operation in try await operation(request) })
         model.applyGatewayConnectConfig(GatewayConnectConfig(
             url: url,
             stableID: stableID,
@@ -44,7 +57,8 @@ final class PersonalNodeGatewayTests: XCTestCase {
                 clientId: "openclaw-ios",
                 clientMode: "node",
                 clientDisplayName: "Personal iPhone proof",
-                deviceAuthGatewayID: stableID)))
+                deviceAuthGatewayID: stableID),
+            ingressAuthorization: authorization))
         try await self.wait { model.gatewayConnected && model.isOperatorGatewayConnected }
         model.openChat(sessionKey: session)
 

@@ -4639,6 +4639,7 @@ extension NodeAppModel {
         let waiting = Observations {
             if wait == .operatorSignIn {
                 !self.isGatewayConnected(.operator) && !self.connection.isPaused &&
+                    self.operatorGatewayProblem?.needsPairingApproval != true &&
                     self.operatorGatewayTask != nil
             } else if wait == .backgroundSuppression {
                 // A new lease clears suppression even if the app stays in the background.
@@ -5273,7 +5274,10 @@ extension NodeAppModel {
                                        self.operatorGatewayTask != nil
                                     {
                                         await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
-                                        guard self.isGatewayConnected(.operator),
+                                        try Task.checkCancellation()
+                                        guard !self.connection.isPaused,
+                                              self.isGatewayConnected(.operator) ||
+                                              self.operatorGatewayProblem?.needsPairingApproval == true,
                                               await ingressAuthorization.isCurrent()
                                         else { throw CancellationError() }
                                     }

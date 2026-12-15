@@ -274,6 +274,40 @@ struct GatewayAccessDeviceAuthBindingTests {
             fallbackAllowed: true))
     }
 
+    @Test func `shared node connects while ingress operator awaits manual approval`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "shared-node-pending-\(UUID().uuidString)")
+        defer { state.restore() }
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { server.stop() }
+        server.connectFailuresByRole = ["operator": .pairingRequired]
+        let gatewayID = "shared-node-pending-\(UUID().uuidString)"
+        let tokens = try CloudflareAccessTestTokens()
+        let application = try CloudflareAccessTestTokens.application()
+        let principal = try self.principal(tokens: tokens, subject: "member", application: application)
+        let authorization = GatewayIngressAuthorization(
+            origin: application.origin, principal: principal, revision: 1, registrationID: UUID(),
+            headers: { _ in [:] }, isCurrent: { true }, dashboardCookie: { _ in nil },
+            checkResponse: { _ in }, load: { request, operation in try await operation(request) })
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        defer { model.disconnectGateway() }
+        model.setScenePhase(.active)
+        model.applyGatewayConnectConfig(GatewayConnectConfig(
+            url: server.url(), stableID: gatewayID,
+            tls: GatewayTLSParams(required: false, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
+            token: nil, bootstrapToken: nil, password: nil,
+            nodeOptions: GatewayConnectOptions(
+                role: "node", scopes: [], caps: [], commands: [], permissions: [:],
+                clientId: "openclaw-ios", clientMode: "node", clientDisplayName: "Shared iPhone",
+                deviceAuthGatewayID: gatewayID),
+            ingressAuthorization: authorization))
+        try await TestWait.observed("shared node connected before operator approval") { model.gatewayConnected }
+        #expect(server.roles.contains("node"))
+        #expect(server.roles.contains("operator"))
+        #expect(!model.isOperatorGatewayConnected)
+    }
+
     @Test func `node reconnect withholds another principal's token and binds actual Gateway rotation`() async throws {
         let isolation = await GatewayRegistryTestIsolation()
         defer { isolation.restore() }

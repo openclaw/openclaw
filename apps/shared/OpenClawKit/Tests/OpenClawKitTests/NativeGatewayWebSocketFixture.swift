@@ -68,6 +68,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    var connectFailuresByRole: [String: ConnectFailure] {
+        get { self.queue.sync { self.roleConnectFailures } }
+        set { self.queue.sync { self.roleConnectFailures = newValue } }
+    }
+
+    private var roleConnectFailures: [String: ConnectFailure] = [:]
     var personalNodeHello: Bool {
         get { self.queue.sync { self.nodeHelloIsPersonal } }
         set { self.queue.sync { self.nodeHelloIsPersonal = newValue } }
@@ -507,7 +513,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         client.role = role
         self.clients[index] = client
         self.connectRoleEvents.continuation.yield(role)
-        if let failure = self.connectFailures[index] {
+        if let failure = self.roleConnectFailures[role] ?? self.connectFailures[index] {
             self.sendConnectFailure(id: id, failure: failure, index: index)
         } else {
             self.sendConnectOK(id: id, role: role, index: index)
