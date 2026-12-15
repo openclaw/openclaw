@@ -694,7 +694,6 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.scroll.releaseHistory()
             self.scroll.hasNewerContentBelow = false
-            // The sent message rests just above the composer until the reply outgrows the room under it.
             self.scroll.readingPosition.turnSent(
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
