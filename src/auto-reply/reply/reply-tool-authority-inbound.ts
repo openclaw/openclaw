@@ -47,6 +47,7 @@ import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import {
   MessageInjectionAuthorityError,
+  MessageInjectionPolicyMismatchError,
   MessageInjectionRequesterMismatchError,
 } from "./message-injection-authority.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -86,6 +87,10 @@ export function captureReplyToolAuthorityContinuation({
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;
+  const isSubagentCompletion = isSubagentCompletionTurn(snapshot);
+  if (continuation && isSubagentCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
+    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
+  }
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
   const provenance = snapshot.run.inputProvenance;
   const backgroundOwner =
@@ -143,9 +148,7 @@ export function captureReplyToolAuthorityContinuation({
   const completionRequester =
     continuation &&
     ingressChannel &&
-    !snapshot.disableTools &&
-    !snapshot.toolsAllow &&
-    isSubagentCompletionTurn(snapshot) &&
+    isSubagentCompletion &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {

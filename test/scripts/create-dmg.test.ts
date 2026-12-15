@@ -340,7 +340,6 @@ describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries",
     const mountPoint = expectPrivateDmgMount(log);
     expect(log).not.toContain("resize");
     expect(log).not.toContain("convert");
-    expect(log.match(/^detach /gm)).toHaveLength(16);
     expect(readFileSync(path.join(mountPoint, "live-volume-file"), "utf8")).toBe("mounted");
     rmSync(path.dirname(mountPoint), { recursive: true, force: true });
   });

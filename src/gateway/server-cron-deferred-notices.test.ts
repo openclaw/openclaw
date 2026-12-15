@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
-import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
+import {
+  advanceCronActiveJobGeneration,
+  clearCronJobActive,
+  markCronJobActive,
+} from "../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import {
@@ -13,8 +18,10 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
+import { createCronServiceWithStateForTest } from "../cron/service.test-harness.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -454,117 +461,107 @@ it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) =
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
 
-it.each(["force", "duplicate", "no follow-up", "paced follow-up"] as const)(
-  "keeps a deferred webhook with its next scheduled occurrence: %s",
-  async (scenario) => {
-    const adapter = gateway();
-    const paced = scenario === "no follow-up" || scenario === "paced follow-up";
-    const first = Date.parse("2030-01-02T08:00:00Z");
-    const slot = first + (paced ? 25 : 1) * 3_600_000;
-    let now = first - 1;
-    const target = await captureSessionEventTargetForHost("main", SESSION);
-    const send = () =>
-      cron.deferHookWake({
-        agentId: "main",
-        hookAction: "wake",
-        expectedTarget: target,
-        commitGuard: () => {},
-        text: "Bring the umbrella",
-      });
-    const deliveries: string[][] = [];
-    let pendingCutoff: unknown;
-    let admission: Awaited<ReturnType<typeof send>> | undefined;
-    let duplicate: typeof admission;
-    const cron: CronService = new CronService(
-      cronTestDeps({
-        storePath: resolveDefaultCronStorePath(process.env),
-        ...adapter,
-        resolveSessionEventTarget: adapter.resolveCronTarget,
-        nowMs: () => now,
-        runSessionEvent: async ({ job, sessionPreparation }) => {
-          const notices = sessionPreparation!.notices;
-          deliveries.push(notices.events.map((event) => event.text));
-          notices.start();
-          if (now === slot) {
-            now += 60_000;
-            admission = await send();
-            pendingCutoff = (await noticeStore(job.id).entries())[0]?.value.notBeforeRunAtMs;
-            if (scenario === "force") {
-              now += 3_600_000;
-              duplicate = await send();
+it.each([
+  ["restart", "09:00", "10:00"],
+  ["delayed start", "09:05", "10:05"],
+  ["duplicate", "09:00", "11:00"],
+] as const)(
+  "delivers a deferred webhook once after a %s (start %s, pickup %s)",
+  async (scenario, start, pickup) => {
+    const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pickups: string[] = [];
+    let now = at("08:00:01");
+    const openService = () => {
+      const adapter = gateway();
+      return createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath: resolveDefaultCronStorePath(process.env),
+          ...adapter,
+          resolveSessionEventTarget: adapter.resolveCronTarget,
+          nowMs: () => now,
+          runSessionEvent: async ({ sessionPreparation }) => {
+            const { notices } = sessionPreparation!;
+            notices.start();
+            for (const event of notices.events) {
+              pickups.push(`${new Date(now).toISOString()} ${event.text}`);
             }
-          }
-          return {
-            status: "ok",
-            executionStarted: true,
-            ...(paced && now === first && { nextCheck: { delayMs: slot - first } }),
-            ...(scenario === "paced follow-up" &&
-              now === slot + 60_000 && {
-                nextCheck: { delayMs: 240_000 },
-              }),
-          };
-        },
-      }),
-    );
-    try {
-      const job = await cron.add(
-        cronTestInput({
-          ...receiver,
-          schedule: {
-            kind: "cron",
-            expr: paced ? "0 8 * * *" : "0 * * * *",
-            tz: "UTC",
-            staggerMs: 0,
+            if (now === at(start)) {
+              entered.resolve();
+              await release.promise;
+            }
+            return { status: "ok", executionStarted: true };
           },
-          ...(paced && { pacing: { min: "1m", max: "26h" } }),
         }),
       );
-      if (paced) {
-        now = first;
-        await cron.run(job.id, "due");
-        expect(cron.getJob(job.id)?.state.pacedNextRunAtMs).toBe(slot);
-        await cron.update(job.id, {
-          activeHours:
-            scenario === "paced follow-up"
-              ? { start: "04:00", end: "05:00", timezone: "America/New_York" }
-              : { start: "09:00", end: "10:00", timezone: "UTC" },
+    };
+    const first = openService();
+    let owner = first;
+    let running: Promise<void> | undefined;
+    try {
+      await first.cron.start();
+      const { id } = await first.cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: { kind: "every", everyMs: 3_600_000, anchorMs: at("08:00") },
+        }),
+      );
+      const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
+      const send = () =>
+        first.cron.deferHookWake({
+          agentId: "main",
+          hookAction: "wake",
+          expectedTarget,
+          commitGuard: () => {},
+          text: "Parcel arrived",
         });
+      if (scenario === "restart") {
+        now = at("08:01");
+        await first.cron.run(id, "force");
       }
-      now = slot;
-      expect(await cron.run(job.id, "due")).toMatchObject({ ran: true });
-      if (paced) {
-        expect(admission).toMatchObject({ ok: false, reason: expect.stringMatching(/try again/i) });
-        expect(await noticeStore(job.id).count()).toBe(0);
-        if (scenario === "no follow-up") {
-          expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(slot + 23 * 3_600_000);
-          expect(await send()).toMatchObject({ ok: false });
-          await cron.update(job.id, {
-            activeHours: { start: "14:30", end: "15:30", timezone: "Asia/Kolkata" },
-          });
-          expect(await send()).toMatchObject({ ok: false });
-          expect(await noticeStore(job.id).count()).toBe(0);
-          return;
+      now = at(start);
+      running = onTimer(first.state);
+      await awaitGateBeforeSettlement(entered.promise, running, "Reminder did not start");
+      now += 10_000;
+      expect(await send()).toEqual({ ok: true, eventOutcome: "queued" });
+      if (scenario === "restart") {
+        first.cron.stop();
+        advanceCronActiveJobGeneration();
+        resetSystemEventsForTest();
+        now = at("09:01");
+        owner = openService();
+        await owner.cron.start();
+        const recovered = await owner.cron.readJob(id);
+        now = at("09:01:30");
+        expect(recovered?.state).toMatchObject({
+          lastError: STARTUP_INTERRUPTED_ERROR,
+          nextRunAtMs: now,
+        });
+        await onTimer(owner.state);
+      } else {
+        if (scenario === "duplicate") {
+          now = at("10:01");
+          expect(await send()).toEqual({ ok: true, eventOutcome: "coalesced" });
+        } else {
+          expect(await noticeStore(id).entries()).toMatchObject([
+            { value: { notBeforeRunAtMs: at("10:00") } },
+          ]);
         }
-        expect(await send()).toEqual({ ok: true, eventOutcome: "queued" });
-      } else {
-        expect(admission).toEqual({ ok: true, eventOutcome: "queued" });
-        expect(pendingCutoff).toBe(slot + 3_600_000);
+        release.resolve();
+        await running;
+        if (scenario === "delayed start") {
+          now = at("10:02");
+          await owner.cron.run(id, "force");
+        }
       }
-      now += 60_000;
-      if (scenario === "force") {
-        expect(duplicate).toEqual({ ok: true, eventOutcome: "coalesced" });
-        await cron.run(job.id, "force");
-        expect(deliveries.at(-1)).toEqual([]);
-      } else {
-        expect(await send()).toEqual({ ok: true, eventOutcome: "coalesced" });
-      }
-      now = slot + (paced ? 300_000 : scenario === "force" ? 7_200_000 : 3_600_000);
-      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(now);
-      await cron.run(job.id, "due");
-      expect(deliveries.at(-1)).toEqual(["Bring the umbrella"]);
+      now = at(pickup);
+      await onTimer(owner.state);
+      expect(pickups).toEqual([`2030-01-02T${pickup}:00.000Z Parcel arrived`]);
     } finally {
-      cron.stop();
-      await cron.waitForIdle();
+      release.resolve();
+      owner.cron.stop();
+      await Promise.all([running, first.cron.waitForIdle(), owner.cron.waitForIdle()]);
     }
   },
 );

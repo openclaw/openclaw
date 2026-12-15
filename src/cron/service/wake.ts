@@ -314,11 +314,13 @@ export async function wake(
     if ((hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
       continue;
     }
+    const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
     if (
       !target?.agentId ||
       !target.sessionKey ||
       !preparesCronSessionEvents(candidate) ||
-      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main")
+      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
+      !occurrence
     ) {
       continue;
     }
@@ -329,10 +331,6 @@ export async function wake(
         : undefined,
     });
     if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
-      continue;
-    }
-    const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
-    if (!occurrence) {
       continue;
     }
     if (hookAction === "wake" && occurrence.awaitingNextCheck) {

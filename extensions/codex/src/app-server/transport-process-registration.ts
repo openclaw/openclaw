@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -180,19 +182,25 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
         commandFingerprint: fingerprintProcessCommand(command),
       }),
     };
-    const exited = new Promise<void>((resolve) => {
-      child.once("exit", () => resolve());
+    const { cleanup, settleRegistration } = runInDetachedAsyncContext(() => {
+      const { promise: registrationSettled, resolve: settle } = createDeferred<void>();
+      const retire = (async () => {
+        await new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        await registrationSettled;
+        try {
+          await store.delete(key);
+        } catch {}
+      })();
+      return { cleanup: retire, settleRegistration: settle };
     });
-    const registered = store.register(key, value);
-    const cleanup = (async () => {
-      await exited;
-      await registered.catch(() => undefined);
-      try {
-        await store.delete(key);
-      } catch {}
-    })();
     registrationCleanup.set(child, cleanup);
-    await registered;
+    try {
+      await store.register(key, value);
+    } finally {
+      settleRegistration();
+    }
     if (child.exitCode !== null || child.signalCode !== null) {
       await cleanup;
       throw new Error(

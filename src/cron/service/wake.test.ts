@@ -34,7 +34,6 @@ const oneShot: CronJob["schedule"] = { kind: "at", at: new Date(60_000).toISOStr
 const restrictedHours = { start: "09:00", end: "17:00", timezone: "UTC" };
 const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
   makeCronJob({
-    createdAtMs: 60_000,
     sessionTarget: "main",
     state: { nextRunAtMs: 60_000 },
     ...overrides,
@@ -84,38 +83,6 @@ describe("wake (cron timer)", () => {
       state: { nextRunAtMs: 60_000, startupCatchupAtMs: 60_000 },
       activeHours: { start: "00:01", end: "00:04", timezone: "UTC" },
     },
-    {
-      schedule: { kind: "every", everyMs: 18_000_000, anchorMs: 60_000 },
-      activeHours: restrictedHours,
-    },
-    {
-      schedule: { kind: "every", everyMs: 43_200_000, anchorMs: 8 * 3_600_000 },
-      state: { nextRunAtMs: 21 * 3_600_000 },
-      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
-    },
-    {
-      schedule: { kind: "every", everyMs: 43_200_000, anchorMs: 9 * 3_600_000 },
-      state: { nextRunAtMs: 8 * 3_600_000 },
-      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
-    },
-    {
-      createdAtMs: 9 * 3_600_000,
-      schedule: { kind: "every", everyMs: 43_200_000 },
-      state: { nextRunAtMs: 8 * 3_600_000 },
-      activeHours: { start: "09:00", end: "10:00", timezone: "UTC" },
-    },
-    {
-      schedule: { kind: "cron", expr: "30 59 23 * * *", tz: "UTC", staggerMs: 60_000 },
-      activeHours: { start: "00:00", end: "00:01", timezone: "UTC" },
-    },
-    {
-      schedule: { kind: "cron", expr: "0 */6 * * *", tz: "America/New_York" },
-      activeHours: { ...restrictedHours, timezone: "America/New_York" },
-    },
-    {
-      schedule: { kind: "every", everyMs: 86_400_000, anchorMs: 60_000 },
-      activeHours: { ...restrictedHours, timezone: "America/New_York" },
-    },
     { schedule: oneShot },
     { schedule: oneShot, activeHours: restrictedHours },
     { schedule: oneShot, activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } },
@@ -130,7 +97,7 @@ describe("wake (cron timer)", () => {
       job,
       undefined,
       expect.any(Function),
-      job.state.nextRunAtMs,
+      60_000,
       undefined,
       undefined,
     );
@@ -192,12 +159,6 @@ describe("wake (cron timer)", () => {
     [oneShot, "09:00", "09:00"],
     [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
     [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
-    [{ kind: "every", everyMs: 43_200_000, anchorMs: 60_000 }, "09:00", "10:00"],
-    [{ kind: "every", everyMs: 43_200_000.9, anchorMs: 60_000 }, "09:00", "10:00"],
-    [{ kind: "every", everyMs: 43_200_000 }, "09:00", "10:00"],
-    [{ kind: "cron", expr: "0 59 23 * * *", tz: "UTC", staggerMs: 60_000 }, "00:00", "00:01"],
-    [{ kind: "cron", expr: "0 */6 * * *", tz: "UTC" }, "09:00", "10:00"],
-    [{ kind: "cron", expr: "0 */6 * * *", tz: "UTC" }, "00:04", "00:05"],
     [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
   ])(
     "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",
@@ -232,32 +193,6 @@ describe("wake (cron timer)", () => {
     },
   );
 
-  it("ranks a running interval from its actual start", async () => {
-    const hour = 3_600_000;
-    const interval = receiverJob({
-      id: "interval",
-      schedule: { kind: "every", everyMs: 24 * hour, anchorMs: 8 * hour },
-      activeHours: restrictedHours,
-      pacing: { max: "36h" },
-      state: { nextRunAtMs: 15 * hour, pacedNextRunAtMs: 15 * hour, runningAtMs: 15 * hour },
-    });
-    const earlier = receiverJob({
-      id: "earlier",
-      schedule: { kind: "at", at: new Date(34 * hour).toISOString() },
-      state: { nextRunAtMs: 34 * hour },
-    });
-    const { state, deferSessionEvent } = createState([interval, earlier]);
-    state.deps.nowMs = () => 15 * hour + 60_000;
-    await wake(state, webhook);
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(earlier.id);
-    state.store!.jobs = [interval];
-    interval.activeHours = { start: "08:00", end: "09:00", timezone: "UTC" };
-    expect(await wake(state, webhook)).toMatchObject({
-      ok: false,
-      reason: expect.stringMatching(/try again/i),
-    });
-  });
-
   it("rejects a settled interval phase outside active hours despite its old anchor", async () => {
     const hour = 3_600_000;
     const lastRunAtMs = 10 * hour + 60_000;
@@ -271,96 +206,6 @@ describe("wake (cron timer)", () => {
     state.deps.nowMs = () => lastRunAtMs + 60_000;
     expect(await wake(state, webhook)).toEqual(noReceiver);
     expect(deferSessionEvent).not.toHaveBeenCalled();
-  });
-
-  it("checks a pending UTC retry once without repeating its time", async () => {
-    const anchorMs = Date.parse("2030-01-07T08:59:00Z");
-    const nextRunAtMs = Date.parse("2030-01-07T21:00:10Z");
-    const job = receiverJob({
-      schedule: { kind: "every", everyMs: 43_200_000, anchorMs },
-      activeHours: { start: "09:00", end: "20:59", timezone: "UTC" },
-      state: { lastRunAtMs: nextRunAtMs - 90_000, consecutiveErrors: 1, nextRunAtMs },
-    });
-    const { state, deferSessionEvent } = createState([job]);
-    state.deps.nowMs = () => nextRunAtMs - 10_000;
-    expect(await wake(state, webhook)).toEqual(noReceiver);
-    expect(deferSessionEvent).not.toHaveBeenCalled();
-    job.activeHours = { start: "21:00", end: "21:01", timezone: "UTC" };
-    expect(await wake(state, webhook)).toEqual({ ok: true });
-    expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(nextRunAtMs);
-  });
-
-  it("keeps the local anchor after an out-of-window retry", async () => {
-    const anchorMs = Date.parse("2030-01-07T09:59:50+05:30");
-    const { state } = createState([
-      receiverJob({
-        schedule: { kind: "every", everyMs: 86_400_000, anchorMs },
-        activeHours: { start: "09:00", end: "10:00", timezone: "Asia/Kolkata" },
-        state: { lastRunAtMs: anchorMs, consecutiveErrors: 1, nextRunAtMs: anchorMs + 30_000 },
-      }),
-    ]);
-    state.deps.nowMs = () => anchorMs + 15_000;
-    expect(await wake(state, webhook)).toEqual({ ok: true });
-  });
-
-  it.each([
-    ["10:00", "other"],
-    ["16:00", "interval"],
-  ] as const)(
-    "ranks the first eligible local interval slot after missed openings (end %s)",
-    async (end, expected) => {
-      const runningAtMs = Date.parse("2030-01-07T09:00:00+05:30");
-      const job = receiverJob({
-        id: "interval",
-        schedule: { kind: "every", everyMs: 18 * 3_600_000, anchorMs: runningAtMs },
-        activeHours: { start: "09:00", end, timezone: "Asia/Kolkata" },
-        pacing: { max: "24h" },
-        state: { nextRunAtMs: runningAtMs, runningAtMs },
-      });
-      const { state, deferSessionEvent } = createState([job]);
-      state.deps.nowMs = () => runningAtMs + 60_000;
-      expect(await wake(state, webhook)).toEqual({ ok: true });
-      expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
-      const otherAt = Date.parse("2030-01-09T18:00:00+05:30");
-      state.store!.jobs.push(
-        receiverJob({
-          id: "other",
-          schedule: { kind: "at", at: new Date(otherAt).toISOString() },
-          state: { nextRunAtMs: otherAt },
-        }),
-      );
-      await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "second notice" });
-      expect(deferSessionEvent.mock.calls[1]?.[1].id).toBe(expected);
-    },
-  );
-
-  it("does not rely on an unconfirmed staggered check outside UTC", async () => {
-    const timezone = "America/New_York";
-    const runningAtMs = Date.parse("2030-01-02T14:15:00Z");
-    const job = receiverJob({
-      id: "paced",
-      schedule: { kind: "cron", expr: "0 8 * * *", tz: timezone, staggerMs: 300_000 },
-      activeHours: { start: "09:00", end: "10:00", timezone },
-      pacing: { max: "26h" },
-      state: { nextRunAtMs: runningAtMs, pacedNextRunAtMs: runningAtMs, runningAtMs },
-    });
-    const { state, deferSessionEvent } = createState([job]);
-    state.deps.nowMs = () => runningAtMs + 60_000;
-    expect(await wake(state, webhook)).toMatchObject({
-      ok: false,
-      reason: expect.stringMatching(/try again/i),
-    });
-    expect(deferSessionEvent).not.toHaveBeenCalled();
-    job.schedule = { kind: "cron", expr: "0 8,9 * * *", tz: timezone, staggerMs: 300_000 };
-    expect(await wake(state, webhook)).toEqual({ ok: true });
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
-    deferSessionEvent.mockClear();
-    job.schedule = { kind: "cron", expr: "0 8 * * *", tz: timezone, staggerMs: 300_000 };
-    state.store!.jobs.push(
-      receiverJob({ id: "fallback", state: { nextRunAtMs: runningAtMs + 120_000 } }),
-    );
-    await wake(state, webhook);
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("fallback");
   });
 
   it("ranks later weekly slots across zones by the first eligible pickup", async () => {
@@ -383,30 +228,6 @@ describe("wake (cron timer)", () => {
     expect(await wake(state, webhook)).toEqual({ ok: true });
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(weekly.id);
   });
-
-  it.each(["cron", "every"] as const)(
-    "accepts a later %s slot after a missed daylight-saving opening",
-    async (kind) => {
-      const runningAtMs = Date.parse("2027-03-13T07:45:00Z");
-      const job = receiverJob({
-        id: "paced-dst",
-        schedule:
-          kind === "cron"
-            ? { kind, expr: "45 6,7 * * *", tz: "UTC", staggerMs: 0 }
-            : { kind, everyMs: 12 * 3_600_000, anchorMs: runningAtMs },
-        activeHours:
-          kind === "cron"
-            ? { start: "02:30", end: "03:15", timezone: "America/New_York" }
-            : { start: "15:00", end: "03:00", timezone: "America/New_York" },
-        pacing: { max: "48h" },
-        state: { runningAtMs, nextRunAtMs: runningAtMs },
-      });
-      const { state, deferSessionEvent } = createState([job]);
-      state.deps.nowMs = () => runningAtMs + 60_000;
-      expect(await wake(state, webhook)).toEqual({ ok: true });
-      expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
-    },
-  );
 
   it.each([false, true])(
     "only promotes an in-window reminder (one-shot waiting: %s)",

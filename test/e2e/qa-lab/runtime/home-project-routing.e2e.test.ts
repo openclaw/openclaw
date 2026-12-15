@@ -279,9 +279,36 @@ it(
         expect(
           await gateway.call("projects.moveSessionOptions", { sessionKey: home }),
         ).toMatchObject({ available: true });
-        expect(
-          await gateway.call("projects.moveSession", { sessionKey: home, projectId }),
-        ).toMatchObject({ status: "moved", projectId });
+        const activeRunRefusal =
+          "This conversation still has background work, a child or a terminal: another run of this conversation is still active. Finish that work, then move again; nothing was stopped or moved.";
+        const move: { result?: unknown; error?: unknown } = {};
+        await expect
+          .poll(
+            async () => {
+              try {
+                move.result = await gateway.call("projects.moveSession", {
+                  sessionKey: home,
+                  projectId,
+                });
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  error.cause instanceof Error &&
+                  error.cause.message === activeRunRefusal
+                ) {
+                  return false;
+                }
+                move.error = error;
+              }
+              return true;
+            },
+            { timeout: 30_000 },
+          )
+          .toBe(true);
+        if ("error" in move) {
+          throw move.error;
+        }
+        expect(move.result).toMatchObject({ status: "moved", projectId });
         expect(await row(home)).toMatchObject({ sessionId: before.sessionId, projectId });
       },
       () => stopQaGatewayFixture(owner),
