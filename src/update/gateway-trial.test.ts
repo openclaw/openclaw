@@ -443,9 +443,9 @@ it.each([
     );
     if (outcome === "older repair") {
       const [core] = await listUpdateRunsAsync({ limit: 1 });
-      const completed = core.steps.find(({ step }) => step === "plugins");
+      const completed = core?.steps.find(({ step }) => step === "plugins");
       expect(completed?.status).toBe("completed");
-      registry.plugins[0].status = "loaded";
+      registry.plugins[0] = createPluginRecord({ id: "example", status: "loaded" });
       vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
         stdout: JSON.stringify(
           createPostCorePluginUpdateResult({ status: "ok", changed: false, reloadTargets: [] }),
@@ -460,7 +460,7 @@ it.each([
       await Promise.all(backgroundWork);
       const runs = await listUpdateRunsAsync({ limit: 3 });
       expect(selectUpdateOwedSteps(runs)).toEqual([]);
-      expect(runs[0].steps.find(({ step }) => step === "plugins")).toEqual(completed);
+      expect(runs[0]?.steps.find(({ step }) => step === "plugins")).toEqual(completed);
     }
     const retry = await getUpdateRunAsync(run.runId);
     expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
