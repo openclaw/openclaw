@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
-import { resolveStateDir } from "../../config/paths.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -22,11 +22,13 @@ import {
 } from "./orphan-branches.js";
 import {
   canonicalPathKey,
+  defaultWorktreeRootKey,
   hasOrphanPathProtection,
   isUnregisteredRetiredCheckout,
   resolveManagedWorktreePathKeys,
   retiredCheckoutName,
   retiredCheckoutRecordId,
+  worktreePathKey,
 } from "./orphan-paths.js";
 import { readPendingWorktrees } from "./pending-slots.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktrees } from "./registry-read.js";
@@ -35,6 +37,7 @@ import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import { WORKTREE_TEMPLATE_DIRECTORY } from "./template-cache.js";
 import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 
@@ -42,22 +45,34 @@ const log = createSubsystemLogger("agents/worktrees");
 
 export type WorktreeOrphanFailures = Map<string, { dev: number; ino: number; error: unknown }>;
 
+function customRetirementParents(
+  records: Iterable<ManagedWorktreeRecord>,
+  defaultRoot: string | undefined,
+): Set<string> {
+  const parents = new Set<string>();
+  for (const record of records) {
+    if (record.removedAt !== undefined) {
+      const parent = worktreePathKey(path.dirname(record.path));
+      if (path.dirname(parent) !== defaultRoot) {
+        parents.add(parent);
+      }
+    }
+  }
+  return parents;
+}
+
 async function hasUnregisteredArtifacts(
   root: string,
   entries: readonly Dirent[],
   records: readonly ManagedWorktreeRecord[],
 ): Promise<boolean> {
-  const key = (target: string) => {
-    const resolved = path.resolve(target);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
-  const registered = new Set(records.map((record) => key(record.path)));
+  const registered = new Set(records.map((record) => worktreePathKey(record.path)));
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name === WORKTREE_TEMPLATE_DIRECTORY) {
       continue;
     }
     const directory = path.join(root, entry.name);
-    if (registered.has(key(directory))) {
+    if (registered.has(worktreePathKey(directory))) {
       continue;
     }
     const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
@@ -65,7 +80,8 @@ async function hasUnregisteredArtifacts(
       !children ||
       children.length === 0 ||
       children.some(
-        (child) => child.isDirectory() && !registered.has(key(path.join(directory, child.name))),
+        (child) =>
+          child.isDirectory() && !registered.has(worktreePathKey(path.join(directory, child.name))),
       )
     ) {
       return true;
@@ -106,23 +122,44 @@ export async function collectRetiredWorktreeArtifacts({
   const expired = records.filter(
     (record) => record.removedAt !== undefined && record.removedAt < expiresBefore,
   );
-  const worktreesRoot = path.join(resolveStateDir(context.environment), "worktrees");
-  const entries = await fs
-    .readdir(worktreesRoot, {
-      withFileTypes: true,
-    })
-    .catch((error: unknown) => {
-      if (isMissingPathError(error)) {
-        return [];
-      }
-      progress.error("orphans", error);
-      return undefined;
-    });
+  let defaultRoot: string | undefined;
+  let entries: Dirent[] | undefined;
+  try {
+    defaultRoot = await defaultWorktreeRootKey(context.environment);
+    entries = defaultRoot ? await fs.readdir(defaultRoot, { withFileTypes: true }) : [];
+  } catch (error) {
+    progress.error("orphans", error);
+  }
   let hasOrphanCandidates =
     entries?.some((entry) => entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) ??
     false;
-  if (hasOrphanCandidates && entries && expired.length === 0 && pending.length === 0) {
-    hasOrphanCandidates = await hasUnregisteredArtifacts(worktreesRoot, entries, records);
+  if (
+    defaultRoot &&
+    hasOrphanCandidates &&
+    entries &&
+    expired.length === 0 &&
+    pending.length === 0
+  ) {
+    hasOrphanCandidates = await hasUnregisteredArtifacts(defaultRoot, entries, records);
+  }
+  if (!hasOrphanCandidates) {
+    for (const parent of customRetirementParents(records, defaultRoot)) {
+      try {
+        if (!(await lstatIfExists(parent))?.isDirectory()) {
+          continue;
+        }
+        const children = await fs.readdir(parent, { withFileTypes: true });
+        if (children.some((entry) => entry.isDirectory() && retiredCheckoutRecordId(entry.name))) {
+          hasOrphanCandidates = true;
+          break;
+        }
+      } catch (error) {
+        if (!isMissingPathError(error)) {
+          hasOrphanCandidates = true;
+          break;
+        }
+      }
+    }
   }
   if (entries && !hasOrphanCandidates) {
     orphanFailures.clear();
@@ -193,6 +230,7 @@ export async function collectRetiredWorktreeArtifacts({
             orphansDeleted = await reconcileOrphans(
               context.environment,
               getConfig,
+              { defaultRoot, entries },
               [...pendingRecords, ...currentRecords],
               pendingRecords.map((record) => record.path),
               guard,
@@ -267,6 +305,7 @@ export async function collectRetiredWorktreeArtifacts({
 async function reconcileOrphans(
   env: NodeJS.ProcessEnv,
   getConfig: (() => OpenClawConfig) | undefined,
+  { defaultRoot, entries }: { defaultRoot?: string; entries?: Dirent[] },
   records: ManagedWorktreeRecord[],
   pendingPaths: readonly string[],
   guard: WorktreeAllocationGuard,
@@ -285,20 +324,26 @@ async function reconcileOrphans(
     return 0;
   }
   for (const pendingPath of pendingPaths) {
-    managedPaths.add(process.platform === "win32" ? pendingPath.toLowerCase() : pendingPath);
+    managedPaths.add(worktreePathKey(pendingPath));
   }
-  const worktreesRoot = path.join(resolveStateDir(env), "worktrees");
-  const fingerprints = await fs.readdir(worktreesRoot, { withFileTypes: true });
-  if (fingerprints.length === 0) {
-    return 0;
+  const parents = new Set<string>();
+  if (defaultRoot && entries) {
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) {
+        parents.add(path.join(defaultRoot, entry.name));
+      }
+    }
   }
-  const defaultRoot = await canonicalPathKey(worktreesRoot);
+  for (const parent of customRetirementParents(removedRecords.values(), defaultRoot)) {
+    parents.add(parent);
+  }
+  const defaultPath = worktreePathKey(resolveManagedWorktreeRoot(env));
   const customRoots = new Set<string>();
-  for (const root of [
-    getConfig?.().worktreeRoot,
+  for (const root of new Set([
+    configuredRoot,
     ...records.map((record) => path.dirname(path.dirname(record.path))),
-  ]) {
-    if (!root) {
+  ])) {
+    if (!root || worktreePathKey(root) === defaultPath) {
       continue;
     }
     try {
@@ -312,34 +357,42 @@ async function reconcileOrphans(
       }
     }
   }
+  const roots = [...customRoots];
+  const storageRoots = [...roots, defaultPath];
+  if (defaultRoot && defaultRoot !== defaultPath) {
+    storageRoots.push(defaultRoot);
+  }
+  if (configuredRoot) {
+    storageRoots.push(worktreePathKey(configuredRoot));
+  }
   let deleted = 0;
   const candidates = new Set<string>();
   const assertCurrent = () => {
     guard.signal?.throwIfAborted();
     guard.commitGuard?.();
   };
-  for (const fingerprint of fingerprints) {
-    if (!fingerprint.isDirectory() || fingerprint.name === WORKTREE_TEMPLATE_DIRECTORY) {
+  for (const fingerprintPath of parents) {
+    const root = path.dirname(fingerprintPath);
+    const custom = root !== defaultRoot;
+    if (custom && !customRoots.has(root)) {
       continue;
     }
-    const fingerprintPath = path.join(defaultRoot, fingerprint.name);
-    if (
-      isRetiredCheckoutDeletionPending(fingerprintPath) ||
-      (await hasOrphanPathProtection(fingerprintPath, managedPaths, customRoots)) ||
-      (await worktreePathExists(path.join(fingerprintPath, ".git")))
-    ) {
-      continue;
-    }
-    const names = await fs
-      .readdir(fingerprintPath, { withFileTypes: true })
-      .catch((error: unknown) => {
-        if (isMissingPathError(error)) {
-          return [];
-        }
-        progress.error("orphans", error, fingerprintPath);
-        return undefined;
-      });
-    if (!names) {
+    let names: Dirent[];
+    try {
+      if (
+        isRetiredCheckoutDeletionPending(fingerprintPath) ||
+        !(await lstatIfExists(fingerprintPath))?.isDirectory() ||
+        (await hasOrphanPathProtection(fingerprintPath, managedPaths, custom ? [] : roots)) ||
+        (await worktreePathExists(path.join(fingerprintPath, ".git")))
+      ) {
+        continue;
+      }
+      names = await fs.readdir(fingerprintPath, { withFileTypes: true });
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
+      progress.error("orphans", error, fingerprintPath);
       for (const candidate of orphanFailures.keys()) {
         if (isPathInside(fingerprintPath, candidate)) {
           candidates.add(candidate);
@@ -347,6 +400,9 @@ async function reconcileOrphans(
       }
       continue;
     }
+    const protectedRoots = custom
+      ? storageRoots.filter((other) => !isPathInside(other, fingerprintPath))
+      : roots;
     for (const name of names) {
       if (!name.isDirectory()) {
         continue;
@@ -355,14 +411,29 @@ async function reconcileOrphans(
       const recordId = retiredCheckoutRecordId(name.name);
       const retirement = recordId === undefined ? undefined : removedRecords.get(recordId);
       if (
-        isRetiredCheckoutDeletionPending(candidate) ||
-        (await hasOrphanPathProtection(candidate, managedPaths, customRoots)) ||
-        (!retirement && (await worktreePathExists(path.join(candidate, ".git"))))
+        (custom &&
+          (!retirement || worktreePathKey(path.dirname(retirement.path)) !== fingerprintPath)) ||
+        isRetiredCheckoutDeletionPending(candidate)
       ) {
         continue;
       }
+      let source: Stats;
+      try {
+        if (
+          (await hasOrphanPathProtection(candidate, managedPaths, protectedRoots)) ||
+          (!retirement && (await worktreePathExists(path.join(candidate, ".git"))))
+        ) {
+          continue;
+        }
+        source = await fs.lstat(candidate);
+      } catch (error) {
+        if (!isMissingPathError(error)) {
+          candidates.add(candidate);
+          progress.error("orphans", error, candidate);
+        }
+        continue;
+      }
       candidates.add(candidate);
-      const source = await fs.lstat(candidate);
       const previous = orphanFailures.get(candidate);
       if (previous) {
         if (source.dev === previous.dev && source.ino === previous.ino) {
@@ -396,7 +467,7 @@ async function reconcileOrphans(
             throw new Error("Orphan removal root changed during planning; directory preserved");
           }
           if (
-            (await worktreePathExists(path.join(original, ".git"))) &&
+            (custom || (await worktreePathExists(path.join(original, ".git")))) &&
             (!retirement ||
               !(await isUnregisteredRetiredCheckout(original, retirement, {
                 signal: allocation.signal,
@@ -432,7 +503,7 @@ async function reconcileOrphans(
         candidates.add(candidate);
         await beforeOrphanRemoval?.();
         assertCurrent();
-        await deleteRetiredCheckout(candidate);
+        await deleteRetiredCheckout(candidate, undefined, env);
         orphanFailures.delete(candidate);
         deleted += 1;
       } catch (error) {
@@ -466,7 +537,7 @@ async function reconcileOrphans(
     }
   }
   for (const candidate of orphanFailures.keys()) {
-    if (!candidates.has(candidate)) {
+    if (entries && !candidates.has(candidate)) {
       orphanFailures.delete(candidate);
     }
   }

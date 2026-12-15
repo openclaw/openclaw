@@ -86,7 +86,6 @@ type SharedUsageRead<T> = {
   controller: AbortController;
   promise: Promise<T>;
   waiters: number;
-  settled: boolean;
 };
 const sharedSessionsUsageReads = new Map<string, SharedUsageRead<SessionsUsageCacheValue>>();
 
@@ -116,7 +115,7 @@ async function joinSharedUsageRead<T>(params: {
     }
     joined = false;
     read.waiters -= 1;
-    if (read.waiters === 0 && !read.settled) {
+    if (read.waiters === 0) {
       if (reads.get(key) === read) {
         reads.delete(key);
       }
@@ -151,9 +150,7 @@ function startSharedUsageRead<T>(params: {
     access: params.access,
     controller,
     waiters: 0,
-    settled: false,
     promise: params.load(controller.signal).finally(() => {
-      read.settled = true;
       if (params.reads.get(params.key) === read) {
         params.reads.delete(params.key);
       }
@@ -250,7 +247,10 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
     shareRead: boolean;
-    load: (budget?: UsageRequestBudget) => Promise<SessionsUsageSnapshot>;
+    load: (
+      budget?: UsageRequestBudget,
+      beginStoreRead?: () => void,
+    ) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
   const readRevision = () =>
@@ -258,11 +258,14 @@ export async function loadSessionsUsageSnapshotCached(
   const revision = readRevision();
   const cacheKey = sessionsUsageCacheKey(params);
   const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
-    const changeRevision = trackUsageSessionChanges();
+    let changeRevision = trackUsageSessionChanges();
     const accessRevision = readGatewayAccessRevision();
     const startRevision = readRevision();
+    const snapshot = await params.load(budget, () => {
+      changeRevision = trackUsageSessionChanges();
+    });
     return {
-      ...(await params.load(budget)),
+      ...snapshot,
       changeRevision,
       accessRevision,
       readRevision: startRevision,
