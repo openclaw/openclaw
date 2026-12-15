@@ -226,8 +226,27 @@ create a short-lived pending request for the new browser pair. Supply these eigh
 - `requestDigest`: SHA-256 of the exact approved enrollment request. Its canonical bytes
   must commit to the original Gateway binding, operation ID, predecessor revision and
   digest, subject and grant incarnation, scope, new device pair, challenge and expiry.
-  Request encoding and root pin format remain Gateway integration decisions. Both sides
-  must independently check those inputs and the digest before signing or accepting.
+  Both sides must independently check those inputs before signing or accepting.
+
+`clientRecoveryEnrollmentForRequest(request)` computes the eight fields above. Hash UTF-8
+`openclaw/client-recovery/request/v2`, one zero byte and UTF-8 JCS of the flat request
+plus `v: 2`, `kind: "client-recovery-request"` and `profile: "Ed25519+ML-DSA-87"`.
+The request contains the five kit identity fields, `recoveryKey`, `bindingDigest`,
+`grantId` (unique per incarnation), `scopeDigest`, `predecessorRevision` (nonnegative
+safe integer), `predecessorDigest`, `operationId`, `keys` (`ed25519`, `mlDsa87`),
+`challenge` and `expiresAtMs` (positive safe integer, Unix milliseconds). IDs are opaque
+nonblank strings of at most 256 UTF-16 code units. The root pin and digests are 32-byte
+SHA-256 commitments supplied by the pinned trust and grant owners; their input formats
+belong to the corresponding v2 statements. Reject duplicate fields before decoding.
+
+The Gateway prepares a two-minute request from authenticated, active v2 authority and
+an independently approved registration. Retain that exact pending request. The client
+checks the pinned binding, intended grant, scope, time and local signer pair before
+computing the digest. At completion the authority owner must run the supplied decision
+inside its atomic consume-and-enroll transaction with fresh authority and pending state.
+A null decision means no effects. Otherwise consume once, enroll only the returned pair
+under that same grant and record owner notification together. The decision is not a
+session credential. V1 storage and channel admission do not implement this transaction.
 
 Use unpadded base64url for binary fields. On the client call
 `proveClientRecoveryEnrollment(kit, expected, signer, provider)` with the new browser
