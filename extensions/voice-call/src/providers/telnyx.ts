@@ -19,7 +19,11 @@ import type {
   WebhookVerificationResult,
 } from "../types.js";
 import { verifyTelnyxWebhook } from "../webhook-security.js";
-import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.js";
+import {
+  assertVoiceCallProviderSetting,
+  CallNeedsHangupError,
+  type VoiceCallProvider,
+} from "./base.js";
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
@@ -254,7 +258,10 @@ export class TelnyxProvider implements VoiceCallProvider {
       });
     } catch (err) {
       if (suppression) {
-        await this.hangUpAfterFailedStep(input, "answer");
+        throw new CallNeedsHangupError(
+          `Telnyx answer failed before media started: ${formatErrorMessage(err)}`,
+          { cause: err },
+        );
       }
       throw err;
     }
@@ -290,22 +297,11 @@ export class TelnyxProvider implements VoiceCallProvider {
         ...streaming,
       });
     } catch (err) {
-      await this.hangUpAfterFailedStep(input, "streaming_start");
-      const message = `call answered but Telnyx streaming_start failed; hanging up: ${formatErrorMessage(err)}`;
-      throw new Error(message, { cause: err });
-    }
-  }
-
-  private async hangUpAfterFailedStep(input: AnswerCallInput, step: string): Promise<void> {
-    await this.hangupCall({
-      callId: input.callId,
-      providerCallId: input.providerCallId,
-      reason: "error",
-    }).catch((hangupErr: unknown) => {
-      console.warn(
-        `[telnyx] Failed to hang up call ${input.callId} after ${step} failed: ${formatErrorMessage(hangupErr)}`,
+      throw new CallNeedsHangupError(
+        `call answered but Telnyx streaming_start failed: ${formatErrorMessage(err)}`,
+        { cause: err },
       );
-    });
+    }
   }
 
   async playTts(input: PlayTtsInput): Promise<void> {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { fetchWithSsrFGuard } from "../../api.js";
 import type { TelnyxConfig } from "../config.js";
 import type { WebhookContext } from "../types.js";
+import { CallNeedsHangupError } from "./base.js";
 import { TelnyxProvider } from "./telnyx.js";
 
 const PROVIDER_CONFIG = { apiKey: "KEY123", connectionId: "CONN456", publicKey: undefined };
@@ -390,7 +391,7 @@ describe("TelnyxProvider noise suppression", () => {
     { outcome: "throws", message: "realtime handler is closing" },
     { outcome: "returns nothing", message: "no realtime stream session was issued" },
   ])(
-    "hangs the answered call up when issuing the stream $outcome",
+    "reports the answered call as needing a hangup when issuing the stream $outcome",
     async ({ outcome, message }) => {
       mockTelnyxApi();
       const answered = withSuppression(true).answerCall({
@@ -403,10 +404,10 @@ describe("TelnyxProvider noise suppression", () => {
         },
       });
       await expect(answered).rejects.toThrow(message);
+      await expect(answered).rejects.toBeInstanceOf(CallNeedsHangupError);
       expect(readRequests().map((sent) => sent.url.slice(ACTIONS.length + 1))).toEqual([
         "answer",
         "suppression_start",
-        "hangup",
       ]);
     },
   );
@@ -499,46 +500,46 @@ describe("TelnyxProvider noise suppression", () => {
 
   it.each([
     {
-      name: "hangs up when the stream-less answer fails",
+      name: "reports a failed stream-less answer as a call that needs a hangup",
       noiseSuppression: true,
-      hangup: true,
+      needsHangup: true,
     },
     {
       name: "leaves a failed inline-stream answer to the caller",
       noiseSuppression: undefined,
-      hangup: false,
+      needsHangup: false,
     },
-  ] as const)("$name", async ({ noiseSuppression, hangup }) => {
+  ] as const)("$name", async ({ noiseSuppression, needsHangup }) => {
     mockTelnyxApi((url) => (url.endsWith("/answer") ? new Error("socket hang up") : undefined));
 
-    await expect(withSuppression(noiseSuppression).answerCall(STREAMING_ANSWER)).rejects.toThrow(
-      "socket hang up",
-    );
-    expect(readRequests().map(({ url }) => url)).toEqual(
-      hangup ? [ANSWER.url, `${ACTIONS}/hangup`] : [ANSWER.url],
-    );
+    const failure: unknown = await withSuppression(noiseSuppression)
+      .answerCall(STREAMING_ANSWER)
+      .catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).toContain("socket hang up");
+    expect(failure instanceof CallNeedsHangupError).toBe(needsHangup);
+    expect(readRequests().map(({ url }) => url)).toEqual([ANSWER.url]);
   });
 
-  it("hangs up when streaming cannot start after the answer, even if that hangup fails", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("reports a failed stream start as a call that needs a hangup, and sends none itself", async () => {
     mockTelnyxApi((url) =>
       url.endsWith("/streaming_start")
         ? new Response("upstream unavailable", { status: 503 })
-        : url.endsWith("/hangup")
-          ? new Error("hangup refused")
-          : undefined,
+        : undefined,
     );
 
-    await expect(withSuppression(true).answerCall(STREAMING_ANSWER)).rejects.toThrow(
-      "call answered but Telnyx streaming_start failed; hanging up: Telnyx API error: 503 upstream unavailable",
+    const answered = withSuppression(true).answerCall(STREAMING_ANSWER);
+
+    await expect(answered).rejects.toThrow(
+      "call answered but Telnyx streaming_start failed: Telnyx API error: 503 upstream unavailable",
     );
+    await expect(answered).rejects.toBeInstanceOf(CallNeedsHangupError);
     expect(readRequests().map(({ url }) => url)).toEqual([
       ANSWER.url,
       `${ACTIONS}/suppression_start`,
       STREAMING_START.url,
-      `${ACTIONS}/hangup`,
     ]);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("hangup refused"));
   });
 
   it("leaves outbound dial requests unchanged", async () => {

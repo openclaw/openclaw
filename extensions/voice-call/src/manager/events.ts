@@ -9,6 +9,7 @@ import {
   resolveCallVoicemailMessage,
 } from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
+import { CallNeedsHangupError } from "../providers/base.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
 import {
   buildCallbackMetadata,
@@ -477,9 +478,12 @@ async function processEventInQueue(
               callId: activeCall.callId,
               providerCallId: inboundProviderCallId,
               ...(issueStream ? { issueStream } : {}),
-            }).catch((err: unknown) => {
+            }).catch(async (err: unknown) => {
               const message = formatErrorMessage(err);
               log.warn(`Failed to answer inbound call ${activeCall.providerCallId}: ${message}`);
+              if (err instanceof CallNeedsHangupError) {
+                await hangUpAfterCarrierError(ctx, activeCall.callId, message);
+              }
             }),
           );
         });

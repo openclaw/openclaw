@@ -6,6 +6,7 @@ import { buildCallBriefInstructions } from "../call-brief.js";
 import { normalizeVoiceCallConfig } from "../config.js";
 import { CallManager } from "../manager.js";
 import { EVENT_MANAGER_REPLAY_KEY_LIMIT } from "../manager.test-harness.js";
+import { CallNeedsHangupError } from "../providers/base.js";
 import { MockProvider } from "../providers/mock.js";
 import { getOptionalVoiceCallStateRuntime } from "../runtime-state.js";
 import type { AnswerCallInput, CallRecord, HangupCallInput, NormalizedEvent } from "../types.js";
@@ -934,6 +935,110 @@ describe("processEvent (functional inbound calls)", () => {
       direction: "inbound",
     });
   });
+
+  function answerFailureContext(
+    answerCall: (input: AnswerCallInput) => Promise<void>,
+    hangupCall: (input: HangupCallInput) => Promise<void>,
+  ) {
+    const work: Promise<unknown>[] = [];
+    const ctx = createContext({
+      config: inboundConfig({
+        provider: "telnyx",
+        telnyx: { apiKey: "KEY123", connectionId: "CONN456" },
+        skipSignatureVerification: true,
+      }),
+      provider: createProvider({ name: "telnyx", answerCall, hangupCall }),
+      trackCallWork: (promise) => {
+        work.push(promise);
+      },
+    });
+    const streamFailed = (callId: string): NormalizedEvent => ({
+      ...eventBase(callId, "evt-stream-failed"),
+      type: "call.error",
+      providerCallId: "call-control-1",
+      error: "Telnyx media stream failed: connection_failed",
+      hangup: true,
+    });
+    return { ctx, work, streamFailed };
+  }
+
+  it("hangs up through the manager when the answer reports a call that needs it", async () => {
+    const hangupCall = vi
+      .fn<(input: HangupCallInput) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const { ctx, work } = answerFailureContext(async () => {
+      throw new CallNeedsHangupError("call answered but Telnyx streaming_start failed: 422");
+    }, hangupCall);
+
+    await processEvent(ctx, inboundEvent("evt-answer-fails", "call-control-1", "+15552222222"));
+    const call = requireFirstActiveCall(ctx);
+    await Promise.all(work);
+
+    expect(hangupCall).toHaveBeenCalledExactlyOnceWith({
+      callId: call.callId,
+      providerCallId: "call-control-1",
+      reason: "error",
+    });
+    expect(call.endReason).toBe("error");
+    expect(ctx.activeCalls.size).toBe(0);
+  });
+
+  it("leaves an ordinary failed answer without a hangup", async () => {
+    const hangupCall = vi
+      .fn<(input: HangupCallInput) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const { ctx, work } = answerFailureContext(async () => {
+      throw new Error("socket hang up");
+    }, hangupCall);
+
+    await processEvent(ctx, inboundEvent("evt-answer-fails", "call-control-1", "+15552222222"));
+    const call = requireFirstActiveCall(ctx);
+    await Promise.all(work);
+
+    expect(hangupCall).not.toHaveBeenCalled();
+    expect(ctx.activeCalls.get(call.callId)).toBe(call);
+  });
+
+  it.each(["the failed answer", "the streaming.failed webhook"] as const)(
+    "sends one hangup when %s arrives first and the other follows while it is pending",
+    async (first) => {
+      const answered = createDeferred<void>();
+      const hangup = createDeferred<void>();
+      const hangupCall = vi.fn<(input: HangupCallInput) => Promise<void>>(() => hangup.promise);
+      const { ctx, work, streamFailed } = answerFailureContext(() => answered.promise, hangupCall);
+      const rejectAnswer = async () => {
+        answered.reject(
+          new CallNeedsHangupError("call answered but Telnyx streaming_start failed: 422"),
+        );
+        await answered.promise.catch(() => {});
+        await Promise.resolve();
+      };
+
+      await processEvent(ctx, inboundEvent("evt-answer-fails", "call-control-1", "+15552222222"));
+      const call = requireFirstActiveCall(ctx);
+      if (first === "the failed answer") {
+        await rejectAnswer();
+        expect(hangupCall).toHaveBeenCalledOnce();
+        await expect(processEvent(ctx, streamFailed(call.callId))).resolves.toEqual({
+          kind: "processed",
+        });
+      } else {
+        await expect(processEvent(ctx, streamFailed(call.callId))).resolves.toEqual({
+          kind: "processed",
+        });
+        expect(hangupCall).toHaveBeenCalledOnce();
+        await rejectAnswer();
+      }
+      expect(ctx.activeCalls.get(call.callId)).toBe(call);
+
+      hangup.resolve();
+      await Promise.all(work);
+
+      expect(hangupCall).toHaveBeenCalledOnce();
+      expect(call.endReason).toBe("error");
+      expect(ctx.activeCalls.size).toBe(0);
+    },
+  );
 
   it.each([
     ["per-call", undefined],
