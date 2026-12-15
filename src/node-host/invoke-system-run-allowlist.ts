@@ -59,6 +59,8 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
+      enforceDirectoryAtLaunch: params.security === "allowlist",
+      nodeDirectory: "execution",
       env: params.env,
       platform: process.platform,
     });
@@ -145,8 +147,16 @@ export async function resolveSystemRunExecArgv(params: {
       ? resolvePlannedSegmentArgv(expectDefined(params.segments[0], "segments entry at 0"))
       : execArgv;
   }
+  const guardDirectory =
+    params.authorizationPlan?.ok &&
+    params.authorizationPlan.groups.some((group) =>
+      group.candidates.some((candidate) => candidate.requiredCwd !== undefined),
+    );
+  if (!parseableTransport) {
+    return guardDirectory ? null : execArgv;
+  }
   if (
-    !parseableTransport ||
+    !guardDirectory &&
     !params.segmentSatisfiedBy.some((entry) => entry === "safeBins" || entry === "inlineChain")
   ) {
     return execArgv;
@@ -156,7 +166,7 @@ export async function resolveSystemRunExecArgv(params: {
   }
   const rebuilt = buildAuthorizedShellCommandFromPlan({
     plan: params.authorizationPlan,
-    mode: "safeBins",
+    mode: guardDirectory ? "enforced" : "safeBins",
     segmentSatisfiedBy: params.segmentSatisfiedBy,
   });
   if (!rebuilt.ok || !rebuilt.command) {

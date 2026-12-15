@@ -197,6 +197,7 @@ type ExecAllowlistContext = {
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
   enforceDirectoryAtLaunch?: boolean;
+  nodeDirectory?: "prepared" | "execution";
   remoteExecution?: boolean;
   remoteAbsolutePaths?: boolean;
 };
@@ -737,6 +738,7 @@ async function evaluateAuthorizationPlan(params: {
     {
       cwd: params.context.cwd,
       platform: params.context.platform as NodeJS.Platform | undefined,
+      nodeDirectory: params.context.nodeDirectory,
       remoteExecution:
         params.context.remoteExecution ||
         params.context.remoteAbsolutePaths ||

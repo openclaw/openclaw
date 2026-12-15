@@ -90,6 +90,7 @@ type CommandStepWithSegment = {
 };
 
 type PlanningContext = {
+  nodeDirectory?: "prepared" | "execution";
   remoteExecution?: boolean;
   deferDirectoryEvaluation?: boolean;
   cwd?: string;
@@ -471,19 +472,28 @@ function unanalyzablePlan(params: {
 type Directory = string | null | undefined;
 
 // Relative and home paths depend on live shell state, not just the request env.
-async function literalCd(step: CommandStep): Promise<Directory> {
+async function literalCd(step: CommandStep, context: PlanningContext): Promise<Directory> {
   const target = step.argv[1];
   if (
     !target ||
     step.argv.length !== 2 ||
     !path.posix.isAbsolute(target) ||
-    !/^cd[ \t]+\/[a-zA-Z0-9_./-]*$/u.test(step.text.trim()) ||
+    !/^\/[a-zA-Z0-9_./-]*$/u.test(target) ||
+    !/^cd[ \t]+[a-zA-Z0-9_./'"-]+$/u.test(step.text.trim()) ||
     target.split("/").includes("..") ||
     target.startsWith("//")
   ) {
     return null;
   }
   const normalized = path.posix.resolve(target);
+  // Node admission may only preserve the location established by preparation.
+  // The remote evaluator never resolves a path against the Gateway filesystem.
+  if (context.nodeDirectory && normalized !== context.cwd) {
+    return null;
+  }
+  if (context.remoteExecution) {
+    return context.nodeDirectory === "prepared" ? normalized : null;
+  }
   return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
 }
 
@@ -548,9 +558,7 @@ export async function applyDirectoryContext(
           failed = null;
           continue;
         }
-        // A Gateway cannot verify a paired node's filesystem with local realpath.
-        const destination = context.remoteExecution ? null : await literalCd(step);
-        passed = destination;
+        passed = await literalCd(step, context);
       } else if (
         head === "cd" ||
         head === "pushd" ||

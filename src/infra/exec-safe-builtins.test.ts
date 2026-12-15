@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { resolveSystemRunExecArgv } from "../node-host/invoke-system-run-allowlist.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { resolveAllowAlwaysPersistenceDecision } from "./exec-approvals-allow-always.js";
 import {
@@ -310,6 +311,73 @@ describe.skipIf(process.platform === "win32")(
       });
       expect(rendered).toMatchObject({ ok: true, command: expect.stringContaining(executable) });
     });
+
+    it.each(["prepared", "execution"] as const)(
+      "withholds different-directory node grants at %s",
+      async (host) => {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: "cd / && /bin/pwd",
+          cwd: realpathSync("/tmp"),
+          safeBins: new Set(),
+          enforceDirectoryAtLaunch: host === "execution",
+          remoteExecution: host === "prepared",
+          nodeDirectory: host,
+          allowlist: [
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], "/", process.platform),
+            },
+          ],
+        });
+        expect(result.analysisOk).toBe(true);
+        expect(result.allowlistSatisfied).toBe(false);
+      },
+    );
+
+    it.each(["gateway", "prepared", "execution"] as const)(
+      "keeps a quoted absolute same-directory grant on %s",
+      async (host) => {
+        const cwd = realpathSync("/tmp");
+        const command = `cd '${cwd}' && /bin/pwd`;
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          cwd,
+          safeBins: new Set(),
+          enforceDirectoryAtLaunch: host !== "prepared",
+          remoteExecution: host === "prepared",
+          nodeDirectory: host === "gateway" ? undefined : host,
+          allowlist: [
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
+            },
+          ],
+        });
+        expect(result.allowlistSatisfied).toBe(true);
+        const plan = expectDefined(result.authorizationPlan, "plan");
+        expect(plan).toMatchObject({ groups: [{}, { candidates: [{ requiredCwd: cwd }] }] });
+        if (host === "execution") {
+          const argv = await resolveSystemRunExecArgv({
+            argv: ["/bin/sh", "-c", command],
+            plannedAllowlistArgv: undefined,
+            security: "allowlist",
+            isWindows: false,
+            policy: { approvedByAsk: false, analysisOk: true, allowlistSatisfied: true },
+            shellCommand: command,
+            segments: result.segments,
+            segmentSatisfiedBy: result.segmentSatisfiedBy,
+            authorizationPlan: plan,
+          });
+          const args = expectDefined(argv, "node argv");
+          expect(args[2]).toContain("command pwd -P");
+          expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
+            cwd,
+          );
+        }
+      },
+    );
 
     it("runs a quoted directory no-op under the original grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({
