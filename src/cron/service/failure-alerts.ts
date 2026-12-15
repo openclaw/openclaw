@@ -31,6 +31,7 @@ import type {
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
+  CronTriggerEvalOutcome,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
@@ -420,13 +421,16 @@ function requestFailureNotification(
 }
 
 function failureRecoveryScope(
-  detail?: CronFailureNotificationDetail,
+  detail: CronFailureNotificationDetail | undefined,
+  triggerEval: CronTriggerEvalOutcome | undefined,
 ): FailureAlertIncident["scope"] {
-  return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
+  return triggerEval?.fired === false ||
+    (detail?.kind === "script-failure" && detail.source === "trigger")
+    ? "trigger"
+    : "run";
 }
 
-function recordUnresolvedFailure(job: CronJob, detail?: CronFailureNotificationDetail): void {
-  const scope = failureRecoveryScope(detail);
+function recordUnresolvedFailure(job: CronJob, scope: FailureAlertIncident["scope"]): void {
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
@@ -434,6 +438,7 @@ function recordUnresolvedFailure(job: CronJob, detail?: CronFailureNotificationD
 }
 
 function failureIncident(params: {
+  scope: FailureAlertIncident["scope"];
   status: "error" | "skipped" | "delivery";
   error?: string;
   errorReason?: FailoverReason;
@@ -441,7 +446,7 @@ function failureIncident(params: {
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
   const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
-  const scope = failureRecoveryScope(params.failureNotificationDetail);
+  const { scope } = params;
   return {
     signature: sha256Hex(
       JSON.stringify([
@@ -464,6 +469,7 @@ function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
     job: CronJob;
+    scope: FailureAlertIncident["scope"];
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -487,7 +493,6 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
@@ -556,7 +561,7 @@ function maybeEmitFailureAlert(
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
-    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
+    ? { signature: REPAIR_SIGNATURE, scope: params.scope }
     : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
@@ -638,6 +643,7 @@ export function finalizeCronFailureNotifications(
     result: {
       status: "ok" | "error" | "skipped";
       error?: string;
+      triggerEval?: CronTriggerEvalOutcome;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
       delivery?: CronDeliveryTrace;
@@ -658,7 +664,11 @@ export function finalizeCronFailureNotifications(
   if (params.result.errorClassification?.kind === "aborted") {
     return;
   }
-  recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const scope = failureRecoveryScope(
+    params.result.failureNotificationDetail,
+    params.result.triggerEval,
+  );
+  recordUnresolvedFailure(params.job, scope);
   if (params.replay) {
     return;
   }
@@ -667,6 +677,7 @@ export function finalizeCronFailureNotifications(
     !params.pendingTransientRetry
   ) {
     maybeEmitFailureAlert(state, {
+      scope,
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,
@@ -694,6 +705,7 @@ export function finalizeCronFailureNotifications(
       params.job,
       params.alertConfig,
       failureIncident({
+        scope,
         status: "delivery",
         error: params.job.state.lastDeliveryError,
         errorReason: params.job.state.lastErrorReason,

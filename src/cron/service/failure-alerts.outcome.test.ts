@@ -546,6 +546,53 @@ describe("cron failure incident startup recovery", () => {
     },
   );
 
+  it.each([false, true])(
+    "does not replay a failed evaluation as a quiet tick (prior payload failure: %s)",
+    async (priorPayloadFailure) => {
+      const { state, job, clock } = createFixture();
+      if (priorPayloadFailure) {
+        await applyJobResultAndDrainNotifications(state, job, {
+          status: "error",
+          error: "payload failed",
+          startedAt: clock.now,
+          endedAt: clock.now,
+        });
+      }
+      const deferredNotifications: DeferredCronNotifications = [];
+      const replay = (status: "ok" | "error") => {
+        clock.now += 1_000;
+        restoreFinalizedStartupRun({
+          job,
+          state,
+          deferredNotifications,
+          runningAtMs: clock.now,
+          entry: {
+            action: "finished",
+            jobId: job.id,
+            status,
+            runAtMs: clock.now,
+            ts: clock.now + 1,
+            ...(status === "error"
+              ? ({ error: "deadline exceeded", errorReason: "timeout" } as const)
+              : {}),
+          },
+          triggerEval: { fired: false, stateChanged: false },
+        });
+      };
+      replay("error");
+      expect(job.state).toMatchObject({
+        lastStatus: "error",
+        lastRunStatus: "error",
+        consecutiveErrors: priorPayloadFailure ? 2 : 1,
+        failureAlertIncident: { scope: priorPayloadFailure ? "run" : "trigger" },
+      });
+      replay("ok");
+      expect(job.state.consecutiveErrors).toBe(priorPayloadFailure ? 2 : 0);
+      expect(job.state.failureAlertIncident?.scope).toBe(priorPayloadFailure ? "run" : undefined);
+      expect(deferredNotifications).toEqual([]);
+    },
+  );
+
   it("keeps a replayed failure without script detail unresolved through a quiet trigger check", async () => {
     const { state, job, clock, sendCronFailureAlert } = createFixture();
     await applyJobResultAndDrainNotifications(state, job, {
