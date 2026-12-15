@@ -1,7 +1,6 @@
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { lineBreak } from "acorn";
 import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
-import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
+import { CODE_MODE_LINE_BREAK, parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
 import { ToolInputError } from "./tool-input-error.js";
 
 const JAVASCRIPT_EXPORT =
@@ -198,7 +197,7 @@ export function prepareSource(code: string): string {
   }
   if (!parsed.ok) {
     const message = truncateUtf16Safe(parsed.message, 240);
-    const text = code.split(lineBreak)[parsed.line - 1] ?? "";
+    const text = code.split(CODE_MODE_LINE_BREAK)[parsed.line - 1] ?? "";
     const before = sliceUtf16Safe(text, Math.max(0, parsed.column - 30), parsed.column);
     const after = sliceUtf16Safe(text, parsed.column, parsed.column + 30);
     const lead = `${before.length < parsed.column ? "…" : ""}${before}`;
