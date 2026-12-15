@@ -89,16 +89,9 @@ async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvid
   switch (config.provider) {
     case "telnyx": {
       const { TelnyxProvider } = await import("./providers/telnyx.js");
-      return new TelnyxProvider(
-        {
-          apiKey: config.telnyx?.apiKey,
-          connectionId: config.telnyx?.connectionId,
-          publicKey: config.telnyx?.publicKey,
-        },
-        {
-          skipVerification: config.skipSignatureVerification,
-        },
-      );
+      return new TelnyxProvider(config.telnyx ?? {}, {
+        skipVerification: config.skipSignatureVerification,
+      });
     }
     case "twilio": {
       const { TwilioProvider } = await import("./providers/twilio.js");
