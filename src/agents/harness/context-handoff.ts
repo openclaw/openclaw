@@ -2,6 +2,8 @@ import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/com
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import {
   isImageMediaFact,
   readPersistedMediaFacts,
@@ -9,6 +11,7 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 
 /** Hard ceiling for a switch view. */
@@ -18,6 +21,29 @@ const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
+
+/** What a request served a switch view records on its replies, as `__openclaw.contextHandoff`. */
+export type ContextHandoffRecord = {
+  /** `provider/model` of the last answer before the view. */
+  previousModel?: string;
+  /** History messages the view left out. */
+  omitted: number;
+};
+
+function openclawMeta(message: object): Record<string, unknown> | undefined {
+  const meta: unknown = Reflect.get(message, "__openclaw");
+  return meta && typeof meta === "object" ? { ...meta } : undefined;
+}
+
+/** A reply of a request that was served a switch view; the transcript keeps it with the reply. */
+export function withContextHandoff<M extends object>(message: M, record: ContextHandoffRecord): M {
+  return { ...message, __openclaw: { ...openclawMeta(message), contextHandoff: record } };
+}
+
+function recordsContextHandoff(message: AgentMessage): boolean {
+  const handoff = openclawMeta(message)?.contextHandoff;
+  return Boolean(handoff && typeof handoff === "object");
+}
 
 /**
  * Switch-view cap: 8% of the target window in bytes, at most 64 KB (reached at
@@ -337,7 +363,8 @@ function renderPointer(
 
 /**
  * Deterministic intact-item packing; never slices a message and never calls a model.
- * Pins, in order, the compaction summary (omitted whole if it alone exceeds the cap), the
+ * Pins, in order, the summary (a compaction summary within the transcript limit always, any
+ * other summary only when it fits, else omitted whole), the
  * first user turn (the original goal) and the latest user and assistant turns, then fills newest to
  * oldest until the first item that does not fit. The pointer is reserved outside the
  * history: an allowance too small for any history still delivers it.
@@ -346,6 +373,11 @@ function selectHandoff<T>(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
   items: readonly HandoffItem<T>[];
   summary?: HandoffItem<T>;
+  /**
+   * The compaction's own rewrite of the history is kept even over the cap while it and the
+   * pointer fit this transcript limit; undefined packs it like any other item.
+   */
+  pinSummaryWithin?: number;
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
@@ -375,7 +407,13 @@ function selectHandoff<T>(input: {
     bytes -= item.bytes;
     return true;
   };
-  const keepSummary = summary !== undefined && take(summary);
+  const keepSummary =
+    summary !== undefined &&
+    // With the pointer it must survive the transcript limit, or it would cut both.
+    (input.pinSummaryWithin !== undefined &&
+    summary.bytes + input.maxBytes - bytes <= input.pinSummaryWithin
+      ? ((bytes -= summary.bytes), true)
+      : take(summary));
   const selected = new Set<number>();
   const pins = [
     items.findIndex((item) => item.role === "user"),
@@ -474,9 +512,11 @@ type ReplayTurn = {
 
 /**
  * Bounded read-only view of replayed history for a direct provider request after a model
- * switch, explicit or automatic fallback alike. A pure function of the transcript: every
- * later turn on the same route rebuilds the same prefix, so nothing is stored and the
- * canonical transcript is never compacted.
+ * switch, explicit or automatic fallback alike. A function of the transcript and the views it
+ * records: the request that opens a route's run decides, and records the view it was served
+ * (`record`); a later turn of that run rebuilds the same prefix only when that record exists,
+ * and otherwise keeps the whole history its run has read (a run that began before views were
+ * recorded, or that was served the whole history). The canonical transcript is never compacted.
  *
  * Turns start at a user message that follows a non-user row or was admitted separately; a
  * turn's route is its last model-written reply, and a turn without one inherits the previous
@@ -506,6 +546,8 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
+  /** The configured active-transcript limit; a compaction summary over it cannot be kept. */
+  transcriptMaxBytes?: number;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -516,6 +558,8 @@ export function selectSwitchView(params: {
   entryId: (message: AgentMessage) => string | undefined;
   /** The transcript `messages` was replayed from, before normalization dropped silent replies. */
   recorded?: readonly AgentMessage[];
+  /** Size of one message as this consumer sends it; by default its replayed provider size. */
+  messageBytes?: (message: AgentMessage) => number;
   /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
   checkpoint?: () =>
     | { summary: string; firstKeptEntryId: string; tokensBefore: number }
@@ -525,9 +569,12 @@ export function selectSwitchView(params: {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
+      /** On a switch, what the request's replies record so the run's later turns keep the view. */
+      record?: ContextHandoffRecord;
     }
   | undefined {
   const { messages, route, maxBytes } = params;
+  const measure = params.messageBytes ?? replayMessageBytes;
   const hasSummary = messages[0]?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
   const { pendingStart } = params;
@@ -590,7 +637,7 @@ export function selectSwitchView(params: {
     }
     const turn = turns.at(-1)!;
     turn.end = index + 1;
-    turn.bytes += replayMessageBytes(message);
+    turn.bytes += measure(message);
     const replyRoute = messageRoute(message);
     if (replyRoute !== undefined && !turn.recorded && replayedAnswers(message)) {
       turn.mixed ||= answered !== undefined && answered !== replyRoute;
@@ -687,6 +734,17 @@ export function selectSwitchView(params: {
     }
     return undefined;
   };
+  // Whether this route's replies in a run's first turn record a view. A run without one was
+  // served the whole history, or began before views were recorded, and read it from the start.
+  const servedView = (runIndex: number) => {
+    const opening = turns[runs[runIndex]!.start]!;
+    const replies =
+      opening.recorded?.replies.map((index) => recorded[index]!) ??
+      messages.slice(opening.start, opening.end);
+    return replies.some(
+      (message) => messageRoute(message) === route && recordsContextHandoff(message),
+    );
+  };
   // Each earlier run of this route still warm when the next one began, with little missed in
   // between, extends the history this route has read.
   const anchorOf = (runIndex: number, start: number): number => {
@@ -699,6 +757,9 @@ export function selectSwitchView(params: {
       if (bytesBetween(run.end, anchor) > maxBytes || !cacheAliveAt(run, firstRequestAt(anchor))) {
         break;
       }
+      if (!servedView(index)) {
+        return 0;
+      }
       anchor = run.start;
     }
     return anchor;
@@ -707,17 +768,23 @@ export function selectSwitchView(params: {
   // run, as a mixed turn does on later requests.
   const pendingForeign = hasOtherRouteAnswer(messages, route, replayedAnswers, pendingStart);
   const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
+  const switched = current === runs.length;
+  // A later turn keeps a view only when its run's first turn recorded one.
+  if (!switched && !servedView(current)) {
+    return undefined;
+  }
   const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
   // A route that has read this context from its start, or a small history, replays it whole.
   if (
     anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+    bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes
   ) {
     return undefined;
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
+  const previousModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
     role: "user",
@@ -756,7 +823,7 @@ export function selectSwitchView(params: {
           (message.role === "user" && isLateMedia(message)))
       ) {
         group.value.push(stubbed);
-        group.bytes += replayMessageBytes(stubbed);
+        group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;
         group.ids = id ? [...(group.ids ?? []), id] : group.ids;
         continue;
@@ -764,7 +831,7 @@ export function selectSwitchView(params: {
       items.push({
         value: [stubbed],
         role: message.role,
-        bytes: replayMessageBytes(stubbed),
+        bytes: measure(stubbed),
         ids: id ? [id] : [],
       });
     }
@@ -782,18 +849,14 @@ export function selectSwitchView(params: {
     const summary = summaryMessage && {
       value: [summaryMessage],
       role: "compactionSummary",
-      bytes: replayMessageBytes(summaryMessage),
+      bytes: measure(summaryMessage),
     };
     const selection = selectHandoff({
       items,
       summary,
+      pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
-      pointer: {
-        ...pointerFacts,
-        historyTool,
-        elided,
-        previousModel: previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers),
-      },
+      pointer: { ...pointerFacts, historyTool, elided, previousModel },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
     return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
@@ -812,6 +875,84 @@ export function selectSwitchView(params: {
       ...messages.slice(pendingStart),
     ],
     omitted: selection.omitted,
-    switched: current === runs.length,
+    switched,
+    ...(switched
+      ? { record: { ...(previousModel ? { previousModel } : {}), omitted: selection.omitted } }
+      : {}),
   };
+}
+
+/**
+ * The history a native harness seeds after a switch or fallback into `route`: what a fresh native
+ * session gets, or the rows a resumed one missed. `messages` excludes the admitted turn. Undefined
+ * when `selectSwitchView` makes no view (no other route answered, a history that fits, or a run of
+ * this route that was served the whole history); the harness then keeps its ordinary seed. A
+ * native seed carries no warm provider prefix of its own, so earlier runs of this route count as
+ * cold. The harness stamps `record` on the replies of the request it seeds, so the run's later
+ * seeds keep the view. A consumer that sends messages in another form sets `messageBytes`; the
+ * result then fits `maxBytes` as that form, except a compaction summary the selector pins.
+ */
+export function selectNativeSwitchHistory(params: {
+  messages: readonly AgentMessage[];
+  route: string;
+  sessionKey: string;
+  historyTool: boolean;
+  searchTool?: boolean;
+  contextTokens?: number;
+  config?: OpenClawConfig;
+  /**
+   * The consumer's remaining history allowance. A view that cannot fit it, such as a recorded
+   * view whose later turns outgrew it, yields undefined so the consumer keeps its own bounded seed.
+   */
+  maxBytes?: number;
+  /** Size of one message as this consumer sends it, separators included. */
+  messageBytes?: (message: AgentMessage) => number;
+}): { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined {
+  const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(params.config);
+  const cap = Math.min(
+    handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes),
+    params.maxBytes ?? Number.POSITIVE_INFINITY,
+  );
+  const { messageBytes } = params;
+  const measure = messageBytes ?? (params.maxBytes === undefined ? undefined : replayMessageBytes);
+  let kept = Infinity;
+  for (let maxBytes = cap; ;) {
+    const view = selectSwitchView({
+      messages: params.messages,
+      pendingStart: params.messages.length,
+      route: params.route,
+      maxBytes,
+      transcriptMaxBytes,
+      now: Date.now(),
+      cacheLifetimeMs: () => undefined,
+      pointer: () => ({
+        sessionKey: params.sessionKey,
+        historyTool: params.historyTool,
+        searchTool: params.searchTool,
+      }),
+      entryId: () => undefined,
+      ...(messageBytes ? { messageBytes } : {}),
+    });
+    if (!view) {
+      return undefined;
+    }
+    // The pointer is reserved as text; in the consumer's form it can be a little larger. Stop
+    // once shrinking keeps no fewer messages (a pinned summary or a recorded view's later turns
+    // are kept whole).
+    const over = measure
+      ? view.messages.reduce((sum, message) => sum + measure(message), 0) - cap
+      : 0;
+    if (over > 0 && view.messages.length >= kept && params.maxBytes !== undefined) {
+      return undefined;
+    }
+    if (over <= 0 || view.messages.length >= kept) {
+      return {
+        messages: view.messages,
+        maxBytes: cap,
+        ...(view.record && { record: view.record }),
+      };
+    }
+    kept = view.messages.length;
+    maxBytes -= over;
+  }
 }

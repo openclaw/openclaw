@@ -22,6 +22,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
+  type ContextHandoffRecord,
   handoffMaxBytes,
   mayUseSwitchView,
   selectSwitchView,
@@ -124,6 +125,8 @@ export async function prepareEmbeddedAttemptHistory(
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  // The switch view this request opens its route's run with, which its replies record.
+  let handoffRecord: ContextHandoffRecord | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -384,6 +387,7 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
@@ -402,8 +406,9 @@ export async function prepareEmbeddedAttemptHistory(
           }),
         maxBytes: handoffMaxBytes(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          resolveMaxActiveTranscriptBytes(attempt.config),
+          transcriptMaxBytes,
         ),
+        transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -434,6 +439,7 @@ export async function prepareEmbeddedAttemptHistory(
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
+        handoffRecord = cacheReadFork ? undefined : view.record;
         // No user notice: the view's pointer lets the model read omitted turns itself.
         if (view.switched) {
           log.info(
@@ -513,5 +519,6 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(handoffRecord ? { handoffRecord } : {}),
   };
 }

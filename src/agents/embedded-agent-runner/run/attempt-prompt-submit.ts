@@ -8,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -26,10 +27,9 @@ import {
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
-import { updateActiveEmbeddedRunSnapshot } from "../runs.js";
+import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
-import { snapshotRecentMessages } from "./attempt-context-summary.js";
 import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
@@ -91,6 +91,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  /** The switch view this attempt opens its model's run with; its replies record it. */
+  contextHandoff?: ContextHandoffRecord;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -117,7 +119,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
   toolResultMaxChars: number;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   trajectoryRecorder: TrajectoryRecorder | null;
-  transcriptLeafId: string | null;
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
@@ -234,6 +235,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
             projectionRecorder?.markSentToProvider?.();
           }
           const stream = await baseStreamFn(model, context, options);
+          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          if (handoff) {
+            // Later turns of this model's run keep the view only when its replies record it.
+            const result = stream.result.bind(stream);
+            stream.result = async () => withContextHandoff(await result(), handoff);
+          }
           return stream;
         },
         { checkAfter: false },
@@ -274,11 +281,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     messages: activeSession.messages,
     imagesCount: input.images.length,
   });
-  updateActiveEmbeddedRunSnapshot(input.registration, {
-    transcriptLeafId: input.transcriptLeafId,
-    messages: snapshotRecentMessages(activeSession.messages),
-    inFlightPrompt: transcriptPrompt,
-  });
+  recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
 
   const internalPrompt =
     continueFromTranscript ||

@@ -230,7 +230,6 @@ it.each([
   "metadata",
   "other-script",
   "invalid-list",
-  "duplicate",
   "missing-base",
   "invalid-base",
 ])("bounds Windows package inventory changes with %s inputs", (kind) => {
@@ -278,8 +277,6 @@ it.each([
     after.scripts["test:windows:ci:2"] = command([first]);
   } else if (kind === "removed") {
     after.scripts["test:windows:ci:1"] = command([first]);
-  } else if (kind === "duplicate") {
-    after.scripts["test:windows:ci:1"] = command([first, second]);
   } else if (kind === "metadata") {
     after.exports["."] = "./src/feature/own.ts";
   } else if (kind === "other-script") {

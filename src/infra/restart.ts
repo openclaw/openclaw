@@ -59,8 +59,11 @@ let pendingRestartSkipDeferral = false;
 let pendingRestartPreparing = false;
 let restartTransientGeneration = 0;
 
+// Longer update waits only delay abort-and-resume; markers already cover active work.
+const UPDATE_RESTART_DEFERRAL_TIMEOUT_MS = 60_000;
+const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
+
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
-  const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
   return isUpdateRestart(next) && !isUpdateRestart(current);
 }
 
@@ -112,11 +115,12 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
         });
         return;
       }
-      const deferralTimeoutMs = resolveGatewayRestartDeferralTimeoutMs();
       deferGatewayRestartUntilIdle(
         {
           getPendingCount: pendingCheck,
-          maxWaitMs: deferralTimeoutMs,
+          maxWaitMs: isUpdateRestart(scheduledReason)
+            ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
+            : resolveGatewayRestartDeferralTimeoutMs(),
           reason: scheduledReason,
           timeoutIntent: { force: true, ...(scheduledReason ? { reason: scheduledReason } : {}) },
         },

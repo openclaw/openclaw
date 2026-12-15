@@ -116,6 +116,38 @@ function renderCard(
 }
 
 describe("exec approval card", () => {
+  it.each(["inline", "modal", "mobile"] as const)(
+    "keeps override names inside request details on the %s surface",
+    (surface) => {
+      const parsed = parseApprovalRequestedEvent("exec.approval.requested", {
+        id: "env-review",
+        createdAtMs: 1000,
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "git ls-remote origin", envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] },
+      });
+      if (!parsed) {
+        throw new Error("Expected exec approval");
+      }
+      const view = renderSurface(
+        parsed,
+        surface === "modal" ? "modal" : "inline",
+        undefined,
+        surface === "mobile" ? "mobile" : undefined,
+      );
+      const details = container.querySelector(
+        surface === "mobile" ? "details .exec-approval-meta" : ".exec-approval-details",
+      );
+      expect(details?.textContent).toContain("GIT_SSH_COMMAND, NODE_OPTIONS");
+      expect(container.textContent?.match(/GIT_SSH_COMMAND/g)).toHaveLength(1);
+      view.unmount();
+    },
+  );
+
+  it("omits the info button when there are no details", () => {
+    renderCard(approval({ kind: "exec", request: { command: "pwd", envKeys: [] } }), "inline");
+    expect(container.querySelector(".exec-approval-info")).toBeNull();
+  });
+
   beforeEach(async () => {
     await i18n.setLocale("en");
     container = document.createElement("div");

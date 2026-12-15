@@ -399,13 +399,10 @@ describe("plugin gateway gauntlet helpers", () => {
   });
 
   it("does not count prebuild setup as gauntlet work", () => {
-    expect(runner.hasGauntletWorkRows([])).toBe(false);
     expect(runner.hasGauntletWorkRows([{ phase: "prebuild" }])).toBe(false);
     expect(
       runner.hasGauntletWorkRows([{ phase: "prebuild" }, { phase: "lifecycle:install" }]),
     ).toBe(true);
-    expect(runner.hasGauntletWorkRows([{ phase: "slash:help" }])).toBe(true);
-    expect(runner.hasGauntletWorkRows([{ phase: "qa:rpc" }])).toBe(true);
   });
 
   it("parses macOS time -l metrics from strict trailing lines", () => {

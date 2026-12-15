@@ -143,6 +143,7 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     provenance?.sourceSessionKey ?? "",
     provenance?.sourceChannel ?? "",
     provenance?.sourceTool ?? "",
+    provenance?.internalPluginId ?? "",
     stableStringify(execution.trustedInternalHandoff ?? null),
     stableStringify(execution.scheduledToolPolicy ?? null),
     stableStringify(execution.runtimePluginToolGrant ?? null),

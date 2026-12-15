@@ -22,6 +22,7 @@ import {
   resolveDiscordMemberAccessState,
 } from "./allow-list.js";
 import { formatDiscordUserTag } from "./format.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
 import { discordEventQueueLog, runDiscordListenerWithSlowLog } from "./listeners.queue.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
 import { clearPresences, setPresence } from "./presence-cache.js";
@@ -79,6 +80,14 @@ export class DiscordMessageListener {
       const logger = this.logger ?? discordEventQueueLog;
       logger.error(danger(`discord handler failed: ${String(err)}`));
     }
+  }
+}
+
+export class DiscordMessageUpdateListener {
+  readonly type = GatewayDispatchEvents.MessageUpdate;
+
+  handle(data: ListenerDataByEvent[GatewayDispatchEvents.MessageUpdate], client: Client) {
+    applyDiscordHistoryEdit(client, data);
   }
 }
 

@@ -162,7 +162,6 @@ describe("trusted plugin approval requests", () => {
         validateAgentRuntimeDelegatedAuthority: () => true,
       });
       const handlers = createPluginApprovalHandlers(manager);
-      const parked = vi.fn();
       const context = createContext([
         [
           "plugin.approval.request",
@@ -175,7 +174,6 @@ describe("trusted plugin approval requests", () => {
           "operator.approvals",
           "plugin-approval",
           async (options) => {
-            parked();
             await handlers["plugin.approval.waitDecision"]!(options);
           },
         ],

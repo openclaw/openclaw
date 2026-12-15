@@ -80,9 +80,8 @@ export async function promptAuthChoiceGrouped(
       .filter((group) => !isDetectedGroup(group) && isFeaturedAuthChoiceGroup(group))
       .toSorted(compareAuthChoiceGroups),
   ];
-  const moreGroups = availableBuiltInGroups
-    .filter((group) => !isDetectedGroup(group) && !isFeaturedAuthChoiceGroup(group))
-    .toSorted(compareAuthChoiceGroups);
+  const searchGroups = availableGroups.toSorted(compareAuthChoiceGroups);
+  const hasMoreGroups = availableGroups.length > featuredGroups.length;
   const configuredModelRef = resolveAgentModelPrimaryValue(params.config?.agents?.defaults?.model);
   const configuredProvider = params.allowKeepCurrentProvider
     ? resolveConfiguredProvider(configuredModelRef)
@@ -113,7 +112,7 @@ export async function promptAuthChoiceGrouped(
   let showingMore = false;
   while (true) {
     const searchable = showingMore || !hasFeaturedGroups;
-    const pageGroups = searchable ? moreGroups : featuredGroups;
+    const pageGroups = searchable ? searchGroups : featuredGroups;
     const options: WizardSelectOption[] = pageGroups.map((group) => {
       const configured = groupMatchesProvider(group, configuredProvider);
       const detected = [...(params.detectedProviderIds ?? [])].some((provider) =>
@@ -132,7 +131,7 @@ export async function promptAuthChoiceGrouped(
     if (showingMore) {
       options.push({ value: BACK_VALUE, label: "Back" });
     } else {
-      if (hasFeaturedGroups && moreGroups.length > 0) {
+      if (hasFeaturedGroups && hasMoreGroups) {
         options.push({ value: MORE_VALUE, label: "More…" });
       }
       if (skipOption) {

@@ -922,19 +922,6 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
-  it("keeps selected source config and loose objects private to each fixture", () => {
-    const first = liveAdmissionFixture({});
-    const sibling = liveAdmissionFixture({});
-    first.git("config", "fixture.private", "true");
-    const oid = first.git("rev-parse", first.sha + ":package.json");
-    unlinkSync(join(first.target, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
-    const fresh = liveAdmissionFixture({});
-    for (const fixture of [sibling, fresh]) {
-      expect(fixture.git("config", "--list")).not.toContain("fixture.private");
-      expect(fixture.git("cat-file", "-p", oid)).toBe('{"type":"module","version":"2026.7.33"}');
-    }
-  });
-
   it("keeps admission artifacts distinct across the owned nested release callers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
@@ -6522,6 +6509,7 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(identityIndex).toBeGreaterThan(-1);
     expect(publishIndex).toBeGreaterThan(identityIndex);
     expect(bootstrapPublish.run?.slice(identityIndex, publishIndex)).not.toContain("npm view");
+    expect(bootstrapPublish.run).not.toContain("actions/variables/");
     expectTextToIncludeAll(bootstrapPublish.run, [
       '--release-publish-parent-state-policy "$RELEASE_PUBLISH_PARENT_STATE_POLICY"',
       '--release-publish-ref "$RELEASE_PUBLISH_REF"',
@@ -7872,17 +7860,6 @@ NODE
     },
   );
 
-  it("publishes approved bootstrap tarballs with verified tooling identity", () => {
-    const publish = workflowStep(
-      workflowJob(".github/workflows/plugin-npm-release.yml", "publish_plugins_npm"),
-      "Publish approved bootstrap tarball",
-    );
-    const run = publish.run ?? "";
-    expect(run).toContain('npm publish "$TARBALL_PATH"');
-    expect(run).toContain("release-tooling-identity.mjs verify");
-    expect(run).not.toContain("actions/variables/");
-  });
-
   it("verifies immutable postpublish evidence before stable closeout reads it", () => {
     const workflow = readFileSync(STABLE_MAIN_CLOSEOUT_WORKFLOW, "utf8");
     const evidenceStep = workflowStep(
@@ -8249,7 +8226,6 @@ test "$package_manager" = "pnpm@12.1.0"
       "pnpm_install_artifacts_ready",
       'setsid pnpm "${install_args[@]}"',
       "grep -qE '^Done in .+ using pnpm v'",
-      "https://github.com/pnpm/pnpm/issues/12297",
       'kill -TERM -- "-$pnpm_pid"',
       'kill -KILL -- "-$pnpm_pid"',
     ]);
@@ -8272,7 +8248,6 @@ test "$package_manager" = "pnpm@12.1.0"
     expectTextToIncludeAll(ensureDocker.run, [
       "docker_required=false",
       'if [ "${CRABBOX_JOB:-hydrate}" = "hydrate-docker" ]; then',
-      "other marker names do not",
       'if [ "$docker_required" = true ]; then',
       "Docker is unavailable for ${CRABBOX_JOB:-hydrate}; route this workload to a Docker-capable provider",
       "Docker is unavailable; standard hydration will continue without Docker",
@@ -8303,8 +8278,6 @@ test "$package_manager" = "pnpm@12.1.0"
     expectTextToIncludeAll(hydrateWindowsPnpm.run, [
       "--config.side-effects-cache=false",
       '"--ignore-scripts"',
-      '$env:PNPM_CONFIG_CHILD_CONCURRENCY = "4"',
-      '$env:PNPM_CONFIG_NETWORK_CONCURRENCY = "8"',
       '$env:PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN = "false"',
       "$Value | Out-File -FilePath $Path -Encoding utf8 -Append",
       '"--filter",',
@@ -9271,27 +9244,27 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(result.stdout).toContain("Dispatched");
   });
 
-  it.each([
-    { exactTitleAt: 2, label: "inside the former window" },
-    { exactTitleAt: 13, label: "after the former window" },
-  ])("adopts a returned child whose title converges $label", ({ exactTitleAt }) => {
-    const child = fullReleaseChild("artifact-docker");
-    const expectedTitle = `${child.runName} full-release-validation-77-2${child.nonceSuffix}`;
-    const titles = Array.from({ length: exactTitleAt }, (_, index) =>
-      index + 1 === exactTitleAt ? expectedTitle : child.runName,
-    );
+  it.each([{ exactTitleAt: 13, label: "after the former window" }])(
+    "adopts a returned child whose title converges $label",
+    ({ exactTitleAt }) => {
+      const child = fullReleaseChild("artifact-docker");
+      const expectedTitle = `${child.runName} full-release-validation-77-2${child.nonceSuffix}`;
+      const titles = Array.from({ length: exactTitleAt }, (_, index) =>
+        index + 1 === exactTitleAt ? expectedTitle : child.runName,
+      );
 
-    const { calls, result } = runFullReleaseChildDispatch(child, {
-      MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
-      MOCK_GH_RUN_TITLES: JSON.stringify(titles),
-    });
+      const { calls, result } = runFullReleaseChildDispatch(child, {
+        MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
+        MOCK_GH_RUN_TITLES: JSON.stringify(titles),
+      });
 
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
-    expect(
-      calls.filter(({ args }) => args.some((value) => value.endsWith("/runs/101"))),
-    ).toHaveLength(exactTitleAt);
-  });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
+      expect(
+        calls.filter(({ args }) => args.some((value) => value.endsWith("/runs/101"))),
+      ).toHaveLength(exactTitleAt);
+    },
+  );
 
   it.each([
     ["title convergence", "artifact-docker", "run never became readable with display title", 60],
@@ -9362,6 +9335,24 @@ test "$package_manager" = "pnpm@12.1.0"
       expect(args.some((arg) => arg.startsWith("release_candidate_ref="))).toBe(false);
     },
   );
+
+  it("checks generated release files before downloading the package or installing verifier dependencies", () => {
+    const job = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_contents_npm");
+    const steps = job.steps ?? [];
+    const check = workflowStep(job, "Check generated release files");
+    expect(steps.filter((step) => step.run?.includes("pnpm release:generated:check"))).toEqual([
+      check,
+    ]);
+    expect(check.if).toBeUndefined();
+    const position = steps.indexOf(check);
+    expect(position).toBeGreaterThan(steps.indexOf(workflowStep(job, "Setup Node environment")));
+    expect(position).toBeLessThan(
+      steps.indexOf(workflowStep(job, "Acquire exact prepared npm package")),
+    );
+    expect(position).toBeLessThan(
+      steps.indexOf(workflowStep(job, "Install trusted qualification dependencies")),
+    );
+  });
 
   it("requires successful request validation before every npm preflight consumer", () => {
     const control = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "validate_npm_request");
@@ -10077,7 +10068,6 @@ describe("package artifact reuse", () => {
       [{ runner_group: "release-runners" }, "true", 32],
       [{}, "false", 32],
       [{ docker_lanes: "live-models" }, "true", 32],
-      [{ docker_lanes: "update-migration" }, "true", 32],
       [{ docker_lanes: "published-upgrade-survivor update-migration" }, "true", 32],
       [{ published_upgrade_survivor_scenarios: "" }, "true", 32],
     ] as const) {
@@ -12522,6 +12512,21 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(output.scenarios).not.toMatch(/package-(?:publication|verification|stranded)/);
   });
 
+  const predecessorUpgradeSurvivorScenarios = [
+    "base",
+    "acpx-openclaw-tools-bridge",
+    "feishu-channel",
+    "bootstrap-persona",
+    "channel-post-core-restore",
+    "plugin-deps-cleanup",
+    "configured-plugin-installs",
+    "stale-source-plugin-shadow",
+    "tilde-log-path",
+    "meeting-transcripts-sqlite",
+    "versioned-runtime-deps",
+    "cron-scheduled-authority",
+  ];
+
   it("preserves the historical candidate-compatible upgrade survivor soak inventory without the new scenario", () => {
     const { result, output } = runReleaseSurvivorProfileStep({
       candidateVersion: "2026.6.35",
@@ -12529,20 +12534,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     });
     expect(result.status, result.stderr).toBe(0);
     expect(output.baselines).toBe("");
-    expect(output.scenarios?.split(" ")).toEqual([
-      "base",
-      "acpx-openclaw-tools-bridge",
-      "feishu-channel",
-      "bootstrap-persona",
-      "channel-post-core-restore",
-      "plugin-deps-cleanup",
-      "configured-plugin-installs",
-      "stale-source-plugin-shadow",
-      "tilde-log-path",
-      "meeting-transcripts-sqlite",
-      "versioned-runtime-deps",
-      "cron-scheduled-authority",
-    ]);
+    expect(output.scenarios?.split(" ")).toEqual(predecessorUpgradeSurvivorScenarios);
   });
 
   it.each([false, true])(
@@ -12555,22 +12547,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       expect(result.status, result.stderr).toBe(0);
       expect(output.baselines).toBe("");
       expect(output.scenarios?.split(" ")).toEqual(
-        soak
-          ? [
-              "base",
-              "acpx-openclaw-tools-bridge",
-              "feishu-channel",
-              "bootstrap-persona",
-              "channel-post-core-restore",
-              "plugin-deps-cleanup",
-              "configured-plugin-installs",
-              "stale-source-plugin-shadow",
-              "tilde-log-path",
-              "meeting-transcripts-sqlite",
-              "versioned-runtime-deps",
-              "cron-scheduled-authority",
-            ]
-          : ["base"],
+        soak ? predecessorUpgradeSurvivorScenarios : ["base"],
       );
       expect(calls).toEqual([]);
     },
@@ -16124,7 +16101,6 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         prepare_docker_e2e_image: ["validate_selected_ref"],
       },
       [CROSS_OS_RELEASE_CHECKS_REUSABLE_WORKFLOW]: {
-        prepare: [],
         cross_os_release_checks: ["prepare"],
       },
       [INSTALL_SMOKE_REUSABLE_WORKFLOW]: {

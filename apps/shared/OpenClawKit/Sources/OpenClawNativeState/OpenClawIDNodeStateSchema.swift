@@ -1,6 +1,5 @@
 import Foundation
 
-/// App-private node enrollment state. Never opens or upgrades a Gateway or client-credential database.
 public enum OpenClawIDNodeStateSchema {
     public static let version: Int64 = 2
     public static let migrationID = "apple-node-enrollments-v2"
@@ -37,10 +36,8 @@ public enum OpenClawIDNodeStateSchema {
     ) STRICT
     """
 
-    /// The caller supplies its app-owned URL; there is deliberately no Gateway-path fallback.
     public static func open(databaseURL: URL) throws -> OpenClawNativeStateSQLite {
         let database = try OpenClawNativeStateSQLite(databaseURL: databaseURL)
-        // Anti-rollback observations must survive power loss, not only an app crash.
         try database.execute("PRAGMA synchronous = FULL")
         try database.withImmediateTransaction {
             switch try database.scalarInt64("PRAGMA user_version") {

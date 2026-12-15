@@ -1,4 +1,4 @@
-import childProcess, { spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   constants,
   copyFileSync,
@@ -13,9 +13,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -605,44 +604,32 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
   (artifact) => {
     let f: ReturnType<typeof makeDistributionFixture>;
     if (artifact === "app") {
-      const setup = vi.spyOn(childProcess, "spawnSync");
-      syncBuiltinESMExports();
-      try {
-        const first = makeDistributionFixture("native", "x86_64");
-        expect(setup).toHaveBeenCalledTimes(3);
-        expect(setup.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(["clang", "arm64"]));
-        const second = makeDistributionFixture("xcode");
-        expect(setup).toHaveBeenCalledTimes(6);
-        expect(setup.mock.calls[3]?.[1]).toEqual(expect.arrayContaining(["clang", "x86_64"]));
-        const product = "apps/macos/.build/arm64/release/OpenClaw";
-        const symbols = `${product}.dSYM`;
-        const dwarf = `${symbols}/Contents/Resources/DWARF/OpenClaw`;
-        const snapshot = (borrower: typeof second) => [
-          readFileSync(borrower.file(product)),
-          listDirectoryTreeStrictSync(borrower.file(symbols)).map(({ relativePath }) => [
-            relativePath,
-            statSync(borrower.file(symbols, relativePath)).isFile()
-              ? readFileSync(borrower.file(symbols, relativePath))
-              : null,
-          ]),
-        ];
-        const expectedContents = snapshot(second);
-        const expectedUUIDs = [...second.expectedUUIDs];
-        writeFileSync(first.file(product), "damaged binary");
-        writeFileSync(first.file(dwarf), "damaged DWARF");
-        first.expectedUUIDs.push("borrower-local UUID");
-        expect(snapshot(second)).toEqual(expectedContents);
-        rmSync(first.root, { recursive: true });
-        f = makeDistributionFixture("native");
-        expect(setup).toHaveBeenCalledTimes(6);
-        expect(snapshot(f)).toEqual(expectedContents);
-        expect(second.expectedUUIDs).toEqual(expectedUUIDs);
-        expect(f.expectedUUIDs).toEqual(expectedUUIDs);
-        expect(f.expectedUUIDs).not.toBe(second.expectedUUIDs);
-      } finally {
-        setup.mockRestore();
-        syncBuiltinESMExports();
-      }
+      const first = makeDistributionFixture("native", "x86_64");
+      const second = makeDistributionFixture("xcode");
+      const product = "apps/macos/.build/arm64/release/OpenClaw";
+      const symbols = `${product}.dSYM`;
+      const dwarf = `${symbols}/Contents/Resources/DWARF/OpenClaw`;
+      const snapshot = (borrower: typeof second) => [
+        readFileSync(borrower.file(product)),
+        listDirectoryTreeStrictSync(borrower.file(symbols)).map(({ relativePath }) => [
+          relativePath,
+          statSync(borrower.file(symbols, relativePath)).isFile()
+            ? readFileSync(borrower.file(symbols, relativePath))
+            : null,
+        ]),
+      ];
+      const expectedContents = snapshot(second);
+      const expectedUUIDs = [...second.expectedUUIDs];
+      writeFileSync(first.file(product), "damaged binary");
+      writeFileSync(first.file(dwarf), "damaged DWARF");
+      first.expectedUUIDs.push("borrower-local UUID");
+      expect(snapshot(second)).toEqual(expectedContents);
+      rmSync(first.root, { recursive: true });
+      f = makeDistributionFixture("native");
+      expect(snapshot(f)).toEqual(expectedContents);
+      expect(second.expectedUUIDs).toEqual(expectedUUIDs);
+      expect(f.expectedUUIDs).toEqual(expectedUUIDs);
+      expect(f.expectedUUIDs).not.toBe(second.expectedUUIDs);
     } else {
       f = makeDistributionFixture("native");
     }

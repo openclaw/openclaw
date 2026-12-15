@@ -92,6 +92,7 @@ actor GatewayConnection: Observable {
         let tls: GatewayTLSRoute?
         let deviceAuthGatewayID: String?
         let browserSession: GatewayBrowserSession?
+        let isOpenClawIDTunnel: Bool
         let activationOwnershipFingerprint: String?
 
         fileprivate init(
@@ -108,6 +109,7 @@ actor GatewayConnection: Observable {
             self.tls = endpoint.tls
             self.deviceAuthGatewayID = endpoint.deviceAuthGatewayID
             self.browserSession = endpoint.browserSession
+            self.isOpenClawIDTunnel = endpoint.openClawIDSession != nil
             self.activationOwnershipFingerprint = GatewayConnection.activationOwnershipFingerprint(
                 config: endpoint.config,
                 browserSession: endpoint.browserSession,

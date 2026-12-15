@@ -175,7 +175,9 @@ existing cold history.
 
 When the Gateway stops or restarts, cold storage cancels pending preparation
 and stops starting new archive transactions. A transaction already authorized
-to commit finishes before the database closes.
+to commit finishes before the database closes. When the Gateway has a spawn
+broker, it starts SQLite preparation children through the broker so that
+starting a child does not block the Gateway main thread.
 
 `coldStorage.enabled` is a separate, default-on policy. It runs even when
 `session.maintenance.mode` is `warn`; that mode controls age, count, and

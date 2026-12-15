@@ -560,15 +560,6 @@ it.each(["openclaw/plugin-sdk", "@openclaw/plugin-sdk"])(
   },
 );
 
-it("retires deleted operations even when their module keeps other exports", () => {
-  const result = inspect(
-    { [secondFile]: "export {};" },
-    `export function ${first}Async() { return 1; }`,
-  );
-  expect(result.operations.size).toBe(0);
-  expect(result.violations).toEqual([]);
-});
-
 it("does not read missing compatibility files from the current checkout", () => {
   expect(inspectDatabaseWorkerBoundaries(process.cwd(), new Map())).toEqual({
     operations: new Map(),

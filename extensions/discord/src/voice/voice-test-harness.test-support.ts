@@ -157,9 +157,10 @@ function buildVoiceTestHarness() {
     cfgOverride: OpenClawConfig = {},
     accountId = "default",
     botUserId?: string,
+    scheduler = createTestPluginServiceScheduler(),
   ) => {
     const manager = new managerModule.DiscordVoiceManager({
-      scheduler: createTestPluginServiceScheduler(),
+      scheduler,
       client: (clientOverride ?? createClient()) as never,
       readConfig: createRuntimeConfigReader(cfgOverride),
       discordConfig,
@@ -413,6 +414,7 @@ function buildVoiceTestHarness() {
       clientOverride?: ReturnType<typeof createClient>,
       overrides: Omit<Partial<DiscordConfig>, "voice"> = {},
       botUserId?: string,
+      scheduler?: ManagerParams["scheduler"],
     ) =>
       createManager(
         makeVoiceConfig({ followUsers: ["u-owner"], ...voice }, overrides),
@@ -420,6 +422,7 @@ function buildVoiceTestHarness() {
         { plugins: { enabled: false } },
         "default",
         botUserId,
+        scheduler,
       ),
     expectConnectedStatus: (manager: Manager, channelId: string) => {
       expect(manager.status()).toEqual([

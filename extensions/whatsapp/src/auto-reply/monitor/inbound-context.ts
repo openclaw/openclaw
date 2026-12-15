@@ -79,6 +79,11 @@ export function groupHistoryScope(
           return entry.body;
         }
         entry.structuredContext = source.structuredContext;
+        if (source.batchedMessages && source.id !== entry.messageId) {
+          entry.messageId = source.id;
+          entry.timestamp = source.timestamp;
+          delete entry.media;
+        }
         return source.body;
       };
     },
@@ -106,7 +111,7 @@ export function editGroupHistory(
   authDir: string | undefined,
   sender: Parameters<typeof identitiesOverlap>[1],
   messageId: string,
-  replacement: ReturnType<typeof groupText>,
+  replacement: ReturnType<typeof groupText> | null,
 ) {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
   const owner = historyOwners.get(histories);
@@ -120,10 +125,35 @@ export function editGroupHistory(
   }
   let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
   for (const row of rows) {
-    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, replacement);
-      edited ??= { row, messageId };
+    if (!matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      continue;
     }
+    if (replacement !== null) {
+      editGroupHistoryEntry(row, messageId, replacement);
+    } else {
+      const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+      if (row.id === messageId) {
+        delete row.media;
+      }
+      row.batchedMessages = siblings;
+      Object.assign(row, joinGroupText(siblings));
+      const last = siblings.at(-1);
+      if (last) {
+        row.id = last.id;
+        row.timestamp = last.timestamp;
+      } else {
+        delete row.id;
+        delete row.timestamp;
+        const current = histories.get(key);
+        if (current?.includes(row)) {
+          histories.set(
+            key,
+            current.filter((entry) => entry !== row),
+          );
+        }
+      }
+    }
+    edited ??= { row, messageId };
   }
   return edited;
 }

@@ -53,7 +53,7 @@ function createSettleFixture({
       sessionKey: "agent:main:test",
       provider: "openai",
       modelId: "gpt-5.6-luna",
-      model: { api: "openai-responses" },
+      model: { api: "openai-responses", provider: "openai", id: "gpt-5.6-luna" },
       config: {},
       ...attempt,
     },
@@ -418,7 +418,6 @@ describe("attempt projection persistence through settlement", () => {
             toolResultMaxChars: 4_000,
             toolResultPromptProjectionState: projectionState,
             trajectoryRecorder: null,
-            transcriptLeafId: null,
             transcriptPrompt: "continue",
           });
           await settleWithPlugins(input);
