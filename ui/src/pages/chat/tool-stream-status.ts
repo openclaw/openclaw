@@ -234,7 +234,6 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   const active =
     resolveModelLabel(data.activeProvider, data.activeModel) ??
     resolveModelLabel(data.toProvider, data.toModel);
-  const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   if (!selected || !active) {
     return;
   }
@@ -242,7 +241,14 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
+  if (host.fallbackClearTimer != null) {
+    window.clearTimeout(host.fallbackClearTimer);
+    host.fallbackClearTimer = null;
+  }
   if (phase === "fallback") {
+    if (host.fallbackStatus) {
+      host.fallbackStatus = null;
+    }
     reconcileChatRunStartup(host, {
       state: "status",
       phase: "fallback",
@@ -250,27 +256,26 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
       runId: payload.runId,
       seq: payload.seq,
     });
-  } else if (host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "fallback") {
+    return;
+  }
+  if (
+    host.chatRunStartup?.state === "status" &&
+    (host.chatRunStartup.phase === "fallback" || host.chatRunStartup.fallbackModel)
+  ) {
     reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
   }
 
+  const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   const rawReason = toTrimmedString(data.reasonSummary) ?? toTrimmedString(data.reason);
   const reason = rawReason ? formatUiError(rawReason) : null;
   const attempts = parseFallbackAttemptSummaries(data.attemptSummaries, data.attempts);
 
-  if (host.fallbackClearTimer != null) {
-    window.clearTimeout(host.fallbackClearTimer);
-    host.fallbackClearTimer = null;
-  }
   host.fallbackStatus = {
     requestedFastMode: readRequestedFastMode(data.requestedFastMode),
-    phase: phase === "fallback_cleared" ? "cleared" : "active",
+    phase: "cleared",
     selected,
-    active: phase === "fallback_cleared" ? selected : active,
-    previous:
-      phase === "fallback_cleared"
-        ? (previous ?? (active !== selected ? active : undefined))
-        : undefined,
+    active: selected,
+    previous: previous ?? (active !== selected ? active : undefined),
     reason: reason ?? undefined,
     attempts,
     occurredAt: Date.now(),

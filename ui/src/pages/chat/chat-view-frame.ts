@@ -58,6 +58,7 @@ export type ChatProps = Omit<
   | "runFinalizing"
   | "startupLabel"
   | "fallbackModel"
+  | "fallbackWaiting"
   | "retryAt"
   | "failureActionsRunId"
   | "questionPrompts"
@@ -276,8 +277,10 @@ export function createChatViewFrame(
     get startupLabel() {
       return startupLabel();
     },
-    fallbackModel:
-      props.startupStatus?.phase === "fallback" ? props.startupStatus.fallbackModel : undefined,
+    fallbackModel: props.startupStatus?.fallbackModel,
+    fallbackWaiting:
+      props.startupStatus?.phase === "waiting_for_model" ||
+      props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
     failureActionsRunId: chatFailureRunId(props.runError, props.selectedSession),
     questionPrompts: props.gatewayQuestionPrompts,

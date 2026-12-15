@@ -346,7 +346,8 @@ export function projectChatTranscript(
     fallbackModel && !recorded && props.startupLabel
       ? `${props.startupLabel}: ${fallbackModel}`
       : undefined;
-  const startupLabel = recorded ? undefined : (attempting ?? props.startupLabel);
+  const startupLabel =
+    recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,

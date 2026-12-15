@@ -296,6 +296,23 @@ suite.define(() => {
       expect(await search.count()).toBe(0);
       expect(await status.textContent()).toContain(label);
       expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      for (const [seq, phase, reason, wait] of [
+        [18, "waiting_for_model", "slot", "Waiting for a free model slot"],
+        [19, "waiting_for_model", "response", "Waiting for the local model to respond"],
+        [20, "starting_model", undefined, "Waiting for a response"],
+      ] as const) {
+        await gateway.emitGatewayEvent("agent", {
+          runId,
+          sessionKey,
+          stream: "run_status",
+          seq,
+          ts: now + 23_000 + seq,
+          data: { phase, reason },
+        });
+        await page.clock.runFor(64);
+        expect(await status.textContent()).toContain(`${wait}: example/fallback`);
+        expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      }
       const saved = message(
         "assistant",
         "Trying a fallback model.",
@@ -323,6 +340,7 @@ suite.define(() => {
           return divider.count();
         })
         .toBe(1);
+      expect(await status.textContent()).toContain("Waiting for a response");
       expect((await status.allTextContents()).join(" ")).not.toContain("example/fallback");
       expect(await announcements.evaluate((read) => read())).toEqual([label]);
       expect(await input.boundingBox()).toEqual(initial);
@@ -331,7 +349,7 @@ suite.define(() => {
         runId,
         sessionKey,
         stream: "assistant",
-        seq: 18,
+        seq: 21,
         ts: now + 24_001,
         data: { text: "Continuing the review." },
       });
@@ -344,7 +362,7 @@ suite.define(() => {
         runId,
       ]);
       await gateway.setHistoryMessages([...history, answer]);
-      await chat(gateway, runId, "final", { seq: 19, message: answer });
+      await chat(gateway, runId, "final", { seq: 22, message: answer });
       await expect
         .poll(async () => {
           await page.clock.runFor(64);

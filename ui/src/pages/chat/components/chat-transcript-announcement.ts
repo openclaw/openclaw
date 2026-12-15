@@ -157,16 +157,16 @@ export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private fallbackKey?: string;
   private pendingAttempts?: { runId: string; models: Set<string> };
-  private firstMessage: unknown;
+  private lastMessage: unknown;
   current: { text: string } | null = null;
 
   sync(announcement: TranscriptAnnouncement | null, announce: boolean): void {
     if (!announce && this.replyKey === undefined) {
       return;
     }
-    const first = this.firstMessage;
+    const previousTail = this.lastMessage;
     const messages = announcement?.messages ?? [];
-    this.firstMessage = messages[0];
+    this.lastMessage = messages.at(-1);
     const reply = announcement?.reply;
     const fallback = announcement?.fallback;
     if (this.replyKey === undefined || !announce) {
@@ -175,15 +175,10 @@ export class TranscriptAnnouncementState {
       this.current = null;
       return;
     }
-    if (
-      fallback &&
-      first !== undefined &&
-      first !== this.firstMessage &&
-      fallback.key !== this.fallbackKey
-    ) {
-      const boundary = sourceIndex(messages, first);
-      const position = boundary > 0 ? sourceIndex(messages, fallback.source) : -1;
-      if (position >= 0 && position < boundary) {
+    if (fallback && previousTail !== undefined && fallback.key !== this.fallbackKey) {
+      const boundary = sourceIndex(messages, previousTail);
+      const position = boundary >= 0 ? sourceIndex(messages, fallback.source) : -1;
+      if (position >= 0 && position <= boundary) {
         this.fallbackKey = fallback.key;
       }
     }

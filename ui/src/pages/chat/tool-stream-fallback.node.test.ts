@@ -143,18 +143,58 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toMatchObject({ phase: "cleared" });
   });
 
-  it("auto-clears fallback status after toast duration", () => {
+  it("keeps the current backup through a provider wait and its return to starting", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    emitEvent(host, "run-1", 2, "run_status", { phase: "waiting_for_model", reason: "response" });
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "waiting_for_model",
+      waitReason: "response",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-1", 3, "run_status", { phase: "starting_model" });
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "starting_model",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-1", 4, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+  });
+
+  it("does not publish or schedule a composer notice for active fallback", () => {
+    const host = createTimedHost();
+    const publication = vi.fn();
+    chatRunPresentation(host).subscribe(publication);
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+    emitEvent(host, "run-1", 2, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.fallbackClearTimer).not.toBeNull();
+    emitEvent(host, "run-1", 3, "lifecycle", fallback);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.fallbackClearTimer).toBeNull();
+    publication.mockClear();
+    emitEvent(host, "run-1", 4, "lifecycle", fallback);
+    vi.advanceTimersByTime(9_000);
+    expect(publication).not.toHaveBeenCalled();
+  });
+
+  it("auto-clears the recovery notice after its duration", () => {
     const publication = vi.fn();
     const host = createTimedHost();
     chatRunPresentation(host).subscribe(publication);
 
-    emitEvent(host, "run-1", 1, "lifecycle", { ...fallback, reasonSummary: "rate limit" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      ...fallback,
+      phase: "fallback_cleared",
+      reasonSummary: "rate limit",
+    });
 
     publication.mockClear();
     const expected = {
-      phase: "active",
+      phase: "cleared",
       selected: "fireworks/accounts/fireworks/routers/kimi-k2p5-turbo",
-      active: "deepinfra/moonshotai/Kimi-K2.5",
+      active: "fireworks/accounts/fireworks/routers/kimi-k2p5-turbo",
     };
     expect(host.fallbackStatus).toMatchObject({ ...expected, reason: "rate limit" });
     vi.advanceTimersByTime(7_999);

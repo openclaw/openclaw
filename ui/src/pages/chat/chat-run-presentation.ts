@@ -45,7 +45,7 @@ function sameStartupPresentation(
   if (left?.state !== "status" || right?.state !== "status") {
     return true;
   }
-  if (left.phase !== right.phase) {
+  if (left.phase !== right.phase || left.fallbackModel !== right.fallbackModel) {
     return false;
   }
   if (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") {
@@ -55,7 +55,7 @@ function sameStartupPresentation(
     (left.phase === "retrying" || left.phase === "fallback") &&
     (right.phase === "retrying" || right.phase === "fallback")
   ) {
-    return left.retryAt === right.retryAt && left.fallbackModel === right.fallbackModel;
+    return left.retryAt === right.retryAt;
   }
   return true;
 }

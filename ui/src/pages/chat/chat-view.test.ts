@@ -524,6 +524,30 @@ describe("chat transcript rendering", () => {
     );
   });
 
+  it("does not announce a switch backfilled before an already visible answer", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const messages = [
+      { id: "existing-user", role: "user", content: "Continue" },
+      { id: "existing-answer", role: "assistant", content: "Saved answer" },
+    ];
+    renderChatInto(container, { transcript, messages });
+    await waitForElement(container, ".chat-virtual-row");
+    const [user, answer] = structuredClone(messages);
+    const history = [user, fallback("backfilled"), answer];
+    renderChatInto(container, { transcript, messages: history });
+    const region = expectDefined(
+      container.querySelector(".chat-transcript-announcement"),
+      "transcript live region",
+    );
+    expect(region.textContent).toBe("");
+    renderChatInto(container, {
+      transcript,
+      messages: [...history, fallback("recovery", true), fallback("fresh")],
+    });
+    expect(region.textContent).toBe("Model fallback: example/primary → example/backup");
+  });
+
   it.each([true, false])(
     "keeps a later backup stable across delayed recovery (earlier return first=%s)",
     async (returnFirst) => {
