@@ -1,3 +1,4 @@
+import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { describe, expect, it, vi } from "vitest";
 import {
   EmbeddedBlockChunker,
@@ -183,13 +184,30 @@ describe("tagged block reply streaming", () => {
   });
 
   it.each(phases)(
-    "reconciles a Markdown attachment completed by a later delta (phase %s)",
+    "reconciles split Markdown links in prose and on their own line (phase %s)",
     async (phase) => {
-      for (const url of ["file:///workspace/report.txt", "sandbox:/workspace/report.txt"]) {
-        const stream = createTaggedStream(phase);
-        await stream.delta(`<final>See [report](${url}`);
-        await stream.delta(")");
-        expect(stream.ctx.blockChunker.bufferedText.trimEnd()).toBe("See");
+      const fileUrl = "file:///workspace/report.txt";
+      const attachment = trySafeFileURLToPath(fileUrl) ?? fileUrl;
+      for (const url of [fileUrl, "sandbox:/workspace/report.txt"]) {
+        for (const separator of [" ", "\n"]) {
+          const stream = createTaggedStream(phase);
+          const link = `[report](${url})`;
+          const source = `See${separator}${link}`;
+          const inline = separator === " ";
+          const text = inline ? source : "See";
+          await stream.delta(`<final>${source.slice(0, -1)}`);
+          await stream.delta(")");
+          expect(stream.fast.at(-1)).toBe(false);
+          expect(stream.ctx.blockChunker.bufferedText.trimEnd()).toBe(text);
+
+          const emit = vi.spyOn(stream.ctx, "emitAssistantStreamData");
+          await stream.textEnd(`<final>${source}</final>`);
+          await endMessage(stream.ctx, { message: { ...stream.message, stopReason: "stop" } });
+          expect(emit).toHaveBeenCalledWith(
+            expect.objectContaining({ text, mediaUrls: inline ? undefined : [attachment] }),
+            { finalMessage: true },
+          );
+        }
       }
     },
   );
