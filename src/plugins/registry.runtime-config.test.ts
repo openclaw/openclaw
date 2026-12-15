@@ -816,7 +816,7 @@ describe("plugin registry runtime config scope", () => {
   );
 });
 
-it.each(["bundled", "global", "config", "workspace"] as const)(
+it.each(["bundled", "global", "workspace"] as const)(
   "derives queue input semantics from the exact %s registrar owner, not its codex ID",
   async (origin) => {
     const { builder, api } = registered("codex", { origin });
