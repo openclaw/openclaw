@@ -185,9 +185,18 @@ export function listDeclaredModelThinkingLevels(model: {
   api?: string | null;
   compat?: unknown;
 }): ModelCatalogThinkingLevel[] {
-  const scalar = resolveScalarEffortCompat(model);
+  const compat = asOptionalRecord(model.compat);
+  const efforts = compat?.supportedReasoningEfforts;
+  const chatTemplate =
+    compat?.thinkingFormat === "qwen-chat-template" &&
+    resolveOpenAIThinkingApi(model.api) === "openai-completions";
+  const accepted = chatTemplate
+    ? Array.isArray(efforts)
+      ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
+      : []
+    : (resolveScalarEffortCompat(model)?.accepted ?? []);
   const declared = new Set<string>(listMappedModelThinkingLevels(model));
-  for (const effort of scalar?.accepted ?? []) {
+  for (const effort of accepted) {
     declared.add(effort === "none" ? "off" : effort);
   }
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));

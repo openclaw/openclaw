@@ -226,6 +226,22 @@ it("marks fallback effort levels per route without touching the saved level", ()
       reasoning: true,
       compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["low", "high"] },
     }),
+    catalogEntry("custom", "opted-out-advanced", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["high", "xhigh", "max"],
+      },
+    }),
+    catalogEntry("custom", "chat-template", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportedReasoningEfforts: ["low", "medium"],
+      },
+    }),
     catalogEntry("custom", "aliased", {
       api: "openai-completions",
       reasoning: true,
@@ -252,6 +268,17 @@ it("marks fallback effort levels per route without touching the saved level", ()
   expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
   expect(project("declared")).toEqual(["off", "minimal?", "low", "medium", "high", "ultra"]);
   expect(project("opted-out")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("opted-out-advanced")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "xhigh?",
+    "max?",
+    "ultra",
+  ]);
+  expect(project("chat-template")).toEqual(["off?", "minimal?", "low", "medium", "high?", "ultra"]);
   expect(project("aliased")).toEqual(["off?", "minimal?", "low?", "medium?", "high", "ultra"]);
   expect(entry.thinkingLevel).toBe("high");
 });

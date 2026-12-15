@@ -330,8 +330,10 @@ function resolveModelThinkingProfile(
       ),
     ]);
     for (const level of profile.levels) {
-      if (declared.has(level.id)) {
+      if (declared.has(level.id) || level.id === "ultra" || level.id === "adaptive") {
         delete level.fallback;
+      } else {
+        level.fallback = true;
       }
     }
   }
