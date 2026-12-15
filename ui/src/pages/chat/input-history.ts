@@ -94,13 +94,22 @@ export function handleChatDraftChange(
   resetChatInputHistoryNavigation(state);
 }
 
-export function isCappedUserMessage(message: unknown): boolean {
-  const entry = asOptionalRecord(message);
-  return (
-    typeof entry?.role === "string" &&
-    entry.role.toLowerCase() === "user" &&
-    asOptionalRecord(entry["__openclaw"])?.truncated === true
-  );
+function isCapped(message: unknown) {
+  return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
+}
+
+export function hasCappedChatInput(messages: readonly unknown[] = []): boolean {
+  let inputs = 0;
+  for (let i = messages.length - 1; i >= 0 && inputs < CHAT_INPUT_HISTORY_LIMIT; i--) {
+    const entry = asOptionalRecord(messages[i]);
+    if (typeof entry?.role === "string" && entry.role.toLowerCase() === "user") {
+      if (isCapped(entry) && nativeHistoryMessageSourceId(entry)) {
+        return true;
+      }
+      inputs += 1;
+    }
+  }
+  return false;
 }
 
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
@@ -123,7 +132,7 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
     if (!text || !text.trim()) {
       continue;
     }
-    const truncated = isCappedUserMessage(message);
+    const truncated = isCapped(message);
     candidates.push({
       input: truncated ? { messageId: nativeHistoryMessageSourceId(message) } : text,
       ts: typeof entry.timestamp === "number" ? entry.timestamp : 0,

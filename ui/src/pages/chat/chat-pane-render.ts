@@ -609,10 +609,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,
-      isRecallPending: () => {
-        const pending = activeChatInputRecall(state)?.pending;
-        return Boolean(pending && !pending.error);
-      },
+      isRecallPending: () => Boolean(activeChatInputRecall(state)?.pending),
       onHistoryKeydown: state.handleChatInputHistoryKey,
       onSlashIntent: () => refreshChatCommands(state),
       getSkillCommands: () => readChatSessionCommands(state) ?? [],
@@ -656,7 +653,13 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
       onRetryError: state.lastError ? this.messageRecallRetry(state) : undefined,
-      onDismissError: () => dismissChatError(state),
+      onDismissError: () => {
+        const recall = activeChatInputRecall(state);
+        if (recall?.pending?.error && recall.pending.error === state.lastError) {
+          recall.pending = undefined;
+        }
+        dismissChatError(state);
+      },
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),

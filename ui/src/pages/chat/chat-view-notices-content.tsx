@@ -428,9 +428,7 @@ function ChatReplyErrorNotice(props: {
   );
 }
 
-export function ChatTopbarNoticesContent(
-  props: ChatViewNoticesProps & { errorAction?: JSX.Element },
-) {
+export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   return (
     <>
       {renderDiskSpaceNotice(props.diskSpace)}
@@ -440,7 +438,6 @@ export function ChatTopbarNoticesContent(
           <ChatErrorNotice
             error={error()}
             detail={props.errorDetail}
-            action={props.errorAction}
             onDismiss={props.onDismissError}
           />
         )}
@@ -514,15 +511,6 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
         <WorkspaceConflictNotice
           conflict={props.workspaceConflict ?? undefined}
           onDismiss={props.onDismissWorkspaceConflict}
-        />
-      </Show>
-      <Show when={props.placementStartup}>
-        <ChatPlacementStartupNotice
-          status={props.placementStartup}
-          messages={props.messages}
-          connected={props.connected}
-          onRetry={props.onRetrySessionPlacementStartup}
-          onDiscard={props.onDiscardSessionPlacementStartup}
         />
       </Show>
     </>

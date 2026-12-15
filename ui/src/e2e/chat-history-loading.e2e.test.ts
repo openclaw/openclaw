@@ -8,7 +8,7 @@ import { newChatPage } from "./chat-flow.test-support.ts";
 import { expectHistoryBoundaryState } from "./chat-history-boundary.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { expectTranscriptLayoutCommitted } from "./claude-sessions.test-support.ts";
-import { activePlacement, cloudSession } from "./cloud-session.test-support.ts";
+import { activePlacement, cloudSession, cloudSessionList } from "./cloud-session.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { captureFrame } from "./sidebar-assertions.test-support.ts";
 
@@ -148,11 +148,13 @@ suite.define(() => {
         async ({ page }) => {
           const now = Date.now();
           const sessionKey = "agent:main:main";
-          const session = cloudSession(
+          const session = cloudSession(sessionKey, "Field trip", now, activePlacement(now));
+          const warning = cloudSession(
             sessionKey,
             "Field trip",
-            now,
+            now + 1,
             activePlacement(now, {
+              updatedAtMs: now + 1,
               workerRuntimeInstall: {
                 phase: "installing",
                 transferredBytes: 100,
@@ -193,13 +195,24 @@ suite.define(() => {
           const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
           const notices = page.locator(".chat-topbar-notices");
           const reload = notices.getByRole("button", { name: "Reload", exact: true });
+          const viewport = page.locator(".chat-thread-viewport").first();
+          const before = await viewport.boundingBox();
+          const publishWarnings = async () => {
+            await gateway.setSessionsListResponse(cloudSessionList(warning));
+            await gateway.emitGatewayEvent("sessions.changed", {
+              reason: "worker-disk-space",
+              sessionKey,
+            });
+          };
           if (block) {
+            await publishWarnings();
             await notices.getByText("Cloud session disk space is low").waitFor();
             expect(await reload.count()).toBe(1);
             await notices.getByText("Preparing this device…").waitFor();
           }
-          const viewport = page.locator(".chat-thread-viewport").first();
-          const before = await viewport.boundingBox();
+          expect(await viewport.boundingBox()).toEqual(before);
+          await input.fill("Unsent");
+          await input.press("Control+Home");
           await input.press("ArrowUp");
           await gateway.waitForRequest("chat.message.get");
           const notice = notices.getByRole("alert");
@@ -221,9 +234,15 @@ suite.define(() => {
           }
           const box = await notice.boundingBox();
           expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
+          const send = page.locator(".chat-send-btn--send:visible").first();
+          expect(await send.isDisabled()).toBe(true);
+          await input.press("Enter");
+          expect(await input.inputValue()).toBe("Unsent");
           await notice.getByRole("button", { name: "Dismiss error" }).tap();
           await notice.waitFor({ state: "detached" });
           expect(await viewport.boundingBox()).toEqual(before);
+          expect(await send.isEnabled()).toBe(true);
+          await input.press("Control+Home");
           await input.press("ArrowUp");
           await retry.waitFor();
           await gateway.setMethodResponse("chat.message.get", {
@@ -236,7 +255,11 @@ suite.define(() => {
           expect(await gateway.getRequests("chat.message.get")).toHaveLength(3);
           if (block) {
             await page.unroute("**/chat-notices-runtime-*.js*");
+            const started = await page.evaluate(() => performance.timeOrigin);
             await reload.tap();
+            await page.waitForFunction((time) => performance.timeOrigin !== time, started);
+            await bubble.waitFor();
+            await publishWarnings();
             await page.locator(".chat-cloud-disk-space-notice").waitFor();
             await page.locator(".chat-worker-runtime-install-notice").waitFor();
           }
