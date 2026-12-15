@@ -283,7 +283,7 @@ describe("runSetupModelAuthStep", () => {
       model: "gemini-4-hydrogen",
       status: authStatus,
     });
-    ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValueOnce({
+    ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValue({
       version: 1,
       profiles: Object.fromEntries(
         untils.map((until, index) => [
