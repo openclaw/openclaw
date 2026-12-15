@@ -169,20 +169,22 @@ commits independently of reply delivery. See
 [committed facts and completeness](/reference/database-schemas/worker-access#committed-facts-and-completeness)
 for ordering, rollback, and the writer families that still retain native guards.
 
-SQLite format, schema-version, integrity, required-index, and table-existence
-validation runs once per physical database per process load. A regular
+SQLite format, schema-version, required-index, and table-existence validation
+runs once per physical database per process load. Startup and runtime opens
+never run integrity scans. A regular
 `<database>.seal` file can carry admitted facts across clean restarts: the owner
 writes it after a successful `TRUNCATE` checkpoint and native close, and unlinks
 it before the next write. Startup reuses it only when its checksum, schema
 identity, device, inode, stable birthtime, size, and nanosecond modification time
 match, journals are absent or empty, and full verification is at most seven days
-old. A hit skips startup snapshot, readiness, schema, and integrity inspection,
-including post-ready scans. The plain checksum-protected write needs no rename
-or fsync protocol; an incomplete seal falls back to full validation.
+old. A hit skips startup snapshot, readiness, and schema inspection. The plain
+checksum-protected write needs no rename or fsync protocol; an incomplete or
+rejected seal falls back to bounded schema admission, and integrity
+verification waits for Doctor or `openclaw doctor --full-integrity-check`.
 
 Admitted physical facts are shared with all workers and handles for the process
 lifetime. Final close retires row caches, write receipts, and pathname bindings;
-explicitly process-lived schema, integrity, and quarantine facts remain with the
+explicitly process-lived schema and quarantine facts remain with the
 physical file descriptor. Reopen reuses them without validation SQL after identifying
 the file. A clean-close seal carries validated facts across process restarts.
 File identity uses volume, inode, and stable
@@ -193,12 +195,13 @@ preparation, do not enter a schema read scope. Actual cached reads retain their
 schema and row-revision admission. Native open and reopen still identify replacement
 files, and creation witnesses retain their physical file check. A replaced or
 restored file needs fresh admission. Migration and repair owners validate their
-changes and publish new facts after successful DDL settlement. Ordinary Doctor
-migrations and repairs default to quick integrity with full checks of affected
-tables. Explicit verification and recovery retain full checks, and observed
-corruption still revokes admission.
+changes and publish new facts after successful DDL settlement. Doctor
+migrations and repairs run quick integrity with full checks of affected tables;
+automatic callers (Gateway startup, systemd activation, and update admission)
+run no integrity scan. Explicit verification and recovery retain full checks,
+and observed corruption still revokes admission.
 Silent corruption with unchanged metadata is outside the seal's guarantee and
-is caught by normal SQLite access or the next full verification. See
+is caught by normal SQLite access or the next explicit verification. See
 [clean-close seal and integrity checks](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the crash argument, verification interval, and maintenance behavior.
 
@@ -490,10 +493,9 @@ uncertain outcomes, and service restart reloads it. Active notifications retain
 their current subscription checks and delivery receipts; persisted subscriptions
 and receipt retention are unchanged.
 
-The Gateway does not schedule daily full-database scans. Startup reuses recent
-clean-close seals or performs the required full validation; a seal hit does not
-queue a post-ready verification scan. Doctor and explicit verification retain
-full checks. See [integrity admission and Doctor maintenance](/reference/database-schemas/integrity-and-recovery#integrity-checks)
+The Gateway does not schedule full-database scans. Startup reuses recent
+clean-close seals or takes bounded schema admission; it never runs or queues an
+integrity scan. Doctor and explicit verification retain full checks. See [integrity admission and Doctor maintenance](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the seven-day verification interval and operator-requested verification.
 
 Gateway startup and restart checks admit only configured agent database targets.

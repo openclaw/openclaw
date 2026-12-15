@@ -29,11 +29,11 @@ function recoveryFailure(error: unknown, recoveryDirectory?: string): Error {
   );
 }
 
-/** `fullCheck: false` (update admission) never scans the live file; the preserved snapshot is still verified. */
+/** `fullCheck: false` (automatic callers) never scans the live file; the preserved snapshot is still verified. */
 export function recoverOrphanTaskDeliveryRows(
   database: DatabaseSync,
   pathname: string,
-  fullCheck = true,
+  fullCheck: boolean,
 ): string[] {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return [];
@@ -77,6 +77,7 @@ export function recoverOrphanTaskDeliveryRows(
 export async function prepareOrphanTaskDeliveryRecovery(
   database: DatabaseSync,
   pathname: string,
+  fullCheck: boolean,
 ): Promise<() => string[]> {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return () => [];
@@ -119,6 +120,7 @@ export async function prepareOrphanTaskDeliveryRecovery(
           pathname,
           prepared.evidence,
           prepared.directory,
+          fullCheck,
         );
       } catch (error) {
         throw recoveryFailure(error, prepared.directory);

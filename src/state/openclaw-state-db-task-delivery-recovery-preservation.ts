@@ -135,7 +135,7 @@ export function applyOrphanTaskDeliveryRecovery(
   pathname: string,
   expected: PreservedOrphanTaskDelivery,
   recoveryDirectory: string,
-  fullCheck = true,
+  fullCheck: boolean,
 ): string[] {
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");

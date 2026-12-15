@@ -428,11 +428,16 @@ function* repairOpenedStateSchemaSteps(
     }
     if (scope === "readability") {
       if (hasOrphanTaskDeliveryRows(db)) {
-        let recover = () => recoverOrphanTaskDeliveryRows(db, pathname);
+        let recover = () =>
+          recoverOrphanTaskDeliveryRows(db, pathname, integrityCheck !== undefined);
         yield {
           sync() {},
           async prepare() {
-            recover = await prepareOrphanTaskDeliveryRecovery(db, pathname);
+            recover = await prepareOrphanTaskDeliveryRecovery(
+              db,
+              pathname,
+              integrityCheck !== undefined,
+            );
           },
         };
         catalogChanges.push(
@@ -453,7 +458,7 @@ function* repairOpenedStateSchemaSteps(
       return { changes: catalogChanges, warnings: [] };
     }
     const applied: string[] = [...catalogChanges, ...indexChanges];
-    let recover = () => recoverOrphanTaskDeliveryRows(db, pathname);
+    let recover = () => recoverOrphanTaskDeliveryRows(db, pathname, integrityCheck !== undefined);
     if (
       (!preparedSchemaRepair?.needed || catalogChanges.length > 0) &&
       hasOrphanTaskDeliveryRows(db)
@@ -461,7 +466,11 @@ function* repairOpenedStateSchemaSteps(
       yield {
         sync() {},
         async prepare() {
-          recover = await prepareOrphanTaskDeliveryRecovery(db, pathname);
+          recover = await prepareOrphanTaskDeliveryRecovery(
+            db,
+            pathname,
+            integrityCheck !== undefined,
+          );
         },
       };
     }
@@ -592,6 +601,7 @@ function* repairOpenedStateSchemaSteps(
             db,
             pathname,
             resolveOpenClawStateCanonicalSchema(db),
+            { checkRebuiltTables: integrityCheck !== undefined },
           )) {
             rebuiltIndexNames.add(name);
           }

@@ -17,6 +17,7 @@ import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-supp
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
@@ -41,7 +42,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-async function fixture(run: (pathname: string, home: string) => Promise<void>) {
+async function fixture(run: (pathname: string, home: string) => Promise<void>, version = 24) {
   await withDoctorConfigPreflightHome(async (home) => {
     const stateDir = path.join(home, ".openclaw");
     await writeOpenClawConfig(home, {
@@ -56,10 +57,12 @@ async function fixture(run: (pathname: string, home: string) => Promise<void>) {
     await fs.mkdir(path.dirname(pathname), { recursive: true });
     {
       using db = new DatabaseSync(pathname);
-      db.exec(OPENCLAW_AGENT_SCHEMA_V24_SQL);
-      db.exec(`PRAGMA user_version=24;
+      db.exec(
+        version === 24 ? OPENCLAW_AGENT_SCHEMA_V24_SQL : getOpenClawAgentMigrationSchema(version),
+      );
+      db.exec(`PRAGMA user_version=${version};
         INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
-        VALUES ('primary', 'agent', 24, 'openclaw', 1, 1);
+        VALUES ('primary', 'agent', ${version}, 'openclaw', 1, 1);
         INSERT INTO cache_entries (scope, key, value_json, updated_at)
         VALUES ('activation', 'canary', '"retained"', 1);`);
     }
@@ -190,6 +193,33 @@ test("backs up and migrates a managed activation, preserving data and skipping r
       runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
     ).toHaveLength(1);
   });
+});
+
+test("keeps an unrelated orphan session window through an automatic version migration without scanning", async () => {
+  const version = OPENCLAW_AGENT_SCHEMA_VERSION - 2;
+  await fixture(async (pathname, home) => {
+    {
+      using db = new DatabaseSync(pathname);
+      db.exec(`PRAGMA foreign_keys=OFF;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        VALUES ('orphan', 'orphan', 1, 1);`);
+    }
+    const scans = await recordIntegrityScans(home);
+    await bootstrap();
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+    expect(db.prepare("SELECT session_id FROM session_windows").all()).toEqual([
+      { session_id: "orphan" },
+    ]);
+  }, version);
 });
 
 test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
