@@ -2785,7 +2785,7 @@ private fun ToolActivityDisclosure(
         (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 } ?: item.liveTools[toolKey]?.presentationId ?: entry.key
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
             ToolActivityItem(
               tool = tool,
@@ -2830,7 +2830,7 @@ private fun ToolActivityDisclosure(
 private fun ToolActivityItem(
   tool: ChatToolActivity,
   live: ChatPendingToolCall?,
-  saveableKey: String,
+  saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)
